@@ -27,20 +27,19 @@
 <h1>RAV-53 motion mockups</h1>
 <p class="sub">The top 10 changes from <a href="../rav-53-motion-audit.md">rav-53-motion-audit.md</a>, shown at real timings inside the Ravel frame.
 In a mockup, <kbd>Space</kbd> pauses, <kbd>R</kbd> switches to reduced motion, and <kbd>←</kbd>/<kbd>→</kbd> step one frame.</p>
-<h1 style="margin-top:4px">Q7 · Space switch: A or B? <span style="color:#e0af68;font-size:14px;font-weight:500">pending Erik</span></h1>
-<p class="sub">Same three Spaces and the same picks, including a jump from Space 3 back to 1. A: short page slide (proposed). B: Arc-style full-width pager (Arc's spring, measured by Cra).
-<a href="clips/04ab-space-compare.mp4">MP4</a> · <a href="clips/04ab-space-compare-slow.mp4">¼ speed MP4</a> · <a href="clips/04ab-space-compare-slow.gif">¼ speed GIF (sidebars)</a> ·
-<a href="04a-space-short-slide.html">A live</a> · <a href="04b-space-full-pager.html">B live</a></p>
-<img src="clips/04ab-space-compare.gif" alt="A and B side by side" style="display:block;width:100%;max-width:1600px;border-radius:10px;margin:0 0 36px">
+<h1 style="margin-top:4px">Q7 · Space switch <span style="color:#9ece6a;font-size:14px;font-weight:500">decided: B, Arc's full-width pager</span></h1>
+<p class="sub">Sidebar-wide pages on Arc's spring, with the clipping artifact fixed (pages sit exactly on the content column; soft edge only while moving; no slivers).
+<a href="clips/04b-space-full-pager.mp4">B MP4</a> · <a href="clips/04b-space-full-pager-slow.mp4">B ¼ speed MP4</a> · <a href="clips/04b-space-full-pager-slow.gif">B ¼ speed GIF</a> · <a href="04b-space-full-pager.html">B live</a> ·
+compared with A: <a href="clips/04ab-space-compare.gif">GIF</a> · <a href="clips/04ab-space-compare.mp4">MP4</a> · <a href="clips/04ab-space-compare-slow.mp4">¼ speed MP4</a> · <a href="clips/04ab-space-compare-slow.gif">¼ speed GIF</a></p>
+<img src="clips/04b-space-full-pager.gif" alt="B: Arc-style full-width pager" style="display:block;width:100%;max-width:880px;border-radius:10px;margin:0 0 36px">
 <h1>Top 10</h1>
-<p class="sub"></p>
 <ol id="list"></ol>
 <script>
 const items = [
   ["01-active-pill-glide", "Active tab pill glides", "165 ms emil glide to the tab you picked."],
   ["02-press-spring", "Rows and tiles press on a spring", "0.985 / 0.97 press springs; the tab opens on press."],
   ["03-sidebar-hide-show", "Sidebar hides and comes back quickly", "160 ms docked; spring reveal, 110 ms hide when floating."],
-  ["04-space-slide", "Spaces slide like pages", "47.5 % travel, critically damped 310 ms, tint follows."],
+  ["04b-space-full-pager", "Spaces page like Arc's (Q7: B)", "Sidebar-wide pages, Arc's 0.205 s critically damped spring, tint follows."],
   ["05-folder-open", "Folders open with a cascade", "Rows glide 220 ms snappy; children drop in 14 ms apart."],
   ["06-row-grow-fold", "Tabs grow in and fold away", "Room opens 180 ms, fade from +50; close folds from +60."],
   ["07-command-palette", "Command palette arrives, selection glides", "140 ms entrance, 120 ms glide, 0.97 scope dip."],

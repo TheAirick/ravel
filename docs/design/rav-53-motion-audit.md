@@ -32,9 +32,9 @@ and `NN-*-slow.mp4` (quarter speed, to see a 165 ms glide). Press `R` in a mocku
 reduced-motion version and Space to pause.
 
 **Decisions (Erik, 15 Dec 2026).** Q1, Q2, Q3, Q5, Q6 and Q8 are settled as recommended. Q4 became
-an adjustable **Bounce** setting (None / Subtle / Playful, default Subtle; §4.1). **Q7, the Space
-switch style, is pending Erik**: he wants to compare the short page slide (A) and an Arc-style
-full-width pager (B) side by side first (§4.2, clips `clips/04ab-space-compare*.{gif,mp4}`). See §7.
+an adjustable **Bounce** setting (None / Subtle / Playful, default Subtle; §4.1). **Q7: after
+comparing both, Erik picked B, Arc's full-width pager**, for switching Spaces (item 4, §4.2). The
+clipping artifact he spotted in the first B clip is explained and fixed in item 4. See §7.
 
 ---
 
@@ -45,7 +45,7 @@ full-width pager (B) side by side first (§4.2, clips `clips/04ab-space-compare*
 | 1 | Active tab pill glides | The highlight slides to the tab you picked in 165 ms instead of jumping. | `clips/01-active-pill-glide.gif` |
 | 2 | Rows and tiles press on a spring | Rows sink slightly when pressed and spring back, and the tab opens on the press. | `clips/02-press-spring.gif` |
 | 3 | Sidebar hides and comes back quickly | Docked hide/show drops from 220/260 ms to 160 ms; the hover sidebar springs out and slips away in 110 ms. | `clips/03-sidebar-hide-show.gif` |
-| 4 | Spaces slide like pages | Switching Space slides the list sideways and blends the colour; Essentials stay still. **Style pending Erik (Q7):** A short slide or B Arc pager. | `clips/04-space-slide.gif`, `clips/04ab-space-compare.gif` |
+| 4 | Spaces page like Arc's | Switching Space slides whole sidebar-wide pages on Arc's spring and blends the colour; Essentials stay still (Q7: B). | `clips/04b-space-full-pager.gif` |
 | 5 | Folders open with a cascade | Rows below glide out of the way and the folder's tabs drop in one after another. | `clips/05-folder-open.gif` |
 | 6 | Tabs grow in and fold away | New tabs open a gap and fade in; closed tabs slide out and the gap folds shut. | `clips/06-row-grow-fold.gif` |
 | 7 | Command palette arrives, selection glides | The palette eases in, results cascade, the highlight glides, and Tab gives a little dip. | `clips/07-command-palette.gif` |
@@ -293,32 +293,88 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
   policy (RAV-4 §1.6) stays. The reveal swing overshoots, so the floating card draws 8 px of
   extra glass off its left edge (14 px when Bounce is Playful) to hide the gap during the swing (Cra hit this, `FloatingSidebarGeometry.margin`).
 
-### 4. Spaces slide like pages · M · mockup 04 · style pending Erik (Q7)
+### 4. Spaces page like Arc's · M · mockup 04b · decided: B (Q7)
 
-- **What changes:** changing Space feels like moving to the next page, with the colour following
-  along. Today the list just swaps.
-- **Pending:** the spec below is style **A** (short page slide). Style **B** (Arc's full-width
-  pager) is specified in §4.2, and the A/B comparison clips are listed there. Batch 3 builds
-  whichever Erik picks. Both styles share the swipe spec, the tint, the dot and the frame-budget
-  plan below.
-- **What moves:** the outgoing Space's list (a `ShaderEffectSource` snapshot, `live: false`) and
-  the incoming list, side by side on a strip, `sidebarWidth + 24` apart. The window tint. The dot
-  pill (already animated). Essentials don't move, since they belong to the profile.
-- **Spec (pick):** the chosen Space starts `Motion.spaceSlideTravel` **47.5 %** of the spacing
-  away (≈150 px; Wren's shorter travel) and both lists move on `Motion.springSpace`
-  (critically damped, response 0.23 s → **310 ms**). Opacity follows distance (outgoing gone by
-  87 % of the way). `workspaceAccent`'s `ColorAnimation` uses the same 310 ms and curve instead
-  of 200 easeInOut.
-- **Spec (swipe):** draw the neighbour list live beside the current one while the fingers move;
-  1:1 tracking, rubber band 0.15 past the ends (Ardia); on release glide critically damped
-  (response 0.255 s) starting from the finger speed (a `SpringAnimation`, GUI thread, is fine
-  here: the gesture is already GUI-driven). The window tint blends with swipe progress (Wren
-  `space-blend.ts`).
+- **What changes:** changing Space moves whole pages, as in Arc, with the colour following along.
+  Today the list just swaps.
+- **What moves:** every Space's list is a **page as wide as the sidebar**: 308 px here, the 292 px
+  content column plus its two 8 px insets, so neighbouring pages' rows are 16 px apart. The pages
+  sit on one horizontal strip inside a fixed clip viewport (the content column). A pick moves the
+  strip one page per Space; a jump passes through the pages in between. The window tint and the dot
+  pill (already animated) follow. **Not moving:** Essentials, the URL pill and the bottom strip
+  (Space dots, Downloads, +). Exception, as in Arc: if the next Space is on another profile, the
+  Essentials grid slides with the page on the same spring.
+- **Spec (pick):** `Motion.springPager`, Arc's critically damped spring (response 0.205 s,
+  ω ≈ 30.6 rad/s) → **277 ms** on `criticalCurve`: 81 % there at 100 ms, ≈97 % at 170 ms, 99 % at
+  220 ms. No fade. `workspaceAccent`'s `ColorAnimation` uses the same 277 ms and curve instead of
+  200 easeInOut.
+- **Spec (swipe):** the neighbour page is drawn live one page away while the fingers move; 1:1
+  tracking, rubber band 0.15 past the ends (Ardia); on release the strip settles on the same
+  spring starting from the finger speed (a `SpringAnimation` tuned to ω ≈ 30.6 rad/s, ζ 1, which
+  the curve check verifies). Past half a page or a flick over 0.8 pages/s changes Space (Cra). The
+  tint blends with swipe progress (Wren `space-blend.ts`).
 - **Reduced motion:** 120 ms cross-fade, no slide.
-- **Frame risk:** medium. The snapshot costs one 292 × 610 render pass once. The new list's
-  delegates are created on the switch frame, which can exceed 2 ms with many tabs: start the
-  slide only after the incoming list's first frame is ready (Cra's `beginSpaceSettle` pattern),
-  and use `XAnimator`s so the slide itself never stalls.
+
+**The artifact Erik saw in the first B clip, and the fix.** In that clip the active tab pill was
+cut flat by the sidebar's right edge, and a small rounded stub of the neighbouring page's pill
+showed at the left edge beside "GitHub · ravel pull requests". **Cause, in the mockup:** each page
+sat 8 px to the right of the clip (the list kept its 8 px offset inside a clip that had lost the
+matching −8 px margin). So the right 8 px of every page, the pill's rounded end included, was cut
+off, and the last 8 px of the previous page showed at the left. Because of that offset it happened
+even at rest, not only mid-slide. Mid-slide a second cause added to it: any pill crossing the clip's
+hard edge is cut flat.
+**Fixed in the mockup** (`lib/space-switch.js`, clips re-rendered):
+1. Each page sits exactly on the content column at rest, and page pitch is the full sidebar width
+   (308 px), so there's a 16 px gap between neighbours' content.
+2. While moving, the viewport's left and right edges feather: content fades over the last 16 px
+   before the edge instead of being cut flat. The feather width is `min(16 px, distance the arriving
+   page still has to go)`, so it is 0 at rest and nothing at rest is ever faded.
+3. Slivers are hidden: a page with less than 24 px inside the viewport is invisible, and it ramps
+   to full over the next 56 px (full from 80 px). Leaving and arriving pages never show a stub.
+4. The strip moves in whole pixels.
+
+Before/after at the frame Erik flagged: `docs/design/rav-53/clips/04b-artifact-before-after.png`
+(left: the old clip, pill cut flat and stub at the left; right: the fixed clip at the same moment).
+
+**How the real QML avoids it** (batch 3):
+1. **Clip on the list container, inside the glass.** `SpaceStrip.qml`: a viewport `Item` at the
+   content column (`x: Theme.sidebarInset`, `width: sidebar width − 2 × inset`), between the
+   Essentials and the bottom strip, `clip: true`. The viewport never moves; the strip moves inside
+   it. A page's rect equals the viewport's rect at rest, which `--verify-motion` asserts:
+   `page.x === 0` and the active pill's mapped rect lies inside the viewport.
+2. **Feather and rounded corners in one cheap pass, only while moving.** `layer.enabled:
+   strip.moving` on the *viewport* (which does not move, so this is not a layer on a moving item)
+   with a tiny `ShaderEffect` (`shaders/spaceviewport.frag`, built with qsb): an 8 px corner radius
+   and the edge feather (uniform `featherPx = min(16, |arriving page offset|)`). That is one
+   292 × 610 texture per frame on the render thread and no GUI-thread work. At rest the layer is
+   off and plain `clip: true` is exact, because no content reaches the corners.
+3. **Pixel-snapped translation.** One `NumberAnimation` drives `strip.offset` on the GUI thread (a
+   single property, ≈0.01 ms a frame) and `strip.x: Math.round(offset * dpr) / dpr`. Text and
+   hairlines then never land on half pixels. This is the one place a `NumberAnimation` is chosen
+   over an `XAnimator`: an Animator can't snap, and one binding is cheap.
+4. **Blur source held still.** The glass blur (compositor `ext-background-effect` or the in-app
+   backdrop) samples only what is behind the sidebar panel. The strip is a child of the glass's
+   content layer, above the blur, never its source. The tint change animates the glass fill
+   colour, not the blur.
+5. **Essentials, URL pill and bottom strip outside the moving layer.** They are siblings of the
+   viewport, not children of the strip, so they can't jitter. For the other-profile case the
+   Essentials grid gets its own `XAnimator` on the same spring.
+6. **Layers, and never both or neither.** The leaving page (and any page passed through on a jump)
+   is a `ShaderEffectSource { live: false }` snapshot, captured once. The arriving page is live,
+   and its delegates are created and its first frame drawn *before* the strip starts moving (Cra's
+   `beginSpaceSettle`). The leaving snapshot is released when the settle ends. Per-page opacity
+   follows the sliver rule (at most 3 small bindings).
+7. **Checks.** `--record-motion` scenarios `space-pick`, `space-jump` and `space-swipe`, each
+   frame traced. Fail if: a page's `x` isn't whole device pixels; a page with under 24 px visible has
+   opacity > 0; the active pill crosses a viewport edge while `featherPx < min(16, lead)`; any frame
+   has neither a fully visible page nor two pages whose visible widths add up to the viewport's
+   (±1 px); or the Essentials, URL pill or bottom strip move by any amount in a same-profile
+   switch. `--verify-motion`: p95 ≤ 2 ms GUI-thread time with 200 tabs after the first frame (the
+   delegate-creation frame is reported separately and must stay under 8 ms).
+
+- **Frame risk:** medium, as before. The snapshot is one 292 × 610 render pass, and the feather
+  layer is render-thread only. The real cost is creating the arriving page's delegates, which
+  happens before the slide starts.
 
 ### 5. Folders open with a cascade · S–M · mockup 05
 
@@ -532,8 +588,7 @@ readonly property var zeta045Curve: [0.012,0,0.0239,0.0425,0.0359,0.1079,0.0602,
 // Springs that never bounce, at every Bounce level (a press, a page move or a list move that
 // overshoots reads as a wobble, not as life):
 readonly property int springPress:  ms(162)   // response 0.12 s, ζ 1.0, on criticalCurve (Ardia PRESS)
-readonly property int springSpace:  ms(310)   // response 0.23 s, ζ 1.0, on criticalCurve (Wren; style A)
-readonly property int springPager:  ms(277)   // response 0.205 s, ζ 1.0, on criticalCurve (Arc; style B, §4.2)
+readonly property int springPager:  ms(277)   // response 0.205 s, ζ 1.0, on criticalCurve (Arc's pager; Q7: B, item 4)
 
 // ---- RAV-53 Bounce (Q4, decided: adjustable; §4.1) ----
 // config.toml motion.bounce: "none" | "subtle" (default) | "playful". Every token below is a binding,
@@ -574,8 +629,9 @@ readonly property int staggerMax: folderTileStaggerMax    // 84
 readonly property real pressScaleRow: 0.985
 readonly property int sidebarDock: ms(160)      // replaces sidebarCollapse 220 / sidebarExpand 260
 readonly property int sidebarHide: ms(110)      // hover sidebar leaving
-readonly property real spaceSlideTravel: 0.475  // Wren CLOSE
-readonly property int spaceSlideGap: 24
+readonly property int pagerFeatherPx: 16        // Space pager: soft viewport edge while moving (item 4)
+readonly property int pagerSliverHidePx: 24     // a page with less than this inside the viewport is hidden
+readonly property int pagerSliverFullPx: 80     // ... and fully shown from this much
 readonly property int selectionGlide: ms(120)   // palette and list highlights
 readonly property int menuGlide: ms(90)
 readonly property int scopeDip: ms(120)
@@ -674,7 +730,7 @@ the sidebar dock, Space switches and fades are the same at every level.
 | `popCurve` (icons, drop pops, Space dot, copy check) | `[0.22, 1, 0.36, 1]`, no overshoot | `[0.34, 1.56, 0.64, 1]` (today's), peak 1.098 | `[0.34, 1.75, 0.64, 1]`, peak 1.16 |
 | `jumpScale` (repeated toast) | 1.03 as two 90 ms tweens | 1.04 on `springPop` | 1.07 on `springPop` |
 | `revealMarginPx` (glass behind the reveal's swing) | 0 | 8 | 14 |
-| Never bounce, any level | `springPress`, `springSpace`, `springPager`, `pillGlide`, `listMove`, `travel`, `sidebarDock`, `selectionGlide`, all fades | same | same |
+| Never bounce, any level | `springPress`, `springPager`, `pillGlide`, `listMove`, `travel`, `sidebarDock`, `selectionGlide`, all fades | same | same |
 
 None is "everything settles exactly where it lands", not "everything is slower": its springs are a
 little shorter than Subtle's because they have no swing to wait out. Playful stays within the
@@ -692,26 +748,25 @@ an invalid file value keeps Subtle and reports the error. `--verify-motion` runs
 `sidebar-reveal` and `toast` scenarios at all three levels, and their curve checks use the level's
 tokens.
 
-### 4.2 Space switch: A or B (Q7, pending Erik)
+### 4.2 Space switch: B, Arc's full-width pager (Q7, decided)
 
-Erik wants to see both before choosing. Both are rendered from **one scenario**
-(`docs/design/rav-53/lib/space-switch.js`): the same three Spaces, the same picks at the same times
-(Space 1 → 2 at 0.65 s, 2 → 3 at 1.7 s, then a jump 3 → 1 at 2.75 s), Essentials still, and the tint,
-dot and page following the same spring as the lists. Only the motion differs.
+Erik compared both styles from **one scenario** (`docs/design/rav-53/lib/space-switch.js`): the same
+three Spaces, the same picks at the same times (Space 1 → 2 at 0.65 s, 2 → 3 at 1.7 s, then a jump
+3 → 1 at 2.75 s), Essentials still, and the tint, dot and page following the same spring as the
+lists. He **picked B**. Item 4 is the build spec; A stays here for the record.
 
-| | **A. Short page slide** (proposed) | **B. Arc-style full-width pager** |
+| | A. Short page slide (not chosen) | **B. Arc-style full-width pager (chosen)** |
 |---|---|---|
-| Layout | Lists on a strip, 292 + 24 px apart | Every Space is a page the sidebar's width (292 px), edge to edge, clipped at the sidebar's edges |
-| Travel per pick | The new Space starts 47.5 % of a page away (≈150 px) | One whole page per Space: 292 px to a neighbour, 584 px for a jump across one |
+| Layout | Lists on a strip, 292 + 24 px apart | Every Space is a page the sidebar's full width (308 px: the 292 px column plus 8 px insets), edge to edge, in a fixed viewport at the content column |
+| Travel per pick | The new Space starts 47.5 % of a page away (≈150 px) | One whole page per Space: 308 px to a neighbour, 616 px for a jump across one |
 | Jump 3 → 1 | Same short slide; Space 2 never shows | Slides through Space 2 |
-| Fade | Lists fade by distance (old gone by 87 % of the way) | None: pages are opaque and simply move |
-| Spring | Critically damped, response 0.23 s → 310 ms (`springSpace`) | Arc's: critically damped, response 0.205 s (ω ≈ 30.6 rad/s) → 277 ms (`springPager`) |
+| Fade | Lists fade by distance (old gone by 87 % of the way) | None, apart from the 16 px edge feather while moving and hidden slivers (item 4) |
+| Spring | Critically damped, response 0.23 s → 310 ms | Arc's: critically damped, response 0.205 s (ω ≈ 30.6 rad/s) → 277 ms (`springPager`) |
 | Feel | ≈95 % there at 170 ms, short trip | 81 % at 100 ms, ≈97 % at 170 ms, 99 % at 220 ms: a long trip that's mostly over in 4–5 frames at 60 Hz |
 | Essentials | Still | Still (same profile). In Arc they slide with the page only when the next Space is on another profile; Ravel's Essentials belong to the profile too, so the same rule applies |
 | Tint, dot | Same spring as the lists | Same spring as the strip (Arc's tint settles on the strip's spring) |
 | Reduced motion | 120 ms cross-fade | 120 ms cross-fade |
 | Swipe | Neighbour shown at the short offset, then the same glide | Neighbour shown a full page away, 1:1, rubber band at the ends, settle on `springPager` from the finger speed (this is exactly what Arc does) |
-| Frame cost | One snapshot + one live list | One snapshot per page passed through (a jump across one Space snapshots it too), else the same |
 
 **How B was measured** (from Cra, `docs/arc-reverse-engineering.md` and its code, read at
 `69e7793`): Arc's pager is one horizontal group of sidebar-wide pages ("3 × 347 pt pager",
@@ -730,13 +785,15 @@ A jump passes through the pages in between (Cra's `SpacePagerView.settle` starts
 
 | What | Real speed | Quarter speed |
 |---|---|---|
-| **A and B side by side**, labelled | `04ab-space-compare.gif`, `04ab-space-compare.mp4` | `04ab-space-compare-slow.mp4` (full frames), `04ab-space-compare-slow.gif` (sidebar halves) |
-| A alone | `04a-space-short-slide.gif`, `.mp4` | `04a-space-short-slide-slow.mp4` |
-| B alone | `04b-space-full-pager.gif`, `.mp4` | `04b-space-full-pager-slow.mp4` |
+| **B, the chosen pager** (artifact fixed) | `04b-space-full-pager.gif`, `04b-space-full-pager.mp4` | `04b-space-full-pager-slow.gif`, `04b-space-full-pager-slow.mp4` |
+| A and B side by side, labelled | `04ab-space-compare.gif`, `04ab-space-compare.mp4` | `04ab-space-compare-slow.mp4` (full frames), `04ab-space-compare-slow.gif` (sidebar halves) |
+| A alone (not chosen) | `04a-space-short-slide.gif`, `.mp4` | `04a-space-short-slide-slow.mp4` |
 
-Mockups: `04a-space-short-slide.html`, `04b-space-full-pager.html` (`R` shows reduced motion).
-Whichever Erik picks, batch 3 builds it; if he picks B, `springSpace` and `spaceSlideTravel`
-are dropped and `springPager` is used for picks and swipes.
+Mockups: `04b-space-full-pager.html`, `04a-space-short-slide.html` (`R` shows reduced motion).
+`04-space-slide.html` and its clips are the original style-A mockup, kept for the record. Both
+styles now use the fixed viewport (content column, no 8 px offset) and the moving-only edge
+feather, so the comparison is fair. A's style-specific tokens (`springSpace`, `spaceSlideTravel`,
+`spaceSlideGap`) are not built.
 
 ---
 
@@ -824,14 +881,21 @@ reviewed by someone else.
 
 ### Batch 3: Spaces and the palette (items 4, 7, 16)
 
-**Blocked on Q7:** item 4 is built in the style Erik picks (A or B, §4.2).
+Item 4 is built as **B, Arc's full-width pager** (Q7, decided), with the artifact rules in item 4.
 
-- **Files:** `Sidebar.qml` (strip, swipe with neighbour, velocity), `SidebarList.qml` or a new
-  `SpaceStrip.qml`; `SpaceSwitcher.qml`; `Theme.qml` (tint timing); `CommandPalette.qml`,
+- **Files:** new `components/SpaceStrip.qml` (fixed viewport at the content column, strip of pages,
+  pixel-snapped offset, sliver opacity, snapshots); new `shaders/spaceviewport.frag` (edge feather
+  + corner radius, built with qsb in `shell/CMakeLists.txt`); `Sidebar.qml` (hosts the strip,
+  swipe with neighbour, velocity, other-profile Essentials slide); `SidebarList.qml` (one page);
+  `SpaceSwitcher.qml`; `Theme.qml` (tint on `springPager`); `CommandPalette.qml`,
   `ZeroChromeCommandBar.qml`; `PopoverCard.qml` (anchor origin, gliding highlight); `BottomStrip.qml`
   (downloads list stagger).
-- **Done when:** scenarios `space-pick`, `space-swipe`, `palette-open`, `palette-arrow`,
-  `palette-scope`, `menu-open` pass; a Space switch with 200 tabs keeps p95 ≤ 2 ms after the first
+- **Done when:** scenarios `space-pick`, `space-jump`, `space-swipe`, `palette-open`,
+  `palette-arrow`, `palette-scope`, `menu-open` pass; the pager trace checks in item 4 (whole-pixel
+  `x`, no slivers, feather whenever the pill crosses an edge, never both-or-neither, Essentials, URL
+  pill and bottom strip still) pass; a recorded `space-pick` frame taken where the arriving page is
+  ≈30 px from rest shows the pill whole or feathered and no stub on the left (the frame Erik flagged);
+  a Space switch with 200 tabs keeps p95 ≤ 2 ms after the first
   frame (the delegate-creation frame is reported separately and must stay under 8 ms);
   `--verify-space-organizer` and `--verify-palette` still pass.
 
@@ -848,9 +912,9 @@ reviewed by someone else.
 
 ---
 
-## 7. Decisions and the open question
+## 7. Decisions
 
-Erik answered on 15 Dec 2026.
+Erik answered on 15 Dec 2026; Q7 followed after he compared the A/B clips.
 
 | Q | Decision | Where it lands |
 |---|---|---|
@@ -860,21 +924,12 @@ Erik answered on 15 Dec 2026.
 | Q4 Bounce | **Adjustable: Bounce = None / Subtle / Playful, default Subtle**, next to Motion in Settings › Appearance › Motion. Driven by the `Motion.qml` spring tokens, switches live. Reduced motion still forces fades only. | §4 (bounce sets), **§4.1 (full spec, tokens and copy)**, batch 1 |
 | Q5 Peek | **Step A now** (animate inside the existing Peek window); **step B** (in-window card that grows from the link) goes to its own NullBee issue. | Item 10, batch 4 |
 | Q6 Download flight | **On, 400 ms**, skipped under reduced motion. | Item 11, `flight`, batch 4 |
-| Q7 Space switch | **Pending Erik.** He wants to compare A (short page slide) and B (Arc-style full-width pager) first. | **§4.2** (both specs, Arc measurements, clips), batch 3 is blocked on it |
+| Q7 Space switch | **B, Arc's full-width pager**: sidebar-wide pages (308 px), one page per Space, a jump passes through the Spaces between, Arc's critically damped 0.205 s spring (277 ms), no fade, Essentials still within a profile. | **Item 4** (spec, the clipping artifact and its prevention), §4.2 (Arc measurements, A vs B), batch 3 |
 | Q8 Palette entrance | **140 ms ease-in**, like every popover. | Item 7, batch 3 |
 
-**Q7 (open). Space switch style: A or B?**
-Watch `docs/design/rav-53/clips/04ab-space-compare.gif` (A left, B right, real speed) and
-`04ab-space-compare-slow.mp4` (quarter speed). Both play the same three Spaces and the same picks,
-including a jump from Space 3 back to 1.
-(A) **Short page slide**: the picked Space comes ≈150 px and fades in, critically damped 310 ms;
-a jump never shows the Spaces in between.
-(B) **Arc's full-width pager**: whole sidebar-wide pages, 292 px per Space with no fade, on Arc's
-critically damped 0.205 s spring (≈97 % there by 170 ms); a jump slides through the Spaces in between.
-Both keep Essentials still and move the colour with the lists.
-**My recommendation is still A**: the short trip and fade read calmly even when jumping several
-Spaces, and swipes still feel like paging. B is the more literal "pages" model and is just as cheap
-to build, so choosing it costs nothing.
+**On Q7:** I had recommended A. Erik compared both and chose B, Arc's literal "pages" model. It is
+just as cheap to build, and its one visual risk (pages clipped at a hard edge) is now handled by
+the viewport rules in item 4.
 
 ---
 
@@ -885,9 +940,9 @@ to build, so choosing it costs nothing.
 | 01 | `docs/design/rav-53/01-active-pill-glide.html` | `clips/01-active-pill-glide.gif`, `.mp4`, `-slow.mp4` |
 | 02 | `docs/design/rav-53/02-press-spring.html` | `clips/02-press-spring.gif`, `.mp4`, `-slow.mp4` |
 | 03 | `docs/design/rav-53/03-sidebar-hide-show.html` | `clips/03-sidebar-hide-show.gif`, `.mp4`, `-slow.mp4` |
-| 04 | `docs/design/rav-53/04-space-slide.html` | `clips/04-space-slide.gif`, `.mp4`, `-slow.mp4` |
-| 04a | `docs/design/rav-53/04a-space-short-slide.html` (Q7 A) | `clips/04a-space-short-slide.gif`, `.mp4`, `-slow.mp4` |
-| 04b | `docs/design/rav-53/04b-space-full-pager.html` (Q7 B) | `clips/04b-space-full-pager.gif`, `.mp4`, `-slow.mp4` |
+| 04 | `docs/design/rav-53/04-space-slide.html` (original style A) | `clips/04-space-slide.gif`, `.mp4`, `-slow.mp4` |
+| 04a | `docs/design/rav-53/04a-space-short-slide.html` (Q7 A, not chosen) | `clips/04a-space-short-slide.gif`, `.mp4`, `-slow.mp4` |
+| 04b | `docs/design/rav-53/04b-space-full-pager.html` (Q7 B, **chosen**; item 4) | `clips/04b-space-full-pager.gif`, `.mp4`, `-slow.mp4`, `-slow.gif` |
 | 04ab | A and B side by side | `clips/04ab-space-compare.gif`, `.mp4`, `-slow.mp4`, `-slow.gif` |
 | 05 | `docs/design/rav-53/05-folder-open.html` | `clips/05-folder-open.gif`, `.mp4`, `-slow.mp4` |
 | 06 | `docs/design/rav-53/06-row-grow-fold.html` | `clips/06-row-grow-fold.gif`, `.mp4`, `-slow.mp4` |
