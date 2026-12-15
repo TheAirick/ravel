@@ -71,6 +71,9 @@ public:
     ~AutomationServer() override;
 
     static QString defaultSocketPath();
+    // How long a client waits for an agent-bridge command before it is answered `timeout`
+    // (requested timeout_ms, or wait's ms, + 3 s, clamped to 5..35 s).
+    static int clientTimeoutMsFor(QString const& cmdType, QJsonObject const& cmdObj);
 
     void setConfig(RavelConfig* config);
     void setAuthReadService(AuthReadBackend* service);

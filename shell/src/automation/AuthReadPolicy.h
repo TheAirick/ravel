@@ -63,10 +63,11 @@ public:
     // Installing or clearing the hook also clears the live-tab lookup cache.
     static void setHostResolverForTesting(HostResolverForTesting resolver);
     // Live tabs never wait on DNS on the GUI thread. Verdicts from resolvePublicWebHost are
-    // cached briefly (public or private answers for 60 s, failed lookups for 5 s);
-    // AgentBridgeService resolves the hosts a command needs on worker threads first, and a
-    // GUI-thread check that misses the cache is refused as "still checking" (fail closed)
-    // while a background lookup fills it.
+    // cached briefly (public or private answers for 60 s, failed lookups for 5 s; answers
+    // with under 40 s left are refreshed in the background). A GUI-thread check that misses
+    // the cache answers address_check_pending (fail closed) and starts one shared lookup;
+    // AgentBridgeService never shows that to an agent: it waits for the lookup off the GUI
+    // thread (bounded by the command's deadline) and runs the check again.
     static std::optional<PublicWebCheck> cachedPublicWebHost(QString const& host, QString& outMessage);
     // The hosts in `hosts` with no cached verdict (deduplicated; IPv4 literals need none).
     static QStringList hostsNeedingLookup(QStringList const& hosts);
@@ -74,6 +75,11 @@ public:
     // application thread, unless `context` was given and has been destroyed by then.
     static void resolvePublicWebHostsInBackground(QStringList const& hosts, QObject* context, std::function<void()> onDone);
     static void clearHostCacheForTesting();
+    static bool isHostLookupInFlightForTesting(QString const& host);
+    // Hosts that GUI-thread checks found uncached since the last call (a lookup has already
+    // been started for each). AgentBridgeService takes them around a synchronous check to
+    // learn exactly which hosts to wait for before running it again.
+    static QStringList takeHostsAwaitingLookup();
     static bool isPublicIpv4(quint32 hostOrderAddress);
     static bool isPublicIpv6(quint8 const (&bytes)[16]);
     // Live tabs: allowlisted host, OR (Space web = "public" AND Space logins = "sandboxed"
@@ -107,7 +113,8 @@ public:
         QString const& spaceName,
         QString const& currentTabUrl,
         bool requireFullControl,
-        bool tabPausedOrTakenOver = false);
+        bool tabPausedOrTakenOver = false,
+        LiveHostCheck hostCheck = LiveHostCheck::Resolve);
 
     static PageAttentionKind classifyPageAttention(
         QString const& finalUrl,

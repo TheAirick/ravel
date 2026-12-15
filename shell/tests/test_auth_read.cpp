@@ -1468,6 +1468,86 @@ void testRav49PublicWebPolicyAndConfig()
         QStringLiteral("Reset Automation clears web = public"));
 }
 
+// RAV-49 round 3: one lookup per host however many callers ask, GUI-thread misses are
+// recorded for the bridge to wait on, and name-only (Syntactic) checks never touch DNS.
+void testRav49LookupDedupAndSyntacticChecks()
+{
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "\n"
+               "[automation.spaces.research]\n"
+               "trust = \"full-control\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"public\"\n")),
+        QStringLiteral("load rav49 dedup fixture"));
+
+    static std::atomic<int> dedupCalls { 0 };
+    static std::atomic<int> otherCalls { 0 };
+    AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> {
+        if (host == QStringLiteral("dedup.example.com")) {
+            ++dedupCalls;
+            QThread::msleep(300);
+        } else {
+            ++otherCalls;
+        }
+        AuthReadPolicy::ResolvedAddress a;
+        a.v4 = 0x5db8d822u; // 93.184.216.34
+        return std::vector<AuthReadPolicy::ResolvedAddress> { a };
+    });
+
+    // A GUI-thread miss starts one lookup and records the host for the bridge.
+    AuthReadPolicy::takeHostsAwaitingLookup();
+    bool pending = false;
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+               QStringLiteral("dedup.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending)
+            && pending,
+        QStringLiteral("dedup host misses the cache on the GUI thread"));
+    expect(AuthReadPolicy::takeHostsAwaitingLookup() == QStringList { QStringLiteral("dedup.example.com") },
+        QStringLiteral("GUI-thread miss records the host awaiting lookup"));
+    expect(AuthReadPolicy::takeHostsAwaitingLookup().isEmpty(), QStringLiteral("takeHostsAwaitingLookup clears the record"));
+    expect(AuthReadPolicy::isHostLookupInFlightForTesting(QStringLiteral("dedup.example.com")),
+        QStringLiteral("the miss started a background lookup"));
+
+    // More misses and two background requests while that lookup runs share it.
+    for (int i = 0; i < 5; ++i)
+        AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("dedup.example.com"));
+    AuthReadPolicy::takeHostsAwaitingLookup();
+    bool firstDone = false;
+    QObject ctx;
+    AuthReadPolicy::resolvePublicWebHostsInBackground({ QStringLiteral("dedup.example.com") }, &ctx, [&]() { firstDone = true; });
+    expect(resolveHostsInBackgroundAndWait({ QStringLiteral("dedup.example.com") }),
+        QStringLiteral("background request joined to the running lookup completes"));
+    drainEventsFor(50);
+    expect(firstDone, QStringLiteral("every waiter on a shared lookup is called back"));
+    expect(dedupCalls == 1, QStringLiteral("one resolver call for 7 concurrent askers (got %1)").arg(dedupCalls.load()));
+    expect(!AuthReadPolicy::isHostLookupInFlightForTesting(QStringLiteral("dedup.example.com")),
+        QStringLiteral("finished lookup leaves the in-flight table"));
+    pending = true;
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+               QStringLiteral("dedup.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending)
+            && !pending,
+        QStringLiteral("shared answer is cached for every asker"));
+
+    // Name-only checks (close_tab, sleep_tab, tab listing) never start a lookup.
+    int const before = otherCalls.load();
+    PolicyDecision const syntactic = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://never-resolved.example.com/x"),
+        /*requireFullControl=*/true, false, AuthReadPolicy::LiveHostCheck::Syntactic);
+    drainEventsFor(100);
+    expect(syntactic.allowed, QStringLiteral("Syntactic live-tab policy allows a public-looking name without DNS"));
+    expect(otherCalls.load() == before && !AuthReadPolicy::isHostLookupInFlightForTesting(QStringLiteral("never-resolved.example.com"))
+            && AuthReadPolicy::takeHostsAwaitingLookup().isEmpty(),
+        QStringLiteral("Syntactic live-tab policy starts no lookup"));
+    PolicyDecision const syntacticLocal = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("http://127.0.0.1:8080/"),
+        /*requireFullControl=*/true, false, AuthReadPolicy::LiveHostCheck::Syntactic);
+    expect(!syntacticLocal.allowed, QStringLiteral("Syntactic live-tab policy still refuses loopback"));
+
+    AuthReadPolicy::setHostResolverForTesting({});
+}
+
 void testRav6UnknownConfigKeysNeverInvalidate()
 {
     // A config.toml written by a NEWER Ravel must never knock an older running browser back to
@@ -1575,6 +1655,7 @@ int main(int argc, char** argv)
     testPromptInjectionSanitizersAndUntrustedMeta();
     testDisabledAutomationSpacePolicyRefusal();
     testRav49PublicWebPolicyAndConfig();
+    testRav49LookupDedupAndSyntacticChecks();
     testRav6UnknownConfigKeysNeverInvalidate();
 
     if (g_failures > 0) {

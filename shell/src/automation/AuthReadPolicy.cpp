@@ -379,17 +379,19 @@ PublicWebCheck AuthReadPolicy::checkPublicWebUrl(QString const& rawUrl, QString&
 }
 
 namespace {
-// Guards the test resolver hook and the live-tab lookup cache (lookups run on worker threads).
+// Guards the test resolver hook, the live-tab lookup cache and the in-flight table (lookups
+// run on worker threads). All of these are intentionally leaked, like the pool: a worker still
+// inside getaddrinfo when main() returns must never touch destroyed statics.
 QMutex& host_lookup_mutex()
 {
-    static QMutex mutex;
-    return mutex;
+    static auto* mutex = new QMutex;
+    return *mutex;
 }
 
 AuthReadPolicy::HostResolverForTesting& host_resolver_for_testing()
 {
-    static AuthReadPolicy::HostResolverForTesting resolver;
-    return resolver;
+    static auto* resolver = new AuthReadPolicy::HostResolverForTesting;
+    return *resolver;
 }
 
 struct CachedHostVerdict {
@@ -400,12 +402,32 @@ struct CachedHostVerdict {
 
 constexpr qint64 kHostVerdictTtlMs = 60 * 1000;
 constexpr qint64 kFailedLookupTtlMs = 5 * 1000;
+// An answer with less than this left is refreshed in the background (and still used), so an
+// automation operation (at most 35 s, AutomationServer::kMaxOperationTimeoutMs) started on a
+// cached answer normally never outlives it.
+constexpr qint64 kRefreshAheadMs = 40 * 1000;
 constexpr int kMaxCachedHosts = 512;
+constexpr int kMaxAwaitingHosts = 64;
 
 QHash<QString, CachedHostVerdict>& host_verdict_cache()
 {
-    static QHash<QString, CachedHostVerdict> cache;
-    return cache;
+    static auto* cache = new QHash<QString, CachedHostVerdict>;
+    return *cache;
+}
+
+// Host -> callbacks to run (on the worker thread) when its lookup finishes. One lookup per
+// host at a time, however many callers ask.
+QHash<QString, std::vector<std::function<void()>>>& lookups_in_flight()
+{
+    static auto* inFlight = new QHash<QString, std::vector<std::function<void()>>>;
+    return *inFlight;
+}
+
+// Hosts a GUI-thread check found uncached (see AuthReadPolicy::takeHostsAwaitingLookup).
+QStringList& hosts_awaiting_lookup()
+{
+    static auto* hosts = new QStringList;
+    return *hosts;
 }
 
 QString host_cache_key(QString const& host)
@@ -450,6 +472,50 @@ QThreadPool* host_lookup_pool()
         return p;
     }();
     return pool;
+}
+
+// Starts a worker-thread lookup of `host` unless one is already running; `whenDone` (may be
+// empty) runs on the worker thread after the verdict is cached.
+void start_host_lookup(QString const& host, std::function<void()> whenDone)
+{
+    QString const key = host_cache_key(host);
+    {
+        QMutexLocker lock(&host_lookup_mutex());
+        auto& inFlight = lookups_in_flight();
+        auto it = inFlight.find(key);
+        if (it != inFlight.end()) {
+            if (whenDone)
+                it->push_back(std::move(whenDone));
+            return;
+        }
+        std::vector<std::function<void()>> waiters;
+        if (whenDone)
+            waiters.push_back(std::move(whenDone));
+        inFlight.insert(key, std::move(waiters));
+    }
+    host_lookup_pool()->start([key]() {
+        QString msg;
+        AuthReadPolicy::resolvePublicWebHost(key, msg); // stores the verdict
+        std::vector<std::function<void()>> waiters;
+        {
+            QMutexLocker lock(&host_lookup_mutex());
+            waiters = lookups_in_flight().take(key);
+        }
+        for (auto& waiter : waiters)
+            waiter();
+    });
+}
+
+void record_host_awaiting_lookup(QString const& host)
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    auto& hosts = hosts_awaiting_lookup();
+    QString const key = host_cache_key(host);
+    if (hosts.contains(key))
+        return;
+    if (hosts.size() >= kMaxAwaitingHosts)
+        hosts.removeFirst();
+    hosts.append(key);
 }
 
 std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> system_resolve(QByteArray const& name)
@@ -499,12 +565,36 @@ std::optional<PublicWebCheck> AuthReadPolicy::cachedPublicWebHost(QString const&
     outMessage.clear();
     if (is_ipv4_literal(host))
         return resolvePublicWebHost(host, outMessage); // no DNS for literals
+    QString const key = host_cache_key(host);
+    PublicWebCheck check;
+    bool refresh = false;
+    {
+        QMutexLocker lock(&host_lookup_mutex());
+        auto const it = host_verdict_cache().constFind(key);
+        qint64 const now = QDateTime::currentMSecsSinceEpoch();
+        if (it == host_verdict_cache().constEnd() || it->expiresAtMs <= now)
+            return std::nullopt;
+        outMessage = it->message;
+        check = it->check;
+        refresh = it->expiresAtMs - now < kRefreshAheadMs;
+    }
+    if (refresh)
+        start_host_lookup(key, {});
+    return check;
+}
+
+QStringList AuthReadPolicy::takeHostsAwaitingLookup()
+{
     QMutexLocker lock(&host_lookup_mutex());
-    auto const it = host_verdict_cache().constFind(host_cache_key(host));
-    if (it == host_verdict_cache().constEnd() || it->expiresAtMs <= QDateTime::currentMSecsSinceEpoch())
-        return std::nullopt;
-    outMessage = it->message;
-    return it->check;
+    QStringList out;
+    out.swap(hosts_awaiting_lookup());
+    return out;
+}
+
+bool AuthReadPolicy::isHostLookupInFlightForTesting(QString const& host)
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    return lookups_in_flight().contains(host_cache_key(host));
 }
 
 QStringList AuthReadPolicy::hostsNeedingLookup(QStringList const& hosts)
@@ -549,9 +639,7 @@ void AuthReadPolicy::resolvePublicWebHostsInBackground(QStringList const& hosts,
     }
     auto remaining = std::make_shared<std::atomic<int>>(static_cast<int>(todo.size()));
     for (QString const& host : todo) {
-        host_lookup_pool()->start([host, remaining, finish]() {
-            QString msg;
-            resolvePublicWebHost(host, msg); // stores the verdict
+        start_host_lookup(host, [remaining, finish]() {
             if (remaining->fetch_sub(1) == 1)
                 (*finish)();
         });
@@ -653,7 +741,8 @@ bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString cons
             return *cached == PublicWebCheck::Ok;
         if (outLookupPending)
             *outLookupPending = true;
-        resolvePublicWebHostsInBackground({ cleanHost }, nullptr, {});
+        record_host_awaiting_lookup(cleanHost);
+        start_host_lookup(cleanHost, {});
         return false;
     }
     return resolvePublicWebHost(cleanHost, msg) == PublicWebCheck::Ok;
@@ -816,7 +905,8 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     QString const& spaceName,
     QString const& currentTabUrl,
     bool requireFullControl,
-    bool tabPausedOrTakenOver)
+    bool tabPausedOrTakenOver,
+    LiveHostCheck hostCheck)
 {
     PolicyDecision dec;
     if (!config || !config->automationEnabled()) {
@@ -871,7 +961,7 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
         }
         dec.allowedDomains = config->spaceAutomationAllowedDomains(spaceId, spaceName);
         bool lookupPending = false;
-        if (!spaceAllowsLiveHost(config, spaceId, spaceName, dec.host, LiveHostCheck::Resolve, &lookupPending)) {
+        if (!spaceAllowsLiveHost(config, spaceId, spaceName, dec.host, hostCheck, &lookupPending)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
             if (lookupPending) {

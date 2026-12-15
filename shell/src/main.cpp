@@ -94,6 +94,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
+#include <memory>
 #include <chrono>
 #include <csignal>
 #include <cstring>
@@ -9440,15 +9441,20 @@ Window {
                         return res.value(QStringLiteral("payload")).toObject();
                     return res;
                 };
-                auto callDirect = [&](QString const& cmdType, QJsonObject const& cmdObj) -> QJsonObject {
-                    QJsonObject res;
-                    bool done = false;
-                    agentBridgeService.handleCommand(cmdType, cmdObj, [&](QJsonObject const& r) {
-                        res = r;
-                        done = true;
+                // The bridge may answer after callDirect gave up (a command parked on a DNS
+                // lookup); the shared state keeps a late answer from writing into a dead frame.
+                auto callDirect = [&](QString const& cmdType, QJsonObject const& cmdObj, int maxMs = 2000) -> QJsonObject {
+                    struct DirectResult {
+                        QJsonObject res;
+                        bool done { false };
+                    };
+                    auto state = std::make_shared<DirectResult>();
+                    agentBridgeService.handleCommand(cmdType, cmdObj, [state](QJsonObject const& r) {
+                        state->res = r;
+                        state->done = true;
                     });
-                    waitUntil([&]() { return done; }, 2000);
-                    return res;
+                    waitUntil([state]() { return state->done; }, maxMs);
+                    return state->res;
                 };
 
                 auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -11008,6 +11014,182 @@ Window {
                         .arg(wsUnchangedAfterLiveRead ? "true" : "false")
                         .arg(disabledAutoSpaceRefusedOk ? "true" : "false"));
 
+                // Check 13 (RAV-49 round 3): public-web live tabs look hosts up off the GUI thread.
+                // A command parked on a lookup never starts after its deadline (no ghost tab),
+                // a redirect or an expired answer mid-command never surfaces address_check_pending,
+                // a private answer still fails closed, and close_tab / tabs never wait on DNS.
+                {
+                    QString const pubSpaceId = tabMgr->createWorkspace(QStringLiteral("PublicWebSpace"));
+                    config->setSpaceAutomationTrust(pubSpaceId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(pubSpaceId, QStringLiteral("sandboxed"));
+                    config->setSpaceWebMode(pubSpaceId, QStringLiteral("public"));
+                    config->addSpaceAutomationDomain(pubSpaceId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+
+                    // Offline resolver: *.example names are public (93.184.216.34) after a short
+                    // delay; slow-* names take 1.2 s; private.example answers loopback.
+                    static std::atomic<int> slowCloseLookups { 0 };
+                    slowCloseLookups = 0;
+                    Ravel::AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<Ravel::AuthReadPolicy::ResolvedAddress>> {
+                        if (host.startsWith(QStringLiteral("slow-"))) {
+                            if (host == QStringLiteral("slow-close.example"))
+                                ++slowCloseLookups;
+                            QThread::msleep(1200);
+                        } else {
+                            QThread::msleep(120);
+                        }
+                        Ravel::AuthReadPolicy::ResolvedAddress a;
+                        a.v4 = host == QStringLiteral("private.example") ? 0x7f000001u : 0x5db8d822u;
+                        return std::vector<Ravel::AuthReadPolicy::ResolvedAddress> { a };
+                    });
+                    auto countAgentTabs = [&]() {
+                        int n = 0;
+                        for (auto const& t : tabMgr->tabs()) {
+                            if (t.workspaceId == pubSpaceId && t.agentOpened)
+                                ++n;
+                        }
+                        return n;
+                    };
+                    auto isPending = [](QJsonObject const& r) {
+                        return r.value(QStringLiteral("reason")).toString() == QStringLiteral("address_check_pending");
+                    };
+
+                    // (a) Deadline: the lookup outlives the park budget -> `timeout`, and the open
+                    // never happens later.
+                    agentBridgeService.setMaxParkMsForTesting(250);
+                    int const agentTabsBefore = countAgentTabs();
+                    QElapsedTimer ghostClock;
+                    ghostClock.start();
+                    QJsonObject const ghost = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                        { QStringLiteral("url"), QStringLiteral("https://slow-ghost.example/") },
+                    }, 3000);
+                    qint64 const ghostAnswerMs = ghostClock.elapsed();
+                    waitUntil([]() { return false; }, 1800); // the slow lookup finishes meanwhile
+                    QString ghostMsg;
+                    bool const ghostLookupDone = Ravel::AuthReadPolicy::cachedPublicWebHost(QStringLiteral("slow-ghost.example"), ghostMsg).has_value();
+                    bool const ghostTimedOut = ghost.value(QStringLiteral("reason")).toString() == QStringLiteral("timeout") && ghostAnswerMs < 1000;
+                    bool const noGhostTab = countAgentTabs() == agentTabsBefore && agentBridgeService.hostWaitCount() == 0;
+                    agentBridgeService.setMaxParkMsForTesting(-1);
+
+                    // A parked open_tab whose lookup does finish in time runs once.
+                    QJsonObject const parkedOpen = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                        { QStringLiteral("url"), QStringLiteral("https://fresh-open.example/") },
+                    }, 4000);
+                    bool const parkedOpenOk = parkedOpen.value(QStringLiteral("ok")).toBool() && countAgentTabs() == agentTabsBefore + 1;
+                    if (parkedOpen.contains(QStringLiteral("tab_id"))) {
+                        callDirect(QStringLiteral("close_tab"), QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("close_tab") },
+                            { QStringLiteral("tab_id"), parkedOpen.value(QStringLiteral("tab_id")).toInt() },
+                        });
+                    }
+
+                    // A live agent tab on a local page; its TabManager URL then "is" a public site.
+                    QJsonObject const opened = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                        { QStringLiteral("url"), agentAppUrl },
+                    }, 4000);
+                    int const pubTab = opened.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const pubTabReady = pubTab >= 0 && waitTabReady(pubTab, QStringLiteral("/agent-app"));
+
+                    // (b) Gating miss: the tab's host is uncached when the command arrives -> the
+                    // command waits for the lookup and then runs.
+                    tabMgr->setTabUrlForTesting(pubTab, QStringLiteral("https://fresh-gate.example/start"));
+                    QJsonObject const gated = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 100 },
+                    }, 4000);
+                    bool const gatedOk = gated.value(QStringLiteral("ok")).toBool()
+                        && gated.value(QStringLiteral("url")).toString().contains(QStringLiteral("fresh-gate.example"));
+
+                    // (c) The answer expires mid-command.
+                    QTimer::singleShot(150, &app, []() { Ravel::AuthReadPolicy::clearHostCacheForTesting(); });
+                    QJsonObject const expired = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 400 },
+                    }, 4000);
+                    bool const expiredOk = expired.value(QStringLiteral("ok")).toBool() && !isPending(expired);
+
+                    // (d) Cross-host redirect mid-command to a public host.
+                    QTimer::singleShot(150, &app, [tabMgr, pubTab]() { tabMgr->setTabUrlForTesting(pubTab, QStringLiteral("https://moved.example/next")); });
+                    QJsonObject const redirected = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 400 },
+                    }, 4000);
+                    bool const redirectOk = redirected.value(QStringLiteral("ok")).toBool()
+                        && redirected.value(QStringLiteral("url")).toString().contains(QStringLiteral("moved.example"));
+
+                    // (e) ...and to a name that answers loopback: still refused, never "pending".
+                    QTimer::singleShot(150, &app, [tabMgr, pubTab]() { tabMgr->setTabUrlForTesting(pubTab, QStringLiteral("https://private.example/")); });
+                    QJsonObject const toPrivate = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 400 },
+                    }, 4000);
+                    bool const privateRefused = toPrivate.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && toPrivate.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+
+                    // (f) close_tab and tabs never wait on DNS, even with a 1.2 s resolver.
+                    int const userTab = tabMgr->createTabInWorkspace(pubSpaceId, agentAppUrl, false);
+                    tabMgr->setTabUrlForTesting(userTab, QStringLiteral("https://slow-close.example/"));
+                    QElapsedTimer quickClock;
+                    quickClock.start();
+                    QJsonObject const listed = callDirect(QStringLiteral("tabs"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("tabs") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                    });
+                    qint64 const tabsMs = quickClock.elapsed();
+                    quickClock.restart();
+                    QJsonObject const closed = callDirect(QStringLiteral("close_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), userTab },
+                    });
+                    qint64 const closeMs = quickClock.elapsed();
+                    bool const quickNoDns = listed.value(QStringLiteral("ok")).toBool() && tabsMs < 300
+                        && closed.value(QStringLiteral("ok")).toBool() && closeMs < 300
+                        && slowCloseLookups.load() == 0 && tabMgr->tabById(userTab) == nullptr;
+
+                    if (pubTab >= 0) {
+                        callDirect(QStringLiteral("close_tab"), QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("close_tab") },
+                            { QStringLiteral("tab_id"), pubTab },
+                        });
+                    }
+                    Ravel::AuthReadPolicy::setHostResolverForTesting({});
+                    bool const anyPending = isPending(ghost) || isPending(parkedOpen) || isPending(gated) || isPending(expired)
+                        || isPending(redirected) || isPending(toPrivate);
+                    bool const step13Ok = ghostTimedOut && ghostLookupDone && noGhostTab && parkedOpenOk && pubTabReady
+                        && gatedOk && expiredOk && redirectOk && privateRefused && quickNoDns && !anyPending
+                        && agentBridgeService.hostWaitCount() == 0;
+                    reportStep(
+                        QStringLiteral("13.live-tab-dns-off-gui-thread"),
+                        step13Ok,
+                        QStringLiteral("ghostTimeout=%1(%2ms) lookupDone=%3 noGhost=%4 parkedOpen=%5 tabReady=%6 gated=%7 expired=%8 redirect=%9 private=%10 quick=%11(tabs %12ms close %13ms dns=%14) pendingSeen=%15")
+                            .arg(ghostTimedOut ? "true" : "false")
+                            .arg(ghostAnswerMs)
+                            .arg(ghostLookupDone ? "true" : "false")
+                            .arg(noGhostTab ? "true" : "false")
+                            .arg(parkedOpenOk ? "true" : "false")
+                            .arg(pubTabReady ? "true" : "false")
+                            .arg(gatedOk ? "true" : "false")
+                            .arg(expiredOk ? "true" : "false")
+                            .arg(redirectOk ? "true" : "false")
+                            .arg(privateRefused ? "true" : "false")
+                            .arg(quickNoDns ? "true" : "false")
+                            .arg(tabsMs)
+                            .arg(closeMs)
+                            .arg(slowCloseLookups.load())
+                            .arg(anyPending ? "true" : "false"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -11047,7 +11229,7 @@ Window {
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (12/12 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (13/13 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
