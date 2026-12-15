@@ -801,6 +801,9 @@ private:
     void removeEssentialSlotKey(QString const& slotKey);
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
     int pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<int> const& exclude) const;
+    // Activates a tab in the Space on screen (or a new tab) instead of the active one, which is
+    // leaving the screen; `leaving` are never picked (RAV-56).
+    void activateFallbackOnScreen(QSet<int> const& leaving = {});
     void unloadForSessionBoundary(int tabId);
     bool sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const;
     QString createGroupInWorkspace(

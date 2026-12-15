@@ -112,58 +112,6 @@ void bug_config_dotted_key_ignored()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bug (found by --fuzz): Reopen Closed Tab puts the tab back in its old folder with its old
-// Pinned/Today flag, even if that folder was moved between Pinned and Today in the meantime. The
-// tab then says "Today" while its folder says "Pinned" (or the other way round).
-// ---------------------------------------------------------------------------------------------
-
-void bug_reopen_closed_tab_keeps_stale_pinned_flag()
-{
-    Ravel::TabManager m;
-    m.setAutoSaveEnabled(false);
-    m.createTab(QStringLiteral("https://start.example/"), true);
-    QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
-    int const tab = m.createTabInGroup(folder, QStringLiteral("https://article.example/"), true);
-    m.closeTab(tab);
-    m.setGroupPinned(folder, false); // the folder moves to Today
-    int const reopened = m.reopenLastClosedTab();
-    auto const* t = m.tabById(reopened);
-    auto const* g = m.groupById(folder);
-    bool const consistent = t && g && (t->groupId != folder || t->isPinned == g->isPinned);
-    known_bug(consistent, "RAV56-DND-1",
-        "Ctrl+Shift+T restores a tab as Pinned into a folder that has since moved to Today");
-}
-
-// ---------------------------------------------------------------------------------------------
-// Bug (found by --fuzz): after undoing "Move to Space", the active tab can belong to a Space
-// other than the one on screen. Deleting that other Space then closes the active tab without
-// picking a new one, leaving activeTabId pointing at a tab that no longer exists.
-// ---------------------------------------------------------------------------------------------
-
-void bug_delete_space_holding_active_tab_after_undo()
-{
-    // Found by the structure fuzzer (seed 2569). Any Space switch dismisses the undo toast, so the
-    // move has to bring a tab *into* the Space on screen: today that is only the TabManager API
-    // (automation, future multi-window); the sidebar only moves tabs out of the Space on screen.
-    Ravel::TabManager m;
-    m.setAutoSaveEnabled(false);
-    int const fromDefault = m.createTab(QStringLiteral("https://moved.example/"), false);
-    QString const work = m.createWorkspace(QStringLiteral("Work"));
-    m.switchWorkspace(work);
-    int const workTab = m.createTab(QStringLiteral("https://work.example/"), true);
-    m.moveTabToWorkspace(fromDefault, work, { { QStringLiteral("confirmBoundary"), true } });
-    m.closeTab(workTab); // the moved tab becomes the active one in Work
-    bool const setupOk = m.activeTabId() == fromDefault;
-    m.undoLastWorkspaceMove(); // the tab goes back to "default", Work stays on screen
-    auto const* active = m.tabById(m.activeTabId());
-    bool const activeOnScreen = active && (active->isEssential || active->workspaceId == m.activeWorkspaceId());
-    if (!setupOk)
-        std::cout << "  (setup note: the moved tab did not become active)\n";
-    known_bug(!setupOk || activeOnScreen, "RAV56-DND-2",
-        "undoing a move into the Space on screen leaves the active tab in another Space");
-}
-
-// ---------------------------------------------------------------------------------------------
 // Bug: QML reads `Theme.darkMode`, which does not exist (Theme.qml defines `dark`). The
 // expression is always undefined, so every dark-mode branch takes the light-mode value: popover
 // opacity in CommandPalette/FindBar/HistoryPopover, the onboarding scrim, Vim hint borders.
@@ -783,8 +731,6 @@ int main(int argc, char* argv[])
     bug_config_unicode_escape_mangled();
     bug_config_dotted_key_ignored();
     bug_qml_theme_dark_mode_undefined();
-    bug_reopen_closed_tab_keeps_stale_pinned_flag();
-    bug_delete_space_holding_active_tab_after_undo();
 
     std::cout << "ravel-known-bugs-tests: " << xfailCount << " known bug(s) still reproduce, "
               << xpassCount << " look fixed\n";

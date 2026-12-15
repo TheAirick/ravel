@@ -1801,6 +1801,15 @@ int TabManager::pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<i
     return -1;
 }
 
+void TabManager::activateFallbackOnScreen(QSet<int> const& leaving)
+{
+    int const fallbackId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId, leaving);
+    if (fallbackId >= 0)
+        activateTab(fallbackId);
+    else
+        createTab(QString(), true);
+}
+
 QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
 {
     QVector<int> order;
@@ -2051,6 +2060,12 @@ int TabManager::reopenLastClosedTab()
     opts.insertIndex = (rec.index >= 0 && rec.index <= m_tabs.size()) ? rec.index : -1;
     opts.skipStartPage = true;
     opts.isPinned = rec.isPinned && !rec.isEssential;
+    // The folder may have moved between Pinned and Today since the tab closed: the tab takes
+    // the folder's kind, never its own stale flag (RAV-56 bug 9).
+    if (!rec.isEssential && !targetGroup.isEmpty()) {
+        if (auto const* grp = groupById(targetGroup))
+            opts.isPinned = grp->isPinned;
+    }
     opts.isEssential = rec.isEssential;
     opts.groupId = rec.isEssential ? QString() : targetGroup;
     opts.workspaceId = targetWorkspace;
@@ -2064,7 +2079,7 @@ int TabManager::reopenLastClosedTab()
     // (or recreate the 2-tab stack with its surviving sibling if closing dissolved it, RAV-35).
     if (auto* existingStack = mutableStackById(rec.stackId)) {
         bool const compatible = (existingStack->isEssential == rec.isEssential)
-            && (existingStack->isEssential || existingStack->workspaceId == targetWorkspace)
+            && (existingStack->isEssential || (existingStack->workspaceId == targetWorkspace && opts.isPinned))
             && existingStack->memberTabIds.size() < kMaxStackMembers;
         if (compatible) {
             if (rec.isEssential)
@@ -4922,9 +4937,15 @@ bool TabManager::undoLastWorkspaceMove()
             dismissWorkspaceMoveUndo();
             return false;
         }
-        if (!ut.groupId.isEmpty() && !snapGroupIds.contains(ut.groupId) && !groupById(ut.groupId)) {
-            dismissWorkspaceMoveUndo();
-            return false;
+        if (!ut.groupId.isEmpty() && !snapGroupIds.contains(ut.groupId)) {
+            auto const* oldFolder = groupById(ut.groupId);
+            // A stacked or split tab cannot simply follow its old folder to the other section
+            // (stacks are Pinned-only, splits carry their own flag), so that undo is refused.
+            if (!oldFolder
+                || (oldFolder->isPinned != ut.isPinned && (!ut.stackId.isEmpty() || !ut.splitGroupId.isEmpty()))) {
+                dismissWorkspaceMoveUndo();
+                return false;
+            }
         }
         if (!ut.splitGroupId.isEmpty() && !snapSplitIds.contains(ut.splitGroupId) && !splitGroupById(ut.splitGroupId)) {
             dismissWorkspaceMoveUndo();
@@ -5034,6 +5055,15 @@ bool TabManager::undoLastWorkspaceMove()
     m_workspaceMoveUndo = {};
     emit workspaceMoveUndoChanged();
 
+    // If the active tab goes back to a Space that is not on screen, pick a new active tab in
+    // the Space on screen first, as moveTabToWorkspace does (RAV-56 bug 10).
+    for (auto const& ut : snap.tabs) {
+        if (ut.tabId != m_activeTabId || ut.isEssential || ut.workspaceId == m_currentWorkspaceId)
+            continue;
+        activateFallbackOnScreen(snapTabIds);
+        break;
+    }
+
     // B-1: Compare current jar against restored jar for EVERY restored tab and unload before flipping.
     bool anyUnloadedOnUndo = false;
     for (auto const& ut : snap.tabs) {
@@ -5115,6 +5145,12 @@ bool TabManager::undoLastWorkspaceMove()
             continue;
         m_tabs[r].workspaceId = ut.workspaceId;
         m_tabs[r].isPinned = ut.isPinned;
+        // The old folder may have moved between Pinned and Today while the Undo toast was up:
+        // the tab takes the folder's kind (RAV-56 bug 9). Folders in the snapshot are already back.
+        if (!ut.isEssential && !ut.groupId.isEmpty()) {
+            if (auto const* folder = groupById(ut.groupId))
+                m_tabs[r].isPinned = folder->isPinned;
+        }
         m_tabs[r].groupId = ut.groupId;
         m_tabs[r].stackId = ut.stackId;
         m_tabs[r].splitGroupId = ut.splitGroupId;
@@ -6007,6 +6043,13 @@ bool TabManager::deleteWorkspace(QString const& id)
     }
     if (!rowsToRemove.isEmpty())
         emit countChanged();
+
+    // The active tab can live in a Space that is not on screen (an API move or undo): if it
+    // was closed with the deleted Space, pick a new one in the Space on screen (RAV-56 bug 10).
+    if (m_activeTabId >= 0 && tabById(m_activeTabId) == nullptr) {
+        m_activeTabId = -1;
+        activateFallbackOnScreen();
+    }
 
     // Remove archived entries belonging to deleted workspace.
     qsizetype const archivedBefore = m_archivedTabs.size();

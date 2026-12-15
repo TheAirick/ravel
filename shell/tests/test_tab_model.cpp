@@ -1955,6 +1955,67 @@ void test_session_persistence_and_lazy_restore()
     }
 }
 
+// RAV-56 bugs 9 and 10 (found by the ravel-known-bugs-tests structure fuzzer).
+void test_rav56_folder_kind_and_active_tab()
+{
+    // Bug 9 (reopen): the folder moved from Pinned to Today while the tab was closed; the tab
+    // comes back with the folder's kind.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
+        int const tab = m.createTabInGroup(folder, QStringLiteral("https://article.example/"), true);
+        m.closeTab(tab);
+        m.setGroupPinned(folder, false);
+        int const reopened = m.reopenLastClosedTab();
+        auto const* t = m.tabById(reopened);
+        auto const* g = m.groupById(folder);
+        check(t && g && t->groupId == folder && !t->isPinned && !g->isPinned,
+            "RAV-56: Ctrl+Shift+T into a folder that moved to Today reopens the tab as a Today tab");
+    }
+
+    // Bug 9 (undo): the tab's old folder moved from Pinned to Today while the Undo toast was up.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
+        int const tab = m.createTabInGroup(folder, QStringLiteral("https://article.example/"), false);
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(QStringLiteral("default"));
+        m.moveTabToWorkspace(tab, work, { { QStringLiteral("confirmBoundary"), true } });
+        m.setGroupPinned(folder, false);
+        bool const undone = m.undoLastWorkspaceMove();
+        auto const* t = m.tabById(tab);
+        check(undone && t && t->groupId == folder && t->workspaceId == QStringLiteral("default") && !t->isPinned,
+            "RAV-56: undoing a Space move into a folder that moved to Today restores the tab as a Today tab");
+    }
+
+    // Bug 10: undoing a move into the Space on screen picks a new active tab on screen, and
+    // deleting the other Space afterwards leaves a valid active tab.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        int const fromDefault = m.createTab(QStringLiteral("https://moved.example/"), false);
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(work);
+        int const workTab = m.createTab(QStringLiteral("https://work.example/"), true);
+        m.moveTabToWorkspace(fromDefault, work, { { QStringLiteral("confirmBoundary"), true } });
+        m.closeTab(workTab);
+        bool const setupOk = m.activeTabId() == fromDefault;
+        m.undoLastWorkspaceMove();
+        auto const* active = m.tabById(m.activeTabId());
+        check(setupOk && active && (active->isEssential || active->workspaceId == m.activeWorkspaceId()),
+            "RAV-56: undoing a move into the Space on screen keeps the active tab on screen");
+
+        bool const deleted = m.deleteWorkspace(QStringLiteral("default"));
+        check(deleted && m.tabById(m.activeTabId()) != nullptr && m.activeWorkspaceId() == work,
+            "RAV-56: deleting a Space never leaves an active tab id that points nowhere");
+    }
+
+}
+
 void test_html5_fullscreen_tab_lifecycle()
 {
     Ravel::TabManager mgr;
@@ -5993,6 +6054,7 @@ int main(int argc, char* argv[])
     test_auto_archive();
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
+    test_rav56_folder_kind_and_active_tab();
     test_html5_fullscreen_tab_lifecycle();
     test_media_controller_mpris_and_pip_geometry();
     test_split_view_model_and_persistence();
