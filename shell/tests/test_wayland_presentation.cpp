@@ -10071,21 +10071,41 @@ void test_hover_overlay_and_qml_policy()
                     auto* orgCol = root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn"));
                     bool overlayOk = false;
                     if (curWebView && orgCol) {
+                        // RAV-58 bug 4: each step used to be read after a single processEvents(),
+                        // which a slow machine can answer before the popup's open/close and the
+                        // bindings behind overlayCovered have run. Wait (bounded) for the expected
+                        // state, then require it to hold for a further 150 ms, so a state that only
+                        // flickers by still fails.
+                        auto settlesTo = [&](bool covered) {
+                            if (!waitUntilRav47([&]() { return curWebView->overlayCovered() == covered; }, 3000))
+                                return false;
+                            QElapsedTimer hold;
+                            hold.start();
+                            while (hold.elapsed() < 150) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                                if (curWebView->overlayCovered() != covered)
+                                    return false;
+                                QThread::msleep(8);
+                            }
+                            return true;
+                        };
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
                         curWebView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
-                        QCoreApplication::processEvents();
-                        bool const steadyFalse = !curWebView->overlayCovered();
+                        bool const steadyFalse = settlesTo(false);
 
                         curWebView->setUsesWaylandSubsurfaceForTesting(true);
                         curWebView->setPresentationModeForTesting(QStringLiteral("wayland-dmabuf"));
-                        QCoreApplication::processEvents();
-                        bool const steadyWaylandFalse = !curWebView->overlayCovered();
+                        bool const steadyWaylandFalse = settlesTo(false);
                         QMetaObject::invokeMethod(orgCol, "openSpacePicker");
-                        QCoreApplication::processEvents();
-                        bool const pickerTrue = curWebView->overlayCovered();
+                        bool const pickerTrue = settlesTo(true);
                         QMetaObject::invokeMethod(orgCol, "closePopovers");
-                        QCoreApplication::processEvents();
-                        bool const pickerClosedFalse = !curWebView->overlayCovered();
+                        bool const pickerClosedFalse = settlesTo(false);
+                        if (!(steadyFalse && steadyWaylandFalse && pickerTrue && pickerClosedFalse)) {
+                            std::cerr << "RAV-47 §6.2 #4 detail: steadyFalse=" << steadyFalse
+                                      << " steadyWaylandFalse=" << steadyWaylandFalse
+                                      << " pickerTrue=" << pickerTrue
+                                      << " pickerClosedFalse=" << pickerClosedFalse << '\n';
+                        }
                         overlayOk = steadyFalse && steadyWaylandFalse && pickerTrue && pickerClosedFalse;
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
                         curWebView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));

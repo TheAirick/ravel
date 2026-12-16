@@ -2261,6 +2261,11 @@ int main(int argc, char* argv[])
         }
 
         QTimer renderTimeout;
+        // RAV-58 bug 7: the first displayed frame after "loaded" can still be the page's blank
+        // background. --render-check waits (bounded) for a frame with content before judging it.
+        QTimer contentPollTimer;
+        QElapsedTimer contentWait;
+        constexpr int contentWaitLimitMs = 5000;
         QTimer htmlFsPollTimer;
         QTimer verifyPeekPollTimer;
         std::thread verifyPeekClientThread;
@@ -2340,14 +2345,34 @@ int main(int argc, char* argv[])
 
                 bool const expectVariance = renderCheckUrl != QStringLiteral("about:blank");
                 bool const isQtDmaBuf = webView->presentationMode() == QStringLiteral("qt-dmabuf");
-                if (frame.isNull() || (expectVariance && !hasVariance)) {
+                bool const hasContent = !frame.isNull() && (!expectVariance || hasVariance);
+                if (!hasContent) {
+                    // Not painted yet: look again every 50 ms (and ask for a new frame), up to 5 s.
+                    if (!contentWait.isValid()) {
+                        contentWait.start();
+                        renderTimeout.stop();
+                        QObject::connect(&contentPollTimer, &QTimer::timeout, &app, [&]() { finishRenderCheck(); });
+                        contentPollTimer.start(50);
+                    }
+                    if (contentWait.elapsed() < contentWaitLimitMs) {
+                        webView->update();
+                        rootWindow->update();
+                        return;
+                    }
+                }
+                completed = true;
+                contentPollTimer.stop();
+                renderTimeout.stop();
+                htmlFsPollTimer.stop();
+                if (!hasContent) {
                     std::cerr << "ravel-shell: render-check failed (presentationMode="
                               << webView->presentationMode().toStdString()
                               << ", frameNull=" << (frame.isNull() ? "true" : "false")
                               << ", frameSize=" << frame.width() << "x" << frame.height()
                               << ", hasVariance=" << (hasVariance ? "true" : "false")
                               << ", corner=#"
-                              << std::hex << (corner & 0xFFFFFFu) << std::dec << ")\n";
+                              << std::hex << (corner & 0xFFFFFFu) << std::dec
+                              << ", waitedForContentMs=" << contentWait.elapsed() << ")\n";
                     QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                     return;
                 }
@@ -2424,8 +2449,10 @@ int main(int argc, char* argv[])
                 }
                 std::cout << ", frame=" << lastWidth << "x" << lastHeight
                           << ", corner=#" << std::hex << (corner & 0xFFFFFFu) << std::dec
-                          << ", nonUniform=" << (hasVariance ? "true" : "false")
-                          << ", title=\"" << webView->title().toStdString() << "\")\n"
+                          << ", nonUniform=" << (hasVariance ? "true" : "false");
+                if (contentWait.isValid())
+                    std::cout << ", waitedForContentMs=" << contentWait.elapsed();
+                std::cout << ", title=\"" << webView->title().toStdString() << "\")\n"
                           << std::flush;
                 if (verifyMediaMpris) {
                     // Prove live Qt 6 main-window close lifecycle after a PiP cycle: closing Main.qml

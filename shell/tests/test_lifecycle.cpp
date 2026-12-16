@@ -19,7 +19,9 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <algorithm>
 #include <array>
+#include <functional>
 #include <cmath>
 #include <iostream>
 #include <mutex>
@@ -2365,9 +2367,43 @@ void testSandboxedSpaceSavesNoResumePoint()
     m.currentTime = 312.0;
     snap.media.append(m);
     expect(tabs.discardTabWithSnapshot(tab, snap), QStringLiteral("the private tab unloads with a snapshot"));
-    QByteArray const bytes = QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact);
-    expect(!bytes.contains("\"resume\"") && !bytes.contains("312"),
-        QStringLiteral("a tab in a sandboxed Space saves no resume point in session.json"));
+    // Look at the saved fields themselves, not the raw text: the text also holds timestamps and
+    // ids, and any of them can contain the digits 312 (RAV-58 bug 3: epoch ...399312 failed this).
+    // No object anywhere may carry a "resume" key (or the string "resume"), and no number anywhere
+    // may be the media position (312 s) or the scroll offset (1800) of the snapshot.
+    QStringList leaks;
+    std::function<void(QJsonValue const&, QString const&)> walk = [&](QJsonValue const& v, QString const& at) {
+        if (v.isObject()) {
+            QJsonObject const o = v.toObject();
+            for (auto it = o.begin(); it != o.end(); ++it) {
+                if (it.key() == QStringLiteral("resume"))
+                    leaks.append(at + QStringLiteral(".resume"));
+                walk(it.value(), at + QLatin1Char('.') + it.key());
+            }
+        } else if (v.isArray()) {
+            QJsonArray const a = v.toArray();
+            for (qsizetype i = 0; i < a.size(); ++i)
+                walk(a.at(i), at + QStringLiteral("[%1]").arg(i));
+        } else if (v.isDouble() && (v.toDouble() == 312.0 || v.toDouble() == 1800.0)) {
+            leaks.append(at + QStringLiteral(" = ") + QString::number(v.toDouble()));
+        } else if (v.isString() && v.toString() == QStringLiteral("resume")) {
+            leaks.append(at + QStringLiteral(" = \"resume\""));
+        }
+    };
+    walk(QJsonValue(tabs.serializeSessionToJson()), QStringLiteral("session"));
+    expect(leaks.isEmpty(),
+        QStringLiteral("a tab in a sandboxed Space saves no resume point in session.json")
+            + (leaks.isEmpty() ? QString() : QStringLiteral(" (found ") + leaks.join(QStringLiteral(", ")) + QLatin1Char(')')));
+
+    // Control: the same tab in a shared Space does save its resume point, and the walk finds it.
+    cfg.setSpaceLoginsMode(ws, QStringLiteral("shared"));
+    leaks.clear();
+    walk(QJsonValue(tabs.serializeSessionToJson()), QStringLiteral("session"));
+    bool const foundResume = std::any_of(leaks.cbegin(), leaks.cend(), [](QString const& l) { return l.endsWith(QStringLiteral(".resume")); });
+    bool const foundTime = std::any_of(leaks.cbegin(), leaks.cend(), [](QString const& l) { return l.endsWith(QStringLiteral(" = 312")); });
+    expect(!tabs.isWorkspaceSandboxed(ws) && foundResume && foundTime,
+        QStringLiteral("control: the same tab in a shared Space saves a resume point the check above would catch (found ")
+            + leaks.join(QStringLiteral(", ")) + QLatin1Char(')'));
 }
 
 // Review of RAV-48 step 3: one-time codes, PINs, card and bank fields are never captured, and
