@@ -12,7 +12,10 @@
 #   2. src_hash: `nix flake prefetch github:LadybirdBrowser/ladybird/<rev>` (the same tarball and
 #      NAR hash that fetchFromGitHub checks);
 #   3. commit_date from the GitHub API (gh, else curl);
-#   4. cargo_deps_hash: builds the Cargo vendor directory (.#ladybird-engine.cargoDeps, a download,
+#   4. cache_files: what upstream's CMake downloads at configure time (top-level download_file()
+#      calls in Meta/CMake/*.cmake, e.g. the Noto color emoji font) with URL and SHA-256, so
+#      flake.nix can fetch them ahead of the sandbox;
+#   5. cargo_deps_hash: builds the Cargo vendor directory (.#ladybird-engine.cargoDeps, a download,
 #      no compiling) once with a placeholder hash and takes the real one from the mismatch, then
 #      builds it again to check. It runs under runic-build-slot when that exists.
 # Exits 0 when the pin was written (or already matched), 3 on a network/Nix problem, 2 on usage.
@@ -68,13 +71,19 @@ main() {
     return 0
   fi
 
+  # Files upstream's CMake downloads at configure time, for flake.nix to fetch ahead of the sandbox.
+  local cache_files
+  cache_files=$(python3 "$root/scripts/lib/ladybird_nightly.py" cache-files "$store") \
+    || { echo "update-ladybird-pin: could not read the configure-time downloads of $sha" >&2; return 3; }
+
   write_pin() { # cargo-hash
-    python3 - "$pin" "$sha" "$date" "$src_hash" "$1" <<'EOF'
+    python3 - "$pin" "$sha" "$date" "$src_hash" "$1" "$cache_files" <<'EOF'
 import json, sys
-path, sha, date, src, cargo = sys.argv[1:]
+path, sha, date, src, cargo, cache = sys.argv[1:]
 d = json.load(open(path))
 d.update(strategy="override", rev=sha, commit_date=date, version="0-unstable-" + date[:10],
          src_hash=src, cargo_deps_hash=cargo)
+d["cache_files"] = json.loads(cache)
 open(path, "w").write(json.dumps(d, indent=2) + "\n")
 EOF
   }

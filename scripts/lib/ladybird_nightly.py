@@ -133,6 +133,37 @@ def header_problems(fields: dict) -> list[str]:
     return ["missing %s:" % m for m in missing]
 
 
+# ---- files upstream downloads while configuring -------------------------------------------------
+
+_SET = re.compile(r'^set\(\s*([A-Za-z0-9_]+)\s+"([^"]*)"\s*\)', re.M)
+_DOWNLOAD = re.compile(r'^download_file\(\s*"([^"]+)"\s+"([^"]+)"\s+SHA256\s+"([0-9a-f]{64})"\s*\)', re.M)
+
+
+def cache_files(cmake_files: dict) -> list[dict]:
+    """Files Ladybird's CMake downloads into LADYBIRD_CACHE_DIR at configure time, which the Nix
+    sandbox can't fetch: [{"path", "url", "sha256"}], path relative to the cache directory.
+
+    cmake_files: {name: text} of Meta/CMake/*.cmake. Only top-level (unindented) download_file()
+    calls with a SHA256 are taken (the conditional ones inside if()/function() blocks, such as the
+    HSTS list that nixpkgs already provides, are not); ${var} is expanded from the same file's
+    set() lines.
+    """
+    out = []
+    for name in sorted(cmake_files):
+        text = cmake_files[name]
+        env = {}
+        for m in _SET.finditer(text):
+            env[m.group(1)] = re.sub(r"\$\{([A-Za-z0-9_]+)\}", lambda v: env.get(v.group(1), v.group(0)), m.group(2))
+        for m in _DOWNLOAD.finditer(text):
+            url, dest = (re.sub(r"\$\{([A-Za-z0-9_]+)\}", lambda v: env.get(v.group(1), v.group(0)), x)
+                         for x in (m.group(1), m.group(2)))
+            prefix = "${LADYBIRD_CACHE_DIR}/"
+            if not dest.startswith(prefix) or "${" in url or "${" in dest[len(prefix):]:
+                continue
+            out.append({"path": dest[len(prefix):], "url": url, "sha256": m.group(3)})
+    return out
+
+
 # ---- upstream changes ---------------------------------------------------------------------------
 
 AREAS = [
@@ -521,7 +552,13 @@ def main(argv: list[str]) -> int:
     s = sub.add_parser("report"); s.add_argument("facts"); s.add_argument("--md", required=True)
     s.add_argument("--json", required=True); s.add_argument("--fragment")
     s = sub.add_parser("assemble"); s.add_argument("run_dir"); s.add_argument("--out", required=True)
+    s = sub.add_parser("cache-files"); s.add_argument("source")
     a = ap.parse_args(argv)
+
+    if a.cmd == "cache-files":
+        files = {p.name: p.read_text(errors="replace") for p in sorted(Path(a.source, "Meta", "CMake").glob("*.cmake"))}
+        print(json.dumps(cache_files(files)))
+        return 0
 
     if a.cmd == "assemble":
         f = assemble(Path(a.run_dir))

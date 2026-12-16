@@ -137,9 +137,28 @@
                       --replace-fail "\''${CMAKE_INSTALL_LIBDIR}" "lib"
                   '';
 
-                  preConfigure = (prev.preConfigure or "") + ''
-                    cmakeFlagsArray+=("-DPDFJS_DIR=$PWD/pdfjs")
-                  '';
+                  # RAV-59: files upstream's CMake downloads at configure time (since Dec 2026 the
+                  # Noto color emoji font) can't be fetched inside the sandbox. pins/ladybird.json
+                  # lists them (scripts/update-ladybird-pin.sh reads Meta/CMake/*.cmake), and they
+                  # go into the cache directory nixpkgs points LADYBIRD_CACHE_DIR at.
+                  preConfigure =
+                    (prev.preConfigure or "")
+                    + ''
+                      cmakeFlagsArray+=("-DPDFJS_DIR=$PWD/pdfjs")
+                    ''
+                    + pkgs.lib.concatMapStrings (
+                      f:
+                      let
+                        file = pkgs.fetchurl {
+                          inherit (f) url sha256;
+                          name = builtins.baseNameOf f.path;
+                        };
+                      in
+                      ''
+                        mkdir -p "build/Caches/$(dirname ${pkgs.lib.escapeShellArg f.path})"
+                        cp ${file} build/Caches/${pkgs.lib.escapeShellArg f.path}
+                      ''
+                    ) (ladybirdPin.cache_files or [ ]);
 
                   nativeBuildInputs =
                     (prev.nativeBuildInputs or [ ])

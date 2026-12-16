@@ -191,6 +191,34 @@ class Tables(unittest.TestCase):
         self.assertEqual(ln.compare(base, new)["regressions"], [])
 
 
+class CacheFiles(unittest.TestCase):
+    NOTO = """include(${CMAKE_CURRENT_LIST_DIR}/utils.cmake)
+
+set(noto_emoji_revision "8998f5dd683424a73e2314a8c1f1e359c19e8742")
+set(noto_emoji_url "https://raw.githubusercontent.com/googlefonts/noto-emoji/${noto_emoji_revision}/fonts")
+set(noto_emoji_dir "${LADYBIRD_CACHE_DIR}/NotoEmoji/${noto_emoji_revision}")
+set(NOTO_EMOJI_FONT "${noto_emoji_dir}/Noto-COLRv1.ttf")
+
+download_file("${noto_emoji_url}/Noto-COLRv1.ttf" "${NOTO_EMOJI_FONT}" SHA256 "%s")
+""" % ("0a" * 32)
+    HSTS = """if (ENABLE_NETWORK_DOWNLOADS)
+    download_file("${HSTS_PRELOAD_DATA_URL}" "${HSTS_PRELOAD_DATA_PATH}")
+endif()
+"""
+
+    def test_noto(self):
+        files = ln.cache_files({"noto_emoji.cmake": self.NOTO, "hsts_preload.cmake": self.HSTS})
+        self.assertEqual(files, [{
+            "path": "NotoEmoji/8998f5dd683424a73e2314a8c1f1e359c19e8742/Noto-COLRv1.ttf",
+            "url": "https://raw.githubusercontent.com/googlefonts/noto-emoji/"
+                   "8998f5dd683424a73e2314a8c1f1e359c19e8742/fonts/Noto-COLRv1.ttf",
+            "sha256": "0a" * 32}])
+
+    def test_unresolved_or_conditional_are_left_out(self):
+        text = 'download_file("${SOMEWHERE}/x" "${LADYBIRD_CACHE_DIR}/x" SHA256 "%s")\n' % ("1b" * 32)
+        self.assertEqual(ln.cache_files({"a.cmake": text, "b.cmake": self.HSTS}), [])
+
+
 class Areas(unittest.TestCase):
     def test_area_of(self):
         cases = {
