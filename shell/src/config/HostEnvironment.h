@@ -30,6 +30,7 @@
 #    include <fcntl.h>
 #endif
 
+#include <sys/resource.h>
 #include <unistd.h>
 #include <vector>
 
@@ -120,6 +121,44 @@ private:
     std::vector<char*> m_pointers;
 };
 
+// RAV-48 review: Ravel raises its own soft open-file limit to the hard limit (RAV-56, up to about a
+// million). A program it starts must get the limit it would have had: programs that use select()
+// break on descriptors above 1023, and some close every possible descriptor before they exec.
+// main() records the soft limit it found (0 = it changed nothing).
+inline rlim_t& originalFileLimit()
+{
+    static rlim_t soft = 0;
+    return soft;
+}
+
+inline void rememberOriginalFileLimit(quint64 soft)
+{
+    originalFileLimit() = static_cast<rlim_t>(soft);
+}
+
+// In a child between fork and exec (QProcess's child process modifier): system calls only.
+inline void restoreFileLimitInChild() noexcept
+{
+    rlim_t const soft = originalFileLimit();
+    struct rlimit lim {};
+    if (soft == 0 || ::getrlimit(RLIMIT_NOFILE, &lim) != 0 || lim.rlim_cur <= soft)
+        return;
+    lim.rlim_cur = soft;
+    ::setrlimit(RLIMIT_NOFILE, &lim);
+}
+
+// For a posix_spawn()ed host program (posix_spawn has no limit attribute): lowers its soft limit
+// right after the spawn returns, microseconds after it started.
+inline void restoreFileLimitOf(pid_t pid)
+{
+    rlim_t const soft = originalFileLimit();
+    struct rlimit lim {};
+    if (soft == 0 || pid <= 1 || ::prlimit(pid, RLIMIT_NOFILE, nullptr, &lim) != 0 || lim.rlim_cur <= soft)
+        return;
+    lim.rlim_cur = soft;
+    ::prlimit(pid, RLIMIT_NOFILE, &lim, nullptr);
+}
+
 // Tests only: put this process's own variables back and forget them.
 inline void resetForTesting()
 {
@@ -133,16 +172,17 @@ inline void resetForTesting()
 }
 
 // QProcess::startDetached(program, args, workDir) with the host environment.
+// The child gets the user's open-file limit back (restoreFileLimitInChild).
 inline bool startDetached(QString const& program, QStringList const& args, QString const& workDir = QString())
 {
-    if (!changed())
-        return QProcess::startDetached(program, args, workDir);
     QProcess proc;
     proc.setProgram(program);
     proc.setArguments(args);
     if (!workDir.isEmpty())
         proc.setWorkingDirectory(workDir);
-    proc.setProcessEnvironment(forHostPrograms());
+    if (changed())
+        proc.setProcessEnvironment(forHostPrograms());
+    proc.setChildProcessModifier(restoreFileLimitInChild);
     return proc.startDetached();
 }
 

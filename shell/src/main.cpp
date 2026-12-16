@@ -1231,6 +1231,8 @@ int main(int argc, char* argv[])
     {
         auto const fdLimit = Ravel::OpenFileLimit::raiseSoftToHard();
         if (fdLimit.changed)
+            Ravel::HostEnvironment::rememberOriginalFileLimit(fdLimit.softBefore); // for programs Ravel starts
+        if (fdLimit.changed)
             std::cerr << "ravel-shell: open file limit raised from " << fdLimit.softBefore << " to " << fdLimit.softAfter << "\n";
         else if (fdLimit.error != 0)
             std::cerr << "ravel-shell: could not raise the open file limit (" << std::strerror(fdLimit.error) << "); it stays at " << fdLimit.softAfter << "\n";
