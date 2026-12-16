@@ -1,0 +1,29 @@
+# dry run 4 (soft RLIMIT_NOFILE 1024, the systemd default): ravel-shell log excerpts
+# first fd failures:
+Landlock ABI 2 does not restrict file truncation. Linux 6.2 or later is needed for that.
+Landlock ABI 2 does not restrict file truncation. Linux 6.2 or later is needed for that.
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render ]: socketpair: Too many open files (errno=24)
+Unable to obtain a page to populate the navigation's document: socketpair: Too many open files (errno=24)
+Landlock ABI 2 does not restrict file truncation. Linux 6.2 or later is needed for that.
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render ]: Too many open files (errno=24)
+Unable to obtain a page to populate the navigation's document: Too many open files (errno=24)
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render ]: pipe2: Too many open files (errno=24)
+# ...
+# the end (shell exits with signal 4):
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render ]: socketpair: Too many open files (errno=24)
+Unable to create spare web content client: socketpair: Too many open files (errno=24)
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-net, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-net, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-net ]: socketpair: Too many open files (errno=24)
+ravel-shell: failed to load default Ladybird system theme: 
+ravel-shell: failed to initialize Ladybird page view: fcntl
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render ]: Too many open files (errno=24)
+Unable to create spare web content client: Too many open files (errno=24)
+ravel-shell: failed to initialize Ladybird page view: fcntl
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render ]: Too many open files (errno=24)
+Unable to create spare web content client: Too many open files (errno=24)
+Could not launch any of [ /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/bin/ladybird-render, /nix/store/x5bra3i2s1l8wb7nrf6jdf3iv1kk4d3r-ladybird-wrapped-0-unstable-2026-12-12/libexec/ladybird-render ]: socketpair: Too many open files (errno=24)
+ravel-shell: failed to initialize Ladybird page view: socketpair
+Unable to create spare web content client: socketpair: Too many open files (errno=24)
+ravel-shell: failed to save session (failed to open temp session file: Too many open files)
+UNEXPECTED ERROR: dup: Too many open files (errno=24) at /build/source/build/Services/WebContent/WebContentServerEndpoint.cpp:16863
+Stack trace (most recent call first):
+<empty trace>

@@ -1,0 +1,1070 @@
+{
+  "per_state_all": {
+    "active": {
+      "n": 380,
+      "private_median": 88.84,
+      "private_p90": 131.02,
+      "private_max": 1826.63,
+      "pss_median": 90.83,
+      "swap_median": 0.0
+    },
+    "awake": {
+      "n": 577,
+      "private_median": 458.44,
+      "private_p90": 695.2900000000001,
+      "private_max": 3057.02,
+      "pss_median": 465.35,
+      "swap_median": 11.1
+    },
+    "doze": {
+      "n": 1116,
+      "private_median": 45.815,
+      "private_p90": 164.29,
+      "private_max": 247.13,
+      "pss_median": 48.935,
+      "swap_median": 105.36
+    },
+    "frozen": {
+      "n": 2661,
+      "private_median": 67.49,
+      "private_p90": 1468.47,
+      "private_max": 3220.36,
+      "pss_median": 70.51,
+      "swap_median": 93.35
+    },
+    "unloaded": {
+      "n": 11626,
+      "private_median": 0.0,
+      "private_p90": 0.0,
+      "private_max": 368.57,
+      "pss_median": 0.0,
+      "swap_median": 0.0
+    }
+  },
+  "per_state_steady": {
+    "active": {
+      "n": 76,
+      "private_median": 116.785,
+      "private_p90": 117.0,
+      "private_max": 1725.66,
+      "pss_median": 121.025,
+      "swap_median": 0.0
+    },
+    "awake": {
+      "n": 114,
+      "private_median": 588.75,
+      "private_p90": 695.365,
+      "private_max": 1685.88,
+      "pss_median": 598.355,
+      "swap_median": 10.8
+    },
+    "doze": {
+      "n": 219,
+      "private_median": 40.41,
+      "private_p90": 106.18,
+      "private_max": 114.66,
+      "pss_median": 43.54,
+      "swap_median": 136.4
+    },
+    "frozen": {
+      "n": 403,
+      "private_median": 51.58,
+      "private_p90": 1442.7,
+      "private_max": 1687.05,
+      "pss_median": 55.28,
+      "swap_median": 125.29
+    },
+    "unloaded": {
+      "n": 2524,
+      "private_median": 0.0,
+      "private_p90": 0.0,
+      "private_max": 0.0,
+      "pss_median": 0.0,
+      "swap_median": 0.0
+    }
+  },
+  "last_sample_tabs": [
+    {
+      "tab": "19",
+      "title": "Probe: scroll",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "active",
+      "private_mb": "63.55",
+      "pss_mb": "67.15",
+      "swap_mb": "10.63",
+      "procs": "1"
+    },
+    {
+      "tab": "28",
+      "title": "GitHub Status (always awake)",
+      "kind": "today",
+      "level": "always-awake",
+      "state": "awake",
+      "private_mb": "663.16",
+      "pss_mb": "670.77",
+      "swap_mb": "10.02",
+      "procs": "2"
+    },
+    {
+      "tab": "6",
+      "title": "GNU (home)",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "awake",
+      "private_mb": "116.81",
+      "pss_mb": "120.87",
+      "swap_mb": "0.0",
+      "procs": "1"
+    },
+    {
+      "tab": "14",
+      "title": "Lightning map (live)",
+      "kind": "pinned",
+      "level": "doze",
+      "state": "doze",
+      "private_mb": "106.18",
+      "pss_mb": "112.33",
+      "swap_mb": "140.28",
+      "procs": "3"
+    },
+    {
+      "tab": "4",
+      "title": "Element (chat, doze)",
+      "kind": "essential",
+      "level": "doze",
+      "state": "doze",
+      "private_mb": "40.54",
+      "pss_mb": "43.7",
+      "swap_mb": "138.09",
+      "procs": "1"
+    },
+    {
+      "tab": "13",
+      "title": "Wikimedia live edits",
+      "kind": "pinned",
+      "level": "doze",
+      "state": "doze",
+      "private_mb": "31.87",
+      "pss_mb": "34.11",
+      "swap_mb": "69.14",
+      "procs": "1"
+    },
+    {
+      "tab": "39",
+      "title": "Stack Overflow",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "frozen",
+      "private_mb": "1442.7",
+      "pss_mb": "1489.32",
+      "swap_mb": "464.66",
+      "procs": "27"
+    },
+    {
+      "tab": "2",
+      "title": "GitHub: Ladybird",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "131.38",
+      "pss_mb": "135.05",
+      "swap_mb": "125.3",
+      "procs": "1"
+    },
+    {
+      "tab": "10",
+      "title": "Linux kernel",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "frozen",
+      "private_mb": "66.15",
+      "pss_mb": "70.15",
+      "swap_mb": "214.59",
+      "procs": "1"
+    },
+    {
+      "tab": "5",
+      "title": "Probe: essential scroll",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "34.3",
+      "pss_mb": "36.33",
+      "swap_mb": "30.59",
+      "procs": "1"
+    },
+    {
+      "tab": "3",
+      "title": "Hacker News",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "4.3",
+      "pss_mb": "6.18",
+      "swap_mb": "61.04",
+      "procs": "1"
+    },
+    {
+      "tab": "1",
+      "title": "Wikipedia",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "18",
+      "title": "YouTube (paused)",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "29",
+      "title": "Probe: paused video",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "9",
+      "title": "Probe: playing video",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "42",
+      "title": "Ravel \u2014 Start",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "12",
+      "title": "cgroups",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "32",
+      "title": "Nature",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "15",
+      "title": "AP News",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "36",
+      "title": "NPR",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "44",
+      "title": "Ravel \u2014 Start",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "43",
+      "title": "Ravel \u2014 Start",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "40",
+      "title": "Ars Technica",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "31",
+      "title": "OpenStreetMap",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "41",
+      "title": "Ravel \u2014 Start",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "38",
+      "title": "web.dev",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "37",
+      "title": "docs.rs tokio",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "35",
+      "title": "The Verge",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "34",
+      "title": "LWN",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "33",
+      "title": "zram",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "30",
+      "title": "arXiv cs.OS",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "17",
+      "title": "r/linux",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "27",
+      "title": "Photopea",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "16",
+      "title": "CNN Lite",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "26",
+      "title": "TodoMVC React",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "25",
+      "title": "Excalidraw",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "11",
+      "title": "The Guardian",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "8",
+      "title": "YouTube (playing)",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "24",
+      "title": "cgroup v2 docs",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "23",
+      "title": "Python asyncio",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "7",
+      "title": "BBC News",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "22",
+      "title": "Rust std",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "21",
+      "title": "MDN JavaScript",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "20",
+      "title": "Ladybird issues",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    }
+  ],
+  "browser": {
+    "total_pss_mb": {
+      "min": 3409.86,
+      "median": 4954.205,
+      "max": 18334.61,
+      "slope_h": -2041.431930517087,
+      "settled_slope_h": -1145.6083621525322,
+      "settled_ci95_h": 417.7738758854622,
+      "settled_n_eff": 18.942451411695068,
+      "settled_r1": 0.8944541035077029,
+      "settled_upper95_h": -727.83448626707,
+      "settled_first10_median": 6964.33,
+      "settled_last10_median": 3949.695
+    },
+    "total_private_mb": {
+      "min": 3253.2,
+      "median": 4792.9349999999995,
+      "max": 18037.26,
+      "slope_h": -2031.57949851672,
+      "settled_slope_h": -1140.861612460519,
+      "settled_ci95_h": 415.60855558096966,
+      "settled_n_eff": 18.894785972145954,
+      "settled_r1": 0.8947057092458713,
+      "settled_upper95_h": -725.2530568795493,
+      "settled_first10_median": 6795.83,
+      "settled_last10_median": 3779.8500000000004
+    },
+    "total_swap_mb": {
+      "min": 1116.17,
+      "median": 1566.305,
+      "max": 3848.93,
+      "slope_h": -76.70191519769236,
+      "settled_slope_h": -28.704740596677254,
+      "settled_ci95_h": 147.55822401543924,
+      "settled_n_eff": 14.251059040643527,
+      "settled_r1": 0.9195426030384373,
+      "settled_upper95_h": 118.85348341876198,
+      "settled_first10_median": 1210.91,
+      "settled_last10_median": 1479.445
+    },
+    "tabs_private_mb": {
+      "min": 2342.24,
+      "median": 3813.295,
+      "max": 14718.61,
+      "slope_h": -1708.6970448767504,
+      "settled_slope_h": -957.485686371193,
+      "settled_ci95_h": 364.5627133058055,
+      "settled_n_eff": 17.919721896088927,
+      "settled_r1": 0.8998673680167232,
+      "settled_upper95_h": -592.9229730653874,
+      "settled_first10_median": 5207.049999999999,
+      "settled_last10_median": 2785.25
+    },
+    "shell_pss_mb": {
+      "min": 320.83,
+      "median": 348.84,
+      "max": 478.17,
+      "slope_h": -22.83186197892462,
+      "settled_slope_h": -16.172260965009364,
+      "settled_ci95_h": 14.146645620284092,
+      "settled_n_eff": 13.15960695154365,
+      "settled_r1": 0.9254750164372606,
+      "settled_upper95_h": -2.0256153447252725,
+      "settled_first10_median": 421.09,
+      "settled_last10_median": 331.85
+    },
+    "network_pss_mb": {
+      "min": 141.1,
+      "median": 219.53,
+      "max": 929.43,
+      "slope_h": -122.7381190495196,
+      "settled_slope_h": -67.62533235836051,
+      "settled_ci95_h": 36.836851836689334,
+      "settled_n_eff": 9.881804899438311,
+      "settled_r1": 0.9435134679136659,
+      "settled_upper95_h": -30.788480521671175,
+      "settled_first10_median": 356.44,
+      "settled_last10_median": 170.2
+    },
+    "image_pss_mb": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 333.29,
+      "slope_h": -28.00304874541703,
+      "settled_slope_h": -6.1710108218929225,
+      "settled_ci95_h": 3.096708197282257,
+      "settled_n_eff": 237.37610553584986,
+      "settled_r1": 0.17774184535902676,
+      "settled_upper95_h": -3.0743026246106653,
+      "settled_first10_median": 29.65,
+      "settled_last10_median": 0.0
+    },
+    "gpu_pss_mb": {
+      "min": 231.17,
+      "median": 303.45500000000004,
+      "max": 401.48,
+      "slope_h": -6.009890358622544,
+      "settled_slope_h": -1.428872914125554,
+      "settled_ci95_h": 17.109239967467904,
+      "settled_n_eff": 14.319034414209689,
+      "settled_r1": 0.9191743427621204,
+      "settled_upper95_h": 15.68036705334235,
+      "settled_first10_median": 313.83,
+      "settled_last10_median": 280.22
+    },
+    "unscoped_renderer_pss_mb": {
+      "min": 82.28,
+      "median": 95.835,
+      "max": 1965.28,
+      "slope_h": -36.37095425285421,
+      "settled_slope_h": -2.7784081177172815,
+      "settled_ci95_h": 8.699522080882995,
+      "settled_n_eff": 161.31527550434114,
+      "settled_r1": 0.35643183686333046,
+      "settled_upper95_h": 5.921113963165713,
+      "settled_first10_median": 135.2,
+      "settled_last10_median": 91.925
+    },
+    "media_pss_mb": {
+      "min": 34.22,
+      "median": 194.08,
+      "max": 654.39,
+      "slope_h": -110.96527175250158,
+      "settled_slope_h": -88.06566912089103,
+      "settled_ci95_h": 58.2302915075255,
+      "settled_n_eff": 14.25449574813732,
+      "settled_r1": 0.9195239810970711,
+      "settled_upper95_h": -29.83537761336553,
+      "settled_first10_median": 389.98,
+      "settled_last10_median": 198.56
+    },
+    "media_unscoped": {
+      "min": 5.0,
+      "median": 10.0,
+      "max": 31.0,
+      "slope_h": -3.2661736613571826,
+      "settled_slope_h": -2.069706485350219,
+      "settled_ci95_h": 1.549448689394291,
+      "settled_n_eff": 13.263951566542966,
+      "settled_r1": 0.9249062832042488,
+      "settled_upper95_h": -0.5202577959559282,
+      "settled_first10_median": 12.0,
+      "settled_last10_median": 10.0
+    },
+    "renderer_anon_mb": {
+      "min": 2422.12,
+      "median": 3884.8050000000003,
+      "max": 15376.64,
+      "slope_h": -1740.7072324819278,
+      "settled_slope_h": -960.9460023417665,
+      "settled_ci95_h": 359.28804444982893,
+      "settled_n_eff": 18.98474090409799,
+      "settled_r1": 0.8942309310625004,
+      "settled_upper95_h": -601.6579578919376,
+      "settled_first10_median": 5330.995,
+      "settled_last10_median": 2863.9049999999997
+    },
+    "scopes_anon_mb": {
+      "min": 179.6,
+      "median": 503.15,
+      "max": 3581.8,
+      "slope_h": -55.90048145106706,
+      "settled_slope_h": 72.62496775109494,
+      "settled_ci95_h": 86.04118046246491,
+      "settled_n_eff": 34.621691155605795,
+      "settled_r1": 0.8151645141059114,
+      "settled_upper95_h": 158.66614821355984,
+      "settled_first10_median": 449.5,
+      "settled_last10_median": 643.8
+    },
+    "shell_cg_anon_mb": {
+      "min": 2751.1,
+      "median": 4349.0,
+      "max": 13807.8,
+      "slope_h": -1882.8969497893447,
+      "settled_slope_h": -1146.9923314011976,
+      "settled_ci95_h": 388.3304444402777,
+      "settled_n_eff": 14.870868357218232,
+      "settled_r1": 0.9161899739696356,
+      "settled_upper95_h": -758.6618869609199,
+      "settled_first10_median": 5940.2,
+      "settled_last10_median": 2986.45
+    },
+    "procs": {
+      "min": 58.0,
+      "median": 94.0,
+      "max": 300.0,
+      "slope_h": -34.3602671107578,
+      "settled_slope_h": -21.210562069791976,
+      "settled_ci95_h": 7.961761717486408,
+      "settled_n_eff": 13.896475923409843,
+      "settled_r1": 0.9214658699996927,
+      "settled_upper95_h": -13.248800352305569,
+      "settled_first10_median": 105.0,
+      "settled_last10_median": 66.0
+    },
+    "threads": {
+      "min": 1151.0,
+      "median": 1775.0,
+      "max": 5285.0,
+      "slope_h": -655.0097088440255,
+      "settled_slope_h": -428.9241826333731,
+      "settled_ci95_h": 190.6810179092861,
+      "settled_n_eff": 10.73693878715943,
+      "settled_r1": 0.9387749757736523,
+      "settled_upper95_h": -238.243164724087,
+      "settled_first10_median": 2022.5,
+      "settled_last10_median": 1208.0
+    },
+    "cpu_pct": {
+      "min": 0.2,
+      "median": 1.0,
+      "max": 76.2,
+      "slope_h": -0.6594858325669991,
+      "settled_slope_h": -0.20717582026712017,
+      "settled_ci95_h": 0.8063975937865674,
+      "settled_n_eff": 286.5865492645494,
+      "settled_r1": 0.08524512822393684,
+      "settled_upper95_h": 0.5992217735194472,
+      "settled_first10_median": 2.0,
+      "settled_last10_median": 0.95
+    },
+    "shell_fds": {
+      "min": 530.0,
+      "median": 802.5,
+      "max": 2348.0,
+      "slope_h": -260.97821496795615,
+      "settled_slope_h": -164.30780644855975,
+      "settled_ci95_h": 65.14276438436002,
+      "settled_n_eff": 12.557366345865292,
+      "settled_r1": 0.9287641243975808,
+      "settled_upper95_h": -99.16504206419972,
+      "settled_first10_median": 887.5,
+      "settled_last10_median": 584.0
+    },
+    "shell_fd_pipe": {
+      "min": 240.0,
+      "median": 372.0,
+      "max": 1124.0,
+      "slope_h": -127.75970966412146,
+      "settled_slope_h": -80.45347837834949,
+      "settled_ci95_h": 32.10854861764141,
+      "settled_n_eff": 12.665568445172328,
+      "settled_r1": 0.9281723560311707,
+      "settled_upper95_h": -48.34492976070808,
+      "settled_first10_median": 414.0,
+      "settled_last10_median": 264.0
+    },
+    "shell_fd_socket": {
+      "min": 130.0,
+      "median": 197.5,
+      "max": 577.0,
+      "slope_h": -64.4332294180489,
+      "settled_slope_h": -40.40674074628165,
+      "settled_ci95_h": 16.34449588848861,
+      "settled_n_eff": 12.709177590218813,
+      "settled_r1": 0.9279339558043229,
+      "settled_upper95_h": -24.06224485779304,
+      "settled_first10_median": 218.0,
+      "settled_last10_median": 143.0
+    },
+    "shell_fd_deleted": {
+      "min": 91.0,
+      "median": 133.0,
+      "max": 448.0,
+      "slope_h": -42.940453370977565,
+      "settled_slope_h": -25.808149164734278,
+      "settled_ci95_h": 8.46354723324286,
+      "settled_n_eff": 16.4170793471599,
+      "settled_r1": 0.9078771456338139,
+      "settled_upper95_h": -17.344601931491418,
+      "settled_first10_median": 152.0,
+      "settled_last10_median": 106.0
+    },
+    "shell_fd_pidfd": {
+      "min": 38.0,
+      "median": 69.5,
+      "max": 184.0,
+      "slope_h": -25.70946073762721,
+      "settled_slope_h": -17.498217723234934,
+      "settled_ci95_h": 7.781324980963417,
+      "settled_n_eff": 10.32360570243437,
+      "settled_r1": 0.9410624603401504,
+      "settled_upper95_h": -9.716892742271517,
+      "settled_first10_median": 73.0,
+      "settled_last10_median": 40.0
+    },
+    "family_fds": {
+      "min": 3578.0,
+      "median": 5515.5,
+      "max": 17008.0,
+      "slope_h": -1960.0783049598317,
+      "settled_slope_h": -1207.5168877402257,
+      "settled_ci95_h": 505.70289852356257,
+      "settled_n_eff": 11.85073433384688,
+      "settled_r1": 0.932637717205373,
+      "settled_upper95_h": -701.8139892166631,
+      "settled_first10_median": 6136.5,
+      "settled_last10_median": 3885.0
+    },
+    "palette_rtt_ms": {
+      "min": 1.0,
+      "median": 1.4,
+      "max": 6.1,
+      "slope_h": 0.04873601326150019,
+      "settled_slope_h": -0.025978038686473498,
+      "settled_ci95_h": 0.184517128956019,
+      "settled_n_eff": 82.70935544650999,
+      "settled_r1": 0.6086703339738309,
+      "settled_upper95_h": 0.1585390902695455,
+      "settled_first10_median": 2.2,
+      "settled_last10_median": 1.3
+    }
+  },
+  "gpu_procs_max": 1.0,
+  "thaw": {
+    "wakes_of_frozen": 27,
+    "measured": 27,
+    "median_ms": 0.79,
+    "p95_ms": 16.92599999999999,
+    "max_ms": 45.85,
+    "under_50ms": 27
+  },
+  "resume": {
+    "probe_wakes": 27,
+    "unloaded_probe_wakes": 14,
+    "ok": 27,
+    "wrong": 0,
+    "unknown": 0
+  },
+  "reads": {
+    "count": 38,
+    "ok": 38,
+    "median_ms": 2052.5,
+    "peak_mb_max": 534.31,
+    "leftover_procs_max": 0,
+    "automation_tabs_after_max": 0
+  },
+  "churn": {
+    "agent_open_tab": {
+      "count": 11,
+      "ok": 0
+    },
+    "open_new_tab": {
+      "count": 4,
+      "ok": 4
+    },
+    "close_tab": {
+      "count": 18,
+      "ok": 0
+    },
+    "switch_space": {
+      "count": 6,
+      "ok": 6
+    },
+    "sleep_tab": {
+      "count": 5,
+      "ok": 5
+    }
+  },
+  "fuzz": {
+    "calls": 45,
+    "unexpected": 0
+  },
+  "problems": {
+    "shell_crash": 0,
+    "shell_hang": 0,
+    "palette_unresponsive": 0,
+    "freezer_unavailable": 0,
+    "unloaded_tab_has_processes": 0,
+    "sampler_error": 0,
+    "stale_scopes_after_crash": 0
+  },
+  "log_crash_lines": 0,
+  "shell_stopped": {
+    "run_s": 11808.7,
+    "wall": "2026-12-16T10:25:51",
+    "phase": "end",
+    "event": "shell_stopped",
+    "was_alive": true,
+    "rc": 0,
+    "stale_scopes": 0,
+    "stale_scope_procs": 0,
+    "stale_frozen": 0
+  },
+  "memory_guard": {
+    "load_waits": 0,
+    "soak_pauses": 0
+  },
+  "vm_sharing": {
+    "windows": 16,
+    "covered_min": 162.3,
+    "rows": [
+      [
+        "VM load average (1 min)",
+        "6.6",
+        "12.8",
+        324,
+        56
+      ],
+      [
+        "VM MemAvailable GB",
+        "20.8",
+        "21.0",
+        324,
+        56
+      ],
+      [
+        "CPU used by everything but the soak, % of one core",
+        "118",
+        "1582",
+        325,
+        48
+      ],
+      [
+        "Memory PSI some avg10 %, max",
+        "1.08",
+        "0.92",
+        325,
+        48
+      ],
+      [
+        "Memory PSI full avg10 %, max",
+        "0.70",
+        "0.92",
+        325,
+        48
+      ],
+      [
+        "CPU PSI some avg10 %",
+        "0.0",
+        "0.8",
+        325,
+        48
+      ],
+      [
+        "Browser CPU % of one core",
+        "1.0",
+        "1.1",
+        324,
+        56
+      ],
+      [
+        "Shell answer time ms",
+        "1.4",
+        "2.1",
+        324,
+        56
+      ],
+      [
+        "Shell answer time ms, p95",
+        "2.4",
+        "2.4",
+        324,
+        56
+      ],
+      [
+        "Thaw ms",
+        "0.77",
+        "1.26",
+        21,
+        6
+      ],
+      [
+        "Thaw ms, max",
+        "45.85",
+        "3.76",
+        21,
+        6
+      ],
+      [
+        "Wake command ms",
+        "5.9",
+        "8.1",
+        50,
+        8
+      ],
+      [
+        "Unloaded tab \u2192 renderer back ms",
+        "68",
+        "72",
+        20,
+        2
+      ],
+      [
+        "Agent read s",
+        "1.8",
+        "3.4",
+        34,
+        4
+      ]
+    ],
+    "psi_discards": 0,
+    "jumps": 23,
+    "jumps_in_windows": 22,
+    "unloads_in": 52,
+    "unloads_out": 8
+  }
+}
