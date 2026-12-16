@@ -321,6 +321,9 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def handle_error(self, request, client_address):
+        pass  # browsers drop connections all the time (resets, aborted loads): not interesting here
+
 
 class ProbeServer:
     def __init__(self, host="127.0.0.1", port=0):
