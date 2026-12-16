@@ -1,0 +1,126 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "mockup-problems.toml",
+      "ok": true,
+      "rules": 5,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "mockup-problems.toml",
+      "line": 18,
+      "message": "unknown key \"sleeep\" in rule \"Chat apps\", skipped. Did you mean \"sleep\"?",
+      "severity": "warning"
+    },
+    {
+      "file": "mockup-problems.toml",
+      "line": 29,
+      "message": "unload_after = \"90\" needs a unit, like \"90m\". That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "mockup-problems.toml",
+      "index": 1,
+      "label": "Chat stays reachable",
+      "later": [],
+      "line": 4,
+      "match": {
+        "host": [
+          "slack.com",
+          "discord.com",
+          "app.element.io"
+        ]
+      },
+      "name": "Chat stays reachable",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "mockup-problems.toml",
+      "index": 2,
+      "label": "YouTube watch pages",
+      "later": [],
+      "line": 9,
+      "match": {
+        "url": [
+          "https://www.youtube.com/watch*"
+        ]
+      },
+      "name": "YouTube watch pages",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "mockup-problems.toml",
+      "index": 3,
+      "label": "Chat apps",
+      "later": [],
+      "line": 14,
+      "match": {
+        "host": [
+          "*.slack.com"
+        ]
+      },
+      "name": "Chat apps",
+      "never_applies": [
+        {
+          "key": "sleep",
+          "winner": "Chat stays reachable",
+          "winner_file": "mockup-problems.toml",
+          "winner_line": 4
+        }
+      ]
+    },
+    {
+      "actions": {
+        "sleep": "unload",
+        "unload_after": "15m",
+        "unload_after_ms": 900000
+      },
+      "file": "mockup-problems.toml",
+      "index": 4,
+      "label": "Shopping goes quickly",
+      "later": [],
+      "line": 20,
+      "match": {
+        "folder": [
+          "Shopping"
+        ]
+      },
+      "name": "Shopping goes quickly",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "always-awake"
+      },
+      "file": "mockup-problems.toml",
+      "index": 5,
+      "label": "Wall dashboard",
+      "later": [],
+      "line": 26,
+      "match": {
+        "host": [
+          "grafana.example.internal"
+        ],
+        "space": [
+          "Work"
+        ]
+      },
+      "name": "Wall dashboard",
+      "never_applies": []
+    }
+  ]
+}

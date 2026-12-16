@@ -1,0 +1,6 @@
+# Tabs are fine in comments:	like this.
+[[rule]]	# and here
+host = [	# and in lists
+  "x.example",	# ok
+]
+sleep = "doze" # a CRLF line end after a comment is fine

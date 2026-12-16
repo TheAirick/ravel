@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 11,
+        "line": 1,
+        "message": "\"01\" isn't a valid whole number"
+      },
+      "file": "syntax-number.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

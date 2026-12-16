@@ -1,0 +1,12 @@
+{
+  "label": "run-A",
+  "minutes": 60.0,
+  "timers": {
+    "freeze_after": "1m",
+    "pinned_unload": "10m",
+    "today_unload": "5m"
+  },
+  "shell_starts": 1,
+  "home_tab": 6,
+  "ended": "2026-12-16T05:05:30"
+}

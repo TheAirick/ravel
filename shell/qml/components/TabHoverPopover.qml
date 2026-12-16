@@ -513,6 +513,12 @@ Popup {
         function onSampled() { hoverCard.meterMemory = TabMemorySampler.tabMemory(hoverCard.tabId) }
     }
 
+    // A saved rules.toml can change this tab's level or the rule named for it.
+    Connections {
+        target: hoverCard.visible ? RulesManager : null
+        function onRulesChanged() { hoverCard.refreshMeter() }
+    }
+
     Connections {
         target: hoverCard.visible ? hoverCard.tabManager : null
         ignoreUnknownSignals: true

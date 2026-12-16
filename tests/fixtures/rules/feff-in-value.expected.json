@@ -1,0 +1,39 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "feff-in-value.toml",
+      "ok": true,
+      "rules": 1,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "feff-in-value.toml",
+      "line": 6,
+      "message": "sleep = \"﻿doze\" isn't a level. Use always-awake, doze, freeze or unload. That setting was skipped; the rule still applies. Did you mean \"doze\"?",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {},
+      "file": "feff-in-value.toml",
+      "index": 1,
+      "label": "﻿Hidden mark",
+      "later": [],
+      "line": 2,
+      "match": {
+        "host": [
+          "feff.example"
+        ],
+        "space": [
+          "﻿Work"
+        ]
+      },
+      "name": "﻿Hidden mark",
+      "never_applies": []
+    }
+  ]
+}

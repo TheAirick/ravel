@@ -98,9 +98,12 @@ Item {
     readonly property int canvasAnimDuration: lastSidebarTransition === 6
         ? Motion.fullscreenMs
         : ((lastSidebarTransition === 1 || lastSidebarTransition === 8) ? Motion.sidebarCollapse : Motion.sidebarExpand)
+    // RAV-53 item 3: docked hide/show (1, 2) run on slideCurve, a strong ease-out with no tail.
     readonly property var canvasAnimCurve: lastSidebarTransition === 6
         ? Motion.emilEaseOut
-        : ((lastSidebarTransition === 1 || lastSidebarTransition === 8) ? Motion.easeInOutCurve : Motion.easeOutCurve)
+        : ((lastSidebarTransition === 1 || lastSidebarTransition === 2)
+            ? Motion.slideCurve
+            : (lastSidebarTransition === 8 ? Motion.easeInOutCurve : Motion.easeOutCurve))
     readonly property real liveCanvasX: host.webCanvas ? host.webCanvas.x : host.canvasTargetX
     readonly property real liveCanvasRight: host.webCanvas
         ? (host.webCanvas.x + host.webCanvas.width)
@@ -357,6 +360,7 @@ Item {
             return
         var sidebarAnimsRunning = sidebarXAnim.running || sidebarYAnim.running
             || sidebarHAnim.running || peekCardFadeAnim.running || peekShadowFadeAnim.running
+            || (sidebarContainer.fadeOnlyPeek && sidebarOpacityAnim.running)
         var anyCanvasRunning = host.externalCanvasAnimating
         if (!sidebarAnimsRunning && !anyCanvasRunning) {
             var hidePeek = !host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01)
@@ -532,7 +536,16 @@ Item {
         }
 
         host._transitionGuard = true
-        if (Motion.scale === 0.0) {
+        if (Motion.scale === 0.0 && Motion.fadesAllowed) {
+            // RAV-53 item 3, Reduced: no slide; the card fades in over 120 ms where it lands.
+            host.dockedAnimating = false
+            host.pinFromPeekAnimating = false
+            host.peekAnimating = false
+            host.peekSurfaceVisible = true
+            host.lastSidebarTransition = 3
+            host.peekAnimating = true
+            host.sidebarPeeking = true
+        } else if (Motion.scale === 0.0) {
             host.lastSidebarTransition = 0
             host.peekAnimating = false
             host.dockedAnimating = false
@@ -557,7 +570,7 @@ Item {
         }
         host._transitionGuard = false
 
-        if (Motion.scale > 0.0)
+        if (host.peekAnimating)
             Qt.callLater(host.settleAnimationsIfIdle)
 
         if (focusUrl && host.sidebarItem)
@@ -573,7 +586,7 @@ Item {
             return
         }
         host._transitionGuard = true
-        if (Motion.scale === 0.0) {
+        if (Motion.scale === 0.0 && !Motion.fadesAllowed) {
             host.lastSidebarTransition = 0
             host.peekAnimating = false
             host.sidebarPeeking = false
@@ -581,6 +594,7 @@ Item {
             host._transitionGuard = false
             return
         }
+        // Full: slips away in 110 ms on hideCurve. Reduced: fades out in place over 120 ms.
         host.lastSidebarTransition = 4
         host.peekAnimating = true
         host.sidebarPeeking = false
@@ -955,20 +969,37 @@ Item {
             readonly property bool isFloatingPeek: !host.isZeroChrome && host.peekSurfaceVisible
             readonly property bool usePeekGeometry: !host.isZeroChrome && host.sidebarCollapsed && host.peekSurfaceVisible
             readonly property int peekInset: Theme.canvasInset
+            // RAV-53 item 3: the hover sidebar springs out (Motion.springReveal, follows Bounce)
+            // and slips away in 110 ms on hideCurve; docked hide/show is 160 ms on slideCurve.
+            // Under Reduced the hover card only fades (sidebarRevealFade, 120 ms).
+            readonly property bool fadeOnlyPeek: Motion.reducedMotion && Motion.fadesAllowed
+                && (host.lastSidebarTransition === 3 || host.lastSidebarTransition === 4)
             readonly property int activeAnimDuration: {
-                if (host.lastSidebarTransition === 1)
-                    return Motion.sidebarCollapse
+                if (fadeOnlyPeek)
+                    return Motion.sidebarRevealFade
+                if (host.lastSidebarTransition === 1 || host.lastSidebarTransition === 2)
+                    return Motion.sidebarDock
                 if (host.lastSidebarTransition === 3)
-                    return Motion.peekIn
+                    return Motion.springReveal
                 if (host.lastSidebarTransition === 4)
-                    return Motion.peekOut
+                    return Motion.sidebarHide
                 return Motion.sidebarExpand
             }
+            // The hover card is solid as it springs out (mockup 03): its opacity comes up in
+            // Motion.fast on emilEaseOut instead of riding the reveal spring. Hide (4) and the
+            // Reduced fade keep the shared timing.
+            readonly property bool solidReveal: host.lastSidebarTransition === 3 && !fadeOnlyPeek
+            readonly property int opacityAnimDuration: solidReveal ? Motion.fast : activeAnimDuration
+            readonly property var opacityAnimCurve: solidReveal ? Motion.emilEaseOut : activeAnimCurve
             readonly property var activeAnimCurve: {
-                if (host.lastSidebarTransition === 1)
-                    return Motion.easeInOutCurve
+                if (fadeOnlyPeek)
+                    return Motion.emilEaseOut
+                if (host.lastSidebarTransition === 1 || host.lastSidebarTransition === 2)
+                    return Motion.slideCurve
+                if (host.lastSidebarTransition === 3)
+                    return Motion.springRevealCurve
                 if (host.lastSidebarTransition === 4)
-                    return Motion.easeInCurve
+                    return Motion.hideCurve
                 return Motion.easeOutCurve
             }
 
@@ -982,7 +1013,8 @@ Item {
                 if (isFloatingPeek) {
                     if (!host.sidebarCollapsed)
                         return host.isRightSidebar ? (host.width - width) : 0
-                    if (host.sidebarPeeking)
+                    // Reduced: the card fades out where it is instead of sliding away.
+                    if (host.sidebarPeeking || (fadeOnlyPeek && host.peekAnimating))
                         return host.isRightSidebar ? (host.width - width - peekInset) : peekInset
                     return host.isRightSidebar ? (host.width + 12) : (-width - 12)
                 }
@@ -1047,11 +1079,18 @@ Item {
             }
 
             Behavior on opacity {
-                enabled: (host.dockedAnimating || host.peekAnimating) && !host.isZeroChrome && Motion.scale > 0
+                enabled: (host.dockedAnimating || host.peekAnimating) && !host.isZeroChrome
+                    && (Motion.scale > 0 || sidebarContainer.fadeOnlyPeek)
                 OpacityAnimator {
-                    duration: sidebarContainer.activeAnimDuration
+                    id: sidebarOpacityAnim
+                    objectName: "sidebarOpacityAnim"
+                    duration: sidebarContainer.opacityAnimDuration
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: sidebarContainer.activeAnimCurve
+                    easing.bezierCurve: sidebarContainer.opacityAnimCurve
+                    onRunningChanged: {
+                        if (!running && sidebarContainer.fadeOnlyPeek)
+                            Qt.callLater(host.settleAnimationsIfIdle)
+                    }
                 }
             }
 

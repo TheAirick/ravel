@@ -153,7 +153,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusControl + 2
-        color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.darkMode ? 0.82 : 0.90)
+        color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.82 : 0.90)
         border.width: Theme.borderWidth
         border.color: findInput.activeFocus ? Theme.focusRing : Theme.popoverStroke
     }

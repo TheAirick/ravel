@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the cloud-test step bookkeeping (scripts/lib/cloud-test-steps.sh) with fake gates: which
+# Checks the test-step bookkeeping (scripts/lib/test-steps.sh) with fake gates: which
 # failures get the one timing retry, and what the table row then says. With cargo on PATH it also
 # replays the stale-cargo race against a real cargo. Runs anywhere, in seconds:
 #   scripts/tests/cloud-test-steps.sh
@@ -8,8 +8,8 @@ set -uo pipefail
 main() {
   local here
   here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
-  # shellcheck source=scripts/lib/cloud-test-steps.sh
-  . "$here/lib/cloud-test-steps.sh"
+  # shellcheck source=scripts/lib/test-steps.sh
+  . "$here/lib/test-steps.sh"
 
   local dir
   dir=$(mktemp -d)
@@ -35,7 +35,7 @@ main() {
     local case=$1 status=$2 runs=$3 pattern=$4 row got_runs
     row=$(printf '%s\n' "${RESULTS[@]}" | grep -F "| --verify-$case " | tail -n 1)
     got_runs=$(cat "$dir/$case.runs" 2>/dev/null || echo 0)
-    if [[ "$row" == *"| $status |"* ]] && [ "$got_runs" = "$runs" ] && { [ -z "$pattern" ] || printf '%s' "$row" | grep -q -E "$pattern"; }; then
+    if [[ "$row" =~ \|\ $status\ +\| ]] && [ "$got_runs" = "$runs" ] && { [ -z "$pattern" ] || printf '%s' "$row" | grep -q -E "$pattern"; }; then
       echo "PASS: $case -> $status after $runs run(s)"
     else
       echo "FAIL: $case: want $status after $runs run(s) matching /$pattern/; got $got_runs run(s): $row"
@@ -90,9 +90,9 @@ main() {
   expect mixed            FAIL 1 '2 failed: 2\.theme; 3b\.socket-latency; log'
   expect timing-in-detail FAIL 1 '1 failed: 1\.kernel-cgroup-freeze; log'
   expect old-compound     FAIL 1 '1 failed: 3\.socket-exec; log'
-  expect crash            FAIL 1 '^\| --verify-crash .*exit 139; 1 failed'
+  expect crash            CRASH 1 '^\| --verify-crash .*exit 139 \(SIGSEGV\); 1 failed'
   expect timeout          FAIL 1 'timed out; 1 failed'
-  expect sigill           FAIL 1 'SIGILL'
+  expect sigill           CRASH 1 'exit 132 \(SIGILL: illegal instruction\); 1 failed'
   expect no-fail-lines    FAIL 1 'exit 1; log'
   expect bracket-format   PASS 2 'retried once: first run exit 1, 1 failed: 7\.hover-latency'
   expect bracket-real     FAIL 1 '1 failed: 2\.sandbox; log'

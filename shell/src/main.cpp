@@ -13,6 +13,7 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
+#include "motion/MotionHarness.h"
 #include "config/UpdateWatcher.h"
 #include "importer/BrowserImportService.h"
 #include "importer/ImportSafety.h"
@@ -32,7 +33,9 @@
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/SleepUiVerify.h"
 #include "lifecycle/SmartResumeVerify.h"
+#include "engine/PageProblemVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "rules/RulesManager.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
@@ -49,6 +52,7 @@
 #include "palette/PaletteServer.h"
 #include "reader/ReaderArticleModel.h"
 
+#include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
 
@@ -70,6 +74,7 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJSValue>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1130,6 +1135,16 @@ int main(int argc, char* argv[])
         break;
     }
 
+    // RAV-53 §5.2/§5.3: the motion harness drives the animation clock itself, which needs the
+    // basic (GUI-thread) render loop. Must be set before the application starts.
+    for (int i = 1; i < argc; ++i) {
+        std::string_view const arg(argv[i] ? argv[i] : "");
+        if (arg == "--verify-motion" || arg == "--record-motion" || arg.starts_with("--record-motion=")) {
+            qputenv("QSG_RENDER_LOOP", "basic");
+            break;
+        }
+    }
+
     QApplication app(argc, argv);
     QString const rawLaunchArg0 = (argc > 0 && argv[0]) ? QFile::decodeName(argv[0]) : QString();
     QString const initialLaunchArg0 = (!rawLaunchArg0.isEmpty() && rawLaunchArg0.contains(QLatin1Char('/')))
@@ -1267,15 +1282,33 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyReaderOption(
         QStringLiteral("verify-reader"),
         QStringLiteral("Verify RAV-45 native Reader Mode: real article extraction, XSS/script/unsafe-URL stripping, non-article fallback, Light/Dark/Sepia/Match + font/size/width persistence, per-tab scoping, exit on navigation, and zero reload on exit."));
+    const QCommandLineOption verifyCrashOption(
+        QStringLiteral("verify-crash"),
+        QStringLiteral("Verify RAV-56 crash card and hang notice: kill the sandboxed page's renderer and expect the card, Reload brings it back; a while(true){} page shows \"not responding\" with Wait and Reload; a crash in Picture-in-Picture leaves PiP. Screenshots to $RAVEL_CRASH_SHOT_DIR."));
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
+    const QCommandLineOption verifyMotionOption(
+        QStringLiteral("verify-motion"),
+        QStringLiteral("Verify RAV-53 motion: tokens and Bounce sets, live switching, Reduced/Off/System, curve checks at every Bounce level, and the 2 ms GUI-thread budget (p95 <= 2 ms, max <= 4 ms) for every scenario, with the default session and a 200-tab Space."));
+    const QCommandLineOption recordMotionOption(
+        QStringLiteral("record-motion"),
+        QStringLiteral("Record a RAV-53 motion scenario (sidebar, sidebar-dock, sidebar-reveal, toast) frame by frame at a fixed 120 fps clock into --out <dir> (PNG frames, trace.json, curve checks, mp4/gif when ffmpeg is on PATH)."),
+        QStringLiteral("scenario"));
+    const QCommandLineOption recordMotionOutOption(
+        QStringLiteral("out"),
+        QStringLiteral("Output directory for --record-motion."),
+        QStringLiteral("dir"));
     const QCommandLineOption showOnboardingOption(
         QStringLiteral("show-onboarding"),
         QStringLiteral("Open the First-Run Onboarding Wizard on launch."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
+    const QCommandLineOption rulesFileOption(
+        QStringLiteral("rules"),
+        QStringLiteral("Read site rules only from this file (instead of ~/.config/ravel/rules.toml and rules.d)."),
+        QStringLiteral("file"));
     const QCommandLineOption handoffSocketOption(
         QStringLiteral("handoff-socket"),
         QStringLiteral("Override the local single-instance handoff Unix socket path (primarily for isolated testing)."),
@@ -1333,9 +1366,14 @@ int main(int argc, char* argv[])
     parser.addOption(verifyImportOption);
     parser.addOption(verifyReaderOption);
     parser.addOption(verifySpaceOrganizerOption);
+    parser.addOption(verifyCrashOption);
+    parser.addOption(verifyMotionOption);
+    parser.addOption(recordMotionOption);
+    parser.addOption(recordMotionOutOption);
     parser.addOption(showOnboardingOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
+    parser.addOption(rulesFileOption);
     parser.addOption(paletteSocketOption);
     parser.addOption(automationSocketOption);
     parser.addOption(temporaryProfileOption);
@@ -1406,9 +1444,16 @@ int main(int argc, char* argv[])
     const bool verifyImport = parser.isSet(verifyImportOption);
     const bool verifyReader = parser.isSet(verifyReaderOption);
     const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
+    const bool verifyCrash = parser.isSet(verifyCrashOption);
+    const bool verifyMotion = parser.isSet(verifyMotionOption);
+    const bool recordMotion = parser.isSet(recordMotionOption);
+    const QString recordMotionScenario = parser.value(recordMotionOption).trimmed();
+    const QString recordMotionOut = parser.value(recordMotionOutOption).trimmed();
+    const bool motionHarness = verifyMotion || recordMotion;
     const bool showOnboarding = parser.isSet(showOnboardingOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
+    const QString explicitRulesFile = parser.value(rulesFileOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
     const QString explicitAutomationSocket = parser.value(automationSocketOption).trimmed();
     const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
@@ -1421,7 +1466,8 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer;
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash
+        || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -1635,7 +1681,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1677,7 +1723,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1686,6 +1732,28 @@ int main(int argc, char* argv[])
     config->refreshPlatformCapabilities();
     bool const appIconDesktopWritesAllowed = sessionPersistenceEnabled
         || verifyConfigSandboxDir.has_value();
+    // RAV-48 step 5: the rules files. Runs without a profile (temporary, smoke test,
+    // RAVEL_NO_SESSION=1) read no user rules unless --rules names a file; --verify-* runs read
+    // the sandbox config dir only.
+    {
+        Ravel::RulesManager::Options rulesOptions;
+        rulesOptions.readUserFiles = sessionPersistenceEnabled || verifyConfigSandboxDir.has_value();
+        rulesOptions.explicitFile = explicitRulesFile.isEmpty()
+            ? QString()
+            : QFileInfo(explicitRulesFile).absoluteFilePath();
+        auto* rules = Ravel::RulesManager::instance();
+        if (verifyConfigSandboxDir.has_value())
+            rules->setDesktopOpenSuppressedForTesting(true);
+        rules->configure(rulesOptions);
+        auto* lifecycle = Ravel::TabLifecycleManager::instance();
+        lifecycle->setSleepRuleProvider([](int tabId) {
+            return Ravel::RulesManager::instance()->sleepRuleForTab(tabId);
+        });
+        lifecycle->setSleepRuleLabelProvider([](int tabId) {
+            return Ravel::RulesManager::instance()->sleepRuleLabelForTab(tabId);
+        });
+        QObject::connect(rules, &Ravel::RulesManager::rulesChanged, lifecycle, &Ravel::TabLifecycleManager::rulesChanged);
+    }
     QGuiApplication::setWindowIcon(Ravel::AppIconManager::iconFor(config->appIcon()));
     Ravel::AppIconManager::instance()->bind(config, appIconDesktopWritesAllowed);
     Ravel::SystemThemeBridge::instance()->bindAndStart(config);
@@ -1733,8 +1801,85 @@ int main(int argc, char* argv[])
         }
     }
 
+    // What this launch asks a running shell to do: open (or Peek) its link, else bring the window
+    // forward. A running shell from before `raise` existed rejects it; `open` with no URL does the
+    // same thing there.
+    auto requestRunningInstance = [&](QString* outErr) {
+        if (peekFlag || !positionalArgs.isEmpty()) {
+            QString const targetUrl = peekFlag ? peekUrl : positionalArgs.first();
+            bool const wantPeekAction = peekFlag
+                ? config->peekEnabled()
+                : (config->peekEnabled() && config->peekOpenExternalLinks());
+            return Ravel::ShellHandoff::sendRequest(handoffSocketPath,
+                wantPeekAction ? QStringLiteral("peek") : QStringLiteral("open"), targetUrl, outErr);
+        }
+        auto status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("raise"), QString(), outErr);
+        if (status == Ravel::ShellHandoff::SendStatus::Rejected)
+            status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("open"), QString(), outErr);
+        return status;
+    };
+    bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
+
+    // A plain second launch (dock icon, `Exec=ravel-shell %u` with no link) must not start a
+    // second browser on the same profile and session.json (RAV-56 bug 1): ask the running shell
+    // to bring its window forward, then exit.
+    if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !launchWantsOwnStart
+        && !handoffSocketPath.isEmpty() && !peekFlag && positionalArgs.isEmpty()) {
+        QString handoffErr;
+        auto const status = requestRunningInstance(&handoffErr);
+        if (status == Ravel::ShellHandoff::SendStatus::Accepted) {
+            std::cerr << "ravel-shell: Ravel is already running; brought its window forward\n";
+            return 0;
+        }
+        if (status != Ravel::ShellHandoff::SendStatus::NoRunningInstance) {
+            std::cerr << "ravel-shell: Ravel is already running but did not answer ("
+                      << handoffErr.toStdString() << "); not starting a second copy on the same profile\n";
+            return 1;
+        }
+    }
+
+    // Claim the profile before the engine starts (RAV-56 bug 1): the handoff socket only appears
+    // once the window is up, so a second launch a fraction of a second later would otherwise see
+    // no running shell and start a second browser. Whoever holds shell.lock is the one browser on
+    // this profile; a launch that finds it held waits for that shell's socket and hands over.
+    static int instanceLockFd = -1;
+    if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !handoffSocketPath.isEmpty()) {
+        bool heldByOther = false;
+        QString lockErr;
+        instanceLockFd = Ravel::ShellHandoff::claimInstanceLock(handoffSocketPath, &heldByOther, &lockErr);
+        if (instanceLockFd < 0 && heldByOther) {
+            if (launchWantsOwnStart) {
+                std::cerr << "ravel-shell: Ravel is already running on this profile; close it first\n";
+                return 1;
+            }
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (instanceLockFd < 0) {
+                QString handoffErr;
+                auto const status = requestRunningInstance(&handoffErr);
+                if (status == Ravel::ShellHandoff::SendStatus::Accepted) {
+                    std::cerr << "ravel-shell: Ravel was starting; handed this launch over to it\n";
+                    return 0;
+                }
+                if (status == Ravel::ShellHandoff::SendStatus::Rejected) {
+                    std::cerr << "ravel-shell: handoff rejected: " << handoffErr.toStdString() << '\n';
+                    return 1;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    std::cerr << "ravel-shell: another Ravel is starting on this profile but did not answer within 10 s; "
+                                 "not starting a second copy\n";
+                    return 1;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                // The other launch may have ended during startup: then this one starts after all.
+                instanceLockFd = Ravel::ShellHandoff::claimInstanceLock(handoffSocketPath, &heldByOther, &lockErr);
+            }
+        } else if (instanceLockFd < 0) {
+            std::cerr << "ravel-shell: warning: single-instance lock unavailable (" << lockErr.toStdString() << ")\n";
+        }
+    }
+
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -1746,19 +1891,29 @@ int main(int argc, char* argv[])
 
     bool const qtDmaBufEnabled = Ravel::is_qt_dmabuf_enabled_for_platform();
     bool const waylandDmaBufSupported = Ravel::WaylandPageSurface::is_supported();
-    auto const& presentationGpu = Ravel::presentation_gpu_info();
+    // RAV-55: the Vulkan side of the GPU probe runs on a worker thread (or is skipped on a cache hit).
+    // The engine joins it when it launches its helpers; every early return below joins it too, so the
+    // worker never outlives main().
+    Ravel::start_presentation_gpu_probe();
+    ScopeGuard joinPresentationGpuProbe { [] { (void)Ravel::presentation_gpu_info(); } };
 
     if (Ravel::debug_graphics_enabled() && !printGraphicsInfo && !smokeTest) {
         std::cerr << "ravel-shell: graphics platform=" << QGuiApplication::platformName().toStdString()
                   << " qtDmaBuf=" << (qtDmaBufEnabled ? "enabled" : "disabled")
-                  << " waylandDmaBuf=" << (waylandDmaBufSupported ? "supported" : "unavailable");
+                  << " waylandDmaBuf=" << (waylandDmaBufSupported ? "supported" : "unavailable")
+                  << '\n';
+    }
+
+    auto printPresentationGpuDebug = [] {
+        auto const& presentationGpu = Ravel::presentation_gpu_info();
+        std::cerr << "ravel-shell: presentation source=" << Ravel::presentation_gpu_source();
         if (presentationGpu.has_value()) {
             std::cerr << " drm=" << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device)
                       << " gpu=\"" << presentationGpu->device_name.characters() << "\""
                       << " modifiers=" << presentationGpu->drm_format_modifiers.size();
         }
         std::cerr << '\n';
-    }
+    };
 
     OwnPtr<Ravel::RavelWebApplication> webApp;
     int sigtermHandlerId = 0;
@@ -1819,6 +1974,9 @@ int main(int argc, char* argv[])
             return 1;
         }
         webApp = web_app_or_error.release_value();
+        // The engine has already waited for the GPU probe while launching its helpers.
+        if (Ravel::debug_graphics_enabled() && !printGraphicsInfo)
+            printPresentationGpuDebug();
         if (!qtDmaBufEnabled && !waylandDmaBufSupported) {
             // Off Wayland / offscreen / missing protocols: ask Compositor for CPU-shared backing stores.
             webApp->notify_compositor_gpu_presentation_unavailable();
@@ -1861,7 +2019,9 @@ int main(int argc, char* argv[])
                 std::cout << "Wayland dma-buf surface: " << (waylandDmaBufSupported ? "supported" : "unavailable") << '\n';
                 std::cout << "Expected presentationMode: "
                           << (willUseQtDmaBuf ? "qt-dmabuf" : (waylandDmaBufSupported ? "wayland-dmabuf" : "qsg-texture")) << '\n';
+                auto const& presentationGpu = Ravel::presentation_gpu_info();
                 if (presentationGpu.has_value()) {
+                    std::cout << "Presentation GPU source: " << Ravel::presentation_gpu_source() << '\n';
                     std::cout << "Wayland DRM device: "
                               << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device) << '\n';
                     std::cout << "Presentation GPU: " << presentationGpu->device_name.characters()
@@ -1871,6 +2031,10 @@ int main(int argc, char* argv[])
                               << presentationGpu->drm_format_modifiers.size() << '\n';
                 } else {
                     std::cout << "Presentation GPU: <none>\n";
+                    // "timeout" here explains a bug report: the helpers run on their default GPU.
+                    std::cout << "Presentation GPU source: " << Ravel::presentation_gpu_source() << '\n';
+                    if (auto const liveModifiers = Ravel::presentation_drm_format_modifiers(); !liveModifiers.is_empty())
+                        std::cout << "Importable XRGB8888 modifiers: " << liveModifiers.size() << '\n';
                 }
                 auto const report = webApp->describe_platform_features_for_report({});
                 std::cout << report.characters();
@@ -1994,6 +2158,13 @@ int main(int argc, char* argv[])
             }
         }
 
+        // RAV-56: the --verify-crash fixture pages.
+        Ravel::PageProblemFixtureServer pageProblemServer;
+        if (verifyCrash && !pageProblemServer.start()) {
+            std::cerr << "ravel-shell: verify-crash fixture server failed to start\n";
+            return 1;
+        }
+
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
@@ -2008,6 +2179,8 @@ int main(int argc, char* argv[])
             initialProps.insert(QStringLiteral("initialUrl"), resumeServerA.baseUrl() + QStringLiteral("/resume-start"));
         } else if (verifyResumeLive) {
             initialProps.insert(QStringLiteral("initialUrl"), verifyResumeLiveUrl);
+        } else if (verifyCrash) {
+            initialProps.insert(QStringLiteral("initialUrl"), pageProblemServer.baseUrl() + QStringLiteral("/crash-page"));
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
@@ -2069,7 +2242,13 @@ int main(int argc, char* argv[])
                 QObject::connect(&shellHandoff, &Ravel::ShellHandoff::requestReceived, &app, [safeRootObj, config](QString const& action, QString const& url) {
                     if (!safeRootObj)
                         return;
-                    if (action == QStringLiteral("peek") && config->peekEnabled()) {
+                    if (action == QStringLiteral("raise")) {
+                        std::cerr << "ravel-shell: handoff: a second launch raised this window\n";
+                        QMetaObject::invokeMethod(
+                            safeRootObj,
+                            "openExternalUrlInMainWindow",
+                            Q_ARG(QVariant, QString()));
+                    } else if (action == QStringLiteral("peek") && config->peekEnabled()) {
                         QMetaObject::invokeMethod(
                             safeRootObj,
                             "openPeekWindow",
@@ -2083,7 +2262,16 @@ int main(int argc, char* argv[])
                     }
                 });
                 QObject::connect(&app, &QCoreApplication::aboutToQuit, &shellHandoff, &Ravel::ShellHandoff::stop);
-            } else if (!alreadyRunning) {
+            } else if (alreadyRunning) {
+                // A shell that doesn't take shell.lock (one from before RAV-56) owns the socket:
+                // never carry on as a second browser on the same profile.
+                QString handoffErr;
+                bool const handedOver = activeHandoffSocketPath == handoffSocketPath
+                    && requestRunningInstance(&handoffErr) == Ravel::ShellHandoff::SendStatus::Accepted;
+                std::cerr << "ravel-shell: another Ravel is already running on this profile; "
+                          << (handedOver ? "handed this launch over to it\n" : "not starting a second copy\n");
+                return handedOver ? 0 : 1;
+            } else {
                 std::cerr << "ravel-shell: warning: handoff socket unavailable ("
                           << listenErr.toStdString() << ")\n";
             }
@@ -2120,6 +2308,9 @@ int main(int argc, char* argv[])
         } else if (sessionPersistenceEnabled) {
             activeAutomationSocketPath = Ravel::AutomationServer::defaultSocketPath();
         }
+
+        if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager")))
+            Ravel::RulesManager::instance()->bind(tabMgr, config);
 
         Ravel::AuthReadService authReadService;
         authReadService.setConfig(config);
@@ -4636,6 +4827,8 @@ int main(int argc, char* argv[])
                             QStringLiteral("left"), QStringLiteral("controls = \"left\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
                         { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_mode"), QStringLiteral("motion"), QStringLiteral("mode"),
                             QStringLiteral("reduced"), QStringLiteral("mode = \"reduced\""), QStringLiteral("\"full\""), QStringLiteral("full") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_bounce"), QStringLiteral("motion"), QStringLiteral("bounce"),
+                            QStringLiteral("playful"), QStringLiteral("bounce = \"playful\""), QStringLiteral("\"none\""), QStringLiteral("none") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_essential_glow"), QStringLiteral("tabs"), QStringLiteral("essential_glow"),
                             QStringLiteral("workspace"), QStringLiteral("essential_glow = \"workspace\""), QStringLiteral("\"os-theme\""), QStringLiteral("os-theme") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_close_button_behavior"), QStringLiteral("tabs"), QStringLiteral("close_button_behavior"),
@@ -4758,6 +4951,99 @@ int main(int argc, char* argv[])
                         QStringLiteral("2.two-way-sync"),
                         allSyncOk,
                         allSyncOk ? QStringLiteral("%1 controls verified both ways").arg(checks.size()) : firstSyncFailure);
+
+                    // ---- Step 2b (RAV-53 §4.1): Bounce row, live tokens, Reduced, System, invalid value ----
+                    {
+                        QObject* motion = qmlEngine(settingsPage)
+                            ? qmlEngine(settingsPage)->singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("Motion"))
+                            : nullptr;
+                        auto mval = [&](char const* name) -> QVariant {
+                            QVariant v = motion ? motion->property(name) : QVariant();
+                            if (v.metaType() == QMetaType::fromType<QJSValue>())
+                                v = v.value<QJSValue>().toVariant();
+                            return v;
+                        };
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                        QQuickItem* bounceCtrl = nullptr;
+                        QQuickItem* bounceRow = nullptr;
+                        QQuickItem* modeRow = nullptr;
+                        pumpUntil([&]() {
+                            bounceCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_motion_bounce"));
+                            bounceRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_motion_bounce"));
+                            modeRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_motion_mode"));
+                            return bounceCtrl && bounceRow && modeRow;
+                        }, 800);
+                        QString bounceFailure;
+                        auto failB = [&](QString const& why) {
+                            if (bounceFailure.isEmpty())
+                                bounceFailure = why;
+                        };
+                        if (!motion || !bounceCtrl || !bounceRow || !modeRow) {
+                            failB(QStringLiteral("Motion singleton or Bounce row missing"));
+                        } else {
+                            config->setMotionMode(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            pumpUntil([&]() { return bounceRow->property("rowEnabled").toBool(); }, 400);
+                            struct BounceLevel {
+                                QString level;
+                                int springPop;
+                                double popCurveY1;
+                            };
+                            QVariantList prevPopShape;
+                            for (BounceLevel const& b : { BounceLevel { QStringLiteral("none"), 378, 1.0 },
+                                     BounceLevel { QStringLiteral("playful"), 666, 1.75 },
+                                     BounceLevel { QStringLiteral("subtle"), 477, 1.56 } }) {
+                                QMetaObject::invokeMethod(bounceCtrl, "activate", Q_ARG(QVariant, b.level));
+                                config->flushPendingWrites();
+                                QString const disk = readTempFile(verifySandboxConfigPath);
+                                if (!disk.contains(QStringLiteral("bounce = \"%1\"").arg(b.level)))
+                                    failB(QStringLiteral("picking %1 did not write motion.bounce").arg(b.level));
+                                QVariantList const popShape = mval("springPopCurve").toList();
+                                if (mval("springPop").toInt() != b.springPop
+                                    || std::abs(mval("popCurve").toList().value(1).toDouble() - b.popCurveY1) > 1e-9
+                                    || popShape.size() != 48 || popShape == prevPopShape
+                                    || mval("bounce").toString() != b.level
+                                    || bounceCtrl->property("currentValue").toString() != b.level)
+                                    failB(QStringLiteral("Motion tokens did not switch live to %1 (springPop %2)").arg(b.level).arg(mval("springPop").toInt()));
+                                prevPopShape = popShape;
+                            }
+                            // Reduced (picked): row disabled, keeps showing the saved level.
+                            config->setMotionMode(QStringLiteral("reduced"));
+                            pumpUntil([&]() { return !bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (bounceRow->property("rowEnabled").toBool()
+                                || bounceRow->property("subtitle").toString() != QStringLiteral("Off while motion is reduced.")
+                                || bounceCtrl->property("currentValue").toString() != QStringLiteral("subtle"))
+                                failB(QStringLiteral("Bounce row not disabled under Reduced (subtitle '%1')").arg(bounceRow->property("subtitle").toString()));
+                            // Reduced from the desktop, under System.
+                            std::optional<bool> const desktopBefore = config->osAnimationsEnabled();
+                            config->setMotionMode(QStringLiteral("system"));
+                            config->setOsAnimationsEnabled(false);
+                            pumpUntil([&]() { return !bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (bounceRow->property("rowEnabled").toBool()
+                                || modeRow->property("subtitle").toString() != QStringLiteral("Following your desktop: Reduced."))
+                                failB(QStringLiteral("System + reducing desktop not shown (mode subtitle '%1')").arg(modeRow->property("subtitle").toString()));
+                            config->setOsAnimationsEnabled(true);
+                            pumpUntil([&]() { return bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (!bounceRow->property("rowEnabled").toBool()
+                                || modeRow->property("subtitle").toString() != QStringLiteral("Following your desktop: Full."))
+                                failB(QStringLiteral("System + full desktop not shown (mode subtitle '%1')").arg(modeRow->property("subtitle").toString()));
+                            config->setOsAnimationsEnabled(desktopBefore);
+                            config->setMotionMode(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            // An invalid file value keeps Subtle and reports the error.
+                            writeTempFile(verifySandboxConfigPath, QByteArrayLiteral("[motion]\nbounce = \"boing\"\n"));
+                            bool const rejected = pumpUntil([&]() { return !config->lastConfigValid(); }, 800);
+                            if (!rejected || !config->lastConfigError().contains(QStringLiteral("invalid motion.bounce 'boing'"))
+                                || config->motionBounce() != QStringLiteral("subtle") || mval("springPop").toInt() != 477)
+                                failB(QStringLiteral("invalid motion.bounce not reported or not kept at subtle (error '%1')").arg(config->lastConfigError()));
+                            writeTempFile(verifySandboxConfigPath, QByteArrayLiteral("[motion]\nmode = \"full\"\n"));
+                            pumpUntil([&]() { return config->lastConfigValid(); }, 800);
+                        }
+                        reportStep(QStringLiteral("2b.motion-bounce"), bounceFailure.isEmpty(),
+                            bounceFailure.isEmpty()
+                                ? QStringLiteral("None/Playful/Subtle write motion.bounce and switch springPop live; disabled under Reduced and a reducing desktop; invalid value keeps Subtle")
+                                : bounceFailure);
+                    }
                 }
 
                 // ---- Step 3: Dark & Light PNG grabs + token color verification ----
@@ -5828,7 +6114,7 @@ int main(int argc, char* argv[])
                         QVector<GroupExpect> const groupsExpected {
                             { QStringLiteral("browsing"), QStringLiteral("Browsing"), QStringLiteral("performance"), QStringLiteral("passwords") },
                             { QStringLiteral("advanced"), QStringLiteral("Advanced"), QStringLiteral("fallback"), QStringLiteral("shortcuts") },
-                            { QStringLiteral("ravel"), QStringLiteral("Ravel"), QStringLiteral("automation"), QStringLiteral("about") },
+                            { QStringLiteral("ravel"), QStringLiteral("Ravel"), QStringLiteral("rules"), QStringLiteral("about") },
                         };
                         for (auto const& g : groupsExpected) {
                             auto* group = findQuickItem(page, QStringLiteral("settingsRailGroup_") + g.id);
@@ -6784,12 +7070,222 @@ int main(int argc, char* argv[])
                             .arg(newWarnings.isEmpty() ? QString() : QStringLiteral(": ") + newWarnings.mid(0, 5).join(QStringLiteral(" | "))));
                 }
 
+                // ---- Step 22: RAV-48 Settings → Rules (read-only page over the sandbox rules.toml) ----
+                {
+                    QStringList step22Fail;
+                    auto fail22 = [&](QString const& why) { step22Fail.append(why); };
+                    qsizetype const warnBefore = qmlWarnings.size();
+                    auto* rules = Ravel::RulesManager::instance();
+                    QString const rulesPath = QFileInfo(verifySandboxConfigPath).dir().filePath(QStringLiteral("rules.toml"));
+                    QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                    QFile::remove(rulesPath);
+                    rules->reloadNow();
+                    auto saveRules = [&](QByteArray const& bytes) {
+                        QDir().mkpath(QFileInfo(rulesPath).absolutePath());
+                        QString const tmp = rulesPath + QStringLiteral(".tmp~");
+                        QFile f(tmp);
+                        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                            f.write(bytes);
+                            f.close();
+                        }
+                        ::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(rulesPath).constData());
+                    };
+                    auto clickItem = [&](QQuickItem* it) {
+                        if (!it)
+                            return;
+                        QPointF const c = it->mapToScene(QPointF(it->width() * 0.5, it->height() * 0.5));
+                        QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &press);
+                        QCoreApplication::sendEvent(rootWindow, &release);
+                        pumpMs(30);
+                    };
+                    auto textOf = [&](QQuickItem* root, QString const& name) {
+                        auto* it = root ? findQuickItem(root, name) : nullptr;
+                        return it ? it->property("text").toString() : QStringLiteral("<missing %1>").arg(name);
+                    };
+                    auto visibleItem = [&](QQuickItem* root, QString const& name) {
+                        auto* it = root ? findQuickItem(root, name) : nullptr;
+                        return it && it->isVisible();
+                    };
+
+                    QSize const origSize = rootWindow->size();
+                    rootWindow->resize(1600, 1000);
+                    int const rulesTab = tabMgr->createTab(QStringLiteral("ravel://settings/rules"), true);
+                    QQuickItem* cat = nullptr;
+                    pumpUntil([&]() {
+                        QQuickItem* page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(rulesTab));
+                        cat = page ? findQuickItem(page, QStringLiteral("settingsCategory_rules")) : nullptr;
+                        return cat && cat->isVisible();
+                    }, 1500);
+                    pumpMs(120);
+                    if (!cat) {
+                        fail22(QStringLiteral("Rules page didn't load"));
+                    } else {
+                        // (a) No file: the empty state with Create rules.toml.
+                        if (!visibleItem(cat, QStringLiteral("settingsRulesEmpty")) || !visibleItem(cat, QStringLiteral("settingsRulesCreateButton")))
+                            fail22(QStringLiteral("empty state missing"));
+
+                        // (b) A saved file shows up within 300 ms: files, problems, rules, Later tags.
+                        QByteArray const sample =
+                            "# Settings → Rules review sample\n"
+                            "version = 1\n"
+                            "\n"
+                            "# Chat and mail keep running.\n"
+                            "[[rule]]\n"
+                            "name = \"Chat stays reachable\"\n"
+                            "host = [\"slack.com\", \"discord.com\", \"app.element.io\"]\n"
+                            "sleep = \"doze\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"YouTube watch pages\"\n"
+                            "url = \"https://www.youtube.com/watch*\"\n"
+                            "sleep = \"freeze\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Chat apps\"\n"
+                            "host = \"*.slack.com\"\n"
+                            "sleeep = \"freeze\"\n"
+                            "sleep = \"freeze\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Shopping goes quickly\"\n"
+                            "folder = \"Shopping\"\n"
+                            "sleep = \"unload\"\n"
+                            "unload_after = \"15m\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Wall dashboard\"\n"
+                            "space = \"Work\"\n"
+                            "host = \"grafana.example.internal\"\n"
+                            "sleep = \"always-awake\"\n"
+                            "unload_after = \"90\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Slack links open in Work\"\n"
+                            "host = \"*.slack.com\"\n"
+                            "open_in_space = \"Work\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Old Reddit\"\n"
+                            "url = [\"https://reddit.com/*\", \"https://www.reddit.com/*\"]\n"
+                            "rewrite = \"https://old.reddit.com{path}{query}\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Papers\"\n"
+                            "host = \"*\"\n"
+                            "download = [\"pdf\"]\n"
+                            "download_to = \"~/Documents/Papers\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Paper notification\"\n"
+                            "host = \"*\"\n"
+                            "download = [\"pdf\"]\n"
+                            "on = \"download-finished\"\n"
+                            "run = [\"notify-send\", \"Saved paper\", \"{file}\"]\n";
+                        QElapsedTimer liveTimer;
+                        liveTimer.start();
+                        saveRules(sample);
+                        bool const live = pumpUntil([&]() { return rules->ruleCount() == 9; }, 2000);
+                        qint64 const liveMs = liveTimer.elapsed();
+                        if (!live)
+                            fail22(QStringLiteral("rules.toml not loaded (rules=%1)").arg(rules->ruleCount()));
+                        else if (liveMs >= 300)
+                            fail22(QStringLiteral("save took %1 ms to go live").arg(liveMs));
+                        pumpMs(150);
+                        QString const fileDetail = textOf(cat, QStringLiteral("settingsRulesFileDetail_0"));
+                        if (!fileDetail.startsWith(QStringLiteral("9 rules · 2 problems")))
+                            fail22(QStringLiteral("file detail '%1'").arg(fileDetail));
+                        if (visibleItem(cat, QStringLiteral("settingsRulesEmpty")))
+                            fail22(QStringLiteral("empty state still shown"));
+                        if (!visibleItem(cat, QStringLiteral("settingsRulesProblems"))
+                            || !textOf(cat, QStringLiteral("settingsRulesProblem_0")).contains(QStringLiteral("\"sleeep\""))
+                            || !textOf(cat, QStringLiteral("settingsRulesProblem_1")).contains(QStringLiteral("unload_after")))
+                            fail22(QStringLiteral("problems box wrong: '%1' / '%2'")
+                                       .arg(textOf(cat, QStringLiteral("settingsRulesProblem_0")), textOf(cat, QStringLiteral("settingsRulesProblem_1"))));
+                        if (findAllQuickItems(cat, QStringLiteral("settingsRulesRule_")).size() != 9)
+                            fail22(QStringLiteral("expected 9 rule rows"));
+                        if (textOf(cat, QStringLiteral("settingsRulesRuleLine_0")) != QStringLiteral("L5")
+                            || textOf(cat, QStringLiteral("settingsRulesRuleAction_0")) != QStringLiteral("Sleep: Doze"))
+                            fail22(QStringLiteral("first rule row '%1' '%2'")
+                                       .arg(textOf(cat, QStringLiteral("settingsRulesRuleLine_0")), textOf(cat, QStringLiteral("settingsRulesRuleAction_0"))));
+                        if (!textOf(cat, QStringLiteral("settingsRulesRuleDetail_2")).startsWith(QStringLiteral("Never applies: rule “Chat stays reachable” wins")))
+                            fail22(QStringLiteral("never-applies '%1'").arg(textOf(cat, QStringLiteral("settingsRulesRuleDetail_2"))));
+                        if (textOf(cat, QStringLiteral("settingsRulesRuleAction_3")) != QStringLiteral("Sleep: Unload after 15 min"))
+                            fail22(QStringLiteral("unload action '%1'").arg(textOf(cat, QStringLiteral("settingsRulesRuleAction_3"))));
+                        for (int i = 5; i < 9; ++i) {
+                            if (!visibleItem(cat, QStringLiteral("settingsRulesRuleLater_%1").arg(i)))
+                                fail22(QStringLiteral("rule %1 has no Later tag").arg(i));
+                        }
+                        if (visibleItem(cat, QStringLiteral("settingsRulesRuleLater_0")))
+                            fail22(QStringLiteral("a sleep rule is tagged Later"));
+                        if (textOf(cat, QStringLiteral("settingsRulesRuleDetail_8")) != QStringLiteral("needs [automation] enabled"))
+                            fail22(QStringLiteral("run hint '%1'").arg(textOf(cat, QStringLiteral("settingsRulesRuleDetail_8"))));
+
+                        // (c) Test a link names the winner and its line.
+                        cat->setProperty("testText", QStringLiteral("https://app.slack.com/client/T01/C02"));
+                        QMetaObject::invokeMethod(cat, "runTest");
+                        pumpMs(80);
+                        if (textOf(cat, QStringLiteral("settingsRulesTestDetail_sleep")) != QStringLiteral("rule “Chat stays reachable” · rules.toml:5")
+                            || textOf(cat, QStringLiteral("settingsRulesTestDetail_open_in_space")) != QStringLiteral("rule “Slack links open in Work” · rules.toml:34")
+                            || textOf(cat, QStringLiteral("settingsRulesTestDetail_rewrite")) != QStringLiteral("no rule matches"))
+                            fail22(QStringLiteral("test a link: '%1' / '%2' / '%3'")
+                                       .arg(textOf(cat, QStringLiteral("settingsRulesTestDetail_sleep")),
+                                           textOf(cat, QStringLiteral("settingsRulesTestDetail_open_in_space")),
+                                           textOf(cat, QStringLiteral("settingsRulesTestDetail_rewrite"))));
+
+                        // (d) Clicking a rule opens the editor at its line (suppressed here).
+                        int const opensBefore = rules->desktopOpenRequests();
+                        clickItem(findQuickItem(cat, QStringLiteral("settingsRulesRule_0")));
+                        if (rules->desktopOpenRequests() != opensBefore + 1 || rules->lastOpenTarget() != rulesPath)
+                            fail22(QStringLiteral("clicking a rule didn't open rules.toml (%1 -> %2, %3)")
+                                       .arg(opensBefore).arg(rules->desktopOpenRequests()).arg(rules->lastOpenTarget()));
+                        if (!shotDir.isEmpty()) {
+                            QDir().mkpath(shotDir);
+                            cat->setProperty("testText", QStringLiteral("https://app.slack.com/client/T01/C02"));
+                            QMetaObject::invokeMethod(cat, "runTest");
+                            pumpMs(200);
+                            rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-rules-full.png")));
+                        }
+
+                        // (e) A syntax error keeps the last good rules and shows the danger banner.
+                        saveRules(sample + "\n[[rule]]\nhost \"broken.example\"\n");
+                        pumpUntil([&]() { return !rules->syntaxErrors().isEmpty(); }, 2000);
+                        pumpMs(120);
+                        QString const errText = textOf(cat, QStringLiteral("settingsRulesSyntaxError"));
+                        if (rules->ruleCount() != 9 || !visibleItem(cat, QStringLiteral("settingsRulesSyntaxError")))
+                            fail22(QStringLiteral("syntax error: rules=%1").arg(rules->ruleCount()));
+                        if (!shotDir.isEmpty())
+                            rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-rules-error.png")));
+
+                        // (f) Deleting the file brings back the empty state; Create writes the starter.
+                        QFile::remove(rulesPath);
+                        pumpUntil([&]() { return rules->ruleCount() == 0 && !rules->mainFileExists(); }, 2000);
+                        pumpMs(120);
+                        clickItem(findQuickItem(cat, QStringLiteral("settingsRulesCreateButton")));
+                        pumpMs(120);
+                        QFile created(rulesPath);
+                        bool const createdOk = created.open(QIODevice::ReadOnly)
+                            && created.readAll() == Ravel::RulesManager::starterTemplate().toUtf8();
+                        if (!createdOk || rules->ruleCount() != 0 || rules->problemCount() != 0)
+                            fail22(QStringLiteral("Create rules.toml didn't write the starter (rules=%1 problems=%2)")
+                                       .arg(rules->ruleCount()).arg(rules->problemCount()));
+                        QFile::remove(rulesPath);
+                        rules->reloadNow();
+                    }
+                    tabMgr->closeTab(rulesTab);
+                    rootWindow->resize(origSize);
+                    pumpMs(60);
+                    for (qsizetype i = warnBefore; i < qmlWarnings.size(); ++i)
+                        fail22(QStringLiteral("QML warning: %1").arg(qmlWarnings.at(i).toString()));
+                    reportStep(QStringLiteral("22.rav48-rules-page"), step22Fail.isEmpty(), step22Fail.join(QStringLiteral("; ")));
+                }
 
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (21/21 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (22/22 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
@@ -7552,6 +8048,28 @@ int main(int argc, char* argv[])
         } else if (verifyResumeLive) {
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runSmartResumeLive(engine, verifyResumeLiveUrl, verifyResumeSeconds > 1.0 ? verifyResumeSeconds : 761.0);
+            });
+        }
+
+        if (verifyCrash) {
+            QTimer::singleShot(0, &app, [&]() {
+                Ravel::runPageProblemVerify(engine, pageProblemServer, qmlWarnings);
+            });
+        }
+
+        // RAV-53 §5.2 / §5.3: --record-motion and --verify-motion.
+        if (motionHarness && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(0, &app, [&]() {
+                auto* motionWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+                if (!motionWindow) {
+                    std::cerr << "ravel-shell: motion harness needs the main window\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                int const rc = verifyMotion
+                    ? Ravel::MotionHarness::verifyMotion(motionWindow)
+                    : Ravel::MotionHarness::recordMotion(motionWindow, recordMotionScenario, recordMotionOut);
+                QCoreApplication::exit(rc);
             });
         }
 
@@ -17765,7 +18283,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

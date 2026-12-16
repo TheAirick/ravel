@@ -1,0 +1,3 @@
+[[rule]]
+host = "x.example"
+sleep = "doze" # delete  here

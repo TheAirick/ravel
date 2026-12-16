@@ -38,7 +38,7 @@ Item {
 
             color: Theme.workspaceAccent
             border.width: 1
-            border.color: Theme.darkMode ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0, 0, 0, 0.25)
+            border.color: Theme.dark ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0, 0, 0, 0.25)
 
             Row {
                 id: labelRow
@@ -80,7 +80,7 @@ Item {
         width: statusRow.implicitWidth + 20
         height: 28
         radius: 8
-        color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.darkMode ? 0.90 : 0.94)
+        color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.90 : 0.94)
         border.width: 1
         border.color: Theme.popoverStroke
 

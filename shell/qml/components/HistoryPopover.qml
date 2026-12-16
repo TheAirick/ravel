@@ -197,7 +197,7 @@ Popup {
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusControl + 2
-            color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.darkMode ? 0.86 : 0.92)
+            color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.86 : 0.92)
             border.width: Theme.borderWidth
             border.color: Theme.popoverStroke
         }

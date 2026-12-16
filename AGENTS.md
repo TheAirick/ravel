@@ -19,6 +19,7 @@ These rules apply to every human and AI contributor working in the **Ravel** rep
 - Work on dedicated feature branches (`rav-<id>-<slug>`), never directly on `main`.
 - **Two-worker build + independent review:** Every feature branch should be built and verified cleanly, then reviewed by an independent reviewer before merging into `main`.
 - **Full test pass on another machine:** before a branch goes to review, run `scripts/cloud-test.sh` (see §5). A pass on a CPU other than the one that built the code is what shows the build is portable; post its results table in the review.
+- **Release notes:** a branch that changes something users can notice adds one change fragment per user-visible change, usually one per branch: `changes/unreleased/RAV-<n>-<slug>.md` (see §6). Engine bumps (RAV-59 nightly) add `changes/unreleased/ladybird-<YYYY-MM-DD>.md` with `kind: engine`. Pure test, tooling or docs branches add none.
 - Keep commits atomic and keep `git status` clean — never commit `target/`, `build/`, `result`, or temporary scratch files.
 
 ## 4. Standard Build & Verification Commands
@@ -28,6 +29,10 @@ All builds and checks must pass inside `nix develop`:
 ```sh
 # 1. Flake integrity
 nix flake check --no-build
+
+# 1b. Release notes: change fragments and CHANGELOG.md are well formed (Python only, no build)
+nix develop --command python3 scripts/changelog.py --check
+nix develop --command python3 scripts/test_changelog.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check
@@ -39,6 +44,7 @@ nix develop --command cmake -S shell -B build/shell -G Ninja
 nix develop --command cmake --build build/shell
 nix develop --command ctest --test-dir build/shell --output-on-failure
 nix develop --command ./build/shell/ravel-boosts-vim-tests
+nix develop --command ./build/shell/ravel-known-bugs-tests --fuzz 3000 --steps 200
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-settings
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-lifecycle
@@ -62,6 +68,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-reader
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-space-organizer
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-motion
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
 nix develop --command cargo run -p raveld -- --enable-automation
@@ -92,17 +100,22 @@ rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 the shared cloud builder, builds `.#ravel` and `.#ravel-tests` there, and runs everything headless in
 a throwaway HOME: an engine check (no AVX-512 in any engine library or helper outside code chosen by
 a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel-known-bugs-tests`
-when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate listed in §4 (read
-from the commit under test, so a new gate needs no script change), `--verify-resume` on the tests-on
-shell, and `cargo test --workspace`. It prints one results table, naming the failing checks of any
-failed step, and exits non-zero if any step failed. A gate that exits 1 with only timing checks
-failing (checks whose *name* says latency, p95, median or `<n>ms`: budgets that other users' builds on
-the shared VM can push over) is run once more, and its row says so with the first run's checks, load
-and log. A crash, SIGILL or timeout is never retried, nor is a gate whose own failure count differs from
-the FAIL lines found. `scripts/tests/cloud-test-steps.sh` checks these rules with fake gates, and the
-stale-cargo race (sources get fresh mtimes under the run lock, and workspace crates are cleaned before
-`cargo test`) with a real cargo. Every cloud-test runs them as a step: the copy sent with the script,
-and also the tested commit's own copy when that differs. Give a new timing check such a name, and keep it separate from correctness checks.
+when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate and every
+`python3 scripts/*.py` check listed in §4 (read from the commit under test, so a new gate needs no
+script change), `--verify-resume` on the tests-on shell, and `cargo test --workspace`. It prints one
+results table, naming the failing checks of any failed step, and exits non-zero if any step failed.
+
+A gate that exits 1 with only timing checks failing (checks whose *name* says latency, p95, median or
+`<n>ms`: budgets that other users' builds on the shared VM can push over) is run once more, and its
+row says so with the first run's checks, load and log. A crash, SIGILL or timeout is never retried,
+nor is a gate whose own failure count differs from the FAIL lines found. Give a new timing check
+such a name, and keep it separate from correctness checks.
+
+The step rules live in `scripts/lib/test-steps.sh` (shared with the hardware matrix).
+`scripts/tests/cloud-test-steps.sh` checks them with fake gates, and the stale-cargo race (sources get
+fresh mtimes under the run lock, and workspace crates are cleaned before `cargo test`) with a real
+cargo. Every cloud-test runs it as a step: the copy sent with the script, and also the tested
+commit's own copy when that differs.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder
@@ -145,3 +158,61 @@ scripts/cloud-build.sh . ladybird-engine --keep-failed
 
 `scripts/cloud-test.sh` uses the same helpers (`scripts/lib/cloud-vm.sh`). Both scripts run their whole
 body from a `main()` function, so editing them while a long build runs can't change what runs.
+
+### Soak tests: `scripts/soak/cloud-soak.sh`
+
+`scripts/soak/cloud-soak.sh --run A|B` runs a tab-sleep soak of a real Ravel session on the cloud
+builder. It builds through `scripts/cloud-build.sh`, runs at nice 10, keeps 10 GB of the VM's memory
+free for other workers, and fits the soak inside the VM's 4-hour run time. Ctrl-C ends the soak.
+Results and the method are in `docs/investigations/rav-48-cloud-soak.md`.
+
+## 6. Release Notes (`CHANGELOG.md`)
+
+`CHANGELOG.md` is Ravel's running list of builds, newest first, written for everyone: one bold
+sentence about what changed for the user, then one or two sentences of detail, grouped under
+**New**, **Fixed** and **Smaller**. Each build's header names the Ladybird engine date it was built
+with, and a build that moves to a newer engine opens with an **Engine** part: plain-English highlights
+from that Ladybird update, credited to the Ladybird team. The website (ravelbrowser.com) will render this file later; the browser itself doesn't.
+
+To avoid merge conflicts, branches never edit `CHANGELOG.md`. They add fragments instead, one per
+user-visible change (usually one per branch):
+
+```markdown
+---
+kind: fixed
+---
+Opening Ravel a second time brings up the window you already have.
+
+It used to start a second copy on the same profile, which could overwrite your saved tabs.
+```
+
+- File: `changes/unreleased/RAV-<n>-<slug>.md`. A branch with two separate user-visible changes may add
+  `RAV-<n>-<other-slug>.md` too. `kind` is `new`, `fixed` or `smaller`.
+- The first paragraph is the headline: one sentence, at most 100 characters. The rest is the detail:
+  one or two sentences, at most 320 characters. No file names, paths, commit hashes, issue keys,
+  links or backticks, and no "Thanks" lines for now. Write what changed for the user, not how, and
+  don't promise more than the code does (a frozen tab still uses memory; an unloaded one doesn't).
+- **Engine updates.** The nightly Ladybird bump (RAV-59) adds `changes/unreleased/ladybird-<YYYY-MM-DD>.md`,
+  where the date is the new pin's commit date, with `kind: engine` and one to six `- ` highlights:
+  plain-English things the Ladybird team changed that a user could notice since the last pin (faster
+  pages, sites that now work, fixed crashes). Same plain-words rules, at most 200 characters each.
+
+  ```markdown
+  ---
+  kind: engine
+  ---
+  - Pages with large tables scroll more smoothly.
+  - More sites that use web fonts show the right letters.
+  ```
+
+  In the build they render first, as `### Engine: Ladybird of <date>` with the line "Highlights from
+  the Ladybird team's work on the engine:" above the bullets. A release refuses engine notes whose
+  date doesn't match `pins/ladybird.json` (or `--engine-date`).
+- `python3 scripts/changelog.py --check` validates the fragments and `CHANGELOG.md` (a §4 gate).
+- Cutting a build: `python3 scripts/changelog.py --release nightly` (or `--release <version>`) folds
+  the fragments into a new dated section at the top of `CHANGELOG.md` and deletes them. `nightly`
+  means `<Cargo workspace version>-nightly.<YYYYMMDD>`, with `.2`, `.3`, ... added for another build
+  the same day; the engine date comes from `pins/ladybird.json`. It writes nothing if the result
+  wouldn't pass `--check` (for example, a `--date` older than the newest build), and deletes fragments
+  only after `CHANGELOG.md` is written. Add `--dry-run` to preview, `--date` / `--engine-date` to
+  override.

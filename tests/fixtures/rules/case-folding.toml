@@ -1,0 +1,21 @@
+# Case-insensitive names fold one character at a time (no Greek final-sigma rule), the same in
+# the browser and in ravel rules.
+[[rule]]
+name = "Greek road folder"
+folder = "ΟΔΟΣ"
+sleep = "freeze"
+
+[[rule]]
+name = "Same folder in lower case"
+folder = "οδοσ"
+sleep = "doze"
+
+[[rule]]
+name = "Final sigma spelling"
+folder = "οδος"
+sleep = "unload"
+
+[[rule]]
+name = "Dotted capital I"
+space = "İSTANBUL"
+sleep = "always-awake"

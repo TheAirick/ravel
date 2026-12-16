@@ -1,0 +1,251 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "never-applies.toml",
+      "ok": true,
+      "rules": 10,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "never-applies.toml",
+      "index": 1,
+      "label": "Everything dozes",
+      "later": [],
+      "line": 1,
+      "match": {
+        "host": [
+          "*"
+        ]
+      },
+      "name": "Everything dozes",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "never-applies.toml",
+      "index": 2,
+      "label": "Shadowed",
+      "later": [],
+      "line": 6,
+      "match": {
+        "host": [
+          "example.com"
+        ]
+      },
+      "name": "Shadowed",
+      "never_applies": [
+        {
+          "key": "sleep",
+          "winner": "Everything dozes",
+          "winner_file": "never-applies.toml",
+          "winner_line": 1
+        }
+      ]
+    },
+    {
+      "actions": {
+        "open_in_space": "Home"
+      },
+      "file": "never-applies.toml",
+      "index": 3,
+      "label": "Folder wide",
+      "later": [
+        "open_in_space"
+      ],
+      "line": 11,
+      "match": {
+        "folder": [
+          "*"
+        ],
+        "kind": [
+          "pinned",
+          "today"
+        ]
+      },
+      "name": "Folder wide",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "open_in_space": "Shop"
+      },
+      "file": "never-applies.toml",
+      "index": 4,
+      "label": "Folder narrow",
+      "later": [
+        "open_in_space"
+      ],
+      "line": 17,
+      "match": {
+        "folder": [
+          "Shopping"
+        ],
+        "host": [
+          "shop.example"
+        ],
+        "kind": [
+          "pinned"
+        ]
+      },
+      "name": "Folder narrow",
+      "never_applies": [
+        {
+          "key": "open_in_space",
+          "winner": "Folder wide",
+          "winner_file": "never-applies.toml",
+          "winner_line": 11
+        }
+      ]
+    },
+    {
+      "actions": {
+        "rewrite": "https://mirror.example{path}"
+      },
+      "file": "never-applies.toml",
+      "index": 5,
+      "label": "URL wide",
+      "later": [
+        "rewrite"
+      ],
+      "line": 24,
+      "match": {
+        "url": [
+          "https://docs.example/*"
+        ]
+      },
+      "name": "URL wide",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "rewrite": "https://api.example{path}"
+      },
+      "file": "never-applies.toml",
+      "index": 6,
+      "label": "URL narrow",
+      "later": [
+        "rewrite"
+      ],
+      "line": 29,
+      "match": {
+        "url": [
+          "https://docs.example/api/*"
+        ]
+      },
+      "name": "URL narrow",
+      "never_applies": [
+        {
+          "key": "rewrite",
+          "winner": "URL wide",
+          "winner_file": "never-applies.toml",
+          "winner_line": 24
+        }
+      ]
+    },
+    {
+      "actions": {
+        "open_in_space": "Work"
+      },
+      "file": "never-applies.toml",
+      "index": 7,
+      "label": "Different space",
+      "later": [
+        "open_in_space"
+      ],
+      "line": 34,
+      "match": {
+        "host": [
+          "example.com"
+        ],
+        "space": [
+          "Work"
+        ]
+      },
+      "name": "Different space",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "on": "tab-slept",
+        "run": [
+          "a"
+        ]
+      },
+      "file": "never-applies.toml",
+      "index": 8,
+      "label": "Hook A",
+      "later": [
+        "run"
+      ],
+      "line": 40,
+      "match": {
+        "host": [
+          "*"
+        ]
+      },
+      "name": "Hook A",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "on": "tab-woke",
+        "run": [
+          "b"
+        ]
+      },
+      "file": "never-applies.toml",
+      "index": 9,
+      "label": "Hook B other event",
+      "later": [
+        "run"
+      ],
+      "line": 46,
+      "match": {
+        "host": [
+          "x.example"
+        ]
+      },
+      "name": "Hook B other event",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "on": "tab-slept",
+        "run": [
+          "c"
+        ]
+      },
+      "file": "never-applies.toml",
+      "index": 10,
+      "label": "Hook C same event",
+      "later": [
+        "run"
+      ],
+      "line": 52,
+      "match": {
+        "host": [
+          "x.example"
+        ]
+      },
+      "name": "Hook C same event",
+      "never_applies": [
+        {
+          "event": "tab-slept",
+          "key": "run",
+          "winner": "Hook A",
+          "winner_file": "never-applies.toml",
+          "winner_line": 40
+        }
+      ]
+    }
+  ]
+}

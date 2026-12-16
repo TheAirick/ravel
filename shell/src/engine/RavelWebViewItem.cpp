@@ -79,6 +79,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <iostream>
 #include <sys/stat.h>
 
@@ -868,6 +869,7 @@ void RavelWebViewItem::setPipHosted(bool hosted)
         return;
     m_pipHosted = hosted;
     emit pipHostedChanged();
+    syncHangProbeTimer();
     if (m_pageView) {
         if (m_pipHosted || isVisible()) {
             m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
@@ -977,6 +979,7 @@ void RavelWebViewItem::unloadPageView()
         m_pageView->on_exit_fullscreen_window = nullptr;
         m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
         m_pageView->on_web_content_crashed = nullptr;
+        m_pageView->on_crash_overlay_state_change = nullptr;
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
         m_pageView->on_console_message = nullptr;
@@ -1002,6 +1005,7 @@ void RavelWebViewItem::unloadPageView()
         emit htmlFullscreenChanged();
     }
 
+    clearCrashAndHangState();
     updateWebContentPid();
     setPresentationMode(QStringLiteral("none"));
     update();
@@ -1167,6 +1171,12 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             timedOut.callback(QString());
         dispatchNextJsEvaluation();
     });
+
+    m_hangClock.start();
+    m_hangProbeTimer.setInterval(kHangProbeTickMs);
+    QObject::connect(&m_hangProbeTimer, &QTimer::timeout, this, &RavelWebViewItem::hangProbeTick);
+    // Runs only while the view is on screen (itemChange / setPipHosted), never for hidden tabs.
+    syncHangProbeTimer();
 
     m_vimProbeTimeoutTimer.setSingleShot(true);
     m_vimProbeTimeoutTimer.setInterval(200);
@@ -1335,6 +1345,7 @@ void RavelWebViewItem::shutdown()
         m_pageView->on_exit_fullscreen_window = nullptr;
         m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
         m_pageView->on_web_content_crashed = nullptr;
+        m_pageView->on_crash_overlay_state_change = nullptr;
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
         m_pageView->on_console_message = nullptr;
@@ -1358,6 +1369,7 @@ void RavelWebViewItem::shutdown()
         m_htmlFullscreen = false;
         emit htmlFullscreenChanged();
     }
+    clearCrashAndHangState();
     updateWebContentPid();
 }
 
@@ -2066,6 +2078,8 @@ void RavelWebViewItem::ensurePageView()
             syncSystemFocus();
         }
         emit loadFinished(serialized);
+        if (m_pageView && m_pageView->crash_overlay_active())
+            scheduleCrashRecoveryRepresent();
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
@@ -2136,11 +2150,24 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_received_js_console_result = [safeThis](WebView::DebuggerValue value) {
-        if (!safeThis || !safeThis->m_jsEvalInFlight || safeThis->m_jsEvalQueue.empty())
+        if (!safeThis)
             return;
+        // RAV-56 hang probe: any console answer means the page's event loop is running. A
+        // document with scripting off (CSP `sandbox`) answers every probe with `undefined`, so
+        // this must come before the string check.
+        safeThis->m_hangPingsOutstanding = 0;
+        safeThis->m_hangUnansweredSinceMs = -1;
+        safeThis->m_hangLastReplyMs = safeThis->m_hangClock.elapsed();
+        safeThis->m_hangHeardSinceRendererStart = true;
+        safeThis->setUnresponsive(false);
         if (value.type != WebView::DebuggerValueType::String)
             return;
         QString const rawText = qstring_from_ak_string(value.text.to_utf8());
+        static QString const kPingPrefix = QStringLiteral("\x1eRAVEL_PING:");
+        if (rawText.startsWith(kPingPrefix))
+            return;
+        if (!safeThis->m_jsEvalInFlight || safeThis->m_jsEvalQueue.empty())
+            return;
         static QString const kPrefix = QStringLiteral("\x1eRAVEL_EVAL:");
         if (!rawText.startsWith(kPrefix))
             return;
@@ -2241,6 +2268,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_process_change_for_cross_site_navigation = [safeThis]() {
         if (!safeThis)
             return;
+        safeThis->resetHangProbe();
         safeThis->m_consoleEntries.clear();
         safeThis->m_lastConsoleOrigin.clear();
         ++safeThis->m_navigationGeneration;
@@ -2264,7 +2292,16 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
         if (!safeThis)
             return;
+        safeThis->resetHangProbe();
         safeThis->updateWebContentPid();
+    };
+
+    // RAV-56: upstream replaced the crashed renderer and keeps a crash state until the page is
+    // reloaded and presents a frame again; QML shows the crash card from it.
+    m_pageView->on_crash_overlay_state_change = [safeThis](bool active) {
+        if (!safeThis)
+            return;
+        safeThis->syncCrashStateFromPageView(active);
     };
 
     m_pageView->on_find_in_page = [safeThis](size_t current_match_index, Optional<size_t> const& total_match_count) {
@@ -2554,6 +2591,200 @@ void RavelWebViewItem::reload()
     emit aboutToNavigate();
     if (m_pageView)
         m_pageView->reload();
+}
+
+void RavelWebViewItem::syncCrashStateFromPageView(bool active)
+{
+    if (active && m_reloadWhenCrashStateShows) {
+        // Reload on a hung page ended its renderer: go straight to the fresh one, no crash card.
+        m_reloadWhenCrashStateShows = false;
+        setUnresponsive(false);
+        QPointer<RavelWebViewItem> safeThis(this);
+        QTimer::singleShot(0, this, [safeThis]() {
+            if (safeThis)
+                safeThis->reload();
+        });
+        return;
+    }
+    bool const nextForMemory = active && m_pageView && m_pageView->crash_overlay_is_for_memory_limit();
+    QString const nextUrl = (active && m_pageView)
+        ? qstring_from_ak_string(m_pageView->crash_overlay_failed_url())
+        : QString();
+    if (active)
+        resetHangProbe();
+    if (m_crashed == active && m_crashedForMemory == nextForMemory && m_crashedUrl == nextUrl)
+        return;
+    m_crashed = active;
+    m_crashedForMemory = nextForMemory;
+    m_crashedUrl = nextUrl;
+    if (active) {
+        std::cerr << "ravel-shell: tab " << m_tabId << ": page "
+                  << (nextForMemory ? "ended for its memory use" : "crashed")
+                  << "; showing the crash card\n";
+    }
+    emit crashStateChanged();
+}
+
+void RavelWebViewItem::scheduleCrashRecoveryRepresent()
+{
+    // Upstream keeps its crash state (and so the card) until the recovering page presents a
+    // frame. After a crash the reload runs in a new renderer that only displays the tab once its
+    // document commits; a frame it painted just before that is dropped, and a page that never
+    // repaints would keep the card up for good. Ask the compositor to present the page's current
+    // frame again (a change to scales-frames-to-fit does that), a few times while the state
+    // lasts. The first present after the reload clears it, as upstream intends.
+    quint64 const serial = ++m_crashRepresentSerial;
+    QPointer<RavelWebViewItem> safeThis(this);
+    for (int const delayMs : { 100, 400, 1200, 3000 }) {
+        QTimer::singleShot(delayMs, this, [safeThis, serial, delayMs]() {
+            if (!safeThis || safeThis->m_crashRepresentSerial != serial || !safeThis->m_pageView
+                || !safeThis->m_pageView->crash_overlay_active() || safeThis->m_isLoading)
+                return;
+            if (debug_graphics_enabled())
+                std::cerr << "ravel-shell: tab " << safeThis->m_tabId << ": crash state still up " << delayMs
+                          << " ms after the reload finished; asking for the current frame again\n";
+            bool const scales = safeThis->m_pageView->scales_frames_to_fit();
+            safeThis->m_pageView->set_scales_frames_to_fit(!scales);
+            safeThis->m_pageView->set_scales_frames_to_fit(scales);
+        });
+    }
+}
+
+void RavelWebViewItem::clearCrashAndHangState()
+{
+    m_reloadWhenCrashStateShows = false;
+    resetHangProbe();
+    if (m_crashed || m_crashedForMemory || !m_crashedUrl.isEmpty()) {
+        m_crashed = false;
+        m_crashedForMemory = false;
+        m_crashedUrl.clear();
+        emit crashStateChanged();
+    }
+}
+
+bool RavelWebViewItem::shouldProbeForHang() const
+{
+    // Only a page the user can see, with a live renderer that isn't already known to be gone.
+    return m_pageView && !m_crashed && !m_reloadWhenCrashStateShows && !m_deferredLoad
+        && m_webContentPid > 1 && (isVisible() || m_pipHosted) && window() && window()->isVisible();
+}
+
+void RavelWebViewItem::syncHangProbeTimer()
+{
+    if (isVisible() || m_pipHosted) {
+        if (!m_hangProbeTimer.isActive())
+            m_hangProbeTimer.start();
+    } else {
+        m_hangProbeTimer.stop();
+        // Hidden only: the page and its renderer are the same when the tab comes back.
+        resetHangProbe(/*rendererChanged=*/false);
+    }
+}
+
+void RavelWebViewItem::resetHangProbe(bool rendererChanged)
+{
+    // A page that has answered once since its renderer started can hang later, even while hidden.
+    // Only a new renderer (crash, cross-site process change, unload) forgets that it answered.
+    if (rendererChanged)
+        m_hangHeardSinceRendererStart = false;
+    m_hangPingsOutstanding = 0;
+    m_hangUnansweredSinceMs = -1;
+    m_hangLastPingSentMs = -1;
+    m_hangLastReplyMs = -1;
+    m_hangWaitUntilMs = -1;
+    setUnresponsive(false);
+}
+
+void RavelWebViewItem::setUnresponsive(bool unresponsive)
+{
+    if (m_unresponsive == unresponsive)
+        return;
+    m_unresponsive = unresponsive;
+    if (unresponsive)
+        std::cerr << "ravel-shell: tab " << m_tabId << ": page is not responding; showing the notice\n";
+    emit unresponsiveChanged();
+}
+
+void RavelWebViewItem::hangProbeTick()
+{
+    if (!shouldProbeForHang()) {
+        if (m_hangPingsOutstanding > 0 || m_hangUnansweredSinceMs >= 0 || m_unresponsive)
+            resetHangProbe(/*rendererChanged=*/m_webContentPid <= 1 || m_deferredLoad);
+        return;
+    }
+    qint64 const now = m_hangClock.elapsed();
+    // Not responding: a question has waited at least one tick, and the page's last sign of life
+    // (its last answer, or, for a tab just shown again, the first question since) is
+    // kHangThresholdMs old. A healthy page answers in milliseconds, so only a page whose event
+    // loop is blocked gets here. A page that has never answered since its renderer started (a
+    // slow or failing first load has no document to answer yet) is never "not responding".
+    qint64 const lastAliveMs = m_hangLastReplyMs >= 0 ? m_hangLastReplyMs : m_hangUnansweredSinceMs;
+    if (m_hangPingsOutstanding > 0 && m_hangHeardSinceRendererStart && m_hangUnansweredSinceMs >= 0
+        && now - m_hangUnansweredSinceMs >= kHangProbeTickMs && now - lastAliveMs >= kHangThresholdMs
+        && (m_hangWaitUntilMs < 0 || now >= m_hangWaitUntilMs))
+        setUnresponsive(true);
+    // A healthy page is asked every 1.5 s; while a question is unanswered, ask again every 2 s (a
+    // probe lost in a navigation must not look like a hang), at most 4 at a time.
+    bool const due = (m_hangPingsOutstanding == 0)
+        ? (m_hangLastReplyMs < 0 || now - m_hangLastReplyMs >= kHangHealthyPingMs)
+        : (m_hangPingsOutstanding < 4 && now - m_hangLastPingSentMs >= 2000);
+    if (!due)
+        return;
+    auto script = AK::String::formatted("\"\\u001eRAVEL_PING:{}\"", m_nextHangPingId++);
+    if (script.is_error())
+        return;
+    m_pageView->js_console_input(script.release_value());
+    ++m_hangPingsOutstanding;
+    m_hangLastPingSentMs = now;
+    if (m_hangUnansweredSinceMs < 0)
+        m_hangUnansweredSinceMs = now;
+}
+
+void RavelWebViewItem::reloadAfterProblem()
+{
+    if (!m_pageView)
+        return;
+    if (m_unresponsive && !m_crashed) {
+        // The stuck renderer can't run a reload: end it (upstream replaces it like after a crash),
+        // then reload the page in the new one.
+        pid_t const pid = m_pageView->web_content_pid();
+        if (pid > 1) {
+            m_reloadWhenCrashStateShows = true;
+            std::cerr << "ravel-shell: tab " << m_tabId << ": ending the page's stuck renderer (pid " << pid << ") to reload it\n";
+            if (::kill(pid, SIGKILL) == 0) {
+                // If no crash state follows (the renderer didn't come back), don't leave hang
+                // probing off and a later real crash reloading silently: give up after 5 s.
+                quint64 const serial = ++m_reloadKillSerial;
+                QPointer<RavelWebViewItem> safeThis(this);
+                QTimer::singleShot(5000, this, [safeThis, serial]() {
+                    if (!safeThis || safeThis->m_reloadKillSerial != serial || !safeThis->m_reloadWhenCrashStateShows)
+                        return;
+                    safeThis->m_reloadWhenCrashStateShows = false;
+                    safeThis->syncHangProbeTimer();
+                    safeThis->reload();
+                });
+                return;
+            }
+            m_reloadWhenCrashStateShows = false;
+        }
+    }
+    reload();
+}
+
+void RavelWebViewItem::setCrashStateForTesting(bool crashed, bool forMemory)
+{
+    m_crashed = crashed;
+    m_crashedForMemory = crashed && forMemory;
+    emit crashStateChanged();
+}
+
+void RavelWebViewItem::waitForUnresponsivePage()
+{
+    if (!m_unresponsive)
+        return;
+    // Hide the notice and give the page twice as long again before asking.
+    m_hangWaitUntilMs = m_hangClock.elapsed() + 2 * kHangThresholdMs;
+    setUnresponsive(false);
 }
 
 void RavelWebViewItem::stopLoading()
@@ -5181,6 +5412,8 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
     } else if (change == ItemDevicePixelRatioHasChanged) {
         syncViewportGeometry();
         syncHoverOverlay();
+    } else if (change == ItemVisibleHasChanged) {
+        syncHangProbeTimer();
     }
 }
 
