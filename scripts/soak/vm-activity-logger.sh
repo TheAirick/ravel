@@ -22,7 +22,7 @@ soak_shell_pids() { for p in $(cat "$soak_cg/cgroup.procs" 2>/dev/null); do
 # away between two samples takes its count with it (the delta is clamped at 0 below).
 soak_usec() { local s=0 v p f
   v=$(awk '/^usage_usec/{print $2}' "$soak_cg/cpu.stat" 2>/dev/null); s=$((s + ${v:-0}))
-  for p in $(soak_shell_pids); do for f in "$app"/ravel-tab-"$p"-*.scope/cpu.stat; do
+  for p in $(soak_shell_pids); do for f in "$app"/ravel-tab-"$p"-*.scope/cpu.stat "$app"/ravel-tab-process-"$p"-*.scope/cpu.stat; do
     [ -e "$f" ] || continue; v=$(awk '/^usage_usec/{print $2}' "$f"); s=$((s + ${v:-0})); done; done
   echo $s; }
 hz=$(getconf CLK_TCK)

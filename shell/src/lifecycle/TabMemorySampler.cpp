@@ -11,6 +11,8 @@
 #include <QThreadPool>
 
 #include <cmath>
+#include <linux/kcmp.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace Ravel {
@@ -137,6 +139,12 @@ bool TabMemorySampler::parseStat(QByteArray const& text, pid_t& ppid, quint64& c
     return true;
 }
 
+bool TabMemorySampler::sharesMemoryWith(pid_t a, pid_t b)
+{
+    // 0: same address space. -1 (no kcmp in this kernel, or not allowed): assume not.
+    return a > 0 && b > 0 && ::syscall(SYS_kcmp, a, b, KCMP_VM, 0, 0) == 0;
+}
+
 bool TabMemorySampler::isRendererComm(QByteArray const& comm)
 {
     QByteArray const c = comm.trimmed();
@@ -172,12 +180,15 @@ TabMemorySampler::Result TabMemorySampler::sample(Request const& req)
     for (auto it = stats.constBegin(); it != stats.constEnd(); ++it)
         children[it.value().ppid].append(it.key());
     QSet<pid_t> descendants;
+    // A placeholder started after the request was built is not in excludePids yet: on the real /proc
+    // the kernel says which children share the shell's memory.
+    bool const realProc = req.procRoot == QStringLiteral("/proc");
     if (req.shellPid > 0) {
         QVector<pid_t> queue { req.shellPid };
         while (!queue.isEmpty() && descendants.size() < 4096) {
             pid_t const p = queue.takeLast();
             for (pid_t c : children.value(p)) {
-                if (!descendants.contains(c)) {
+                if (!descendants.contains(c) && !req.excludePids.contains(c) && !(realProc && sharesMemoryWith(req.shellPid, c))) {
                     descendants.insert(c);
                     queue.append(c);
                 }
@@ -307,8 +318,10 @@ TabMemorySampler::Request TabMemorySampler::buildRequest() const
         return req;
     }
     req.shellPid = getpid();
-    if (m_lifecycle)
+    if (m_lifecycle) {
         req.viewPids = m_lifecycle->freezer().allViewPids();
+        req.excludePids = m_lifecycle->freezer().placeholderPids();
+    }
     return req;
 }
 

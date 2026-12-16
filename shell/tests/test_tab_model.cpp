@@ -11,6 +11,7 @@
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
 #include "model/EssentialsModel.h"
+#include "model/OpenFileLimit.h"
 #include "model/SessionStore.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
@@ -40,6 +41,10 @@
 
 #include <csignal>
 #include <sys/stat.h>
+#include <sys/resource.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
 
 #if defined(RAVEL_HAS_QT_DBUS)
 #    include <QDBusConnection>
@@ -6180,6 +6185,82 @@ void test_rav42_automation_space_toggle_and_non_destructive_hide()
     }
 }
 
+// RAV-56: the shell raises its soft open-file limit to the hard limit, and a session save
+// still works (or fails cleanly, never crashing) when the process has run out of descriptors.
+void test_rav56_open_file_limit_and_session_save_without_fds()
+{
+    struct rlimit original {};
+    check(::getrlimit(RLIMIT_NOFILE, &original) == 0, "RAV-56: getrlimit works");
+
+    // 1. raiseSoftToHard lifts a 1024 soft limit (systemd's default) to the hard limit.
+    if (original.rlim_max != RLIM_INFINITY && original.rlim_max > 1024) {
+        struct rlimit const low { 1024, original.rlim_max };
+        check(::setrlimit(RLIMIT_NOFILE, &low) == 0, "RAV-56: test lowers the soft limit to 1024");
+        auto const r = Ravel::OpenFileLimit::raiseSoftToHard();
+        check(r.changed && r.softBefore == 1024 && r.softAfter == static_cast<quint64>(original.rlim_max) && r.error == 0,
+            "RAV-56: raiseSoftToHard raises soft 1024 to the hard limit");
+        auto const again = Ravel::OpenFileLimit::raiseSoftToHard();
+        check(!again.changed && again.softAfter == r.softAfter, "RAV-56: raising again changes nothing");
+    }
+
+    // 2. Out of descriptors: the session still saves, using the ones held back for it.
+    QTemporaryDir tmp;
+    QString const path = tmp.filePath(QStringLiteral("state/ravel/session.json"));
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), Ravel::SessionStore::kSchemaVersion);
+    root.insert(QStringLiteral("note"), QStringLiteral("saved with no descriptors to spare"));
+
+    int const openNow = Ravel::OpenFileLimit::openCount();
+    check(openNow > 0, "RAV-56: openCount reads /proc/self/fd");
+    struct rlimit const tight { static_cast<rlim_t>(openNow + 32), original.rlim_max };
+    check(::setrlimit(RLIMIT_NOFILE, &tight) == 0, "RAV-56: test sets a tight soft limit");
+    Ravel::OpenFileLimit::armReserve();
+    check(Ravel::OpenFileLimit::reserveHeld() == Ravel::OpenFileLimit::kReserve, "RAV-56: descriptors are held back for the session");
+
+    QList<int> hogs;
+    auto exhaust = [&]() {
+        for (;;) {
+            int const fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+            if (fd < 0)
+                return errno;
+            hogs.append(fd);
+        }
+    };
+    int const exhaustedErr = exhaust();
+    check(exhaustedErr == EMFILE, "RAV-56: test runs the process out of descriptors (EMFILE)");
+
+    QString err;
+    bool const savedOut = Ravel::SessionStore::saveJsonToFile(path, root, &err);
+    check(savedOut, QStringLiteral("RAV-56: session saves when out of descriptors (err=%1)").arg(err).toStdString().c_str());
+    check(Ravel::OpenFileLimit::reserveHeld() == Ravel::OpenFileLimit::kReserve, "RAV-56: the save holds its descriptors back again afterwards");
+
+    // 3. Nothing held back either: the save fails cleanly with a message, no crash, old file intact.
+    Ravel::OpenFileLimit::releaseReserve();
+    exhaust();
+    QJsonObject newer = root;
+    newer.insert(QStringLiteral("note"), QStringLiteral("newer"));
+    err.clear();
+    bool const savedNone = Ravel::SessionStore::saveJsonToFile(path, newer, &err);
+    check(!savedNone && err.contains(QStringLiteral("Too many open files")),
+        QStringLiteral("RAV-56: a save with no descriptors at all fails cleanly (err=%1)").arg(err).toStdString().c_str());
+
+    for (int fd : hogs)
+        ::close(fd);
+    hogs.clear();
+    check(::setrlimit(RLIMIT_NOFILE, &original) == 0, "RAV-56: test restores the open-file limit");
+    Ravel::OpenFileLimit::armReserve();
+    // Read back once descriptors are free: the save made out of descriptors is whole, and the
+    // failed one after it left it alone.
+    QJsonObject loaded;
+    QString loadErr;
+    bool const loadedOk = Ravel::SessionStore::loadJsonFromFile(path, loaded, &loadErr);
+    check(savedOut && loadedOk && loaded.value(QStringLiteral("note")).toString() == root.value(QStringLiteral("note")).toString(),
+        QStringLiteral("RAV-56: the session saved out of descriptors reads back whole, and the failed save left it intact (loadErr=%1 note=%2)")
+            .arg(loadErr, loaded.value(QStringLiteral("note")).toString()).toStdString().c_str());
+    check(Ravel::SessionStore::saveJsonToFile(path, newer), "RAV-56: saving works again once descriptors are free");
+}
+
 // RAV-56 bug 8: QML read `Theme.darkMode`, which Theme.qml never declared, so every dark-mode
 // branch silently took the light-mode value. Every `Theme.<name>` / `Motion.<name>` used in QML
 // must be declared in that singleton.
@@ -6961,6 +7042,7 @@ int main(int argc, char* argv[])
     test_rav42_automation_space_toggle_and_non_destructive_hide();
     test_rav55_session_saves_off_gui_thread();
     test_rav55_media_poll_parks_paused_tabs();
+    test_rav56_open_file_limit_and_session_save_without_fds();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

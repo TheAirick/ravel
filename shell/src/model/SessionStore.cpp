@@ -1,4 +1,5 @@
 #include "model/SessionStore.h"
+#include "model/OpenFileLimit.h"
 
 #include <QDir>
 #include <QFile>
@@ -100,12 +101,21 @@ bool SessionStore::saveBytesToFile(QString const& filePath, QByteArray const& pa
         dirPath,
         QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
+    // RAV-56: out of file descriptors (EMFILE), the save uses the few held back for it, then
+    // holds them back again (if it can) when it is done, saved or not. The reserve is guarded by
+    // a mutex, so the RAV-55 save thread uses it too.
+    struct RearmReserve {
+        ~RearmReserve() { OpenFileLimit::armReserve(); }
+    } const rearm;
     // QSaveFile writes a temporary file next to the session, flushes it to disk and only then
     // renames it over session.json. A kill at any point before the rename leaves the previous
     // session.json untouched.
     QSaveFile file(filePath);
     file.setDirectWriteFallback(false);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    bool opened = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!opened && OpenFileLimit::releaseReserve())
+        opened = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!opened) {
         if (errorOut)
             *errorOut = QStringLiteral("failed to open temp session file: %1").arg(file.errorString());
         return false;

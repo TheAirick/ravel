@@ -10,7 +10,9 @@
 #   0001-applies          applies cleanly                                       -> keep
 #   0002-fixed-upstream   upstream already has the change; its test passes      -> drop (deleted)
 #   0003-broken           no longer applies; its test still fails               -> stop, exit 10
-# and checks the decisions, the exit codes, and that `--apply-drops` deletes only the dropped patch.
+# and checks the decisions, the exit codes, and that `--apply-drops` deletes only the dropped patch;
+# then tests that can't run, the clean test environment, packaging patches applied first, and
+# incomplete headers.
 # It also checks the verdict -> exit code mapping the nightly prints for automation.
 set -uo pipefail
 
@@ -43,11 +45,12 @@ int font_cache_size()
 }
 EOF
 
-# Each fake bug's "regression test" reads the source tree: it passes when the bug is gone.
-cat > "$T/bug-test.sh" <<'EOF'
+# Each fake bug's "regression test" reads the source tree: it passes when the bug is gone. Tests
+# run in a clean environment (only PATH, RAVEL_OUT, LADYBIRD_OUT), so the tree's path is baked in.
+cat > "$T/bug-test.sh" <<EOF
 #!/usr/bin/env bash
 # bug-test.sh FILE PATTERN: the bug is fixed when FILE contains PATTERN.
-grep -q "$2" "$FAKE_SRC/$1"
+grep -q "\$2" "$T/src/\$1"
 EOF
 chmod +x "$T/bug-test.sh"
 
@@ -101,7 +104,8 @@ diff --git a/Libraries/LibWeb/Fonts.cpp b/Libraries/LibWeb/Fonts.cpp
 EOF
 echo "not a patch" > "$T/patches/README.md"
 
-export FAKE_SRC="$T/src"
+mkdir -p "$T/ravel-out" "$T/engine-out"
+BUILT=(--ravel "$T/ravel-out" --engine "$T/engine-out")
 
 # ---- 1. all three: 0003 stops the run -----------------------------------------------------------
 out=$("$NIGHTLY" --check-patches --source "$T/src" --patch-dir "$T/patches" 2>&1)
@@ -118,6 +122,11 @@ echo "$out" | grep -q -E '^0003-broken\.patch +conflict +fail +stop ' && pass "0
 # ---- 2. without the broken patch: the run goes on, --apply-drops deletes 0002 only --------------
 mv "$T/patches/0003-broken.patch" "$T/0003-broken.patch.off"
 out=$("$NIGHTLY" --check-patches --source "$T/src" --patch-dir "$T/patches" --apply-drops 2>&1)
+rc=$?
+[ "$rc" = 2 ] && [ -f "$T/patches/0002-fixed-upstream.patch" ] \
+  && pass "--apply-drops without --ravel and --engine is refused and deletes nothing" \
+  || fail "--apply-drops without the builds: expected exit 2, got $rc"
+out=$("$NIGHTLY" --check-patches --source "$T/src" --patch-dir "$T/patches" --apply-drops "${BUILT[@]}" 2>&1)
 rc=$?
 echo "$out" | sed 's/^/    /'
 [ "$rc" = 0 ] && pass "keep + drop: the run goes on (exit 0)" || fail "expected exit 0, got $rc"
@@ -170,10 +179,96 @@ echo "$out" | grep -q -E '^0005-on-top-of-0001\.patch +applies ' && pass "patche
 [ -f "$T/src/Libraries/LibWeb/Layout.cpp" ] && grep -q 'return 0; // no limit' "$T/src/Libraries/LibWeb/Layout.cpp" \
   && pass "the source tree itself is never modified" || fail "the source tree was modified"
 
-# ---- 5. verdict -> exit code --------------------------------------------------------------------
+# ---- 5. a test that can't run (exit 77) never drops a patch -----------------------------------------
+rm -f "$T/patches/0005-on-top-of-0001.patch"
+cat > "$T/patches/0006-untestable.patch" <<EOF
+Why: Fake: its test can't run here.
+Test: exit 77
+Drop-when: never (fake).
+
+diff --git a/Libraries/LibWeb/Fonts.cpp b/Libraries/LibWeb/Fonts.cpp
+--- a/Libraries/LibWeb/Fonts.cpp
++++ b/Libraries/LibWeb/Fonts.cpp
+@@ -1,4 +1,4 @@
+ int font_cache_size()
+ {
+-    return 16;
++    return 128;
+ }
+EOF
+out=$("$NIGHTLY" --check-patches --source "$T/src" --patch-dir "$T/patches" 2>&1)
+rc=$?
+echo "$out" | grep -q -E '^0006-untestable\.patch +conflict +error +stop ' && [ "$rc" = 10 ] \
+  && pass "a left-out patch whose test can't run (exit 77) stops the run" || { echo "$out" | sed 's/^/    /'; fail "0006 should stop (rc $rc)"; }
+rm -f "$T/patches/0006-untestable.patch"
+
+# ---- 6. the test runs in a clean, offscreen environment --------------------------------------------
+cat > "$T/patches/0007-env.patch" <<EOF
+Why: Fake: its test checks its environment.
+Test: [ "\$HOME" != "$HOME" ] && [ "\$QT_QPA_PLATFORM" = offscreen ] && [ -z "\${LBN_LEAK:-}" ] && [ -d "\$LADYBIRD_OUT" ]
+Drop-when: never (fake).
+
+diff --git a/Libraries/LibWeb/Fonts.cpp b/Libraries/LibWeb/Fonts.cpp
+--- a/Libraries/LibWeb/Fonts.cpp
++++ b/Libraries/LibWeb/Fonts.cpp
+@@ -1,4 +1,4 @@
+ int font_cache_size()
+ {
+-    return 16;
++    return 128;
+ }
+EOF
+out=$(LBN_LEAK=1 "$NIGHTLY" --check-patches --source "$T/src" --patch-dir "$T/patches" "${BUILT[@]}" 2>&1)
+echo "$out" | grep -q -E '^0007-env\.patch +conflict +pass +drop ' \
+  && pass "the test gets a throwaway HOME, offscreen Qt and only the build paths" || { echo "$out" | sed 's/^/    /'; fail "0007's environment check failed"; }
+rm -f "$T/patches/0007-env.patch"
+
+# ---- 7. the packaging patches flake.nix applies first are applied first in the check too -----------
+mkdir -p "$T/first"
+cat > "$T/first/packaging.patch" <<EOF
+diff --git a/Libraries/LibWeb/Layout.cpp b/Libraries/LibWeb/Layout.cpp
+--- a/Libraries/LibWeb/Layout.cpp
++++ b/Libraries/LibWeb/Layout.cpp
+@@ -1,4 +1,5 @@
+ int layout_depth_limit()
+ {
++    // packaging
+     return 0; // no limit
+ }
+EOF
+rm -f "$T/patches/0001-applies.patch"
+cat > "$T/patches/0008-after-packaging.patch" <<EOF
+Why: Fake: only applies on top of the packaging patch.
+Test: false
+Drop-when: never (fake).
+
+diff --git a/Libraries/LibWeb/Layout.cpp b/Libraries/LibWeb/Layout.cpp
+--- a/Libraries/LibWeb/Layout.cpp
++++ b/Libraries/LibWeb/Layout.cpp
+@@ -1,5 +1,5 @@
+ int layout_depth_limit()
+ {
+     // packaging
+-    return 0; // no limit
++    return 600; // Ravel: temporary limit
+ }
+EOF
+out=$("$NIGHTLY" --check-patches --source "$T/src" --patch-dir "$T/patches" --first-patch "$T/first/packaging.patch" 2>&1)
+echo "$out" | grep -q -E '^0008-after-packaging\.patch +applies ' \
+  && pass "a queue patch is checked on top of the packaging patch" || { echo "$out" | sed 's/^/    /'; fail "0008 should apply after packaging.patch"; }
+
+# ---- 8. a patch header without Why:/Test:/Drop-when: is reported ----------------------------------
+printf 'Why: no test line\n\n' > "$T/patches/0009-no-test.patch"
+sed -n '/^diff --git/,$p' "$T/patches/0008-after-packaging.patch" >> "$T/patches/0009-no-test.patch"
+out=$("$NIGHTLY" --check-patches --source "$T/src" --patch-dir "$T/patches" --first-patch "$T/first/packaging.patch" 2>&1)
+rc=$?
+echo "$out" | grep -q '0009-no-test.patch: missing Test:; missing Drop-when:' && [ "$rc" = 10 ] \
+  && pass "an incomplete patch header stops the run" || { echo "$out" | sed 's/^/    /'; fail "0009's header was not reported (rc $rc)"; }
+
+# ---- 9. verdict -> exit code --------------------------------------------------------------------
 # shellcheck source=scripts/lib/ladybird-nightly.sh
 . "$ROOT/scripts/lib/ladybird-nightly.sh"
-for pair in pass:0 up-to-date:0 build-broke:10 tests-regressed:11 infra-error:12; do
+for pair in pass:0 up-to-date:0 build-broke:10 tests-regressed:11 infra-error:12 incomplete:13; do
   v=${pair%%:*} want=${pair##*:}
   [ "$(lbn_verdict_exit "$v")" = "$want" ] && pass "verdict $v exits $want" || fail "verdict $v should exit $want"
 done

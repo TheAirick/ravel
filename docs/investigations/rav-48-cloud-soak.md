@@ -493,6 +493,12 @@ not leak (see Run B).
 Fix: raise the soft limit to the hard limit at start-up (as Chromium and Firefox do), and look at
 the per-tab count.
 
+Fixed on `rav-48-soak-fixes` (RAV-56): the shell raises its soft limit to the hard limit at start.
+Programs Ravel starts for the user (context actions, credential helpers, "open with", the restart
+after an update) get the limit the user had back, so a raised limit never leaks into them: a
+`QProcess` child modifier resets it before `exec`, and a `posix_spawn` child gets it set with
+`prlimit` right after the spawn. Ladybird's own helpers keep the raised limit.
+
 ### 2. Frozen tabs keep memory that compression can never reach (high, blocks "near 0 MB")
 
 cgroup v2 charges memory to the cgroup a process was in when it allocated it, and never moves the

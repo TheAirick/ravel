@@ -1,7 +1,6 @@
 #include "RavelWebViewItem.h"
 
 #include "EmbeddedMetadata.h"
-#include "EngineCompat.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
 #include "RoundedWebViewNode.h"
@@ -38,8 +37,11 @@
 #include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWebCommon/HTML/POSTResource.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/Process.h>
+#include <LibWebView/ProcessManager.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentPage.h>
@@ -1782,8 +1784,6 @@ void RavelWebViewItem::fallbackFromQtDmaBuf(QString const& reason)
     if (!m_pageSurface || m_waylandSurfaceFailed || m_overlayCovered) {
         if (m_pageView)
             m_pageView->set_presents_from_cpu_memory(true);
-        if ((!m_pageSurface || m_waylandSurfaceFailed) && WebView::Application::is_initialized())
-            EngineCompat::notifyGpuPresentationUnavailable(RavelWebApplication::the());
     }
 
     presentCurrentFrame(true);
@@ -1825,8 +1825,6 @@ void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
     hideWaylandPageSurface();
     if (m_pageView)
         m_pageView->set_presents_from_cpu_memory(true);
-    if (WebView::Application::is_initialized())
-        EngineCompat::notifyGpuPresentationUnavailable(RavelWebApplication::the());
 
     // Defer destroying m_pageSurface so any active Wayland listener callback on the stack returns safely.
     QTimer::singleShot(0, this, [this]() {
@@ -3574,7 +3572,9 @@ void RavelWebViewItem::cutSelection()
 {
     if (!m_pageView)
         return;
-    EngineCompat::cutSelection(*m_pageView);
+    // The page runs the cut and writes the clipboard through Application::insert_clipboard_item(),
+    // which RavelWebApplication sends to the Qt clipboard.
+    m_pageView->cut_selection();
 }
 
 void RavelWebViewItem::pasteFromClipboard(bool plainTextOnly)
@@ -4296,11 +4296,25 @@ QList<qint64> RavelWebViewItem::collectHostingPids() const
 {
     QList<qint64> next;
     if (m_pageView && m_pageView->has_traversable()) {
+        QSet<u64> renderers;
         m_pageView->traversable().for_each_hosting_page([&](WebView::WebContentPage& page) {
             pid_t const pid = page.client().pid();
+            renderers.insert(page.client().child_id());
             if (pid > 1 && !next.contains(static_cast<qint64>(pid)))
                 next.append(static_cast<qint64>(pid));
         });
+        // RAV-48 soak: a renderer's media decoding process (80-100 MB) belongs to the renderer's
+        // tabs too, so it sleeps and is counted with them (it shares the renderer's cgroup scope:
+        // CgroupFreezer::adoptHelperProcess).
+        if (WebView::Application::is_initialized()) {
+            WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
+                if ((process.type() != WebView::ProcessType::MediaServer && process.type() != WebView::ProcessType::VideoDecoderServer) || process.pid() <= 1)
+                    return;
+                auto const owner = process.owner_child_id();
+                if (owner.has_value() && renderers.contains(*owner) && !next.contains(static_cast<qint64>(process.pid())))
+                    next.append(static_cast<qint64>(process.pid()));
+            });
+        }
         std::sort(next.begin(), next.end());
     }
     if (next.isEmpty() && m_webContentPid > 1)

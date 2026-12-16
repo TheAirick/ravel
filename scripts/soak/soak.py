@@ -6,7 +6,8 @@ standard library only. What it does:
 
   * starts a headless weston (a real Wayland compositor, CPU compositing) and Ravel inside it, in a
     throwaway HOME, with the user's systemd manager and D-Bus session bus, so tab freezing uses the
-    real cgroup v2 backend (ravel-tab-<shell>-<tab>.scope units);
+    real cgroup v2 backend (one ravel-tab-process-<shell>-<n>.scope unit per renderer, labelled
+    with the tabs it serves in the user.ravel.tabs xattr; older shells: ravel-tab-<shell>-<tab>.scope);
   * writes a profile of 3 Spaces and about 40 tabs (Essentials, Pinned, folders, Today) of real
     public sites plus four probe pages (scripts/soak/profile.py) and short sleep timers;
   * opens every tab once through the palette socket (the same socket a launcher uses), then leaves
@@ -126,6 +127,24 @@ def all_procs() -> dict[int, tuple]:
     return out
 
 
+# The shell's direct-placement placeholders (CgroupFreezer::kPlaceholderComm) share its address space,
+# so /proc shows each with the shell's whole private memory. They are never counted.
+PLACEHOLDER_COMM = "ravel-scopehold"
+_KCMP_SYSCALL = {"x86_64": 312, "aarch64": 272}.get(os.uname().machine)
+_libc = None
+
+
+def shares_memory(a: int, b: int) -> bool:
+    """kcmp(KCMP_VM): whether two processes share one address space (False if the kernel can't say)."""
+    global _libc
+    if _KCMP_SYSCALL is None:
+        return False
+    if _libc is None:
+        import ctypes
+        _libc = ctypes.CDLL(None, use_errno=True)
+    return _libc.syscall(_KCMP_SYSCALL, a, b, 1, 0, 0) == 0
+
+
 def descendants(root: int, procs: dict[int, tuple]) -> list[int]:
     children: dict[int, list[int]] = {}
     for pid, st in procs.items():
@@ -134,6 +153,8 @@ def descendants(root: int, procs: dict[int, tuple]) -> list[int]:
     while stack:
         p = stack.pop()
         for c in children.get(p, []):
+            if procs[c][1] == PLACEHOLDER_COMM or shares_memory(root, c):
+                continue
             out.append(c)
             stack.append(c)
     return out
@@ -184,10 +205,11 @@ def zram_stat() -> tuple[int, int]:
 # ------------------------------------------------------------------------------------------ cgroups
 
 class Scope:
-    __slots__ = ("tab", "path", "procs", "frozen", "cpu_weight", "mem_current", "swap_current")
+    """One cgroup scope directory: since the RAV-48 soak fix, one renderer process each."""
+    __slots__ = ("tabs", "path", "procs", "frozen", "cpu_weight", "mem_current", "swap_current")
 
-    def __init__(self, tab: int, path: Path):
-        self.tab = tab
+    def __init__(self, tabs: list[int], path: Path):
+        self.tabs = tabs
         self.path = path
         self.procs = [int(x) for x in read(path / "cgroup.procs").split() if x.isdigit()]
         ev = read(path / "cgroup.events")
@@ -206,13 +228,68 @@ class Scope:
             self.swap_current = 0
 
 
-def scopes_for(shell_pid: int) -> dict[int, Scope]:
-    out = {}
-    for p in APP_SLICE.glob(f"ravel-tab-{shell_pid}-*.scope"):
-        m = re.fullmatch(rf"ravel-tab-{shell_pid}-(\d+)\.scope", p.name)
-        if m:
-            out[int(m.group(1))] = Scope(int(m.group(1)), p)
+class TabScopes:
+    """Every scope holding a process of one tab. A scope shared by two tabs (a same-site renderer)
+    counts for both. Frozen only when all of them are; dozing (weight < 100) only when all are."""
+    __slots__ = ("tab", "scopes")
+
+    def __init__(self, tab: int, scopes: list[Scope]):
+        self.tab = tab
+        self.scopes = scopes
+
+    @property
+    def path(self) -> Path:
+        return self.scopes[0].path
+
+    @property
+    def procs(self) -> list[int]:
+        return sorted({p for sc in self.scopes for p in sc.procs})
+
+    @property
+    def frozen(self) -> bool:
+        return bool(self.scopes) and all(sc.frozen for sc in self.scopes)
+
+    @property
+    def cpu_weight(self) -> int:
+        return max((sc.cpu_weight for sc in self.scopes), default=0)
+
+    @property
+    def mem_current(self) -> int:
+        return sum(sc.mem_current for sc in self.scopes)
+
+    @property
+    def swap_current(self) -> int:
+        return sum(sc.swap_current for sc in self.scopes)
+
+
+def scope_tabs(path: Path, shell_pid: int) -> list[int] | None:
+    """The tabs a scope serves: the user.ravel.tabs xattr of a per-process scope, or the tab id in
+    an older per-tab scope's name. None when the scope is not this shell's."""
+    if re.fullmatch(rf"ravel-tab-process-{shell_pid}-\d+\.scope", path.name):
+        try:
+            label = os.getxattr(path, "user.ravel.tabs").decode()
+        except OSError:
+            label = ""
+        return [int(x) for x in label.split(",") if x.strip().isdigit()]
+    m = re.fullmatch(rf"ravel-tab-{shell_pid}-(\d+)\.scope", path.name)
+    return [int(m.group(1))] if m else None
+
+
+def all_scopes(shell_pid: int) -> list[Scope]:
+    out = []
+    for p in sorted(APP_SLICE.glob(f"ravel-tab-*{shell_pid}-*.scope")):
+        tabs = scope_tabs(p, shell_pid)
+        if tabs is not None:
+            out.append(Scope(tabs, p))
     return out
+
+
+def scopes_for(shell_pid: int) -> dict[int, TabScopes]:
+    by_tab: dict[int, list[Scope]] = {}
+    for sc in all_scopes(shell_pid):
+        for tab in sc.tabs:
+            by_tab.setdefault(tab, []).append(sc)
+    return {tab: TabScopes(tab, scs) for tab, scs in by_tab.items()}
 
 
 def scope_frozen(path: Path) -> bool:
@@ -376,7 +453,7 @@ SAMPLE_FIELDS = [
 ]
 TAB_FIELDS = [
     "run_s", "tab", "title", "site", "space", "kind", "level", "state", "badges", "cg_frozen", "cpu_weight", "procs",
-    "private_mb", "pss_mb", "swap_mb", "rss_mb", "cg_mem_mb", "cg_swap_mb", "cpu_pct",
+    "private_mb", "pss_mb", "swap_mb", "rss_mb", "cg_mem_mb", "cg_swap_mb", "cpu_pct", "kept_loaded",
 ]
 
 
@@ -514,11 +591,12 @@ class Soak:
             d = sum(max(0, ticks.get(p, 0) - self.prev_ticks.get(p, ticks.get(p, 0))) for p in pids)
             return round(d / CLK_TCK / dt * 100.0, 1)
 
+        raw_scopes = all_scopes(shell) if shell else []
         scopes = scopes_for(shell) if shell else {}
-        pid_tab = {}
-        for tab, sc in scopes.items():
+        pid_tab = {}  # renderers in any of this shell's scopes (with or without tabs yet)
+        for sc in raw_scopes:
             for p in sc.procs:
-                pid_tab[p] = tab
+                pid_tab[p] = sc.tabs[0] if sc.tabs else -1
         groups: dict[str, list[int]] = {}
         for pid in family:
             groups.setdefault(kind_of(procs[pid][1]) if pid in procs else "gone", []).append(pid)
@@ -551,7 +629,7 @@ class Soak:
             m_anon = re.search(r"^anon (\d+)", st, re.M)
             row["shell_cg_anon_mb"] = round(int(m_anon.group(1)) / 1048576, 1) if m_anon else ""
         sc_anon = 0
-        for sc in scopes.values():
+        for sc in raw_scopes:
             m_anon = re.search(r"^anon (\d+)", read(sc.path / "memory.stat"), re.M)
             sc_anon += int(m_anon.group(1)) if m_anon else 0
         row["scopes_anon_mb"] = round(sc_anon / 1048576, 1)
@@ -626,6 +704,7 @@ class Soak:
                 "procs": len(pids), "private_mb": mb(priv), "pss_mb": mb(pss), "swap_mb": mb(swp), "rss_mb": mb(rss),
                 "cg_mem_mb": mb(sc.mem_current) if sc else 0, "cg_swap_mb": mb(sc.swap_current) if sc else 0,
                 "cpu_pct": cpu(pids),
+                "kept_loaded": it.get("kept_loaded", ""),
             }
             tab_rows[tid] = r
             self.tabs_w.writerow(r)
@@ -1125,10 +1204,10 @@ class Soak:
             if not self.browser.alive():
                 raise RuntimeError("ravel-shell exited while opening tabs")
         self.go_home()
-        scopes = scopes_for(self.browser.pid)
+        scopes = all_scopes(self.browser.pid)
         backend = "systemd-cgroup-v2 (ravel-tab scopes present)" if scopes else "NO TAB SCOPES: freezer not working"
-        self.event("load_done", scopes=len(scopes), backend=backend)
-        log(f"all tabs opened; {len(scopes)} tab scopes; {backend}")
+        self.event("load_done", scopes=len(scopes), tabs_with_scopes=len(scopes_for(self.browser.pid)), backend=backend)
+        log(f"all tabs opened; {len(scopes)} renderer scopes; {backend}")
 
     def check_alive(self) -> None:
         b = self.browser
@@ -1137,7 +1216,7 @@ class Soak:
             tail = read(b.log_path)[-3000:] if b.log_path else ""
             self.event("shell_crash", rc=rc, signal=-rc if isinstance(rc, int) and rc < 0 else None, log_tail=tail)
             log(f"ravel-shell exited (rc {rc}); restarting it")
-            leftover = scopes_for(b.pid)
+            leftover = all_scopes(b.pid)
             if leftover:
                 self.event("stale_scopes_after_crash", count=len(leftover))
             if b.starts < 5:
@@ -1224,12 +1303,12 @@ class Soak:
         alive = b.alive()
         rc = b.stop()
         time.sleep(3)
-        left = scopes_for(pid) if pid else {}
+        left = all_scopes(pid) if pid else []
         self.event("shell_stopped", was_alive=alive, rc=rc, stale_scopes=len(left),
-                   stale_scope_procs=sum(len(s.procs) for s in left.values()),
-                   stale_frozen=sum(1 for s in left.values() if s.frozen))
+                   stale_scope_procs=sum(len(s.procs) for s in left),
+                   stale_frozen=sum(1 for s in left if s.frozen))
         # Clean up what a graceful exit left behind, so the next run starts clean.
-        for s in left.values():
+        for s in left:
             try:
                 (s.path / "cgroup.freeze").write_text("0")
             except OSError:

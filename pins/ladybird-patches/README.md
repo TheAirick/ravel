@@ -37,12 +37,24 @@ diff --git a/Libraries/LibWeb/... b/Libraries/LibWeb/...
 ...
 ```
 
-- `Test:` runs from the repository root with `bash -c`. `$LADYBIRD_OUT` is the built
-  `.#ladybird-engine` and `$RAVEL_OUT` the built `.#ravel`. Exit 0 means the bug is not there.
+- `Test:` runs from the root of the bump's checkout with `bash -c`, offscreen
+  (`QT_QPA_PLATFORM=offscreen`) in a throwaway `HOME` and XDG tree, with only `PATH`,
+  `$LADYBIRD_OUT` (the built `.#ladybird-engine`) and `$RAVEL_OUT` (the built `.#ravel`) passed in.
+  Exit 0 means the bug is not there.
+- **`Test:` runs here, locally only: it must not build or test in the cloud** (no
+  `scripts/cloud-build.sh`, `scripts/cloud-test.sh` or ssh to a builder). The nightly holds the
+  shared builder's lock while patch tests run, so a test that queued for it would wait on its own
+  run, up to the test timeout (900 s), while every other Ravel build waits too.
+- **A test that can't run must not pass.** If the engine is missing, a page server doesn't start or
+  anything else stops the test from showing the bug, exit 77 (or any non-zero code), never 0: a 0
+  drops the patch. Exit 77 stops the run with `build-broke` ("its test could not run") instead of
+  counting as a failure.
+- A header without `Why:`, `Test:` or `Drop-when:` stops the run with `build-broke`.
 - Make the diff with `git diff` or `git format-patch` in a Ladybird checkout of the pinned commit
   (paths `a/…` and `b/…`, applied with `-p1`). It must apply with `git apply` exactly, no fuzz.
 
-`flake.nix` applies every `NNNN-*.patch` here, in order, after the NixOS packaging patch. Each
+`flake.nix` applies every `NNNN-*.patch` here, in order, after the NixOS packaging patch
+(`pins/patches/`); the nightly's check applies that one first too, so it sees what the build sees. Each
 patch file is its own store path, so the engine is rebuilt only when the set of patches or their
 contents change. Editing this README changes nothing.
 
@@ -55,11 +67,17 @@ contents change. Editing this README changes nothing.
 | applies cleanly | (not needed) | **kept**; its test also runs with it applied, and a failure there counts as a regression |
 | upstream already has the change, or it no longer applies | passes | **dropped** automatically, and the report says so |
 | it no longer applies | still fails | the run **stops** with `build-broke`, naming the patch: rebase it by hand |
+| it no longer applies | can't run (exit 77) | the run **stops** with `build-broke`: nothing shows the bug is gone |
+
+A run never passes with a patch left out of the build that wasn't dropped by this table.
 
 To see what would happen without building anything:
 
 ```sh
 scripts/ladybird-nightly.sh --check-patches --source "$(nix flake prefetch --json github:LadybirdBrowser/ladybird/<rev> | jq -r .storePath)"
 ```
+
+Add `--ravel P --engine P` (built without the patches that don't apply) to run their tests, and
+`--apply-drops` to delete the dropped ones; `--apply-drops` refuses to run without both.
 
 `tests/ladybird-nightly/patch-queue-e2e.sh` shows all three cases with small fake patches.
