@@ -436,6 +436,10 @@ qt_add_executable(ravel-shell
     src/engine/WaylandPageSurface.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
+    src/motion/FixedStepAnimationDriver.h
+    src/motion/FixedStepAnimationDriver.cpp
+    src/motion/MotionHarness.h
+    src/motion/MotionHarness.cpp
 )
 
 qt_add_qml_module(ravel-shell

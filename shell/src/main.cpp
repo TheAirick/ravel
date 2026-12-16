@@ -13,6 +13,7 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
+#include "motion/MotionHarness.h"
 #include "config/UpdateWatcher.h"
 #include "importer/BrowserImportService.h"
 #include "importer/ImportSafety.h"
@@ -68,6 +69,7 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJSValue>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1113,6 +1115,16 @@ int main(int argc, char* argv[])
         break;
     }
 
+    // RAV-53 §5.2/§5.3: the motion harness drives the animation clock itself, which needs the
+    // basic (GUI-thread) render loop. Must be set before the application starts.
+    for (int i = 1; i < argc; ++i) {
+        std::string_view const arg(argv[i] ? argv[i] : "");
+        if (arg == "--verify-motion" || arg == "--record-motion" || arg.starts_with("--record-motion=")) {
+            qputenv("QSG_RENDER_LOOP", "basic");
+            break;
+        }
+    }
+
     QApplication app(argc, argv);
     QString const rawLaunchArg0 = (argc > 0 && argv[0]) ? QFile::decodeName(argv[0]) : QString();
     QString const initialLaunchArg0 = (!rawLaunchArg0.isEmpty() && rawLaunchArg0.contains(QLatin1Char('/')))
@@ -1247,6 +1259,17 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
+    const QCommandLineOption verifyMotionOption(
+        QStringLiteral("verify-motion"),
+        QStringLiteral("Verify RAV-53 motion: tokens and Bounce sets, live switching, Reduced/Off/System, curve checks at every Bounce level, and the 2 ms GUI-thread budget (p95 <= 2 ms, max <= 4 ms) for every scenario, with the default session and a 200-tab Space."));
+    const QCommandLineOption recordMotionOption(
+        QStringLiteral("record-motion"),
+        QStringLiteral("Record a RAV-53 motion scenario (sidebar, sidebar-dock, sidebar-reveal, toast) frame by frame at a fixed 120 fps clock into --out <dir> (PNG frames, trace.json, curve checks, mp4/gif when ffmpeg is on PATH)."),
+        QStringLiteral("scenario"));
+    const QCommandLineOption recordMotionOutOption(
+        QStringLiteral("out"),
+        QStringLiteral("Output directory for --record-motion."),
+        QStringLiteral("dir"));
     const QCommandLineOption showOnboardingOption(
         QStringLiteral("show-onboarding"),
         QStringLiteral("Open the First-Run Onboarding Wizard on launch."));
@@ -1308,6 +1331,9 @@ int main(int argc, char* argv[])
     parser.addOption(verifyImportOption);
     parser.addOption(verifyReaderOption);
     parser.addOption(verifySpaceOrganizerOption);
+    parser.addOption(verifyMotionOption);
+    parser.addOption(recordMotionOption);
+    parser.addOption(recordMotionOutOption);
     parser.addOption(showOnboardingOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
@@ -1379,6 +1405,11 @@ int main(int argc, char* argv[])
     const bool verifyImport = parser.isSet(verifyImportOption);
     const bool verifyReader = parser.isSet(verifyReaderOption);
     const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
+    const bool verifyMotion = parser.isSet(verifyMotionOption);
+    const bool recordMotion = parser.isSet(recordMotionOption);
+    const QString recordMotionScenario = parser.value(recordMotionOption).trimmed();
+    const QString recordMotionOut = parser.value(recordMotionOutOption).trimmed();
+    const bool motionHarness = verifyMotion || recordMotion;
     const bool showOnboarding = parser.isSet(showOnboardingOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
@@ -1394,7 +1425,8 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer;
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer
+        || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -1608,7 +1640,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1650,7 +1682,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1707,7 +1739,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -7605,6 +7637,22 @@ int main(int argc, char* argv[])
         } else if (verifyResumeLive) {
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runSmartResumeLive(engine, verifyResumeLiveUrl, verifyResumeSeconds > 1.0 ? verifyResumeSeconds : 761.0);
+            });
+        }
+
+        // RAV-53 §5.2 / §5.3: --record-motion and --verify-motion.
+        if (motionHarness && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(0, &app, [&]() {
+                auto* motionWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+                if (!motionWindow) {
+                    std::cerr << "ravel-shell: motion harness needs the main window\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                int const rc = verifyMotion
+                    ? Ravel::MotionHarness::verifyMotion(motionWindow)
+                    : Ravel::MotionHarness::recordMotion(motionWindow, recordMotionScenario, recordMotionOut);
+                QCoreApplication::exit(rc);
             });
         }
 
@@ -17550,7 +17598,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

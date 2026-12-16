@@ -1,0 +1,1176 @@
+#include "motion/MotionHarness.h"
+
+#include "config/RavelConfig.h"
+#include "importer/ImportTypes.h"
+#include "model/TabManager.h"
+#include "motion/FixedStepAnimationDriver.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QEasingCurve>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QImage>
+#include <QJSValue>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMouseEvent>
+#include <QPointer>
+#include <QProcess>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QVariantAnimation>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <numbers>
+#include <optional>
+#include <thread>
+
+namespace Ravel::MotionHarness {
+
+namespace {
+
+constexpr double kFrameMs = 1000.0 / 120.0;
+constexpr double kBudgetP95Ms = 2.0;
+constexpr double kBudgetMaxMs = 4.0;
+constexpr int kBudgetRuns = 5;
+constexpr int kFixtureTabs = 200;
+constexpr int kWindowW = 1280;
+constexpr int kWindowH = 800;
+
+// ---------------------------------------------------------------------------------------------
+// Curves (the same math as docs/design/rav-53/lib/motion.js)
+
+using Shape = std::function<double(double /*tMs*/)>;
+
+double cubicBezier(double x1, double y1, double x2, double y2, double u)
+{
+    if (u <= 0.0)
+        return 0.0;
+    if (u >= 1.0)
+        return 1.0;
+    double const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+    double const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    auto X = [&](double s) { return ((ax * s + bx) * s + cx) * s; };
+    auto Y = [&](double s) { return ((ay * s + by) * s + cy) * s; };
+    double lo = 0.0, hi = 1.0, s = u;
+    for (int i = 0; i < 60; ++i) {
+        s = 0.5 * (lo + hi);
+        if (X(s) < u)
+            lo = s;
+        else
+            hi = s;
+    }
+    return Y(0.5 * (lo + hi));
+}
+
+Shape bezierShape(QVariantList const& curve, double durationMs)
+{
+    double const x1 = curve.value(0).toDouble(), y1 = curve.value(1).toDouble();
+    double const x2 = curve.value(2).toDouble(), y2 = curve.value(3).toDouble();
+    return [=](double tMs) {
+        if (durationMs <= 0.0)
+            return tMs >= 0.0 ? 1.0 : 0.0;
+        return cubicBezier(x1, y1, x2, y2, std::clamp(tMs / durationMs, 0.0, 1.0));
+    };
+}
+
+// Analytic spring step response (0 -> 1); response in seconds, like SwiftUI's.
+double springAt(double response, double zeta, double sec)
+{
+    if (sec <= 0.0)
+        return 0.0;
+    double const w0 = 2.0 * std::numbers::pi / response;
+    if (zeta >= 1.0)
+        return 1.0 - std::exp(-w0 * sec) * (1.0 + w0 * sec);
+    double const k = zeta * w0;
+    double const wd = w0 * std::sqrt(1.0 - zeta * zeta);
+    return 1.0 - std::exp(-k * sec) * (std::cos(wd * sec) + (k / wd) * std::sin(wd * sec));
+}
+
+Shape springShape(double response, double zeta, double durationMs)
+{
+    return [=](double tMs) {
+        if (tMs >= durationMs)
+            return 1.0;
+        return springAt(response, zeta, tMs / 1000.0);
+    };
+}
+
+// A QEasingCurve exactly like QML's Easing.BezierSpline with the given control points.
+QEasingCurve splineEasing(QVariantList const& pts)
+{
+    QEasingCurve c(QEasingCurve::BezierSpline);
+    for (qsizetype i = 0; i + 5 < pts.size(); i += 6) {
+        c.addCubicBezierSegment(QPointF(pts[i].toDouble(), pts[i + 1].toDouble()),
+            QPointF(pts[i + 2].toDouble(), pts[i + 3].toDouble()),
+            QPointF(pts[i + 4].toDouble(), pts[i + 5].toDouble()));
+    }
+    return c;
+}
+
+QVariant plain(QVariant v)
+{
+    if (v.metaType() == QMetaType::fromType<QJSValue>())
+        return v.value<QJSValue>().toVariant();
+    return v;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Context
+
+struct Ctx {
+    QQuickWindow* window { nullptr };
+    QObject* root { nullptr };
+    QQmlEngine* engine { nullptr };
+    QObject* motion { nullptr };
+    RavelConfig* config { nullptr };
+    TabManager* tabs { nullptr };
+    FixedStepAnimationDriver* driver { nullptr };
+    int failures { 0 };
+
+    QObject* chromeHost() const
+    {
+        if (auto* loader = root->findChild<QObject*>(QStringLiteral("chromeHostLoader")))
+            return loader->property("item").value<QObject*>();
+        return nullptr;
+    }
+    QQuickItem* item(QString const& name) const { return root->findChild<QQuickItem*>(name); }
+    QQuickItem* actionToast() const { return item(QStringLiteral("actionToastBanner")); }
+    QQuickItem* toastCard() const
+    {
+        auto* toast = actionToast();
+        return toast ? toast->findChild<QQuickItem*>(QStringLiteral("toastCard")) : nullptr;
+    }
+    QVariant motionValue(char const* name) const { return plain(motion->property(name)); }
+    double motionNumber(char const* name) const { return motionValue(name).toDouble(); }
+    QVariantList motionList(char const* name) const { return motionValue(name).toList(); }
+    QVariantMap bounceSet() const { return motionValue("_bounce").toMap(); }
+    QVariant callMotion(char const* fn, QVariant const& arg) const
+    {
+        QVariant ret;
+        QMetaObject::invokeMethod(motion, fn, Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, arg));
+        return plain(ret);
+    }
+
+    void report(QString const& name, bool ok, QString const& detail = QString())
+    {
+        if (ok) {
+            std::cout << "PASS " << name.toStdString();
+            if (!detail.isEmpty())
+                std::cout << " (" << detail.toStdString() << ")";
+            std::cout << "\n" << std::flush;
+        } else {
+            ++failures;
+            std::cerr << "FAIL " << name.toStdString();
+            if (!detail.isEmpty())
+                std::cerr << " (" << detail.toStdString() << ")";
+            std::cerr << "\n" << std::flush;
+        }
+    }
+};
+
+void pump()
+{
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
+}
+
+// Rests the (offscreen, in-process) pointer on blank page area near the right edge. Offscreen it
+// otherwise sits at (0, 0), inside the left-edge hover zone, and the hover sidebar would open by
+// itself after a collapse; the middle of the page would hover the start page's links.
+void parkPointer(QQuickWindow* window)
+{
+    QPointF const c(window->width() - 40.0, window->height() / 2.0);
+    QMouseEvent move(QEvent::MouseMove, c, window->mapToGlobal(c), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &move);
+}
+
+// One frame: tick the animation clock, run queued work, and render (Animators only advance
+// when the scene graph syncs, so checks that wait for them must render).
+void renderFrame(QQuickWindow* window, FixedStepAnimationDriver* driver)
+{
+    driver->step();
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
+    (void)window->grabWindow();
+}
+
+void invoke(QObject* obj, char const* fn)
+{
+    if (obj)
+        QMetaObject::invokeMethod(obj, fn);
+}
+
+void invoke(QObject* obj, char const* fn, QVariant const& a)
+{
+    if (obj)
+        QMetaObject::invokeMethod(obj, fn, Q_ARG(QVariant, a));
+}
+
+void invoke(QObject* obj, char const* fn, QVariant const& a, QVariant const& b)
+{
+    if (obj)
+        QMetaObject::invokeMethod(obj, fn, Q_ARG(QVariant, a), Q_ARG(QVariant, b));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scenarios
+
+struct Watch {
+    QString key;
+    std::function<double()> read;
+};
+
+struct Step {
+    double atMs { 0 };
+    QString label;
+    std::function<void()> act;
+};
+
+// One animated segment of a scenario to check against its token curve.
+struct CurveSpec {
+    QString key;           // watched value
+    QString trigger;       // step label that starts it
+    double durationMs { 0 };
+    Shape shape;
+    std::function<std::optional<double>()> from; // value at t = 0 when it isn't the previous sample
+    double pxPerUnit { 1.0 };                    // converts the value's travel to pixels (scale)
+    std::function<std::optional<double>()> to;   // value the curve heads for when it isn't the last sample
+};
+
+struct Scenario {
+    QString name;
+    double lengthMs { 0 };
+    std::function<void()> setup;
+    std::function<void()> teardown;
+    QList<Step> steps;
+    QList<Watch> watches;
+    std::function<QList<CurveSpec>()> curves; // read when the run starts (tokens are live)
+};
+
+struct Sample {
+    int frame { 0 };
+    double clockMs { 0 };
+    double guiMs { 0 };
+    bool syncSeen { false };
+    QStringList triggers;
+    QString lastTrigger;      // the step that fired most recently (for reporting slow frames)
+    double sinceTriggerMs { 0 };
+    QVector<double> values;
+};
+
+struct RunResult {
+    QVector<Sample> samples;
+    QHash<QString, double> triggerClock; // label -> clock when it fired (between ticks)
+    QHash<QString, int> triggerIndex;    // label -> index of the first sample after it fired
+    QHash<QString, QVector<double>> valuesBefore; // label -> watched values just before it fired
+    QHash<QString, QVector<double>> valuesAfter;  // label -> watched values once it fired (before the next tick)
+};
+
+Scenario makeScenario(Ctx& ctx, QString const& name)
+{
+    Scenario s;
+    s.name = name;
+    QObject* host = ctx.chromeHost();
+    QQuickItem* canvas = ctx.item(QStringLiteral("webCanvasFrame"));
+    QQuickItem* sidebar = ctx.item(QStringLiteral("sidebarContainer"));
+    QQuickItem* toast = ctx.actionToast();
+    QQuickItem* card = ctx.toastCard();
+    QObject* root = ctx.root;
+
+    // Set both the live state and the saved one, so a config reload never flips it back mid-run.
+    RavelConfig* config = ctx.config;
+    auto docked = [host, config]() {
+        invoke(host, "setSidebarCollapsedTransient", false);
+        config->setSidebarCollapsed(false);
+    };
+    auto collapsed = [host, config]() {
+        invoke(host, "setSidebarCollapsedTransient", true);
+        config->setSidebarCollapsed(true);
+        invoke(host, "dismissSidebarPeek");
+    };
+    auto hostNumber = [host](char const* prop) {
+        return [host, prop]() { return host ? plain(host->property(prop)).toDouble() : -1.0; };
+    };
+    auto canvasX = [canvas]() { return canvas ? canvas->x() : 0.0; };
+    auto sidebarX = [sidebar]() { return sidebar ? sidebar->x() : 0.0; };
+    auto dockCurve = [&ctx](QString const& trigger) {
+        CurveSpec c;
+        c.key = QStringLiteral("canvasX");
+        c.trigger = trigger;
+        c.durationMs = ctx.motionNumber("sidebarDock");
+        c.shape = bezierShape(ctx.motionList("slideCurve"), c.durationMs);
+        return c;
+    };
+    auto revealCurve = [&ctx, sidebar]() {
+        CurveSpec c;
+        c.key = QStringLiteral("sidebarX");
+        c.trigger = QStringLiteral("reveal");
+        c.durationMs = ctx.motionNumber("springReveal");
+        QVariantList const p = ctx.bounceSet().value(QStringLiteral("revealSpring")).toList();
+        c.shape = springShape(p.value(0).toDouble(), p.value(1).toDouble(), c.durationMs);
+        // It slides in from just past the window edge, not from the docked position.
+        c.from = [sidebar]() -> std::optional<double> { return sidebar ? -sidebar->width() - 12.0 : 0.0; };
+        return c;
+    };
+    auto hideCurve = [&ctx, sidebar]() {
+        CurveSpec c;
+        c.key = QStringLiteral("sidebarX");
+        c.trigger = QStringLiteral("hide");
+        c.durationMs = ctx.motionNumber("sidebarHide");
+        c.shape = bezierShape(ctx.motionList("hideCurve"), c.durationMs);
+        // It slips to just past the window edge; once it's gone the (hidden) card re-docks off-screen.
+        c.to = [sidebar]() -> std::optional<double> { return sidebar ? -sidebar->width() - 12.0 : 0.0; };
+        return c;
+    };
+
+    if (name == QStringLiteral("sidebar-dock")) {
+        s.lengthMs = 900;
+        s.setup = docked;
+        s.teardown = docked;
+        s.steps = {
+            { 50, QStringLiteral("collapse"), [root]() { invoke(root, "setSidebarCollapsedAnimated", true); } },
+            { 480, QStringLiteral("expand"), [root]() { invoke(root, "setSidebarCollapsedAnimated", false); } },
+        };
+        s.watches = { { QStringLiteral("canvasX"), canvasX }, { QStringLiteral("sidebarX"), sidebarX },
+            { QStringLiteral("transition"), hostNumber("lastSidebarTransition") },
+            { QStringLiteral("canvasAnimating"), hostNumber("canvasAnimating") },
+            { QStringLiteral("externalCanvasAnimating"), hostNumber("externalCanvasAnimating") },
+            { QStringLiteral("canvasWidth"), [canvas]() { return canvas ? canvas->width() : 0.0; } } };
+        s.curves = [=]() { return QList<CurveSpec> { dockCurve(QStringLiteral("collapse")), dockCurve(QStringLiteral("expand")) }; };
+    } else if (name == QStringLiteral("sidebar-reveal")) {
+        s.lengthMs = 1100;
+        s.setup = collapsed;
+        s.teardown = docked;
+        s.steps = {
+            { 50, QStringLiteral("reveal"), [root]() { invoke(root, "openSidebarPeek", false); } },
+            { 800, QStringLiteral("hide"), [root]() { invoke(root, "dismissSidebarPeek"); } },
+        };
+        s.watches = { { QStringLiteral("sidebarX"), sidebarX } };
+        s.curves = [=]() { return QList<CurveSpec> { revealCurve(), hideCurve() }; };
+    } else if (name == QStringLiteral("sidebar")) {
+        // Mockup 03's timeline (docs/design/rav-53/03-sidebar-hide-show.html), for side-by-side clips.
+        s.lengthMs = 4300;
+        s.setup = docked;
+        s.teardown = docked;
+        s.steps = {
+            { 450, QStringLiteral("collapse"), [root]() { invoke(root, "setSidebarCollapsedAnimated", true); } },
+            { 1450, QStringLiteral("reveal"), [root]() { invoke(root, "openSidebarPeek", false); } },
+            { 2550, QStringLiteral("hide"), [root]() { invoke(root, "dismissSidebarPeek"); } },
+            { 3250, QStringLiteral("expand"), [root]() { invoke(root, "setSidebarCollapsedAnimated", false); } },
+        };
+        s.watches = { { QStringLiteral("canvasX"), canvasX }, { QStringLiteral("sidebarX"), sidebarX } };
+        s.curves = [=]() {
+            return QList<CurveSpec> { dockCurve(QStringLiteral("collapse")), revealCurve(), hideCurve(), dockCurve(QStringLiteral("expand")) };
+        };
+    } else if (name == QStringLiteral("toast")) {
+        s.lengthMs = 2600;
+        s.setup = [toast]() { invoke(toast, "dismiss"); };
+        s.teardown = [toast]() { invoke(toast, "dismiss"); };
+        s.steps = {
+            { 300, QStringLiteral("arrive"), [root]() { invoke(root, "showActionToast", QStringLiteral("Saved to Essentials"), true); } },
+            { 1300, QStringLiteral("repeat"), [root]() { invoke(root, "showActionToast", QStringLiteral("Saved to Essentials"), true); } },
+            { 2200, QStringLiteral("leave"), [toast]() { invoke(toast, "dismiss"); } },
+        };
+        s.watches = {
+            { QStringLiteral("cardY"), [card]() { return card ? card->y() : 0.0; } },
+            { QStringLiteral("cardScale"), [card]() { return card ? card->scale() : 1.0; } },
+        };
+        s.curves = [&ctx, card]() {
+            double const pop = ctx.motionNumber("springPop");
+            QVariantList const p = ctx.bounceSet().value(QStringLiteral("popSpring")).toList();
+            Shape const popShape = springShape(p.value(0).toDouble(), p.value(1).toDouble(), pop);
+            double const halfW = card ? card->width() / 2.0 : 290.0;
+            CurveSpec y { QStringLiteral("cardY"), QStringLiteral("arrive"), pop, popShape,
+                [&ctx]() -> std::optional<double> { return ctx.motionNumber("toastRiseY"); }, 1.0, {} };
+            CurveSpec sc { QStringLiteral("cardScale"), QStringLiteral("arrive"), pop, popShape,
+                [&ctx]() -> std::optional<double> { return ctx.motionNumber("toastFromScale"); }, halfW, {} };
+            double const leave = ctx.motionNumber("toastLeave");
+            CurveSpec out { QStringLiteral("cardScale"), QStringLiteral("leave"), leave,
+                bezierShape(ctx.motionList("leaveCurve"), leave), {}, halfW, {} };
+            return QList<CurveSpec> { y, sc, out };
+        };
+    }
+    return s;
+}
+
+// Runs one scenario frame by frame. Animations only move when the driver steps; every frame is
+// rendered with grabWindow(), and its GUI-thread cost is measured as
+//   animation tick (driver step) + polish + sync (grab start -> afterSynchronizing),
+// i.e. everything but rasterising, which happens on the render thread on real hardware.
+RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const& framesDir = QString())
+{
+    RunResult r;
+    parkPointer(ctx.window);
+    if (s.setup)
+        s.setup();
+    for (int i = 0; i < 4; ++i) {
+        pump();
+        ctx.driver->step();
+    }
+
+    QElapsedTimer clock;
+    clock.start();
+    qint64 syncEnd = -1;
+    auto conn = QObject::connect(ctx.window, &QQuickWindow::afterSynchronizing, ctx.window,
+        [&]() { syncEnd = clock.nsecsElapsed(); }, Qt::DirectConnection);
+
+    ctx.driver->setRealTime(realClock);
+    double const startClock = static_cast<double>(ctx.driver->clockMs());
+    double const lengthMs = s.lengthMs;
+    int nextStep = 0;
+    int frame = 0;
+    QVector<double> lastValues(s.watches.size(), 0.0);
+    for (int w = 0; w < s.watches.size(); ++w)
+        lastValues[w] = s.watches[w].read();
+    QString lastLabel = QStringLiteral("start");
+    double lastLabelAt = 0.0;
+    // Real clock: frames are paced to 120 Hz wall time, like a 120 Hz output (unpaced frames
+    // would be ~0.2 ms apart and say nothing about per-frame cost).
+    QElapsedTimer pace;
+    pace.start();
+
+    while (true) {
+        double const now = static_cast<double>(ctx.driver->clockMs()) - startClock;
+        if (now > lengthMs)
+            break;
+        pump();
+        QStringList fired;
+        while (nextStep < s.steps.size() && s.steps[nextStep].atMs <= now) {
+            Step const& st = s.steps[nextStep];
+            for (int w = 0; w < s.watches.size(); ++w)
+                lastValues[w] = s.watches[w].read();
+            r.valuesBefore.insert(st.label, lastValues);
+            r.triggerClock.insert(st.label, static_cast<double>(ctx.driver->clockMs()) - startClock);
+            st.act();
+            fired << st.label;
+            lastLabel = st.label;
+            lastLabelAt = now;
+            ++nextStep;
+        }
+        if (!fired.isEmpty()) {
+            pump(); // queued animation starts (QAnimationTimer) and Qt.callLater
+            QVector<double> after(s.watches.size(), 0.0);
+            for (int w = 0; w < s.watches.size(); ++w)
+                after[w] = s.watches[w].read();
+            for (QString const& label : fired)
+                r.valuesAfter.insert(label, after);
+        }
+
+        Sample smp;
+        smp.frame = frame;
+        smp.triggers = fired;
+        qint64 const t0 = clock.nsecsElapsed();
+        ctx.driver->step();
+        qint64 const t1 = clock.nsecsElapsed();
+        smp.clockMs = static_cast<double>(ctx.driver->clockMs()) - startClock;
+        smp.lastTrigger = lastLabel;
+        smp.sinceTriggerMs = smp.clockMs - lastLabelAt;
+        smp.values.resize(s.watches.size());
+        for (int w = 0; w < s.watches.size(); ++w)
+            smp.values[w] = s.watches[w].read();
+
+        syncEnd = -1;
+        qint64 const g0 = clock.nsecsElapsed();
+        QImage const img = ctx.window->grabWindow();
+        qint64 const g1 = clock.nsecsElapsed();
+        smp.syncSeen = syncEnd >= g0;
+        qint64 const polishSync = smp.syncSeen ? (syncEnd - g0) : (g1 - g0);
+        smp.guiMs = static_cast<double>((t1 - t0) + polishSync) / 1.0e6;
+        if (!framesDir.isEmpty())
+            img.save(QDir(framesDir).filePath(QStringLiteral("%1.png").arg(frame, 5, 10, QLatin1Char('0'))), "PNG");
+        for (QString const& label : fired)
+            r.triggerIndex.insert(label, static_cast<int>(r.samples.size()));
+        r.samples.append(smp);
+        ++frame;
+        if (realClock) {
+            double const due = frame * kFrameMs;
+            while (true) {
+                double const left = due - static_cast<double>(pace.nsecsElapsed()) / 1.0e6;
+                if (left <= 0.0)
+                    break;
+                if (left > 1.0)
+                    std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int>((left - 0.5) * 1000.0)));
+                else
+                    std::this_thread::yield();
+            }
+        }
+    }
+
+    QObject::disconnect(conn);
+    ctx.driver->setRealTime(false);
+    if (s.teardown)
+        s.teardown();
+    for (int i = 0; i < 4; ++i) {
+        pump();
+        ctx.driver->step();
+    }
+    return r;
+}
+
+int watchIndex(Scenario const& s, QString const& key)
+{
+    for (int i = 0; i < s.watches.size(); ++i) {
+        if (s.watches[i].key == key)
+            return i;
+    }
+    return -1;
+}
+
+// Compares a traced segment with its token curve. The animation's exact start can land up to a
+// frame either side of the trigger (queued starts), so the best start offset within +-12 ms is used;
+// the shape and duration still have to match: every frame within 0.5 px or 2 % of the travel.
+bool checkCurve(Ctx& ctx, Scenario const& s, RunResult const& r, CurveSpec const& c, QString const& tag)
+{
+    QString const name = QStringLiteral("curve %1 %2.%3%4").arg(s.name, c.trigger, c.key, tag);
+    int const wi = watchIndex(s, c.key);
+    if (wi < 0 || !r.triggerIndex.contains(c.trigger)) {
+        ctx.report(name, false, QStringLiteral("trigger or watch missing"));
+        return false;
+    }
+    int const first = r.triggerIndex.value(c.trigger);
+    double const t0 = r.triggerClock.value(c.trigger);
+    std::optional<double> from = c.from ? c.from() : std::nullopt;
+    double const fromV = from.has_value() ? *from : r.valuesBefore.value(c.trigger).value(wi);
+    // Segment: until the curve ends (+ 3 frames), or the next trigger.
+    // With an explicit end value, only frames inside the curve count (what follows is a new state).
+    double const segmentMs = c.to ? c.durationMs : c.durationMs + 3 * kFrameMs;
+    int last = first;
+    while (last + 1 < r.samples.size()
+        && r.samples[last + 1].clockMs - t0 <= segmentMs
+        && (last + 1 == first || r.samples[last + 1].triggers.isEmpty()))
+        ++last;
+    std::optional<double> to = c.to ? c.to() : std::nullopt;
+    double const toV = to.has_value() ? *to : r.samples[last].values[wi];
+    double const travelPx = std::abs(toV - fromV) * c.pxPerUnit;
+    double const tolPx = std::max(0.5, 0.02 * travelPx);
+    if (travelPx < 0.5) {
+        ctx.report(name, false, QStringLiteral("no movement traced (%1 -> %2)").arg(fromV).arg(toV));
+        return false;
+    }
+    double bestErr = 1e9;
+    int bestShift = 0;
+    for (int shift = -12; shift <= 12; ++shift) {
+        double maxErr = 0.0;
+        for (int i = first; i <= last; ++i) {
+            double const t = r.samples[i].clockMs - t0 + shift;
+            double const expect = fromV + (toV - fromV) * c.shape(t);
+            maxErr = std::max(maxErr, std::abs(r.samples[i].values[wi] - expect) * c.pxPerUnit);
+        }
+        if (maxErr < bestErr) {
+            bestErr = maxErr;
+            bestShift = shift;
+        }
+    }
+    bool const ok = bestErr <= tolPx;
+    ctx.report(name, ok,
+        QStringLiteral("%1 frames, %2 -> %3, %4 ms, max error %5 px (limit %6), start offset %7 ms")
+            .arg(last - first + 1)
+            .arg(fromV, 0, 'f', 3)
+            .arg(toV, 0, 'f', 3)
+            .arg(c.durationMs)
+            .arg(bestErr, 0, 'f', 3)
+            .arg(tolPx, 0, 'f', 2)
+            .arg(bestShift));
+    return ok;
+}
+
+bool checkCurves(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    bool ok = true;
+    if (!s.curves)
+        return ok;
+    for (CurveSpec const& c : s.curves())
+        ok = checkCurve(ctx, s, r, c, tag) && ok;
+    return ok;
+}
+
+struct Budget {
+    double p50 { 0 }, p95 { 0 }, max { 0 };
+    int frames { 0 };
+    bool syncAlwaysSeen { true };
+};
+
+Budget budgetOf(QVector<double> v, bool syncSeen)
+{
+    Budget b;
+    b.syncAlwaysSeen = syncSeen;
+    b.frames = static_cast<int>(v.size());
+    if (v.isEmpty())
+        return b;
+    std::sort(v.begin(), v.end());
+    auto pct = [&](double p) {
+        qsizetype idx = static_cast<qsizetype>(std::ceil(p * static_cast<double>(v.size()))) - 1;
+        return v[std::clamp<qsizetype>(idx, 0, v.size() - 1)];
+    };
+    b.p50 = pct(0.50);
+    b.p95 = pct(0.95);
+    b.max = v.last();
+    return b;
+}
+
+bool runBudget(Ctx& ctx, Scenario const& s, QString const& tag)
+{
+    runScenario(ctx, s, /*realClock=*/true); // warm-up (first-use allocations, glyph caches)
+    QVector<double> all;
+    bool syncSeen = true;
+    Sample worst;
+    int worstRun = -1;
+    for (int run = 0; run < kBudgetRuns; ++run) {
+        RunResult const r = runScenario(ctx, s, /*realClock=*/true);
+        for (Sample const& smp : r.samples) {
+            all.append(smp.guiMs);
+            syncSeen = syncSeen && smp.syncSeen;
+            if (worstRun < 0 || smp.guiMs > worst.guiMs) {
+                worst = smp;
+                worstRun = run;
+            }
+        }
+    }
+    Budget const b = budgetOf(all, syncSeen);
+    bool const ok = b.frames > 0 && b.p95 <= kBudgetP95Ms && b.max <= kBudgetMaxMs;
+    ctx.report(QStringLiteral("budget %1%2").arg(s.name, tag), ok,
+        QStringLiteral("%1 frames x %2 runs: p50 %3 ms, p95 %4 ms, max %5 ms (limits p95 %6, max %7)%8")
+            .arg(b.frames / kBudgetRuns)
+            .arg(kBudgetRuns)
+            .arg(b.p50, 0, 'f', 3)
+            .arg(b.p95, 0, 'f', 3)
+            .arg(b.max, 0, 'f', 3)
+            .arg(kBudgetP95Ms, 0, 'f', 1)
+            .arg(kBudgetMaxMs, 0, 'f', 1)
+            .arg(b.syncAlwaysSeen ? QString() : QStringLiteral("; some frames had no afterSynchronizing, counted to grab end")));
+    if (worstRun >= 0) {
+        std::cout << "  slowest frame: run " << (worstRun + 1) << ", frame " << worst.frame << ", "
+                  << QString::number(worst.sinceTriggerMs, 'f', 1).toStdString() << " ms after '"
+                  << worst.lastTrigger.toStdString() << "': " << QString::number(worst.guiMs, 'f', 3).toStdString() << " ms\n"
+                  << std::flush;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Token checks (§4, §4.1)
+
+struct LevelExpect {
+    QString level;
+    int release;
+    double releaseResp, releaseZeta;
+    int pop;
+    double popResp, popZeta;
+    int reveal;
+    double revealResp, revealZeta;
+    QVariantList iconPop;
+    double jumpScale;
+    int revealMarginPx;
+};
+
+QList<LevelExpect> levelTable()
+{
+    return {
+        { QStringLiteral("none"), 297, 0.22, 1.0, 378, 0.28, 1.0, 243, 0.18, 1.0, { 0.22, 1.0, 0.36, 1.0, 1.0, 1.0 }, 1.03, 0 },
+        { QStringLiteral("subtle"), 518, 0.28, 0.55, 477, 0.32, 0.70, 268, 0.20, 0.80, { 0.34, 1.56, 0.64, 1.0, 1.0, 1.0 }, 1.04, 8 },
+        { QStringLiteral("playful"), 716, 0.32, 0.45, 666, 0.36, 0.55, 320, 0.22, 0.72, { 0.34, 1.75, 0.64, 1.0, 1.0, 1.0 }, 1.07, 14 },
+    };
+}
+
+bool sameList(QVariantList const& a, QVariantList const& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        if (std::abs(a[i].toDouble() - b[i].toDouble()) > 1e-9)
+            return false;
+    }
+    return true;
+}
+
+// The BezierSpline must follow the spring it stands for within 0.5 % of the travel.
+bool splineMatchesSpring(QVariantList const& pts, double response, double zeta, double durationMs, double* maxErrOut)
+{
+    if (pts.size() < 6 || pts.size() % 6 != 0)
+        return false;
+    QEasingCurve const curve = splineEasing(pts);
+    double maxErr = 0.0;
+    for (int i = 0; i <= 400; ++i) {
+        double const u = i / 400.0;
+        maxErr = std::max(maxErr, std::abs(curve.valueForProgress(u) - springAt(response, zeta, u * durationMs / 1000.0)));
+    }
+    if (maxErrOut)
+        *maxErrOut = maxErr;
+    return maxErr <= 0.005;
+}
+
+void checkTokens(Ctx& ctx)
+{
+    RavelConfig* cfg = ctx.config;
+    cfg->setMotionMode(QStringLiteral("full"));
+    pump();
+
+    ctx.report(QStringLiteral("tokens docked sidebar"),
+        ctx.motionNumber("sidebarDock") == 160 && ctx.motionNumber("sidebarCollapse") == 160
+            && ctx.motionNumber("sidebarExpand") == 160 && ctx.motionNumber("sidebarHide") == 110
+            && sameList(ctx.motionList("slideCurve"), { 0.25, 1.0, 0.5, 1.0, 1.0, 1.0 })
+            && sameList(ctx.motionList("hideCurve"), { 0.14, 0.0, 0.53, 1.0, 1.0, 1.0 }),
+        QStringLiteral("dock 160 ms on [0.25, 1, 0.5, 1], hover hide 110 ms on [0.14, 0, 0.53, 1]"));
+
+    double errPress = 0, errPager = 0;
+    bool const nonBouncy = ctx.motionNumber("springPress") == 162 && ctx.motionNumber("springPager") == 277
+        && splineMatchesSpring(ctx.motionList("criticalCurve"), 0.12, 1.0, 162, &errPress)
+        && splineMatchesSpring(ctx.motionList("criticalCurve"), 0.205, 1.0, 277, &errPager);
+    ctx.report(QStringLiteral("tokens springPress / springPager"), nonBouncy,
+        QStringLiteral("criticalCurve error %1 / %2").arg(errPress, 0, 'f', 4).arg(errPager, 0, 'f', 4));
+
+    for (LevelExpect const& e : levelTable()) {
+        cfg->setMotionBounce(e.level); // live: no restart, no reload
+        pump();
+        QVariantMap const set = ctx.bounceSet();
+        double eRel = 0, ePop = 0, eRev = 0;
+        bool const durations = ctx.motionNumber("springRelease") == e.release
+            && ctx.motionNumber("springPop") == e.pop
+            && ctx.motionNumber("springReveal") == e.reveal;
+        bool const shapes = splineMatchesSpring(ctx.motionList("springReleaseCurve"), e.releaseResp, e.releaseZeta, e.release, &eRel)
+            && splineMatchesSpring(ctx.motionList("springPopCurve"), e.popResp, e.popZeta, e.pop, &ePop)
+            && splineMatchesSpring(ctx.motionList("springRevealCurve"), e.revealResp, e.revealZeta, e.reveal, &eRev);
+        QVariantList const relSpring = set.value(QStringLiteral("releaseSpring")).toList();
+        QVariantList const popSpring = set.value(QStringLiteral("popSpring")).toList();
+        QVariantList const revSpring = set.value(QStringLiteral("revealSpring")).toList();
+        bool const physics = sameList(relSpring, { e.releaseResp, e.releaseZeta })
+            && sameList(popSpring, { e.popResp, e.popZeta })
+            && sameList(revSpring, { e.revealResp, e.revealZeta });
+        bool const extras = sameList(ctx.motionList("popCurve"), e.iconPop)
+            && std::abs(ctx.motionNumber("jumpScale") - e.jumpScale) < 1e-9
+            && ctx.motionNumber("revealMarginPx") == e.revealMarginPx
+            && ctx.motionValue("bounce").toString() == e.level
+            && ctx.motionValue("bounceOvershoots").toBool() == (e.level != QStringLiteral("none"));
+        ctx.report(QStringLiteral("tokens bounce=%1 (switched live)").arg(e.level), durations && shapes && physics && extras,
+            QStringLiteral("release %1 / pop %2 / reveal %3 ms; spline errors %4 / %5 / %6; popCurve, jumpScale %7, margin %8 px")
+                .arg(e.release)
+                .arg(e.pop)
+                .arg(e.reveal)
+                .arg(eRel, 0, 'f', 4)
+                .arg(ePop, 0, 'f', 4)
+                .arg(eRev, 0, 'f', 4)
+                .arg(e.jumpScale)
+                .arg(e.revealMarginPx));
+    }
+    cfg->setMotionBounce(QStringLiteral("subtle"));
+
+    // Never-bouncing tokens don't depend on Bounce.
+    cfg->setMotionBounce(QStringLiteral("playful"));
+    pump();
+    bool const stable = ctx.motionNumber("sidebarDock") == 160 && ctx.motionNumber("pillGlide") == 165
+        && ctx.motionNumber("listMove") == 220 && ctx.motionNumber("springPager") == 277;
+    cfg->setMotionBounce(QStringLiteral("subtle"));
+    pump();
+    ctx.report(QStringLiteral("tokens glides and fades ignore Bounce"), stable);
+
+    // Modes: ms() and fade().
+    struct ModeExpect {
+        QString mode;
+        int ms200, fade100, fade200, springPop;
+        bool reduced, fades;
+    };
+    for (ModeExpect const& m : QList<ModeExpect> {
+             { QStringLiteral("full"), 200, 100, 200, 477, false, true },
+             { QStringLiteral("reduced"), 0, 100, 150, 0, true, true },
+             { QStringLiteral("off"), 0, 0, 0, 0, true, false },
+         }) {
+        cfg->setMotionMode(m.mode);
+        pump();
+        bool const ok = ctx.motionValue("mode").toString() == m.mode
+            && ctx.callMotion("ms", 200).toInt() == m.ms200
+            && ctx.callMotion("fade", 100).toInt() == m.fade100
+            && ctx.callMotion("fade", 200).toInt() == m.fade200
+            && ctx.motionNumber("springPop") == m.springPop
+            && ctx.motionValue("reducedMotion").toBool() == m.reduced
+            && ctx.motionValue("fadesAllowed").toBool() == m.fades;
+        ctx.report(QStringLiteral("tokens mode=%1").arg(m.mode), ok,
+            QStringLiteral("ms(200) %1, fade(100) %2, fade(200) %3, springPop %4")
+                .arg(ctx.callMotion("ms", 200).toInt())
+                .arg(ctx.callMotion("fade", 100).toInt())
+                .arg(ctx.callMotion("fade", 200).toInt())
+                .arg(ctx.motionNumber("springPop")));
+    }
+
+    // System follows the desktop, live.
+    std::optional<bool> const desktopBefore = cfg->osAnimationsEnabled();
+    cfg->setMotionMode(QStringLiteral("system"));
+    cfg->setOsAnimationsEnabled(false);
+    pump();
+    bool const sysReduced = ctx.motionValue("mode").toString() == QStringLiteral("reduced") && ctx.motionValue("reducedMotion").toBool();
+    cfg->setOsAnimationsEnabled(true);
+    pump();
+    bool const sysFull = ctx.motionValue("mode").toString() == QStringLiteral("full") && !ctx.motionValue("reducedMotion").toBool();
+    cfg->setOsAnimationsEnabled(std::nullopt);
+    pump();
+    bool const sysUnknown = ctx.motionValue("mode").toString() == QStringLiteral("full");
+    cfg->setOsAnimationsEnabled(desktopBefore);
+    ctx.report(QStringLiteral("mode=system follows the desktop live"), sysReduced && sysFull && sysUnknown,
+        QStringLiteral("desktop off -> reduced, on -> full, unknown -> full"));
+    cfg->setMotionMode(QStringLiteral("full"));
+    pump();
+}
+
+// Reduced: fades only, nothing moves or scales. Off: everything instant.
+void checkReducedAndOff(Ctx& ctx)
+{
+    for (QString const& mode : { QStringLiteral("reduced"), QStringLiteral("off") }) {
+        ctx.config->setMotionMode(mode);
+        pump();
+        bool const reduced = mode == QStringLiteral("reduced");
+
+        // Docked sidebar and page edge jump.
+        {
+            Scenario const s = makeScenario(ctx, QStringLiteral("sidebar-dock"));
+            RunResult const r = runScenario(ctx, s, false);
+            int const wi = watchIndex(s, QStringLiteral("canvasX"));
+            bool jumps = !r.samples.isEmpty();
+            for (QString const& trig : { QStringLiteral("collapse"), QStringLiteral("expand") }) {
+                int const idx = r.triggerIndex.value(trig, -1);
+                if (idx < 0) {
+                    jumps = false;
+                    continue;
+                }
+                double const end = r.samples.last().values[wi];
+                int const expandIdx = r.triggerIndex.value(QStringLiteral("expand"), -1);
+                if (trig == QStringLiteral("collapse") && expandIdx < 1) {
+                    jumps = false;
+                    continue;
+                }
+                double const settled = trig == QStringLiteral("collapse") ? r.samples[expandIdx - 1].values[wi] : end;
+                jumps = jumps && std::abs(r.samples[idx].values[wi] - settled) < 0.5;
+            }
+            ctx.report(QStringLiteral("%1: docked sidebar and page edge jump").arg(mode), jumps);
+        }
+
+        // Hover sidebar: lands at once; Reduced fades the card (120 ms), Off shows it at once.
+        {
+            Scenario const s = makeScenario(ctx, QStringLiteral("sidebar-reveal"));
+            QObject* host = ctx.chromeHost();
+            QQuickItem* sidebar = ctx.item(QStringLiteral("sidebarContainer"));
+            QObject* fadeAnim = ctx.root->findChild<QObject*>(QStringLiteral("sidebarOpacityAnim"));
+            parkPointer(ctx.window);
+            if (s.setup)
+                s.setup();
+            pump();
+            invoke(ctx.root, "openSidebarPeek", false);
+            pump();
+            double const x = sidebar ? sidebar->x() : -1;
+            bool const fading = fadeAnim && fadeAnim->property("running").toBool();
+            bool const landed = std::abs(x - (sidebar ? sidebar->property("peekInset").toDouble() : 6.0)) < 0.5;
+            bool const okOpen = landed && (reduced ? fading : (!fading && sidebar && sidebar->opacity() > 0.99));
+            for (int i = 0; i < 30; ++i)
+                renderFrame(ctx.window, ctx.driver);
+            invoke(ctx.root, "dismissSidebarPeek");
+            pump();
+            double const xOut = sidebar ? sidebar->x() : -1;
+            bool const fadingOut = fadeAnim && fadeAnim->property("running").toBool();
+            // Reduced: the card stays put while it fades; Off: gone at once.
+            bool const okClose = reduced ? (fadingOut && std::abs(xOut - x) < 0.5)
+                                         : (host && !host->property("peekSurfaceVisible").toBool());
+            for (int i = 0; i < 30; ++i)
+                renderFrame(ctx.window, ctx.driver);
+            bool const gone = host && !host->property("peekSurfaceVisible").toBool() && !host->property("sidebarPeeking").toBool();
+            double const opacityAfter = sidebar ? sidebar->opacity() : -1;
+            QString const stateAfter = host
+                ? QStringLiteral("stillFading=%1 peekAnimating=%2 peekSurfaceVisible=%3 sidebarPeeking=%4 transition=%5")
+                      .arg(fadeAnim && fadeAnim->property("running").toBool())
+                      .arg(host->property("peekAnimating").toBool())
+                      .arg(host->property("peekSurfaceVisible").toBool())
+                      .arg(host->property("sidebarPeeking").toBool())
+                      .arg(host->property("lastSidebarTransition").toInt())
+                : QString();
+            if (s.teardown)
+                s.teardown();
+            pump();
+            ctx.report(QStringLiteral("%1: hover sidebar %2").arg(mode, reduced ? QStringLiteral("fades 120 ms in place") : QStringLiteral("is instant")),
+                okOpen && okClose && gone,
+                QStringLiteral("x at open %1, fading in %2, x while closing %3, fading out %4, gone after %5 ms %6 (opacity %7; %8)")
+                    .arg(x)
+                    .arg(fading)
+                    .arg(xOut)
+                    .arg(fadingOut)
+                    .arg(qRound(30 * kFrameMs))
+                    .arg(gone)
+                    .arg(opacityAfter)
+                    .arg(stateAfter));
+        }
+
+        // Toast: never moves or scales; Reduced fades, Off is instant.
+        {
+            Scenario const s = makeScenario(ctx, QStringLiteral("toast"));
+            RunResult const r = runScenario(ctx, s, false);
+            bool still = !r.samples.isEmpty();
+            for (Sample const& smp : r.samples)
+                still = still && std::abs(smp.values[0]) < 1e-6 && std::abs(smp.values[1] - 1.0) < 1e-6;
+            ctx.report(QStringLiteral("%1: toast fades without moving or scaling").arg(mode), still);
+        }
+    }
+    ctx.config->setMotionMode(QStringLiteral("full"));
+    pump();
+}
+
+// The repeated toast's jump peaks at Motion.jumpScale (and None never dips below 1).
+void checkToastJump(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    int const first = r.triggerIndex.value(QStringLiteral("repeat"), -1);
+    int const end = r.triggerIndex.value(QStringLiteral("leave"), static_cast<int>(r.samples.size()));
+    int const wi = watchIndex(s, QStringLiteral("cardScale"));
+    if (first < 0 || wi < 0) {
+        ctx.report(QStringLiteral("toast jump%1").arg(tag), false, QStringLiteral("no repeat traced"));
+        return;
+    }
+    double peak = 0.0, low = 9.0;
+    for (int i = first; i < end; ++i) {
+        peak = std::max(peak, r.samples[i].values[wi]);
+        low = std::min(low, r.samples[i].values[wi]);
+    }
+    double const want = ctx.motionNumber("jumpScale");
+    bool const overshoots = ctx.motionValue("bounceOvershoots").toBool();
+    bool const ok = std::abs(peak - want) <= 0.004 && std::abs(r.samples[end - 1].values[wi] - 1.0) < 0.002
+        && (overshoots || low >= 1.0 - 1e-6);
+    ctx.report(QStringLiteral("toast jump%1").arg(tag), ok,
+        QStringLiteral("peak %1 (jumpScale %2), lowest %3").arg(peak, 0, 'f', 4).arg(want).arg(low, 0, 'f', 4));
+}
+
+bool prepare(Ctx& ctx, QQuickWindow* window)
+{
+    ctx.window = window;
+    ctx.root = window;
+    ctx.engine = qmlEngine(window);
+    ctx.config = RavelConfig::instance();
+    ctx.tabs = window->findChild<TabManager*>(QStringLiteral("tabManager"));
+    if (!ctx.engine || !ctx.tabs) {
+        std::cerr << "ravel-shell: motion harness: shell objects missing\n";
+        return false;
+    }
+    ctx.motion = ctx.engine->singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("Motion"));
+    if (!ctx.motion) {
+        std::cerr << "ravel-shell: motion harness: Motion singleton missing\n";
+        return false;
+    }
+    window->resize(kWindowW, kWindowH);
+    window->show();
+    for (int i = 0; i < 20; ++i)
+        pump();
+    parkPointer(window);
+    if (!ctx.chromeHost() || !ctx.item(QStringLiteral("sidebarContainer")) || !ctx.item(QStringLiteral("webCanvasFrame")) || !ctx.toastCard()) {
+        std::cerr << "ravel-shell: motion harness: sidebar, canvas or toast not found\n";
+        return false;
+    }
+    ctx.config->setMotionMode(QStringLiteral("full"));
+    ctx.config->setMotionBounce(QStringLiteral("subtle"));
+    pump();
+    return true;
+}
+
+// Keeps the harness driver running for the whole session so QUnifiedTimer never falls back to
+// the wall clock between animations (deterministic deltas).
+struct DriverSession {
+    FixedStepAnimationDriver driver;
+    QVariantAnimation keepAlive;
+    explicit DriverSession(Ctx& ctx)
+    {
+        driver.install();
+        keepAlive.setStartValue(0.0);
+        keepAlive.setEndValue(1.0);
+        keepAlive.setDuration(1000);
+        keepAlive.setLoopCount(-1);
+        keepAlive.start();
+        ctx.driver = &driver;
+        pump();
+        driver.step();
+    }
+    ~DriverSession()
+    {
+        keepAlive.stop();
+        driver.uninstall();
+    }
+};
+
+void encodeClips(QString const& outDir, QString const& scenario)
+{
+    QString const ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffmpeg.isEmpty()) {
+        std::cout << "NOTE ffmpeg not on PATH: frames kept in " << QDir(outDir).filePath(QStringLiteral("frames")).toStdString()
+                  << " (encode with: ffmpeg -framerate 120 -i frames/%05d.png ...)\n";
+        return;
+    }
+    QString const in = QDir(outDir).filePath(QStringLiteral("frames/%05d.png"));
+    auto run = [&](QStringList args) {
+        QProcess p;
+        p.setProgram(ffmpeg);
+        p.setArguments(QStringList { QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"), QStringLiteral("-y") } + args);
+        p.start();
+        p.waitForFinished(10 * 60 * 1000);
+        return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    };
+    QString const base = QDir(outDir).filePath(scenario);
+    bool ok = run({ QStringLiteral("-framerate"), QStringLiteral("120"), QStringLiteral("-i"), in, QStringLiteral("-c:v"), QStringLiteral("libx264"),
+                  QStringLiteral("-preset"), QStringLiteral("slow"), QStringLiteral("-crf"), QStringLiteral("20"), QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                  QStringLiteral("-movflags"), QStringLiteral("+faststart"), base + QStringLiteral(".mp4") });
+    ok = run({ QStringLiteral("-framerate"), QStringLiteral("30"), QStringLiteral("-i"), in, QStringLiteral("-c:v"), QStringLiteral("libx264"),
+             QStringLiteral("-preset"), QStringLiteral("slow"), QStringLiteral("-crf"), QStringLiteral("22"), QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+             QStringLiteral("-movflags"), QStringLiteral("+faststart"), base + QStringLiteral("-slow.mp4") })
+        && ok;
+    ok = run({ QStringLiteral("-framerate"), QStringLiteral("120"), QStringLiteral("-i"), in, QStringLiteral("-vf"),
+             QStringLiteral("fps=50,scale=880:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle"),
+             QStringLiteral("-loop"), QStringLiteral("0"), base + QStringLiteral(".gif") })
+        && ok;
+    std::cout << (ok ? "PASS" : "NOTE") << " clips " << base.toStdString() << ".{mp4,-slow.mp4,gif}"
+              << (ok ? "" : " (ffmpeg reported an error)") << "\n";
+}
+
+} // namespace
+
+QStringList scenarioNames()
+{
+    return { QStringLiteral("sidebar"), QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast") };
+}
+
+int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir)
+{
+    if (!scenarioNames().contains(scenario)) {
+        std::cerr << "ravel-shell: unknown motion scenario '" << scenario.toStdString() << "' (known: "
+                  << scenarioNames().join(QStringLiteral(", ")).toStdString() << ")\n";
+        return 2;
+    }
+    if (outDir.isEmpty()) {
+        std::cerr << "ravel-shell: --record-motion needs --out <dir>\n";
+        return 2;
+    }
+    Ctx ctx;
+    if (!prepare(ctx, window))
+        return 1;
+    DriverSession session(ctx);
+
+    QString const framesDir = QDir(outDir).filePath(QStringLiteral("frames"));
+    QDir(framesDir).removeRecursively();
+    if (!QDir().mkpath(framesDir)) {
+        std::cerr << "ravel-shell: cannot create " << framesDir.toStdString() << "\n";
+        return 1;
+    }
+
+    Scenario const s = makeScenario(ctx, scenario);
+    RunResult const r = runScenario(ctx, s, /*realClock=*/false, framesDir);
+
+    QJsonArray frames;
+    for (Sample const& smp : r.samples) {
+        QJsonObject vals;
+        for (int w = 0; w < s.watches.size(); ++w)
+            vals.insert(s.watches[w].key, smp.values[w]);
+        QJsonObject f {
+            { QStringLiteral("frame"), smp.frame },
+            { QStringLiteral("ms"), smp.clockMs },
+            { QStringLiteral("values"), vals },
+        };
+        if (!smp.triggers.isEmpty())
+            f.insert(QStringLiteral("triggers"), QJsonArray::fromStringList(smp.triggers));
+        frames.append(f);
+    }
+    QJsonObject triggers;
+    for (auto it = r.triggerClock.cbegin(); it != r.triggerClock.cend(); ++it)
+        triggers.insert(it.key(), it.value());
+    QJsonObject afterTriggers;
+    for (auto it = r.valuesAfter.cbegin(); it != r.valuesAfter.cend(); ++it) {
+        QJsonObject vals;
+        for (int w = 0; w < s.watches.size(); ++w)
+            vals.insert(s.watches[w].key, it.value().value(w));
+        afterTriggers.insert(it.key(), vals);
+    }
+    QJsonObject const trace {
+        { QStringLiteral("scenario"), scenario },
+        { QStringLiteral("frameMs"), kFrameMs },
+        { QStringLiteral("size"), QJsonArray { kWindowW, kWindowH } },
+        { QStringLiteral("bounce"), ctx.config->motionBounce() },
+        { QStringLiteral("triggers"), triggers },
+        { QStringLiteral("afterTriggers"), afterTriggers },
+        { QStringLiteral("frames"), frames },
+    };
+    QFile f(QDir(outDir).filePath(QStringLiteral("trace.json")));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(trace).toJson(QJsonDocument::Indented));
+    std::cout << "PASS recorded " << r.samples.size() << " frames at 120 fps to " << framesDir.toStdString() << "\n";
+
+    checkCurves(ctx, s, r, QString());
+    encodeClips(outDir, scenario);
+    return ctx.failures == 0 ? 0 : 1;
+}
+
+int verifyMotion(QQuickWindow* window)
+{
+    Ctx ctx;
+    if (!prepare(ctx, window))
+        return 1;
+    DriverSession session(ctx);
+
+    // 1. Tokens, Bounce sets, live switching, modes.
+    checkTokens(ctx);
+
+    // 2. Reduced and Off.
+    checkReducedAndOff(ctx);
+
+    // 3. Curve checks on the fixed clock: every scenario, every Bounce level where it matters.
+    for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+        ctx.config->setMotionBounce(level);
+        pump();
+        QString const tag = QStringLiteral(" [bounce=%1]").arg(level);
+        for (QString const& name : { QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast") }) {
+            if (name == QStringLiteral("sidebar-dock") && level != QStringLiteral("subtle"))
+                continue; // the dock never bounces; one level is enough
+            Scenario const s = makeScenario(ctx, name);
+            RunResult const r = runScenario(ctx, s, false);
+            checkCurves(ctx, s, r, tag);
+            if (name == QStringLiteral("toast"))
+                checkToastJump(ctx, s, r, tag);
+        }
+    }
+    ctx.config->setMotionBounce(QStringLiteral("subtle"));
+    pump();
+
+    // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space.
+    auto budgets = [&](QString const& fixture) {
+        for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+            ctx.config->setMotionBounce(level);
+            pump();
+            for (QString const& name : { QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast") }) {
+                if (name == QStringLiteral("sidebar-dock") && level != QStringLiteral("subtle"))
+                    continue;
+                runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1, bounce=%2]").arg(fixture, level));
+            }
+        }
+        ctx.config->setMotionBounce(QStringLiteral("subtle"));
+        pump();
+    };
+    budgets(QStringLiteral("default session"));
+
+    QVector<ImportPlanItem> items;
+    items.reserve(kFixtureTabs);
+    for (int i = 0; i < kFixtureTabs; ++i) {
+        ImportPlanItem it;
+        it.url = QStringLiteral("https://motion-fixture.example.test/tab/%1").arg(i);
+        it.title = QStringLiteral("Fixture tab %1").arg(i);
+        it.forceToday = true;
+        items.append(it);
+    }
+    auto const applied = ctx.tabs->applyImportPlan(ctx.tabs->currentWorkspaceId(), false, {}, items);
+    for (int i = 0; i < 20; ++i)
+        pump();
+    ctx.report(QStringLiteral("fixture %1-tab Space").arg(kFixtureTabs), applied.addedTabs == kFixtureTabs,
+        QStringLiteral("%1 unloaded tabs added, %2 tabs in the window").arg(applied.addedTabs).arg(ctx.tabs->rowCount()));
+    budgets(QStringLiteral("%1 tabs").arg(kFixtureTabs));
+
+    if (ctx.failures == 0)
+        std::cout << "verify-motion: all checks passed\n";
+    else
+        std::cerr << "verify-motion: " << ctx.failures << " check(s) failed\n";
+    return ctx.failures == 0 ? 0 : 1;
+}
+
+}
