@@ -22,6 +22,10 @@
 #     --worktree     send the working tree as it is, uncommitted changes included (tracked and
 #                    untracked files, not ignored ones).
 #     --host U@H     any SSH machine with Nix (flakes on) instead of the cloud VM; no start/stop.
+#     --key FILE     SSH key for --host; that host's key is then kept next to FILE (known_hosts),
+#                    not in ~/.ssh/known_hosts (for throwaway VMs)
+#     --no-lock      with --host: don't wait for ~/.cache/ravel/cloud-build.lock (a machine of
+#                    your own, such as the nightly's Spot VM, is not the shared builder)
 #     --copy-back    copy the built .#ravel closure (engine, SDK, shell) back to the local store,
 #                    rooted at ~/.cache/ravel/gc-roots/cloud-test-last.
 #     --out FILE     also write the results table to FILE.
@@ -39,15 +43,19 @@ HOST=""
 COPY_BACK=0
 OUT=""
 SKIP_CARGO=0
+HOST_KEY=""
+NO_LOCK=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --rev) REV=$2; shift 2 ;;
     --worktree) WORKTREE=1; shift ;;
     --host) HOST=$2; shift 2 ;;
+    --key) HOST_KEY=$2; shift 2 ;;
+    --no-lock) NO_LOCK=1; shift ;;
     --copy-back) COPY_BACK=1; shift ;;
     --out) OUT=$2; shift 2 ;;
     --skip-cargo) SKIP_CARGO=1; shift ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cloud-test: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -66,7 +74,7 @@ fi
 # shellcheck source=scripts/lib/cloud-vm.sh
 . "$ROOT/scripts/lib/cloud-vm.sh"
 cloud_vm_config
-KEY=$CLOUD_KEY
+KEY=${HOST_KEY:-$CLOUD_KEY}
 REPORT=""
 RUNNER=""
 cleanup() {
@@ -79,6 +87,8 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
 [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
+# A throwaway host's key goes next to its SSH key, not into ~/.ssh/known_hosts.
+[ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
 
 if [ -z "$HOST" ]; then
   cloud_vm_configured || { echo "cloud-test: no cloud VM configured (set RUNIC_CLOUD_* or use --host)" >&2; exit 69; }
@@ -87,7 +97,7 @@ if [ -z "$HOST" ]; then
   cloud_vm_lock
   cloud_vm_start || { echo "cloud-test: VM $CLOUD_VM could not start" >&2; exit 69; }
   HOST=$CLOUD_HOST
-else
+elif [ "$NO_LOCK" = 0 ]; then
   cloud_vm_lock
 fi
 SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
