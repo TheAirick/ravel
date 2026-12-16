@@ -130,6 +130,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <thread>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <vector>
 
@@ -7801,12 +7802,14 @@ int main(int argc, char* argv[])
                 QList<MemCase> memCases;
                 // Every process of `tabs`, charged where it should be? Returns RssAnon not charged
                 // to the process's own scope (summed), or -1 when a process has no scope.
-                // `startupKb` sums what each process may leave outside its scope. A renderer is moved
-                // into a ready scope by writing its pid to cgroup.procs right after the spawn (direct
-                // placement); what it touched before that write stays charged to the shell's cgroup
-                // (cgroup v2 never moves charges). Allowed: that, capped at 16 MB, + 2 MB. A process
-                // placed the slow way (through systemd, 15-26 MB on a busy machine) gets nothing, so
-                // 4b fails if direct placement stops working.
+                // `startupKb` sums what each process may leave outside its scope. A renderer starts
+                // as ravel-helper-launcher, is moved into a ready scope by writing its pid to
+                // cgroup.procs right after the spawn (direct placement), and only then runs the real
+                // helper. What it touched before that write (the launcher's ~250 KB) stays charged to
+                // the shell's cgroup: cgroup v2 never moves charges. Allowed: that, capped at 1 MB,
+                // + 2 MB. Without the launcher a renderer touches 16-21 MB before the write on a slow
+                // machine (Linux 6.1, the cloud builder) and fails here; a process placed the slow
+                // way (through systemd) gets nothing, so 4b fails if direct placement stops working.
                 int directPids = 0;
                 int scopedPids = 0;
                 auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes, qint64& startupKb) -> qint64 {
@@ -7834,7 +7837,7 @@ int main(int argc, char* argv[])
                         ++scopedPids;
                         if (direct) {
                             ++directPids;
-                            startupKb += std::clamp<qint64>(atPlacement, 0, 16 * 1024) + 2 * 1024;
+                            startupKb += std::clamp<qint64>(atPlacement, 0, 1024) + 2 * 1024;
                         }
                     }
                     return pids.isEmpty() ? -1 : outside;
@@ -8044,10 +8047,14 @@ int main(int argc, char* argv[])
                     step4bOk = step4bOk && c.ok;
                     totalOutsideKb += std::max<qint64>(0, c.outsideKb);
                 }
-                memDetails.append(QStringLiteral("total charged outside the renderers' own scopes: %1 KB across %2 renderers (%3 placed directly)")
+                struct utsname uts {};
+                QString const kernel = ::uname(&uts) == 0 ? QString::fromLocal8Bit(uts.release) : QStringLiteral("unknown");
+                memDetails.append(QStringLiteral("Linux %1: total charged outside the renderers' own scopes: %2 KB across %3 renderers (%4 placed directly, helper launcher %5)")
+                                      .arg(kernel)
                                       .arg(totalOutsideKb)
                                       .arg(scopedPids)
-                                      .arg(directPids));
+                                      .arg(directPids)
+                                      .arg(Ravel::helperLauncherActive() ? QStringLiteral("on") : QStringLiteral("off")));
                 for (MemCase const& c : memCases)
                     memDetails.append(c.detail);
                 reportStep(QStringLiteral("4b.frozen-tab-gives-memory-back"), step4bOk, memDetails.join(QStringLiteral(" | ")));
