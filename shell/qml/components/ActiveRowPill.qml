@@ -47,6 +47,9 @@ Item {
     property Item _pending: null
     property string _pendingKey: ""
     property bool _snapNext: true
+    // False once the list is torn down: a settle queued with Qt.callLater may still run then.
+    property bool _alive: true
+    Component.onDestruction: pill._alive = false
 
     readonly property real targetBaseY: target ? target.y + target.shiftY : restY
     readonly property real offsetY: glideK * glideDY
@@ -115,6 +118,8 @@ Item {
     }
 
     function _settle() {
+        if (pill._alive !== true)
+            return
         var item = pill._pending
         var key = pill._pendingKey
         pill._pending = null
