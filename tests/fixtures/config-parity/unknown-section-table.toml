@@ -1,0 +1,7 @@
+[future]
+a = 1
+[future.deeper]
+b = 2
+
+[automation]
+enabled = true

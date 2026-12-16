@@ -1,0 +1,6 @@
+[automation]
+enabled = true
+
+[automation.spaces.x]
+web = "everything"
+allowed_domains = ["example.com"]

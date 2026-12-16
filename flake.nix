@@ -440,6 +440,8 @@ EOF
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.angle
+              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
+              pkgs.tomlplusplus
               ladybirdEngine
               ladybirdSdk
             ];
@@ -679,6 +681,8 @@ EOF
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.angle
+              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
+              pkgs.tomlplusplus
               ladybirdEngine
               ladybirdSdk
             ];

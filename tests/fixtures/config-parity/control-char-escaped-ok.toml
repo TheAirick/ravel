@@ -1,0 +1,5 @@
+[keys]
+toggle_sidebar = "Ctrl+\u0001"
+
+[automation]
+enabled = true

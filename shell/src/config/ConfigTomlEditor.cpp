@@ -1,96 +1,183 @@
 #include "config/ConfigTomlEditor.h"
 
 #include "config/TomlLite.h"
+#include "config/TomlReader.h"
 
 #include <QVector>
 
 #include <algorithm>
+#include <limits>
 
 namespace Ravel {
 
 namespace {
 
-struct KeySpan {
-    QString section;
-    QString key;
-    qsizetype startLine { 0 };
-    qsizetype endLine { 0 };
+// RAV-57: the editor finds keys with the real TOML parser (config/TomlReader), so quoted keys
+// (`"trust" = "off"`), dotted keys (`spaces.x.trust = "off"`), inline tables and multi-line strings
+// are edited where they are instead of getting a second, conflicting copy appended (which a real
+// TOML parser rejects as a duplicate key). Comments, blank lines, order and the formatting of every
+// other key stay byte-identical.
+
+using Toml::Value;
+
+struct Pos {
+    int line { 0 }; // 1-based
+    int column { 0 }; // 1-based, Unicode code points
 };
 
-struct SectionSpan {
-    QString name;
-    qsizetype headerLine { 0 };
-    qsizetype lastKeyEndLine { -1 };
-};
-
-struct ParsedLayout {
-    QVector<SectionSpan> sections;
-    QVector<KeySpan> keys;
-};
-
-ParsedLayout scanLayout(QStringList const& lines)
+// QString index of a 1-based code-point column in `line` (clamped to the line's end).
+qsizetype indexForColumn(QString const& line, int column)
 {
-    ParsedLayout layout;
-    QString currentSection;
-    bool inArrayOfTables = false;
-    qsizetype currentSectionIdx = -1;
-
-    for (qsizetype i = 0; i < lines.size(); ++i) {
-        QString const stripped = TomlLite::stripTomlComment(lines.at(i)).trimmed();
-        if (stripped.isEmpty())
-            continue;
-
-        if (stripped.startsWith(QLatin1Char('['))) {
-            if (stripped.startsWith(QStringLiteral("[[")) && stripped.endsWith(QStringLiteral("]]"))) {
-                inArrayOfTables = true;
-                currentSection.clear();
-                currentSectionIdx = -1;
-                continue;
-            }
-            if (stripped.endsWith(QLatin1Char(']'))) {
-                inArrayOfTables = false;
-                currentSection = stripped.mid(1, stripped.size() - 2).trimmed();
-                if (!currentSection.isEmpty()) {
-                    currentSectionIdx = layout.sections.size();
-                    layout.sections.append(SectionSpan { currentSection, i, -1 });
-                } else {
-                    currentSectionIdx = -1;
-                }
-                continue;
-            }
-            continue;
-        }
-
-        if (inArrayOfTables || currentSection.isEmpty())
-            continue;
-
-        qsizetype const eqIdx = stripped.indexOf(QLatin1Char('='));
-        if (eqIdx <= 0)
-            continue;
-
-        QString const key = stripped.left(eqIdx).trimmed();
-        QString value = stripped.mid(eqIdx + 1).trimmed();
-        qsizetype const startLine = i;
-        qsizetype endLine = i;
-
-        if (value.startsWith(QLatin1Char('[')) && !TomlLite::isBalancedTomlArray(value)) {
-            while (endLine + 1 < lines.size() && !TomlLite::isBalancedTomlArray(value)) {
-                ++endLine;
-                QString const nextPart = TomlLite::stripTomlComment(lines.at(endLine)).trimmed();
-                if (!nextPart.isEmpty())
-                    value += QLatin1Char(' ') + nextPart;
-            }
-        }
-
-        if (!key.isEmpty()) {
-            layout.keys.append(KeySpan { currentSection, key, startLine, endLine });
-            if (currentSectionIdx >= 0)
-                layout.sections[currentSectionIdx].lastKeyEndLine = endLine;
-        }
-        i = endLine;
+    qsizetype idx = 0;
+    for (int c = 1; c < column && idx < line.size(); ++c) {
+        if (line.at(idx).isHighSurrogate() && idx + 1 < line.size() && line.at(idx + 1).isLowSurrogate())
+            idx += 2;
+        else
+            idx += 1;
     }
+    return idx;
+}
 
-    return layout;
+QString lineAt(QStringList const& lines, int line)
+{
+    if (line < 1 || line > lines.size())
+        return QString();
+    return lines.at(line - 1);
+}
+
+// Replaces the text between two positions (end exclusive) with `text` (which may hold newlines).
+void replaceRange(QStringList& lines, Pos begin, Pos end, QString const& text)
+{
+    if (begin.line < 1 || begin.line > lines.size())
+        return;
+    int const endLine = std::clamp(end.line, begin.line, static_cast<int>(lines.size()));
+    QString const first = lines.at(begin.line - 1);
+    QString const last = lines.at(endLine - 1);
+    QString const prefix = first.left(indexForColumn(first, begin.column));
+    QString const suffix = last.mid(indexForColumn(last, end.line > lines.size() ? std::numeric_limits<int>::max() : end.column));
+    QStringList const replacement = QString(prefix + text + suffix).split(QLatin1Char('\n'));
+    lines.remove(begin.line - 1, endLine - begin.line + 1);
+    for (qsizetype k = 0; k < replacement.size(); ++k)
+        lines.insert(begin.line - 1 + k, replacement.at(k));
+}
+
+QString sliceText(QStringList const& lines, Pos begin, Pos end)
+{
+    if (begin.line == end.line) {
+        QString const line = lineAt(lines, begin.line);
+        qsizetype const a = indexForColumn(line, begin.column);
+        return line.mid(a, indexForColumn(line, end.column) - a);
+    }
+    QStringList parts;
+    QString const first = lineAt(lines, begin.line);
+    parts.append(first.mid(indexForColumn(first, begin.column)));
+    for (int l = begin.line + 1; l < end.line; ++l)
+        parts.append(lineAt(lines, l));
+    QString const last = lineAt(lines, end.line);
+    parts.append(last.left(indexForColumn(last, end.column)));
+    return parts.join(QLatin1Char('\n'));
+}
+
+Value const* childOf(Value const& table, QString const& key)
+{
+    if (!table.isTable())
+        return nullptr;
+    for (auto const& [k, v] : table.entries) {
+        if (k == key)
+            return &v;
+    }
+    return nullptr;
+}
+
+QStringList splitSection(QString const& section)
+{
+    QStringList comps;
+    if (!Toml::splitKey(section, comps))
+        comps = section.split(QLatin1Char('.'));
+    return comps;
+}
+
+QString formatKeyPath(QStringList const& comps)
+{
+    QStringList out;
+    out.reserve(comps.size());
+    for (QString const& c : comps)
+        out.append(Toml::formatKeyComponent(c));
+    return out.join(QLatin1Char('.'));
+}
+
+// True when `table` was opened by a `[header]` naming exactly `path` (not an implicit parent of a
+// deeper header, and not a table made by dotted keys).
+bool hasOwnHeader(QStringList const& lines, Value const& table, QStringList const& path)
+{
+    if (table.inlineTable || table.line < 1)
+        return false;
+    QString const line = lineAt(lines, table.line);
+    qsizetype const idx = indexForColumn(line, table.column);
+    if (idx >= line.size() || line.at(idx) != QLatin1Char('['))
+        return false;
+    QString const header = TomlLite::stripTomlComment(line.mid(idx)).trimmed();
+    if (header.startsWith(QStringLiteral("[[")) || !header.endsWith(QLatin1Char(']')))
+        return false;
+    QStringList comps;
+    return Toml::splitKey(header.mid(1, header.size() - 2), comps) && comps == path;
+}
+
+// True when the table was made by a dotted key (its position is a key, not a `[`).
+bool isDottedTable(QStringList const& lines, Value const& table)
+{
+    if (table.inlineTable || table.line < 1)
+        return false;
+    QString const line = lineAt(lines, table.line);
+    qsizetype const idx = indexForColumn(line, table.column);
+    return idx < line.size() && line.at(idx) != QLatin1Char('[');
+}
+
+// Every line that starts a `[header]` or `[[header]]`, with the path of each `[header]`.
+void collectHeaders(QStringList const& lines, Value const& table, QStringList& path, QMap<int, QStringList>& headers)
+{
+    for (auto const& [key, value] : table.entries) {
+        path.append(key);
+        if (value.isTable() && !value.inlineTable) {
+            if (!isDottedTable(lines, value) && value.line >= 1)
+                headers.insert(value.line, hasOwnHeader(lines, value, path) ? path : QStringList());
+            collectHeaders(lines, value, path, headers);
+        } else if (value.isArray()) {
+            for (Value const& item : value.items) {
+                if (item.isTable() && !item.inlineTable) {
+                    if (item.line >= 1)
+                        headers.insert(item.line, QStringList());
+                    collectHeaders(lines, item, path, headers);
+                }
+            }
+        }
+        path.removeLast();
+    }
+}
+
+// The last line used by any key/value (scalar, array or inline table) whose key sits strictly
+// between lines `after` and `before`. Tables opened by headers or dotted keys are walked into.
+int lastValueLineIn(Value const& table, int after, int before)
+{
+    int last = 0;
+    for (auto const& [key, value] : table.entries) {
+        Q_UNUSED(key);
+        if (value.isTable() && !value.inlineTable) {
+            last = std::max(last, lastValueLineIn(value, after, before));
+            continue;
+        }
+        bool arrayOfTables = value.isArray() && !value.items.isEmpty();
+        for (Value const& item : value.items)
+            arrayOfTables = arrayOfTables && item.isTable() && !item.inlineTable;
+        if (arrayOfTables) {
+            for (Value const& item : value.items)
+                last = std::max(last, lastValueLineIn(item, after, before));
+            continue;
+        }
+        if (value.keyLine > after && value.keyLine < before)
+            last = std::max(last, value.endLine);
+    }
+    return last;
 }
 
 QString leadingIndent(QString const& line)
@@ -99,6 +186,13 @@ QString leadingIndent(QString const& line)
     while (i < line.size() && (line.at(i) == QLatin1Char(' ') || line.at(i) == QLatin1Char('\t')))
         ++i;
     return line.left(i);
+}
+
+QString formatLiteral(ConfigTomlValue const& value)
+{
+    if (value.kind == ConfigTomlValue::Kind::StringArray)
+        return TomlLite::formatTomlSingleLineArray(value.arrayValues);
+    return value.literal;
 }
 
 QStringList formatValueLines(
@@ -126,48 +220,244 @@ QStringList formatValueLines(
     return { prefix + value.literal + trailingComment };
 }
 
-QStringList formatReplacementForExisting(
-    QStringList const& lines,
-    KeySpan const& span,
-    ConfigTomlValue const& value)
-{
-    QString const& firstLine = lines.at(span.startLine);
-    qsizetype const commentIdx = TomlLite::findTomlCommentStart(firstLine);
-    QString const codePart = commentIdx >= 0 ? firstLine.left(commentIdx) : firstLine;
-    qsizetype const eqIdx = codePart.indexOf(QLatin1Char('='));
-
-    QString const indent = leadingIndent(firstLine);
-    QString prefix;
-    if (eqIdx >= 0) {
-        qsizetype valStart = eqIdx + 1;
-        while (valStart < codePart.size()
-            && (codePart.at(valStart) == QLatin1Char(' ') || codePart.at(valStart) == QLatin1Char('\t'))) {
-            ++valStart;
-        }
-        prefix = codePart.left(valStart);
-    } else {
-        prefix = indent + span.key + QStringLiteral(" = ");
-    }
-
-    // Keep trailing `# comment` on single-line values.
-    QString trailingComment;
-    if (span.startLine == span.endLine && commentIdx >= 0) {
-        qsizetype wsStart = commentIdx;
-        while (wsStart > 0
-            && (firstLine.at(wsStart - 1) == QLatin1Char(' ') || firstLine.at(wsStart - 1) == QLatin1Char('\t'))) {
-            --wsStart;
-        }
-        trailingComment = firstLine.mid(wsStart);
-    }
-
-    bool const wasMultiLine = (span.endLine > span.startLine);
-    return formatValueLines(prefix, indent, trailingComment, value, wasMultiLine);
-}
-
 QStringList formatNewKeyLines(QString const& key, ConfigTomlValue const& value)
 {
-    QString const prefix = key + QStringLiteral(" = ");
+    QString const prefix = Toml::formatKeyComponent(key) + QStringLiteral(" = ");
     return formatValueLines(prefix, QString(), QString(), value, false);
+}
+
+// The text before `value` on its line, when that is only `key =` (the key/value owns its lines:
+// a plain `key = value`, possibly dotted or quoted, not an entry inside an inline table).
+bool ownsItsLines(QStringList const& lines, Value const& value, QString* prefixOut, QString* trailingOut)
+{
+    if (value.line < 1 || value.line != value.keyLine)
+        return false;
+    QString const first = lineAt(lines, value.line);
+    QString const prefix = first.left(indexForColumn(first, value.column));
+    QString const beforeEq = prefix.trimmed();
+    if (!beforeEq.endsWith(QLatin1Char('=')))
+        return false;
+    QStringList comps;
+    if (!Toml::splitKey(beforeEq.left(beforeEq.size() - 1), comps))
+        return false;
+    QString const last = lineAt(lines, value.endLine);
+    QString const tail = last.mid(indexForColumn(last, value.endColumn));
+    QString const tailTrimmed = tail.trimmed();
+    if (!tailTrimmed.isEmpty() && !tailTrimmed.startsWith(QLatin1Char('#')))
+        return false;
+    if (prefixOut)
+        *prefixOut = prefix;
+    if (trailingOut)
+        *trailingOut = tailTrimmed.isEmpty() ? QString() : tail;
+    return true;
+}
+
+enum class InlineOp {
+    Set,
+    Remove,
+};
+
+// Renders an inline table again with one key set or removed (`rel` is the key path below it).
+// Values that aren't touched keep their exact source text; inline tables can't hold comments.
+QString renderInline(QStringList const& lines, Value const* table, QStringList const& rel, InlineOp op, QString const& literal)
+{
+    QStringList parts;
+    bool handled = false;
+    if (table) {
+        for (auto const& [key, value] : table->entries) {
+            QString const keyText = Toml::formatKeyComponent(key);
+            if (!rel.isEmpty() && key == rel.first()) {
+                handled = true;
+                if (rel.size() == 1) {
+                    if (op == InlineOp::Set)
+                        parts.append(keyText + QStringLiteral(" = ") + literal);
+                    continue;
+                }
+                QString const nested = renderInline(lines, value.isTable() ? &value : nullptr, rel.mid(1), op, literal);
+                if (!nested.isEmpty())
+                    parts.append(keyText + QStringLiteral(" = ") + nested);
+                continue;
+            }
+            if (value.isTable() && !value.inlineTable)
+                parts.append(keyText + QStringLiteral(" = ") + renderInline(lines, &value, {}, op, literal));
+            else
+                parts.append(keyText + QStringLiteral(" = ")
+                    + sliceText(lines, Pos { value.line, value.column }, Pos { value.endLine, value.endColumn }));
+        }
+    }
+    if (!handled && op == InlineOp::Set && !rel.isEmpty()) {
+        QString const keyText = Toml::formatKeyComponent(rel.first());
+        parts.append(keyText + QStringLiteral(" = ")
+            + (rel.size() == 1 ? literal : renderInline(lines, nullptr, rel.mid(1), op, literal)));
+    }
+    if (parts.isEmpty())
+        return table ? QStringLiteral("{}") : QString();
+    return QStringLiteral("{ ") + parts.join(QStringLiteral(", ")) + QStringLiteral(" }");
+}
+
+// The outermost inline table on `path` (and its own path), if any.
+Value const* outermostInline(Value const& root, QStringList const& path, QStringList& inlinePath)
+{
+    Value const* node = &root;
+    inlinePath.clear();
+    for (QString const& comp : path) {
+        node = childOf(*node, comp);
+        if (!node)
+            return nullptr;
+        inlinePath.append(comp);
+        if (node->isTable() && node->inlineTable)
+            return node;
+    }
+    return nullptr;
+}
+
+enum class EditResult {
+    Done,
+    Unchanged,
+    NeedsNewSection,
+};
+
+EditResult applyOne(QStringList& lines, Value const& root, QStringList const& sectionPath, QString const& key, ConfigTomlValue const& val)
+{
+    QStringList const fullPath = sectionPath + QStringList { key };
+    bool const remove = val.kind == ConfigTomlValue::Kind::Remove;
+
+    // Inside an inline table: render that table again.
+    Value const* existingAnywhere = &root;
+    for (QString const& comp : fullPath)
+        existingAnywhere = existingAnywhere ? childOf(*existingAnywhere, comp) : nullptr;
+    if (remove && !existingAnywhere)
+        return EditResult::Unchanged;
+
+    QStringList inlinePath;
+    if (Value const* inl = outermostInline(root, fullPath, inlinePath)) {
+        QStringList const rel = fullPath.mid(inlinePath.size());
+        if (rel.isEmpty() && remove)
+            return EditResult::Unchanged; // the key holds an inline table; a setting never does
+        if (rel.isEmpty()) {
+            replaceRange(lines, Pos { inl->line, inl->column }, Pos { inl->endLine, inl->endColumn }, formatLiteral(val));
+            return EditResult::Done;
+        }
+        QString const rendered = renderInline(lines, inl, rel, remove ? InlineOp::Remove : InlineOp::Set, formatLiteral(val));
+        QString const current = sliceText(lines, Pos { inl->line, inl->column }, Pos { inl->endLine, inl->endColumn });
+        if (rendered == current)
+            return EditResult::Unchanged;
+        replaceRange(lines, Pos { inl->line, inl->column }, Pos { inl->endLine, inl->endColumn }, rendered);
+        return EditResult::Done;
+    }
+
+    Value const* table = &root;
+    for (QString const& comp : sectionPath) {
+        table = table ? childOf(*table, comp) : nullptr;
+        if (table && !table->isTable())
+            table = nullptr;
+    }
+    Value const* existing = table ? childOf(*table, key) : nullptr;
+
+    if (existing) {
+        QString prefix;
+        QString trailing;
+        if (!ownsItsLines(lines, *existing, &prefix, &trailing))
+            return EditResult::Unchanged; // not a plain key line (shouldn't happen outside inline tables)
+        int const first = existing->keyLine;
+        int const last = existing->endLine;
+        if (remove) {
+            lines.remove(first - 1, last - first + 1);
+            return EditResult::Done;
+        }
+        QStringList const replacement = formatValueLines(
+            prefix, leadingIndent(lineAt(lines, first)), trailing, val, last > first);
+        bool identical = replacement.size() == last - first + 1;
+        for (qsizetype k = 0; identical && k < replacement.size(); ++k)
+            identical = lines.at(first - 1 + k) == replacement.at(k);
+        if (identical)
+            return EditResult::Unchanged;
+        lines.remove(first - 1, last - first + 1);
+        for (qsizetype k = 0; k < replacement.size(); ++k)
+            lines.insert(first - 1 + k, replacement.at(k));
+        return EditResult::Done;
+    }
+
+    if (remove)
+        return EditResult::Unchanged;
+
+    if (!table)
+        return EditResult::NeedsNewSection;
+
+    QMap<int, QStringList> headers;
+    QStringList scratch;
+    collectHeaders(lines, root, scratch, headers);
+
+    if (hasOwnHeader(lines, *table, sectionPath)) {
+        int const headerLine = table->line;
+        auto next = headers.upperBound(headerLine);
+        int const before = next == headers.end() ? static_cast<int>(lines.size()) + 1 : next.key();
+        int const after = std::max(headerLine, lastValueLineIn(root, headerLine, before));
+        QStringList const newLines = formatNewKeyLines(key, val);
+        for (qsizetype k = 0; k < newLines.size(); ++k)
+            lines.insert(after + k, newLines.at(k));
+        return EditResult::Done;
+    }
+
+    if (isDottedTable(lines, *table)) {
+        // Made by dotted keys under some [header] (or at the top): add one more dotted key there.
+        QStringList headerPath;
+        int headerLine = 0;
+        for (auto it = headers.constBegin(); it != headers.constEnd() && it.key() <= table->keyLine; ++it) {
+            headerLine = it.key();
+            headerPath = it.value();
+        }
+        if (headerLine > 0 && headerPath.isEmpty())
+            return EditResult::NeedsNewSection; // under a [[array]] entry: leave it alone
+        if (sectionPath.mid(0, headerPath.size()) != headerPath)
+            return EditResult::NeedsNewSection;
+        auto next = headers.upperBound(headerLine);
+        int const before = next == headers.end() ? static_cast<int>(lines.size()) + 1 : next.key();
+        int const after = std::max(headerLine, lastValueLineIn(*table, headerLine, before));
+        QString const keyPath = formatKeyPath(sectionPath.mid(headerPath.size()) + QStringList { key });
+        QStringList const newLines = formatValueLines(
+            keyPath + QStringLiteral(" = "), leadingIndent(lineAt(lines, after)), QString(), val, false);
+        for (qsizetype k = 0; k < newLines.size(); ++k)
+            lines.insert(after + k, newLines.at(k));
+        return EditResult::Done;
+    }
+
+    // Only implied by deeper [headers]: TOML lets the table get its own [header] later on.
+    return EditResult::NeedsNewSection;
+}
+
+// After a removal: drop an [automation.spaces.*] / [lifecycle.*] header left with no keys and no
+// comments, so deleted Spaces and kinds set back to "Use default" leave no residue.
+void removeEmptyHeader(QStringList& lines, QString const& section)
+{
+    if (!section.startsWith(QStringLiteral("automation.spaces.")) && !section.startsWith(QStringLiteral("lifecycle.")))
+        return;
+    Toml::ParseResult const parsed = Toml::parse(lines.join(QLatin1Char('\n')));
+    if (!parsed.ok)
+        return;
+    QStringList const path = splitSection(section);
+    Value const* table = &parsed.root;
+    for (QString const& comp : path) {
+        table = childOf(*table, comp);
+        if (!table)
+            return;
+    }
+    if (!table->isTable() || !table->entries.isEmpty() || !hasOwnHeader(lines, *table, path))
+        return;
+    QMap<int, QStringList> headers;
+    QStringList scratch;
+    collectHeaders(lines, parsed.root, scratch, headers);
+    int const headerLine = table->line;
+    auto next = headers.upperBound(headerLine);
+    int const nextStart = next == headers.end() ? static_cast<int>(lines.size()) + 1 : next.key();
+    for (int ln = headerLine + 1; ln < nextStart; ++ln) {
+        if (!lineAt(lines, ln).trimmed().isEmpty())
+            return;
+    }
+    int removeStart = headerLine;
+    if (removeStart > 1 && lineAt(lines, removeStart - 1).trimmed().isEmpty())
+        --removeStart;
+    lines.remove(removeStart - 1, nextStart - removeStart);
 }
 
 }
@@ -215,8 +505,10 @@ int ConfigTomlEditor::canonicalSectionRank(QString const& section)
     return static_cast<int>(kOrder.size()) + 1;
 }
 
-QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& edits)
+QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& edits, bool* okOut)
 {
+    if (okOut)
+        *okOut = true;
     if (edits.isEmpty())
         return original;
 
@@ -236,7 +528,7 @@ QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& ed
             lines.removeLast();
     }
 
-    // Track keys that need to be inserted into brand-new sections.
+    // Keys that need brand-new [sections], appended in canonical order at the end.
     QMap<QString, QVector<QPair<QString, ConfigTomlValue>>> newSectionEdits;
     bool anyMutation = false;
 
@@ -245,103 +537,25 @@ QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& ed
         QString const& key = it.key().second;
         ConfigTomlValue const& val = it.value();
 
-        ParsedLayout const layout = scanLayout(lines);
-
-        // Find all occurrences of (section, key).
-        QVector<KeySpan> matches;
-        for (KeySpan const& span : layout.keys) {
-            if (span.section == section && span.key == key)
-                matches.append(span);
+        // Re-read after every edit: positions move.
+        Toml::ParseResult const parsed = Toml::parse(lines.join(QLatin1Char('\n')));
+        if (!parsed.ok) {
+            // Never guess at a file we can't read; the caller keeps the original.
+            if (okOut)
+                *okOut = false;
+            return original;
         }
 
-        if (val.kind == ConfigTomlValue::Kind::Remove) {
-            if (matches.isEmpty())
-                continue;
-            // Remove from back to front so line indices stay valid.
-            for (qsizetype m = matches.size() - 1; m >= 0; --m) {
-                qsizetype const count = matches.at(m).endLine - matches.at(m).startLine + 1;
-                lines.remove(matches.at(m).startLine, count);
-            }
-            // If all keys were removed from an [automation.spaces.*] or [lifecycle.*] table and no
-            // comments remain inside it, remove the empty table header so deleted/migrated spaces and
-            // tab-kind defaults set back to "Use default" leave no residue.
-            if (section.startsWith(QStringLiteral("automation.spaces.")) || section.startsWith(QStringLiteral("lifecycle."))) {
-                ParsedLayout const afterLayout = scanLayout(lines);
-                for (qsizetype s = afterLayout.sections.size() - 1; s >= 0; --s) {
-                    SectionSpan const& sec = afterLayout.sections.at(s);
-                    if (sec.name != section || sec.lastKeyEndLine >= 0)
-                        continue;
-                    qsizetype const nextSectionStart = (s + 1 < afterLayout.sections.size())
-                        ? afterLayout.sections.at(s + 1).headerLine
-                        : lines.size();
-                    bool hasComment = false;
-                    for (qsizetype ln = sec.headerLine + 1; ln < nextSectionStart; ++ln) {
-                        if (!lines.at(ln).trimmed().isEmpty()) {
-                            hasComment = true;
-                            break;
-                        }
-                    }
-                    if (!hasComment) {
-                        qsizetype removeStart = sec.headerLine;
-                        qsizetype removeEnd = nextSectionStart - 1;
-                        if (removeStart > 0 && lines.at(removeStart - 1).trimmed().isEmpty())
-                            --removeStart;
-                        lines.remove(removeStart, removeEnd - removeStart + 1);
-                    }
-                }
-            }
+        EditResult const result = applyOne(lines, parsed.root, splitSection(section), key, val);
+        if (result == EditResult::NeedsNewSection) {
+            newSectionEdits[section].append({ key, val });
+            continue;
+        }
+        if (result == EditResult::Done) {
             anyMutation = true;
-            continue;
+            if (val.kind == ConfigTomlValue::Kind::Remove)
+                removeEmptyHeader(lines, section);
         }
-
-        if (!matches.isEmpty()) {
-            // Delete duplicate occurrences first (back to front).
-            for (qsizetype m = matches.size() - 1; m >= 1; --m) {
-                qsizetype const count = matches.at(m).endLine - matches.at(m).startLine + 1;
-                lines.remove(matches.at(m).startLine, count);
-                anyMutation = true;
-            }
-            // Replace the first occurrence in place.
-            KeySpan const& first = matches.first();
-            QStringList const replacement = formatReplacementForExisting(lines, first, val);
-            qsizetype const oldCount = first.endLine - first.startLine + 1;
-            bool identical = (oldCount == replacement.size());
-            if (identical) {
-                for (qsizetype k = 0; k < oldCount; ++k) {
-                    if (lines.at(first.startLine + k) != replacement.at(k)) {
-                        identical = false;
-                        break;
-                    }
-                }
-            }
-            if (!identical) {
-                lines.remove(first.startLine, oldCount);
-                for (qsizetype k = 0; k < replacement.size(); ++k)
-                    lines.insert(first.startLine + k, replacement.at(k));
-                anyMutation = true;
-            }
-            continue;
-        }
-
-        // Key not found; check if section already exists (use the LAST header with that name).
-        qsizetype lastSectionIdx = -1;
-        for (qsizetype s = 0; s < layout.sections.size(); ++s) {
-            if (layout.sections.at(s).name == section)
-                lastSectionIdx = s;
-        }
-
-        if (lastSectionIdx >= 0) {
-            SectionSpan const& sec = layout.sections.at(lastSectionIdx);
-            qsizetype const insertAt = (sec.lastKeyEndLine >= 0 ? sec.lastKeyEndLine : sec.headerLine) + 1;
-            QStringList const newLines = formatNewKeyLines(key, val);
-            for (qsizetype k = 0; k < newLines.size(); ++k)
-                lines.insert(insertAt + k, newLines.at(k));
-            anyMutation = true;
-            continue;
-        }
-
-        // Section does not exist yet — defer to canonical-ordered append pass.
-        newSectionEdits[section].append({ key, val });
     }
 
     if (!newSectionEdits.isEmpty()) {
@@ -357,7 +571,7 @@ QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& ed
         for (QString const& sec : newSections) {
             if (!lines.isEmpty() && !lines.last().trimmed().isEmpty())
                 lines.append(QString());
-            lines.append(QStringLiteral("[%1]").arg(sec));
+            lines.append(QStringLiteral("[%1]").arg(formatKeyPath(splitSection(sec))));
             auto const& entries = newSectionEdits.value(sec);
             for (auto const& pair : entries) {
                 QStringList const newLines = formatNewKeyLines(pair.first, pair.second);

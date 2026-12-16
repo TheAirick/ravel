@@ -1,0 +1,5 @@
+[theme]
+accent = "blue"
+
+[automation]
+enabled = true

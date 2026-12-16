@@ -839,9 +839,14 @@ family = "Inter Variable"
         "rejected config-invalid-bounds.toml falls back cleanly to safe defaults");
 
     // Direct checks for top-level chrome key vs [chrome] mode and negative/excessive window.inset.
-    check(cfg.loadFromTomlStrings(QStringLiteral("chrome = \"none\"\n")) && cfg.chromeMode() != QStringLiteral("none")
-            && cfg.configWarnings() == QStringList { QStringLiteral("chrome") },
-        "RavelConfig ignores top-level chrome = \"none\" with a warning (RAV-6: unknown keys never invalidate the config)");
+    // RAV-57: `chrome` is a known section, so a plain value there is a type error (as in Rust:
+    // tests/fixtures/config-parity/known-section-as-scalar.toml); an unknown top-level key is
+    // still only a warning.
+    check(!cfg.loadFromTomlStrings(QStringLiteral("chrome = \"none\"\n")) && cfg.chromeMode() != QStringLiteral("none"),
+        "RavelConfig refuses top-level chrome = \"none\" (a section must be a table, as in the Rust loader)");
+    check(cfg.loadFromTomlStrings(QStringLiteral("chrome_style = \"none\"\n")) && cfg.chromeMode() != QStringLiteral("none")
+            && cfg.configWarnings() == QStringList { QStringLiteral("chrome_style") },
+        "RavelConfig ignores an unknown top-level key with a warning (RAV-6: unknown keys never invalidate the config)");
     check(cfg.loadFromTomlStrings(QStringLiteral("[chrome]\nmode = \"none\"\n"))
             && cfg.chromeMode() == QStringLiteral("none"),
         "RavelConfig accepts [chrome] mode = \"none\"");
