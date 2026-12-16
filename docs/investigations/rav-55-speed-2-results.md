@@ -73,6 +73,12 @@ to CPUs 4-7 and 12-15 at nice 10, with load 1.2–6.3.
 On an idle NVMe the fsync itself is cheap. The win that matters is that a busy disk (compiles,
 game updates) can no longer stall a frame: the GUI thread no longer waits on the disk at all.
 
+**Snapshot with most tabs unloaded.** The figures above were taken with loaded tabs. For an
+unloaded tab the snapshot also turns its resume point (scroll and media position) into JSON on
+the GUI thread. With 200 tabs, all unloaded and 190 of them holding a resume point, the
+snapshot costs **0.31 ms mean, 0.50 ms max** over 50 saves (`ravel-tabmodel-tests`, local
+Release build, load 3.7). That is under the 1 ms bar, so the resume JSON isn't cached on the tab.
+
 **Paused media.** The headless sandbox can't make the engine report a tab as audible, even with
 a private PipeWire and WirePlumber. `shell_audit.py media --private-audio` really plays and
 pauses audio in five tabs, but the audio stream stays idle and no PlayingAudio indicator arrives.
@@ -98,7 +104,9 @@ These are in `ravel-tabmodel-tests` (`test_rav55_*`).
 - the shutdown drain;
 - SIGKILL halfway through a background write (the previous session stays byte for byte and
   loads);
-- an old indented session with smart resume.
+- an old indented session with smart resume;
+- only session saves fsync the directory (history, site preferences and geometry don't);
+- the snapshot of 200 unloaded tabs with resume points (printed, and checked to stay cheap).
 
 **Media poll:**
 - paused tabs park, resume on play, and keep a short window after a pause, seek, activation or

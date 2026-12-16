@@ -6669,6 +6669,72 @@ void test_rav55_session_saves_off_gui_thread()
                 && again.serializeSessionToJson() == mgr.serializeSessionToJson(),
             "RAV-55: the compact session reloads to exactly the same state");
     }
+
+    // 7. The GUI-thread snapshot with 200 tabs, all unloaded and 190 of them with a resume point
+    //    (scroll and a video position). This is the common case once RAV-48 unloads idle tabs.
+    {
+        QString const bigPath = tempDir.filePath(QStringLiteral("unloaded200/session.json"));
+        QJsonArray tabs;
+        for (int i = 1; i <= 200; ++i) {
+            QJsonObject t;
+            t.insert(QStringLiteral("id"), i);
+            t.insert(QStringLiteral("title"), QStringLiteral("Tab %1 with a longer title like real pages have").arg(i));
+            t.insert(QStringLiteral("url"), QStringLiteral("https://site-%1.example/watch?v=abcdefghijk&list=%1").arg(i));
+            t.insert(QStringLiteral("faviconSource"), QString());
+            t.insert(QStringLiteral("workspaceId"), QStringLiteral("default"));
+            t.insert(QStringLiteral("lastActiveMs"), 1765000000000.0 + i);
+            t.insert(QStringLiteral("unloaded"), true);
+            if (i > 10) {
+                QJsonObject media;
+                media.insert(QStringLiteral("tag"), QStringLiteral("video"));
+                media.insert(QStringLiteral("index"), 0);
+                media.insert(QStringLiteral("time"), 60.0 + i);
+                QJsonObject resume;
+                resume.insert(QStringLiteral("v"), 2);
+                resume.insert(QStringLiteral("scrollX"), 0);
+                resume.insert(QStringLiteral("scrollY"), 100 * i);
+                resume.insert(QStringLiteral("media"), QJsonArray { media });
+                t.insert(QStringLiteral("resume"), resume);
+            }
+            tabs.append(t);
+        }
+        QJsonObject ws;
+        ws.insert(QStringLiteral("id"), QStringLiteral("default"));
+        ws.insert(QStringLiteral("name"), QStringLiteral("Personal"));
+        ws.insert(QStringLiteral("profileKey"), QStringLiteral("space-default"));
+        QJsonObject root;
+        root.insert(QStringLiteral("version"), SessionStore::kSchemaVersion);
+        root.insert(QStringLiteral("tabs"), tabs);
+        root.insert(QStringLiteral("workspaces"), QJsonArray { ws });
+        root.insert(QStringLiteral("activeWorkspaceId"), QStringLiteral("default"));
+        root.insert(QStringLiteral("activeTabId"), 1);
+        check(SessionStore::saveJsonToFile(bigPath, root), "RAV-55: wrote the 200-tab unloaded session fixture");
+
+        TabManager mgr;
+        mgr.setSessionPathForTesting(bigPath);
+        mgr.setAutoSaveEnabled(false);
+        bool const loaded = mgr.loadSession(/*deferAllTabs=*/true);
+        int withResume = 0;
+        for (int i = 1; i <= 200; ++i) {
+            auto const* t = mgr.tabById(i);
+            if (t && !t->isLoaded && t->discardSnapshot.has_value())
+                ++withResume;
+        }
+        check(loaded && mgr.rowCount() == 200 && withResume == 190,
+            "RAV-55: 200 unloaded tabs load, 190 of them with a resume point");
+        for (int i = 0; i < 50; ++i)
+            mgr.saveSessionInBackground();
+        mgr.waitForSessionWrites(10000);
+        QVariantMap const st = mgr.sessionSaveStats();
+        double const meanMs = st.value(QStringLiteral("snapshotMsMean")).toDouble();
+        double const maxMs = st.value(QStringLiteral("snapshotMsMax")).toDouble();
+        std::cout << "  RAV-55 snapshot, 200 unloaded tabs (190 with resume): mean " << meanMs << " ms, max " << maxMs
+                  << " ms over " << st.value(QStringLiteral("snapshots")).toLongLong() << " snapshots\n";
+        check(session_tabs_on_disk(bigPath).size() == 200,
+            "RAV-55: the 200-tab unloaded session is written back whole");
+        check(meanMs < 20.0,
+            "RAV-55: the GUI-thread snapshot of 200 unloaded tabs stays cheap (mean under 20 ms even on a loaded builder)");
+    }
 }
 
 // ---- RAV-55: the media poll leaves paused tabs alone ----
