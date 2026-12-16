@@ -3,6 +3,7 @@
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/PsiMemoryMonitor.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "lifecycle/TabMemorySampler.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
@@ -23,6 +24,9 @@
 #include <iostream>
 #include <mutex>
 #include <unistd.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <cstring>
 
 using Ravel::CgroupFreezer;
 using Ravel::DiscardReason;
@@ -35,6 +39,7 @@ using Ravel::RavelConfig;
 using Ravel::SleepPolicy;
 using Ravel::TabLifecycleManager;
 using Ravel::TabManager;
+using Ravel::TabMemorySampler;
 
 namespace {
 
@@ -2462,6 +2467,330 @@ void testResumePointSurvivesSessionRestart()
     expect(!QJsonDocument(json3).toJson(QJsonDocument::Compact).contains("\"resume\""),
         QStringLiteral("a loaded tab has no resume point in session.json"));
 }
+
+// ---- RAV-48 step 4: menu / meter words and the honest memory sampler ----
+
+void testSleepWordsAndMeterTable()
+{
+    using Ravel::SleepLevel;
+    using Ravel::SleepSource;
+    using Ravel::SleepMeterFacts;
+    expect(SleepPolicy::levelShort(SleepLevel::Unload, 30 * kMin) == QStringLiteral("Unload 30m")
+            && SleepPolicy::levelShort(SleepLevel::Unload, 2 * kHour) == QStringLiteral("Unload 2h")
+            && SleepPolicy::levelShort(SleepLevel::Freeze, 0) == QStringLiteral("Freeze")
+            && SleepPolicy::levelShort(SleepLevel::AlwaysAwake, 0) == QStringLiteral("Always awake"),
+        QStringLiteral("short level words"));
+    expect(SleepPolicy::levelLong(SleepLevel::Unload, 30 * kMin) == QStringLiteral("Unload after 30 min")
+            && SleepPolicy::levelLong(SleepLevel::Doze, 0) == QStringLiteral("Doze when hidden")
+            && SleepPolicy::levelLong(SleepLevel::AlwaysAwake, 0) == QStringLiteral("Never sleeps"),
+        QStringLiteral("long level words: %1").arg(SleepPolicy::levelLong(SleepLevel::Unload, 30 * kMin)));
+    expect(SleepPolicy::sourceLabel(SleepSource::Folder, QStringLiteral("Work")) == QStringLiteral("Work folder")
+            && SleepPolicy::sourceLabel(SleepSource::Global) == QStringLiteral("Ravel default")
+            && SleepPolicy::sourceLabel(SleepSource::Tab) == QStringLiteral("this tab"),
+        QStringLiteral("source words"));
+    expect(SleepPolicy::stateWord(QStringLiteral("frozen")) == QStringLiteral("Frozen")
+            && SleepPolicy::stateWord(QStringLiteral("dozing")) == QStringLiteral("Dozing")
+            && SleepPolicy::stateWord(QStringLiteral("unloaded")) == QStringLiteral("Unloaded"),
+        QStringLiteral("state words"));
+    expect(SleepPolicy::formatRemaining(80 * 1000) == QStringLiteral("1 min")
+            && SleepPolicy::formatRemaining(2 * kMin) == QStringLiteral("2 min")
+            && SleepPolicy::formatRemaining(kHour + 12 * kMin) == QStringLiteral("1 h 12 m"),
+        QStringLiteral("remaining time rounds to whole minutes: '%1' '%2' '%3'")
+            .arg(SleepPolicy::formatRemaining(80 * 1000), SleepPolicy::formatRemaining(2 * kMin), SleepPolicy::formatRemaining(kHour + 12 * kMin)));
+    expect(SleepPolicy::formatMediaTime(761) == QStringLiteral("12:41") && SleepPolicy::formatMediaTime(3723) == QStringLiteral("1:02:03"),
+        QStringLiteral("media times"));
+
+    auto facts = [](QString state, SleepLevel level, qint64 unloadMs, SleepSource source = SleepSource::Today) {
+        SleepMeterFacts f;
+        f.state = std::move(state);
+        f.sleep.level = level;
+        f.sleep.unloadAfterMs = level == SleepLevel::Unload ? unloadMs : 0;
+        f.sleep.source = source;
+        return f;
+    };
+    // The §2.5 table, row by row.
+    SleepMeterFacts f = facts(QStringLiteral("awake"), SleepLevel::Unload, 30 * kMin);
+    f.visible = true;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Unload after 30 min"), QStringLiteral("visible tab shows its level"));
+    f = facts(QStringLiteral("awake"), SleepLevel::Freeze, 0);
+    f.hiddenMs = 30 * 1000;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Freezes in 2 min"), QStringLiteral("grace period: %1").arg(SleepPolicy::meterNextStep(f)));
+    f = facts(QStringLiteral("awake"), SleepLevel::Doze, 0);
+    f.hiddenMs = 90 * 1000;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Dozes in 1 min"), QStringLiteral("doze grace: %1").arg(SleepPolicy::meterNextStep(f)));
+    f = facts(QStringLiteral("awake"), SleepLevel::Freeze, 0);
+    f.hiddenMs = 10 * kMin;
+    f.keptAwake = QStringLiteral("playing sound");
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Kept awake: playing sound"), QStringLiteral("kept awake"));
+    f = facts(QStringLiteral("dozing"), SleepLevel::Doze, 0, SleepSource::Notifications);
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Notifications on"), QStringLiteral("auto-doze"));
+    f = facts(QStringLiteral("dozing"), SleepLevel::Doze, 0, SleepSource::Tab);
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Never unloads"), QStringLiteral("doze never unloads"));
+    f = facts(QStringLiteral("frozen"), SleepLevel::Unload, 30 * kMin);
+    f.hiddenMs = 6 * kMin;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Unloads in 24 min"), QStringLiteral("frozen, will unload: %1").arg(SleepPolicy::meterNextStep(f)));
+    f.hiddenMs = 40 * kMin;
+    f.unloadBlockers = DiscardBlocker::UserEdits;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Kept loaded: unsaved text"), QStringLiteral("frozen, unload waits: %1").arg(SleepPolicy::meterNextStep(f)));
+    f = facts(QStringLiteral("frozen"), SleepLevel::Freeze, 0);
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Never unloads"), QStringLiteral("frozen, never unloads"));
+    f = facts(QStringLiteral("unloaded"), SleepLevel::Unload, 30 * kMin);
+    f.resumeSeconds = 761;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Resumes at 12:41"), QStringLiteral("unloaded with a video"));
+    f.resumeSeconds = -1;
+    f.hasResumePoint = true;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Your spot is saved"), QStringLiteral("unloaded with a spot"));
+    f.hasResumePoint = false;
+    expect(SleepPolicy::meterNextStep(f).isEmpty(), QStringLiteral("unloaded with nothing saved"));
+    f = facts(QStringLiteral("awake"), SleepLevel::Freeze, 0);
+    f.lifecycleEnabled = false;
+    expect(SleepPolicy::meterNextStep(f) == QStringLiteral("Sleeping is off"), QStringLiteral("sleeping off"));
+
+    expect(TabMemorySampler::formatBytes(142LL * 1024 * 1024) == QStringLiteral("142 MB")
+            && TabMemorySampler::formatBytes(0) == QStringLiteral("0 MB")
+            && TabMemorySampler::formatBytes(1536LL * 1024 * 1024) == QStringLiteral("1.5 GB"),
+        QStringLiteral("byte formatting"));
+}
+
+QByteArray fakeStat(pid_t pid, QByteArray const& comm, pid_t ppid, int utime)
+{
+    return QByteArray::number(pid) + " (" + comm + ") S " + QByteArray::number(ppid)
+        + " 1 1 0 -1 4194560 0 0 0 0 " + QByteArray::number(utime) + " 0 0 0 20 0 1 0 1 0 0\n";
+}
+
+QByteArray fakeRollup(quint64 cleanKb, quint64 dirtyKb, quint64 swapPssKb, quint64 sharedKb = 50000)
+{
+    return "00400000-7fffffffffff ---p 00000000 00:00 0  [rollup]\n"
+           "Rss:            " + QByteArray::number(cleanKb + dirtyKb + sharedKb) + " kB\n"
+           "Pss:            " + QByteArray::number(cleanKb + dirtyKb + sharedKb / 4) + " kB\n"
+           "Shared_Clean:   " + QByteArray::number(sharedKb) + " kB\n"
+           "Shared_Dirty:          0 kB\n"
+           "Private_Clean:  " + QByteArray::number(cleanKb) + " kB\n"
+           "Private_Dirty:  " + QByteArray::number(dirtyKb) + " kB\n"
+           "Referenced:     1000 kB\n"
+           "Anonymous:      " + QByteArray::number(dirtyKb) + " kB\n"
+           "Swap:           " + QByteArray::number(swapPssKb) + " kB\n"
+           "SwapPss:        " + QByteArray::number(swapPssKb) + " kB\n"
+           "Locked:                0 kB\n";
+}
+
+void testMemorySamplerFairSplitOnFakeProc()
+{
+    QTemporaryDir root;
+    QString const proc = root.filePath(QStringLiteral("proc"));
+    auto addProc = [&](pid_t pid, QByteArray const& comm, pid_t ppid, quint64 cleanKb, quint64 dirtyKb, quint64 swapKb) {
+        QString const dir = proc + QLatin1Char('/') + QString::number(pid);
+        QDir().mkpath(dir);
+        writeFileBytes(dir + QStringLiteral("/stat"), fakeStat(pid, comm, ppid, 10));
+        writeFileBytes(dir + QStringLiteral("/smaps_rollup"), fakeRollup(cleanKb, dirtyKb, swapKb));
+    };
+    addProc(100, "ravel-shell", 1, 10000, 50000, 0);       // Ravel itself: 60000 kB
+    addProc(101, "WebContent", 100, 20000, 100000, 3000);  // shared by tabs 1 and 2: 120000 kB
+    addProc(102, "WebContent", 100, 4000, 30000, 0);       // tab 3: 34000 kB
+    addProc(103, "WebContent", 100, 1000, 2000, 0);        // spare renderer: 3000 kB
+    addProc(104, "RequestServer", 100, 500, 7500, 100);    // helper: 8000 kB
+    addProc(105, "ImageDecoder", 104, 100, 900, 0);        // nested helper: 1000 kB
+    addProc(106, "WebContent", 100, 0, 6000, 0);           // Peek (not a tab): 6000 kB
+    addProc(200, "unrelated", 1, 900000, 900000, 0);       // never counted
+    QDir().mkpath(root.filePath(QStringLiteral("sys/zram0")));
+    writeFileBytes(root.filePath(QStringLiteral("sys/zram0/mm_stat")), "4000000 1000000 1200000 0 1200000 0 0 0 0\n");
+    writeFileBytes(root.filePath(QStringLiteral("swaps")),
+        "Filename\tType\tSize\tUsed\tPriority\n/dev/zram0 partition 8000000 3100 100\n");
+
+    TabMemorySampler::Request req;
+    req.procRoot = proc;
+    req.sysBlockRoot = root.filePath(QStringLiteral("sys"));
+    req.swapsPath = root.filePath(QStringLiteral("swaps"));
+    req.shellPid = 100;
+    req.firstNonTabViewId = CgroupFreezer::kFirstNonTabViewId;
+    req.viewPids.insert(1, { 101 });
+    req.viewPids.insert(2, { 101 });
+    req.viewPids.insert(3, { 102 });
+    req.viewPids.insert(CgroupFreezer::kFirstNonTabViewId + 1, { 106 });
+    TabMemorySampler::Result const r = TabMemorySampler::sample(req);
+    quint64 const kb = 1024;
+    expect(r.tabs.value(1).privateBytes == 60000 * kb && r.tabs.value(2).privateBytes == 60000 * kb,
+        QStringLiteral("a shared renderer is split evenly: %1 / %2").arg(r.tabs.value(1).privateBytes).arg(r.tabs.value(2).privateBytes));
+    expect(r.tabs.value(1).swapBytes == 1500 * kb, QStringLiteral("SwapPss is split the same way"));
+    expect(r.tabs.value(3).privateBytes == 34000 * kb, QStringLiteral("an own renderer counts whole"));
+    expect(r.shellBytes == 60000 * kb && r.spareBytes == 3000 * kb, QStringLiteral("shell and spare rows: %1 %2").arg(r.shellBytes).arg(r.spareBytes));
+    expect(r.helpersBytes == (8000 + 1000 + 6000) * kb, QStringLiteral("helpers (incl. nested and Peek): %1").arg(r.helpersBytes));
+    quint64 const rowsSum = r.tabs.value(1).privateBytes + r.tabs.value(2).privateBytes + r.tabs.value(3).privateBytes
+        + r.shellBytes + r.spareBytes + r.helpersBytes;
+    expect(rowsSum == r.totalBytes && r.totalBytes == (60000 + 120000 + 34000 + 3000 + 8000 + 1000 + 6000) * kb,
+        QStringLiteral("rows add up to the total: %1 vs %2").arg(rowsSum).arg(r.totalBytes));
+    expect(!r.tabs.contains(CgroupFreezer::kFirstNonTabViewId + 1), QStringLiteral("non-tab views are not tab rows"));
+    expect(std::abs(r.zramRatio - 0.25) < 1e-9 && !r.swapOnDisk, QStringLiteral("zram ratio and no disk swap"));
+    expect(r.totalSwapBytes == (3000 + 100) * kb, QStringLiteral("all compressed memory is counted once: %1").arg(r.totalSwapBytes));
+
+    // CPU: a second sample with more ticks on the renderer gives a percentage per tab.
+    writeFileBytes(proc + QStringLiteral("/102/stat"), fakeStat(102, "WebContent", 100, 10 + 50));
+    TabMemorySampler::Request req2 = req;
+    req2.previousCpuTicks = r.cpuTicks;
+    req2.previousMonotonicNs = r.monotonicNs - 1'000'000'000LL; // pretend one second passed
+    req2.clockTicksPerSecond = 100;
+    TabMemorySampler::Result const r2 = TabMemorySampler::sample(req2);
+    expect(r2.tabs.value(3).cpuPercent > 40.0 && r2.tabs.value(1).cpuPercent >= 0.0 && r2.tabs.value(1).cpuPercent < 1.0,
+        QStringLiteral("CPU per tab: %1 / %2").arg(r2.tabs.value(3).cpuPercent).arg(r2.tabs.value(1).cpuPercent));
+
+    // Parsing tolerates a comm with spaces and parentheses.
+    pid_t ppid = 0;
+    quint64 ticks = 0;
+    QByteArray comm;
+    expect(TabMemorySampler::parseStat("77 (Web (Content) x) S 5 1 1 0 -1 0 0 0 0 0 7 8 0 0 20 0 1 0", ppid, ticks, comm)
+            && ppid == 5 && ticks == 15 && comm == "Web (Content) x",
+        QStringLiteral("stat parsing with odd comm names"));
+
+    // Visibility gating: no viewers, no samples.
+    TabMemorySampler sampler(true);
+    sampler.setSynchronousForTesting(true);
+    sampler.setSourceForTesting(proc, [&]() { return req.viewPids; }, 100);
+    sampler.requestSample();
+    expect(sampler.sampleCount() == 0, QStringLiteral("nothing is sampled while no one is looking"));
+    sampler.addViewer(QStringLiteral("hover-card"));
+    expect(sampler.sampleCount() == 1 && sampler.active(), QStringLiteral("a viewer starts sampling"));
+    sampler.requestSample();
+    expect(sampler.sampleCount() == 1, QStringLiteral("results are cached for 2 s"));
+    QVariantMap const m1 = sampler.tabMemory(1);
+    expect(m1.value(QStringLiteral("known")).toBool() && m1.value(QStringLiteral("text")).toString() == QStringLiteral("59 MB"),
+        QStringLiteral("tabMemory text: %1").arg(m1.value(QStringLiteral("text")).toString()));
+    sampler.removeViewer(QStringLiteral("hover-card"));
+    expect(!sampler.active(), QStringLiteral("sampling stops with the last viewer"));
+
+    // Two Performance pages (two windows, or Peek): each has its own viewer name, so closing one
+    // keeps the other sampling.
+    QString const pageA = sampler.newViewerKey(QStringLiteral("performance"));
+    QString const pageB = sampler.newViewerKey(QStringLiteral("performance"));
+    expect(pageA != pageB && pageA.startsWith(QStringLiteral("performance:")), QStringLiteral("viewer keys are unique: %1 %2").arg(pageA, pageB));
+    sampler.addViewer(pageA);
+    sampler.addViewer(pageB);
+    sampler.removeViewer(pageA);
+    expect(sampler.active() && sampler.hasViewer(pageB), QStringLiteral("closing one page keeps the other sampling"));
+    sampler.removeViewer(pageB);
+    expect(!sampler.active(), QStringLiteral("sampling stops when both pages are gone"));
+}
+
+void testMemorySamplerMatchesSmapsRollup()
+{
+    // A real child process with 48 MB of touched private memory, measured by the sampler and by a
+    // direct read of /proc/<pid>/smaps_rollup. They must agree within 1%.
+    if (!QFile::exists(QStringLiteral("/proc/self/smaps_rollup"))) {
+        std::cout << "  (skipped: no smaps_rollup here)\n";
+        return;
+    }
+    int ready[2];
+    int done[2];
+    if (pipe(ready) != 0 || pipe(done) != 0) {
+        expect(false, QStringLiteral("pipe() failed"));
+        return;
+    }
+    size_t const size = 48u * 1024u * 1024u;
+    pid_t const child = fork();
+    if (child == 0) {
+        void* mem = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem != MAP_FAILED)
+            std::memset(mem, 0x5a, size);
+        char c = 1;
+        (void)!write(ready[1], &c, 1);
+        (void)!read(done[0], &c, 1);
+        _exit(0);
+    }
+    char c = 0;
+    (void)!read(ready[0], &c, 1);
+
+    TabMemorySampler::Request req;
+    req.shellPid = getpid();
+    req.viewPids.insert(7, { child });
+    TabMemorySampler::Result const r = TabMemorySampler::sample(req);
+    auto const direct = TabMemorySampler::readSmapsRollup(QStringLiteral("/proc/%1/smaps_rollup").arg(child));
+    c = 1;
+    (void)!write(done[1], &c, 1);
+    int status = 0;
+    waitpid(child, &status, 0);
+    for (int fd : { ready[0], ready[1], done[0], done[1] })
+        close(fd);
+
+    expect(direct.has_value(), QStringLiteral("direct smaps_rollup read"));
+    if (!direct)
+        return;
+    double const sampled = static_cast<double>(r.tabs.value(7).privateBytes);
+    double const truth = static_cast<double>(direct->privateBytes());
+    expect(truth >= static_cast<double>(size) && std::abs(sampled - truth) <= truth * 0.01,
+        QStringLiteral("sampler %1 vs smaps_rollup %2 (within 1%)").arg(sampled).arg(truth));
+    expect(direct->rss >= direct->privateBytes(), QStringLiteral("RSS is never smaller than private memory"));
+    std::cout << "  sampler " << static_cast<qint64>(sampled) << " B vs smaps_rollup " << static_cast<qint64>(truth) << " B\n";
+}
+
+void testMenuInfoAndKindDefaults()
+{
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"));
+    auto& tabs = fx.tabs;
+    int const active = tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const today = tabs.createTab(QStringLiteral("https://today.example"), false);
+    QString const work = tabs.createGroup(QStringLiteral("Work"), false);
+    int const inFolder = tabs.createTabInGroup(work, QStringLiteral("https://folder.example"), false);
+    int const own = tabs.createTabInGroup(work, QStringLiteral("https://own.example"), false);
+    expect(tabs.setGroupSleepLevel(work, QStringLiteral("doze")), QStringLiteral("folder level"));
+    expect(tabs.setTabSleepLevel(own, QStringLiteral("unload"), QStringLiteral("15m")), QStringLiteral("own tab level"));
+    tabs.activateTab(active);
+
+    QVariantMap const a = fx.mgr.tabSleepInfo(today);
+    expect(a.value(QStringLiteral("short")).toString() == QStringLiteral("Unload 30m")
+            && a.value(QStringLiteral("sourceLabel")).toString() == QStringLiteral("Today")
+            && !a.value(QStringLiteral("hasOverride")).toBool(),
+        QStringLiteral("a Today tab inherits Unload 30m from Today: %1 / %2")
+            .arg(a.value(QStringLiteral("short")).toString(), a.value(QStringLiteral("sourceLabel")).toString()));
+    QVariantMap const b = fx.mgr.tabSleepInfo(inFolder);
+    expect(b.value(QStringLiteral("level")).toString() == QStringLiteral("doze")
+            && b.value(QStringLiteral("sourceLabel")).toString() == QStringLiteral("Work folder")
+            && b.value(QStringLiteral("defaultSourceLabel")).toString() == QStringLiteral("Work folder"),
+        QStringLiteral("a folder tab shows its folder as the default: %1").arg(b.value(QStringLiteral("defaultSourceLabel")).toString()));
+    QVariantMap const c = fx.mgr.tabSleepInfo(own);
+    expect(c.value(QStringLiteral("hasOverride")).toBool() && c.value(QStringLiteral("unloadAfter")).toString() == QStringLiteral("15m")
+            && c.value(QStringLiteral("sourceLabel")).toString() == QStringLiteral("this tab"),
+        QStringLiteral("a tab's own level is checked, not inherited"));
+    QVariantMap const g = fx.mgr.groupSleepInfo(work);
+    expect(g.value(QStringLiteral("ownLevelCount")).toInt() == 1 && g.value(QStringLiteral("hiddenCount")).toInt() == 2,
+        QStringLiteral("folder counts: own %1 hidden %2").arg(g.value(QStringLiteral("ownLevelCount")).toInt()).arg(g.value(QStringLiteral("hiddenCount")).toInt()));
+    QVariantMap const ess = fx.mgr.kindSleepInfo(QStringLiteral("essentials"));
+    expect(ess.value(QStringLiteral("defaultSourceLabel")).toString() == QStringLiteral("Ravel default")
+            && !ess.value(QStringLiteral("hasOverride")).toBool(),
+        QStringLiteral("Essentials use Ravel's default"));
+    QVariantMap const act = fx.mgr.tabSleepInfo(active);
+    expect(!act.value(QStringLiteral("canSleepNow")).toBool() && !act.value(QStringLiteral("sleepNowHint")).toString().isEmpty(),
+        QStringLiteral("the visible tab can't sleep now and says why"));
+
+    QVariantList const rows = fx.mgr.performanceRows();
+    expect(rows.size() == 4, QStringLiteral("one Performance row per web tab: %1").arg(rows.size()));
+    QVariantMap const sum = fx.mgr.sleepingSummary();
+    expect(sum.value(QStringLiteral("total")).toInt() == 4 && sum.value(QStringLiteral("sleeping")).toInt() == 0,
+        QStringLiteral("sleeping summary"));
+
+    // Review: bulk "Sleep … now" never unloads what an unload would lose (a form result, chosen
+    // files, a permission prompt, unsaved text), and the folder's count leaves those tabs out.
+    QHash<int, quint32> blockers {
+        { own, DiscardBlocker::PostResult },
+        { today, DiscardBlocker::FileSelected },
+    };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason) -> quint32 { return blockers.value(tabId, DiscardBlocker::None); },
+        [](int) { return true; });
+    expect(fx.mgr.groupSleepInfo(work).value(QStringLiteral("hiddenCount")).toInt() == 1,
+        QStringLiteral("a form-result tab isn't counted in \"Sleep N tabs now\": %1")
+            .arg(fx.mgr.groupSleepInfo(work).value(QStringLiteral("hiddenCount")).toInt()));
+    fx.mgr.sleepGroupNow(work);
+    fx.mgr.sleepKindNow(QStringLiteral("today"));
+    fx.mgr.sleepHiddenTabsNow();
+    expect(!fx.mgr.isDiscardInFlight(own) && !tabs.isTabUnloaded(own), QStringLiteral("bulk sleep keeps a form-result page loaded"));
+    expect(!fx.mgr.isDiscardInFlight(today) && !tabs.isTabUnloaded(today), QStringLiteral("bulk sleep keeps a page with chosen files loaded"));
+    blockers.clear();
+    expect(fx.mgr.sleepKindNow(QStringLiteral("today")) == 1 && (fx.mgr.isDiscardInFlight(today) || tabs.isTabUnloaded(today)),
+        QStringLiteral("once nothing would be lost, Sleep Today tabs now unloads it"));
+    fx.mgr.setDiscardSignalsForTesting({}, {});
+}
 }
 
 
@@ -2506,6 +2835,10 @@ int main(int argc, char** argv)
     testResumePointSurvivesSessionRestart();
     testSandboxedSpaceSavesNoResumePoint();
     testSensitiveFieldsAndRestoreGuard();
+    testSleepWordsAndMeterTable();
+    testMemorySamplerFairSplitOnFakeProc();
+    testMemorySamplerMatchesSmapsRollup();
+    testMenuInfoAndKindDefaults();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

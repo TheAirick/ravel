@@ -200,7 +200,7 @@ int main(int argc, char** argv)
         diskNames.append(name);
     std::sort(diskNames.begin(), diskNames.end());
 
-    check(diskNames.size() == 62, QStringLiteral("Expected 62 Lucide SVGs, found %1").arg(diskNames.size()));
+    check(diskNames.size() == 66, QStringLiteral("Expected 66 Lucide SVGs, found %1").arg(diskNames.size()));
     check(jsNames == diskNames,
         QStringLiteral("WonderPaths.names (%1) matches on-disk SVG set (%2)")
             .arg(jsNames.size())

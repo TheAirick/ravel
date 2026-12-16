@@ -2181,6 +2181,96 @@ void RavelConfig::setLifecycleExemptPinned(bool exempt)
         });
 }
 
+void RavelConfig::setLifecycleNotificationsDoze(bool doze)
+{
+    if (m_state.lifecycleNotificationsDoze == doze)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("notifications_doze"),
+        ConfigTomlValue::fromLiteral(doze ? QStringLiteral("true") : QStringLiteral("false")),
+        [doze](ConfigState& s) { s.lifecycleNotificationsDoze = doze; });
+}
+
+void RavelConfig::writeLifecycleKind(QString const& kind, QString const& level, QString const& unloadAfter)
+{
+    QString const section = QStringLiteral("lifecycle.") + kind;
+    auto fields = [kind](ConfigState& s) -> std::pair<QString*, QString*> {
+        if (kind == QStringLiteral("essentials"))
+            return { &s.lifecycleEssentialsSleep, &s.lifecycleEssentialsUnloadAfter };
+        if (kind == QStringLiteral("pinned"))
+            return { &s.lifecyclePinnedSleep, &s.lifecyclePinnedUnloadAfter };
+        return { &s.lifecycleTodaySleep, &s.lifecycleTodayUnloadAfter };
+    };
+    QString const keepUnload = level == QStringLiteral("unload") ? unloadAfter : QString();
+    commitSetting(section, QStringLiteral("sleep"),
+        level.isEmpty() ? ConfigTomlValue::remove() : ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(level)),
+        [fields, level](ConfigState& s) { *fields(s).first = level; });
+    commitSetting(section, QStringLiteral("unload_after"),
+        keepUnload.isEmpty() ? ConfigTomlValue::remove() : ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(keepUnload)),
+        [fields, keepUnload](ConfigState& s) { *fields(s).second = keepUnload; });
+}
+
+bool RavelConfig::migrateLegacyLifecycleKeys()
+{
+    bool changed = false;
+    if (m_state.lifecycleExemptPinnedExplicit) {
+        // exempt_pinned = true meant "keep pinned tabs and Essentials loaded": Freeze, never unload.
+        if (m_state.lifecycleExemptPinned) {
+            if (m_state.lifecycleEssentialsSleep.isEmpty())
+                writeLifecycleKind(QStringLiteral("essentials"), QStringLiteral("freeze"), {});
+            if (m_state.lifecyclePinnedSleep.isEmpty())
+                writeLifecycleKind(QStringLiteral("pinned"), QStringLiteral("freeze"), {});
+        }
+        commitSetting(QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned"), ConfigTomlValue::remove(),
+            [](ConfigState& s) {
+                s.lifecycleExemptPinned = true;
+                s.lifecycleExemptPinnedExplicit = false;
+            });
+        changed = true;
+    }
+    if (m_state.lifecycleDiscardAfterExplicit) {
+        // discard_after was the Today tabs' unload time; "never" kept them frozen.
+        if (m_state.lifecycleTodaySleep.isEmpty()) {
+            QString const v = m_state.lifecycleDiscardAfter;
+            if (v == QStringLiteral("never"))
+                writeLifecycleKind(QStringLiteral("today"), QStringLiteral("freeze"), {});
+            else if (isValidSleepDuration(v))
+                writeLifecycleKind(QStringLiteral("today"), QStringLiteral("unload"), v);
+        }
+        commitSetting(QStringLiteral("lifecycle"), QStringLiteral("discard_after"), ConfigTomlValue::remove(),
+            [](ConfigState& s) {
+                s.lifecycleDiscardAfter = QStringLiteral("30m");
+                s.lifecycleDiscardAfterExplicit = false;
+            });
+        changed = true;
+    }
+    return changed;
+}
+
+bool RavelConfig::setLifecycleKindSleep(QString const& kind, QString const& level, QString const& unloadAfter)
+{
+    if (kind != QStringLiteral("essentials") && kind != QStringLiteral("pinned") && kind != QStringLiteral("today"))
+        return false;
+    if (!level.isEmpty() && !isValidSleepLevel(level))
+        return false;
+    if (!unloadAfter.isEmpty() && !isValidSleepDuration(unloadAfter))
+        return false;
+    QString const keepUnload = level == QStringLiteral("unload") ? unloadAfter : QString();
+    // What this kind had of its own before the old keys were rewritten: "Use default" on a kind
+    // that had nothing of its own is a no-op click on the checked row. It must only migrate, and
+    // keep what the old keys meant (exempt_pinned = true stays Freeze, discard_after = "1h" stays
+    // one hour) instead of clearing the table the migration just wrote.
+    QString const before = lifecycleKindSleep(kind);
+    bool const migrated = migrateLegacyLifecycleKeys();
+    if (level.isEmpty() && before.isEmpty())
+        return migrated;
+    if (!migrated && lifecycleKindSleep(kind) == level && lifecycleKindUnloadAfter(kind) == keepUnload)
+        return false;
+    writeLifecycleKind(kind, level, keepUnload);
+    return true;
+}
+
 void RavelConfig::setLifecycleExemptAudio(bool exempt)
 {
     if (m_state.lifecycleExemptAudio == exempt)
@@ -3788,6 +3878,27 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("lifecycle.essentials") || section == QStringLiteral("lifecycle.pinned")
+        || section == QStringLiteral("lifecycle.today")) {
+        QString* sleepField = &s.lifecycleTodaySleep;
+        QString* unloadField = &s.lifecycleTodayUnloadAfter;
+        if (section == QStringLiteral("lifecycle.essentials")) {
+            sleepField = &s.lifecycleEssentialsSleep;
+            unloadField = &s.lifecycleEssentialsUnloadAfter;
+        } else if (section == QStringLiteral("lifecycle.pinned")) {
+            sleepField = &s.lifecyclePinnedSleep;
+            unloadField = &s.lifecyclePinnedUnloadAfter;
+        }
+        if (key == QStringLiteral("sleep")) {
+            sleepField->clear();
+            return true;
+        }
+        if (key == QStringLiteral("unload_after")) {
+            unloadField->clear();
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("palette")) {
         if (key == QStringLiteral("enabled")) {
             s.paletteEnabled = true;
@@ -4052,7 +4163,13 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("lifecycle"), QStringLiteral("psi_level") },
             { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
             { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
-            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
+            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },            { QStringLiteral("lifecycle"), QStringLiteral("notifications_doze") },
+            { QStringLiteral("lifecycle.essentials"), QStringLiteral("sleep") },
+            { QStringLiteral("lifecycle.essentials"), QStringLiteral("unload_after") },
+            { QStringLiteral("lifecycle.pinned"), QStringLiteral("sleep") },
+            { QStringLiteral("lifecycle.pinned"), QStringLiteral("unload_after") },
+            { QStringLiteral("lifecycle.today"), QStringLiteral("sleep") },
+            { QStringLiteral("lifecycle.today"), QStringLiteral("unload_after") },
         };
     } else if (category == QStringLiteral("media")) {
         keys = {

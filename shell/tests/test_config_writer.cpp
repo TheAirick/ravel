@@ -1284,6 +1284,122 @@ void testAutomationSpaceEnabledConfig()
         QStringLiteral("resetCategory(automation) restores enabled=false and automation_space_enabled=true"));
 }
 
+
+void testUseDefaultKeepsMigratedLegacyMeaning()
+{
+    // Review must-fix: with only old keys on disk, the kind's menu shows "Use default" checked.
+    // Clicking it is a no-op click: it may migrate, but must keep what the old keys meant.
+    struct Case {
+        char const* legacy;
+        char const* kind;
+        char const* expectSleep;
+        char const* expectUnload;
+    };
+    for (Case const& c : { Case { "exempt_pinned = true\n", "pinned", "freeze", "" },
+             Case { "exempt_pinned = true\n", "essentials", "freeze", "" },
+             Case { "discard_after = \"1h\"\n", "today", "unload", "1h" },
+             Case { "discard_after = \"never\"\n", "today", "freeze", "" } }) {
+        QTemporaryDir tmp;
+        QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+        QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+        {
+            QFile f(cfgPath);
+            expect(f.open(QIODevice::WriteOnly), QStringLiteral("write legacy config"));
+            f.write(QByteArray("[lifecycle]\n") + c.legacy);
+        }
+        QString const kind = QString::fromLatin1(c.kind);
+        QString const label = QStringLiteral("%1 + Use default on %2").arg(QString::fromLatin1(c.legacy).trimmed(), kind);
+        RavelConfig cfg(false);
+        cfg.loadFromPaths(cfgPath, themePath, false);
+        cfg.setPersistenceEnabled(true);
+        expect(cfg.lifecycleKindSleep(kind).isEmpty(), QStringLiteral("%1: nothing of its own before").arg(label));
+        expect(cfg.setLifecycleKindSleep(kind, QString()), QStringLiteral("%1: the click migrates").arg(label));
+        cfg.flushPendingWrites();
+        expect(!cfg.lifecycleHasLegacyKeys(), QStringLiteral("%1: old keys are gone").arg(label));
+        expect(cfg.lifecycleKindSleep(kind) == QString::fromLatin1(c.expectSleep)
+                && cfg.lifecycleKindUnloadAfter(kind) == QString::fromLatin1(c.expectUnload),
+            QStringLiteral("%1: keeps the old meaning, got '%2' '%3'").arg(label, cfg.lifecycleKindSleep(kind), cfg.lifecycleKindUnloadAfter(kind)));
+        RavelConfig reloaded(false);
+        reloaded.loadFromPaths(cfgPath, themePath, false);
+        expect(reloaded.lifecycleKindSleep(kind) == QString::fromLatin1(c.expectSleep)
+                && reloaded.lifecycleKindUnloadAfter(kind) == QString::fromLatin1(c.expectUnload),
+            QStringLiteral("%1: on disk too").arg(label));
+        // A second click is a real no-op, and Use default still clears a level the user chose.
+        expect(!cfg.setLifecycleKindSleep(kind, QString()) || cfg.lifecycleKindSleep(kind).isEmpty(),
+            QStringLiteral("%1: second click").arg(label));
+    }
+
+    // Without any old keys, Use default on a kind with nothing of its own changes nothing.
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    {
+        QFile f(cfgPath);
+        expect(f.open(QIODevice::WriteOnly), QStringLiteral("write plain config"));
+        f.write("# mine\n");
+    }
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, tmp.filePath(QStringLiteral("theme.toml")), false);
+    cfg.setPersistenceEnabled(true);
+    expect(!cfg.setLifecycleKindSleep(QStringLiteral("pinned"), QString()), QStringLiteral("Use default with nothing to do is a no-op"));
+    cfg.flushPendingWrites();
+    QFile f(cfgPath);
+    expect(f.open(QIODevice::ReadOnly) && f.readAll() == "# mine\n", QStringLiteral("file untouched"));
+}
+
+void testLifecycleKindTablesAndMigration()
+{
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    auto readAll = [&]() {
+        QFile f(cfgPath);
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    };
+    {
+        // Old keys: exempt_pinned = true and discard_after = "2h". Changing any default migrates both.
+        QFile f(cfgPath);
+        expect(f.open(QIODevice::WriteOnly), QStringLiteral("write legacy config"));
+        f.write("# my settings\n[lifecycle]\nexempt_pinned = true\ndiscard_after = \"2h\"\n");
+    }
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+    expect(cfg.lifecycleHasLegacyKeys(), QStringLiteral("legacy lifecycle keys are noticed"));
+    expect(cfg.setLifecycleKindSleep(QStringLiteral("essentials"), QStringLiteral("doze")), QStringLiteral("set Essentials to Doze"));
+    cfg.flushPendingWrites();
+    QString const after = readAll();
+    expect(after.contains(QStringLiteral("[lifecycle.essentials]\nsleep = \"doze\""))
+            && after.contains(QStringLiteral("[lifecycle.pinned]\nsleep = \"freeze\""))
+            && after.contains(QStringLiteral("[lifecycle.today]\nsleep = \"unload\"\nunload_after = \"2h\""))
+            && !after.contains(QStringLiteral("exempt_pinned")) && !after.contains(QStringLiteral("discard_after"))
+            && after.contains(QStringLiteral("# my settings")),
+        QStringLiteral("old keys migrate to [lifecycle.*] tables, comments kept:\n%1").arg(after));
+    expect(!cfg.lifecycleHasLegacyKeys(), QStringLiteral("no legacy keys after migrating"));
+
+    expect(cfg.setLifecycleKindSleep(QStringLiteral("today"), QStringLiteral("unload"), QStringLiteral("45m")), QStringLiteral("custom unload time"));
+    expect(!cfg.setLifecycleKindSleep(QStringLiteral("today"), QStringLiteral("unload"), QStringLiteral("9d")), QStringLiteral("more than 7 days is refused"));
+    expect(!cfg.setLifecycleKindSleep(QStringLiteral("today"), QStringLiteral("sleepy")), QStringLiteral("unknown level is refused"));
+    expect(cfg.setLifecycleKindSleep(QStringLiteral("pinned"), QString()), QStringLiteral("Use default clears the table"));
+    cfg.setLifecycleNotificationsDoze(false);
+    cfg.flushPendingWrites();
+    QString const after2 = readAll();
+    expect(after2.contains(QStringLiteral("unload_after = \"45m\"")) && !after2.contains(QStringLiteral("[lifecycle.pinned]"))
+            && after2.contains(QStringLiteral("notifications_doze = false")),
+        QStringLiteral("kind writes and Use default:\n%1").arg(after2));
+
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.lastConfigValid() && reloaded.lifecycleKindSleep(QStringLiteral("essentials")) == QStringLiteral("doze")
+            && reloaded.lifecycleKindUnloadAfter(QStringLiteral("today")) == QStringLiteral("45m")
+            && reloaded.lifecycleKindSleep(QStringLiteral("pinned")).isEmpty() && !reloaded.lifecycleNotificationsDoze(),
+        QStringLiteral("the tables round-trip from disk"));
+
+    cfg.resetCategory(QStringLiteral("lifecycle"));
+    cfg.flushPendingWrites();
+    QString const after3 = readAll();
+    expect(!after3.contains(QStringLiteral("[lifecycle.")) && cfg.lifecycleNotificationsDoze(),
+        QStringLiteral("Reset Performance clears every sleep table:\n%1").arg(after3));
+}
 }
 
 // RAV-53: motion.mode "system" + motion.bounce, the desktop's reduce-animations switch, and
@@ -1382,6 +1498,8 @@ int main(int argc, char** argv)
     testAppearanceStrictness();
     testAutomationSpaceEnabledConfig();
     testMotionConfig();
+    testLifecycleKindTablesAndMigration();
+    testUseDefaultKeepsMigratedLegacyMeaning();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

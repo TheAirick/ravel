@@ -1,0 +1,12 @@
+[12:36:33] open-tab 1: 5 ms {   "ok": true,   "status": "ok",   "space": "Automation",   "space_id": "automation",   "tab_id": 2,   "url": "http://127.0.0.1:8765/app.html?t=1",   "lifecycl
+[12:36:33] open-tab 2: 41 ms {   "ok": true,   "status": "ok",   "space": "Automation",   "space_id": "automation",   "tab_id": 3,   "url": "http://127.0.0.1:8765/app.html?t=2",   "lifecycl
+[12:36:33] open-tab 3: 4 ms {   "ok": true,   "status": "ok",   "space": "Automation",   "space_id": "automation",   "tab_id": 4,   "url": "http://127.0.0.1:8765/app.html?t=3",   "lifecycl
+[12:39:03] tab ids: 2
+3
+4
+[12:39:03] sleep-tab 2: 4 ms {   "ok": true,   "status": "ok",   "space": "Automation",   "tab_id": 2,   "lifecycle_state": "discarded",   "is_loaded": false } 
+[12:39:03] sleep-tab 3: 3 ms {   "ok": true,   "status": "ok",   "space": "Automation",   "tab_id": 3,   "lifecycle_state": "discarded",   "is_loaded": false } 
+[12:39:04] sleep-tab 4: 3 ms {   "ok": true,   "status": "ok",   "space": "Automation",   "tab_id": 4,   "lifecycle_state": "discarded",   "is_loaded": false } 
+[12:39:34] read --tab 2 while slept: 672 ms {   "ok": true,   "status": "ok",   "space": "Automation",   "tab_id": 2,   "source": "live_tab",   "url": "http://127.0.0.1:8765/app.html?t=1",   "final_url": "http://127.0.0.1:8765/app.html?t=1",   "title": "Fixture ap
+[12:39:34] auth read with agent tabs slept: 70 ms ok="ok": true
+[12:39:39] done

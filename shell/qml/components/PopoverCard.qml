@@ -27,6 +27,11 @@ Popup {
     property real _anchorLocalY: 0
     property Item _overlayParent: null
     property bool _hasAnchor: false
+    // RAV-48 §2.0: a level picked in a menu shows its check (and chip) at once, then the menu
+    // closes after Motion.tileConfirm.
+    property string pendingCheckGroup: ""
+    property string pendingCheckId: ""
+    property string pendingChipId: ""
 
     readonly property bool hasOpenSubmenu: submenuPopup.visible
     readonly property var submenuPopupItem: submenuPopup
@@ -82,6 +87,9 @@ Popup {
         closedByAction = false
         closedByEscape = false
         closedInternally = false
+        pendingCheckGroup = ""
+        pendingCheckId = ""
+        pendingChipId = ""
     }
 
     onAboutToHide: {
@@ -96,6 +104,10 @@ Popup {
     onClosed: {
         submenuOpenTimer.stop()
         submenuCloseTimer.stop()
+        confirmCloseTimer.stop()
+        pendingCheckGroup = ""
+        pendingCheckId = ""
+        pendingChipId = ""
         _pendingSubmenuData = null
         _pendingSubmenuRow = null
         _anchorItem = null
@@ -123,6 +135,13 @@ Popup {
     }
 
     TextMetrics {
+        id: chipMetrics
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSmall
+        font.weight: Theme.fontWeightMedium
+    }
+
+    TextMetrics {
         id: headerMetrics
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSmall
@@ -137,6 +156,18 @@ Popup {
         return Math.ceil(Math.max(metrics.advanceWidth, metrics.boundingRect.width))
     }
 
+    function rowHeightFor(m) {
+        if (!m)
+            return 28
+        if (m.separator)
+            return 9
+        if (m.header || m.caption)
+            return 22
+        if (m.swatches || m.chips)
+            return 30
+        return 28
+    }
+
     function estimatedItemsWidth(items) {
         if (!items || items.length === 0)
             return 0
@@ -148,24 +179,37 @@ Popup {
             var rowW = 0
             if (m.header) {
                 rowW = 20 + measureTextWidth(headerMetrics, m.header)
+            } else if (m.caption) {
+                rowW = 20 + measureTextWidth(shortcutMetrics, m.caption)
             } else if (m.swatches) {
                 var sc = m.swatches.length || 0
                 rowW = 20 + sc * 18 + Math.max(0, sc - 1) * 7
+            } else if (m.chips) {
+                rowW = 32 + 10
+                for (var c = 0; c < m.chips.length; ++c)
+                    rowW += measureTextWidth(chipMetrics, m.chips[c].label) + 2 * Theme.menuChipPadX + (c > 0 ? Theme.menuChipGap : 0)
             } else {
                 var leftX = m.indent ? 18 : 10
                 if (m.dotColor)
                     leftX += 15
                 else if (m.icon)
                     leftX += 22
+                else if (m.alignIcon)
+                    leftX = 32
                 var lblW = measureTextWidth(labelMetrics, m.label)
                 var hasSub = Boolean(m.submenu && m.submenu.length > 0)
                 var rightPad = 14
-                if (hasSub)
+                if (hasSub) {
                     rightPad = 32
-                else if (m.shortcut)
-                    rightPad = measureTextWidth(shortcutMetrics, m.shortcut) + 28
-                else if (m.checked)
-                    rightPad = 30
+                    if (m.detail)
+                        rightPad += measureTextWidth(shortcutMetrics, m.detail) + 10
+                } else {
+                    var slot = (m.checked || m.inherited || m.checkGroup) ? 22 : 0
+                    var hint = m.shortcut ? measureTextWidth(shortcutMetrics, m.shortcut) + 22 : 0
+                    rightPad = Math.max(14, slot + hint + 10)
+                    if (m.checked && !m.shortcut)
+                        rightPad = Math.max(rightPad, 30)
+                }
                 rowW = leftX + lblW + rightPad
             }
             if (rowW > maxRowW)
@@ -180,19 +224,9 @@ Popup {
         var itemsH = 0
         var spacing = menuColumn.spacing
         for (var i = 0; i < card.menuItems.length; ++i) {
-            var m = card.menuItems[i]
             if (i > 0)
                 itemsH += spacing
-            if (!m)
-                itemsH += 28
-            else if (m.separator)
-                itemsH += 9
-            else if (m.header)
-                itemsH += 22
-            else if (m.swatches)
-                itemsH += 30
-            else
-                itemsH += 28
+            itemsH += card.rowHeightFor(card.menuItems[i])
         }
         return itemsH
     }
@@ -323,7 +357,7 @@ Popup {
             var sm = rowData.submenu[i]
             if (i > 0)
                 subItemsH += 2
-            subItemsH += sm.separator ? 9 : (sm.header ? 22 : 28)
+            subItemsH += card.rowHeightFor(sm)
         }
         var margin = card.margins
         var subMaxW = Math.min(card.cardMaxWidth, Math.max(156, targetParent.width - 2 * margin))
@@ -361,6 +395,79 @@ Popup {
         submenuOpenTimer.stop()
         if (submenuPopup.visible)
             submenuCloseTimer.restart()
+    }
+
+    function cancelSubmenuClose() {
+        submenuCloseTimer.stop()
+    }
+
+    function finishConfirmedSelection() {
+        if (Motion.reducedMotion || Motion.tileConfirm <= 0) {
+            confirmCloseTimer.stop()
+            card.closeAfterSelection()
+            return
+        }
+        confirmCloseTimer.restart()
+    }
+
+    function closeAfterSelection() {
+        if (submenuPopup.visible) {
+            submenuPopup.closedBySelection = true
+            submenuPopup.close()
+        }
+        card.closedByAction = true
+        if (card.visible)
+            card.close()
+    }
+
+    // A click on an action row (menu or submenu).
+    function triggerRow(rowData, rowItem, inSubmenu) {
+        if (!rowData)
+            return
+        var hasSub = Boolean(rowData.submenu && rowData.submenu.length > 0)
+        if (!inSubmenu && hasSub) {
+            card.openSubmenuForRow(rowData, rowItem)
+            return
+        }
+        var rowId = rowData.id ? String(rowData.id) : ""
+        var actionId = rowData.actionId ? String(rowData.actionId) : rowId
+        if (Boolean(rowData.confirmClose)) {
+            card.pendingCheckGroup = rowData.checkGroup ? String(rowData.checkGroup) : ""
+            card.pendingCheckId = rowId
+            card.pendingChipId = rowData.chipId ? String(rowData.chipId) : ""
+            if (actionId.length > 0)
+                card.menuItemTriggered(actionId)
+            card.finishConfirmedSelection()
+            return
+        }
+        if (!inSubmenu && submenuPopup.visible) {
+            submenuPopup.closedBySelection = true
+            submenuPopup.close()
+        }
+        if (!Boolean(rowData.keepOpen))
+            card.closeAfterSelection()
+        if (actionId.length > 0)
+            card.menuItemTriggered(actionId)
+    }
+
+    // A click on a chip (or Enter in the inline duration field).
+    function triggerChip(chipsRowData, chip) {
+        if (!chipsRowData || !chip)
+            return
+        var chipId = String(chip.id || "")
+        card.pendingCheckGroup = chipsRowData.checkGroup ? String(chipsRowData.checkGroup) : ""
+        card.pendingCheckId = chipsRowData.rowId ? String(chipsRowData.rowId) : ""
+        card.pendingChipId = chipId
+        if (chipId.length > 0)
+            card.menuItemTriggered(chipId)
+        card.finishConfirmedSelection()
+    }
+
+    Timer {
+        id: confirmCloseTimer
+        interval: Math.max(1, Motion.tileConfirm)
+        repeat: false
+        onTriggered: card.closeAfterSelection()
     }
 
     function submenuItemAt(idx) {
@@ -526,265 +633,10 @@ Popup {
                 id: menuRepeater
                 model: card.menuItems
 
-                delegate: Item {
-                    id: menuEntry
-
-                    required property var modelData
-                    readonly property bool isSeparator: Boolean(modelData.separator)
-                    readonly property bool isHeader: Boolean(modelData.header)
-                    readonly property bool isSwatches: Boolean(modelData.swatches)
-                    readonly property bool isDestructive: Boolean(modelData.destructive)
-                    readonly property bool isChecked: Boolean(modelData.checked)
-                    readonly property bool hasSubmenu: Boolean(modelData.submenu && modelData.submenu.length > 0)
-                    readonly property bool isSubmenuOpen: hasSubmenu && card.hasOpenSubmenu && card.activeSubmenuId === String(modelData.id || "")
-                    readonly property bool isEnabled: modelData.enabled === undefined ? true : Boolean(modelData.enabled)
-                    readonly property string labelText: actionLabel.text
-                    readonly property color checkColor: checkMark.color
-
+                delegate: PopoverMenuRow {
+                    menuCard: card
+                    inSubmenu: false
                     width: menuColumn.width
-                    height: isSeparator ? 9 : (isHeader ? 22 : (isSwatches ? 30 : 28))
-
-                    // Separator line
-                    Rectangle {
-                        visible: menuEntry.isSeparator
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
-                        height: 1
-                        color: Theme.inkA(0.10)
-                    }
-
-                    // Section header
-                    Text {
-                        visible: menuEntry.isHeader
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.leftMargin: 10
-                        text: menuEntry.isHeader ? String(menuEntry.modelData.header) : ""
-                        color: Theme.textTertiary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-
-                    // Color swatch picker row (for Tab Group colors)
-                    Row {
-                        visible: menuEntry.isSwatches
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.leftMargin: 10
-                        spacing: 7
-
-                        Repeater {
-                            model: menuEntry.isSwatches ? menuEntry.modelData.swatches : []
-
-                            delegate: Rectangle {
-                                id: swatchBtn
-                                required property var modelData
-                                readonly property bool isDefaultSwatch: !modelData.color || String(modelData.color).length === 0
-                                readonly property bool isSelected: {
-                                    var active = menuEntry.modelData.activeColor
-                                    if (isDefaultSwatch)
-                                        return !active || active.a === 0
-                                    return active && active.a > 0 && Qt.colorEqual(active, modelData.color)
-                                }
-
-                                width: 18
-                                height: 18
-                                radius: 9
-                                color: isDefaultSwatch ? Theme.fillStrong : modelData.color
-                                border.width: isSelected ? 2 : 1
-                                border.color: isSelected ? Theme.inkA(0.90) : Theme.inkA(0.22)
-
-                                // Subtle diagonal slash on the "Default" swatch
-                                Rectangle {
-                                    visible: swatchBtn.isDefaultSwatch
-                                    anchors.centerIn: parent
-                                    width: 10
-                                    height: 1.5
-                                    rotation: -45
-                                    color: Theme.iconPrimary
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        card.closedByAction = true
-                                        card.swatchSelected(swatchBtn.isDefaultSwatch ? Qt.rgba(0, 0, 0, 0) : Qt.color(swatchBtn.modelData.color))
-                                        card.close()
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Interactive action row
-                    Rectangle {
-                        id: actionRow
-                        objectName: menuEntry.modelData.id ? ("menuRow_" + String(menuEntry.modelData.id)) : ""
-                        visible: !menuEntry.isSeparator && !menuEntry.isHeader && !menuEntry.isSwatches
-                        anchors.fill: parent
-                        radius: Theme.radiusRow - 2
-                        color: ((actionMouse.containsMouse || menuEntry.isSubmenuOpen) && menuEntry.isEnabled)
-                            ? Theme.fillButtonHover
-                            : "transparent"
-
-                        Behavior on color {
-                            ColorAnimation {
-                                duration: actionMouse.containsMouse ? Motion.hoverIn : Motion.hoverOut
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.easeOutCurve
-                            }
-                        }
-
-                        // Optional color dot for "Move to group" items
-                        Rectangle {
-                            id: groupDot
-                            visible: Boolean(menuEntry.modelData.dotColor)
-                            x: menuEntry.modelData.indent ? 18 : 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 8
-                            height: 8
-                            radius: 4
-                            color: {
-                                var c = menuEntry.modelData.dotColor
-                                return (c && c.a !== undefined && c.a > 0.01 && !Qt.colorEqual(c, "#000000")) ? c : Theme.iconPrimary
-                            }
-                        }
-
-                        // Optional Lucide icon for menu items (e.g. Fill Password…)
-                        Loader {
-                            id: actionIconLoader
-                            active: !groupDot.visible && Boolean(menuEntry.modelData.icon)
-                            visible: active
-                            x: menuEntry.modelData.indent ? 18 : 10
-                            width: active ? 16 : 0
-                            height: active ? 16 : 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            sourceComponent: WonderIcon {
-                                name: menuEntry.modelData.icon ? String(menuEntry.modelData.icon) : ""
-                                opticalSize: 16
-                                color: !menuEntry.isEnabled
-                                    ? Theme.textDisabled
-                                    : (menuEntry.isDestructive ? Theme.danger : Theme.iconSecondary)
-                            }
-                        }
-
-                        Text {
-                            id: actionLabel
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: {
-                                if (groupDot.visible)
-                                    return groupDot.x + groupDot.width + 7
-                                if (actionIconLoader.active)
-                                    return actionIconLoader.x + actionIconLoader.width + 6
-                                return menuEntry.modelData.indent ? 18 : 10
-                            }
-                            width: Math.max(0, parent.width - x - (submenuChevron.visible ? 26 : (shortcutLabel.visible ? (shortcutLabel.implicitWidth + 18) : (checkMark.visible ? 26 : 10))))
-                            text: menuEntry.modelData.label ? String(menuEntry.modelData.label) : ""
-                            textFormat: Text.PlainText
-                            color: !menuEntry.isEnabled
-                                ? Theme.textDisabled
-                                : (menuEntry.isDestructive ? Theme.danger : Theme.textPrimary)
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody - 1
-                            font.weight: Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
-                        }
-
-                        WonderIcon {
-                            id: submenuChevron
-                            visible: menuEntry.hasSubmenu
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            name: "chevron-right"
-                            opticalSize: 16
-                            color: menuEntry.isSubmenuOpen ? Theme.textPrimary : Theme.textSecondary
-                        }
-
-                        Text {
-                            id: shortcutLabel
-                            visible: !menuEntry.hasSubmenu && Boolean(menuEntry.modelData.shortcut)
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            text: menuEntry.modelData.shortcut ? String(menuEntry.modelData.shortcut) : ""
-                            textFormat: Text.PlainText
-                            color: Theme.textTertiary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall
-                            font.weight: Theme.fontWeightRegular
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
-
-                        WonderIcon {
-                            id: checkMark
-                            objectName: "menuCheckMark"
-                            visible: menuEntry.isChecked && !submenuChevron.visible && !shortcutLabel.visible
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            name: "check"
-                            opticalSize: 16
-                            color: Theme.workspaceAccent
-                            scale: visible ? 1.0 : 0.8
-
-                            Behavior on scale {
-                                enabled: !Motion.reducedMotion
-                                ScaleAnimator {
-                                    duration: Motion.iconPop
-                                    easing.type: Easing.BezierSpline
-                                    easing.bezierCurve: Motion.popCurve
-                                }
-                            }
-                        }
-
-                        MouseArea {
-                            id: actionMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: menuEntry.isEnabled
-                            cursorShape: menuEntry.isEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-
-                            onEntered: {
-                                if (menuEntry.hasSubmenu)
-                                    card.scheduleOpenSubmenu(menuEntry.modelData, actionRow)
-                                else
-                                    card.scheduleCloseSubmenu()
-                            }
-
-                            onExited: {
-                                if (menuEntry.hasSubmenu)
-                                    card.scheduleCloseSubmenu()
-                            }
-
-                            onClicked: {
-                                if (menuEntry.hasSubmenu) {
-                                    card.openSubmenuForRow(menuEntry.modelData, actionRow)
-                                    return
-                                }
-                                if (submenuPopup.visible) {
-                                    submenuPopup.closedBySelection = true
-                                    submenuPopup.close()
-                                }
-                                var actionId = menuEntry.modelData.id ? String(menuEntry.modelData.id) : ""
-                                var keepOpen = Boolean(menuEntry.modelData.keepOpen)
-                                if (!keepOpen) {
-                                    card.closedByAction = true
-                                    card.close()
-                                }
-                                if (actionId.length > 0)
-                                    card.menuItemTriggered(actionId)
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -901,77 +753,10 @@ Popup {
                     id: submenuRepeater
                     model: submenuPopup.submenuItems
 
-                    delegate: Rectangle {
-                        id: subRow
-                        required property var modelData
-                        readonly property bool isChecked: Boolean(modelData.checked)
-                        readonly property bool isEnabled: modelData.enabled === undefined ? true : Boolean(modelData.enabled)
-                        readonly property string labelText: subLabel.text
-                        readonly property color checkColor: subCheckMark.color
-                        objectName: modelData.id ? ("submenuRow_" + String(modelData.id)) : ""
-
+                    delegate: PopoverMenuRow {
+                        menuCard: card
+                        inSubmenu: true
                         width: submenuColumn.width
-                        height: 28
-                        radius: Theme.radiusRow - 2
-                        color: (subMouse.containsMouse && isEnabled) ? Theme.fillButtonHover : "transparent"
-
-                        Text {
-                            id: subLabel
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: 10
-                            width: Math.max(0, parent.width - x - 24)
-                            text: subRow.modelData.label ? String(subRow.modelData.label) : ""
-                            textFormat: Text.PlainText
-                            color: subRow.isEnabled ? Theme.textPrimary : Theme.textDisabled
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody - 1
-                            font.weight: subRow.isChecked ? Theme.fontWeightSemiBold : Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
-                        }
-
-                        WonderIcon {
-                            id: subCheckMark
-                            objectName: "submenuCheckMark"
-                            visible: subRow.isChecked
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            name: "check"
-                            opticalSize: 16
-                            color: Theme.workspaceAccent
-                            scale: visible ? 1.0 : 0.8
-
-                            Behavior on scale {
-                                enabled: !Motion.reducedMotion
-                                ScaleAnimator {
-                                    duration: Motion.iconPop
-                                    easing.type: Easing.BezierSpline
-                                    easing.bezierCurve: Motion.popCurve
-                                }
-                            }
-                        }
-
-                        MouseArea {
-                            id: subMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: subRow.isEnabled
-                            cursorShape: subRow.isEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onEntered: submenuCloseTimer.stop()
-                            onClicked: {
-                                var subActionId = subRow.modelData.id ? String(subRow.modelData.id) : ""
-                                var keepOpen = Boolean(subRow.modelData.keepOpen)
-                                if (!keepOpen) {
-                                    submenuPopup.closedBySelection = true
-                                    submenuPopup.close()
-                                    card.closedByAction = true
-                                    card.close()
-                                }
-                                if (subActionId.length > 0)
-                                    card.menuItemTriggered(subActionId)
-                            }
-                        }
                     }
                 }
             }

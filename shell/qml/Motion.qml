@@ -17,11 +17,11 @@ QtObject {
     readonly property real scale: reducedMotion ? 0.0 : 1.0
 
     // Movement: full speed under Full, instant otherwise (unchanged behaviour).
-    function ms(baseDuration) {
+    function ms(baseDuration: real): int {
         return Math.round(baseDuration * scale)
     }
     // Fades: full under Full, capped at 150 ms under Reduced, instant under Off.
-    function fade(d) {
+    function fade(d: real): int {
         return mode === "full" ? Math.round(d) : (mode === "reduced" ? Math.min(Math.round(d), 150) : 0)
     }
 
@@ -230,4 +230,11 @@ QtObject {
 
     // RAV-53 item 3: the hover sidebar's reveal under Reduced is a 120 ms fade.
     readonly property int sidebarRevealFade: fade(120)
+
+    // ---- RAV-48 sleep levels (§2.0) ----
+    // Fades and colour changes only, so they use fade(): kept (capped at 150 ms) under Reduced.
+    readonly property int meterIn: fade(140)    // = quick
+    readonly property int meterDelay: ms(40)    // after the card starts its 180 ms entrance
+    readonly property int meterSwap: fade(90)   // = fast, number/state cross-fade
+    readonly property int chipSelect: fade(140) // chip fill change
 }

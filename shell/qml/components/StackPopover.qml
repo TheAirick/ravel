@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import Ravel.Shell
+import "SleepMenu.js" as SleepMenu
 
 // S3 Stack Picker Popover (§3.4 & §3.5).
 // In-window Popup.Item styled as PopoverCard, full sidebar content width, anchored 6px below
@@ -590,6 +591,9 @@ Popup {
                                 }
                             }
                             mItems.push({ separator: true })
+                            mItems.push(SleepMenu.parentRow("tab", memberRow.rowTabId,
+                                                            TabLifecycleManager.tabSleepInfo(memberRow.rowTabId)))
+                            mItems.push({ separator: true })
                             mItems.push({ id: "close", label: qsTr("Close tab"), destructive: true })
                             rowContextMenu.menuItems = mItems
                             rowContextMenu.openAt(memberRow, mouse.x, mouse.y)
@@ -740,6 +744,8 @@ Popup {
         }
         onMenuItemTriggered: function(actionId) {
             if (!stackPopover.tabManager || targetTabId < 0)
+                return
+            if (SleepMenu.handle(actionId, stackPopover.tabManager, TabLifecycleManager))
                 return
             if (actionId === "open") {
                 var tid = targetTabId

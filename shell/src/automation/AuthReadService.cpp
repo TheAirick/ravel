@@ -632,7 +632,8 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     // Create a short-lived offscreen HeadlessWebView bound to the live RavelWebApplication
     // BrowsingSession (IsPrivate::No for shared Spaces, IsPrivate::Yes for sandboxed Spaces).
     // Note: pinned Ladybird exposes two sessions at a time (shared default jar + one temporary
-    // private jar shared by all Sandboxed Spaces until their views close or Ravel quits).
+    // private jar shared by all Sandboxed Spaces; PrivateSessionKeeper (RAV-54) keeps it alive while a
+    // Sandboxed Space can use it, so a read after every Sandboxed tab was unloaded is still signed in).
     // Ravel strictly enforces per-Space trust, logins, allow_agent_auth, and allowed_domains policies.
     ensureDownloadGuardInstalled();
     QString const loginsMode = cfg->spaceLoginsMode(spaceId, spaceName);

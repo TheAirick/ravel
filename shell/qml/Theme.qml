@@ -11,14 +11,14 @@ QtObject {
     readonly property bool glassOn: RavelConfig.glassAvailable
     readonly property int d: density === "compact" ? 0 : (density === "comfortable" ? 2 : 1)
 
-    function pick(compactVal, defaultVal, comfortableVal) {
+    function pick(compactVal: real, defaultVal: real, comfortableVal: real): real {
         return d === 0 ? compactVal : (d === 2 ? comfortableVal : defaultVal)
     }
 
     // ---- ink & alpha helpers (§2.12–2.13) ----
     readonly property color ink: dark ? "#FFFFFF" : "#000000"
-    function inkA(a) { return Qt.rgba(ink.r, ink.g, ink.b, a) }
-    function withA(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+    function inkA(a: real): color { return Qt.rgba(ink.r, ink.g, ink.b, a) }
+    function withA(c: color, a: real): color { return Qt.rgba(c.r, c.g, c.b, a) }
 
     // ---- surface & color tokens (§2.12) ----
     readonly property color glass: withA(RavelConfig.glassColor, glassOn ? RavelConfig.glassOpacity : 1.0)
@@ -41,8 +41,6 @@ QtObject {
     readonly property color tabActiveBorder: dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
     readonly property color splitActiveCapsuleFill: dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.62)
     readonly property color splitActivePaneFill: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.90)
-    // Quiet frost indicator dot for kernel-paused tabs (RAV-7)
-    readonly property color tabFrozenDot: "#7DCFFF"
     readonly property color stroke: inkA(0.13)
     readonly property color strokeHover: inkA(0.16)
     readonly property color strokeStrong: inkA(0.28)
@@ -79,7 +77,7 @@ QtObject {
 
     // ---- RAV-42 background assistant activity tokens ----
     readonly property color agentAttention: dark ? "#F5B342" : "#C98A12"
-    function agentTint(accentColor) {
+    function agentTint(accentColor: color): color {
         return withA(Qt.tint(accentColor, "#3838BDF8"), 0.90)
     }
 
@@ -158,7 +156,7 @@ QtObject {
         "passwords": "#E0AF68", "boosts": "#F7768E", "media": "#FF9E64", "fallback": "#7DCFFF",
         "shortcuts": "#A0A8B8", "automation": "#73DACA", "rules": "#E0AF68", "about": "#A0A8B8"
     })
-    function settingsTileSelGlyph(slug) {
+    function settingsTileSelGlyph(slug: string): color {
         var hue = settingsTileHues[slug] || "#A0A8B8"
         return dark ? Qt.color(hue) : Qt.darker(hue, 1.45)
     }
@@ -305,4 +303,21 @@ QtObject {
     readonly property int urlBarHeight: urlPillH
     readonly property int navButtonSize: utilityBtn
     readonly property int loadingBarHeight: loadingLineH
+
+    // ---- RAV-48 sleep levels (docs/design/rav-48-sleep-levels.md §2.0) ----
+    readonly property color sleepFrozenTone: Qt.rgba(0x7D / 255, 0xCF / 255, 0xFF / 255, 0.85)
+    readonly property int   sleepGlyph: 10                       // meter glyph
+    readonly property int   hoverMeterH: 14
+    readonly property int   hoverMeterGap: 6                     // tiles → meter
+    readonly property int   menuChipH: 22
+    readonly property int   menuChipRadius: 6
+    readonly property int   menuChipGap: 4
+    readonly property int   menuChipPadX: 8
+    readonly property color menuChipFill: inkA(0.06)
+    readonly property color menuChipFillHover: inkA(0.10)
+    readonly property color menuChipSelFill: withA(workspaceAccent, 0.18)
+    readonly property color menuChipSelStroke: withA(workspaceAccent, 0.45)
+    readonly property int   perfRowH: pick(36, 40, 44)
+    readonly property int   perfStatH: pick(56, 64, 68)
+    readonly property string fontMono: "monospace"
 }

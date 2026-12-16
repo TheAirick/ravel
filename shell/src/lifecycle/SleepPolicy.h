@@ -83,6 +83,21 @@ struct ResolvedSleep {
     bool operator==(ResolvedSleep const&) const = default;
 };
 
+// RAV-48 step 4: what the hover meter's right-hand text is computed from (design §2.5).
+struct SleepMeterFacts {
+    QString state { QStringLiteral("awake") }; // "awake" | "dozing" | "frozen" | "unloaded"
+    ResolvedSleep sleep;
+    bool lifecycleEnabled { true };
+    bool visible { false }; // the active tab, a visible Split View pane, PiP
+    bool canFreeze { true }; // the cgroup freezer works here
+    qint64 hiddenMs { 0 };
+    qint64 freezeAfterMs { 2LL * 60LL * 1000LL }; // 0 = never (freeze_after = "never")
+    QString keptAwake; // "playing sound", "camera", ... ("" = none)
+    quint32 unloadBlockers { 0 }; // relevant upstream/Ravel blockers that kept an unload back
+    double resumeSeconds { -1.0 }; // the media position an unloaded tab resumes at
+    bool hasResumePoint { false };
+};
+
 class SleepPolicy {
 public:
     static constexpr qint64 kMinUnloadAfterMs = 60LL * 1000LL; // 1 minute
@@ -101,6 +116,27 @@ public:
 
     // A plain setting from session.json / config strings ("" level = unset).
     static SleepSetting settingFromStrings(QString const& level, QString const& unloadAfter);
+
+    // ---- RAV-48 step 4: the words menus, the hover meter and Settings → Performance use ----
+    // "Always awake" | "Doze" | "Freeze" | "Unload 30m"
+    static QString levelShort(SleepLevel level, qint64 unloadAfterMs);
+    // "Never sleeps" | "Doze when hidden" | "Freeze when hidden" | "Unload after 30 min"
+    static QString levelLong(SleepLevel level, qint64 unloadAfterMs);
+    // Where a level comes from: "this tab" | "rules.toml" | "Work folder" | "notifications" |
+    // "Essentials" | "Pinned" | "Today" | "Ravel default"
+    static QString sourceLabel(SleepSource source, QString const& detail = {});
+    // "Awake" | "Dozing" | "Frozen" | "Unloaded"
+    static QString stateWord(QString const& state);
+    // A time still to wait, in whole minutes: "1 min" below 90 s, then "2 min", "1 h 12 m".
+    static QString formatRemaining(qint64 ms);
+    // A span for level text: "30 min", "2 h", "1 h 30 m", "1 d".
+    static QString formatSpan(qint64 ms);
+    // Why an automatic unload waits: "unsaved text", "a permission prompt", ...
+    static QString blockerReason(quint32 blockers);
+    // A media position: "12:41", "1:02:03".
+    static QString formatMediaTime(double seconds);
+    // The meter's right-hand text: what happens next (design §2.5 table).
+    static QString meterNextStep(SleepMeterFacts const& facts);
 
 private:
     static qint64 kindUnloadMs(TabKind kind, SleepDefaults const& defaults);
