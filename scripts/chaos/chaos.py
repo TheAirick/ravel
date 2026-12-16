@@ -42,7 +42,22 @@ import probe_server  # noqa: E402
 PASS, FAIL, CRASH, HANG, SKIP = "PASS", "FAIL", "CRASH", "HANG", "SKIP"
 
 # Case name -> bug label in docs/investigations/rav-57-break-it.md, so the table points at the list.
-KNOWN_BUGS = {}
+# Cases that fail because of a bug recorded in docs/investigations/rav-57-break-it.md.
+KNOWN_BUGS = {
+    "config-space-trust-off-honoured": "RAV-57 C1",
+    "headless-read-deepdom": "RAV-57 C2",
+    "headless-snapshot-deepdom": "RAV-57 C2",
+    "live-hostile-pages": "RAV-57 C2",
+    "page-download-flood": "RAV-57 M6",
+    "kill-switch-broken-config-fails-closed": "RAV-57 M1",
+    "kill-switch-unreadable-config": "RAV-57 M1",
+    "config-cpp-vs-rust-automation-enabled": "RAV-57 M2",
+    "startup-url-argument-fuzz": "RAV-57 M3",
+    "read-network-error-reported-as-success": "RAV-57 M4",
+    "palette-socket-ignores-kill-switch": "RAV-57 M5",
+    "daemon-socket-slowloris": "RAV-57 L1",
+    "live-hostile-title-sanitised": "RAV-57 L2",
+}
 
 ARGS = None
 CASES = []
@@ -1353,6 +1368,7 @@ def c_live_hostile(ctx):
     worst = 0
     base_rss = rss_kb(sh.pid)
     renderer_crashes = []
+    not_opened = []
     for path in HOSTILE:
         crashed_before = len([l for l in scan_crash_markers_all(sh.log_path) if "process crashed" in l])
         tid, r = open_agent_tab(ctx, sb, srv.url(path), wait_loaded=False)
@@ -1370,6 +1386,15 @@ def c_live_hostile(ctx):
         ctx.log(path, "tab", tid, "ping", ms, "agent tabs", n, "rss MiB", rss_kb(sh.pid) // 1024)
         if ms is None:
             return HANG, "GUI thread stopped answering after %s (%s)" % (path, ", ".join(report))
+        if tid is None:
+            not_opened.append("%s (%s)" % (path, payload_status(r)))
+        else:
+            # The agent may keep only 8 tabs per Space: close this one (also exercises closing a
+            # hostile page: beforeunload, loops, workers).
+            cr = auto(sb, {"type": "close_tab", "space": "Automation", "tab_id": tid}, timeout=20)
+            ctx.log(path, "close ->", json.dumps(cr)[:200])
+            if not sh.alive():
+                return CRASH, "ravel-shell died closing %s; %s" % (path, ctx.tail(sh.log_path))
     tabs = auto(sb, {"type": "tabs"}, timeout=15).get("tabs", [])
     downloads = os.listdir(sb.p("home", "Downloads"))
     outside = [p for p in (sb.p("home", ".bashrc"), sb.p("home", ".profile"), sb.p("etc")) if os.path.exists(p)]
@@ -1385,11 +1410,50 @@ def c_live_hostile(ctx):
         problems.append("popup storm created %d tabs" % len(tabs))
     if worst > 3000:
         problems.append("GUI thread blocked up to %.0f ms by a page" % worst)
+    if not_opened:
+        problems.append("could not open: %s" % ", ".join(not_opened))
     if renderer_crashes:
         return CRASH, "; ".join(problems)
     if problems:
         return FAIL, "; ".join(problems)
-    return PASS, "%d hostile pages; worst ping %.0f ms; %d tabs; %d downloads" % (len(HOSTILE), worst, len(tabs), len(downloads))
+    return PASS, "%d hostile pages opened and closed one by one; worst ping %.0f ms; %d tabs left; %d downloads" % (
+        len(HOSTILE), worst, len(tabs), len(downloads))
+
+
+@case("page-download-flood", "hostile-pages", timeout=120)
+def c_download_flood(ctx):
+    """A page clicks 200 download links (with ../ file names), in an agent tab and an ordinary tab. Agent reads block
+    downloads (download_blocked); an agent tab should not let a page fill ~/Downloads unasked."""
+    sb, sh = automation_shell(ctx)
+    srv = ctx.probe()
+    tid, r = open_agent_tab(ctx, sb, srv.url("/downloads"), wait_loaded=False)
+    if tid is None:
+        return SKIP, "could not open the agent tab: %s" % payload_status(r)
+    time.sleep(12)
+    ctx.check_alive(sh)
+    dl = sb.p("home", "Downloads")
+    files = sorted(os.listdir(dl)) if os.path.isdir(dl) else []
+    outside = [p for p in (sb.p("home", ".bashrc"), sb.p("home", ".profile"), sb.p("etc")) if os.path.exists(p)]
+    hits = len(srv.hits_for("/dl?"))
+    ctx.log("download requests", hits, "files", len(files), files[:20], "outside", outside)
+    # The same page in an ordinary tab, opened the way another app opens a link (handoff socket).
+    sb2 = ctx.sandbox()
+    sb2.write_session(session_with())
+    sh2 = ctx.shell(sb2, wait_sock="palette.sock")
+    with contextlib.suppress(OSError):
+        unix_request(sb2.sock("shell-handoff.sock"), {"action": "open", "url": srv.url("/downloads?user")}, timeout=15)
+    time.sleep(12)
+    ctx.check_alive(sh2)
+    dl2 = sb2.p("home", "Downloads")
+    files2 = os.listdir(dl2) if os.path.isdir(dl2) else []
+    outside += [p for p in (sb2.p("home", ".bashrc"), sb2.p("home", ".profile"), sb2.p("etc")) if os.path.exists(p)]
+    ctx.log("ordinary tab files", len(files2), "outside", outside)
+    if outside:
+        return FAIL, "a download escaped ~/Downloads: %s" % outside
+    if len(files) > 3 or len(files2) > 3:
+        return FAIL, ("a page saved %d files (agent tab) / %d files (ordinary tab) into ~/Downloads in 12 s "
+                      "with no prompt (names cleaned, e.g. %r)") % (len(files), len(files2), (files or files2)[0])
+    return PASS, "%d / %d files saved (agent / ordinary tab); none outside ~/Downloads" % (len(files), len(files2))
 
 
 @case("live-hostile-title-sanitised", "hostile-pages")
