@@ -12,7 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ravel_ipc::config::RavelConfig;
+use ravel_ipc::config::{known_config_sections, RavelConfig};
 use serde_json::{json, Map, Value};
 
 const FUZZ_CASES: usize = 1000;
@@ -59,12 +59,38 @@ fn summary(bytes: &[u8]) -> Value {
             "default_trust": a.default_trust.as_str(),
             "allow_agent_auth": a.allow_agent_auth,
             "spaces": spaces,
+        },
+        // [rules] enabled = false is a kill switch for rules.toml, like automation's.
+        "rules": {
+            "enabled": cfg.rules.enabled,
+            "allow_run": cfg.rules.allow_run,
         }
     })
 }
 
 fn updating() -> bool {
     std::env::var_os("RAVEL_UPDATE_CONFIG_FIXTURES").is_some()
+}
+
+/// The shell walks only the sections it knows; a section Rust knows and the shell doesn't would be
+/// skipped as "unknown" there (RAV-57 review: main's `[rules]`). The C++ test compares its own
+/// list with this file.
+#[test]
+fn config_parity_known_sections_match_fixture() {
+    let path = fixtures_dir().join("known-sections.json");
+    let got = json!(known_config_sections());
+    if updating() {
+        let text = serde_json::to_string_pretty(&got).expect("json") + "\n";
+        fs::write(&path, text).expect("write known-sections.json");
+        return;
+    }
+    let expected: Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("known-sections.json exists"))
+            .expect("known-sections.json parses");
+    assert_eq!(
+        got, expected,
+        "known-sections.json is stale; rerun with RAVEL_UPDATE_CONFIG_FIXTURES=1"
+    );
 }
 
 #[test]

@@ -183,6 +183,8 @@ public:
     ~RavelConfig() override = default;
 
     static RavelConfig* instance();
+    // config.toml's top-level sections, in Rust's order (checked by ravel-config-parity-tests).
+    static QStringList knownConfigSections();
     static RavelConfig* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
 
     static QString defaultConfigPath();

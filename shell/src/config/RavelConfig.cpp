@@ -38,7 +38,10 @@ constexpr qint64 kMaxConfigFileBytes = 1024 * 1024;
 constexpr qint64 kMaxThemeFileBytes = 256 * 1024;
 constexpr int kMaxThemeIncludeDepth = 4;
 
-// The top-level sections of config.toml (Rust: KNOWN_SECTION_FIELDS in crates/ravel-ipc/src/config.rs).
+// The top-level sections of config.toml, in the same order as Rust's KNOWN_SECTION_FIELDS
+// (crates/ravel-ipc/src/config.rs). Only these are walked into: a section missing here is skipped
+// as unknown. ravel-config-parity-tests checks this list against Rust's
+// (tests/fixtures/config-parity/known-sections.json).
 QStringList const kKnownConfigSections = {
     QStringLiteral("chrome"),
     QStringLiteral("zero_chrome"),
@@ -61,6 +64,7 @@ QStringList const kKnownConfigSections = {
     QStringLiteral("vim"),
     QStringLiteral("reader"),
     QStringLiteral("workspaces"),
+    QStringLiteral("rules"),
     QStringLiteral("automation"),
 };
 
@@ -264,6 +268,11 @@ RavelConfig::RavelConfig(bool autoLoadFromDisk, QObject* parent)
     } else {
         recomputeDerivedState(m_state);
     }
+}
+
+QStringList RavelConfig::knownConfigSections()
+{
+    return kKnownConfigSections;
 }
 
 RavelConfig* RavelConfig::instance()

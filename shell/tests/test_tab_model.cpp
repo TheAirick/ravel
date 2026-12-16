@@ -6234,12 +6234,47 @@ void test_qml_singleton_members_exist()
     check(missing.isEmpty(), "Every Theme/Motion member used in QML is declared in Theme.qml/Motion.qml (RAV-56)");
 }
 
+// RAV56-CFG-1..4, moved from test_known_bugs.cpp once RAV-57 C1/M2 (toml++) fixed them: the
+// shell reads these valid TOML spellings the way raveld does.
+void test_config_reads_toml_like_raveld()
+{
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral(
+            "[sidebar]\nwidth = 300\n\n"
+            "[automation]\nenabled = true\n\n"
+            "[automation.spaces.\"work\"]\ntrust = \"read-only\"\n"));
+        check(ok && cfg.spaceAutomationTrust(QStringLiteral("work")) == QStringLiteral("read-only"),
+            "RAV56-CFG-1: quoted table key [automation.spaces.\"work\"] is read like [automation.spaces.work]");
+    }
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral(
+            "[lifecycle]\nenabled = true\npinned = { sleep = \"unload\", unload_after = \"2h\" }\n"));
+        check(ok && cfg.lifecycleKindSleep(QStringLiteral("pinned")) == QStringLiteral("unload"),
+            "RAV56-CFG-2: inline table pinned = { sleep = \"unload\" } under [lifecycle] applies");
+    }
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[theme]\nfont_family = \"Caf\\u00e9 Sans\"\n"));
+        check(ok && cfg.fontFamily() == QString::fromUtf8("Caf\xC3\xA9 Sans"),
+            "RAV56-CFG-3: \\u00e9 escape in a TOML string is decoded");
+    }
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\npinned.sleep = \"unload\"\n"));
+        check(ok && cfg.lifecycleKindSleep(QStringLiteral("pinned")) == QStringLiteral("unload"),
+            "RAV56-CFG-4: dotted key pinned.sleep under [lifecycle] applies");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
 
     test_tab_creation_switching_and_closing();
+    test_config_reads_toml_like_raveld();
     test_middle_click_smart_placement();
     test_tab_groups_crud_and_utilities();
     test_today_clear_sort_and_tidy();

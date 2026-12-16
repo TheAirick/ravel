@@ -21,5 +21,9 @@
       }
     }
   },
-  "ok": true
+  "ok": true,
+  "rules": {
+    "allow_run": false,
+    "enabled": true
+  }
 }

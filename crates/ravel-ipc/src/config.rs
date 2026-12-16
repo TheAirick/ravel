@@ -701,6 +701,18 @@ fn sanitize_warning_single_line(input: &str) -> String {
     out
 }
 
+/// The top-level `config.toml` sections Ravel knows, in file order. The shell keeps its own list
+/// (`RavelConfig::knownConfigSections()`); the config parity test checks that the two match
+/// (`tests/fixtures/config-parity/known-sections.json`), so a new section can't be read by one
+/// side and skipped as unknown by the other.
+#[must_use]
+pub fn known_config_sections() -> Vec<&'static str> {
+    KNOWN_SECTION_FIELDS
+        .iter()
+        .map(|(section, _)| *section)
+        .collect()
+}
+
 fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
     let mut warnings = Vec::new();
 

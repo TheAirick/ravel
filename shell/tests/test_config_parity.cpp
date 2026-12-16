@@ -3,7 +3,7 @@
 // The Rust test `crates/ravel-ipc/tests/config_parity.rs` writes, for every file in
 // tests/fixtures/config-parity, whether the Rust loader accepts it and the automation settings it
 // yields (kill switch, trust, logins, web, domains); `fuzz.expected.json` holds 1000 mutated files with
-// their results. This test loads the same bytes through the shell's real loading path
+// their results (plus [rules], the rules.toml kill switch). This test loads the same bytes through the shell's real loading path
 // (RavelConfig::loadFromPaths: size cap, UTF-8, TOML, validation) and must reach the same JSON.
 // A file Rust refuses must also leave automation off in the shell.
 
@@ -99,7 +99,28 @@ QJsonObject summarize(QTemporaryDir const& dir, QByteArray const& bytes)
                 { QStringLiteral("allow_agent_auth"), cfg.automationAllowAgentAuth() },
                 { QStringLiteral("spaces"), spaces },
             } },
+        // [rules] enabled = false is a kill switch for rules.toml, like automation's.
+        { QStringLiteral("rules"),
+            QJsonObject {
+                { QStringLiteral("enabled"), cfg.rulesEnabled() },
+                { QStringLiteral("allow_run"), cfg.rulesAllowRun() },
+            } },
     };
+}
+
+// The shell walks only the sections it knows: one Rust knows and the shell doesn't would be
+// skipped as "unknown" (RAV-57 review: main's [rules]). Rust writes its list to this fixture.
+void testKnownSectionsMatchRust()
+{
+    QJsonArray const rust = QJsonDocument::fromJson(readBytes(QDir(fixtureDir()).filePath(QStringLiteral("known-sections.json")))).array();
+    QStringList rustList;
+    for (QJsonValue const& v : rust)
+        rustList.append(v.toString());
+    QStringList const shellList = RavelConfig::knownConfigSections();
+    expect(!rustList.isEmpty(), QStringLiteral("known-sections.json is present"));
+    expect(shellList == rustList,
+        QStringLiteral("the shell's config.toml sections match Rust's KNOWN_SECTION_FIELDS: shell [%1], Rust [%2]")
+            .arg(shellList.join(QStringLiteral(", ")), rustList.join(QStringLiteral(", "))));
 }
 
 QString compact(QJsonObject const& o)
@@ -255,6 +276,7 @@ int main(int argc, char** argv)
     QTemporaryDir dir;
     expect(dir.isValid(), QStringLiteral("temp dir"));
 
+    testKnownSectionsMatchRust();
     testFixturesMatchRust(dir);
     testFuzzCorpusMatchesRust(dir);
     testWriterEditsKeysInPlace();
