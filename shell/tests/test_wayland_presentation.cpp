@@ -4192,11 +4192,18 @@ void test_hover_overlay_and_qml_policy()
                                                     && (sharedPill->property("glideRunning").toBool() || sharedPill->property("fadeRunning").toBool()))
                                                     QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
                                             }
-                                            qreal const rowY = outsideRow->y() + outsideRow->property("shiftY").toReal();
-                                            check(outsideRow->property("isActive").toBool() && sharedPill
-                                                    && sharedPill->property("target").value<QObject*>() == outsideRow
-                                                    && sharedPill->opacity() > 0.99 && std::abs(sharedPill->y() - rowY) < 0.5,
-                                                "RAV-53 item 1: the shared active pill sits under the active row (target, y, fully shown)");
+                                            // Matched by tab id: the ListView may have rebuilt the delegate since
+                                            // outsideRow was fetched.
+                                            auto* pillRow = sharedPill ? qobject_cast<QQuickItem*>(sharedPill->property("target").value<QObject*>()) : nullptr;
+                                            int const pillTab = pillRow ? pillRow->property("tabId").toInt() : -1;
+                                            qreal const rowY = pillRow ? pillRow->y() + pillRow->property("shiftY").toReal() : -1.0;
+                                            bool const pillOk = pillRow && pillTab == tabMgr->activeTabId()
+                                                && sharedPill->opacity() > 0.99 && std::abs(sharedPill->y() - rowY) < 0.5;
+                                            if (!pillOk)
+                                                std::cerr << "  shared pill: target tab " << pillTab << ", active tab " << tabMgr->activeTabId()
+                                                          << ", opacity " << (sharedPill ? sharedPill->opacity() : -1.0)
+                                                          << ", y " << (sharedPill ? sharedPill->y() : -1.0) << ", row y " << rowY << "\n";
+                                            check(pillOk, "RAV-53 item 1: the shared active pill sits under the active row (target, y, fully shown)");
                                         }
 
                                         QMetaObject::invokeMethod(curSidebar, "finishDrag",

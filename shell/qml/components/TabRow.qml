@@ -52,6 +52,8 @@ Item {
     // (focusPageRequested), so the hover sidebar stays while the press may still turn into a drag.
     signal activateRequested(int tabId, bool focusPage)
     signal focusPageRequested()
+    // The row is held down / let go (SidebarList counts these: the hover sidebar stays up under a press).
+    signal pressHeldChanged(bool held)
     signal unloadRequested(int tabId)
     signal closeRequested(int tabId)
     signal closeStackRequested(string stackId)
@@ -125,7 +127,10 @@ Item {
 
     onRowHoveredChanged: tabRow.hoverStateChanged(rowHovered)
     onIsActiveChanged: tabRow.activeRowChanged(isActive, false)
+    onPressVisualChanged: tabRow.pressHeldChanged(pressVisual)
     Component.onDestruction: {
+        if (pressVisual)
+            tabRow.pressHeldChanged(false)
         if (rowHovered)
             tabRow.hoverStateChanged(false)
         if (isActive)

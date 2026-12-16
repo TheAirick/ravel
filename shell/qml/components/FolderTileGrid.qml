@@ -40,6 +40,7 @@ Item {
     signal activateTabRequested(int tabId, bool focusPage)
     signal activateStackRequested(string stackId, bool focusPage)
     signal tileFocusPageRequested()
+    signal tilePressHeldChanged(bool held)
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorTile)
     signal closeStackPopoverRequested()
     signal closeTabRequested(int tabId)
@@ -342,6 +343,7 @@ Item {
             onActivateRequested: function(id, focusPage) { grid.activateTabRequested(id, focusPage) }
             onActivateStackRequested: function(sid, focusPage) { grid.activateStackRequested(sid, focusPage) }
             onFocusPageRequested: grid.tileFocusPageRequested()
+            onPressHeldChanged: function(held) { grid.tilePressHeldChanged(held) }
             onOpenStackRequested: function(sid, sname, anchor) { grid.openStackPopoverRequested(sid, sname, anchor) }
             onCloseStackRequested: grid.closeStackPopoverRequested()
             onCloseTabRequested: function(id) { grid.closeTabRequested(id) }

@@ -89,6 +89,13 @@ Item {
         _layoutRevision += 1
     }
 
+    // Rows and tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.
+    property int _pressesHeld: 0
+    readonly property bool pressHeld: _pressesHeld > 0
+    function notePressHeld(held) {
+        sidebarList._pressesHeld = Math.max(0, sidebarList._pressesHeld + (held ? 1 : -1))
+    }
+
     function activateFromRow(tabId) {
         sidebarList.openFromRow(tabId, true)
     }
@@ -1504,6 +1511,7 @@ Item {
                         sidebarList.openFromRow(id, focusPage)
                     }
                     onFocusPageRequested: sidebarList.focusWebViewRequested()
+                    onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                     onUnloadRequested: function(id) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.unloadTab(id)
@@ -1716,6 +1724,7 @@ Item {
                         sidebarList.openStackFromRow(sid, focusPage)
                     }
                     onTileFocusPageRequested: sidebarList.focusWebViewRequested()
+                    onTilePressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                     onOpenStackPopoverRequested: function(sid, sname, anchor) {
                         sidebarList.openStackPopoverRequested(sid, sname, anchor)
                     }

@@ -26,6 +26,9 @@ Item {
     signal openStackPopoverRequested(string stackId, Item anchorTile)
     signal closeStackPopoverRequested()
     signal focusWebViewRequested()
+    // Tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.
+    property int _pressesHeld: 0
+    readonly property bool pressHeld: _pressesHeld > 0
     signal essentialDragStarted(int slotIndex, int tabId, string stackId, bool isStack, string title, string faviconSource, real globalX, real globalY)
     signal essentialDragMoved(real globalX, real globalY)
     signal essentialDragEnded(real globalX, real globalY)
@@ -201,6 +204,9 @@ Item {
                     gridRoot.focusWebViewRequested()
             }
             onFocusPageRequested: gridRoot.focusWebViewRequested()
+            onPressHeldChanged: function(held) {
+                gridRoot._pressesHeld = Math.max(0, gridRoot._pressesHeld + (held ? 1 : -1))
+            }
 
             onOpenStackRequested: function(sid, anchor) {
                 gridRoot.openStackPopoverRequested(sid, anchor)

@@ -1798,10 +1798,12 @@ void checkPressCases(Ctx& ctx)
         sendMouse(w, QEvent::MouseButtonRelease, pt, b, Qt::NoButton);
         pump();
     };
+    // Rendering lets the ListView make delegates for tabs just created (it lays out on polish).
     auto home = [&]() {
         parkPointer(w);
         tabs->activateTab(t[0]);
         settleFrames(ctx, 30);
+        frames(6);
     };
     auto rowOf = [&ctx](QList<int> ids) -> QQuickItem* {
         for (int id : ids) {

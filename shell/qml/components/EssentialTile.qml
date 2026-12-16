@@ -41,6 +41,7 @@ Item {
     // release that didn't become a drag, so a hover sidebar stays while the press may still drag.
     signal activateRequested(int tabId, string stackId, bool isStack, bool focusPage)
     signal focusPageRequested()
+    signal pressHeldChanged(bool held)
     signal openStackRequested(string stackId, Item anchorTile)
     signal closeStackRequested()
     signal contextMenuRequested(real localX, real localY, Item anchorTile)
@@ -61,6 +62,12 @@ Item {
 
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
+
+    onPressVisualChanged: tile.pressHeldChanged(pressVisual)
+    Component.onDestruction: {
+        if (pressVisual)
+            tile.pressHeldChanged(false)
+    }
 
     PressSpring {
         target: tile

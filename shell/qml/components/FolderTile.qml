@@ -60,6 +60,7 @@ Item {
     signal activateRequested(int tabId, bool focusPage)
     signal activateStackRequested(string stackId, bool focusPage)
     signal focusPageRequested()
+    signal pressHeldChanged(bool held)
     signal openStackRequested(string stackId, string stackName, Item anchorTile)
     signal closeStackRequested()
     signal closeTabRequested(int tabId)
@@ -151,6 +152,12 @@ Item {
 
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
+
+    onPressVisualChanged: tile.pressHeldChanged(pressVisual)
+    Component.onDestruction: {
+        if (pressVisual)
+            tile.pressHeldChanged(false)
+    }
 
     PressSpring {
         target: tile

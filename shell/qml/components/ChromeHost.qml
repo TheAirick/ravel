@@ -113,9 +113,9 @@ Item {
     readonly property bool sidebarUrlBarFocused: sidebarItem ? Boolean(sidebarItem.urlBarFocused) : false
     readonly property bool sidebarResizing: sidebarItem ? Boolean(sidebarItem.resizing) : false
     readonly property bool sidebarDragActive: sidebarItem ? Boolean(sidebarItem.dragActive) : false
-    // RAV-53 item 2: a left press is held on the sidebar (rows and tiles open their tab on the
-    // press, and that press may still become a drag). The hover sidebar is not dismissed under it.
-    readonly property bool sidebarPointerHeld: sidebarPressWatch.active
+    // RAV-53 item 2: a row or tile is held down on the sidebar (they open their tab on the press,
+    // and that press may still become a drag). The hover sidebar is not dismissed under it.
+    readonly property bool sidebarPointerHeld: sidebarItem ? Boolean(sidebarItem.pointerHeld) : false
     // A dismissal asked for while a press was held runs when it is released (unless it became a drag).
     property bool _peekDismissAfterPress: false
 
@@ -1200,15 +1200,6 @@ Item {
                     radius: Theme.radiusControl
                     borderWidth: Theme.borderWidth
                 }
-            }
-
-            // Passive watch for a held left press on the sidebar (sidebarPointerHeld); it only
-            // takes a passive grab, so rows and tiles keep the press and their drags.
-            PointHandler {
-                id: sidebarPressWatch
-                objectName: "sidebarPressWatch"
-                target: null
-                acceptedButtons: Qt.LeftButton
             }
 
             // Passive pointer hover tracker over the floating peek card (never steals child input)
