@@ -47,8 +47,9 @@ Item {
     property bool dropTargetActive: false
     property bool splitDropTargetActive: false
     property bool splitDropInsertLeft: false
-    property string reorderEdge: "" // "" | "left" | "right"
     property bool isBeingDragged: false
+    // RAV-53: dragged over its grid, the tile's place is the grid's ghost slot, so it isn't drawn.
+    property bool liftedOut: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
     property bool animateEntrance: false
@@ -154,16 +155,21 @@ Item {
     property int travelHiddenTabId: -1
     property real travelReveal: 1.0
     readonly property real travelOpacity: (travelHiddenTabId >= 0 && travelHiddenTabId === tabId) ? travelReveal : 1.0
-    opacity: (isBeingDragged ? 0.35 : 1.0) * travelOpacity
+    opacity: liftedOut ? 0.0 : (isBeingDragged ? 0.35 : 1.0) * travelOpacity
 
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
 
     onPressVisualChanged: tile.pressHeldChanged(pressVisual)
     PressSpring {
+        id: tilePressSpring
         target: tile
         pressed: tile.pressVisual
         pressedScale: Motion.pressScaleControl
+    }
+    // RAV-53: dropped into its grid's slot, the tile lets go from the drag's lift on the release spring.
+    function landFromDrag() {
+        tilePressSpring.land(Motion.dragLiftScale)
     }
 
     onIsHoveredChanged: tile.hoverStateChanged(isHovered)
@@ -251,20 +257,6 @@ Item {
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.easeOutCurve
         }
-    }
-
-    // Vertical accent insertion bar in left/right gap during grid drag reorder (§3.3 & §4.5)
-    Rectangle {
-        id: reorderIndicator
-        objectName: "folderTileReorderIndicator"
-        visible: tile.reorderEdge === "left" || tile.reorderEdge === "right"
-        x: tile.reorderEdge === "right" ? (parent.width + 2) : -4
-        y: 3
-        width: 2
-        height: Math.max(8, parent.height - 6)
-        radius: 1
-        color: Theme.workspaceAccent
-        z: 10
     }
 
     Item {

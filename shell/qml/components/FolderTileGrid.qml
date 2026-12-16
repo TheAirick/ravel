@@ -1,5 +1,6 @@
 import QtQuick
 import Ravel.Shell
+import "TileReflow.js" as TileReflow
 
 // Sidebar folder Tile Grid row delegate (RAV-43 §2.1–§2.2, §3.2, §4.3–§4.5, §5.1–§5.5).
 // Uses a folder-scoped SidebarListModel and absolute-positioned Repeater of FolderTile items
@@ -23,6 +24,9 @@ Item {
     // Morph / drag / hover state driven by SidebarList
     property real morphFromHeight: 0
     property real dragDisplacementY: 0.0
+    // RAV-53: true while a drop settles for a row the drop slot already pushed to its new place:
+    // the slot closes on it at once, in the same frame the list moves it, so it stays still.
+    property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
     property int draggingTabId: -1
     property string draggingStackId: ""
@@ -32,6 +36,9 @@ Item {
     property bool splitDropInsertLeft: false
     property string gridReorderRowKey: ""
     property string gridReorderEdge: ""
+    // RAV-53 (Erik): the ghost slot a drag opens in this grid, as the dragged tile's index after the
+    // drop (-1: none); the other tiles reflow around it, as in the Essentials (TileReflow.js).
+    property int dropSlotIndex: -1
     property string openStackId: ""
     // RAV-53 item 2: tiles open their tab on the press (off in the Space organizer).
     property bool openOnPress: true
@@ -65,7 +72,32 @@ Item {
     readonly property int tileW: Math.max(24, Math.floor((gridW - (cols - 1) * gap) / cols))
     readonly property int tileH: isPeek ? Theme.folderPeekTileH : Theme.folderTileH
     readonly property int count: tilesModel.count
-    readonly property int lines: count > 0 ? Math.ceil(count / cols) : 0
+    // The dragged tile, when it is one of this grid's (found by id, so a drop's move keeps it).
+    property int _modelRev: 0
+    readonly property int dragSourceIndex: {
+        if (_modelRev < 0 || count <= 0)
+            return -1
+        if (draggingTabId < 0 && draggingStackId.length === 0 && draggingSplitGroupId.length === 0)
+            return -1
+        for (var i = 0; i < tilesModel.count; ++i) {
+            var mi = tilesModel.index(i, 0)
+            var kind = String(tilesModel.data(mi, SidebarListModel.KindRole) || "")
+            if (kind === "split") {
+                if (draggingSplitGroupId.length > 0
+                    && String(tilesModel.data(mi, SidebarListModel.SplitGroupIdRole) || "") === draggingSplitGroupId)
+                    return i
+            } else if (Boolean(tilesModel.data(mi, SidebarListModel.IsStackRole))) {
+                if (draggingStackId.length > 0
+                    && String(tilesModel.data(mi, SidebarListModel.StackIdRole) || "") === draggingStackId)
+                    return i
+            } else if (draggingTabId >= 0 && Number(tilesModel.data(mi, SidebarListModel.TabIdRole)) === draggingTabId) {
+                return i
+            }
+        }
+        return -1
+    }
+    readonly property int shownCount: TileReflow.shownCount(count, dragSourceIndex, dropSlotIndex)
+    readonly property int lines: shownCount > 0 ? Math.ceil(shownCount / cols) : 0
     readonly property int targetHeight: lines > 0
         ? (2 * Theme.folderGridPadY + lines * tileH + Math.max(0, lines - 1) * gap)
         : 0
@@ -101,7 +133,7 @@ Item {
         Translate {
             y: grid.dragDisplacementY
             Behavior on y {
-                enabled: Motion.scale > 0.0 && !grid.pooled
+                enabled: Motion.scale > 0.0 && !grid.pooled && !grid.dragDisplacementSnap
                 NumberAnimation {
                     duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline
@@ -170,6 +202,56 @@ Item {
         _ready = true
     }
 
+    // A drop into the slot: the tiles already stand where it puts them (see EssentialsGrid.beginSettle).
+    property bool _settling: false
+    function beginSettle() {
+        _settling = true
+        settleTimer.restart()
+    }
+    Timer {
+        id: settleTimer
+        interval: 100
+        onTriggered: grid._settling = false
+    }
+    Connections {
+        target: tilesModel
+        function onRowsMoved() { grid._modelRev++ }
+        function onRowsInserted() { grid._modelRev++ }
+        function onRowsRemoved() { grid._modelRev++ }
+        function onModelReset() { grid._modelRev++ }
+    }
+
+    function cellX(cell) {
+        return Math.round(grid.gridX + (cell % grid.cols) * (grid.tileW + grid.gap))
+    }
+    function cellY(cell) {
+        return Math.round(Theme.folderGridPadY + Math.floor(cell / grid.cols) * (grid.tileH + grid.gap))
+    }
+
+    // Where a drag at (localX, localY) puts this grid's slot (TileReflow.hit), and the tile the
+    // dragged one lands next to: { slot, stackIndex, anchorTabId, insertAfter, anchorRowKey, edge }.
+    // prevSlot: the slot open here now (-1: none). atStart: the pointer is over the folder's header,
+    // which means the first place.
+    function slotHitAt(localX, localY, prevSlot, atStart) {
+        var r
+        if (atStart) {
+            r = { slot: 0, stackIndex: -1 }
+        } else {
+            var h = hitTestTile(localX, localY)
+            r = TileReflow.hit({ kind: h.shownKind, index: h.slotIndex }, h.zone, count, dragSourceIndex, prevSlot)
+        }
+        var out = { slot: r.slot, stackIndex: r.stackIndex, anchorTabId: -1, insertAfter: false, anchorRowKey: "", edge: "" }
+        var a = TileReflow.anchorFor(r.slot, count, dragSourceIndex)
+        var info = a ? tileInfoAt(a.index) : null
+        if (info) {
+            out.anchorTabId = info.tabId
+            out.insertAfter = a.after
+            out.anchorRowKey = info.rowKey
+            out.edge = a.after ? "right" : "left"
+        }
+        return out
+    }
+
     function tileAt(slotIdx) {
         return (slotIdx >= 0 && slotIdx < tileRepeater.count) ? tileRepeater.itemAt(slotIdx) : null
     }
@@ -220,6 +302,7 @@ Item {
     // Tile-level hit-test in FolderTileGrid local coordinates using EssentialsGrid's 25/50/25 zone split (§4.5).
     function hitTestTile(localX, localY) {
         var emptyResult = {
+            shownKind: "empty",
             slotIndex: -1,
             zone: "empty",
             tabId: -1,
@@ -246,8 +329,15 @@ Item {
         if (col < 0 || col >= cols || line < 0 || line >= lines)
             return emptyResult
 
-        var idx = line * cols + col
-        if (idx < 0 || idx >= tilesModel.count)
+        // RAV-53: what is drawn there now, with the tiles reflowed around an open slot.
+        var shown = TileReflow.shownAt(line * cols + col, tilesModel.count, dragSourceIndex, dropSlotIndex)
+        if (shown.kind === "slot") {
+            emptyResult.zone = "slot"
+            emptyResult.shownKind = "slot"
+            return emptyResult
+        }
+        var idx = shown.index
+        if (shown.kind !== "tile" || idx < 0 || idx >= tilesModel.count)
             return emptyResult
 
         var cellX = col * (tileW + gap)
@@ -264,6 +354,7 @@ Item {
         if (!info)
             return emptyResult
         return {
+            shownKind: "tile",
             slotIndex: idx,
             zone: zone,
             tabId: info.tabId,
@@ -286,6 +377,24 @@ Item {
         workspaceId: grid.workspaceId
         scopeGroupId: grid.groupId
         scopePeekOnly: grid.isPeek
+    }
+
+    // The ghost slot: a folder tile's size and corners, under the tiles.
+    DropSlot {
+        id: dropSlot
+        objectName: "folderGridDropSlot"
+        z: -1
+        shown: grid.dropSlotIndex >= 0
+        // A tile to stack onto or split with takes the drop. (A drop into this folder also names
+        // its header row here; that is the slot's own drop, so it doesn't dim it.)
+        dimmed: (grid.dropTargetRowKey.length > 0 && grid.dropTargetRowKey !== "group:" + grid.groupId)
+            || grid.splitDropTargetRowKey.length > 0
+        readonly property int cell: Math.max(0, grid.dropSlotIndex)
+        slotX: grid.cellX(cell)
+        slotY: grid.cellY(cell)
+        width: grid.tileW
+        height: grid.tileH
+        radius: Theme.folderTileRadius
     }
 
     Repeater {
@@ -337,8 +446,9 @@ Item {
             tileLineKey: grid.groupId + ":" + Math.floor(index / Math.max(1, grid.cols))
             width: grid.tileW
             height: grid.tileH
-            x: Math.round(grid.gridX + (index % grid.cols) * (grid.tileW + grid.gap))
-            y: Math.round(Theme.folderGridPadY + Math.floor(index / grid.cols) * (grid.tileH + grid.gap))
+            readonly property int cell: TileReflow.cellOf(index, grid.dragSourceIndex, grid.dropSlotIndex)
+            x: grid.cellX(cell)
+            y: grid.cellY(cell)
 
             animateEntrance: grid._startedWithMorph || grid._ready
             entranceDelayMs: grid._startedWithMorph
@@ -349,9 +459,7 @@ Item {
             dropTargetActive: grid.dropTargetRowKey.length > 0 && grid.dropTargetRowKey === rowKey
             splitDropTargetActive: grid.splitDropTargetRowKey.length > 0 && grid.splitDropTargetRowKey === rowKey
             splitDropInsertLeft: grid.splitDropInsertLeft
-            reorderEdge: (grid.gridReorderRowKey.length > 0 && grid.gridReorderRowKey === rowKey)
-                ? grid.gridReorderEdge
-                : ""
+            liftedOut: index === grid.dragSourceIndex && grid.dropSlotIndex >= 0
             suppressHoverHighlight: grid.suppressHoverHighlight
             isBeingDragged: kind === "split"
                 ? (grid.draggingSplitGroupId.length > 0 && grid.draggingSplitGroupId === splitGroupId)
@@ -359,20 +467,21 @@ Item {
                     ? (grid.draggingStackId.length > 0 && grid.draggingStackId === stackId)
                     : (grid.draggingTabId >= 0 && grid.draggingTabId === tabId))
 
+            // Tiles reflow around the slot on the gap's timing (as in the Essentials).
             Behavior on x {
-                enabled: Motion.scale > 0.0 && grid._ready
+                enabled: Motion.scale > 0.0 && grid._ready && !grid._settling
                 NumberAnimation {
-                    duration: Motion.quick
+                    duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    easing.bezierCurve: Motion.outCubicCurve
                 }
             }
             Behavior on y {
-                enabled: Motion.scale > 0.0 && grid._ready
+                enabled: Motion.scale > 0.0 && grid._ready && !grid._settling
                 NumberAnimation {
-                    duration: Motion.quick
+                    duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    easing.bezierCurve: Motion.outCubicCurve
                 }
             }
 

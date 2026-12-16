@@ -414,6 +414,11 @@ Item {
                     gridReorderEdge: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer")
                         ? String(column.dragModel.gridReorderEdge || "")
                         : ""
+                    gridSlotIndex: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer"
+                        && String(column.dragModel.dragTargetFolderId || "").length > 0
+                        && String(column.dragModel.gridSlotOwner || "") === "folder:" + String(column.dragModel.dragTargetFolderId || ""))
+                        ? Number(column.dragModel.gridSlotIndex)
+                        : -1
 
                     onWorkspaceMissingChanged: {
                         if (workspaceMissing)

@@ -41,6 +41,9 @@ Item {
     property bool splitDropInsertLeft: false
     property bool isBeingDragged: false
     property real dragDisplacementY: 0.0
+    // RAV-53: true while a drop settles for a row the drop slot already pushed to its new place:
+    // the slot closes on it at once, in the same frame the list moves it, so it stays still.
+    property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
     // RAV-53 item 2 (Q3): a plain left press opens the tab on the press. Off where opening the tab
@@ -134,7 +137,7 @@ Item {
             y: tabRow.dragDisplacementY
             // RAV-53 item 12: drag gaps and the insertion nudge open and close on gapSlide (125 ms ease-out).
             Behavior on y {
-                enabled: Motion.scale > 0.0 && !tabRow.pooled
+                enabled: Motion.scale > 0.0 && !tabRow.pooled && !tabRow.dragDisplacementSnap
                 NumberAnimation {
                     duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline

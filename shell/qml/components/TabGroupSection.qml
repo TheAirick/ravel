@@ -20,6 +20,9 @@ Item {
     property bool renaming: false
     property bool dropTargetActive: false
     property real dragDisplacementY: 0.0
+    // RAV-53: true while a drop settles for a row the drop slot already pushed to its new place:
+    // the slot closes on it at once, in the same frame the list moves it, so it stays still.
+    property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
     property bool isBeingDragged: false
@@ -75,7 +78,7 @@ Item {
         Translate {
             y: groupRow.dragDisplacementY
             Behavior on y {
-                enabled: Motion.scale > 0.0 && !groupRow.pooled
+                enabled: Motion.scale > 0.0 && !groupRow.pooled && !groupRow.dragDisplacementSnap
                 NumberAnimation {
                     duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline
@@ -157,7 +160,15 @@ Item {
         groupRow.renameCancelled(groupRow.groupId)
     }
 
+    // Keyboard-only focus ring: a plain Item has no focusReason (only Controls do), so a pointer
+    // press on the row marks the focus that follows it as the pointer's; any other focus (Tab,
+    // Shift+Tab) shows the ring.
+    property bool _pointerFocus: false
+    property bool keyboardFocus: false
+
     onActiveFocusChanged: {
+        groupRow.keyboardFocus = activeFocus && !groupRow._pointerFocus
+        groupRow._pointerFocus = false
         if (activeFocus)
             groupRow.focusedGroupChanged(groupRow.groupId)
     }
@@ -169,11 +180,16 @@ Item {
         }
     }
 
-    // Per-row Ardia velvety hover wake pill for folder headers (50ms OutCubic in / 200ms OutCubic out, RAV-32)
+    // Per-row Ardia velvety hover wake pill for folder headers (50ms OutCubic in / 200ms OutCubic out, RAV-32).
+    // RAV-53: only a collapsed folder's header takes the hover fill. An open folder's header is the
+    // folder's title, not a row: moving down through its tabs, the fill goes tab to tab and never
+    // jumps up to the header (as in Arc). Opening or closing under the pointer fades the fill on the
+    // same hover tokens, so it doesn't pop.
     Rectangle {
         id: groupHoverWakePill
         objectName: "groupRowHoverPill"
         readonly property bool activeHover: groupRow.rowHovered
+            && !groupRow.isExpanded
             && !groupRow.suppressHoverHighlight
             && !groupRow.dropTargetActive
 
@@ -212,6 +228,20 @@ Item {
             property: "opacity"
             easing.type: Easing.OutCubic
         }
+    }
+
+    // Keyboard-only focus ring (§2.12): Tab onto a folder header shows where focus is; a click or hover never does.
+    Rectangle {
+        objectName: "groupRowFocusRing"
+        x: groupRow.pillX + 1
+        y: 1
+        width: Math.max(0, groupRow.pillWidth - 2)
+        height: parent.height - 2
+        radius: Theme.radiusRow - 1
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.focusRing
+        visible: groupRow.activeFocus && groupRow.keyboardFocus && !groupRow.renaming
     }
 
     // Collapsed folder drop highlight (expanded folders use SidebarList's unified whole-folder drop halo, RAV-32)
@@ -254,6 +284,8 @@ Item {
         onPressed: function(mouse) {
             if (groupRow.pooled && !dragging)
                 return
+            groupRow._pointerFocus = !groupRow.activeFocus
+            groupRow.keyboardFocus = false
             dragging = false
             dragEligible = (mouse.button === Qt.LeftButton) && !_isOverChevron(mouse.x, mouse.y)
             pressX = mouse.x

@@ -230,8 +230,10 @@ Item {
                 objectName: "tabRowActiveAccentHalo"
                 anchors.fill: parent
                 radius: Theme.radiusRow
-                blurSigma: 7.0
-                spread: 10.0
+                // RAV-53 (Erik): the halo stays inside the sidebar's side padding, where the list's
+                // clip ends, so it is never cut flat at a side (6 / 8 / 10 px by density).
+                spread: Math.min(10.0, Theme.sidebarPadX)
+                blurSigma: 0.7 * spread
                 offsetY: 0.0
                 shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
                 active: !pill.isSoftwareRenderer

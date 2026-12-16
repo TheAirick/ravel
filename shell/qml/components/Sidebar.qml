@@ -190,6 +190,9 @@ Item {
         stackDwellTimer.stop()
         folderExpandTimer.stop()
         dragAutoScrollTimer.stop()
+        // RAV-53: a cancelled drag glides back: the tab flies home from where the pointer is, and
+        // the rows and tiles that made room slide back as the slot closes.
+        sidebar.noteDropDeparture()
         dragState.reset()
         if (stackPopover.dragOutActive)
             stackPopover.close()
@@ -271,7 +274,7 @@ Item {
         property string _cachedCrossReason: ""
 
         // Pending 220ms dwell target & live folder drag container/displacement state (RAV-32)
-        property string dwellKind: "" // "" | "essentialStack" | "pinnedStack" | "splitTab" | "folder"
+        property string dwellKind: "" // "" | "essentialStack" | "pinnedStack" | "splitTab" | "folder" | "listSlot"
         property int dwellTargetTabId: -1
         property int dwellTargetSlotIndex: -1
         property string dwellTargetGroupId: ""
@@ -284,8 +287,19 @@ Item {
         property bool dragFolderInsertAfter: false
         property string gridReorderRowKey: ""
         property string gridReorderEdge: ""
-        property int essentialReorderSlot: -1
-        property string essentialReorderZone: ""
+        // RAV-53: a slot in the loose list (dwellKind "listSlot") uses dragFolderInsertIndex /
+        // dragFolderAnchorTabId / dragFolderInsertAfter like a folder slot, with no folder. When no loose
+        // row sits next to the slot, listSlotFallback says where the drop goes instead:
+        // "groupTop" (just above folder listSlotGroupId), "pinned" (end of Pinned) or "today".
+        property string listSlotFallback: ""
+        property string listSlotGroupId: ""
+        property string listSlotAnchorSplitId: ""
+        property bool listSlotGroupPinned: false
+        // RAV-53 (Erik): the ghost slot open in a tile grid, "essentials" or "folder:<group id>", and
+        // where in it (the dragged tile's index after the drop; TileReflow.js). Kept across moves
+        // (the slot rule depends on where it is now) and cleared when the pointer leaves that grid.
+        property string gridSlotOwner: ""
+        property int gridSlotIndex: -1
 
         function dragKind() {
             if (isGroup)
@@ -335,8 +349,8 @@ Item {
             _cachedCrossWsId = ""
             _cachedCrossState = ""
             _cachedCrossReason = ""
-            essentialReorderSlot = -1
-            essentialReorderZone = ""
+            gridSlotOwner = ""
+            gridSlotIndex = -1
             bottomStrip.spaceDropTargetWorkspaceId = ""
             bottomStrip.spaceDropState = ""
             bottomStrip.spaceDropBlockedReason = ""
@@ -358,8 +372,10 @@ Item {
             gridReorderRowKey = ""
             gridReorderEdge = ""
             dropInsertEdge = ""
-            essentialReorderSlot = -1
-            essentialReorderZone = ""
+            listSlotFallback = ""
+            listSlotGroupId = ""
+            listSlotAnchorSplitId = ""
+            listSlotGroupPinned = false
             stackDwellTimer.stop()
             folderExpandTimer.stop()
         }
@@ -510,6 +526,111 @@ Item {
         return dragState.sourceWorkspaceId.length > 0 && target.ws !== dragState.sourceWorkspaceId
     }
 
+    // RAV-53 (Erik): loose tabs drag like tabs in a folder. Over the loose list (tabs and splits
+    // outside folders, the divider, the strip above a folder, the empty space at the end) a drag opens
+    // the same slot a folder opens: rows from the slot down slide aside, the slot shows where the row
+    // lands, and the drop settles there. Same rule as hitTestExpandedFolderAt: undisplaced geometry,
+    // the upper part of a row puts the slot above it, the lower part below it. Returns false when the
+    // pointer isn't over a place a slot can go, or the dragged thing can't land there.
+    function _setLooseListSlot(list, lHit) {
+        if (dragState.isGroup || lHit.inTileGrid)
+            return false
+        var plainTab = !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0
+            && (dragState.sourceKind === "row" || dragState.sourceKind === "essential")
+        var splitRow = dragState.isSplit && dragState.sourceKind === "row" && dragState.splitGroupId.length > 0
+        var pinnedStack = dragState.isStack && dragState.sourceKind === "row" && dragState.isPinned
+            && dragState.stackId.length > 0
+        if (!plainTab && !splitRow && !pinnedStack)
+            return false
+
+        var slot = -1
+        var fallback = ""
+        var groupId = ""
+        if ((lHit.kind === "tab" || lHit.kind === "split") && lHit.depth === 0 && lHit.index >= 0) {
+            var after = lHit.zone === "bottom" || (lHit.zone === "center" && lHit.relY >= 0.5)
+            slot = after ? lHit.index + 1 : lHit.index
+        } else if (lHit.kind === "group" && lHit.depth === 0 && lHit.relY < 0.24 && lHit.index >= 0) {
+            slot = lHit.index
+            fallback = "groupTop"
+            groupId = lHit.groupId
+        } else if (lHit.kind === "divider" && lHit.index >= 0) {
+            slot = lHit.index
+            fallback = "pinned"
+        } else if (lHit.kind === "empty" && !lHit.aboveDivider) {
+            slot = list.rowCount
+            fallback = "today"
+        } else {
+            return false
+        }
+
+        var anchor = list.looseSlotAnchor(slot)
+        if (pinnedStack && (!anchor || !anchor.isPinned))
+            return false
+        if (!anchor && fallback === "groupTop" && !plainTab)
+            return false
+        if (!anchor && fallback.length === 0)
+            return false
+
+        stackDwellTimer.stop()
+        folderExpandTimer.stop()
+        dragState.dwellKind = "listSlot"
+        dragState.dwellTargetTabId = -1
+        dragState.dwellTargetSlotIndex = -1
+        dragState.dwellTargetGroupId = ""
+        dragState.dwellTargetRowKey = ""
+        dragState.dropInsertEdge = ""
+        dragState.dwellReady = true
+        dragState.dragTargetFolderId = ""
+        dragState.dragFolderInsertIndex = slot
+        dragState.dragFolderAnchorTabId = anchor ? anchor.tabId : -1
+        dragState.dragFolderInsertAfter = anchor ? anchor.insertAfter : false
+        dragState.listSlotAnchorSplitId = anchor ? anchor.splitGroupId : ""
+        dragState.listSlotFallback = fallback
+        dragState.listSlotGroupId = groupId
+        dragState.listSlotGroupPinned = fallback === "groupTop" && lHit.isPinned
+        dragState.gridReorderRowKey = ""
+        dragState.gridReorderEdge = ""
+        return true
+    }
+
+    // Drops into the loose-list slot set by _setLooseListSlot.
+    function _dropIntoLooseListSlot(list, ws) {
+        var tm = sidebar.tabManager
+        var anchorId = dragState.dragFolderAnchorTabId
+        var after = dragState.dragFolderInsertAfter
+        var fallback = dragState.listSlotFallback
+        if (dragState.isSplit) {
+            if (anchorId >= 0) {
+                if (dragState.listSlotAnchorSplitId !== dragState.splitGroupId)
+                    tm.reorderSplitGroupRelative(dragState.splitGroupId, anchorId, after)
+            } else {
+                tm.setSplitGroupPinned(dragState.splitGroupId, fallback === "pinned")
+            }
+            return
+        }
+        if (dragState.isStack) {
+            if (anchorId >= 0)
+                tm.reorderStackRelative(dragState.stackId, anchorId, after)
+            return
+        }
+        if (anchorId >= 0) {
+            if (anchorId !== dragState.tabId)
+                tm.reorderTabRelative(dragState.tabId, anchorId, after)
+            return
+        }
+        if (fallback === "groupTop" && dragState.listSlotGroupId.length > 0) {
+            var firstInGrp = list.firstChildTabIdForGroup(dragState.listSlotGroupId)
+            if (firstInGrp >= 0 && firstInGrp !== dragState.tabId)
+                tm.reorderTabRelative(dragState.tabId, firstInGrp, false)
+            tm.setTabGroup(dragState.tabId, "")
+            tm.setTabPinned(dragState.tabId, dragState.listSlotGroupPinned)
+        } else if (fallback === "pinned") {
+            tm.moveTabToPinned(dragState.tabId, -1, ws)
+        } else {
+            tm.moveTabToToday(dragState.tabId, -1, ws)
+        }
+    }
+
     function _evaluateListHit(target, gx, gy) {
         var list = target.list
         var isCrossSpace = _isCrossSpaceTarget(target)
@@ -552,6 +673,8 @@ Item {
         // 2a. Dragging over a COLLAPSED folder header:
         if (lHit.kind === "group" && !lHit.isExpanded && lHit.groupId.length > 0) {
             if (lHit.relY < 0.24) {
+                if (!isCrossSpace && _setLooseListSlot(list, lHit))
+                    return
                 dragState.clearDwell()
                 if (isCrossSpace) {
                     dragState.dwellTargetRowKey = lHit.rowKey
@@ -583,6 +706,8 @@ Item {
 
         // Preserve top ~24% reorder strip above an expanded folder header!
         if (lHit.kind === "group" && lHit.isExpanded && lHit.relY < 0.24 && !folderHit.valid) {
+            if (!isCrossSpace && _setLooseListSlot(list, lHit))
+                return
             dragState.clearDwell()
             if (isCrossSpace) {
                 dragState.dwellTargetRowKey = lHit.rowKey
@@ -667,27 +792,44 @@ Item {
             dragState.dragFolderInsertAfter = folderHit.insertAfter
             dragState.gridReorderRowKey = folderHit.gridEdgeRowKey ? String(folderHit.gridEdgeRowKey) : ""
             dragState.gridReorderEdge = folderHit.gridEdge ? String(folderHit.gridEdge) : ""
+            if (folderHit.gridSlot !== undefined && folderHit.gridSlot >= 0) {
+                dragState.gridSlotOwner = "folder:" + folderHit.groupId
+                dragState.gridSlotIndex = folderHit.gridSlot
+            }
             return
         }
 
+        // Same Space: the loose-list slot (set without clearing first, so an unchanged slot doesn't
+        // close and reopen on every pointer move).
+        if (!isCrossSpace && _setLooseListSlot(list, lHit))
+            return
         dragState.clearDwell()
         if (isCrossSpace && (lHit.kind === "tab" || lHit.kind === "split")) {
+            // RAV-53 item 12: across Spaces the drop goes through the move dialog, so the row stays
+            // put and the insertion line shows where it will land.
             dragState.dwellTargetRowKey = lHit.rowKey
             dragState.dropInsertEdge = (lHit.zone === "bottom" || lHit.relY >= 0.5) ? "bottom" : "top"
-        } else if (!isCrossSpace && dragState.sourceKind === "row" && !dragState.isStack
-            && (lHit.kind === "tab" || lHit.kind === "split") && (lHit.zone === "top" || lHit.zone === "bottom")
-            && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
-            && (!dragState.isSplit || lHit.splitGroupId !== dragState.splitGroupId)) {
-            // RAV-53 item 12: a same-Space reorder shows where the row will land, with the same
-            // edge rule finishDrag uses (bottom zone: after the row, top zone: before it).
-            dragState.dwellTargetRowKey = lHit.rowKey
-            dragState.dropInsertEdge = lHit.zone === "bottom" ? "bottom" : "top"
         }
     }
 
     function updateDragPosition(gx, gy) {
         if (!dragState.active)
             return
+        _updateDragPositionInner(gx, gy)
+        // A grid's ghost slot closes when the pointer leaves that grid.
+        var owner = dragState.gridSlotOwner
+        if (owner.length > 0) {
+            var still = owner === "essentials"
+                ? dragState.targetListKey === "essentials"
+                : (dragState.dragTargetFolderId.length > 0 && owner === "folder:" + dragState.dragTargetFolderId)
+            if (!still) {
+                dragState.gridSlotOwner = ""
+                dragState.gridSlotIndex = -1
+            }
+        }
+    }
+
+    function _updateDragPositionInner(gx, gy) {
         dragState.lastGlobalX = gx
         dragState.lastGlobalY = gy
 
@@ -730,29 +872,29 @@ Item {
                     && ((dragState.sourceKind === "essential")
                         || (dragState.sourceKind === "popoverUnstack")
                         || (dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0))
-                if (eHit.slotIndex >= 0 && canTargetEssential) {
-                    var sameEssential = (dragState.sourceKind === "essential" && eHit.slotIndex === dragState.sourceSlotIndex)
-                        || (dragState.sourceKind === "popoverUnstack" && eHit.stackId.length > 0 && eHit.stackId === dragState.stackId)
-                    if (!sameEssential && eHit.zone === "center") {
-                        dragState.essentialReorderSlot = -1
-                        dragState.essentialReorderZone = ""
-                        if (dragState.dwellKind !== "essentialStack" || dragState.dwellTargetSlotIndex !== eHit.slotIndex) {
-                            dragState.clearDwell()
-                            dragState.dwellKind = "essentialStack"
-                            dragState.dwellTargetSlotIndex = eHit.slotIndex
-                            dragState.dwellTargetTabId = eHit.tabId
-                            stackDwellTimer.restart()
-                        }
-                    } else if (!sameEssential && (eHit.zone === "left" || eHit.zone === "right")) {
+                if (!canTargetEssential) {
+                    dragState.clearDwell()
+                    return
+                }
+                // RAV-53 (Erik): the tiles reflow around a ghost slot that follows the pointer. The
+                // middle half of a tile stacks onto it (after the usual dwell); its outer quarters
+                // put the slot before or after it (TileReflow.hit).
+                var prevSlot = dragState.gridSlotOwner === "essentials" ? dragState.gridSlotIndex : -1
+                var r = essentialsGrid.slotHit(eHit, prevSlot)
+                var sameEssential = (dragState.sourceKind === "popoverUnstack" && eHit.stackId.length > 0 && eHit.stackId === dragState.stackId)
+                if (r.stackIndex >= 0 && !sameEssential) {
+                    if (dragState.dwellKind !== "essentialStack" || dragState.dwellTargetSlotIndex !== r.stackIndex) {
                         dragState.clearDwell()
-                        dragState.essentialReorderSlot = eHit.slotIndex
-                        dragState.essentialReorderZone = eHit.zone
-                    } else {
-                        dragState.clearDwell()
+                        dragState.dwellKind = "essentialStack"
+                        dragState.dwellTargetSlotIndex = r.stackIndex
+                        dragState.dwellTargetTabId = eHit.tabId
+                        stackDwellTimer.restart()
                     }
                 } else {
                     dragState.clearDwell()
                 }
+                dragState.gridSlotOwner = "essentials"
+                dragState.gridSlotIndex = r.slot
                 return
             }
         }
@@ -806,6 +948,10 @@ Item {
     function finishDrag(gx, gy) {
         if (!dragState.active)
             return
+        // RAV-53: the loose-list slot is decided where the pointer lets go, so the drop lands in the
+        // slot that showed there (a pending dwell keeps its own state, as before).
+        if (!(gx < 0 && gy < 0) && (dragState.dwellKind === "listSlot" || dragState.dwellKind === ""))
+            updateDragPosition(gx, gy)
         stackDwellTimer.stop()
         folderExpandTimer.stop()
 
@@ -909,8 +1055,17 @@ Item {
             } else if (dragState.dwellKind === "splitTab" && dragState.dwellTargetTabId >= 0) {
                 var activateSplit = !target || target.key !== "organizer"
                 sidebar.tabManager.splitTabs(dragState.dwellTargetTabId, dragState.tabId, dragState.dwellInsertLeft, activateSplit)
+            } else if (dragState.dwellKind === "listSlot") {
+                if (!target || target.key === "main")
+                    sidebar.noteDropDeparture()
+                dwellList.beginSlotSettle(dragState.tabId)
+                _dropIntoLooseListSlot(dwellList, dwellWs)
             } else if (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId.length > 0) {
                 sidebar.noteDropDeparture()
+                dwellList.beginSlotSettle(dragState.tabId)
+                var settleGrid = dwellList.rowItemForTileGrid(dragState.dwellTargetGroupId)
+                if (settleGrid && settleGrid.beginSettle)
+                    settleGrid.beginSettle()
                 if (dragState.isSplit && dragState.splitGroupId.length > 0) {
                     sidebar.tabManager.setSplitGroupFolder(dragState.splitGroupId, dragState.dwellTargetGroupId)
                 } else if (dragState.isStack && dragState.sourceKind !== "popoverUnstack") {
@@ -940,32 +1095,23 @@ Item {
             return
         }
 
-        // 3. Drop inside Essentials grid (reorder, promote-at-slot, or popover unstack)
+        // 3. Drop inside Essentials grid: into the ghost slot (reorder, promote, or popover unstack)
         if (essentialsGrid.visible) {
             var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
             var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
             if (eHit.inGrid) {
+                var slot = dragState.gridSlotOwner === "essentials" ? dragState.gridSlotIndex : -1
                 sidebar.noteDropDeparture()
-                if (eHit.slotIndex >= 0) {
-                    var insertSlot = eHit.zone === "right" ? (eHit.slotIndex + 1) : eHit.slotIndex
-                    if (dragState.sourceKind === "essential" && eHit.slotIndex !== dragState.sourceSlotIndex) {
-                        sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, eHit.slotIndex)
-                    } else if (dragState.sourceKind === "popoverUnstack") {
-                        if (eHit.stackId !== dragState.stackId) {
-                            sidebar.tabManager.unstackTab(dragState.tabId)
-                            sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, insertSlot)
-                        }
-                    } else if (dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0) {
-                        sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, insertSlot)
-                    }
-                } else if (eHit.zone === "empty") {
-                    if (dragState.sourceKind === "essential" && essentialsGrid.count > 0) {
-                        sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, essentialsGrid.count - 1)
+                essentialsGrid.beginSettle()
+                if (slot >= 0) {
+                    if (dragState.sourceKind === "essential") {
+                        if (dragState.sourceSlotIndex >= 0 && slot !== dragState.sourceSlotIndex)
+                            sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, slot)
                     } else if (dragState.sourceKind === "popoverUnstack") {
                         sidebar.tabManager.unstackTab(dragState.tabId)
-                        sidebar.tabManager.setTabEssential(dragState.tabId, true)
+                        sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, slot)
                     } else if (dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0) {
-                        sidebar.tabManager.setTabEssential(dragState.tabId, true)
+                        sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, slot)
                     }
                 }
                 dragState.reset()
@@ -1182,8 +1328,10 @@ Item {
             dropTargetSlotIndex: (dragState.active && dragState.dwellReady && dragState.dwellKind === "essentialStack")
                 ? dragState.dwellTargetSlotIndex
                 : -1
-            reorderTargetSlotIndex: dragState.active ? dragState.essentialReorderSlot : -1
-            reorderTargetZone: dragState.active ? dragState.essentialReorderZone : ""
+            dropSlotIndex: (dragState.active && dragState.gridSlotOwner === "essentials") ? dragState.gridSlotIndex : -1
+            draggingTabId: (dragState.active && dragState.sourceKind === "essential" && !dragState.isStack) ? dragState.tabId : -1
+            draggingStackId: (dragState.active && dragState.sourceKind === "essential" && dragState.isStack) ? dragState.stackId : ""
+            dragActive: dragState.active
 
             onOpenStackPopoverRequested: function(sid, anchorTile) {
                 var sname = anchorTile && anchorTile.stackName ? anchorTile.stackName : qsTr("Stack")
@@ -1252,6 +1400,8 @@ Item {
                 dragFolderInsertIndex: (dragState.active && dragState.targetListKey === "main") ? dragState.dragFolderInsertIndex : -1
                 gridReorderRowKey: (dragState.active && dragState.targetListKey === "main") ? dragState.gridReorderRowKey : ""
                 gridReorderEdge: (dragState.active && dragState.targetListKey === "main") ? dragState.gridReorderEdge : ""
+                gridSlotIndex: (dragState.active && dragState.targetListKey === "main" && dragState.dragTargetFolderId.length > 0
+                    && dragState.gridSlotOwner === "folder:" + dragState.dragTargetFolderId) ? dragState.gridSlotIndex : -1
                 openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
 
                 Behavior on x {
@@ -1408,7 +1558,17 @@ Item {
         z: 210
         locate: function(tid) { return sidebar.travelTargetFor(tid) }
         onPaired: sidebarList.noteTravelPaired()
+        // RAV-53: a tab dropped into a tile grid lands, then its tile lets go on the release spring.
+        onLanded: function(tid) {
+            if (tid !== sidebar._dropLandingTabId)
+                return
+            sidebar._dropLandingTabId = -1
+            var it = sidebar.travelTargetFor(tid)
+            if (it && it.landFromDrag)
+                it.landFromDrag()
+        }
     }
+    property int _dropLandingTabId: -1
 
     // Where tab tid is drawn now, for the TravelGhost: its Essential tile, or its row or folder tile
     // in the list when that is on screen.
@@ -1429,6 +1589,7 @@ Item {
             { title: dragState.title, faviconSource: dragState.faviconSource, isActive: false,
               kind: dragGhost.tileMode ? "tile" : "row", fill: Theme.popover },
             { override: true, flyHome: true })
+        sidebar._dropLandingTabId = dragState.tabId
     }
 
     // Floating drag proxy visual (§3.6, RAV-29 & RAV-47)

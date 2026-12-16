@@ -19,6 +19,9 @@ Item {
     property bool splitDropTargetActive: false
     property bool isBeingDragged: false
     property real dragDisplacementY: 0.0
+    // RAV-53: true while a drop settles for a row the drop slot already pushed to its new place:
+    // the slot closes on it at once, in the same frame the list moves it, so it stays still.
+    property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
     // Intra-capsule horizontal drag-to-swap state (RAV-29)
@@ -71,7 +74,7 @@ Item {
         Translate {
             y: splitRow.dragDisplacementY
             Behavior on y {
-                enabled: Motion.scale > 0.0 && !splitRow.pooled
+                enabled: Motion.scale > 0.0 && !splitRow.pooled && !splitRow.dragDisplacementSnap
                 NumberAnimation {
                     duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline
@@ -192,8 +195,9 @@ Item {
         SoftShadow {
             anchors.fill: parent
             radius: Theme.radiusRow
-            blurSigma: 7.0
-            spread: 10.0
+            // Within the sidebar's side padding, like the active pill's halo (RAV-53).
+            spread: Math.min(10.0, Theme.sidebarPadX)
+            blurSigma: 0.7 * spread
             offsetY: 0.0
             shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
             active: splitRow.isActive && !splitRow.isSoftwareRenderer
