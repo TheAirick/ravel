@@ -67,6 +67,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-import
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-reader
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-space-organizer
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-motion
 
@@ -99,10 +100,22 @@ rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 the shared cloud builder, builds `.#ravel` and `.#ravel-tests` there, and runs everything headless in
 a throwaway HOME: an engine check (no AVX-512 in any engine library or helper outside code chosen by
 a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel-known-bugs-tests`
-when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate listed in §4 (read
-from the commit under test, so a new gate needs no script change), `--verify-resume` on the tests-on
-shell, and `cargo test --workspace`. It prints one results table, naming the failing checks of any
-failed step, and exits non-zero if any step failed.
+when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate and every
+`python3 scripts/*.py` check listed in §4 (read from the commit under test, so a new gate needs no
+script change), `--verify-resume` on the tests-on shell, and `cargo test --workspace`. It prints one
+results table, naming the failing checks of any failed step, and exits non-zero if any step failed.
+
+A gate that exits 1 with only timing checks failing (checks whose *name* says latency, p95, median or
+`<n>ms`: budgets that other users' builds on the shared VM can push over) is run once more, and its
+row says so with the first run's checks, load and log. A crash, SIGILL or timeout is never retried,
+nor is a gate whose own failure count differs from the FAIL lines found. Give a new timing check
+such a name, and keep it separate from correctness checks.
+
+The step rules live in `scripts/lib/test-steps.sh` (shared with the hardware matrix).
+`scripts/tests/cloud-test-steps.sh` checks them with fake gates, and the stale-cargo race (sources get
+fresh mtimes under the run lock, and workspace crates are cleaned before `cargo test`) with a real
+cargo. Every cloud-test runs it as a step: the copy sent with the script, and also the tested
+commit's own copy when that differs.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder
