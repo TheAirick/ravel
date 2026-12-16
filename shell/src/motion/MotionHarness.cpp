@@ -153,11 +153,15 @@ struct Ctx {
     double motionNumber(char const* name) const { return motionValue(name).toDouble(); }
     QVariantList motionList(char const* name) const { return motionValue(name).toList(); }
     QVariantMap bounceSet() const { return motionValue("_bounce").toMap(); }
+    // Calls a Motion.qml function through the JS engine, so it works whether the function is typed
+    // (`function ms(baseDuration: real): int`) or untyped; invokeMethod needs the exact signature.
     QVariant callMotion(char const* fn, QVariant const& arg) const
     {
-        QVariant ret;
-        QMetaObject::invokeMethod(motion, fn, Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, arg));
-        return plain(ret);
+        QJSValue const self = engine->toScriptValue(motion);
+        QJSValue const f = self.property(QString::fromLatin1(fn));
+        if (!f.isCallable())
+            return {};
+        return f.callWithInstance(self, { engine->toScriptValue(arg) }).toVariant();
     }
 
     void report(QString const& name, bool ok, QString const& detail = QString())
