@@ -609,6 +609,11 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             if (target_is_http && !doc_request_id.has_value()) {
                 // An http(s) page that loaded without any request reaching the network was refused
                 // by the browser itself (a blocked port, for example) and shows its error page.
+                // Engine-bump caveat: this relies on every network fetch of the document raising a
+                // devtools request event. A headless read is always a fresh process with no HTTP
+                // cache, so that holds today; if a future Ladybird served the document from an
+                // in-process cache without that event, this would report a false "blocked", so
+                // re-check it when the Ladybird pin moves (the chaos harness's page reads show it).
                 print_load_error_json("network_error"sv,
                     "The page could not be loaded: the browser blocked the request"_string, loaded_url,
                     "blocked"sv, {});
