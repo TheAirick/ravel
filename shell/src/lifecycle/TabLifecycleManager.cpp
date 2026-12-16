@@ -1153,6 +1153,8 @@ void TabLifecycleManager::markFrozen(int tabId)
     SleepRuntime& rt = m_sleepRuntime[tabId];
     rt.frozenSinceMs = currentTimeMs();
     rt.compressed = false;
+    rt.lastCompressMs = 0;
+    rt.compressCount = 0;
     rt.dozeSinceMs = 0;
 }
 
@@ -1231,19 +1233,29 @@ bool TabLifecycleManager::compressFrozen(int tabId, qint64 now, bool force)
     SleepRuntime& rt = it.value();
     // The tab's own scope is where its memory is charged (its processes live there from the
     // start), so that scope must be the frozen one.
-    if (rt.compressed || !m_freezer.isTabScopeFrozen(tabId))
+    if (!m_freezer.isTabScopeFrozen(tabId))
         return false;
+    bool const again = rt.compressed;
     if (!force) {
-        if (rt.frozenSinceMs <= 0 || now - rt.frozenSinceMs < kCompressDelayMs)
-            return false;
-        // A tab woken in the last 5 minutes is likely to be woken again: don't make it page in.
-        if (rt.lastWokeMs > 0 && now - rt.lastWokeMs < kCompressSkipIfWokenWithinMs)
-            return false;
+        if (again) {
+            // Already compressed in this freeze: again every 10 min while it stays frozen, as
+            // memory charged to the scope creeps back (soak bug 6).
+            if (rt.lastCompressMs > 0 && now - rt.lastCompressMs < kRecompressIntervalMs)
+                return false;
+        } else {
+            if (rt.frozenSinceMs <= 0 || now - rt.frozenSinceMs < kCompressDelayMs)
+                return false;
+            // A tab woken in the last 5 minutes is likely to be woken again: don't make it page in.
+            if (rt.lastWokeMs > 0 && now - rt.lastWokeMs < kCompressSkipIfWokenWithinMs)
+                return false;
+        }
     }
-    rt.compressed = true; // one attempt per freeze
+    rt.compressed = true;
+    rt.lastCompressMs = now;
     std::optional<quint64> const current = m_freezer.readMemoryCurrent(tabId);
-    if (!current || *current == 0)
+    if (!current || *current == 0 || (again && !force && *current < kMinRecompressBytes))
         return false;
+    ++rt.compressCount;
     return m_freezer.startReclaim(tabId, *current);
 }
 

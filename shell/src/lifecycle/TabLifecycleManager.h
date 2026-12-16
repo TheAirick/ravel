@@ -68,6 +68,11 @@ public:
     // Freeze compression: 60 s after freezing, unless the tab was woken in the last 5 minutes.
     static constexpr qint64 kCompressDelayMs = 60LL * 1000LL;
     static constexpr qint64 kCompressSkipIfWokenWithinMs = 5LL * 60LL * 1000LL;
+    // Soak bug 6: memory drifts back into a long-frozen tab's scope (pages swapped back in are
+    // charged there). While it stays frozen, compress again every 10 min, if at least 4 MB is
+    // charged to its scopes again.
+    static constexpr qint64 kRecompressIntervalMs = 10LL * 60LL * 1000LL;
+    static constexpr quint64 kMinRecompressBytes = 4ULL * 1024ULL * 1024ULL;
     // Doze squeeze: 2 min after dozing starts, then every 10 min; the interval doubles (up to
     // 40 min) and the amount halves when more than 25% of what was pushed out came straight back.
     static constexpr qint64 kDozeFirstSqueezeMs = 2LL * 60LL * 1000LL;
@@ -91,6 +96,8 @@ public:
         qint64 frozenSinceMs { 0 };
         qint64 lastWokeMs { 0 };
         bool compressed { false };
+        qint64 lastCompressMs { 0 };
+        int compressCount { 0 };
         qint64 dozeSinceMs { 0 };
         qint64 nextSqueezeMs { 0 };
         qint64 squeezeIntervalMs { kDozeSqueezeIntervalMs };

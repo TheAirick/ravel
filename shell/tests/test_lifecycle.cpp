@@ -1947,6 +1947,27 @@ void testFrozenTabsCompressAfterAMinute()
     expect(reclaimOf(dirB) == "31457280", QStringLiteral("compressed once its last wake is over 5 minutes ago"));
     expect(fx.reclaimNeverOnThisThread() && !fx.reclaimThreads.isEmpty(),
         QStringLiteral("memory.reclaim is written on a worker thread, never the sweep's (GUI) thread"));
+
+    // Soak bug 6: memory drifts back into a long-frozen scope. Every 10 min while still frozen,
+    // the tab is compressed again if at least 4 MB is charged to it again.
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    clearReclaim(dirA);
+    clearReclaim(dirB);
+    writeFileBytes(dirA + QStringLiteral("/memory.current"), "2097152\n");
+    writeFileBytes(dirB + QStringLiteral("/memory.current"), "1048576\n");
+    sweepAt(14 * kMin + 2'000);
+    expect(reclaimOf(dirA).isEmpty() && reclaimOf(dirB).isEmpty(),
+        QStringLiteral("10 min on, under 4 MB came back: nothing to compress again"));
+    writeFileBytes(dirA + QStringLiteral("/memory.current"), "178257920\n");
+    sweepAt(20 * kMin);
+    expect(reclaimOf(dirA).isEmpty(), QStringLiteral("not again before another 10 min"));
+    sweepAt(24 * kMin + 3'000);
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    expect(reclaimOf(dirA) == "178257920" && fx.mgr.sleepRuntime(a).compressCount == 2,
+        QStringLiteral("170 MB crept back into the frozen tab's scope: compressed again (got '%1', count %2)")
+            .arg(QString::fromLatin1(reclaimOf(dirA)))
+            .arg(fx.mgr.sleepRuntime(a).compressCount));
+    expect(tabs.tabLifecycleState(a) == QStringLiteral("frozen"), QStringLiteral("still frozen throughout"));
 }
 
 void testOneReclaimPerSweep()

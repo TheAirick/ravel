@@ -504,7 +504,9 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
     sooner, and for heavy tabs too.
 - **Freeze:** at `freeze_after`, freeze every process of the tab (fix #2). 60 s later, if the tab is
   still frozen and wasn't woken in the last 5 minutes, write the scope's `memory.current` to
-  `memory.reclaim` (fix #4). Frozen tasks don't need to run for this. Expected wake cost: under 5 ms
+  `memory.reclaim` (fix #4). Frozen tasks don't need to run for this. While it stays frozen, it
+  is compressed again every 10 minutes if at least 4 MB is charged to its scopes again (cloud soak:
+  memory swapped back in is charged to the frozen scope, 0 → 170-211 MB within 10-15 minutes). Expected wake cost: under 5 ms
   to thaw, plus 50–300 ms of page-ins spread over the first seconds for a 100–250 MB tab.
 - **Where a tab's memory is charged (cloud soak fix):** one scope per renderer process, from the
   moment it starts, never moved. See "What cgroup v2 allows" below for why.
