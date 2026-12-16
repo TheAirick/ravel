@@ -93,18 +93,32 @@ public:
     Q_INVOKABLE QString displayNameForProvider(QString const& providerId) const;
 
     // Fast in-memory fuzzy search across open tabs, Spaces, archived tabs, and allow-listed actions.
+    // `forSocket`: results for palette.sock (any local process), see searchJson().
     QVector<PaletteItemResult> searchItems(
         QString const& query = QString(),
         QString const& kind = QStringLiteral("all"),
-        int limit = kDefaultSearchLimit) const;
+        int limit = kDefaultSearchLimit,
+        bool forSocket = false) const;
     Q_INVOKABLE QVariantList search(
         QString const& query = QString(),
         QString const& kind = QStringLiteral("all"),
         int limit = kDefaultSearchLimit) const;
+    // palette.sock results (RAV-57 M5/L2): nothing from Sandboxed Spaces or Spaces with agent
+    // trust "off" (nor anything at all with automation off), and every text field cleaned of
+    // control and bidi-override characters and capped, so a page title can't spoof a launcher.
     QJsonArray searchJson(
         QString const& query = QString(),
         QString const& kind = QStringLiteral("all"),
         int limit = kDefaultSearchLimit) const;
+
+    // palette_exec from palette.sock: execute() plus the same Space rules as searchJson().
+    QVariantMap executeFromSocket(QString const& itemId);
+
+    // True when palette.sock must not show or act on this Space.
+    bool isWorkspaceHiddenFromSocket(QString const& workspaceId) const;
+
+    static constexpr int kMaxSocketTextChars = 300;
+    static QString sanitizeSocketText(QString const& text, int maxChars = kMaxSocketTextChars);
 
     // Validates and executes an allow-listed palette item ID (`tab:<id>`, `space:<id>`,
     // `archive:<id>`, `action:<slug>`). Never executes arbitrary URLs or shell commands.

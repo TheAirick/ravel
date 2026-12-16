@@ -371,6 +371,10 @@ void testGoldenFixtureParity()
 
     derived.setPaletteProvider(QStringLiteral("runic"));
     expect(derived.effectivePaletteProvider() == QStringLiteral("runic"), QStringLiteral("explicit runic effective provider"));
+    // RAV-57 M5: an external launcher reaches Ravel over palette.sock, which needs automation on;
+    // until then the built-in palette stays active.
+    expect(derived.builtinPaletteActive(), QStringLiteral("builtin stays active for an external launcher while automation is off"));
+    derived.setAutomationEnabled(true);
     expect(!derived.builtinPaletteActive(), QStringLiteral("builtin auto-disables when external + disable_builtin_when_external=true"));
 
     derived.setPaletteDisableBuiltinWhenExternal(false);

@@ -5404,8 +5404,12 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
     } else {
         target.effectivePaletteProvider = target.paletteProvider;
     }
+    // RAV-57 M5: external launchers talk to Ravel over palette.sock, which is local automation and
+    // only exists while automation.enabled is on. With automation off the built-in palette stays
+    // active, so choosing an external launcher never leaves you with no palette at all.
     target.builtinPaletteActive = (target.effectivePaletteProvider == QStringLiteral("builtin"))
-        || (target.effectivePaletteProvider != QStringLiteral("none") && !target.paletteDisableBuiltinWhenExternal);
+        || (target.effectivePaletteProvider != QStringLiteral("none")
+            && (!target.paletteDisableBuiltinWhenExternal || !target.automationEnabled));
 }
 
 void RavelConfig::updateFileWatchers()

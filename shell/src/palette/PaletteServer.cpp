@@ -282,7 +282,9 @@ void PaletteServer::syncListeningToConfig()
     if (!m_dynamicBound || !m_config)
         return;
 
-    if (m_config->paletteEnabled()) {
+    // RAV-57 M5: palette.sock is a local automation socket like automation.sock, so it is only
+    // bound while the kill switch (automation.enabled) is on, as well as palette.enabled.
+    if (m_config->paletteEnabled() && m_config->automationEnabled()) {
         if (!isListening()) {
             QString err;
             if (!startListening(m_dynamicSocketPath, &err)) {
@@ -541,6 +543,12 @@ QByteArray PaletteServer::handleRequestLine(QByteArray const& line)
     PaletteProvider* provider = m_provider ? m_provider.data() : PaletteProvider::instance();
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
 
+    // Checked per request too, so a request racing a config change can't slip through.
+    if (!cfg || !cfg->automationEnabled()) {
+        return encodeErrorEnvelope(
+            reqId, QStringLiteral("automation_disabled"), QStringLiteral("local automation is off (automation.enabled = false)"));
+    }
+
     if (cmdType == QStringLiteral("palette_list")) {
         QString const query = cmdObj.value(QStringLiteral("query")).toString();
         QString const kind = cmdObj.value(QStringLiteral("kind")).toString(QStringLiteral("all"));
@@ -570,7 +578,7 @@ QByteArray PaletteServer::handleRequestLine(QByteArray const& line)
                 reqId, QStringLiteral("internal"), QStringLiteral("palette provider unavailable"));
         }
 
-        QVariantMap const res = provider->execute(itemId);
+        QVariantMap const res = provider->executeFromSocket(itemId);
         bool const ok = res.value(QStringLiteral("ok")).toBool();
         QString const message = res.value(QStringLiteral("message")).toString();
         if (!ok)
