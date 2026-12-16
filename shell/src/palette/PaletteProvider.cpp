@@ -37,7 +37,7 @@ constexpr ActionSpec kAllowedActions[] = {
     { "organize-spaces", "Organize Spaces", "Show a second Space beside your sidebar to move tabs and folders", "Ctrl+Shift+O" },
     { "move-tab-to-space", "Move tab to Space…", "Move the current tab to another Space", "" },
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
-    { "pause-idle-tabs", "Sleep Hidden Tabs Now", "Freeze tabs you can't see to save memory and battery", "" },
+    { "pause-idle-tabs", "Sleep Hidden Tabs Now", "Put hidden tabs to sleep, each by its own level", "" },
 };
 
 bool isWordBoundaryBefore(QString const& text, qsizetype idx)

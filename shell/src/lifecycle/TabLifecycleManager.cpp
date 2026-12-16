@@ -1701,9 +1701,7 @@ QVariantMap TabLifecycleManager::groupSleepInfo(QString const& groupId) const
             continue;
         if (SleepPolicy::levelFromString(tab.sleepLevel))
             ++own;
-        if (tab.isLoaded && !visible.contains(tab.id) && tab.internalPage.isEmpty() && !isTabExemptEntry(tab, true)
-            && tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Dozing
-            && resolvedSleepForTab(tab.id).level != SleepLevel::AlwaysAwake)
+        if (isBulkSleepCandidate(tab, visible))
             ++hidden;
     }
     out.insert(QStringLiteral("hiddenCount"), hidden);
@@ -1766,9 +1764,7 @@ QVariantMap TabLifecycleManager::kindSleepInfo(QString const& kind) const
                 if (!n.isEmpty() && !notifyNames.contains(n))
                     notifyNames.append(n);
             }
-            if (tab.isLoaded && !visible.contains(tab.id) && tab.internalPage.isEmpty() && !isTabExemptEntry(tab, true)
-                && tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Dozing
-                && r.level != SleepLevel::AlwaysAwake)
+            if (isBulkSleepCandidate(tab, visible))
                 ++hidden;
         }
     }
@@ -1812,13 +1808,7 @@ int TabLifecycleManager::sleepGroupNow(QString const& groupId)
         if (inFolder.contains(tab.groupId))
             ids.append(tab.id);
     }
-    int n = 0;
-    QSet<int> const visible = visibleTabIds();
-    for (int id : ids) {
-        if (!visible.contains(id) && sleepTabNow(id))
-            ++n;
-    }
-    return n;
+    return sleepTabsInBulk(ids);
 }
 
 int TabLifecycleManager::sleepKindNow(QString const& kind)
@@ -1832,29 +1822,47 @@ int TabLifecycleManager::sleepKindNow(QString const& kind)
         if (kindOfTab(tab) == k)
             ids.append(tab.id);
     }
-    int n = 0;
-    QSet<int> const visible = visibleTabIds();
-    for (int id : ids) {
-        if (!visible.contains(id) && sleepTabNow(id))
-            ++n;
-    }
-    return n;
+    return sleepTabsInBulk(ids);
 }
 
 int TabLifecycleManager::sleepHiddenTabsNow()
 {
     if (!m_tabManager)
         return 0;
+    // "Let hidden tabs sleep" off means off, for the palette command as for the Performance button.
+    if (auto* cfg = effectiveConfig(); !cfg || !cfg->lifecycleEnabled())
+        return 0;
     QVector<int> ids;
     for (auto const& tab : m_tabManager->tabs())
         ids.append(tab.id);
+    return sleepTabsInBulk(ids);
+}
+
+bool TabLifecycleManager::isBulkSleepCandidate(TabEntry const& tab, QSet<int> const& visible) const
+{
+    if (!tab.isLoaded || visible.contains(tab.id) || !tab.internalPage.isEmpty() || isTabExemptEntry(tab, true))
+        return false;
+    if (tab.lifecycleState == LifecycleState::Frozen || tab.lifecycleState == LifecycleState::Dozing)
+        return false;
+    SleepLevel const level = resolvedSleepForTab(tab.id).level;
+    if (level == SleepLevel::AlwaysAwake)
+        return false;
+    if (level == SleepLevel::Unload) {
+        constexpr quint32 kWouldLose = DiscardBlocker::PostResult | DiscardBlocker::FileSelected
+            | DiscardBlocker::AwaitingPermissionPrompt | DiscardBlocker::UserEdits;
+        if (discardBlockersForTab(tab.id, DiscardReason::Inactivity) & kWouldLose)
+            return false;
+    }
+    return true;
+}
+
+int TabLifecycleManager::sleepTabsInBulk(QVector<int> const& ids)
+{
     int n = 0;
     QSet<int> const visible = visibleTabIds();
     for (int id : ids) {
-        auto const* tab = m_tabManager->tabById(id);
-        if (!tab || visible.contains(id) || tab->lifecycleState == LifecycleState::Frozen || tab->lifecycleState == LifecycleState::Dozing)
-            continue;
-        if (sleepTabNow(id))
+        auto const* tab = m_tabManager ? m_tabManager->tabById(id) : nullptr;
+        if (tab && isBulkSleepCandidate(*tab, visible) && sleepTabNow(id))
             ++n;
     }
     return n;

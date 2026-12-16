@@ -2768,6 +2768,28 @@ void testMenuInfoAndKindDefaults()
     QVariantMap const sum = fx.mgr.sleepingSummary();
     expect(sum.value(QStringLiteral("total")).toInt() == 4 && sum.value(QStringLiteral("sleeping")).toInt() == 0,
         QStringLiteral("sleeping summary"));
+
+    // Review: bulk "Sleep … now" never unloads what an unload would lose (a form result, chosen
+    // files, a permission prompt, unsaved text), and the folder's count leaves those tabs out.
+    QHash<int, quint32> blockers {
+        { own, DiscardBlocker::PostResult },
+        { today, DiscardBlocker::FileSelected },
+    };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason) -> quint32 { return blockers.value(tabId, DiscardBlocker::None); },
+        [](int) { return true; });
+    expect(fx.mgr.groupSleepInfo(work).value(QStringLiteral("hiddenCount")).toInt() == 1,
+        QStringLiteral("a form-result tab isn't counted in \"Sleep N tabs now\": %1")
+            .arg(fx.mgr.groupSleepInfo(work).value(QStringLiteral("hiddenCount")).toInt()));
+    fx.mgr.sleepGroupNow(work);
+    fx.mgr.sleepKindNow(QStringLiteral("today"));
+    fx.mgr.sleepHiddenTabsNow();
+    expect(!fx.mgr.isDiscardInFlight(own) && !tabs.isTabUnloaded(own), QStringLiteral("bulk sleep keeps a form-result page loaded"));
+    expect(!fx.mgr.isDiscardInFlight(today) && !tabs.isTabUnloaded(today), QStringLiteral("bulk sleep keeps a page with chosen files loaded"));
+    blockers.clear();
+    expect(fx.mgr.sleepKindNow(QStringLiteral("today")) == 1 && (fx.mgr.isDiscardInFlight(today) || tabs.isTabUnloaded(today)),
+        QStringLiteral("once nothing would be lost, Sleep Today tabs now unloads it"));
+    fx.mgr.setDiscardSignalsForTesting({}, {});
 }
 }
 

@@ -223,6 +223,12 @@ signals:
     void tabDiscardCompleted(int tabId);
 
 private:
+    // A tab the bulk "Sleep … now" actions (folder, kind, every hidden tab) may put to sleep: loaded,
+    // hidden, not already dozing or frozen, not Always awake, and, when its level unloads, nothing
+    // an unload would lose (a form result, chosen files, a permission prompt, unsaved text). The
+    // menus' counts use the same test, so "Sleep 2 tabs now" acts on those 2.
+    bool isBulkSleepCandidate(TabEntry const& tab, QSet<int> const& visible) const;
+    int sleepTabsInBulk(QVector<int> const& ids);
     RavelConfig* effectiveConfig() const;
     qint64 currentTimeMs() const;
     bool isTabExemptEntry(TabEntry const& tab, bool forFreeze) const;
