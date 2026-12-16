@@ -110,6 +110,8 @@ public:
         m_fetchForTesting = std::move(handler);
     }
     int viewKeyFor(QObject* view) const { return m_viewKeys.value(view, -1); }
+    // Every view the gate knows, for a failing test's log.
+    QString debugState() const;
     void resetForTesting();
 
 private slots:

@@ -9,6 +9,7 @@
 
 #include <QJSEngine>
 #include <QMetaObject>
+#include <QStringList>
 #include <QTimer>
 #include <QVariant>
 
@@ -43,6 +44,45 @@ namespace {
 QString permissionLabelForLog(AutoDownloadPermission permission)
 {
     return autoDownloadPermissionToString(permission);
+}
+
+// RAVEL_TRACE_DOWNLOADS=1: one stderr line per gate decision (for --verify-download-flood and bug reports).
+bool traceOn()
+{
+    static bool const on = qEnvironmentVariableIntValue("RAVEL_TRACE_DOWNLOADS") == 1;
+    return on;
+}
+
+char const* startKindName(DownloadGate::StartKind kind)
+{
+    switch (kind) {
+    case DownloadGate::StartKind::Explicit:
+        return "explicit";
+    case DownloadGate::StartKind::Gesture:
+        return "gesture";
+    case DownloadGate::StartKind::QuickFirst:
+        return "first";
+    case DownloadGate::StartKind::Defer:
+        return "defer";
+    }
+    return "?";
+}
+
+char const* verdictName(DownloadGate::Verdict verdict)
+{
+    switch (verdict) {
+    case DownloadGate::Verdict::Allow:
+        return "allow";
+    case DownloadGate::Verdict::Hold:
+        return "hold";
+    case DownloadGate::Verdict::Block:
+        return "block";
+    case DownloadGate::Verdict::AgentBlock:
+        return "agent-block";
+    case DownloadGate::Verdict::NoView:
+        return "no-view";
+    }
+    return "?";
 }
 
 }
@@ -133,6 +173,8 @@ void DownloadGuard::attachToWebApplication()
     });
     if (!m_observer)
         m_observer = std::make_unique<DownloadGuardObserver>(this);
+    if (traceOn())
+        std::cerr << "ravel-shell: downloads trace: attached to the engine\n";
 }
 
 void DownloadGuard::detachFromWebApplication()
@@ -173,6 +215,24 @@ void DownloadGuard::registerView(QObject* view)
     QVariant const url = view->property("url");
     if (url.isValid() && !url.toString().isEmpty())
         m_gate.notePageUrl(key, url.toString(), now());
+}
+
+QString DownloadGuard::debugState() const
+{
+    QStringList lines;
+    lines << QStringLiteral("engine hooks %1").arg(m_observer ? QStringLiteral("attached") : QStringLiteral("not attached"));
+    for (int const key : m_gate.viewKeys()) {
+        auto const prompt = m_gate.prompt(key);
+        lines << QStringLiteral("view %1: tab %2%3%4 site \"%5\" downloads %6 held %7")
+                     .arg(key)
+                     .arg(m_gate.tabIdForView(key))
+                     .arg(m_gate.viewIsPrivate(key) ? QStringLiteral(" private") : QString())
+                     .arg(m_gate.isViewAgent(key) ? QStringLiteral(" agent") : QString())
+                     .arg(m_gate.viewSite(key))
+                     .arg(m_gate.downloadCount(key))
+                     .arg(prompt.count);
+    }
+    return lines.join(QLatin1Char('\n'));
 }
 
 int DownloadGuard::senderKey() const
@@ -293,6 +353,9 @@ DownloadGuard::StartAnswer DownloadGuard::decideAtStart(QString const& filename,
     }
     m_pendingStart = m_gate.decideAtStart(now());
     m_pendingStartValid = true;
+    if (traceOn())
+        std::cerr << "ravel-shell: downloads trace: start " << filename.toStdString() << ": "
+                  << startKindName(m_pendingStart.kind) << " view " << m_pendingStart.viewKey << '\n';
     if (m_pendingStart.kind != DownloadGate::StartKind::Defer)
         return StartAnswer::Proceed;
 
@@ -314,6 +377,9 @@ DownloadGuard::StartAnswer DownloadGuard::decideAtStart(QString const& filename,
 
 void DownloadGuard::handleDownloadAdded(QString const& url, QString const& destination, bool isPrivate)
 {
+    if (traceOn())
+        std::cerr << "ravel-shell: downloads trace: added " << url.toStdString() << " -> " << destination.toStdString()
+                  << (isPrivate ? " (private)" : "") << (m_fetching ? " (released)" : "") << '\n';
     if (m_fetching)
         return;
     if (!DownloadGate::isHoldPath(destination)) {
@@ -329,6 +395,9 @@ void DownloadGuard::handleDownloadAdded(QString const& url, QString const& desti
     QString const filename = m_holdNames.take(holdId);
 
     auto const result = m_gate.classifyDeferred(url, filename, isPrivate, now());
+    if (traceOn())
+        std::cerr << "ravel-shell: downloads trace: deferred " << url.toStdString() << ": " << verdictName(result.verdict)
+                  << " view " << result.viewKey << '\n';
     switch (result.verdict) {
     case DownloadGate::Verdict::Allow: {
         // The engine's own download fails right after this call returns; fetch it again from

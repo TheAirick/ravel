@@ -70,6 +70,8 @@ struct Harness {
         } else {
             ++failures;
             std::cerr << line.toStdString() << "\n" << std::flush;
+            if (failures <= 3)
+                std::cerr << DownloadGuard::instance()->debugState().toStdString() << "\n" << std::flush;
         }
     }
 

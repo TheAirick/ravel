@@ -2174,6 +2174,8 @@ int main(int argc, char* argv[])
         // RAV-57 M6: the --verify-download-flood fixture sites (127.0.0.1 and 127.0.0.2).
         Ravel::DownloadFloodFixtureServer downloadFloodSiteA;
         Ravel::DownloadFloodFixtureServer downloadFloodSiteB;
+        if (verifyDownloadFlood)
+            qputenv("RAVEL_TRACE_DOWNLOADS", "1");
         if (verifyDownloadFlood && (!downloadFloodSiteA.start(0x7f000001u) || !downloadFloodSiteB.start(0x7f000002u))) {
             std::cerr << "ravel-shell: verify-download-flood fixture servers failed to start\n";
             return 1;

@@ -149,6 +149,7 @@ public:
     // Lookups for DownloadGuard and tests.
     bool hasView(int viewKey) const { return m_views.contains(viewKey); }
     int viewKeyForTab(int tabId) const;
+    int tabIdForView(int viewKey) const { return m_views.value(viewKey).tabId; }
     QVector<int> viewKeysForTab(int tabId) const;
     int downloadCount(int viewKey) const;
     QString viewSite(int viewKey) const;
