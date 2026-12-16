@@ -61,6 +61,8 @@ public:
     unsigned heldSessionRefCount() const;
     // Whether upstream currently has a private session at all (public API probe; creates nothing).
     static bool privateSessionExists();
+    // True when the held session is the one new Sandboxed views and reads get.
+    bool holdsCurrentPrivateSession() const;
 
 private:
     void scheduleRefresh();

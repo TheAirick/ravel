@@ -148,4 +148,10 @@ bool PrivateSessionKeeper::privateSessionExists()
     return WebView::Application::the().another_private_session_is_current(WebView::Application::default_session());
 }
 
+bool PrivateSessionKeeper::holdsCurrentPrivateSession() const
+{
+    return m_session && privateSessionExists()
+        && !WebView::Application::the().another_private_session_is_current(*m_session);
+}
+
 }

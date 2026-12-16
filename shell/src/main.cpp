@@ -11172,13 +11172,37 @@ Window {
                 // Diagnostic only: references besides the keeper's. With 1 the keeper is the only thing
                 // keeping the jar alive; more means something upstream still holds it too.
                 unsigned const refsWhileUnloaded = privateSessionKeeper.heldSessionRefCount();
+                // References held by upstream alone. On pin 518646bc a private RequestServer keeps one for
+                // good, so the jar would outlive its tabs even without the keeper and the cookie check
+                // below can't fail on its own. Once upstream holds none, the check is live and a negative
+                // control (keeper released -> signed out) proves the keeper is what keeps the login.
+                unsigned const upstreamRefs = refsWhileUnloaded > 0 ? refsWhileUnloaded - 1 : 0;
+                bool const cookieCheckLive = refsWhileUnloaded > 0 && upstreamRefs == 0;
                 QJsonObject const readAfter = authRead(autoId, whoUrl);
                 QString const stateAfter = readState(readAfter);
-                bool const sameSession = privateSessionKeeper.isHolding() && privateSessionKeeper.heldSessionId() == sessionBefore;
+                bool const sameSession = privateSessionKeeper.isHolding() && privateSessionKeeper.heldSessionId() == sessionBefore
+                    && privateSessionKeeper.holdsCurrentPrivateSession();
+                QString controlDetail = QStringLiteral("skipped (upstream still holds the session)");
+                bool controlOk = true;
+                if (cookieCheckLive) {
+                    privateSessionKeeper.setTabManager(nullptr);
+                    privateSessionKeeper.setConfig(nullptr);
+                    privateSessionKeeper.refresh();
+                    bool const goneWithoutKeeper = !privateSessionKeeper.isHolding()
+                        && waitUntil([&]() { return !Ravel::PrivateSessionKeeper::privateSessionExists(); }, 2000);
+                    QString const stateWithoutKeeper = readState(authRead(autoId, whoUrl));
+                    privateSessionKeeper.setConfig(config);
+                    privateSessionKeeper.setTabManager(tabMgr);
+                    privateSessionKeeper.refresh();
+                    controlOk = goneWithoutKeeper && stateWithoutKeeper == QStringLiteral("guest")
+                        && privateSessionKeeper.holdsCurrentPrivateSession();
+                    controlDetail = QStringLiteral("sessionGone=%1 readWithoutKeeper=%2")
+                                        .arg(yesNo(goneWithoutKeeper), stateWithoutKeeper);
+                }
                 bool const step3Ok = signedInTab && sandboxedRead && stateBefore == QStringLiteral("member") && allUnloaded
-                    && stateAfter == QStringLiteral("member") && sameSession;
+                    && stateAfter == QStringLiteral("member") && sameSession && controlOk;
                 reportStep(QStringLiteral("3.login-survives-full-unload"), step3Ok,
-                    QStringLiteral("signedInTab=%1 logins=%2 before=%3 sandboxedTabs=%4 allUnloaded=%5 after=%6 sameSession=%7 sessionRefs=%8")
+                    QStringLiteral("signedInTab=%1 logins=%2 before=%3 sandboxedTabs=%4 allUnloaded=%5 after=%6 sameSessionAndCurrent=%7 sessionRefs=%8 upstreamRefs=%9 cookieCheck=%10 control=%11")
                         .arg(yesNo(signedInTab))
                         .arg(readBefore.value(QStringLiteral("logins")).toString())
                         .arg(stateBefore)
@@ -11186,12 +11210,16 @@ Window {
                         .arg(yesNo(allUnloaded))
                         .arg(stateAfter)
                         .arg(yesNo(sameSession))
-                        .arg(refsWhileUnloaded));
+                        .arg(refsWhileUnloaded)
+                        .arg(upstreamRefs)
+                        .arg(cookieCheckLive ? QStringLiteral("live") : QStringLiteral("not-live (upstream keeps the jar alive on this pin; keeper checks still apply)"))
+                        .arg(controlDetail));
 
                 // 4. Clear Sandbox wipes it: the keeper drops the old jar and the next read is signed out.
                 tabMgr->clearSandbox();
                 settle(100);
-                bool const renewed = privateSessionKeeper.isHolding() && privateSessionKeeper.heldSessionId() != sessionBefore;
+                bool const renewed = privateSessionKeeper.isHolding() && privateSessionKeeper.heldSessionId() != sessionBefore
+                    && privateSessionKeeper.holdsCurrentPrivateSession();
                 QString const stateAfterClear = readState(authRead(autoId, whoUrl));
                 reportStep(QStringLiteral("4.clear-sandbox-drops-old-jar"), renewed && stateAfterClear == QStringLiteral("guest"),
                     QStringLiteral("renewed=%1 afterClear=%2").arg(yesNo(renewed)).arg(stateAfterClear));
