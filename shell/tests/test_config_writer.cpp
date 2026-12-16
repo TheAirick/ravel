@@ -847,6 +847,21 @@ void testBrokenConfigFailsClosedForAutomation()
     expect(writeTextFile(cfgPath, "[automation]\nenabled = false\n"), QStringLiteral("M1: turn automation off in config.toml"));
     cfg.reload();
     expect(!cfg.automationEnabled(), QStringLiteral("M1: config.toml's off still applies while theme.toml is broken"));
+
+    // An external-launcher user (palette.sock replaces the built-in palette) whose config breaks:
+    // palette.sock goes away with automation, so the built-in palette has to come back at once.
+    ::chmod(QFile::encodeName(themePath).constData(), 0600);
+    QFile::remove(themePath);
+    expect(writeTextFile(cfgPath, "[palette]\nprovider = \"walker\"\ndisable_builtin_when_external = true\n"
+                                  "[automation]\nenabled = true\n"),
+        QStringLiteral("M1: seed an external-launcher config"));
+    cfg.reload();
+    expect(cfg.automationEnabled() && !cfg.builtinPaletteActive(),
+        QStringLiteral("M1: with palette.sock up, the external launcher replaces the built-in palette"));
+    expect(writeTextFile(cfgPath, "[palette\nprovider = \"walker\"\n"), QStringLiteral("M1: break the launcher config"));
+    cfg.reload();
+    expect(!cfg.automationEnabled() && cfg.builtinPaletteActive(),
+        QStringLiteral("M1: a broken config never leaves you with no palette at all"));
 }
 
 void testPersistenceDefaultOffAndThemeFilePrecedence()

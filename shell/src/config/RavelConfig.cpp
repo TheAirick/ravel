@@ -1368,6 +1368,9 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
                 m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
                 m_state.automationSpaces = candidate.automationSpaces;
             }
+            // Derived state depends on automation (builtinPaletteActive: palette.sock is gone while
+            // automation is off, so the built-in palette must come back).
+            recomputeDerivedState(m_state);
             ++m_automationRevision;
             std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
                       << " (" << err.toStdString() << "); keeping previous settings"
