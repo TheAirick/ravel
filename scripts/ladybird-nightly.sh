@@ -267,7 +267,7 @@ else
   local cached="$STATE/baselines/${META_old_rev:0:12}-${BASE_SHA:0:12}.md"
   if [ -n "$BASELINE_TABLE" ]; then
     cp "$BASELINE_TABLE" "$RUN/tests-base.md"
-    META_baseline_label="the current pin's table from $BASELINE_TABLE"
+    META_baseline_label="the current pin's table from $(basename "$BASELINE_TABLE")"
   elif [ "$NO_BASELINE" = 1 ]; then
     META_baseline_label=""
     note "No baseline (--no-baseline): every failing step counts as broken."

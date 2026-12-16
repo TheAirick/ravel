@@ -244,7 +244,7 @@
       "title": "Everything else"
     }
   ],
-  "baseline_label": "the current pin's table from /home/chi/.cache/ravel/ladybird-nightly/baseline-518646bc0c14-efb004c87ffb.md",
+  "baseline_label": "the current pin's table from run 2 of the day (`baseline-518646bc0c14-efb004c87ffb.md`: same pin, same shell code, tested on the same kind of VM); see 2026-12-16-runs.md",
   "branch": "ladybird-nightly/2026-12-16",
   "build": [
     {
