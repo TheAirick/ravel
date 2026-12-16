@@ -1070,15 +1070,19 @@ QByteArray filter_existing_colon_paths(char const* raw)
 }
 
 // Where Ravel's GL/EGL, Vulkan and VA-API drivers come from (RAV-58 bug 1), for
-// --print-graphics-info: "system", "bundled" or "none".
+// --print-graphics-info: "system", "bundled", "user (...)" or "none".
 QString g_glDriverSource = QStringLiteral("none");
 QString g_glDriverRoot;
 
-// Point libglvnd (EGL), the Vulkan loader, VA-API and Mesa at one driver tree.
-// root/share/vulkan/icd.d joins XDG_DATA_DIRS (keeping the standard /usr/local/share:/usr/share
-// fallback when it was unset); everything else is only set when the user hasn't set it.
-// forRavelOnly: the shipped Mesa, which programs Ravel starts on the host must not inherit
-// (config/HostEnvironment.h); the system tree on NixOS is set exactly as before RAV-58.
+// Point libglvnd (EGL), the Vulkan loader, VA-API and Mesa at one driver tree. Everything is only
+// set when the user hasn't set it.
+// System tree (NixOS's /run/opengl-driver): exactly as before RAV-58, with root/share/vulkan/icd.d
+// joining XDG_DATA_DIRS (keeping the standard /usr/local/share:/usr/share fallback when unset).
+// Bundled tree (ravel-portable's Mesa, forRavelOnly): set for Ravel and its helpers only
+// (config/HostEnvironment.h gives host programs their own values back). The Vulkan loader gets
+// exactly the bundled ICDs and no implicit layers: the host's ICDs and layers (radv in
+// /usr/lib, MangoHud, OBS, Steam's overlay) are built against the host's C library and must not be
+// loaded into a Nix process.
 void use_gl_driver_tree(QString const& root, bool forRavelOnly)
 {
     auto put = [forRavelOnly](char const* name, QByteArray const& value) {
@@ -1087,7 +1091,8 @@ void use_gl_driver_tree(QString const& root, bool forRavelOnly)
         else
             qputenv(name, value);
     };
-    if (QDir(root + QStringLiteral("/share/vulkan/icd.d")).exists()) {
+    QString const icdDir = root + QStringLiteral("/share/vulkan/icd.d");
+    if (!forRavelOnly && QDir(icdDir).exists()) {
         QString xdg = qEnvironmentVariable("XDG_DATA_DIRS");
         if (xdg.trimmed().isEmpty())
             xdg = QStringLiteral("/usr/local/share:/usr/share");
@@ -1097,6 +1102,18 @@ void use_gl_driver_tree(QString const& root, bool forRavelOnly)
             put("XDG_DATA_DIRS", parts.join(QLatin1Char(':')).toUtf8());
         }
     }
+    if (forRavelOnly && qEnvironmentVariableIsEmpty("VK_DRIVER_FILES") && qEnvironmentVariableIsEmpty("VK_ICD_FILENAMES")) {
+        QStringList icds;
+        for (QString const& name : QDir(icdDir).entryList({ QStringLiteral("*.json") }, QDir::Files, QDir::Name))
+            icds.append(icdDir + QLatin1Char('/') + name);
+        if (!icds.isEmpty()) {
+            QByteArray const files = icds.join(QLatin1Char(':')).toUtf8();
+            put("VK_DRIVER_FILES", files);
+            put("VK_ICD_FILENAMES", files); // the name Vulkan loaders before 1.3.207 read
+        }
+    }
+    if (forRavelOnly && qEnvironmentVariableIsEmpty("VK_LOADER_LAYERS_DISABLE"))
+        put("VK_LOADER_LAYERS_DISABLE", "~implicit~");
     auto setIfUnset = [&put](char const* name, QString const& dir) {
         if (QDir(dir).exists() && qEnvironmentVariableIsEmpty(name))
             put(name, dir.toUtf8());
@@ -1114,12 +1131,16 @@ void use_gl_driver_tree(QString const& root, bool forRavelOnly)
 
 // NixOS links its drivers at /run/opengl-driver: use them exactly as before. Every other distro has
 // nothing there, and a Nix-built libglvnd/Vulkan loader can't load the host's own drivers (they need
-// the host's glibc and libstdc++), so Qt got no OpenGL context and aborted. There, use the Mesa the
-// package ships (RAVEL_FALLBACK_GL_DRIVER_DIR): software rendering (llvmpipe/lavapipe) everywhere, and
-// the Mesa GPU drivers (Intel, AMD, nouveau, virtio) talk to the kernel directly. If the user has
-// already pointed libglvnd somewhere, leave it alone.
+// the host's glibc and libstdc++), so Qt got no OpenGL context and aborted. There:
+// - ravel-portable's wrapper names Nix's Mesa in RAVEL_FALLBACK_GL_DRIVER_DIR (read here, then
+//   removed from the environment): software rendering (llvmpipe/lavapipe) everywhere, and the Mesa
+//   GPU drivers (Intel, AMD, nouveau, virtio) talk to the kernel directly;
+// - plain .#ravel (lean: what NixOS and RunicOS install) has none, and main() falls back to Qt
+//   Quick's software renderer with a notice.
+// If the user has already pointed libglvnd somewhere (nixGL), leave it alone.
 void apply_gl_driver_env()
 {
+    QString const bundled = QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_FALLBACK_GL_DRIVER_DIR"));
     QString const system = QStringLiteral("/run/opengl-driver");
     if (QDir(system).exists()) {
         use_gl_driver_tree(system, false);
@@ -1127,18 +1148,22 @@ void apply_gl_driver_env()
         g_glDriverRoot = system;
         return;
     }
-#if defined(RAVEL_FALLBACK_GL_DRIVER_DIR)
-    QString const bundled = QString::fromUtf8(RAVEL_FALLBACK_GL_DRIVER_DIR);
-    if (!QDir(bundled + QStringLiteral("/share/glvnd/egl_vendor.d")).exists())
-        return;
     if (!qEnvironmentVariableIsEmpty("__EGL_VENDOR_LIBRARY_DIRS") || !qEnvironmentVariableIsEmpty("__EGL_VENDOR_LIBRARY_FILENAMES")) {
         g_glDriverSource = QStringLiteral("user (__EGL_VENDOR_LIBRARY_DIRS/FILENAMES)");
         return;
     }
+    if (bundled.isEmpty() || !QDir(bundled + QStringLiteral("/share/glvnd/egl_vendor.d")).exists())
+        return;
     use_gl_driver_tree(bundled, true);
     g_glDriverSource = QStringLiteral("bundled");
     g_glDriverRoot = bundled;
-#endif
+}
+
+// NVIDIA's proprietary driver is loaded (its kernel module is). Nix's Mesa can't drive that GPU,
+// and the host's libGL from NVIDIA needs the host's C library, so off NixOS Ravel draws with the CPU.
+bool nvidia_proprietary_driver_loaded()
+{
+    return QFileInfo::exists(QStringLiteral("/proc/driver/nvidia"));
 }
 
 // When launched directly outside `nix develop` (e.g. `./build/shell/ravel-shell --peek`),
@@ -1944,13 +1969,20 @@ int main(int argc, char* argv[])
     app.setFont(defaultFont);
 
     // RAV-58 bug 1: with no usable OpenGL driver Qt Quick used to abort ("Failed to create RHI").
-    // Off NixOS (where the drivers are Ravel's own Mesa, or none), try one OpenGL context first; if
-    // there is none, say so in one line and draw with Qt Quick's software renderer, which every
-    // QML component already supports (the offscreen gates run on it). NixOS's /run/opengl-driver
-    // path skips the probe, so it starts exactly as before.
+    // Off NixOS (where the drivers are ravel-portable's Mesa, the user's own, or none), try one
+    // OpenGL context first; if there is none, say so in one line and draw with Qt Quick's software
+    // renderer, which every QML component already supports (the offscreen gates run on it).
+    // NixOS's /run/opengl-driver path skips the probe, so it starts exactly as before.
     QString const qpaPlatform = QGuiApplication::platformName();
-    bool const glProbeApplies = g_glDriverSource != QStringLiteral("system")
-        && !qpaPlatform.startsWith(QStringLiteral("offscreen")) && qpaPlatform != QStringLiteral("minimal")
+    bool const onScreen = !qpaPlatform.startsWith(QStringLiteral("offscreen")) && qpaPlatform != QStringLiteral("minimal");
+    bool const offNixOsDrivers = g_glDriverSource != QStringLiteral("system");
+    bool const nvidiaUnusable = offNixOsDrivers && onScreen && nvidia_proprietary_driver_loaded()
+        && !g_glDriverSource.startsWith(QStringLiteral("user"));
+    if (nvidiaUnusable) {
+        std::cerr << "ravel-shell: NVIDIA's own driver can't be loaded by the Nix package; Ravel draws with "
+                     "the CPU. Use nixGL or a distro package for GPU drawing.\n";
+    }
+    bool const glProbeApplies = offNixOsDrivers && onScreen
         && QQuickWindow::graphicsApi() == QSGRendererInterface::OpenGL
         && !Ravel::is_software_scene_graph_requested();
     if (glProbeApplies) {
@@ -1960,7 +1992,13 @@ int main(int argc, char* argv[])
             std::cerr << "ravel-shell: no OpenGL driver could be loaded (graphics drivers: "
                       << g_glDriverSource.toStdString()
                       << (g_glDriverRoot.isEmpty() ? std::string() : " " + g_glDriverRoot.toStdString())
-                      << "), so Ravel draws in software: pages work, but scrolling and effects are slower.\n";
+                      << "), so Ravel draws in software: pages work, but scrolling and effects are slower.";
+            if (g_glDriverSource == QStringLiteral("none") && !nvidiaUnusable) {
+                std::cerr << " This package uses the system's graphics drivers only on NixOS; on other "
+                             "distros install ravel-portable (from the same flake) or start Ravel through "
+                             "nixGL for GPU drawing.";
+            }
+            std::cerr << '\n';
         }
     }
 
@@ -2073,6 +2111,8 @@ int main(int argc, char* argv[])
                 if (!g_glDriverRoot.isEmpty())
                     std::cout << " (" << g_glDriverRoot.toStdString() << ")";
                 std::cout << '\n';
+                if (nvidiaUnusable)
+                    std::cout << "Graphics note: NVIDIA's own driver can't be loaded by the Nix package; drawing with the CPU\n";
                 std::cout << "Qt Quick renderer: "
                           << (Ravel::is_software_scene_graph_requested() ? "software" : "OpenGL")
                           << '\n';

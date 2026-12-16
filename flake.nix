@@ -412,16 +412,6 @@ EOF
             ];
           };
 
-          # RAV-58 bug 1: Mesa from this nixpkgs, which ravel-shell uses when the machine has no
-          # /run/opengl-driver. NixOS links its own drivers there and keeps using them; on Ubuntu,
-          # Fedora, Arch, ... a Nix-built libglvnd can't load the host's Mesa or NVIDIA libraries
-          # (they need the host's glibc), so without this Qt found no OpenGL driver and aborted.
-          # It is the same package NixOS puts at /run/opengl-driver by default (llvmpipe and
-          # lavapipe, plus the Intel, AMD, nouveau and virtio GPU drivers, which only need the
-          # kernel), so it renders everywhere, and on Intel/AMD GPUs with acceleration. It is
-          # cached by cache.nixos.org, so it adds download size but no build time.
-          glFallbackDrivers = pkgs.mesa;
-
           ravelShell = pkgs.stdenv.mkDerivation {
             pname = "ravel-shell";
             version = ravelVersion;
@@ -463,19 +453,7 @@ EOF
               (pkgs.lib.cmakeFeature "RAVEL_BUILT_WITH" "Nix")
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_REV" ladybirdPin.rev)
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_DATE" ladybirdPin.commit_date)
-              # RAV-58 bug 1: the drivers to use where there is no /run/opengl-driver (every distro
-              # but NixOS). See glFallbackDrivers.
-              (pkgs.lib.cmakeFeature "RAVEL_FALLBACK_GL_DRIVER_DIR" "${glFallbackDrivers}")
             ];
-
-            # The shell names the fallback Mesa in a plain C string, so Nix keeps it in the closure.
-            # Fail here rather than ship a package that aborts on Ubuntu/Fedora/Arch again.
-            postInstall = ''
-              if ! grep -qaF "${glFallbackDrivers}" "$out/bin/ravel-shell"; then
-                echo "error: ravel-shell does not reference ${glFallbackDrivers}" >&2
-                exit 1
-              fi
-            '';
 
             preConfigure = ''
               export PKG_CONFIG_PATH="${pkgs.angle}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -631,6 +609,36 @@ EOF
               mainProgram = "ravel-shell";
             };
           };
+
+          # RAV-58 bug 1: Ravel for Ubuntu, Fedora, Arch and other distros that aren't NixOS. A
+          # Nix-built libglvnd only finds drivers in /run/opengl-driver, which only NixOS has, and it
+          # can't load the host's Mesa or NVIDIA libraries (they need the host's glibc). This wrapper
+          # names Mesa from this nixpkgs in RAVEL_FALLBACK_GL_DRIVER_DIR, which ravel-shell uses only
+          # when /run/opengl-driver is missing: llvmpipe/lavapipe everywhere, and the Intel, AMD,
+          # nouveau and virtio GPU drivers, which only need the kernel. Mesa and its LLVM add about
+          # 820 MiB, so plain `ravel` (NixOS, RunicOS, the Home Manager module) leaves it out; there,
+          # off NixOS, Ravel draws in software and says how to get GPU drawing.
+          ravel-portable = pkgs.symlinkJoin {
+            name = "ravel-portable-${ravelVersion}";
+            paths = [ ravel ];
+            nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+            postBuild = ''
+              rm "$out/bin/ravel-shell"
+              # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
+              makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+                --set-default RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
+              if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell"; then
+                echo "error: the ravel-portable wrapper does not name ${pkgs.mesa}" >&2
+                exit 1
+              fi
+            '';
+            passthru = ravel.passthru // {
+              glDrivers = pkgs.mesa;
+            };
+            meta = ravel.meta // {
+              description = ravel.meta.description + ", for distros other than NixOS (ships Mesa)";
+            };
+          };
         in
         {
           ladybird-engine = ladybirdEngine;
@@ -638,7 +646,8 @@ EOF
           ravel-shell = ravelShell;
           ravel-tests = ravelTests;
           ravel-rust = ravelRust;
-          inherit ravel;
+          inherit ravel ravel-portable;
+          # NixOS and RunicOS install `ravel`; other distros want `ravel-portable` (README).
           default = ravel;
         }
       );
