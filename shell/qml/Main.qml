@@ -898,6 +898,7 @@ Window {
             webCanvas.webContextMenuPopup.closeInternally()
         TabLifecycleManager.thawAllAndShutdown()
         DownloadsManager.detachFromWebApplication()
+        DownloadGuard.detachFromWebApplication()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
         if (root.sessionPersistenceEnabled) {
@@ -914,6 +915,7 @@ Window {
     Component.onDestruction: {
         TabLifecycleManager.thawAllAndShutdown()
         DownloadsManager.detachFromWebApplication()
+        DownloadGuard.detachFromWebApplication()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
     }
@@ -936,6 +938,9 @@ Window {
         }
         tabManager.bindToWebApplication()
         DownloadsManager.attachToWebApplication()
+        DownloadGuard.tabManager = tabManager
+        DownloadGuard.sitePrefsStore = sitePrefsStore
+        DownloadGuard.attachToWebApplication()
         HistoryStore.bindTabManager(tabManager)
         BoostsManager.bindTabManager(tabManager)
         VimHintController.bindTabManager(tabManager)

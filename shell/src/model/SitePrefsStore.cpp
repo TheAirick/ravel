@@ -521,6 +521,28 @@ void SitePrefsStore::setSitePref(QString const& siteKey, QString const& key, QVa
     }
 }
 
+void SitePrefsStore::removeSitePref(QString const& siteKey, QString const& key)
+{
+    QString const normSite = siteKey.trimmed().toLower();
+    auto it = m_sitePrefs.find(normSite);
+    if (it == m_sitePrefs.end() || !it.value().contains(key))
+        return;
+    it.value().remove(key);
+    if (it.value().isEmpty())
+        m_sitePrefs.erase(it);
+    emit prefsChanged();
+    if (m_persistenceEnabled) {
+        m_dirty = true;
+        m_saveTimer.start();
+    }
+}
+
+QStringList SitePrefsStore::sitePrefKeys(QString const& siteKey) const
+{
+    auto it = m_sitePrefs.constFind(siteKey.trimmed().toLower());
+    return it == m_sitePrefs.constEnd() ? QStringList() : it.value().keys();
+}
+
 double SitePrefsStore::zoomForUrl(QString const& rawUrl) const
 {
     QString const hostKey = canonicalSiteKey(rawUrl);

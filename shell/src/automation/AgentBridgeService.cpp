@@ -6,6 +6,7 @@
 #include "engine/EmbeddedMetadata.h"
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "model/DownloadGuard.h"
 #include "model/TabManager.h"
 
 #include <QBuffer>
@@ -1752,6 +1753,22 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
     if (!callback)
         return;
 
+    // RAV-57 M6: a result about one tab says how many downloads its page tried after the first
+    // one; an agent tab saves at most one download per page, and never asks the user.
+    CompletionCallback inner = std::move(callback);
+    callback = [inner = std::move(inner)](QJsonObject const& res) {
+        QJsonValue const tabId = res.value(QStringLiteral("tab_id"));
+        if (tabId.isDouble()) {
+            if (int const blocked = DownloadGuard::instance()->downloadsBlockedForTab(tabId.toInt()); blocked > 0) {
+                QJsonObject withBlocked = res;
+                withBlocked.insert(QStringLiteral("downloads_blocked"), blocked);
+                inner(withBlocked);
+                return;
+            }
+        }
+        inner(res);
+    };
+
     // RAV-49: every command gets a deadline tied to the time the client waits for it
     // (AutomationServer gives up after clientTimeoutMsFor()). Work parked on a DNS lookup
     // answers before then, and a parked command never starts after parkUntil.
@@ -2038,6 +2055,9 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         item.insert(QStringLiteral("agent_paused"), tab.agentPaused || tab.agentTakenOver);
         item.insert(QStringLiteral("lifecycle_state"), lifecycleStateToString(tab.lifecycleState));
         item.insert(QStringLiteral("logins"), cfg->spaceLoginsMode(tab.workspaceId, wsName));
+        // RAV-57 M6: downloads the tab's page tried after its first one (never saved).
+        if (int const blocked = DownloadGuard::instance()->downloadsBlockedForTab(tab.id); blocked > 0)
+            item.insert(QStringLiteral("downloads_blocked"), blocked);
         tabsArr.append(item);
     }
 

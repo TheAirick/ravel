@@ -466,6 +466,13 @@ ErrorOr<LexicalPath> RavelWebApplication::default_path_for_downloaded_file(ByteS
 {
     if (m_auth_read_download_guard && m_auth_read_download_guard(file))
         return Error::from_errno(ECANCELED);
+    if (m_download_gate) {
+        auto answer = m_download_gate(file);
+        if (answer.kind == DownloadGateAnswer::Kind::Cancel)
+            return Error::from_errno(ECANCELED);
+        if (answer.kind == DownloadGateAnswer::Kind::Hold && !answer.hold_path.is_empty())
+            return LexicalPath(move(answer.hold_path));
+    }
     if (m_download_path_resolver) {
         auto resolved = m_download_path_resolver(file);
         if (!resolved.is_empty())

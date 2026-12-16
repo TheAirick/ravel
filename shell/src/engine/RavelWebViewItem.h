@@ -425,6 +425,8 @@ signals:
     void activateRequested();
     void closeRequested();
     void navigationStarted();
+    // RAV-57 M6: the user clicked or pressed a key in this view (DownloadGuard's gesture signal).
+    void userGesture();
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
     void contextMenuRequested(QVariantMap context);

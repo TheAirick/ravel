@@ -1,5 +1,7 @@
 #include "model/DownloadsManager.h"
 
+#include "model/DownloadGate.h"
+
 #include "engine/RavelWebApplication.h"
 #include "engine/StringUtils.h"
 
@@ -512,6 +514,10 @@ void DownloadsManager::syncFromNativeDownload(
     QString const& error,
     qint64 startedAtMs)
 {
+    // RAV-57 M6: a download the multiple-downloads gate holds never shows in the list (it
+    // fails at once and is fetched again if the user allows it).
+    if (DownloadGate::isHoldPath(destinationPath))
+        return;
     QString const cleanDest = destinationPath.isEmpty() ? QString() : QDir::cleanPath(destinationPath);
     if (!cleanDest.isEmpty()) {
         if (state == QStringLiteral("downloading"))

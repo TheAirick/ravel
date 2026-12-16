@@ -59,6 +59,22 @@ public:
     {
         m_auth_read_download_guard = move(guard);
     }
+    // RAV-57 M6: the multiple-downloads gate. Asked before the path resolver: Proceed (resolve
+    // as usual), Cancel, or Hold at the path it gives (one that can't be written, so nothing
+    // reaches the disk; the gate learns the URL when the download is added and fails).
+    struct DownloadGateAnswer {
+        enum class Kind : u8 {
+            Proceed,
+            Cancel,
+            Hold,
+        };
+        Kind kind { Kind::Proceed };
+        ByteString hold_path;
+    };
+    void set_download_gate(Function<DownloadGateAnswer(ByteString const&)> gate)
+    {
+        m_download_gate = move(gate);
+    }
 
 private:
     RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
@@ -103,6 +119,7 @@ private:
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;
     Function<ByteString(ByteString const&)> m_download_path_resolver;
     Function<bool(ByteString const&)> m_auth_read_download_guard;
+    Function<DownloadGateAnswer(ByteString const&)> m_download_gate;
 };
 
 }

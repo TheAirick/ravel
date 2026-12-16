@@ -30,6 +30,21 @@ Window {
 
     readonly property bool isSettingsMode: internalPage === "settings"
     readonly property var activeWebView: webViewLoader.item
+    // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
+    readonly property var downloadPrompt: peekWin.downloadPromptFor(peekWin.activeWebView, DownloadGuard.revision)
+    readonly property bool downloadPromptVisible: Number(peekWin.downloadPrompt.count) > 0
+
+    function downloadPromptFor(view, revision): var {
+        if (!view || revision < 0)
+            return { count: 0, site: "" }
+        return { count: DownloadGuard.promptCount(view), site: DownloadGuard.promptSite(view) }
+    }
+
+    function downloadPromptMessage(site, count): string {
+        const who = String(site || "").length > 0 ? String(site) : qsTr("This page")
+        const files = Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count))
+        return qsTr("%1 wants to download multiple files").arg(who) + " \u00B7 " + files
+    }
     readonly property string currentUrl: {
         if (isSettingsMode)
             return (peekWin.tabManager && peekWin.tabManager.settingsUrlForRoute)
@@ -1047,108 +1062,48 @@ Window {
                 sourceComponent: peekWebViewComponent
             }
 
-            Rectangle {
+            PermissionPromptBar {
                 id: peekPasteConfirmBar
                 objectName: "peekPasteConfirmBar"
                 visible: Boolean(peekWin.activeWebView && peekWin.activeWebView.pasteConfirmationPending)
-                z: 25
+                compact: true
                 anchors.top: parent.top
                 anchors.topMargin: Theme.spaceSm
                 anchors.horizontalCenter: parent.horizontalCenter
-                height: 36
-                width: Math.min(parent.width - 20, peekPasteRow.implicitWidth + 20)
-                radius: Theme.radiusControl
-                color: Theme.popover
-                border.width: Theme.borderWidth
-                border.color: Theme.popoverStroke
+                iconName: "copy"
+                message: qsTr("Allow this page to read your clipboard?")
+                allowText: qsTr("Allow Paste")
+                denyText: qsTr("Deny")
+                onAllowClicked: {
+                    if (peekWin.activeWebView)
+                        peekWin.activeWebView.answerPasteConfirmation(true)
+                }
+                onDenyClicked: {
+                    if (peekWin.activeWebView)
+                        peekWin.activeWebView.answerPasteConfirmation(false)
+                }
+            }
 
-                Row {
-                    id: peekPasteRow
-                    anchors.centerIn: parent
-                    spacing: 8
-
-                    WonderIcon {
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "copy"
-                        opticalSize: 16
-                        color: Theme.iconSecondary
-                    }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Allow this page to read your clipboard?")
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall + 1
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: 24
-                        width: peekPasteAllowLabel.implicitWidth + 16
-                        radius: Theme.radiusButton
-                        color: peekPasteAllowMouse.containsMouse
-                            ? Theme.withA(Theme.workspaceAccent, 0.28)
-                            : Theme.withA(Theme.workspaceAccent, 0.18)
-                        border.width: Theme.borderWidth
-                        border.color: Theme.withA(Theme.workspaceAccent, 0.55)
-
-                        Text {
-                            id: peekPasteAllowLabel
-                            anchors.centerIn: parent
-                            text: qsTr("Allow Paste")
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall
-                            font.weight: Theme.fontWeightSemiBold
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
-
-                        MouseArea {
-                            id: peekPasteAllowMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (peekWin.activeWebView)
-                                    peekWin.activeWebView.answerPasteConfirmation(true)
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: 24
-                        width: peekPasteDenyLabel.implicitWidth + 14
-                        radius: Theme.radiusButton
-                        color: peekPasteDenyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
-                        border.width: Theme.borderWidth
-                        border.color: Theme.stroke
-
-                        Text {
-                            id: peekPasteDenyLabel
-                            anchors.centerIn: parent
-                            text: qsTr("Deny")
-                            color: Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall
-                            font.weight: Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
-
-                        MouseArea {
-                            id: peekPasteDenyMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (peekWin.activeWebView)
-                                    peekWin.activeWebView.answerPasteConfirmation(false)
-                            }
-                        }
-                    }
+            // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
+            PermissionPromptBar {
+                id: peekDownloadPromptBar
+                objectName: "peekDownloadPromptBar"
+                visible: peekWin.downloadPromptVisible
+                compact: true
+                anchors.top: parent.top
+                anchors.topMargin: Theme.spaceSm + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
+                anchors.horizontalCenter: parent.horizontalCenter
+                iconName: "download"
+                message: peekWin.downloadPromptMessage(peekWin.downloadPrompt.site, peekWin.downloadPrompt.count)
+                allowText: qsTr("Allow")
+                denyText: qsTr("Block")
+                onAllowClicked: {
+                    if (peekWin.activeWebView)
+                        DownloadGuard.answerPrompt(peekWin.activeWebView, true)
+                }
+                onDenyClicked: {
+                    if (peekWin.activeWebView)
+                        DownloadGuard.answerPrompt(peekWin.activeWebView, false)
                 }
             }
 
@@ -1187,7 +1142,7 @@ Window {
                     workspaceProfileKey: peekWin.tabManager
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
                         : "space-default"
-                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible) && usesWaylandSubsurface
+                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }
