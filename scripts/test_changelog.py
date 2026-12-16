@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changelog  # noqa: E402
@@ -234,7 +235,7 @@ class ReleaseTests(RepoCase):
         self.add("RAV-12-sleep.md", fragment_text())
         code, out, err = self.run_main("--release", "0.1.0-nightly.20261216", "--date", "2026-12-16")
         self.assertEqual(code, 0, err)
-        self.assertIn("4 entries", out)
+        self.assertIn("4 fragments", out)
         text = self.changelog.read_text()
         self.assertTrue(text.startswith(changelog.CHANGELOG_INTRO))
         header = ("## 0.1.0-nightly.20261216 · December 16, 2026 · "
@@ -314,6 +315,189 @@ class ReleaseTests(RepoCase):
 
     def test_workspace_version(self):
         self.assertEqual(changelog.workspace_version(self.root / "Cargo.toml"), "0.1.0")
+
+
+def engine_text(*bullets):
+    return "---\nkind: engine\n---\n" + "".join(f"- {b}\n" for b in bullets)
+
+
+class EngineFragmentTests(RepoCase):
+    def test_good_engine_fragment(self):
+        path = self.add("ladybird-2026-12-20.md", engine_text(
+            "Pages with large tables scroll more smoothly.",
+            "More sites that use web fonts show the right letters."))
+        frag = changelog.parse_fragment(path)
+        self.assertEqual(frag.kind, "engine")
+        self.assertEqual(frag.engine_date, dt.date(2026, 12, 20))
+        self.assertEqual(len(frag.bullets), 2)
+        self.assertEqual(frag.render(), "- Pages with large tables scroll more smoothly.\n"
+                                        "- More sites that use web fonts show the right letters.")
+
+    def test_wrapped_bullet_joins(self):
+        path = self.add("ladybird-2026-12-20.md",
+                        "---\nkind: engine\n---\n- Videos start\n  sooner on busy pages.\n")
+        self.assertEqual(changelog.parse_fragment(path).bullets, ("Videos start sooner on busy pages.",))
+
+    def assertProblem(self, name, text, needle):
+        with self.assertRaises(changelog.FragmentError) as ctx:
+            changelog.parse_fragment(self.add(name, text))
+        self.assertIn(needle, str(ctx.exception))
+
+    def test_ladybird_file_needs_engine_kind(self):
+        self.assertProblem("ladybird-2026-12-20.md", fragment_text(), "must have kind: engine")
+
+    def test_engine_kind_needs_ladybird_file(self):
+        self.assertProblem("RAV-59-nightly.md", engine_text("Faster pages."),
+                           "belongs in a ladybird-<YYYY-MM-DD>.md")
+
+    def test_bad_date_in_name(self):
+        self.assertProblem("ladybird-2026-02-30.md", engine_text("Faster pages."), "not a real date")
+        self.assertProblem("ladybird-20261220.md", engine_text("Faster pages."), "ladybird-<YYYY-MM-DD>.md")
+
+    def test_needs_bullets(self):
+        self.assertProblem("ladybird-2026-12-20.md", "---\nkind: engine\n---\n", "at least one")
+
+    def test_only_bullets(self):
+        self.assertProblem("ladybird-2026-12-20.md",
+                           "---\nkind: engine\n---\nSome intro.\n- Faster pages.\n", "only '- ' highlights")
+
+    def test_bullet_rules(self):
+        self.assertProblem("ladybird-2026-12-20.md", engine_text("No full stop"), "full stop")
+        self.assertProblem("ladybird-2026-12-20.md", engine_text("word " * 50 + "end."), "keep it to 200")
+        self.assertProblem("ladybird-2026-12-20.md", engine_text("Fixed LibWeb/CSS/Parser.cpp."), "file path")
+        self.assertProblem("ladybird-2026-12-20.md", engine_text("One. Two. Three."), "one or two sentences")
+        self.assertProblem("ladybird-2026-12-20.md", engine_text(*["Faster pages."] * 7), "keep it to 6")
+
+
+class EngineChangelogCheckTests(unittest.TestCase):
+    HEADER = "## 0.1.0-nightly.20261220 · December 20, 2026 · Ladybird engine of December 20, 2026"
+
+    def build(self, *lines):
+        return "\n".join([self.HEADER, "", *lines]) + "\n"
+
+    def test_good_engine_group(self):
+        text = self.build("### Engine: Ladybird of December 20, 2026", "", changelog.ENGINE_CREDIT, "",
+                          "- Faster pages.", "", "### New", "", "- **It works.** Really.")
+        self.assertEqual(changelog.check_changelog(text), [])
+
+    def test_engine_group_must_come_first(self):
+        text = self.build("### New", "", "- **It works.** Really.", "",
+                          "### Engine: Ladybird of December 20, 2026", "", changelog.ENGINE_CREDIT,
+                          "", "- Faster pages.")
+        self.assertTrue(any("order" in p for p in changelog.check_changelog(text)))
+
+    def test_engine_date_must_match_header(self):
+        text = self.build("### Engine: Ladybird of December 19, 2026", "", changelog.ENGINE_CREDIT,
+                          "", "- Faster pages.")
+        self.assertTrue(any("must match" in p for p in changelog.check_changelog(text)))
+
+    def test_engine_group_needs_credit_and_bullets(self):
+        problems = changelog.check_changelog(self.build("### Engine: Ladybird of December 20, 2026", ""))
+        self.assertTrue(any("credit the Ladybird team" in p for p in problems))
+        self.assertTrue(any("no highlights" in p for p in problems))
+
+    def test_engine_bullets_are_plain(self):
+        text = self.build("### Engine: Ladybird of December 20, 2026", "", changelog.ENGINE_CREDIT,
+                          "", "- Reverted a2609bc today.")
+        self.assertTrue(any("commit hash" in p for p in changelog.check_changelog(text)))
+
+    def test_group_twice(self):
+        text = self.build("### New", "", "- **A.** B.", "", "### New", "", "- **C.** D.")
+        self.assertTrue(any("appears twice" in p for p in changelog.check_changelog(text)))
+
+
+class EngineReleaseTests(RepoCase):
+    def test_engine_group_renders_first_newest_first(self):
+        (self.root / "pins" / "ladybird.json").write_text(json.dumps({"commit_date": "2026-12-20T01:00:00Z"}))
+        self.add("ladybird-2026-12-18.md", engine_text("Older highlight."))
+        self.add("ladybird-2026-12-20.md", engine_text("Newer highlight.", "Another one."))
+        self.add("RAV-5-x.md", fragment_text("fixed", "It works.", "Really."))
+        code, out, err = self.run_main("--release", "0.1.0-nightly.20261220", "--date", "2026-12-20")
+        self.assertEqual(code, 0, err)
+        text = self.changelog.read_text()
+        header = "## 0.1.0-nightly.20261220 · December 20, 2026 · Ladybird engine of December 20, 2026"
+        section = text[text.index(header):text.index(GOOD_HEADER)]
+        self.assertEqual(section, header + "\n\n### Engine: Ladybird of December 20, 2026\n\n"
+                         + changelog.ENGINE_CREDIT + "\n\n- Newer highlight.\n- Another one.\n"
+                         "- Older highlight.\n\n### Fixed\n\n- **It works.** Really.\n\n")
+        self.assertEqual(changelog.check_changelog(text), [])
+        self.assertEqual([p.name for p in self.unreleased.iterdir()], [".gitkeep"])
+
+    def test_engine_only_release(self):
+        self.add("ladybird-2026-12-12.md", engine_text("Faster pages."))
+        code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-16")
+        self.assertEqual(code, 0, err)
+        self.assertIn("### Engine: Ladybird of December 12, 2026", self.changelog.read_text())
+
+    def test_engine_notes_must_match_the_pin(self):
+        self.add("ladybird-2026-12-20.md", engine_text("Faster pages."))
+        before = self.changelog.read_text()
+        code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-20")
+        self.assertEqual(code, 1)
+        self.assertIn("uses the Ladybird engine of 2026-12-12", err)
+        self.assertEqual(self.changelog.read_text(), before)
+        self.assertTrue((self.unreleased / "ladybird-2026-12-20.md").exists())
+        code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-20",
+                                     "--engine-date", "2026-12-20")
+        self.assertEqual(code, 0, err)
+
+
+class SafeReleaseTests(RepoCase):
+    def test_older_date_refused_before_anything_is_written(self):
+        self.add("RAV-1-x.md", fragment_text())
+        before = self.changelog.read_text()
+        code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-10")
+        self.assertEqual(code, 1)
+        self.assertIn("older than the newest build", err)
+        self.assertEqual(self.changelog.read_text(), before)
+        self.assertTrue((self.unreleased / "RAV-1-x.md").exists())
+
+    def test_broken_changelog_blocks_release(self):
+        self.changelog.write_text(self.changelog.read_text() + "\n### Features\n")
+        before = self.changelog.read_text()
+        self.add("RAV-1-x.md", fragment_text())
+        code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-16")
+        self.assertEqual(code, 1)
+        self.assertIn("nothing was written", err)
+        self.assertEqual(self.changelog.read_text(), before)
+        self.assertTrue((self.unreleased / "RAV-1-x.md").exists())
+
+    def test_same_day_nightly_gets_a_build_number(self):
+        self.add("RAV-1-x.md", fragment_text())
+        code, out, err = self.run_main("--release", "nightly", "--date", "2026-12-15")
+        self.assertEqual(code, 0, err)
+        self.assertIn("0.1.0-nightly.20261215.2", out)
+        text = self.changelog.read_text()
+        self.assertLess(text.index("## 0.1.0-nightly.20261215.2 "), text.index(GOOD_HEADER))
+        self.assertEqual(changelog.check_changelog(text), [])
+
+    def test_same_version_error_says_what_to_do(self):
+        self.add("RAV-1-x.md", fragment_text())
+        code, _, err = self.run_main("--release", "0.1.0-nightly.20261215", "--date", "2026-12-15")
+        self.assertEqual(code, 1)
+        self.assertIn("--release 0.1.0-nightly.20261215.2", err)
+
+    def test_write_failure_keeps_everything(self):
+        self.add("RAV-1-x.md", fragment_text())
+        before = self.changelog.read_text()
+        with mock.patch.object(changelog.os, "replace", side_effect=OSError("disk full")):
+            code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-16")
+        self.assertEqual(code, 1)
+        self.assertIn("disk full", err)
+        self.assertEqual(self.changelog.read_text(), before)
+        self.assertTrue((self.unreleased / "RAV-1-x.md").exists())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name.startswith(".CHANGELOG")), [])
+
+    def test_stray_files_fail_check(self):
+        self.add("RAV-81-y.txt", fragment_text())
+        code, _, err = self.run_main("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("RAV-81-y.txt: fragments must be .md files", err)
+
+    def test_check_rejects_release_options(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            changelog.main(["--check", "--dry-run", "--root", str(self.root)])
+        self.assertEqual(ctx.exception.code, 2)
 
 
 class RealRepoTests(unittest.TestCase):
