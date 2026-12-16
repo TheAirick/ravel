@@ -12,12 +12,16 @@ Cache = false
 SearchName = true
 Action = "lua:RavelOpen"
 
+local function quote(text)
+  return "'" .. string.gsub(text, "'", "'\\''") .. "'"
+end
+
 local function ravel()
   local bin = os.getenv("RAVEL_BIN")
   if bin == nil or bin == "" then
     return "ravel"
   end
-  return "'" .. string.gsub(bin, "'", "'\\''") .. "'"
+  return quote(bin)
 end
 
 local MESSAGES = {
@@ -30,8 +34,14 @@ local function message(text)
   return { { Text = text, Subtext = "Ravel", Value = "" } }
 end
 
-function GetEntries()
-  local handle = io.popen(ravel() .. " --json palette list --limit 200 2>/dev/null; echo \"__RAVEL_RC=$?\"")
+-- Elephant calls this for every query (Cache = false) and then fuzzy-matches the entries itself,
+-- so Ravel searches all tabs, not only the 200 most recent ones.
+function GetEntries(query)
+  local q = ""
+  if type(query) == "string" and query ~= "" then
+    q = " --query " .. quote(query)
+  end
+  local handle = io.popen(ravel() .. " --json palette list --limit 200" .. q .. " 2>/dev/null; echo \"__RAVEL_RC=$?\"")
   if handle == nil then
     return message("Ravel couldn't list tabs.")
   end
