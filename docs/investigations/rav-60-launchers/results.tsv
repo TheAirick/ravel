@@ -1,0 +1,313 @@
+row	launcher	check	status	ms	detail
+ravel	-	cli-speed	PASS	9	ravel palette list --dmenu --limit 200 with 517 tabs: median 9 ms, max 9 ms
+ravel	-	sandboxed-exec	PASS		palette exec of a Sandboxed tab is refused
+arch	fuzzel	connect	PASS		connect wrote the recipe; a second connect changed nothing
+arch	fuzzel	list	PASS	61	216 items incl. fixture tabs and the Workbench Space
+arch	fuzzel	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+arch	fuzzel	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+arch	fuzzel	switch	PASS		picked 'quokka', Ravel's active tab is tab:2
+arch	fuzzel	space	PASS		picked the Workbench Space; Ravel switched to it
+arch	fuzzel	speed	PASS	58	list of 200 (of 500 tabs) reached the launcher: median 58 ms over 5 runs
+arch	wofi	connect	PASS		connect wrote the recipe; a second connect changed nothing
+arch	wofi	list	PASS	57	216 items incl. fixture tabs and the Workbench Space
+arch	wofi	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+arch	wofi	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+arch	wofi	switch	PASS		picked 'narwhal', Ravel's active tab is tab:3
+arch	wofi	space	PASS		picked the Workbench Space; Ravel switched to it
+arch	wofi	speed	PASS	58	list of 200 (of 500 tabs) reached the launcher: median 58 ms over 5 runs
+arch	tofi	available	SKIP		tofi isn't packaged for Arch Linux
+arch	bemenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+arch	bemenu	list	PASS	60	216 items incl. fixture tabs and the Workbench Space
+arch	bemenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+arch	bemenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+arch	bemenu	switch	PASS		picked 'axolotl', Ravel's active tab is tab:4
+arch	bemenu	space	PASS		picked the Workbench Space; Ravel switched to it
+arch	bemenu	speed	PASS	59	list of 200 (of 500 tabs) reached the launcher: median 59 ms over 5 runs
+arch	rofi-script	connect	PASS		connect wrote the recipe; a second connect changed nothing
+arch	rofi-script	list	PASS	217	216 items incl. fixture tabs and the Workbench Space
+arch	rofi-script	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+arch	rofi-script	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+arch	rofi-script	switch	PASS		picked 'pangolin', Ravel's active tab is tab:5
+arch	rofi-script	space	PASS		picked the Workbench Space; Ravel switched to it
+arch	rofi-script	speed	PASS	158	list of 200 (of 500 tabs) reached the launcher: median 158 ms over 5 runs
+arch	rofi-dmenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+arch	rofi-dmenu	list	PASS	59	216 items incl. fixture tabs and the Workbench Space
+arch	rofi-dmenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+arch	rofi-dmenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+arch	rofi-dmenu	switch	PASS		picked 'okapi', Ravel's active tab is tab:6
+arch	rofi-dmenu	space	PASS		picked the Workbench Space; Ravel switched to it
+arch	rofi-dmenu	speed	PASS	59	list of 200 (of 500 tabs) reached the launcher: median 59 ms over 5 runs
+arch	krunner	connect	PASS		connect wrote the recipe; a second connect changed nothing
+arch	krunner	list	PASS	233	Match('Fixture') -> 40 matches (D-Bus activation from the .service file)
+arch	krunner	clean	PASS		hostile match text: ['EvilNull[31mRedReversedBell hostile-tab']
+arch	krunner	hidden	PASS		Match on the Sandboxed tabs' titles finds nothing
+arch	krunner	switch	PASS		Run(tab:7)
+arch	krunner	space	PASS		Run(space:work)
+arch	krunner	speed	PASS	92	Match over D-Bus with 500 tabs: median 92 ms over 4
+arch	ulauncher	available	SKIP		ulauncher isn't packaged for Arch Linux
+fedora	fuzzel	connect	PASS		connect wrote the recipe; a second connect changed nothing
+fedora	fuzzel	list	PASS	40	216 items incl. fixture tabs and the Workbench Space
+fedora	fuzzel	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+fedora	fuzzel	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+fedora	fuzzel	switch	PASS		picked 'capybara', Ravel's active tab is tab:8
+fedora	fuzzel	space	PASS		picked the Workbench Space; Ravel switched to it
+fedora	fuzzel	speed	PASS	40	list of 200 (of 500 tabs) reached the launcher: median 40 ms over 5 runs
+fedora	wofi	connect	PASS		connect wrote the recipe; a second connect changed nothing
+fedora	wofi	list	PASS	41	216 items incl. fixture tabs and the Workbench Space
+fedora	wofi	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+fedora	wofi	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+fedora	wofi	switch	PASS		picked 'ibex', Ravel's active tab is tab:9
+fedora	wofi	space	PASS		picked the Workbench Space; Ravel switched to it
+fedora	wofi	speed	PASS	40	list of 200 (of 500 tabs) reached the launcher: median 40 ms over 5 runs
+fedora	tofi	available	SKIP		tofi isn't packaged for Fedora Linux 45 (Container Image)
+fedora	bemenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+fedora	bemenu	list	PASS	39	216 items incl. fixture tabs and the Workbench Space
+fedora	bemenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+fedora	bemenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+fedora	bemenu	switch	PASS		picked 'kakapo', Ravel's active tab is tab:10
+fedora	bemenu	space	PASS		picked the Workbench Space; Ravel switched to it
+fedora	bemenu	speed	PASS	40	list of 200 (of 500 tabs) reached the launcher: median 40 ms over 5 runs
+fedora	rofi-script	connect	PASS		connect wrote the recipe; a second connect changed nothing
+fedora	rofi-script	list	PASS	194	216 items incl. fixture tabs and the Workbench Space
+fedora	rofi-script	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+fedora	rofi-script	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+fedora	rofi-script	switch	PASS		picked 'jerboa', Ravel's active tab is tab:11
+fedora	rofi-script	space	PASS		picked the Workbench Space; Ravel switched to it
+fedora	rofi-script	speed	PASS	150	list of 200 (of 500 tabs) reached the launcher: median 150 ms over 5 runs
+fedora	rofi-dmenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+fedora	rofi-dmenu	list	PASS	40	216 items incl. fixture tabs and the Workbench Space
+fedora	rofi-dmenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+fedora	rofi-dmenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+fedora	rofi-dmenu	switch	PASS		picked 'tapir', Ravel's active tab is tab:12
+fedora	rofi-dmenu	space	PASS		picked the Workbench Space; Ravel switched to it
+fedora	rofi-dmenu	speed	PASS	40	list of 200 (of 500 tabs) reached the launcher: median 40 ms over 5 runs
+fedora	krunner	connect	PASS		connect wrote the recipe; a second connect changed nothing
+fedora	krunner	list	PASS	221	Match('Fixture') -> 40 matches (D-Bus activation from the .service file)
+fedora	krunner	clean	PASS		hostile match text: ['EvilNull[31mRedReversedBell hostile-tab']
+fedora	krunner	hidden	PASS		Match on the Sandboxed tabs' titles finds nothing
+fedora	krunner	switch	PASS		Run(tab:13)
+fedora	krunner	space	PASS		Run(space:work)
+fedora	krunner	speed	PASS	95	Match over D-Bus with 500 tabs: median 95 ms over 4
+fedora	ulauncher	connect	PASS		connect wrote the recipe; a second connect changed nothing
+fedora	ulauncher	list	PASS	8	'rt ' -> 12 result items (Ulauncher shows up to 12)
+fedora	ulauncher	clean	PASS		hostile result: ['EvilNull[31mRedReversedBell hostile-tab']
+fedora	ulauncher	hidden	PASS		no Sandboxed results
+fedora	ulauncher	switch	PASS		Enter on 'fossa'
+fedora	ulauncher	space	PASS		Enter on the Workbench Space
+fedora	ulauncher	speed	PASS	8	query listener with 500 tabs: median 8 ms
+ubuntu	fuzzel	connect	PASS		connect wrote the recipe; a second connect changed nothing
+ubuntu	fuzzel	list	PASS	34	216 items incl. fixture tabs and the Workbench Space
+ubuntu	fuzzel	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+ubuntu	fuzzel	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+ubuntu	fuzzel	switch	PASS		picked 'gharial', Ravel's active tab is tab:15
+ubuntu	fuzzel	space	PASS		picked the Workbench Space; Ravel switched to it
+ubuntu	fuzzel	speed	PASS	34	list of 200 (of 500 tabs) reached the launcher: median 34 ms over 5 runs
+ubuntu	wofi	connect	PASS		connect wrote the recipe; a second connect changed nothing
+ubuntu	wofi	list	PASS	34	216 items incl. fixture tabs and the Workbench Space
+ubuntu	wofi	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+ubuntu	wofi	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+ubuntu	wofi	switch	PASS		picked 'hoatzin', Ravel's active tab is tab:16
+ubuntu	wofi	space	PASS		picked the Workbench Space; Ravel switched to it
+ubuntu	wofi	speed	PASS	34	list of 200 (of 500 tabs) reached the launcher: median 34 ms over 5 runs
+ubuntu	tofi	connect	PASS		connect wrote the recipe; a second connect changed nothing
+ubuntu	tofi	list	PASS	33	216 items incl. fixture tabs and the Workbench Space
+ubuntu	tofi	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+ubuntu	tofi	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+ubuntu	tofi	switch	PASS		picked 'kinkajou', Ravel's active tab is tab:17
+ubuntu	tofi	space	PASS		picked the Workbench Space; Ravel switched to it
+ubuntu	tofi	speed	PASS	33	list of 200 (of 500 tabs) reached the launcher: median 33 ms over 5 runs
+ubuntu	bemenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+ubuntu	bemenu	list	PASS	33	216 items incl. fixture tabs and the Workbench Space
+ubuntu	bemenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+ubuntu	bemenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+ubuntu	bemenu	switch	PASS		picked 'liger', Ravel's active tab is tab:18
+ubuntu	bemenu	space	PASS		picked the Workbench Space; Ravel switched to it
+ubuntu	bemenu	speed	PASS	34	list of 200 (of 500 tabs) reached the launcher: median 34 ms over 5 runs
+ubuntu	rofi-script	connect	PASS		connect wrote the recipe; a second connect changed nothing
+ubuntu	rofi-script	list	PASS	228	216 items incl. fixture tabs and the Workbench Space
+ubuntu	rofi-script	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+ubuntu	rofi-script	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+ubuntu	rofi-script	switch	PASS		picked 'manatee', Ravel's active tab is tab:19
+ubuntu	rofi-script	space	PASS		picked the Workbench Space; Ravel switched to it
+ubuntu	rofi-script	speed	PASS	136	list of 200 (of 500 tabs) reached the launcher: median 136 ms over 5 runs
+ubuntu	rofi-dmenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+ubuntu	rofi-dmenu	list	PASS	33	216 items incl. fixture tabs and the Workbench Space
+ubuntu	rofi-dmenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+ubuntu	rofi-dmenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+ubuntu	rofi-dmenu	switch	PASS		picked 'numbat', Ravel's active tab is tab:20
+ubuntu	rofi-dmenu	space	PASS		picked the Workbench Space; Ravel switched to it
+ubuntu	rofi-dmenu	speed	PASS	34	list of 200 (of 500 tabs) reached the launcher: median 34 ms over 5 runs
+ubuntu	krunner	connect	PASS		connect wrote the recipe; a second connect changed nothing
+ubuntu	krunner	list	PASS	179	Match('Fixture') -> 40 matches (D-Bus activation from the .service file)
+ubuntu	krunner	clean	PASS		hostile match text: ['EvilNull[31mRedReversedBell hostile-tab']
+ubuntu	krunner	hidden	PASS		Match on the Sandboxed tabs' titles finds nothing
+ubuntu	krunner	switch	PASS		Run(tab:21)
+ubuntu	krunner	space	PASS		Run(space:work)
+ubuntu	krunner	speed	PASS	85	Match over D-Bus with 500 tabs: median 85 ms over 4
+ubuntu	ulauncher	available	SKIP		ulauncher isn't packaged for Ubuntu 24.04.5 LTS
+nixpkgs	fuzzel	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	fuzzel	list	PASS	33	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	fuzzel	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	fuzzel	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	fuzzel	switch	PASS		picked 'potoroo', Ravel's active tab is tab:22
+nixpkgs	fuzzel	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	fuzzel	speed	PASS	32	list of 200 (of 500 tabs) reached the launcher: median 32 ms over 5 runs
+nixpkgs	wofi	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	wofi	list	PASS	32	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	wofi	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	wofi	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	wofi	switch	PASS		picked 'quoll', Ravel's active tab is tab:23
+nixpkgs	wofi	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	wofi	speed	PASS	32	list of 200 (of 500 tabs) reached the launcher: median 32 ms over 5 runs
+nixpkgs	tofi	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	tofi	list	PASS	32	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	tofi	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	tofi	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	tofi	switch	PASS		picked 'saiga', Ravel's active tab is tab:24
+nixpkgs	tofi	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	tofi	speed	PASS	32	list of 200 (of 500 tabs) reached the launcher: median 32 ms over 5 runs
+nixpkgs	bemenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	bemenu	list	PASS	32	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	bemenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	bemenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	bemenu	switch	PASS		picked 'takin', Ravel's active tab is tab:25
+nixpkgs	bemenu	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	bemenu	speed	PASS	32	list of 200 (of 500 tabs) reached the launcher: median 32 ms over 5 runs
+nixpkgs	rofi-script	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	rofi-script	list	PASS	138	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	rofi-script	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	rofi-script	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	rofi-script	switch	PASS		picked 'uakari', Ravel's active tab is tab:26
+nixpkgs	rofi-script	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	rofi-script	speed	PASS	46	list of 200 (of 500 tabs) reached the launcher: median 46 ms over 5 runs
+nixpkgs	rofi-dmenu	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	rofi-dmenu	list	PASS	32	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	rofi-dmenu	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	rofi-dmenu	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	rofi-dmenu	switch	PASS		picked 'vaquita', Ravel's active tab is tab:27
+nixpkgs	rofi-dmenu	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	rofi-dmenu	speed	PASS	33	list of 200 (of 500 tabs) reached the launcher: median 33 ms over 5 runs
+nixpkgs	krunner	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	krunner	list	PASS	168	Match('Fixture') -> 40 matches (D-Bus activation from the .service file)
+nixpkgs	krunner	clean	PASS		hostile match text: ['EvilNull[31mRedReversedBell hostile-tab']
+nixpkgs	krunner	hidden	PASS		Match on the Sandboxed tabs' titles finds nothing
+nixpkgs	krunner	switch	PASS		Run(tab:28)
+nixpkgs	krunner	space	PASS		Run(space:work)
+nixpkgs	krunner	speed	PASS	12	Match over D-Bus with 500 tabs: median 12 ms over 4
+nixpkgs	ulauncher	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	ulauncher	list	PASS	8	'rt ' -> 12 result items (Ulauncher shows up to 12)
+nixpkgs	ulauncher	clean	PASS		hostile result: ['EvilNull[31mRedReversedBell hostile-tab']
+nixpkgs	ulauncher	hidden	PASS		no Sandboxed results
+nixpkgs	ulauncher	switch	PASS		Enter on 'yapok'
+nixpkgs	ulauncher	space	PASS		Enter on the Workbench Space
+nixpkgs	ulauncher	speed	PASS	8	query listener with 500 tabs: median 8 ms
+nixpkgs	walker	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	walker	list	PASS	67	200 entries from the Elephant menu
+nixpkgs	walker	clean	PASS		hostile title arrives as 'EvilNull[31mRedReversedBell hostile-tab'
+nixpkgs	walker	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	walker	switch	PASS		activated 'zorilla'
+nixpkgs	walker	space	PASS		activated the Workbench Space
+nixpkgs	walker	speed	PASS	66	elephant query (menu runs ravel, 200 of 500 tabs): median 66 ms over 4
+nixpkgs	vicinae	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	vicinae	list	PASS	31	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	vicinae	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	vicinae	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	vicinae	switch	PASS		picked 'bilby', Ravel's active tab is tab:31
+nixpkgs	vicinae	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	vicinae	speed	PASS	32	list of 200 (of 500 tabs) reached the launcher: median 32 ms over 5 runs
+nixpkgs	anyrun	connect	PASS		connect wrote the recipe; a second connect changed nothing
+nixpkgs	anyrun	list	PASS	32	216 items incl. fixture tabs and the Workbench Space
+nixpkgs	anyrun	clean	PASS		hostile title arrives as 'tab  EvilNull[31mRedReversedBell hostile-tab — hostile.fixture.invalid'
+nixpkgs	anyrun	hidden	PASS		no Sandboxed Space or private-window tab or Space listed
+nixpkgs	anyrun	switch	PASS		picked 'cassowary', Ravel's active tab is tab:32
+nixpkgs	anyrun	space	PASS		picked the Workbench Space; Ravel switched to it
+nixpkgs	anyrun	speed	PASS	32	list of 200 (of 500 tabs) reached the launcher: median 32 ms over 5 runs
+arch	fuzzel	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+arch	wofi	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+arch	bemenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+arch	rofi-script	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+arch	rofi-dmenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+arch	krunner	switch-off	PASS		Match returns: ['Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.']
+fedora	fuzzel	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+fedora	wofi	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+fedora	bemenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+fedora	rofi-script	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+fedora	rofi-dmenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+fedora	krunner	switch-off	PASS		Match returns: ['Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.']
+fedora	ulauncher	switch-off	PASS		result: ['Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.']
+ubuntu	fuzzel	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+ubuntu	wofi	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+ubuntu	tofi	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+ubuntu	bemenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+ubuntu	rofi-script	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+ubuntu	rofi-dmenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+ubuntu	krunner	switch-off	PASS		Match returns: ['Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.']
+nixpkgs	fuzzel	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+nixpkgs	wofi	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+nixpkgs	tofi	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+nixpkgs	bemenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+nixpkgs	rofi-script	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+nixpkgs	rofi-dmenu	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+nixpkgs	krunner	switch-off	PASS		Match returns: ['Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.']
+nixpkgs	ulauncher	switch-off	PASS		result: ['Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.']
+nixpkgs	walker	switch-off	PASS		Elephant entries: ['Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.']
+nixpkgs	vicinae	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+nixpkgs	anyrun	switch-off	PASS		launcher shows: 'Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.' 
+arch	fuzzel	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+arch	wofi	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+arch	bemenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+arch	rofi-script	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+arch	rofi-dmenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+arch	krunner	not-running	PASS		Match returns: ["Ravel isn't running. Open Ravel, then search again."]
+fedora	fuzzel	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+fedora	wofi	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+fedora	bemenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+fedora	rofi-script	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+fedora	rofi-dmenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+fedora	krunner	not-running	PASS		Match returns: ["Ravel isn't running. Open Ravel, then search again."]
+fedora	ulauncher	not-running	PASS		result: ["Ravel isn't running. Open Ravel, then search again."]
+ubuntu	fuzzel	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+ubuntu	wofi	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+ubuntu	tofi	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+ubuntu	bemenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+ubuntu	rofi-script	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+ubuntu	rofi-dmenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+ubuntu	krunner	not-running	PASS		Match returns: ["Ravel isn't running. Open Ravel, then search again."]
+nixpkgs	fuzzel	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+nixpkgs	wofi	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+nixpkgs	tofi	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+nixpkgs	bemenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+nixpkgs	rofi-script	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+nixpkgs	rofi-dmenu	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+nixpkgs	krunner	not-running	PASS		Match returns: ["Ravel isn't running. Open Ravel, then search again."]
+nixpkgs	ulauncher	not-running	PASS		result: ["Ravel isn't running. Open Ravel, then search again."]
+nixpkgs	walker	not-running	PASS		Elephant entries: ["Ravel isn't running. Open Ravel, then search again."]
+nixpkgs	vicinae	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+nixpkgs	anyrun	not-running	PASS		launcher shows: "Ravel isn't running. Open Ravel, then search again." 
+arch	fuzzel	disconnect	PASS		every file connect wrote is gone
+arch	wofi	disconnect	PASS		every file connect wrote is gone
+arch	bemenu	disconnect	PASS		every file connect wrote is gone
+arch	rofi-script	disconnect	PASS		every file connect wrote is gone
+arch	krunner	disconnect	PASS		every file connect wrote is gone
+fedora	fuzzel	disconnect	PASS		every file connect wrote is gone
+fedora	wofi	disconnect	PASS		every file connect wrote is gone
+fedora	bemenu	disconnect	PASS		every file connect wrote is gone
+fedora	rofi-script	disconnect	PASS		every file connect wrote is gone
+fedora	krunner	disconnect	PASS		every file connect wrote is gone
+fedora	ulauncher	disconnect	PASS		every file connect wrote is gone
+ubuntu	fuzzel	disconnect	PASS		every file connect wrote is gone
+ubuntu	wofi	disconnect	PASS		every file connect wrote is gone
+ubuntu	tofi	disconnect	PASS		every file connect wrote is gone
+ubuntu	bemenu	disconnect	PASS		every file connect wrote is gone
+ubuntu	rofi-script	disconnect	PASS		every file connect wrote is gone
+ubuntu	krunner	disconnect	PASS		every file connect wrote is gone
+nixpkgs	fuzzel	disconnect	PASS		every file connect wrote is gone
+nixpkgs	wofi	disconnect	PASS		every file connect wrote is gone
+nixpkgs	tofi	disconnect	PASS		every file connect wrote is gone
+nixpkgs	bemenu	disconnect	PASS		every file connect wrote is gone
+nixpkgs	rofi-script	disconnect	PASS		every file connect wrote is gone
+nixpkgs	krunner	disconnect	PASS		every file connect wrote is gone
+nixpkgs	ulauncher	disconnect	PASS		every file connect wrote is gone
+nixpkgs	walker	disconnect	PASS		every file connect wrote is gone
+nixpkgs	vicinae	disconnect	PASS		every file connect wrote is gone
+nixpkgs	anyrun	disconnect	PASS		every file connect wrote is gone

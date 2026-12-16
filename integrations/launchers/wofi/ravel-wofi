@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ravel launcher recipe (wofi). Installed by: ravel launchers connect wofi
+# Search and switch Ravel tabs, Spaces and actions with Wofi (dmenu mode), through the shared
+# ravel-dmenu script next to this file. Bind this file to a key in your compositor.
+exec "$(dirname "$0")/ravel-dmenu" wofi --dmenu --insensitive --prompt Ravel "$@"

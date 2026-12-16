@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ravel launcher recipe (vicinae). Installed by: ravel launchers connect vicinae
+# Search and switch Ravel tabs, Spaces and actions with Vicinae's dmenu mode, through the shared
+# ravel-dmenu script next to this file. Bind this file to a key, or run "Ravel Tabs" in Vicinae.
+exec "$(dirname "$0")/ravel-dmenu" vicinae dmenu --placeholder 'Search Ravel' --no-quick-look "$@"
