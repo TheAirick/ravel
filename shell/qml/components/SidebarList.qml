@@ -1870,6 +1870,9 @@ Item {
                 shown: activeGap
                 blocked: sidebarList.dropBlocked
                 accent: sidebarList.effectiveAccent
+                // A row's middle is the target (split, or a pinned stack): the slot waits, dimmed.
+                dimmed: sidebarList.splitDropTargetRowKey.length > 0
+                    || (sidebarList.dropTargetRowKey.indexOf("tab:") === 0 && sidebarList.dropInsertEdge.length === 0)
                 slotX: loose ? 0 : 14
                 slotY: activeGap ? sidebarList.dropGapY(sidebarList.dragFolderInsertIndex, sidebarList._layoutRevision) : 0
                 width: loose ? listView.width : Math.max(20, listView.width - 20)

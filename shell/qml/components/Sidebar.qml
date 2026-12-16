@@ -631,6 +631,19 @@ Item {
         }
     }
 
+    // A stack or split dwell on a row's middle. RAV-53: a drop slot already open in the same list
+    // (or the same folder) stays where it is, dimmed, instead of closing: closing it would slide the
+    // row under the pointer back up, out from under it, and the next pointer move would hit the row
+    // below. The dwell wins on drop; the slot closes then.
+    function _keepSlotForMiddleDwell(enclosingFolderId) {
+        var keepSlot = dragState.dragFolderInsertIndex >= 0 && dragState.dragTargetFolderId === enclosingFolderId
+        dragState.dragTargetFolderId = enclosingFolderId
+        if (!keepSlot)
+            dragState.dragFolderInsertIndex = -1
+        dragState.gridReorderRowKey = ""
+        dragState.gridReorderEdge = ""
+    }
+
     function _evaluateListHit(target, gx, gy) {
         var list = target.list
         var isCrossSpace = _isCrossSpaceTarget(target)
@@ -736,10 +749,7 @@ Item {
                 dragState.dwellReady = false
                 stackDwellTimer.restart()
             }
-            dragState.dragTargetFolderId = enclosingFolderId
-            dragState.dragFolderInsertIndex = -1
-            dragState.gridReorderRowKey = ""
-            dragState.gridReorderEdge = ""
+            _keepSlotForMiddleDwell(enclosingFolderId)
             return
         }
 
@@ -767,10 +777,7 @@ Item {
                     dragState.dwellReady = false
                     stackDwellTimer.restart()
                 }
-                dragState.dragTargetFolderId = enclosingFolderId
-                dragState.dragFolderInsertIndex = -1
-                dragState.gridReorderRowKey = ""
-                dragState.gridReorderEdge = ""
+                _keepSlotForMiddleDwell(enclosingFolderId)
                 return
             }
         }
@@ -1032,6 +1039,14 @@ Item {
             }
             dragState.reset()
             return
+        }
+
+        // A stack or split dwell that hasn't armed yet drops into the loose slot it kept open, where
+        // the list shows the tab will go (RAV-53).
+        if (!dragState.dwellReady && (dragState.dwellKind === "splitTab" || dragState.dwellKind === "pinnedStack")
+            && dragState.dragFolderInsertIndex >= 0 && dragState.dragTargetFolderId.length === 0) {
+            dragState.dwellKind = "listSlot"
+            dragState.dwellReady = true
         }
 
         // 2. Committed 220ms same-Space dwell target (stacking, split, or dropping into folder)
