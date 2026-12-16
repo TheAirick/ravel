@@ -344,7 +344,7 @@ bool ShellHandoff::parseRequestLine(QByteArray const& line, ParsedRequest& outRe
     outRequest = {};
     if (static_cast<size_t>(line.size()) > kMaxPayloadBytes) {
         if (outError)
-            *outError = QStringLiteral("handoff payload exceeds 8 KiB limit");
+            *outError = QStringLiteral("handoff payload exceeds 160 KiB limit");
         return false;
     }
 
@@ -431,7 +431,7 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
         return SendStatus::Rejected;
     }
 
-    // RAV-57 M3: the 8 KiB limit is the handoff channel's, so it only applies once a running
+    // RAV-57 M3: the 160 KiB limit is the handoff channel's, so it only applies once a running
     // Ravel is found below. With none running, the caller opens the (long) URL itself.
     QByteArray const payload = serializeRequestLine(action, url);
 
@@ -475,7 +475,7 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
         ::close(fd);
         if (outError)
             *outError = QStringLiteral("the link is too long to pass to the Ravel that is already running "
-                                       "(over 8 KiB); open it from that window, or close Ravel and open it again");
+                                       "(over 160 KiB); open it from that window, or close Ravel and open it again");
         return SendStatus::Rejected;
     }
 
@@ -709,7 +709,7 @@ void ShellHandoff::handleClientReadable(PendingClient* client)
     if (!client || client->fd < 0)
         return;
 
-    char chunk[1024];
+    char chunk[16384];
     while (true) {
         ssize_t const n = ::recv(client->fd, chunk, sizeof(chunk), 0);
         if (n < 0) {
@@ -729,11 +729,12 @@ void ShellHandoff::handleClientReadable(PendingClient* client)
             break;
         }
         client->buffer.append(chunk, static_cast<qsizetype>(n));
+        bool const chunkHasNewline = std::memchr(chunk, '\n', static_cast<size_t>(n)) != nullptr;
         if (static_cast<size_t>(client->buffer.size()) > kMaxPayloadBytes + 1) {
-            finishClient(client, false, QStringLiteral("handoff payload exceeds 8 KiB limit"));
+            finishClient(client, false, QStringLiteral("handoff payload exceeds 160 KiB limit"));
             return;
         }
-        if (client->buffer.contains('\n'))
+        if (chunkHasNewline)
             break;
     }
 

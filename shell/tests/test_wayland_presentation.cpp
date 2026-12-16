@@ -10347,14 +10347,24 @@ void test_shell_handoff_and_peek_geometry_store()
                 "RAV-31: ShellHandoff rejects unsafe URL scheme / local path / control chars");
         }
 
-        // Oversized (> 8 KiB) payload rejection
+        // Oversized (> 160 KiB) payload rejection; a 120 KiB link (under Linux's 128 KiB
+        // single-argument limit) parses.
         QByteArray const hugePayload = QByteArrayLiteral("{\"action\":\"peek\",\"url\":\"https://example.com/")
-            + QByteArray(9000, 'a')
+            + QByteArray(170 * 1024, 'a')
             + QByteArrayLiteral("\"}");
         Ravel::ShellHandoff::ParsedRequest parsed;
         QString parseErr;
         check(!Ravel::ShellHandoff::parseRequestLine(hugePayload, parsed, &parseErr),
-            "RAV-31: ShellHandoff rejects payloads larger than 8 KiB");
+            "RAV-31: ShellHandoff rejects payloads larger than 160 KiB");
+        {
+            QByteArray const longPayload = QByteArrayLiteral("{\"action\":\"open\",\"url\":\"https://example.com/?q=")
+                + QByteArray(120 * 1024, 'a') + QByteArrayLiteral("\"}");
+            Ravel::ShellHandoff::ParsedRequest longParsed;
+            QString longErr;
+            check(Ravel::ShellHandoff::parseRequestLine(longPayload, longParsed, &longErr)
+                    && longParsed.normalizedUrl.size() > 120 * 1024,
+                "RAV-57 M3: ShellHandoff accepts a 120 KiB link (any single command-line argument fits)");
+        }
         check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"exec\",\"url\":\"https://example.com\"}"), parsed, &parseErr),
             "RAV-31: ShellHandoff rejects unknown action");
         check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("not json"), parsed, &parseErr),
@@ -10411,13 +10421,16 @@ void test_shell_handoff_and_peek_geometry_store()
         Ravel::ShellHandoff::SendStatus stJs = Ravel::ShellHandoff::SendStatus::Accepted;
         Ravel::ShellHandoff::SendStatus stFile = Ravel::ShellHandoff::SendStatus::Accepted;
         Ravel::ShellHandoff::SendStatus stHuge = Ravel::ShellHandoff::SendStatus::Accepted;
+        Ravel::ShellHandoff::SendStatus stLong = Ravel::ShellHandoff::SendStatus::NoRunningInstance;
+        QString const longUrl = QStringLiteral("https://example.com/?q=") + QString(120 * 1024, QLatin1Char('y'));
 
         std::thread clientThread([&]() {
             stPeek = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/a"));
             stOpen = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("open"), QStringLiteral("example.org"));
             stJs = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("javascript:alert(1)"));
             stFile = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("file:///etc/passwd"));
-            stHuge = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/") + QString(9000, QLatin1Char('x')));
+            stHuge = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/") + QString(170 * 1024, QLatin1Char('x')));
+            stLong = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("open"), longUrl);
             clientFinished.store(true, std::memory_order_release);
         });
         check(wait_until([&]() { return clientFinished.load(std::memory_order_acquire); }, 3000),
@@ -10431,25 +10444,29 @@ void test_shell_handoff_and_peek_geometry_store()
                 && stFile == Ravel::ShellHandoff::SendStatus::Rejected
                 && stHuge == Ravel::ShellHandoff::SendStatus::Rejected,
             "RAV-31: live ShellHandoff accepts valid peek/open and rejects javascript:/file:/oversized payloads");
-        check(received.size() == 2
+        check(stLong == Ravel::ShellHandoff::SendStatus::Accepted,
+            "RAV-57 M3: live ShellHandoff accepts a 120 KiB link");
+        check(received.size() == 3
                 && received.at(0).first == QStringLiteral("peek")
                 && received.at(0).second == QStringLiteral("https://example.com/a")
                 && received.at(1).first == QStringLiteral("open")
-                && received.at(1).second == QStringLiteral("https://example.org/"),
+                && received.at(1).second == QStringLiteral("https://example.org/")
+                && received.at(2).first == QStringLiteral("open")
+                && received.at(2).second == longUrl,
             "RAV-31: live ShellHandoff emits only validated normalized requests");
 
         server.stop();
         check(!QFileInfo::exists(sockPath),
             "RAV-31: ShellHandoff cleanly unlinks its Unix socket on stop()");
 
-        // RAV-57 M3: the 8 KiB limit belongs to the handoff channel. With no Ravel running, an
+        // RAV-57 M3: the 160 KiB limit belongs to the handoff channel. With no Ravel running, an
         // over-long link is not "rejected": the caller starts Ravel and opens it itself.
         {
             QString hugeErr;
             auto const stNoPeer = Ravel::ShellHandoff::sendRequest(
-                sockPath, QStringLiteral("open"), QStringLiteral("https://example.com/?q=") + QString(9000, QLatin1Char('a')), &hugeErr);
+                sockPath, QStringLiteral("open"), QStringLiteral("https://example.com/?q=") + QString(170 * 1024, QLatin1Char('a')), &hugeErr);
             check(stNoPeer == Ravel::ShellHandoff::SendStatus::NoRunningInstance,
-                "RAV-57: an over-8-KiB link with no running Ravel reports NoRunningInstance (opened by this process)");
+                "RAV-57: an over-160-KiB link with no running Ravel reports NoRunningInstance (opened by this process)");
         }
 
         // Stale-socket recovery: create an orphaned bound socket (closed fd, inode remains), then recover cleanly!
