@@ -101,21 +101,17 @@ echo "cloud-test: testing $LABEL on $HOST" >&2
 
 # ---- send the source ----------------------------------------------------------------------------
 # Every run has its own directory, so nothing here touches files a previous run may still use.
-# `tar -m` stamps every file with the time it arrives: cargo's target dir is shared between runs
-# and decides freshness by mtime, so a commit's own (older) file times made it reuse another
-# branch's build of a crate whose source had changed (RAV-57: cargo test compiled new tests
-# against an old ravel-ipc).
 REMOTE_DIR=ravel-cloud-test
 RUN_DIR=$REMOTE_DIR/runs/$LABEL-$(date +%Y%m%d-%H%M%S)-$$
 "${SSH[@]}" "mkdir -p $RUN_DIR/src" || { echo "cloud-test: remote setup failed" >&2; exit 70; }
 if [ "$WORKTREE" = 1 ]; then
   # Tracked and untracked files, but nothing .gitignore excludes (build output, local secrets).
   git -C "$ROOT" ls-files -z -co --exclude-standard | tar -C "$ROOT" --null -T - -cf - \
-    | "${SSH[@]}" "tar -C $RUN_DIR/src -xmf -"
+    | "${SSH[@]}" "tar -C $RUN_DIR/src -xf -"
   send=("${PIPESTATUS[@]}")
   send=("${send[1]}" "${send[2]}")
 else
-  git -C "$ROOT" archive --format=tar "$SHA" | "${SSH[@]}" "tar -C $RUN_DIR/src -xmf -"
+  git -C "$ROOT" archive --format=tar "$SHA" | "${SSH[@]}" "tar -C $RUN_DIR/src -xf -"
   send=("${PIPESTATUS[@]}")
 fi
 [ "${send[0]}" = 0 ] && [ "${send[1]}" = 0 ] || { echo "cloud-test: sending the source failed" >&2; exit 70; }
