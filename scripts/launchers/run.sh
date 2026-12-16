@@ -157,7 +157,7 @@ echo "launchers: creating $NAME ($MACHINE Spot, max ${HOURS}h, deleted when it s
 # full, wait for room (up to --quota-wait minutes) instead of failing.
 QUOTA_END=$(( $(date +%s) + QUOTA_WAIT * 60 ))
 while :; do
-  CREATED=$(date +%s)
+  started=$(date +%s)
   if G compute instances create "$NAME" --zone="$ZONE" --machine-type="$MACHINE" \
     --provisioning-model=SPOT --instance-termination-action=DELETE --max-run-duration="${HOURS}h" \
     --labels="ravel-launchers=1,ravel-launchers-run=$RUN_ID" \
@@ -165,7 +165,15 @@ while :; do
     --boot-disk-size=50GB --boot-disk-type=pd-balanced --no-service-account --no-scopes \
     --metadata="ssh-keys=ravel:$(cat "$TMP/id.pub"),block-project-ssh-keys=TRUE,enable-oslogin=FALSE" \
     > "$OUT/create.log" 2>&1; then
+    CREATED=$started  # only now is there a VM to delete and to pay for
     break
+  fi
+  # A create that failed late can still have made the VM: then clean it up like any other.
+  if G compute instances describe "$NAME" --zone="$ZONE" >/dev/null 2>&1; then
+    CREATED=$started
+    tail -n 5 "$OUT/create.log" >&2
+    echo "launchers: creating the VM reported an error, but the VM exists; deleting it" >&2
+    return 69
   fi
   if grep -q -i "quota" "$OUT/create.log" && [ "$(date +%s)" -lt "$QUOTA_END" ]; then
     echo "launchers: the project's CPU quota is full ($(grep -o -m1 'limit name = [^ ]*' "$OUT/create.log" | cut -d' ' -f4)); trying again in 2 min" >&2

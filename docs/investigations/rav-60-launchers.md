@@ -47,14 +47,22 @@
     `Installed by: ravel launchers connect <name> [ravel:<hash>]`.
     This lets Ravel tell its own untouched file from a file you changed or your own file.
   - `connect` is idempotent: running it again changes nothing.
-  - A file in the way is never overwritten. Your own file or a symlink is moved to
+  - A file in the way is never overwritten. Your own file is moved to
     `<file>.before-ravel-<time>`, and a Ravel file you edited is moved to `<file>.ravel-edited-<time>`.
+  - A symlink, or a folder Ravel can't write, is managed elsewhere (Home Manager, stow). `connect`
+    checks every file first; if any is managed elsewhere it writes nothing, exits 1, and prints the
+    file to add to your own config with its Home Manager line. A link that already holds exactly
+    the recipe counts as connected, and `disconnect` never removes a link.
+  - The data folder's path is quoted per format (desktop entry `Exec`, D-Bus service `Exec`, shell),
+    and refused with a plain message where a format can't hold it.
   - `disconnect` removes only Ravel's untouched files. It keeps your edits and puts back what
     `connect` moved aside. The shared dmenu script stays while another connected launcher uses it.
-- **Friendly messages.** `ravel palette list` exits with 3 when Ravel isn't running and 4 when
-  launcher search is off. Every recipe turns those codes into one line in the launcher itself:
-  "Ravel isn't running. Open Ravel, then search again." or "Launcher search is off in Ravel. Turn
-  on Settings > General > Let your desktop launcher search Ravel."
+- **Friendly messages.** `ravel palette list` and `exec` exit with 3 when Ravel isn't running, 4
+  when launcher search is off, and 5 when Ravel doesn't answer within 3 seconds. Every recipe turns
+  those codes into one line in the launcher itself: "Ravel isn't running. Open Ravel, then search
+  again.", "Launcher search is off in Ravel. Turn on Settings > General > Command Palette > "Let
+  your desktop launcher search Ravel"." or "Ravel didn't answer. It may be busy; try again in a
+  moment."
 - **Privacy, from RAV-57.** Launchers list and switch; they never read pages. Sandboxed Spaces
   (Ravel's private browsing) are hidden from `palette.sock`, and titles arrive with control and
   bidi characters removed. The launcher switch (`[palette] enabled`, on by default) is separate
@@ -131,8 +139,9 @@ shared cloud builder under the build lock.
 | list | the launcher gets ≥ 150 items, including the fixture tabs and the Workbench Space |
 | switch | typing an animal and pressing Enter makes that tab Ravel's active tab |
 | space | typing "Workbench" and pressing Enter switches Ravel to that Space |
+| deep | Walker, KRunner, Ulauncher only (they pass what you type to Ravel): picking "Filler 469", a tab outside the 200 most relevant items, switches Ravel to it. Added after the review, so the run below doesn't have it yet; the next matrix run does |
 | hidden | no Sandboxed / private tab or Space reaches the launcher |
-| clean | the hostile title arrives with no control or bidi characters |
+| clean | the hostile title arrives with no control or bidi characters, and its markup and separators (`<b>bold</b> &amp; & \| ;`) arrive as plain text on one line (markup and separators added after the review; the next run checks them) |
 | speed | median time from opening the launcher to it holding the list ≤ 500 ms (5 runs) |
 | switch-off | with `[palette] enabled = false` while Ravel runs, the launcher shows "Launcher search is off in Ravel…" |
 | not-running | with Ravel stopped, the launcher shows "Ravel isn't running. Open Ravel, then search again." |

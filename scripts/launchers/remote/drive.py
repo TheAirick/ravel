@@ -40,8 +40,14 @@ ANIMALS = ["quokka", "narwhal", "axolotl", "pangolin", "okapi", "wombat", "capyb
            "vaquita", "xerus", "yapok", "zorilla", "bilby", "cassowary", "dikdik", "echidna"]
 SPACE_QUERY = "Workbench"
 SECRETS = ("VAULTSECRET", "PRIVATESECRET")
-HOSTILE_TITLE = "Evil\u0000Null\u001b[31mRed\u202eReversed\u0007Bell hostile-tab"
+# Control, escape and bidi characters must be gone; markup and separators must arrive as plain text.
+HOSTILE_LITERAL = "<b>bold</b> &amp; & | ;"
+HOSTILE_TITLE = ("Evil\u0000Null\u001b[31mRed\u202eReversed\u0007Bell " + HOSTILE_LITERAL +
+                 " \t tab \n line \u001f unit hostile-tab")
 FILLER = 470
+# The oldest filler tab: far outside the 200 most relevant items, so only a launcher that passes
+# what you type to Ravel (Walker, KRunner, Ulauncher) can find it.
+DEEP_TITLE = "Filler %d" % (FILLER - 1)
 LIST_LIMIT_MS = 500  # "quick": the list reaches the launcher within half a second
 
 
@@ -177,8 +183,8 @@ class Shell:
             raise RuntimeError("palette list failed (%d): %s" % (rc, err.strip()[:200]))
         return json.loads(out)["items"]
 
-    def active_tab(self):
-        for it in self.items(kind="tabs"):
+    def active_tab(self, query=""):
+        for it in self.items(query=query, kind="tabs"):
             if "Active" in it.get("badges", []):
                 return it
         return None
@@ -416,6 +422,16 @@ class Results:
         log("%-8s %-10s %-10s %s %s %s" % (row, launcher, check, status, ms_s, detail[:120]))
 
 
+def hostile_shows_literally(text):
+    """(ok, why): the hostile title's markup and separators arrive as plain text, on one line."""
+    line = next((l for l in text.splitlines() if "hostile-tab" in l), None)
+    if line is None:
+        return False, "the hostile-title tab isn't listed"
+    if HOSTILE_LITERAL not in line or "Evil" not in line:
+        return False, "markup or separators changed, or the title was split: %r" % line[:100]
+    return True, ""
+
+
 def text_is_clean(text):
     for ch in text:
         cp = ord(ch)
@@ -550,12 +566,15 @@ class Case:
     def check_clean(self, R, shown):
         hostile = [l for l in shown.splitlines() if "hostile-tab" in l]
         ok, bad = text_is_clean(shown)
+        literal, why = hostile_shows_literally(shown)
         if not hostile:
             R("clean", "FAIL", None, "the hostile-title tab isn't listed")
-        elif ok:
-            R("clean", "PASS", None, "hostile title arrives as %r" % hostile[0][:80])
-        else:
+        elif not ok:
             R("clean", "FAIL", None, "%s reaches the launcher: %r" % (bad, hostile[0][:80]))
+        elif not literal:
+            R("clean", "FAIL", None, why)
+        else:
+            R("clean", "PASS", None, "hostile title arrives as %r" % hostile[0][:100])
 
     def check_hidden(self, R, shown):
         leaked = [s for s in SECRETS + ("Vault", "Private Window") if s in shown]
@@ -664,6 +683,8 @@ class WalkerCase(Case):
         active = shell.active_tab()
         ok = active and active.get("workspace") == SPACE_QUERY
         R("space", "PASS" if ok else "FAIL", None, "activated the %s Space" % SPACE_QUERY if ok else "active %s. %s" % (active, note))
+        _, _, note = self.pick(DEEP_TITLE, DEEP_TITLE)
+        check_deep(R, shell, "activated '%s'" % DEEP_TITLE, note)
         times = sorted(self.query("")[0] for _ in range(timing_runs))
         med = times[len(times) // 2]
         R("speed", "PASS" if med <= LIST_LIMIT_MS else "FAIL", med,
@@ -688,7 +709,7 @@ class KRunnerCase(Case):
     def match(self, q):
         t0 = time.time()
         rc, out, err = self.row.sh("gdbus call --session --timeout 20 --dest org.ravelbrowser.krunner "
-                                   "--object-path /ravel --method org.kde.krunner1.Match %s" % q, timeout=30)
+                                   "--object-path /ravel --method org.kde.krunner1.Match %s" % shlex.quote(q), timeout=30)
         return (time.time() - t0) * 1000, rc, out, err
 
     @staticmethod
@@ -708,7 +729,8 @@ class KRunnerCase(Case):
         _, _, hout, _ = self.match("hostile")
         hm = [t for _, t, _ in self.parse(hout)]
         raw = hout.encode().decode("unicode_escape", "replace") if hm else ""
-        R("clean", "PASS" if hm and text_is_clean("".join(hm))[0] and "\\u202e" not in hout.lower() and "\\x1b" not in hout.lower()
+        literal = hostile_shows_literally("\n".join(hm))[0]
+        R("clean", "PASS" if hm and literal and text_is_clean("".join(hm))[0] and "\\u202e" not in hout.lower() and "\\x1b" not in hout.lower()
           else "FAIL", None, "hostile match text: %r" % (hm[:1] or raw[:80]))
         leaked = []
         for s in SECRETS:
@@ -730,9 +752,18 @@ class KRunnerCase(Case):
         active = shell.active_tab()
         ok = active and active.get("workspace") == SPACE_QUERY
         R("space", "PASS" if ok else "FAIL", None, "Run(%s)" % (sids[:1] or ["-"])[0] if ok else "active %s" % active)
-        times = sorted(self.match("Filler 4")[0] for _ in range(timing_runs))
+        dids = [i for i, t, _ in self.parse(self.match(DEEP_TITLE)[2]) if DEEP_TITLE in t]
+        if dids:
+            self.row.sh("gdbus call --session --dest org.ravelbrowser.krunner --object-path /ravel "
+                        "--method org.kde.krunner1.Run '%s' ''" % dids[0])
+            time.sleep(0.8)
+        check_deep(R, shell, "Run(%s)" % (dids[:1] or ["-"])[0], "no match for %r" % DEEP_TITLE if not dids else "")
+        runs = [self.match("Filler 4") for _ in range(timing_runs)]
+        times = sorted(r[0] for r in runs)
         med = times[len(times) // 2]
-        R("speed", "PASS" if med <= LIST_LIMIT_MS else "FAIL", med, "Match over D-Bus with 500 tabs: median %.0f ms over %d" % (med, len(times)))
+        found = min(len(self.parse(r[2])) for r in runs)
+        R("speed", "PASS" if med <= LIST_LIMIT_MS and found else "FAIL", med,
+          "Match('Filler 4') over D-Bus with 500 tabs: median %.0f ms over %d, %d matches" % (med, len(times), found))
 
     def message(self, res, phase, expect):
         _, rc, out, err = self.match("Fixture")
@@ -811,7 +842,8 @@ class UlauncherCase(Case):
             return
         h, _ = self.call("query", "hostile")
         names = [i["name"] for i in (h or {}).get("items", [])]
-        R("clean", "PASS" if names and text_is_clean("".join(names))[0] else "FAIL", None, "hostile result: %r" % names[:1])
+        R("clean", "PASS" if names and text_is_clean("".join(names))[0] and hostile_shows_literally("\n".join(names))[0]
+          else "FAIL", None, "hostile result: %r" % names[:1])
         leaked = []
         for s in SECRETS:
             q, _ = self.call("query", s)
@@ -833,6 +865,12 @@ class UlauncherCase(Case):
         active = shell.active_tab()
         ok = active and active.get("workspace") == SPACE_QUERY
         R("space", "PASS" if ok else "FAIL", None, "Enter on the %s Space" % SPACE_QUERY if ok else "active %s" % active)
+        q, _ = self.call("query", DEEP_TITLE)
+        data = [i["data"] for i in (q or {}).get("items", []) if DEEP_TITLE in i["name"]]
+        if data:
+            self.call("enter", data[0])
+            time.sleep(0.5)
+        check_deep(R, shell, "Enter on '%s'" % DEEP_TITLE, "no result for %r" % DEEP_TITLE if not data else "")
         times = sorted(t for t in ((self.call("query", "Filler 4")[0] or {}).get("ms") for _ in range(timing_runs)) if t)
         med = times[len(times) // 2] if times else None
         R("speed", "PASS" if med is not None and med <= LIST_LIMIT_MS else "FAIL", med,
@@ -881,10 +919,20 @@ def cases_for(row):
 
 
 TARGETS = {}
+DEEP_ID = None
+
+
+def check_deep(R, shell, how, note):
+    """The "deep" check: picking a tab outside the 200 most relevant items switches Ravel to it."""
+    active = shell.active_tab(DEEP_TITLE) or shell.active_tab()
+    ok = active and active["id"] == "tab:%d" % DEEP_ID
+    R("deep", "PASS" if ok else "FAIL", None,
+      ("%s (a tab outside the 200 most relevant): Ravel switched to it" % how) if ok
+      else "active %s. %s" % (active and active["id"], note))
 
 
 def main():
-    global ARGS, TARGETS
+    global ARGS, TARGETS, DEEP_ID
     ap = argparse.ArgumentParser()
     ap.add_argument("--ravel", required=True)
     ap.add_argument("--env", required=True, help="the nixpkgs launchers env")
@@ -897,6 +945,7 @@ def main():
     os.makedirs(ARGS.out, exist_ok=True)
     res = Results()
     session, TARGETS, hostile_id, sandboxed_ids = fixture_session()
+    DEEP_ID = next(t["id"] for t in session["tabs"] if t["title"] == DEEP_TITLE)
     shell = Shell()
     log("starting ravel-shell with %d tabs" % len(session["tabs"]))
     shell.start(session)
@@ -910,6 +959,12 @@ def main():
     times.sort()
     res.add("ravel", "-", "cli-speed", "PASS" if times[5] <= LIST_LIMIT_MS else "FAIL", times[5],
             "ravel palette list --dmenu --limit 200 with %d tabs: median %.0f ms, max %.0f ms" % (len(session["tabs"]), times[5], times[-1]))
+    top = [it["id"] for it in shell.items()]
+    deep_found = [it["id"] for it in shell.items(query=DEEP_TITLE)]
+    ok = "tab:%d" % DEEP_ID not in top and "tab:%d" % DEEP_ID in deep_found
+    res.add("ravel", "-", "deep-fixture", "PASS" if ok else "FAIL", None,
+            "'%s' is outside the 200 most relevant items and found by a query" % DEEP_TITLE if ok
+            else "'%s': in top 200 %s, found by query %s" % (DEEP_TITLE, "tab:%d" % DEEP_ID in top, deep_found[:3]))
     refused = []
     for tid in sandboxed_ids[:2]:
         rc, out, err = shell.exec_id("tab:%d" % tid)

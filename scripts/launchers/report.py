@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-CHECKS = ["connect", "list", "switch", "space", "hidden", "clean", "speed", "switch-off", "not-running", "disconnect"]
+CHECKS = ["connect", "list", "switch", "space", "deep", "hidden", "clean", "speed", "switch-off", "not-running", "disconnect"]
 PACKAGE = {"rofi-script": ("rofi-wayland", "rofi"), "rofi-dmenu": ("rofi-wayland", "rofi"),
            "bemenu": ("bemenu",), "walker": ("walker",)}
 
@@ -92,7 +92,8 @@ def main(run_dir):
     for check, status, ms, detail in ravel:
         print("- %s: %s. %s" % (check, status, detail))
     print()
-    print("Checks per launcher: %s." % ", ".join(CHECKS))
+    print("Checks per launcher: %s (deep: picking a tab outside the 200 most relevant, only for the"
+          " launchers that pass what you type to Ravel: Walker, KRunner, Ulauncher)." % ", ".join(CHECKS))
     if "VM_USD" in env:
         print()
         print("Spot VM: %s for %s min, about $%s." % (env.get("MACHINE"), env.get("VM_MINUTES"), env.get("VM_USD")))
