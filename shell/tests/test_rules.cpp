@@ -642,6 +642,42 @@ void testRunApprovals()
     ::chmod(QFile::encodeName(tmp.path()).constData(), 01777);
     expect(Rules::RuleApprovals::fileIsSafeForRun(safe), QStringLiteral("run: a sticky folder (like /nix/store) is fine"));
     ::chmod(QFile::encodeName(tmp.path()).constData(), 0700);
+
+    // RAV-58: the umask decides the mode of a new rules file. 022 (NixOS, Arch): 0644, fine.
+    // 002 (Debian, Ubuntu, Fedora): 0664 in the user's private group, which only the user is in,
+    // so also fine; a group-writable file in a group others share is not.
+    mode_t const oldMask = ::umask(022);
+    QString const masked = tmp.filePath(QStringLiteral("umask-022.toml"));
+    saveInPlace(masked, text);
+    expect(Rules::RuleApprovals::fileIsSafeForRun(masked), QStringLiteral("run: a rules file made with umask 022 may hold run rules"));
+    ::umask(002);
+    QString const groupMasked = tmp.filePath(QStringLiteral("umask-002.toml"));
+    saveInPlace(groupMasked, text);
+    ::umask(oldMask);
+    struct stat gst {};
+    ::stat(QFile::encodeName(groupMasked).constData(), &gst);
+    expect((gst.st_mode & 0777) == 0664, QStringLiteral("run: umask 002 makes a group-writable file (%1)").arg(gst.st_mode & 0777, 0, 8));
+    bool const ownGroupIsPrivate = Rules::RuleApprovals::groupIsUsersPrivateGroup(gst.st_gid);
+    expect(Rules::RuleApprovals::fileIsSafeForRun(groupMasked) == ownGroupIsPrivate,
+        QStringLiteral("run: a umask 002 file is safe exactly when its group (%1) is the user's private group (%2)")
+            .arg(gst.st_gid)
+            .arg(ownGroupIsPrivate ? QStringLiteral("it is") : QStringLiteral("it isn't")));
+    ::chmod(QFile::encodeName(tmp.path()).constData(), 0770);
+    expect(Rules::RuleApprovals::fileIsSafeForRun(masked) == ownGroupIsPrivate,
+        QStringLiteral("run: so is a file in a group-writable folder of that group"));
+    ::chmod(QFile::encodeName(tmp.path()).constData(), 0700);
+    ::chmod(QFile::encodeName(groupMasked).constData(), 0666);
+    expect(!Rules::RuleApprovals::fileIsSafeForRun(groupMasked), QStringLiteral("run: world-writable stays unsafe, whatever the group"));
+
+    using Group = Rules::RuleApprovals::GroupInfo;
+    auto isPrivate = [](unsigned primary, unsigned gid, Group const& g) { return Rules::RuleApprovals::groupIsPrivate("erik", primary, gid, g); };
+    expect(isPrivate(1000, 1000, Group { true, "erik", {} }), QStringLiteral("run: the user's private group (no members) counts as the user"));
+    expect(isPrivate(1000, 1000, Group { true, "erik", { "erik" } }), QStringLiteral("run: so does a private group listing only the user"));
+    expect(!isPrivate(1000, 1000, Group { true, "erik", { "erik", "mallory" } }), QStringLiteral("run: a group with another member is shared"));
+    expect(!isPrivate(100, 100, Group { true, "users", {} }), QStringLiteral("run: a shared primary group (NixOS's `users`) is not private"));
+    expect(!isPrivate(1000, 1001, Group { true, "erik", {} }), QStringLiteral("run: a group that is not the user's primary group is not private"));
+    expect(!isPrivate(1000, 1000, Group { false, {}, {} }), QStringLiteral("run: an unknown group is not private"));
+    expect(!Rules::RuleApprovals::groupIsPrivate({}, 1000, 1000, Group { true, {}, {} }), QStringLiteral("run: an unknown user has no private group"));
 }
 
 }

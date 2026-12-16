@@ -1,0 +1,7 @@
+[automation]
+enabled = true
+default_trust = "full-control"
+
+[automation.spaces.sandbox]
+"logins" = "﻿sandboxed"
+"﻿trust" = "off"

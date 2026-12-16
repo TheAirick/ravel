@@ -374,6 +374,8 @@ void testGoldenFixtureParity()
 
     derived.setPaletteProvider(QStringLiteral("runic"));
     expect(derived.effectivePaletteProvider() == QStringLiteral("runic"), QStringLiteral("explicit runic effective provider"));
+    // RAV-57 M5: palette.sock doesn't depend on automation, so this holds with automation off.
+    expect(!derived.automationEnabled(), QStringLiteral("automation is off by default"));
     expect(!derived.builtinPaletteActive(), QStringLiteral("builtin auto-disables when external + disable_builtin_when_external=true"));
 
     derived.setPaletteDisableBuiltinWhenExternal(false);
@@ -789,6 +791,76 @@ void testSelfWriteIgnoredAndExternalEditAndInvalidRecovery()
         return cfg.configEditable() && disk.contains(QStringLiteral("radius = 22"));
     }, 1000),
         QStringLiteral("after file fixed, pending edit flushes to disk"));
+}
+
+// RAV-57 M1: a config that breaks (invalid, garbage, unreadable) while Ravel runs keeps the last
+// good looks but turns automation off, as the CLI and raveld see it; it comes back once fixed.
+void testBrokenConfigFailsClosedForAutomation()
+{
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    QByteArray const good = "[theme]\nmode = \"light\"\n[sidebar]\nside = \"right\"\n"
+                            "[automation]\nenabled = true\ndefault_trust = \"full-control\"\n"
+                            "[automation.spaces.bank]\nlogins = \"sandboxed\"\n";
+    expect(writeTextFile(cfgPath, good), QStringLiteral("M1: seed config with automation on"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, /*watchFiles=*/true);
+    expect(cfg.automationEnabled(), QStringLiteral("M1: automation starts on"));
+
+    struct Broken {
+        char const* label;
+        std::function<void()> breakIt;
+    };
+    Broken const cases[] = {
+        { "invalid TOML", [&]() { writeTextFile(cfgPath, "[automation\nenabled = true\n"); } },
+        { "binary garbage", [&]() { writeTextFile(cfgPath, QByteArray("\x00\xff\xfe garbage \x01", 14)); } },
+        { "duplicate key", [&]() { writeTextFile(cfgPath, "[automation]\nenabled = false\nenabled = true\n"); } },
+        { "unreadable", [&]() { ::chmod(QFile::encodeName(cfgPath).constData(), 0); } },
+    };
+    for (Broken const& c : cases) {
+        QString const label = QString::fromUtf8(c.label);
+        c.breakIt();
+        cfg.reload();
+        expect(!cfg.automationEnabled(), QStringLiteral("M1 (%1): automation fails closed").arg(label));
+        expect(cfg.themeMode() == QStringLiteral("light") && cfg.sidebarSide() == QStringLiteral("right"),
+            QStringLiteral("M1 (%1): the last good looks are kept").arg(label));
+        auto const bank = cfg.rawSpaceAutomationPolicy(QStringLiteral("bank"));
+        expect(bank && bank->logins == QStringLiteral("sandboxed"),
+            QStringLiteral("M1 (%1): Sandboxed logins stay sandboxed").arg(label));
+        cfg.setAutomationEnabled(true);
+        expect(!cfg.automationEnabled(), QStringLiteral("M1 (%1): Settings can't switch automation on while the file is broken").arg(label));
+
+        ::chmod(QFile::encodeName(cfgPath).constData(), 0600);
+        expect(writeTextFile(cfgPath, good), QStringLiteral("M1 (%1): fix the file").arg(label));
+        cfg.reload();
+        expect(cfg.automationEnabled(), QStringLiteral("M1 (%1): automation comes back once the file is fixed").arg(label));
+    }
+
+    // Only theme.toml breaks: config.toml read fine, so its automation settings still apply.
+    expect(writeTextFile(themePath, "[colors]\naccent = \"not-a-colour\"\n"), QStringLiteral("M1: break theme.toml"));
+    cfg.reload();
+    expect(cfg.automationEnabled(), QStringLiteral("M1: a broken theme.toml leaves config.toml's automation as written"));
+    expect(writeTextFile(cfgPath, "[automation]\nenabled = false\n"), QStringLiteral("M1: turn automation off in config.toml"));
+    cfg.reload();
+    expect(!cfg.automationEnabled(), QStringLiteral("M1: config.toml's off still applies while theme.toml is broken"));
+
+    // An external-launcher user (palette.sock replaces the built-in palette) whose config breaks:
+    // automation turns off, but palette.sock follows only the launcher switch (RAV-57 M5), which
+    // keeps its last good value, so the launcher keeps working.
+    ::chmod(QFile::encodeName(themePath).constData(), 0600);
+    QFile::remove(themePath);
+    expect(writeTextFile(cfgPath, "[palette]\nprovider = \"walker\"\ndisable_builtin_when_external = true\n"
+                                  "[automation]\nenabled = true\n"),
+        QStringLiteral("M1: seed an external-launcher config"));
+    cfg.reload();
+    expect(cfg.automationEnabled() && !cfg.builtinPaletteActive(),
+        QStringLiteral("M1: with palette.sock up, the external launcher replaces the built-in palette"));
+    expect(writeTextFile(cfgPath, "[palette\nprovider = \"walker\"\n"), QStringLiteral("M1: break the launcher config"));
+    cfg.reload();
+    expect(!cfg.automationEnabled() && cfg.paletteEnabled() && !cfg.builtinPaletteActive(),
+        QStringLiteral("M1: a broken config turns automation off but leaves the desktop launcher working"));
 }
 
 void testPersistenceDefaultOffAndThemeFilePrecedence()
@@ -1490,6 +1562,7 @@ int main(int argc, char** argv)
     testEscapingAndTableDrivenSetters();
     testAtomicPermissionsSymlinksFifoAndOversize();
     testSelfWriteIgnoredAndExternalEditAndInvalidRecovery();
+    testBrokenConfigFailsClosedForAutomation();
     testPersistenceDefaultOffAndThemeFilePrecedence();
     testSearchConfigAndAddressResolution();
     testTabHoverCardsConfig();

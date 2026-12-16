@@ -85,6 +85,27 @@ if [ "${SKIP_OFFSCREEN:-0}" != 1 ]; then
   lifecycle_swap_note "$LOGS/offscreen"
 fi
 
+# ---- repeated runs of the checks that were flaky (RAV-58 bugs 3, 4, 7), with --repeat-flaky N -----
+# repeat_record NAME PASSES N SECONDS FAILED-RUNS -> one line of results-repeat.tsv
+REPEAT_FLAKY=${REPEAT_FLAKY:-0}
+repeat_record() {
+  local st=PASS
+  [ "$2" = "$3" ] || st=FAIL
+  printf '%s\t%s\t%s\t%s\n' "$1" "$st" "$4" "passed $2 of $3${5:+; failed runs: $5}" >> "$HERE/results-repeat.tsv"
+  echo "[matrix] $st $1: passed $2 of $3${5:+ (failed runs: $5)}"
+}
+rm -f "$HERE/results-repeat.tsv"
+if [ "$REPEAT_FLAKY" -gt 0 ]; then
+  mkdir -p "$LOGS/repeat"
+  for t in ravel-lifecycle-tests ravel-presentation-tests; do
+    pass=0 bad="" s=$SECONDS
+    for i in $(seq 1 "$REPEAT_FLAKY"); do
+      if sandbox_run "$LOGS/repeat/$t-$i.log" "$TESTS/libexec/ravel-tests/$t"; then pass=$((pass + 1)); else bad="$bad $i"; fi
+    done
+    repeat_record "$t" "$pass" "$REPEAT_FLAKY" $((SECONDS - s)) "${bad# }"
+  done
+fi
+
 # ---- the desktops as shipped ----------------------------------------------------------------------
 # The Nix-built shell finds its OpenGL driver where NixOS puts one, /run/opengl-driver. Other distros
 # have none, so first a Wayland smoke test per desktop exactly as a user of `nix run` there gets it;
@@ -257,6 +278,27 @@ PY
   fi
   rm -rf "$cache_sb"
   comp_gone "GPU-probe cache"
+  fi
+
+  # --repeat-flaky N: the render check and pixel check N more times, under the first desktop that ran.
+  if [ "$REPEAT_FLAKY" -gt 0 ] && [ -z "${REPEAT_DESK_DONE:-}" ] && [ -z "$COMP_DEAD" ]; then
+    REPEAT_DESK_DONE=$desk
+    mkdir -p "$LOGS/repeat"
+    for kind in render pixel; do
+      pass=0 bad="" s=$SECONDS
+      for i in $(seq 1 "$REPEAT_FLAKY"); do
+        extra=()
+        [ "$kind" = pixel ] && extra=(--verify-rounded-corners)
+        if EXTRA_ENV="$WENV" STEP_TIMEOUT=180 sandbox_run "$LOGS/repeat/$kind-check-$desk-$i.log" \
+             "$RAVEL/bin/ravel-shell" "--render-check=$PAGE" "${extra[@]}"; then
+          pass=$((pass + 1))
+        else
+          bad="$bad $i"
+        fi
+      done
+      repeat_record "$kind check ($(printf '%s' "$desk"))" "$pass" "$REPEAT_FLAKY" $((SECONDS - s)) "${bad# }"
+    done
+    comp_gone "repeated render checks"
   fi
 
   if [ -n "$COMP_DEAD" ]; then

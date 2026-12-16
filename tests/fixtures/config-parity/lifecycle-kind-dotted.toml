@@ -1,0 +1,6 @@
+[lifecycle]
+essentials.sleep = "doze"
+today = { sleep = "unload", unload_after = "2h" }
+
+[automation]
+enabled = true

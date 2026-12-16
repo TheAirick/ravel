@@ -230,6 +230,7 @@ class Proc:
         self.p = subprocess.Popen(argv, env=env, stdout=self.logf, stderr=subprocess.STDOUT,
                                   stdin=subprocess.DEVNULL, start_new_session=True, cwd=sb.p("home"))
         self.we_signalled = False
+        self.expected_exit = None  # a clean, deliberate refusal the case already checked
         self.rc = None
 
     @property
@@ -269,6 +270,8 @@ class Proc:
         """A crash: exited by itself with a signal or a non-zero code."""
         rc = self.p.poll()
         if rc is None:
+            return None
+        if self.expected_exit is not None and rc == self.expected_exit:
             return None
         if self.we_signalled and rc in (0, -signal.SIGTERM, -signal.SIGKILL, 143, 137):
             return None
@@ -335,6 +338,9 @@ def ping_ms(sb, sock="automation.sock", timeout=5.0):
     try:
         if sock == "palette.sock":
             resp, _ = unix_request(sb.sock(sock), {"version": 1, "id": 1, "command": {"type": "palette_launchers"}}, timeout=timeout)
+        elif sock == "shell-handoff.sock":
+            # Any request gets a JSON answer from the GUI thread; "ping" isn't an action, so this opens nothing.
+            resp, _ = unix_request(sb.sock(sock), {"action": "ping"}, timeout=timeout)
         else:
             resp, _ = unix_request(sb.sock(sock), {"version": 1, "id": 1, "command": {"type": "ping"}}, timeout=timeout)
     except OSError:
@@ -1650,6 +1656,11 @@ def c_startup_url(ctx):
         except Outcome as o:
             if o.status == CRASH:
                 return CRASH, "startup URL %r: %s" % (u[:40], o.detail)
+            if u.lower().startswith("ravel:") and "internal URLs cannot be opened" in o.detail:
+                # Deliberate (RAV-33 §2.1): other apps can't open Ravel's internal pages.
+                ctx.log(repr(u)[:60], "-> refused with a clear message (internal page)")
+                ctx.procs[-1].expected_exit = 1
+                continue
             bad.append("%r: %s" % (u[:30], o.detail[:80]))
             continue
         time.sleep(2)
@@ -1694,25 +1705,66 @@ def c_palette_fuzz(ctx):
     return PASS, "18 malformed item ids refused; 5 hostile queries; ping %.0f ms" % ms
 
 
+PALETTE_SWITCH_CONFIG = """[automation]
+enabled = false
+
+[palette]
+enabled = %s
+
+[automation.spaces.sandbox]
+logins = "sandboxed"
+"""
+
+
 @case("palette-socket-ignores-kill-switch", "palette")
 def c_palette_killswitch(ctx):
-    """With automation off, can any local process still list every tab URL and switch Spaces?"""
+    """palette.sock follows only the launcher switch ([palette] enabled), not automation (a palette
+    isn't AI): with automation off and the launcher on, listing works and Sandboxed tabs stay hidden
+    and untargetable; with the launcher switch off, the socket refuses."""
+    tabs = [{"id": 1, "url": "https://example.com/", "title": "Personal tab", "workspaceId": "default"},
+            {"id": 2, "url": "https://bank.example/account?token=SECRET57", "title": "Sandboxed bank", "workspaceId": "sandbox"}]
+    exec_req = {"version": 1, "id": 1, "command": {"type": "palette_exec", "item_id": "space:sandbox"}}
+    problems = []
+
+    # 1. Automation off, launcher switch on.
     sb = ctx.sandbox()
-    sb.write_config("[automation]\nenabled = false\n")
-    sb.write_session(session_with(tabs=[
-        {"id": 1, "url": "https://example.com/", "title": "Personal tab", "workspaceId": "default"},
-        {"id": 2, "url": "https://bank.example/account?token=SECRET57", "title": "Sandboxed bank", "workspaceId": "sandbox"}]))
+    sb.write_config(PALETTE_SWITCH_CONFIG % "true")
+    sb.write_session(session_with(tabs=tabs))
     sh = ctx.shell(sb, wait_sock="palette.sock")
+    time.sleep(2)
     items = palette_tabs(sb)
     seen = [i.get("subtitle", "") + " " + i.get("title", "") for i in items]
-    r, raw = unix_request(sb.sock("palette.sock"), {"version": 1, "id": 1, "command": {"type": "palette_exec", "item_id": "space:sandbox"}})
-    ctx.log("tabs listed", seen, "space switch ->", raw[:200])
-    switched = bool(r and r.get("result", {}).get("payload", {}).get("ok"))
-    leaked = [s for s in seen if "SECRET57" in s or "bank.example" in s]
-    if leaked or switched:
-        return FAIL, ("with automation.enabled = false, palette.sock still lists %d tab(s) incl. %r and %s the active Space"
-                      % (len(seen), leaked[0][:60] if leaked else "-", "switches" if switched else "doesn't switch"))
-    return PASS, "palette exposes nothing sensitive with automation off"
+    r, raw = None, b""
+    with contextlib.suppress(OSError):
+        r, raw = unix_request(sb.sock("palette.sock"), exec_req)
+    ctx.log("launcher on: tabs listed", seen, "space:sandbox ->", (raw or b"")[:200])
+    ctx.check_alive(sh)
+    if not any("example.com" in s for s in seen):
+        problems.append("with automation off and the launcher on, palette.sock doesn't list the ordinary tab (%r)" % seen[:4])
+    if any("SECRET57" in s or "bank.example" in s for s in seen):
+        problems.append("palette.sock lists the Sandboxed tab")
+    if r and r.get("result", {}).get("payload", {}).get("ok"):
+        problems.append("palette_exec switches to the Sandboxed Space")
+    sh.stop()
+
+    # 2. Launcher switch off: no socket, or one that refuses.
+    sb2 = ctx.sandbox()
+    sb2.write_config(PALETTE_SWITCH_CONFIG % "false")
+    sb2.write_session(session_with(tabs=tabs))
+    sh2 = ctx.shell(sb2, wait_sock="shell-handoff.sock")
+    time.sleep(2)
+    r2, raw2 = None, b""
+    if os.path.exists(sb2.sock("palette.sock")):
+        with contextlib.suppress(OSError):
+            r2, raw2 = unix_request(sb2.sock("palette.sock"), {"version": 1, "id": 1, "command": {"type": "palette_list", "query": "", "kind": "tab", "limit": 50}})
+    ctx.log("launcher off: palette.sock bound:", os.path.exists(sb2.sock("palette.sock")), "list ->", (raw2 or b"")[:200])
+    ctx.check_alive(sh2)
+    if (r2 or {}).get("result", {}).get("payload", {}).get("items"):
+        problems.append("with [palette] enabled = false, palette.sock still lists tabs")
+
+    if problems:
+        return FAIL, "; ".join(problems)
+    return PASS, "launcher on (automation off): %d tab(s) listed, Sandboxed hidden and refused; launcher off: refused" % len(seen)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1903,7 +1955,7 @@ def rust_view(ctx, sb):
 def cpp_view(ctx, sb):
     """Start the shell with this config; is the automation socket bound?"""
     sb.write_session(session_with(spaces=("default",)))
-    pr = ctx.shell(sb, wait_sock="palette.sock", timeout=40)
+    pr = ctx.shell(sb, wait_sock="shell-handoff.sock", timeout=40)
     time.sleep(1.5)
     on = os.path.exists(sb.sock("automation.sock")) and ping_ms(sb, timeout=3) is not None
     ctx.check_alive(pr)
@@ -1941,17 +1993,31 @@ def c_config_trust_off(ctx):
     srv = ctx.probe()
     forms = {
         "quoted-key": '[automation]\nenabled = true\ndefault_trust = "full-control"\n\n[automation.spaces.offspace]\nallowed_domains = ["127.0.0.1"]\n"trust" = "off"\n',
-        "dotted-key": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces.offspace.trust = "off"\n\n[automation.spaces.offspace]\nallowed_domains = ["127.0.0.1"]\n',
+        "dotted-key": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces.offspace.trust = "off"\nspaces.offspace.allowed_domains = ["127.0.0.1"]\n',
+        # Invalid TOML (the dotted key already defines the table the header redefines): both
+        # readers refuse the file, so automation must stay off (fail closed).
+        "dotted-key-then-header": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces.offspace.trust = "off"\n\n[automation.spaces.offspace]\nallowed_domains = ["127.0.0.1"]\n',
         "dotted-in-table": '[automation]\nenabled = true\ndefault_trust = "full-control"\n\n[automation.spaces]\noffspace.trust = "off"\noffspace.allowed_domains = ["127.0.0.1"]\n',
         "inline-table": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces = { offspace = { trust = "off", allowed_domains = ["127.0.0.1"] } }\n',
         "literal-string": "[automation]\nenabled = true\ndefault_trust = 'full-control'\n\n[automation.spaces.offspace]\nallowed_domains = ['127.0.0.1']\ntrust = 'off'\n",
     }
     opened = []
+    open_on_invalid = []
     for name, text in forms.items():
         sb = ctx.sandbox()
         sb.write_config(text)
         rc, out, _ = ctx.run(sb, [bin_path("raveld"), "--check-config"], timeout=20)
         sb.write_session(session_with())
+        if rc != 0:
+            # Rust refuses the file: the shell must refuse it too and keep automation off.
+            sh = ctx.shell(sb, wait_sock="shell-handoff.sock")
+            time.sleep(1.5)
+            on = os.path.exists(sb.sock("automation.sock")) and ping_ms(sb, timeout=3) is not None
+            ctx.log(name, "check-config rc", rc, "automation socket bound:", on)
+            if on:
+                open_on_invalid.append(name)
+            sh.stop()
+            continue
         sh = ctx.shell(sb)
         r = auto(sb, {"type": "open_tab", "space": "OffSpace", "url": srv.url("/?" + name)})
         ctx.log(name, "check-config rc", rc, "open_tab in OffSpace ->", payload_status(r))
@@ -1961,7 +2027,10 @@ def c_config_trust_off(ctx):
     if opened:
         return FAIL, ("the shell ignored trust = \"off\" written as %s (valid TOML; raveld --check-config accepts it) and let an "
                       "agent open a tab in that Space" % ", ".join(opened))
-    return PASS, "trust = off honoured in %d TOML spellings" % len(forms)
+    if open_on_invalid:
+        return FAIL, ("raveld --check-config refuses %s but the shell still turned automation on"
+                      % ", ".join(open_on_invalid))
+    return PASS, "trust = off honoured in %d TOML spellings (automation off where the file is invalid)" % len(forms)
 
 
 @case("config-huge-and-nested", "config")
@@ -1979,7 +2048,7 @@ def c_config_huge(ctx):
         if rc == "TIMEOUT" or (isinstance(rc, int) and rc < 0):
             return (HANG if rc == "TIMEOUT" else CRASH), "raveld --check-config on %s: rc %s" % (label, rc)
         t0 = time.time()
-        pr = ctx.shell(sb, wait_sock="palette.sock", timeout=60)
+        pr = ctx.shell(sb, wait_sock="shell-handoff.sock", timeout=60)
         took = time.time() - t0
         ctx.check_alive(pr)
         out.append("%s rust rc %s shell up %.1fs" % (label, rc, took))
@@ -2033,7 +2102,7 @@ def c_config_symlink(ctx):
     sb.write_session(session_with(spaces=("default",)))
     os.chmod(sb.p("config", "ravel"), 0o500)
     try:
-        pr = ctx.shell(sb, wait_sock="palette.sock")
+        pr = ctx.shell(sb, wait_sock="shell-handoff.sock")
         time.sleep(3)
         ctx.check_alive(pr)
         with open(real) as f:
@@ -2167,9 +2236,9 @@ def c_disk_full(ctx):
     pr = Proc(sb, argv, log, {"OUT_COPY": out, "STATE_DIR": state})
     pr.label = "ravel-shell (full disk)"
     ctx.procs.append(pr)
-    if not wait_for(lambda: os.path.exists(sb.sock("palette.sock")) and ping_ms(sb, "palette.sock", 3) is not None, 45, 0.25):
+    if not wait_for(lambda: os.path.exists(sb.sock("shell-handoff.sock")) and ping_ms(sb, "shell-handoff.sock", 3) is not None, 45, 0.25):
         ctx.check_alive(pr, pr.label)
-        return FAIL, "harness: shell on a full state dir never opened palette.sock; %s" % ctx.tail(log)
+        return FAIL, "harness: shell on a full state dir never opened shell-handoff.sock; %s" % ctx.tail(log)
     for i in range(10):
         with contextlib.suppress(OSError):
             unix_request(sb.sock("shell-handoff.sock"), {"action": "open", "url": srv.url("/?new=%d" % i)}, timeout=5)

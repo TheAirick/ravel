@@ -219,6 +219,12 @@ def gl_shimmed(sysinfo: dict) -> bool:
 
 
 GL_NOTE = "GL driver supplied by the matrix"
+UDMABUF_NOTE = "udmabuf given"
+
+
+def udmabuf_given(gpu_env: dict) -> bool:
+    """KWin 6 on a machine with no DRM render node: the matrix gave it /dev/udmabuf (bug 5)."""
+    return "/dev/udmabuf" in gpu_env.get("COMPOSITOR", "")
 
 
 def report_header(out: Path, run: dict) -> str:
@@ -231,7 +237,11 @@ def report_header(out: Path, run: dict) -> str:
         h.append("")
     else:
         h.append(f"Run `{run.get('RUN_ID', '?')}` of commit `{run.get('COMMIT', '?')}`.\n")
-    h.append(f"- Ravel under test: `{run.get('RAVEL', '?')}` and `{run.get('TESTS', '?')}`.")
+    if run.get("RAVEL_PORTABLE"):
+        h.append(f"- Ravel under test: `.#ravel` `{run.get('RAVEL', '?')}` on NixOS rows, `.#ravel-portable` "
+                 f"`{run['RAVEL_PORTABLE']}` (ships Mesa) on the other distros, and `{run.get('TESTS', '?')}`.")
+    else:
+        h.append(f"- Ravel under test: `{run.get('RAVEL', '?')}` and `{run.get('TESTS', '?')}`.")
     fx = run.get("FIXTURES_NOT_IN_CLOSURE", "").strip()
     if run.get("FIXTURES_SCAN", "ok") != "ok":
         h.append("- The scan for test fixtures missing from the ravel-tests closure **failed**: none were shipped, "
@@ -245,6 +255,9 @@ def report_header(out: Path, run: dict) -> str:
                  f"Those cells say \"{GL_NOTE}\".")
     else:
         h.append("- GL driver workaround **off** (`--no-gl-shim`): every desktop check ran with the package as shipped.")
+    if run.get("REPEAT_FLAKY", "0") not in ("", "0"):
+        h.append(f"- `--repeat-flaky {run['REPEAT_FLAKY']}`: the checks that used to be flaky ran that many more times "
+                 "(table at the end).")
     return "\n".join(h) + "\n"
 
 
@@ -287,6 +300,8 @@ def cmd_report(a) -> None:
             flags.append("AMX")
         cpu_cell = f"{cpu}" + (f" ({', '.join(flags)})" if flags else "") + (f", {sysinfo['NPROC']} vCPU, {sysinfo.get('MEM_GB', '?')} GB" if sysinfo.get("NPROC") else "")
         distro = sysinfo.get("OS", meta.get("DISTRO", ""))
+        if meta.get("RAVEL_PACKAGE"):
+            distro += f" (`.#{meta['RAVEL_PACKAGE']}`)"
         if sysinfo:
             gpu = sysinfo.get("GPU", "") or "none (Mesa software)"
         else:  # the row never ran: say what it asked for
@@ -335,7 +350,8 @@ def cmd_report(a) -> None:
             st, note = aggregate(res)
             gp = read_env(d / f"gpu-{desk}.env")
             extra = gp.get("PATH_SHORT", "")
-            dcells.append(cell(st, "; ".join(x for x in (note, extra, GL_NOTE if shim and res else "") if x)))
+            udma = UDMABUF_NOTE if udmabuf_given(gp) and res else ""
+            dcells.append(cell(st, "; ".join(x for x in (note, extra, GL_NOTE if shim and res else "", udma) if x)))
             drs[desk] = {r["name"]: r for r in res}
         desktop_rows.append((rid, title, drs, {"d": d, "shim": shim}))
         w(f"| {title} | {cpu_cell} | {distro} | {gpu} | " + " | ".join(cells + dcells) + f" | {cost} |")
@@ -383,17 +399,31 @@ def cmd_report(a) -> None:
                 cells.append(cell(r["status"], note))
             gp = read_env(ctx["d"] / f"gpu-{desk}.env")
             path = gp.get("PATH_LONG", "unknown")
-            label = f"{rid} · {DESKTOP_NAMES[desk]}" + (f" ({GL_NOTE})" if ctx["shim"] else "")
+            notes = [n for n in (GL_NOTE if ctx["shim"] else "", UDMABUF_NOTE if udmabuf_given(gp) else "") if n]
+            label = f"{rid} · {DESKTOP_NAMES[desk]}" + (f" ({'; '.join(notes)})" if notes else "")
             w(f"| {label} | " + " | ".join(cells) + f" | {path} |")
     desk_table = "\n".join(lines)
+    lines.clear()
+
+    # ---- repeated runs (--repeat-flaky N)
+    for _, d, meta in rows:
+        for r in read_tsv(d / "results-repeat.tsv"):
+            if not lines:
+                w("| Machine | Check | Result | Runs | Time |")
+                w("| --- | --- | --- | --- | --- |")
+            w(f"| {meta.get('ROW_ID', d.name)} | {r['name']} | {cell(r['status'])} | {r['detail']} | {r['secs']} s |")
+    repeat_table = "\n".join(lines)
 
     res = {
-        "combined": table, "full": full_table, "desktops": desk_table, "total_usd": f"{total_usd:.3f}",
+        "combined": table, "full": full_table, "desktops": desk_table, "repeat": repeat_table,
+        "total_usd": f"{total_usd:.3f}",
         "run": run,
     }
     text = json.dumps(res, indent=1) if a.json else (
         "## Build and workarounds\n\n" + report_header(out, run) + "\n## Combined results\n\n" + table + "\n\n## Every offscreen gate\n\n" + full_table
-        + "\n\n## Desktops\n\n" + desk_table + f"\n\nVM cost of this run directory: ${total_usd:.3f}\n")
+        + "\n\n## Desktops\n\n" + desk_table
+        + (f"\n\n## Repeated runs of the checks that were flaky\n\n{repeat_table}" if repeat_table else "")
+        + f"\n\nVM cost of this run directory: ${total_usd:.3f}\n")
     if a.out:
         Path(a.out).write_text(text)
     print(text)

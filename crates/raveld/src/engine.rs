@@ -75,6 +75,20 @@ pub enum EngineError {
     /// The public-web guard refused the URL or a redirect hop (RAV-49).
     #[error("{message}")]
     Blocked { reason: String, message: String },
+    /// The page itself did not load (RAV-57 M4): a network error, a redirect loop or refused
+    /// redirect, or an HTTP error status. Never read as the site's content.
+    #[error("{message}")]
+    LoadFailed {
+        /// The URL that failed (the last redirect hop), when the engine knows it.
+        url: Option<String>,
+        /// `network_error` or `http_error`.
+        reason: String,
+        /// Machine-readable network error (`dns_failed`, `connection_failed`, ...).
+        network_error: Option<String>,
+        /// Last top-level HTTP status, when one arrived.
+        http_status: Option<u16>,
+        message: String,
+    },
     /// The installed `ravel-shell` is too old for the requested headless mode.
     #[error("{0}")]
     Unsupported(String),
@@ -403,7 +417,29 @@ impl ShellEngineBridge {
         if let Some(line) = report.refusal_summary() {
             eprintln!("{line}");
         }
-        let value = result?;
+        // A page the filter refused comes back from the shell as a failed load (RAV-57 M4); it is
+        // still reported as Blocked, checked against the URL that failed.
+        let value = match result {
+            Ok(value) => value,
+            Err(EngineError::LoadFailed {
+                url: failed_url, ..
+            }) if [failed_url.as_deref(), Some(url)]
+                .into_iter()
+                .flatten()
+                .any(|candidate| report.blocked_for_url(candidate).is_some()) =>
+            {
+                let block = [failed_url.as_deref(), Some(url)]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|candidate| report.blocked_for_url(candidate))
+                    .expect("checked above");
+                return Err(EngineError::Blocked {
+                    reason: block.reason.to_owned(),
+                    message: block.message.clone(),
+                });
+            }
+            Err(err) => return Err(err),
+        };
         for candidate in [
             value.get("url").and_then(serde_json::Value::as_str),
             Some(url),
@@ -555,6 +591,26 @@ impl ShellEngineBridge {
                 .get("error")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("unknown headless engine error");
+            if let Some(reason @ ("network_error" | "http_error")) =
+                value.get("reason").and_then(serde_json::Value::as_str)
+            {
+                let text = |key: &str| {
+                    value
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                };
+                return Err(EngineError::LoadFailed {
+                    url: text("url"),
+                    reason: reason.to_owned(),
+                    network_error: text("network_error"),
+                    http_status: value
+                        .get("http_status")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|s| u16::try_from(s).ok()),
+                    message: msg.to_owned(),
+                });
+            }
             return Err(EngineError::Execution(msg.to_owned()));
         }
 

@@ -1,4 +1,5 @@
 #include "boosts/BoostsManager.h"
+#include "config/HostEnvironment.h"
 
 #include "config/RavelConfig.h"
 #include "config/SafeFileRead.h"
@@ -500,7 +501,7 @@ bool BoostsManager::openBoostFile(QString const& domain)
     if (isOffscreenOrSandboxMode())
         return true;
 
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(filePath));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(filePath));
 }
 
 bool BoostsManager::openBoostsFolder()
@@ -516,7 +517,7 @@ bool BoostsManager::openBoostsFolder()
     if (isOffscreenOrSandboxMode())
         return true;
 
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(dirPath));
 }
 
 void BoostsManager::reload()

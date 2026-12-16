@@ -422,6 +422,9 @@ var entries = [
     { id: "license_lucide", page: "about", sub: "licenses", card: "Open-source licenses", title: "Lucide",
       desc: "Icons · ISC", keywords: ["license", "credits", "icons"],
       key: "", kind: "info" },
+    { id: "license_tomlplusplus", page: "about", sub: "licenses", card: "Open-source licenses", title: "toml++",
+      desc: "Settings file reader · MIT", keywords: ["license", "credits", "toml", "config"],
+      key: "", kind: "info" },
 
     // "Where is it" entries (Q5): not rows, they explain where a setting lives.
     { id: "where_reader_typography", page: "", card: "Reader Mode", title: "Reader Mode font, size and width",

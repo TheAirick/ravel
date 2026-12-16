@@ -1,0 +1,7 @@
+[automation.spaces.x]
+trust = "read-only"
+
+[automation.spaces]
+
+[automation]
+enabled = true

@@ -1,0 +1,6 @@
+[automation]
+enabled = true
+spaces.x.trust = "off"
+
+[automation.spaces.x]
+web = "public"
