@@ -89,6 +89,10 @@ public:
     // were waiting to be uploaded, a blocker appeared) isn't tried again for this long, so a
     // frozen tab isn't thawed every sweep only to be refrozen.
     static constexpr qint64 kDiscardDeclinedRetryMs = 5LL * 60LL * 1000LL;
+    // A tab due to unload whose load was stopped but which still says it is loading (the stop has to
+    // reach the renderer, or the page keeps loading): frozen again and tried after this. A tab whose
+    // load was already stopped, still hidden and still only "loading", then unloads anyway.
+    static constexpr qint64 kStuckLoadingRetryMs = 60LL * 1000LL;
     // An unload request that never finished (its view went away) is forgotten after this long.
     static constexpr qint64 kDiscardInFlightStaleMs = 15LL * 1000LL;
 
@@ -220,6 +224,8 @@ public:
     void setDiscardSignalsForTesting(
         std::function<quint32(int tabId, DiscardReason reason)> blockers,
         std::function<bool(int tabId)> endsAProcess);
+    // Tests without RavelWebViewItems: every tab has a live page, and stopping its load calls this.
+    void setStopLoadingForTesting(std::function<void(int tabId)> stop) { m_stopLoadingForTesting = std::move(stop); }
     // Tabs the user can see right now (active tab, visible Split View panes, Picture-in-Picture),
     // plus every web view that isn't a tab (Peek, ...) under its id >= kFirstNonTabViewId.
     QSet<int> visibleTabIds() const;
@@ -287,6 +293,8 @@ private:
     void finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot);
     // A declined automatic unload: the tab stays loaded, is frozen again if its level says so,
     // and isn't tried again for kDiscardDeclinedRetryMs.
+    // Freezes a tab again after an unload thawed it and then didn't happen, if its level says so.
+    bool refreezeAfterDeclinedDiscard(int tabId);
     void declineDiscard(int tabId, DiscardReason reason, quint32 why);
     // An unload that is due waits for these blockers (logged once per change).
     void noteKeptLoaded(int tabId, quint32 blockers);
@@ -312,6 +320,8 @@ private:
     QSet<int> m_discardInFlightTabs;
     QHash<int, qint64> m_discardInFlightSinceMs;
     QHash<int, qint64> m_discardRetryAfterMs;
+    QHash<int, qint64> m_loadStoppedAtMs; // when an unload stopped a stuck tab's load (see kStuckLoadingRetryMs)
+    std::function<void(int)> m_stopLoadingForTesting;
 
     int m_frozenTabCount { 0 };
     int m_dozingTabCount { 0 };

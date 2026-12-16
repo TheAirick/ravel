@@ -1104,6 +1104,64 @@ void testStuckLoadingTabStillUnloadsAndBigTabsGoFirst()
     expect(fx.mgr.selectPsiDiscardCandidate() == big, QStringLiteral("even when it is stuck loading"));
 }
 
+// Review must-fix 2: a tab that still says "loading" after its load was stopped is frozen again, waits
+// out a back-off without being thawed, and then unloads.
+void testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads()
+{
+    QHash<int, quint32> blockers;
+    int stops = 0;
+    bool stopClearsLoading = false;
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const stuck = fx.tabs.createTab(QStringLiteral("https://long-poll.example"), false);
+    int const slow = fx.tabs.createTab(QStringLiteral("https://slow.example"), false);
+    fx.tabs.activateTab(active);
+    blockers = { { stuck, DiscardBlocker::Loading }, { slow, DiscardBlocker::Loading } };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason) -> quint32 { return blockers.value(tabId, DiscardBlocker::None); },
+        [](int) { return true; });
+    fx.mgr.setStopLoadingForTesting([&](int tabId) {
+        ++stops;
+        if (tabId == slow && stopClearsLoading)
+            blockers.remove(slow);
+    });
+    fx.mgr.freezer().associateTabWithPid(stuck, 78001);
+    fx.mgr.freezer().associateTabWithPid(slow, 78002);
+    fx.tabs.setTabLastActivatedMsForTesting(stuck, fx.now - 10LL * 60LL * 1000LL);
+    fx.tabs.setTabLastActivatedMsForTesting(slow, fx.now - 10LL * 60LL * 1000LL);
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen"), QStringLiteral("hidden and loading: frozen"));
+
+    // Due to unload; "stop" doesn't take at once for either.
+    fx.now += 25LL * 60LL * 1000LL;
+    fx.sweep();
+    expect(stops == 2, QStringLiteral("both loads were stopped (%1)").arg(stops));
+    expect(!fx.tabs.isTabUnloaded(stuck) && fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen"),
+        QStringLiteral("still loading after the stop: frozen again, not left awake (state %1)").arg(fx.tabs.tabLifecycleState(stuck)));
+    expect(fx.mgr.discardRetryAfterMs(stuck) == fx.now + TabLifecycleManager::kStuckLoadingRetryMs,
+        QStringLiteral("and backs off for %1 ms").arg(TabLifecycleManager::kStuckLoadingRetryMs));
+    expect(fx.mgr.lastDiscardBlockers(stuck) == DiscardBlocker::Loading, QStringLiteral("the reason says loading"));
+
+    // The next sweeps during the back-off neither thaw it nor stop it again.
+    fx.now += 15LL * 1000LL;
+    fx.sweep();
+    expect(stops == 2 && fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen") && !fx.tabs.isTabUnloaded(stuck),
+        QStringLiteral("during the back-off it stays frozen (stops %1)").arg(stops));
+
+    // The slow one's stop has taken effect by now; the stuck one still says "loading". Both unload.
+    stopClearsLoading = true;
+    blockers.remove(slow);
+    fx.now += TabLifecycleManager::kStuckLoadingRetryMs;
+    fx.sweep();
+    expect(fx.tabs.isTabUnloaded(slow), QStringLiteral("a tab whose stop took effect unloads on the retry"));
+    expect(fx.tabs.isTabUnloaded(stuck) && stops == 2,
+        QStringLiteral("a tab still loading after its stop unloads on the retry, without another stop (stops %1)").arg(stops));
+}
+
 void testActivationThawsEveryProcessBeforeShowing()
 {
     LifecycleFixture fx(QStringLiteral(
@@ -3156,6 +3214,7 @@ int main(int argc, char** argv)
     testUpstreamBlockersKeepTabsLoaded();
     testPsiPrefersTabsWhoseDiscardEndsAProcess();
     testStuckLoadingTabStillUnloadsAndBigTabsGoFirst();
+    testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads();
     testActivationThawsEveryProcessBeforeShowing();
     testVisibleGuardUsesFreshProcessSets();
     testNonTabViewsKeepTheirProcessesAwake();
