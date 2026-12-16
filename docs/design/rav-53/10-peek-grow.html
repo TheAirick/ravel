@@ -1,0 +1,88 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 10 · Peek grows out of the link</title>
+<link rel="stylesheet" href="lib/frame.css">
+<style>
+.veil { position: absolute; inset: 0; background: #000; opacity: 0; z-index: 10; border-radius: 10px; }
+.frame { position: absolute; z-index: 11; overflow: hidden; background: var(--canvas); box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 18px 50px rgba(0,0,0,0.55); }
+.frame .inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.linkpic { position: absolute; z-index: 12; color: #9ab8ff; font-size: 15.5px; line-height: 1.7; white-space: nowrap; background: var(--canvas); border-bottom: 1px solid rgba(154,184,255,0.4); }
+.pbtn { position: absolute; z-index: 13; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: rgba(38,38,39,0.94); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12), 0 4px 12px rgba(0,0,0,0.4); }
+</style>
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials,
+  list: [{ key: "f1", kind: "folder", title: "Linux Stack" }, { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel }, { key: "t2", title: "Ravel Documentation", fav: D.docs }, { key: "nt", kind: "newtab" }],
+});
+RF.layout(F, ["f1", "div", "t1", "t2", "nt"]); RF.placePill(F, RF.tops(F, ["f1", "div", "t1"]).t1, 34);
+const CW = 966, CH = 788;                       // canvas size
+const veil = document.createElement("div"); veil.className = "veil"; F.canvas.appendChild(veil);
+const frame = document.createElement("div"); frame.className = "frame"; F.canvas.appendChild(frame);
+const inner = document.createElement("div"); inner.className = "inner page"; inner.innerHTML = RF.pageHTML("ladybird"); frame.appendChild(inner);
+const link = F.page.querySelector("#peekLink");
+const getLR = (() => { const a = link.getBoundingClientRect(), c = F.canvas.getBoundingClientRect(); return { x: a.left - c.left, y: a.top - c.top, w: a.width, h: a.height }; });
+const pic = document.createElement("div"); pic.className = "linkpic"; pic.textContent = link.textContent; F.canvas.appendChild(pic);
+// Card: 5.5 % inset per side (min 16), room on the right for the side buttons (Ardia).
+const SIDE = 48;
+const ix = Math.max(16, CW * 0.055), iy = Math.max(16, CH * 0.055);
+const card = { x: ix, y: iy, w: CW - 2 * ix - SIDE, h: CH - 2 * iy };
+const btns = ["x", "open", "split"].map((n, i) => { const b = document.createElement("div"); b.className = "pbtn"; b.innerHTML = RF.icon(n); F.canvas.appendChild(b); return b; });
+const T = { open: 600, close: 2150 };
+const SPEC = {
+  num: "10", title: "Peek grows out of the link", period: 3300,
+  lines: [
+    "<b>Open:</b> frame link → card, x / width 205 ms outCubic, height lags 12 ms",
+    "<b>Page behind:</b> dims to 45 % black in 180 ms · buttons pop (spring 0.32 s, ζ 0.7), 50 ms apart",
+    "<b>Close:</b> back into the link, 160 ms near-linear; link fades back from +70 ms",
+  ],
+  reduced: "card fades in and out (150 ms), no growth",
+};
+RF.run(F, SPEC, (t) => {
+  const lr = getLR();
+  let rect = null, o = 1, picO = 0, veilO = 0, radius = 10;
+  if (t >= T.open && t < T.close + 260) {
+    if (RM.reduced) {
+      rect = card; o = t < T.close ? RM.p(t, T.open, 150) : 1 - RM.p(t, T.close, 150); veilO = 0.45 * o;
+    } else if (t < T.close) {
+      // Arc (via Cra PeekLayout): centre-x / width on outCubic 205 ms from +16 ms; height on outCubic 210 ms from +28 ms.
+      const ux = RM.p(t, T.open + 16, 205, RM.ease.outCubic), uy = RM.p(t, T.open + 28, 210, RM.ease.outCubic);
+      const cx = RM.lerp(lr.x + lr.w / 2, card.x + card.w / 2, ux), w = RM.lerp(lr.w, card.w, ux);
+      const cy = RM.lerp(lr.y + lr.h / 2, card.y + card.h / 2, ux), h = RM.lerp(lr.h, card.h, uy);
+      rect = { x: cx - w / 2, y: cy - h / 2, w, h };
+      picO = 1 - RM.p(t, T.open, 75, RM.ease.emil);
+      veilO = 0.45 * RM.p(t, T.open, 180, RM.ease.outCubic);
+      radius = RM.lerp(4, 10, ux);
+    } else {
+      const u = RM.p(t, T.close, 160, RM.ease.peekClose);
+      rect = { x: RM.lerp(card.x, lr.x, u), y: RM.lerp(card.y, lr.y, u), w: RM.lerp(card.w, lr.w, u), h: RM.lerp(card.h, lr.h, u) };
+      picO = RM.p(t, T.close + 70, 90, RM.ease.emil);
+      veilO = 0.45 * (1 - RM.p(t, T.close, 200, RM.ease.outCubic));
+      o = t >= T.close + 160 ? 0 : 1;
+      radius = RM.lerp(10, 4, u);
+    }
+  }
+  frame.style.display = rect && o > 0 ? "" : "none";
+  if (rect) {
+    Object.assign(frame.style, { left: rect.x + "px", top: rect.y + "px", width: rect.w + "px", height: rect.h + "px", borderRadius: radius + "px", opacity: o });
+    // The page is laid out at the card's real size and scaled by the frame's width (pinned top-left).
+    inner.style.width = card.w + "px"; inner.style.height = card.h + "px"; inner.style.transform = `scale(${rect.w / card.w})`;
+  }
+  veil.style.opacity = veilO;
+  pic.style.display = picO > 0.001 ? "" : "none";
+  if (rect && picO > 0) Object.assign(pic.style, { left: rect.x + "px", top: rect.y + "px", width: rect.w + "px", height: rect.h + "px", opacity: picO, fontSize: 15.5 * Math.min(4, rect.h / lr.h) + "px", lineHeight: rect.h + "px", overflow: "hidden" });
+  btns.forEach((b, i) => {
+    let s = 0, bo = 0;
+    if (t >= T.open && t < T.close) {
+      if (RM.reduced) { s = 1; bo = RM.p(t, T.open, 150); }
+      else { const at = T.open + 120 + i * 50; s = RM.lerp(0.4, 1, RM.sp(t, at, RM.springs.pop)); bo = RM.p(t, at, 140, RM.ease.emil); }
+    } else if (t >= T.close && t < T.close + 50 && !RM.reduced) { s = 1; bo = 1 - RM.p(t, T.close, 50); }
+    Object.assign(b.style, { left: card.x + card.w + 8 + "px", top: card.y + i * 40 + "px", opacity: bo, transform: `scale(${s})`, display: bo > 0.001 ? "" : "none" });
+  });
+  const lx = 308 + lr.x + lr.w * 0.5, ly = 6 + lr.y + lr.h * 0.6;
+  const bx = 308 + card.x + card.w + 8 + 16, by = 6 + card.y + 16;
+  const p = RF.pointerAt(F, t, [[0, 900, 620], [T.open - 40, lx, ly], [T.close - 60, bx, by]], 420);
+  RF.click(F, t, t >= T.close - 60 ? T.close - 60 : t >= T.open - 40 ? T.open - 40 : -1e9, p.x, p.y);
+});
+</script></body></html>

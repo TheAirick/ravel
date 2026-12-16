@@ -277,6 +277,7 @@ foreach(_comp
     MiniMediaPlayer.qml
     NewTabRow.qml
     OnboardingWizard.qml
+    PageProblemCard.qml
     PeekWindow.qml
     PipWindow.qml
     PopoverCard.qml
@@ -309,6 +310,7 @@ foreach(_comp
     SettingsPerformance.qml
     SettingsRail.qml
     SettingsRow.qml
+    SettingsRules.qml
     SettingsSaveStatus.qml
     SettingsResetFooter.qml
     SettingsSearchResults.qml
@@ -339,6 +341,7 @@ foreach(_comp
     TileStackFavicons.qml
     TileSurface.qml
     ToastBanner.qml
+    ToastSpring.qml
     TopUtilityRow.qml
     UrlPill.qml
     VimHintOverlay.qml
@@ -439,6 +442,10 @@ qt_add_executable(ravel-shell
     src/engine/WaylandPageSurface.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
+    src/motion/FixedStepAnimationDriver.h
+    src/motion/FixedStepAnimationDriver.cpp
+    src/motion/MotionHarness.h
+    src/motion/MotionHarness.cpp
 )
 
 qt_add_qml_module(ravel-shell
@@ -513,6 +520,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/SleepUiVerify.cpp
         src/lifecycle/SmartResumeVerify.h
         src/lifecycle/SmartResumeVerify.cpp
+        src/engine/PageProblemVerify.h
+        src/engine/PageProblemVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
@@ -559,6 +568,12 @@ qt_add_qml_module(ravel-shell
         src/reader/ReaderExtractor.cpp
         src/reader/ReaderText.h
         src/reader/ReaderText.cpp
+        src/rules/RuleApprovals.h
+        src/rules/RuleApprovals.cpp
+        src/rules/RulesFile.h
+        src/rules/RulesFile.cpp
+        src/rules/RulesManager.h
+        src/rules/RulesManager.cpp
         src/vim/VimHintController.h
         src/vim/VimHintController.cpp
     QML_FILES
@@ -636,6 +651,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsPerformance.qml
         qml/components/SettingsRail.qml
         qml/components/SettingsRow.qml
+        qml/components/SettingsRules.qml
         qml/components/SettingsSaveStatus.qml
         qml/components/SettingsResetFooter.qml
         qml/components/SettingsSearchResults.qml
@@ -651,6 +667,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SiteControlPopover.qml
         qml/components/SiteControlRow.qml
         qml/components/SoftShadow.qml
+        qml/components/PageProblemCard.qml
         qml/components/SpaceMoveConfirmCard.qml
         qml/components/SpaceOrganizerColumn.qml
         qml/components/SpaceSwitcher.qml
@@ -663,6 +680,7 @@ qt_add_qml_module(ravel-shell
         qml/components/TileStackFavicons.qml
         qml/components/TileSurface.qml
         qml/components/ToastBanner.qml
+        qml/components/ToastSpring.qml
         qml/components/TopUtilityRow.qml
         qml/components/UrlPill.qml
         qml/components/VimHintOverlay.qml
@@ -693,6 +711,14 @@ qt_add_qml_module(ravel-shell
         qml/licenses/lucide.txt
 )
 
+# RAV-48 step 5: the commented starter rules.toml ("Create rules.toml" in Settings → Rules).
+qt_add_resources(ravel-shell "ravel_rules_starter"
+    PREFIX "/ravel/rules"
+    BASE src/rules
+    FILES
+        src/rules/rules-starter.toml
+)
+
 target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
@@ -708,6 +734,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/rules"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
@@ -1019,6 +1046,12 @@ add_executable(ravel-presentation-tests
     src/reader/ReaderExtractor.cpp
     src/reader/ReaderText.h
     src/reader/ReaderText.cpp
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+    src/rules/RulesManager.h
+    src/rules/RulesManager.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
@@ -1573,6 +1606,55 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
+
+# RAV-48 step 5: the rules file. Same sources as the lifecycle tests (RulesManager reads tabs from
+# TabManager), plus the rules parser, manager and the starter template.
+get_target_property(_ravel_rules_test_sources ravel-lifecycle-tests SOURCES)
+list(REMOVE_ITEM _ravel_rules_test_sources tests/test_lifecycle.cpp)
+add_executable(ravel-rules-tests
+    tests/test_rules.cpp
+    ${_ravel_rules_test_sources}
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+    src/rules/RulesManager.h
+    src/rules/RulesManager.cpp
+)
+
+qt_add_resources(ravel-rules-tests "ravel_rules_test_starter"
+    PREFIX "/ravel/rules"
+    BASE src/rules
+    FILES
+        src/rules/rules-starter.toml
+)
+
+set_target_properties(ravel-rules-tests PROPERTIES
+    AUTOMOC ON
+)
+
+get_target_property(_ravel_rules_test_includes ravel-lifecycle-tests INCLUDE_DIRECTORIES)
+target_include_directories(ravel-rules-tests PRIVATE ${_ravel_rules_test_includes})
+
+get_target_property(_ravel_rules_test_defs ravel-lifecycle-tests COMPILE_DEFINITIONS)
+if(_ravel_rules_test_defs)
+    target_compile_definitions(ravel-rules-tests PRIVATE ${_ravel_rules_test_defs})
+endif()
+# Written like the tabmodel and config-writer tests, so the flake's .#ravel-tests points it at a
+# store copy of tests/fixtures (the shared Rust/C++ rules fixtures live in tests/fixtures/rules).
+target_compile_definitions(ravel-rules-tests PRIVATE
+    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
+)
+
+target_compile_options(ravel-rules-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+get_target_property(_ravel_rules_test_libs ravel-lifecycle-tests LINK_LIBRARIES)
+target_link_libraries(ravel-rules-tests PRIVATE ${_ravel_rules_test_libs})
+
+add_test(NAME ravel-rules-tests COMMAND ravel-rules-tests)
 
 add_executable(ravel-palette-tests
     tests/test_palette.cpp
@@ -2354,4 +2436,28 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
+
+# RAV-56: known-bug repros (expected-fail). The binary exits 0 while every listed bug still
+# reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.
+# `--fuzz N` runs the seeded TabManager structure fuzzer; ravel-tabmodel-fuzz runs 3000 sessions
+# of 200 steps and fails on any model invariant break.
+# Same sources and settings as ravel-tabmodel-tests, so the two never drift apart.
+get_target_property(_ravel_known_bugs_sources ravel-tabmodel-tests SOURCES)
+list(REMOVE_ITEM _ravel_known_bugs_sources tests/test_tab_model.cpp)
+add_executable(ravel-known-bugs-tests tests/test_known_bugs.cpp ${_ravel_known_bugs_sources})
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-known-bugs-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
+add_test(NAME ravel-tabmodel-fuzz COMMAND ravel-known-bugs-tests --fuzz 3000 --steps 200)
+set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
+
+# RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
+# throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
+add_test(NAME ravel-second-launch-test
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
+set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
 endif()

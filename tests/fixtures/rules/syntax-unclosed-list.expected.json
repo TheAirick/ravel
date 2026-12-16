@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 8,
+        "line": 3,
+        "message": "this list isn't closed; add a ]"
+      },
+      "file": "syntax-unclosed-list.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

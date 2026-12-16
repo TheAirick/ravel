@@ -1,0 +1,4 @@
+[[rule]]
+host = "x.example"
+# a lone carriage return  inside a comment
+sleep = "doze"

@@ -1,0 +1,7 @@
+version = 2
+version = 3
+
+[[rule]]
+host = "example.com"
+sleep = "doze"
+future_key = "something"

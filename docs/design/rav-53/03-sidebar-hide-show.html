@@ -1,0 +1,75 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 03 · Sidebar hides and comes back, Arc-quick</title>
+<link rel="stylesheet" href="lib/frame.css">
+<style>
+.floatcard { position: absolute; left: 0; top: 6px; width: 308px; height: 788px; border-radius: 10px; z-index: 4;
+  background: rgba(30, 29, 34, 0.92); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10), 0 12px 32px rgba(0, 0, 0, 0.45); }
+.keys { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); display: flex; gap: 5px; z-index: 30; }
+.keys span { font-size: 11.5px; font-weight: 600; color: var(--t1); padding: 4px 8px; border-radius: 6px; background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.14); }
+</style>
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials,
+  list: [
+    { key: "f1", kind: "folder", title: "Linux Stack" },
+    { key: "f2", kind: "folder", title: "Reading" },
+    { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel },
+    { key: "t2", title: "Ravel Documentation", fav: D.docs },
+    { key: "t3", title: "Ladybird Release Notes", fav: D.ladybird },
+    { key: "nt", kind: "newtab" },
+  ],
+});
+RF.layout(F, ["f1", "f2", "div", "t1", "t2", "t3", "nt"]);
+RF.placePill(F, RF.tops(F, ["f1", "f2", "div", "t1"]).t1, 34);
+const card = document.createElement("div"); card.className = "floatcard"; F.win.appendChild(card);
+F.sb.style.zIndex = 5;
+const keys = document.createElement("div"); keys.className = "keys"; keys.innerHTML = "<span>Ctrl</span><span>Shift</span><span>S</span>"; F.canvas.appendChild(keys);
+const W = 308;
+const DOCK = 160;      // Motion.sidebarDock (today 220 collapse / 260 expand)
+const HIDE = 110;      // Motion.sidebarHide on Motion.hideCurve (Arc 102 ms)
+const T = { collapse: 450, edge: 1350, reveal: 1450, leave: 2300, hide: 2550, expand: 3250 };
+const SPEC = {
+  num: "03", title: "Sidebar hides and comes back, Arc-quick", period: 4300,
+  lines: [
+    "<b>Docked:</b> 160 ms slideCurve [0.25, 1, 0.5, 1] both ways (today 220 / 260)",
+    "<b>Hover reveal:</b> spring 0.2 s, ζ 0.8 (lands ~4 px past, settles 270 ms)",
+    "<b>Hover hide:</b> 110 ms hideCurve [0.14, 0, 0.53, 1] after the 250 ms grace",
+  ],
+  reduced: "sidebar and page edge jump; the floating card fades 120 ms",
+};
+RF.run(F, SPEC, (t) => {
+  let dock = 1;        // 1 docked, 0 collapsed
+  if (t >= T.collapse) dock = 1 - (RM.reduced ? 1 : RM.p(t, T.collapse, DOCK, RM.ease.slide));
+  if (t >= T.expand) dock = RM.reduced ? 1 : RM.p(t, T.expand, DOCK, RM.ease.slide);
+  let floatX = -W - 16, floatO = 0;
+  if (t >= T.reveal && t < T.expand) {
+    if (RM.reduced) { floatX = 0; floatO = t < T.hide ? RM.p(t, T.reveal, 120) : 1 - RM.p(t, T.hide, 120); }
+    else {
+      floatO = 1;
+      floatX = RM.lerp(-W - 16, 0, RM.sp(t, T.reveal, RM.springs.reveal));
+      if (t >= T.hide) floatX = RM.lerp(floatX, -W - 16, RM.p(t, T.hide, HIDE, RM.ease.hide));
+    }
+  }
+  const floating = t >= T.reveal && t < T.expand && dock < 0.01;
+  if (floating) {
+    card.style.display = "";
+    card.style.transform = `translateX(${6 + floatX}px)`;
+    card.style.opacity = floatO;
+    F.sb.style.transform = `translateX(${6 + floatX}px)`;
+    F.sb.style.opacity = floatO;
+  } else {
+    card.style.display = "none";
+    F.sb.style.transform = `translateX(${-W * (1 - dock)}px)`;
+    F.sb.style.opacity = RM.lerp(0.6, 1, dock);
+  }
+  F.canvas.style.left = 6 + (W - 6) * dock + "px";
+  const showKeys = (t >= T.collapse - 250 && t < T.collapse + 450) || (t >= T.expand - 250 && t < T.expand + 450);
+  keys.style.opacity = showKeys ? 1 : 0;
+  const pk = [[0, 700, 300], [T.collapse + 300, 700, 360], [T.edge, 4, 380], [T.leave, 640, 420], [T.expand, 700, 300]];
+  RF.pointerAt(F, t, pk, 420);
+  RF.click(F, t, -1e9, 0, 0);
+});
+</script></body></html>

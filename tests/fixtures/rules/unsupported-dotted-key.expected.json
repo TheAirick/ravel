@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 6,
+        "line": 3,
+        "message": "dotted keys (a.b = ...) aren't supported in rules.toml"
+      },
+      "file": "unsupported-dotted-key.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

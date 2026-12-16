@@ -39,6 +39,7 @@ nix develop --command cmake -S shell -B build/shell -G Ninja
 nix develop --command cmake --build build/shell
 nix develop --command ctest --test-dir build/shell --output-on-failure
 nix develop --command ./build/shell/ravel-boosts-vim-tests
+nix develop --command ./build/shell/ravel-known-bugs-tests --fuzz 3000 --steps 200
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-settings
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-lifecycle
@@ -61,6 +62,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-import
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-reader
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-space-organizer
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-motion
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
 nix develop --command cargo run -p raveld -- --enable-automation

@@ -1,0 +1,43 @@
+[[rule]]
+name = "Docs"
+url = "https://[bad"
+sleep = "freeze"
+
+[[rule]]
+name = "Full address in host"
+host = "https://slack.com/client"
+sleep = "doze"
+
+[[rule]]
+name = "Kinds"
+kind = ["essentials"]
+sleep = "freeze"
+
+[[rule]]
+name = "Numbers"
+host = 42
+sleep = "doze"
+
+[[rule]]
+name = "Empty"
+folder = []
+sleep = "doze"
+
+[[rule]]
+name = "Space with blank"
+space = "  "
+sleep = "doze"
+
+[[rule]]
+name = "Bad download"
+host = "*"
+download = ["p d f"]
+download_to = "~/Papers"
+
+[[rule]]
+name = "Matches everything"
+sleep = "freeze"
+
+[[rule]]
+host = "ok.example"
+sleep = "doze"

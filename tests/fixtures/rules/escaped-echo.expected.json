@@ -1,0 +1,48 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "escaped-echo.toml",
+      "ok": true,
+      "rules": 1,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "escaped-echo.toml",
+      "line": 5,
+      "message": "sleep = \"\\u001b[31mRED\" isn't a level. Use always-awake, doze, freeze or unload. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "escaped-echo.toml",
+      "line": 6,
+      "message": "unload_after = \"10m\\u0007\" isn't a time. Use a number and m, h or d, like \"15m\", \"2h\" or \"1d\". That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "escaped-echo.toml",
+      "line": 10,
+      "message": "kind \"\\u009b2J\" isn't a tab kind. Use essential, pinned or today. Rule 2 skipped.",
+      "severity": "error"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {},
+      "file": "escaped-echo.toml",
+      "index": 1,
+      "label": "Escapes",
+      "later": [],
+      "line": 2,
+      "match": {
+        "host": [
+          "esc.example"
+        ]
+      },
+      "name": "Escapes",
+      "never_applies": []
+    }
+  ]
+}

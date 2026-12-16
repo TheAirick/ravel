@@ -2,7 +2,11 @@
 
 #include "config/RavelConfig.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QStandardPaths>
 #include <QStyleHints>
 
 #if defined(RAVEL_HAS_QT_DBUS)
@@ -25,6 +29,10 @@ constexpr char const* kPortalSettingsInterface = "org.freedesktop.portal.Setting
 constexpr char const* kAppearanceNamespace = "org.freedesktop.appearance";
 constexpr char const* kColorSchemeKey = "color-scheme";
 constexpr char const* kAccentColorKey = "accent-color";
+constexpr char const* kGnomeInterfaceNamespace = "org.gnome.desktop.interface";
+constexpr char const* kEnableAnimationsKey = "enable-animations";
+constexpr char const* kKdeGlobalsNamespace = "org.kde.kdeglobals.KDE";
+constexpr char const* kAnimationFactorKey = "AnimationDurationFactor";
 constexpr int kPortalCallTimeoutMs = 500;
 
 #if defined(RAVEL_HAS_QT_DBUS)
@@ -172,6 +180,102 @@ std::optional<bool> SystemThemeBridge::colorSchemeFromQtStyleHints()
     }
 }
 
+std::optional<bool> SystemThemeBridge::parseEnableAnimationsVariant(QVariant const& value)
+{
+    QVariant unwrapped = value;
+#if defined(RAVEL_HAS_QT_DBUS)
+    unwrapped = unwrap_dbus_variants(unwrapped);
+#endif
+    if (!unwrapped.isValid())
+        return std::nullopt;
+    if (unwrapped.typeId() == QMetaType::Bool)
+        return unwrapped.toBool();
+    QString const text = unwrapped.toString().trimmed().toLower();
+    if (text == QStringLiteral("true") || text == QStringLiteral("1"))
+        return true;
+    if (text == QStringLiteral("false") || text == QStringLiteral("0"))
+        return false;
+    return std::nullopt;
+}
+
+std::optional<bool> SystemThemeBridge::parseKdeAnimationFactor(QVariant const& value)
+{
+    QVariant unwrapped = value;
+#if defined(RAVEL_HAS_QT_DBUS)
+    unwrapped = unwrap_dbus_variants(unwrapped);
+#endif
+    if (!unwrapped.isValid())
+        return std::nullopt;
+    bool ok = false;
+    double const factor = unwrapped.toString().trimmed().toDouble(&ok);
+    if (!ok || !std::isfinite(factor) || factor < 0.0)
+        return std::nullopt;
+    return factor > 0.0;
+}
+
+std::optional<bool> SystemThemeBridge::readKdeGlobalsAnimations(QString const& path)
+{
+    if (path.isEmpty())
+        return std::nullopt;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return std::nullopt;
+    // Tiny INI reader: only `[KDE]` / `AnimationDurationFactor` matters, and kdeglobals is small.
+    if (file.size() > 1024 * 1024)
+        return std::nullopt;
+    bool inKde = false;
+    std::optional<bool> result;
+    while (!file.atEnd()) {
+        QString const line = QString::fromUtf8(file.readLine()).trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char(';')))
+            continue;
+        if (line.startsWith(QLatin1Char('['))) {
+            inKde = (line == QStringLiteral("[KDE]"));
+            continue;
+        }
+        if (!inKde)
+            continue;
+        qsizetype const eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0)
+            continue;
+        QString key = line.left(eq).trimmed();
+        // KDE allows `Key[$i]` (immutable) markers; ignore them.
+        if (qsizetype const br = key.indexOf(QLatin1Char('[')); br > 0)
+            key = key.left(br);
+        if (key == QLatin1String(kAnimationFactorKey))
+            result = parseKdeAnimationFactor(line.mid(eq + 1).trimmed());
+    }
+    return result;
+}
+
+QString SystemThemeBridge::kdeGlobalsPath()
+{
+    QString const base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    if (base.isEmpty())
+        return {};
+    return QDir(base).filePath(QStringLiteral("kdeglobals"));
+}
+
+bool SystemThemeBridge::isKdeDesktop()
+{
+    QString const desktops = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
+    return desktops.split(QLatin1Char(':'), Qt::SkipEmptyParts).contains(QStringLiteral("KDE"), Qt::CaseInsensitive);
+}
+
+std::optional<bool> SystemThemeBridge::combineAnimationSources(std::optional<bool> gnome, std::optional<bool> kdePortal,
+    std::optional<bool> kdeFile, bool kdeDesktop)
+{
+    // The KDE portal and kdeglobals describe the same setting; the portal wins when it answers.
+    // The file alone counts only on KDE, or when no portal answers at all.
+    bool const useFile = kdeDesktop || !gnome.has_value();
+    std::optional<bool> const kde = kdePortal.has_value() ? kdePortal : (useFile ? kdeFile : std::nullopt);
+    if ((gnome.has_value() && !*gnome) || (kde.has_value() && !*kde))
+        return false;
+    if (gnome.has_value() || kde.has_value())
+        return true;
+    return std::nullopt;
+}
+
 void SystemThemeBridge::bindAndStart(RavelConfig* config)
 {
     m_config = config;
@@ -180,6 +284,9 @@ void SystemThemeBridge::bindAndStart(RavelConfig* config)
         if (auto* hints = QGuiApplication::styleHints()) {
             connect(hints, &QStyleHints::colorSchemeChanged, this, &SystemThemeBridge::onQtColorSchemeChanged, Qt::UniqueConnection);
         }
+        connect(&m_kdeWatcher, &QFileSystemWatcher::fileChanged, this, &SystemThemeBridge::onKdeGlobalsChanged);
+        if (m_config)
+            connect(m_config, &RavelConfig::configChanged, this, &SystemThemeBridge::onConfigChanged, Qt::UniqueConnection);
         subscribePortalSignals();
     }
     refreshFromSystem();
@@ -190,7 +297,62 @@ void SystemThemeBridge::refreshFromSystem()
     if (!m_hasTestOverride) {
         m_qtDarkMode = colorSchemeFromQtStyleHints();
         queryPortalOnce();
+        // The two animation keys cost blocking portal calls at startup: only read them while
+        // motion.mode follows the desktop (onConfigChanged picks them up when it switches).
+        m_animationsQueried = false;
+        if (followsDesktopMotion())
+            queryAnimationSettings();
     }
+    recomputeAndPush();
+}
+
+bool SystemThemeBridge::followsDesktopMotion() const
+{
+    return m_config && m_config->motionMode() == QStringLiteral("system");
+}
+
+void SystemThemeBridge::queryAnimationSettings()
+{
+    m_animationsQueried = true;
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        QVariant animVal;
+        if (read_portal_setting(bus, QString::fromLatin1(kGnomeInterfaceNamespace), QString::fromLatin1(kEnableAnimationsKey), animVal))
+            m_portalGnomeAnimations = parseEnableAnimationsVariant(animVal);
+        QVariant factorVal;
+        if (read_portal_setting(bus, QString::fromLatin1(kKdeGlobalsNamespace), QString::fromLatin1(kAnimationFactorKey), factorVal))
+            m_portalKdeAnimations = parseKdeAnimationFactor(factorVal);
+    }
+#endif
+    m_kdeFileAnimations = readKdeGlobalsAnimations(kdeGlobalsPath());
+    watchKdeGlobals();
+}
+
+void SystemThemeBridge::onConfigChanged()
+{
+    if (m_hasTestOverride || m_animationsQueried || !followsDesktopMotion())
+        return;
+    queryAnimationSettings();
+    recomputeAndPush();
+}
+
+void SystemThemeBridge::watchKdeGlobals()
+{
+    QString const path = kdeGlobalsPath();
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return;
+    if (!m_kdeWatcher.files().contains(path))
+        m_kdeWatcher.addPath(path);
+}
+
+void SystemThemeBridge::onKdeGlobalsChanged()
+{
+    if (m_hasTestOverride)
+        return;
+    m_kdeFileAnimations = readKdeGlobalsAnimations(kdeGlobalsPath());
+    // KDE replaces the file atomically, which drops the watch; add it back.
+    watchKdeGlobals();
     recomputeAndPush();
 }
 
@@ -265,7 +427,19 @@ void SystemThemeBridge::subscribePortalSignals()
 #if defined(RAVEL_HAS_QT_DBUS)
 void SystemThemeBridge::onPortalSettingChanged(QString const& ns, QString const& key, QDBusVariant const& value)
 {
-    if (m_hasTestOverride || ns != QLatin1String(kAppearanceNamespace))
+    if (m_hasTestOverride)
+        return;
+    if (ns == QLatin1String(kGnomeInterfaceNamespace) && key == QLatin1String(kEnableAnimationsKey)) {
+        m_portalGnomeAnimations = parseEnableAnimationsVariant(QVariant::fromValue(value));
+        recomputeAndPush();
+        return;
+    }
+    if (ns == QLatin1String(kKdeGlobalsNamespace) && key == QLatin1String(kAnimationFactorKey)) {
+        m_portalKdeAnimations = parseKdeAnimationFactor(QVariant::fromValue(value));
+        recomputeAndPush();
+        return;
+    }
+    if (ns != QLatin1String(kAppearanceNamespace))
         return;
 
     if (key == QLatin1String(kColorSchemeKey)) {
@@ -299,9 +473,12 @@ void SystemThemeBridge::recomputeAndPush()
     bool const changed = (m_effectiveDarkMode != nextDark) || (m_effectiveAccent != nextAccent);
     m_effectiveDarkMode = nextDark;
     m_effectiveAccent = nextAccent;
+    m_effectiveAnimations = combineAnimationSources(m_portalGnomeAnimations, m_portalKdeAnimations, m_kdeFileAnimations, isKdeDesktop());
 
-    if (m_config)
+    if (m_config) {
         m_config->setOsThemeState(m_effectiveDarkMode, m_effectiveAccent);
+        m_config->setOsAnimationsEnabled(m_effectiveAnimations);
+    }
 
     if (changed)
         emit osThemeChanged(m_effectiveDarkMode.value_or(true), m_effectiveAccent);

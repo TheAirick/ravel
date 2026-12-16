@@ -1,0 +1,86 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 08 · Tabs travel to their new home</title>
+<link rel="stylesheet" href="lib/frame.css">
+<style>
+.ghost { position: absolute; z-index: 8; border-radius: 8px; background: rgba(255,255,255,0.09); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.13), 0 6px 18px rgba(0,0,0,0.35); overflow: hidden; }
+.ghost .fav { position: absolute; }
+.ghost .gt { position: absolute; left: 32px; top: 0; line-height: 34px; white-space: nowrap; color: var(--tRow); font-weight: 500; }
+.menu { position: absolute; z-index: 9; width: 190px; border-radius: 10px; padding: 4px; background: rgba(38,38,39,0.96); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12), 0 10px 30px rgba(0,0,0,0.5); transform-origin: 0 0; }
+.menu div { height: 28px; line-height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12.5px; color: var(--t1); }
+.menu div.hi { background: rgba(255,255,255,0.09); }
+</style>
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: [DEMO.essentials[0], DEMO.essentials[1]],
+  list: [
+    { key: "f1", kind: "folder", title: "Linux Stack" },
+    { key: "p1", title: "GitHub · ravel pull requests", fav: D.gh },
+    { key: "gNew", title: "", fav: { c: "transparent" } },
+    { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel },
+    { key: "gOld", title: "", fav: { c: "transparent" } },
+    { key: "t3", title: "Ladybird Release Notes", fav: D.ladybird },
+    { key: "t4", title: "Linux cgroup v2", fav: D.cgroup },
+    { key: "nt", kind: "newtab" },
+    { key: "t2", title: "Wayland Protocols", fav: D.wayland },
+  ],
+});
+const ORDER = ["f1", "p1", "gNew", "div", "t1", "gOld", "t3", "t4", "nt"];
+const T = { menu1: 350, pin: 700, menu2: 1650, ess: 2000 };
+const MOVE = 220;  // Motion.travel = listMove on snappyCurve (Wren arrival 220 ms)
+const SPEC = {
+  num: "08", title: "Tabs travel to their new home", period: 3500,
+  lines: [
+    "<b>Pin / unpin / to Essentials / drop:</b> the row itself flies old → new place",
+    "<b>Duration:</b> 220 ms snappyCurve · both gaps open and close together",
+    "<b>Row → tile:</b> rect morphs, title fades in 80 ms · <b>Today:</b> vanish + appear",
+  ],
+  reduced: "no flight: the row leaves, the new place fades in 120 ms",
+};
+const ghost = document.createElement("div"); ghost.className = "ghost"; ghost.innerHTML = `<div class="fav" style="background:${D.ladybird.c}">${D.ladybird.l}</div><div class="gt">Ladybird Release Notes</div>`; F.sb.appendChild(ghost);
+const tile3 = document.createElement("div"); tile3.className = "tile"; tile3.innerHTML = `<div class="fav" style="background:${D.ladybird.c}">${D.ladybird.l}</div>`; tile3.style.left = 2 * 99.33 + "px"; F.ess.appendChild(tile3);
+const menu = document.createElement("div"); menu.className = "menu"; F.win.appendChild(menu);
+RF.run(F, SPEC, (t) => {
+  const u1 = RM.reduced ? (t >= T.pin ? 1 : 0) : RM.p(t, T.pin, MOVE, RM.ease.snappy);
+  const u2 = RM.reduced ? (t >= T.ess ? 1 : 0) : RM.p(t, T.ess, MOVE, RM.ease.snappy);
+  const heights = { gNew: 34 * u1, gOld: 34 * (1 - u1), t3: 34 * (1 - u2) };
+  const tops = RF.tops(F, ORDER, heights);
+  for (const k of ORDER) RF.place(F, k, tops[k], { o: k[0] === "g" ? 0 : (k === "t3" ? (t >= T.ess ? 0 : 1) : 1), h: heights[k] != null ? heights[k] : undefined });
+  // Pin: the row itself travels from its Today slot to its Pinned slot.
+  const start = RF.tops(F, ORDER, { gNew: 0, gOld: 34 }).gOld, end = RF.tops(F, ORDER, { gNew: 34, gOld: 0 }).gNew;
+  const pinY = t < T.pin ? start : RM.lerp(start, end, u1);
+  const flying = t >= T.pin && u1 < 1 && !RM.reduced;
+  RF.place(F, "t2", pinY, { o: RM.reduced && t >= T.pin ? RM.p(t, T.pin, 120) : 1, s: flying ? 1 + 0.015 * Math.sin(Math.PI * u1) : 1 });
+  F.items.t2.style.zIndex = 6;
+  F.items.t2.style.boxShadow = flying ? `0 ${6 * Math.sin(Math.PI * u1)}px ${18 * Math.sin(Math.PI * u1)}px rgba(0,0,0,0.35)` : "";
+  F.items.t2.style.background = flying ? "rgba(48,47,54,0.96)" : "";
+  // Active pill stays on t1.
+  RF.placePill(F, tops.t1, 34);
+  // To Essentials: row rect → tile rect (sidebar coords).
+  const r0 = { x: 0, y: 124 + RF.tops(F, ORDER, { gNew: 34, gOld: 0, t3: 34 }).t3, w: 292, h: 34, fx: 9, fy: 9 }, r1 = { x: 2 * 99.33, y: 78, w: 93.33, h: 40, fx: 93.33 / 2 - 8, fy: 12 };
+  if (t >= T.ess && u2 < 1 && !RM.reduced) {
+    ghost.style.display = "";
+    const L = (a, b) => RM.lerp(a, b, u2);
+    Object.assign(ghost.style, { left: L(r0.x, r1.x) + "px", top: L(r0.y, r1.y) + "px", width: L(r0.w, r1.w) + "px", height: L(r0.h, r1.h) + "px", borderRadius: L(8, 10) + "px" });
+    const f = ghost.querySelector(".fav"); f.style.left = L(r0.fx, r1.fx) + "px"; f.style.top = L(r0.fy, r1.fy) + "px";
+    ghost.querySelector(".gt").style.opacity = 1 - RM.p(t, T.ess, 80, RM.ease.emil);
+  } else ghost.style.display = "none";
+  tile3.style.display = t >= T.ess && (u2 >= 1 || RM.reduced) ? "" : "none";
+  tile3.style.opacity = RM.reduced ? RM.p(t, T.ess, 120) : 1;
+  // Context menus that start each move.
+  const m = t >= T.menu1 && t < T.pin ? 1 : t >= T.menu2 && t < T.ess ? 2 : 0;
+  menu.style.display = m ? "" : "none";
+  if (m) {
+    const at = m === 1 ? T.menu1 : T.menu2, rowY = m === 1 ? start : r0.y - 124;
+    menu.innerHTML = m === 1 ? `<div>Duplicate</div><div class="hi">Pin Tab</div><div>Add to Essentials</div><div>Move to Space</div>` : `<div>Duplicate</div><div>Pin Tab</div><div class="hi">Add to Essentials</div><div>Move to Space</div>`;
+    const u = RM.p(t, at, 140, RM.ease.emil);
+    menu.style.left = LIST_X + 160 + "px"; menu.style.top = LIST_Y + rowY + 24 + "px";
+    menu.style.opacity = u; menu.style.transform = `scale(${RM.reduced ? 1 : RM.lerp(0.96, 1, u)})`;
+  }
+  const p = RF.pointerAt(F, t, [[0, 600, 400], [T.menu1 - 30, LIST_X + 150, LIST_Y + start + 16], [T.pin - 60, LIST_X + 210, LIST_Y + start + 24 + 4 + 28 + 14],
+    [T.menu2 - 30, LIST_X + 150, r0.y + 8 + 16], [T.ess - 60, LIST_X + 210, r0.y + 8 + 24 + 4 + 56 + 14]], 300);
+  RF.click(F, t, t >= T.ess - 60 ? T.ess - 60 : t >= T.menu2 - 30 ? T.menu2 - 30 : t >= T.pin - 60 ? T.pin - 60 : t >= T.menu1 - 30 ? T.menu1 - 30 : -1e9, p.x, p.y);
+});
+</script></body></html>

@@ -176,7 +176,7 @@ Popup {
     y: Math.round(((parent ? parent.height : height) - height) / 2)
 
     Overlay.modal: Rectangle {
-        color: Theme.darkMode ? Qt.rgba(0, 0, 0, 0.48) : Qt.rgba(0, 0, 0, 0.28)
+        color: Theme.dark ? Qt.rgba(0, 0, 0, 0.48) : Qt.rgba(0, 0, 0, 0.28)
     }
 
     enter: Transition {
@@ -226,7 +226,7 @@ Popup {
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusControl + 6
-            color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.darkMode ? 0.90 : 0.95)
+            color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.90 : 0.95)
             border.width: Theme.borderWidth
             border.color: Theme.popoverStroke
         }
