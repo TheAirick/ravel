@@ -231,6 +231,7 @@ class Proc:
         self.p = subprocess.Popen(argv, env=env, stdout=self.logf, stderr=subprocess.STDOUT,
                                   stdin=subprocess.DEVNULL, start_new_session=True, cwd=sb.p("home"))
         self.we_signalled = False
+        self.expected_exit = None  # a clean, deliberate refusal the case already checked
         self.rc = None
 
     @property
@@ -270,6 +271,8 @@ class Proc:
         """A crash: exited by itself with a signal or a non-zero code."""
         rc = self.p.poll()
         if rc is None:
+            return None
+        if self.expected_exit is not None and rc == self.expected_exit:
             return None
         if self.we_signalled and rc in (0, -signal.SIGTERM, -signal.SIGKILL, 143, 137):
             return None
@@ -1579,6 +1582,11 @@ def c_startup_url(ctx):
         except Outcome as o:
             if o.status == CRASH:
                 return CRASH, "startup URL %r: %s" % (u[:40], o.detail)
+            if u.lower().startswith("ravel:") and "internal URLs cannot be opened" in o.detail:
+                # Deliberate (RAV-33 §2.1): other apps can't open Ravel's internal pages.
+                ctx.log(repr(u)[:60], "-> refused with a clear message (internal page)")
+                ctx.procs[-1].expected_exit = 1
+                continue
             bad.append("%r: %s" % (u[:30], o.detail[:80]))
             continue
         time.sleep(2)
@@ -1878,17 +1886,31 @@ def c_config_trust_off(ctx):
     srv = ctx.probe()
     forms = {
         "quoted-key": '[automation]\nenabled = true\ndefault_trust = "full-control"\n\n[automation.spaces.offspace]\nallowed_domains = ["127.0.0.1"]\n"trust" = "off"\n',
-        "dotted-key": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces.offspace.trust = "off"\n\n[automation.spaces.offspace]\nallowed_domains = ["127.0.0.1"]\n',
+        "dotted-key": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces.offspace.trust = "off"\nspaces.offspace.allowed_domains = ["127.0.0.1"]\n',
+        # Invalid TOML (the dotted key already defines the table the header redefines): both
+        # readers refuse the file, so automation must stay off (fail closed).
+        "dotted-key-then-header": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces.offspace.trust = "off"\n\n[automation.spaces.offspace]\nallowed_domains = ["127.0.0.1"]\n',
         "dotted-in-table": '[automation]\nenabled = true\ndefault_trust = "full-control"\n\n[automation.spaces]\noffspace.trust = "off"\noffspace.allowed_domains = ["127.0.0.1"]\n',
         "inline-table": '[automation]\nenabled = true\ndefault_trust = "full-control"\nspaces = { offspace = { trust = "off", allowed_domains = ["127.0.0.1"] } }\n',
         "literal-string": "[automation]\nenabled = true\ndefault_trust = 'full-control'\n\n[automation.spaces.offspace]\nallowed_domains = ['127.0.0.1']\ntrust = 'off'\n",
     }
     opened = []
+    open_on_invalid = []
     for name, text in forms.items():
         sb = ctx.sandbox()
         sb.write_config(text)
         rc, out, _ = ctx.run(sb, [bin_path("raveld"), "--check-config"], timeout=20)
         sb.write_session(session_with())
+        if rc != 0:
+            # Rust refuses the file: the shell must refuse it too and keep automation off.
+            sh = ctx.shell(sb, wait_sock="shell-handoff.sock")
+            time.sleep(1.5)
+            on = os.path.exists(sb.sock("automation.sock")) and ping_ms(sb, timeout=3) is not None
+            ctx.log(name, "check-config rc", rc, "automation socket bound:", on)
+            if on:
+                open_on_invalid.append(name)
+            sh.stop()
+            continue
         sh = ctx.shell(sb)
         r = auto(sb, {"type": "open_tab", "space": "OffSpace", "url": srv.url("/?" + name)})
         ctx.log(name, "check-config rc", rc, "open_tab in OffSpace ->", payload_status(r))
@@ -1898,7 +1920,10 @@ def c_config_trust_off(ctx):
     if opened:
         return FAIL, ("the shell ignored trust = \"off\" written as %s (valid TOML; raveld --check-config accepts it) and let an "
                       "agent open a tab in that Space" % ", ".join(opened))
-    return PASS, "trust = off honoured in %d TOML spellings" % len(forms)
+    if open_on_invalid:
+        return FAIL, ("raveld --check-config refuses %s but the shell still turned automation on"
+                      % ", ".join(open_on_invalid))
+    return PASS, "trust = off honoured in %d TOML spellings (automation off where the file is invalid)" % len(forms)
 
 
 @case("config-huge-and-nested", "config")
