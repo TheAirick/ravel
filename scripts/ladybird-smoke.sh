@@ -63,7 +63,7 @@ s.serve_forever()' "$pages" > "$logs/server.port" 2>/dev/null &
     STEP_TIMEOUT=120 sandbox_run "$log" env RAVEL_NO_SESSION=1 "$shell" "--$mode" "$url"
     rc=$?
     if grep -q -i -E 'process crashed|Segmentation fault|SIGSEGV|Aborted|VERIFICATION FAILED' "$log"; then
-      record "$name" CRASH $((SECONDS - start)) "$(grep -m1 -i -E 'process crashed|Segmentation|SIGSEGV|Aborted|VERIFICATION' "$log" | cut -c1-140)"
+      record "$name" CRASH $((SECONDS - start)) "$(grep -m1 -i -E 'process crashed|Segmentation|SIGSEGV|Aborted|VERIFICATION' "$log" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-140)"
     elif [ "$rc" = 124 ]; then
       record "$name" HANG $((SECONDS - start)) "still running after 120 s"
     elif ! grep -q '^{' "$log"; then
