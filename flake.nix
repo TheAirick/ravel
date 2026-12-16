@@ -373,6 +373,8 @@ EOF
 
                 link_service_header MediaServer Libraries/LibMediaClient/MediaClientEndpoint.h
                 link_service_header MediaServer Libraries/LibMediaClient/MediaServerEndpoint.h
+                link_service_header MediaServer Libraries/LibMediaClient/MediaServerControlClientEndpoint.h
+                link_service_header MediaServer Libraries/LibMediaClient/MediaServerControlEndpoint.h
 
                 link_service_header RequestServer Libraries/LibRequests/RequestServerControlClientEndpoint.h
                 link_service_header RequestServer Libraries/LibRequests/RequestServerControlEndpoint.h
@@ -398,6 +400,9 @@ EOF
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderServerEndpoint.h
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderServerControlClientEndpoint.h
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderServerControlEndpoint.h
+                # From Ladybird 2026-12-16 the VideoDecoderServer control endpoints are generated in LibWebView.
+                link_service_header VideoDecoderServer Libraries/LibWebView/VideoDecoderServerControlClientEndpoint.h
+                link_service_header VideoDecoderServer Libraries/LibWebView/VideoDecoderServerControlEndpoint.h
 
                 link_service_header WebContent Libraries/LibWebCommon/WebContentClientEndpoint.h
                 link_service_header WebContent Libraries/LibWebCommon/WebContentServerEndpoint.h
