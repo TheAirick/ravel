@@ -363,7 +363,7 @@ foreach(_comp
     )
 endforeach()
 
-foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt)
+foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt tomlplusplus.txt)
     set_source_files_properties("qml/licenses/${_license_txt}"
         PROPERTIES
             QT_RESOURCE_ALIAS "licenses/${_license_txt}"
@@ -718,6 +718,7 @@ qt_add_qml_module(ravel-shell
         qml/licenses/qt.txt
         qml/licenses/inter.txt
         qml/licenses/lucide.txt
+        qml/licenses/tomlplusplus.txt
 )
 
 # RAV-48 step 5: the commented starter rules.toml ("Create rules.toml" in Settings → Rules).

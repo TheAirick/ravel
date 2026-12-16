@@ -6391,6 +6391,14 @@ int main(int argc, char* argv[])
                         pumpMs(40);
                         bool const backToCurrent = updRow && updRow->property("updateState").toString() == QStringLiteral("current");
                         watcher->resetForTesting();
+                        // Open-source licenses: every listed component's text is bundled in the binary
+                        // (RAV-57: toml++ is compiled in to read config.toml and theme.toml).
+                        for (char const* key : { "ladybird", "qt", "inter", "lucide", "tomlplusplus" }) {
+                            if (Ravel::BuildInfo::licenseText(QString::fromLatin1(key)).isEmpty())
+                                fail18(QStringLiteral("licenses: no bundled license text for %1").arg(QString::fromLatin1(key)));
+                        }
+                        if (!Ravel::BuildInfo::licenseText(QStringLiteral("tomlplusplus")).contains(QStringLiteral("Mark Gillard")))
+                            fail18(QStringLiteral("licenses: toml++ text is not its MIT license"));
                         if (!(versionOk && engineOk && channelOk && upToDate && readyShown && backToCurrent)) {
                             fail18(QStringLiteral("about version=%1 engine=%2('%3' pin %4) channel=%5('%6') upToDate=%7 ready=%8 back=%9")
                                        .arg(versionOk).arg(engineOk).arg(engineValue, pinRev.left(7)).arg(channelOk).arg(channelValue)
