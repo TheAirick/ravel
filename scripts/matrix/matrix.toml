@@ -17,6 +17,9 @@
 #   disk_gb          boot disk size
 #   usd_per_hour     Spot price of the VM + GPU (Cloud Billing catalog, 2026-12-15, Americas), used for
 #                    the estimate and the cost report; the disk is added at $0.10/GB-month
+#   render_node      space-separated virtual DRM devices for a GPU-less VM: "vgem" (a render node, Mesa
+#                    renders through it in software), "vkms" (a virtual KMS display with one output;
+#                    Hyprland only starts on a KMS device)
 #   skip             set to record the whole row as SKIP(reason) without creating anything
 #
 # Covering set (every distro, desktop and GPU at least once; see docs/investigations/rav-58-hw-matrix.md):
@@ -58,7 +61,8 @@ min_cpu_platform = "AMD Rome"
 image = "self/ravel-matrix-arch"
 ssh_user = "arch"
 distro = "arch"
-desktops = ["weston", "sway", "kde", "gnome"]
+desktops = ["weston", "sway", "kde", "gnome", "hyprland"]
+render_node = "vgem vkms"
 usd_per_hour = 0.089
 
 [[row]]

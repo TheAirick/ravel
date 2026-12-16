@@ -34,6 +34,7 @@ done
 cloud_vm_config
 # shellcheck source=scripts/matrix/lib/gce.sh
 . "$HERE/lib/gce.sh"
+# shellcheck disable=SC2034 # read by lib/gce.sh
 MATRIX_PROJECT=${RAVEL_MATRIX_PROJECT:-$CLOUD_PROJECT}
 
 if [ "$MODE" = list ] || [ "$MODE" = delete ]; then
@@ -138,7 +139,8 @@ for img in "${WANT[@]}"; do
   esac
   local d="$HELPER-$img"; d=${d:0:63}
   gce compute instances detach-disk "$HELPER" --zone="$ZONE" --disk="$d" >/dev/null || { echo "bake: detach failed" >&2; return 70; }
-  local name=ravel-matrix-$img-$(date +%Y%m%d-%H%M)
+  local name
+  name=ravel-matrix-$img-$(date +%Y%m%d-%H%M)
   local old; old=$(gce compute images list --no-standard-images --filter="family=ravel-matrix-$img" --format='value(name)')
   gce compute images create "$name" --source-disk="$d" --source-disk-zone="$ZONE" --family="ravel-matrix-$img" \
     --labels=ravel-matrix-image=1 --guest-os-features="$features" --storage-location=us >/dev/null \

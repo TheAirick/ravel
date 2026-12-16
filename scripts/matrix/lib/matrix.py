@@ -37,6 +37,7 @@ def load(path: str) -> list[dict]:
         row.setdefault("gpu", "")
         row.setdefault("min_cpu_platform", "")
         row.setdefault("skip", "")
+        row.setdefault("render_node", "")
         row.setdefault("desktops", [])
         bad = [d for d in row["desktops"] if d not in DESKTOPS]
         if bad:
@@ -73,7 +74,7 @@ def cmd_row_env(a) -> None:
         "MIN_CPU": row["min_cpu_platform"], "GPU": row["gpu"], "ZONES": " ".join(row["zones"]),
         "IMAGE_PROJECT": project, "IMAGE_FAMILY": family, "SSH_USER": row["ssh_user"],
         "DISTRO": row["distro"], "DESKTOPS": " ".join(row["desktops"]), "DISK_GB": str(row["disk_gb"]),
-        "USD_PER_HOUR": str(row["usd_per_hour"]), "ROW_SKIP": row["skip"],
+        "USD_PER_HOUR": str(row["usd_per_hour"]), "ROW_SKIP": row["skip"], "RENDER_NODE": row["render_node"],
     }
     for k, v in out.items():
         print(f"{k}={shlex.quote(v)}")

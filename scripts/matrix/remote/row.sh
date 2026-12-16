@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034 # STEP_TAG and RESULTS_TSV are read by test-steps.sh
 # Runs one matrix row on its test VM (sent there by scripts/matrix/run.sh, run detached).
 # Inputs (environment): RAVEL, TESTS (store paths of .#ravel and .#ravel-tests, already on this
-# machine), GL_DRIVERS (Mesa from Ravel's nixpkgs, also here), DESKTOPS (space-separated), ROW_ID. Files next to this one: test-steps.sh, desktops.sh,
+# machine), GL_DRIVERS (Mesa from Ravel's nixpkgs, also here), DESKTOPS (space-separated), ROW_ID.
+# Files next to this one: test-steps.sh, desktops.sh,
 # shell_audit.py, AGENTS.md (of the commit under test).
 # Writes, in its own directory: sysinfo.env, results-<env>.tsv (offscreen and each desktop),
 # gpu-<desktop>.env, startup-<desktop>-{cold,warm}.json and logs/<env>/*.log.
@@ -27,6 +29,8 @@ HAS_NVIDIA=0
 command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && HAS_NVIDIA=1
 HAS_RENDER_NODE=0
 ls /dev/dri/renderD* >/dev/null 2>&1 && HAS_RENDER_NODE=1
+HAS_KMS=0
+ls /sys/class/drm/card*-* >/dev/null 2>&1 && HAS_KMS=1 # a card with display connectors
 {
   echo "OS=${PRETTY_NAME:-unknown}"
   echo "KERNEL=$(uname -r)"
@@ -46,6 +50,7 @@ ls /dev/dri/renderD* >/dev/null 2>&1 && HAS_RENDER_NODE=1
     echo "GPU="
   fi
   echo "RENDER_NODE=$([ "$HAS_RENDER_NODE" = 1 ] && ls /dev/dri/renderD* | head -n1 || echo none)"
+  echo "KMS=$(for c in /dev/dri/card*; do [ -e "$c" ] && printf '%s(%s) ' "$c" "$(basename "$(readlink -f "/sys/class/drm/$(basename "$c")/device/driver")")"; done)"
 } > "$HERE/sysinfo.env"
 cat "$HERE/sysinfo.env" | sed 's/^/[matrix] /'
 
@@ -93,6 +98,7 @@ for desk in ${DESKTOPS:-}; do
   fi
 done
 if [ "$NATIVE_GL" = no ] && [ -n "${GL_DRIVERS:-}" ] && [ -n "${DESKTOPS:-}" ]; then
+  # shellcheck disable=SC2024 # the log is the user's file
   sudo bash "$HERE/link-gl-drivers.sh" "$GL_DRIVERS" > "$LOGS/gl-drivers.log" 2>&1 || cat "$LOGS/gl-drivers.log"
   echo "GL_DRIVERS=linked by the matrix ($(sed 's/^gl-drivers: //' "$LOGS/gl-drivers.log" | paste -sd ';' | sed 's/;/; /g'))" >> "$HERE/sysinfo.env"
 else

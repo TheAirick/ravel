@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Prepares a fresh matrix VM (run as root by scripts/matrix/run.sh):
-#   setup.sh DISTRO USER "DESKTOPS" WORKDIR
+#   setup.sh DISTRO USER "DESKTOPS" WORKDIR ["vgem vkms"]
 # - swap (zram, else a swap file) for --verify-lifecycle 4b;
 # - the user's D-Bus session bus and a lingering systemd user manager for --verify-lifecycle;
 # - the desktops' compositors from the distro's own packages (NixOS images have them built in);
 #   a desktop the distro doesn't package is written to WORKDIR/missing-<desktop> (the row SKIPs it);
-# - render/video group membership for /dev/dri.
+# - render/video group membership for /dev/dri; on request a virtual render node (vgem) and a virtual
+#   KMS display (vkms) with seatd, so Hyprland (which only starts on a KMS device) runs on a GPU-less VM.
 # Prints "SETUP-REBOOT" if the machine must reboot before testing (e.g. a new kernel or driver).
 set -uo pipefail
-distro=$1 user=$2 desktops=$3 work=$4
+distro=$1 user=$2 desktops=$3 work=$4 render_node=${5:-}
 log() { echo "[setup] $*"; }
 mkdir -p "$work"
 
@@ -86,7 +87,7 @@ case "$distro" in
         sway) pkgs+=(sway) ;;
         kde) pkgs+=(kwin) ;;
         gnome) pkgs+=(mutter) ;;
-        hyprland) pkgs+=(hyprland) ;;
+        hyprland) pkgs+=(hyprland seatd) ;;
       esac
     done
     log "pacman -Syu ${pkgs[*]}"
@@ -112,6 +113,33 @@ case "$distro" in
   *) log "unknown distro $distro"; exit 2 ;;
 esac
 
+# ---- virtual DRM devices (GPU-less rows that ask for them) ----------------------------------------
+# vgem: a render node with no display (Mesa renders through it in software).
+# vkms: a virtual KMS display (card + one connected "Virtual-1" output). Hyprland's backend needs a KMS
+# device to start.
+for mod in $render_node; do
+  case "$mod" in
+    vgem|vkms)
+      if modprobe "$mod" 2>/dev/null; then
+        udevadm settle 2>/dev/null || sleep 2
+        log "$mod: loaded ($(ls /dev/dri 2>/dev/null | tr '\n' ' '))"
+      else
+        log "$mod: the kernel has no $mod module"
+      fi ;;
+    *) log "unknown virtual device $mod" ;;
+  esac
+done
+# Hyprland opens the KMS device (vkms or a GPU) through a seat: seatd gives the test user one.
+if [[ " $desktops " == *" hyprland "* ]] && command -v seatd >/dev/null; then
+  getent group seat >/dev/null || groupadd -r seat
+  usermod -aG seat "$user"
+  # NixOS images run seatd as a service (group "seat"); elsewhere start it here with a known group.
+  systemctl is-active --quiet seatd.service || [ -S /run/seatd.sock ] \
+    || systemd-run --unit=ravel-seatd seatd -g seat >/dev/null 2>&1
+  for _ in $(seq 1 20); do [ -S /run/seatd.sock ] && break; sleep 0.5; done
+  log "seatd: $([ -S /run/seatd.sock ] && echo running || echo 'did not start')"
+fi
+
 # ---- the user's session ----------------------------------------------------------------------------
 for g in render video; do
   getent group "$g" >/dev/null && usermod -aG "$g" "$user" 2>/dev/null
@@ -124,7 +152,7 @@ systemctl --user -M "$user@" daemon-reload >/dev/null 2>&1 || true
 systemctl --user -M "$user@" start dbus.socket >/dev/null 2>&1 || true
 log "user bus: $([ -S "/run/user/$uid/bus" ] && echo yes || echo no)"
 log "swap: $(awk '/^SwapTotal:/ { print int($2 / 1024) " MB" }' /proc/meminfo)"
-log "render node: $(ls /dev/dri/renderD* 2>/dev/null | head -n1 || echo none)"
+log "DRM devices: $(ls /dev/dri 2>/dev/null | tr '\n' ' ' || echo none)"
 command -v nvidia-smi >/dev/null && log "nvidia: $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>&1 | head -n1)"
 chown -R "$user" "$work"
 [ "$reboot_needed" = 1 ] && echo "SETUP-REBOOT"

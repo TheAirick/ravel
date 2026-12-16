@@ -91,9 +91,9 @@ cleanup() {
   set +e
   # Each row runs in its own process group (set -m): stop everything it runs (gcloud, ssh), so its
   # EXIT trap deletes its VM now; the sweep below deletes whatever it couldn't.
-  local p i
+  local p
   for p in "${ROW_PIDS[@]}"; do kill -TERM -- "-$p" 2>/dev/null; done
-  for i in $(seq 1 90); do
+  for _ in $(seq 1 90); do
     for p in "${ROW_PIDS[@]}"; do kill -0 "$p" 2>/dev/null && break; p=""; done
     [ -z "${p:-}" ] && break
     sleep 1
@@ -237,6 +237,8 @@ create_error() {
 
 # run_row ID ORDER: one row on its own VM (runs in a background subshell).
 run_row() {
+  # This job already has its own process group; no job control inside it (and no job notices).
+  set +m
   local rid=$1 order=$2
   eval "$("${MPY[@]}" row-env "$MATRIX" "$rid")"
   local rdir=$OUT/rows/$rid
@@ -247,7 +249,7 @@ run_row() {
   meta() { echo "$1=$2" >> "$rdir/meta.env"; }
   : > "$rdir/meta.env"
   meta ROW_ID "$ROW_ID"; meta ROW_TITLE "$ROW_TITLE"; meta ORDER "$order"; meta MACHINE "$MACHINE"
-  meta GPU "$GPU"; meta DISTRO "$DISTRO"; meta DESKTOPS "$DESKTOPS"
+  meta GPU "$GPU"; meta DISTRO "$DISTRO"; meta DESKTOPS "$DESKTOPS"; meta RENDER_NODE "$RENDER_NODE"
   local hourly
   hourly=$(awk -v h="$USD_PER_HOUR" -v d="$DISK_GB" 'BEGIN { printf "%.4f", h + d * 0.10 / 730 }')
   if [ -n "$ROW_SKIP" ]; then
@@ -262,7 +264,7 @@ run_row() {
     return 0
   fi
 
-  local name zone="" created=0 deleted=0 attempt
+  local name zone="" created=0 deleted=0
   name=$(gce_vm_name "$rid")
   local row_cleanup_done=0
   row_cleanup() {
@@ -292,6 +294,10 @@ run_row() {
     case $? in
       0) zone=$z; break ;;
       75) lasterr=$(create_error "$rdir/create-$z.log"); say "no capacity in $z: $lasterr" ;;
+      76) lasterr=$(create_error "$rdir/create-$z.log"); say "not allowed for this account: $lasterr"
+          meta STATUS skip
+          meta REASON "GPUs unavailable to this project: its billing account is free tier (\"non-TPU accelerators are not available\"); upgrading the billing account lifts it"
+          return 0 ;;
       *) capacity_only=0; lasterr=$(create_error "$rdir/create-$z.log"); say "create failed in $z: $lasterr" ;;
     esac
   done
@@ -321,7 +327,7 @@ run_row() {
 
   say "setting up $DISTRO with: ${DESKTOPS:-no desktops}"
   local s=$SECONDS
-  "${VS[@]}" "sudo bash ravel-matrix/setup.sh '$DISTRO' '$SSH_USER' '$DESKTOPS' \$HOME/ravel-matrix" > "$rdir/setup.log" 2>&1
+  "${VS[@]}" "sudo bash ravel-matrix/setup.sh '$DISTRO' '$SSH_USER' '$DESKTOPS' \$HOME/ravel-matrix '$RENDER_NODE'" > "$rdir/setup.log" 2>&1
   local rc=$?
   if [ $rc != 0 ]; then
     meta STATUS error; meta REASON "setup failed (exit $rc): $(tail -n 3 "$rdir/setup.log" | tr '\n' ' ' | cut -c1-200)"
@@ -333,7 +339,7 @@ run_row() {
     "${VS[@]}" "sudo systemctl reboot" > /dev/null 2>&1
     sleep 20
     vm_wait_ssh "$host" 420 || { meta STATUS error; meta REASON "no SSH after the reboot"; return 0; }
-    "${VS[@]}" "sudo bash ravel-matrix/setup.sh '$DISTRO' '$SSH_USER' '$DESKTOPS' \$HOME/ravel-matrix" >> "$rdir/setup.log" 2>&1
+    "${VS[@]}" "sudo bash ravel-matrix/setup.sh '$DISTRO' '$SSH_USER' '$DESKTOPS' \$HOME/ravel-matrix '$RENDER_NODE'" >> "$rdir/setup.log" 2>&1
   fi
   meta SETUP_SECONDS $((SECONDS - s))
 

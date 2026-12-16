@@ -15,7 +15,8 @@ gce() { "$GCLOUD" --project="$MATRIX_PROJECT" --quiet "$@"; }
 gce_vm_name() { printf 'ravel-matrix-%s-%s' "$RUN_ID" "$1" | cut -c1-63 | sed 's/-*$//'; }
 
 # gce_create NAME ZONE ROW MACHINE MIN_CPU GPU IMAGE_PROJECT IMAGE_FAMILY DISK_GB SSH_USER LOG
-# Returns 0 when created; 75 for "no capacity / not offered here" (try another zone); else 1.
+# Returns 0 when created; 75 for "no capacity / not offered here" (try another zone); 76 when the
+# account itself may not create this (e.g. GPUs on a free-tier billing account: no zone will do); else 1.
 gce_create() {
   local name=$1 zone=$2 row=$3 machine=$4 min_cpu=$5 gpu=$6 iproj=$7 ifam=$8 disk=$9 user=${10} log=${11}
   local pub; pub=$(cat "$MATRIX_TMP/id_ed25519.pub")
@@ -27,6 +28,7 @@ gce_create() {
     --no-service-account --no-scopes)
   [ -n "$min_cpu" ] && args+=(--min-cpu-platform="$min_cpu")
   [ -n "$gpu" ] && args+=(--accelerator="type=$gpu,count=1" --maintenance-policy=TERMINATE)
+  # shellcheck disable=SC2054 # one flag whose value has commas
   case "$machine" in
     c3-*|g2-*) args+=(--network-interface=network=default,nic-type=GVNIC) ;;
   esac
@@ -37,6 +39,9 @@ gce_create() {
   [ $rc = 0 ] && return 0
   # Whatever half-exists after a failed create is deleted (by label, at the latest by the sweep).
   gce_delete "$name" "$zone" >/dev/null 2>&1
+  if grep -q -i -E 'billing account is currently in the free tier|upgrade to a paid billing account' "$log"; then
+    return 76
+  fi
   if grep -q -i -E 'ZONE_RESOURCE_POOL_EXHAUSTED|resource pool|does not have enough resources|stockout|not available in (the )?zone|is not supported in|does not exist in zone|Invalid value for field .resource\.(machineType|guestAccelerators)|unsupported|not found.*acceleratorTypes|QUOTA_EXCEEDED|Quota .* exceeded' "$log"; then
     return 75
   fi

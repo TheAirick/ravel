@@ -69,6 +69,9 @@ in
 
   # Graphics: Mesa everywhere; the NVIDIA driver (open kernel modules: Turing and newer) on GPU rows.
   hardware.graphics.enable = true;
+  # Hyprland opens the GPU's KMS device through a seat; scripts/matrix/remote/setup.sh adds the test
+  # user to the "seat" group.
+  services.seatd.enable = true;
   services.xserver.videoDrivers = [ "nvidia" ];
   hardware.nvidia = {
     open = true;

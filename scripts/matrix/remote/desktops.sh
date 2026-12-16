@@ -1,11 +1,12 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034 # WL_SOCK, COMP_HOW and COMP_WHY are read by row.sh
 # Start and stop each desktop's compositor headless, for scripts/matrix/remote/row.sh (sourced).
 #
 # desktop_start NAME LOGDIR: starts the compositor in its own session with a private runtime dir and
 # sets WL_SOCK (absolute path of its Wayland socket, usable as WAYLAND_DISPLAY), COMP_PID, COMP_HOW
 # (how it was started, e.g. "weston 14.0.1, headless, GL renderer") and COMP_WHY on failure.
 # desktop_stop: stops it and everything it started.
-# A machine with an NVIDIA GPU sets HAS_NVIDIA=1; one with no DRM render node has HAS_RENDER_NODE=0.
+# A machine with an NVIDIA GPU sets HAS_NVIDIA=1; one with a KMS device (/dev/dri/card*) HAS_KMS=1.
 
 COMP_PID=""
 COMP_DIR=""
@@ -34,7 +35,8 @@ _comp_version() { "$@" 2>&1 | head -n 1 | tr -d '\r' | cut -c1-60; }
 
 desktop_start() { # name logdir
   local name=$1 logdir=$2
-  COMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ravel-comp-$name-XXXXXX")
+  # Short on purpose: compositors put sockets under it, and a socket path is limited to 107 bytes.
+  COMP_DIR=$(mktemp -d "/tmp/rc-XXXXXX")
   chmod 700 "$COMP_DIR"
   WL_SOCK="" COMP_HOW="" COMP_WHY="" COMP_ENV=""
   local log=$logdir/compositor.log
@@ -61,7 +63,8 @@ desktop_start() { # name logdir
         fi
         cp "$log" "$logdir/compositor-$renderer-failed.log" 2>/dev/null
         desktop_stop
-        COMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ravel-comp-$name-XXXXXX"); chmod 700 "$COMP_DIR"
+        # Short on purpose: compositors put sockets under it, and a socket path is limited to 107 bytes.
+  COMP_DIR=$(mktemp -d "/tmp/rc-XXXXXX"); chmod 700 "$COMP_DIR"
       done
       COMP_WHY="weston headless did not start: $(grep -i -m1 -E 'error|fail|fatal' "$log" | cut -c1-100)"
       return 1 ;;
@@ -126,12 +129,18 @@ EOF
     hyprland)
       local bin
       bin=$(command -v Hyprland || command -v hyprland) || { COMP_WHY="Hyprland is not installed"; return 1; }
-      if [ "${HAS_RENDER_NODE:-0}" != 1 ]; then
-        COMP_WHY="Hyprland needs a GPU render node (/dev/dri/renderD*); this machine has none"
+      # Hyprland (Aquamarine) can't run headless on its own: its headless outputs borrow the
+      # allocator of a KMS device (a GPU, or the vkms virtual display), which it opens through a seat.
+      if [ "${HAS_KMS:-0}" != 1 ]; then
+        COMP_WHY="Hyprland needs a KMS device (/dev/dri/card*: a GPU or the vkms virtual display); this machine has none"
+        return 1
+      fi
+      if [ ! -S /run/seatd.sock ]; then
+        COMP_WHY="Hyprland needs a seat for the KMS device and seatd is not running"
         return 1
       fi
       cat > "$COMP_DIR/hyprland.conf" <<'EOF'
-monitor = , 1280x800@60, 0x0, 1
+monitor = , preferred, auto, 1
 misc {
   disable_hyprland_logo = true
   disable_splash_rendering = true
@@ -141,24 +150,35 @@ ecosystem {
   no_update_news = true
   no_donation_nag = true
 }
+debug {
+  disable_logs = false
+  enable_stdout_logs = true
+}
 EOF
       local ver
       ver=$(_comp_version "$bin" --version)
-      COMP_ENV="HYPRLAND_HEADLESS_ONLY=1 HYPRLAND_NO_SD_NOTIFY=1"
+      local card kms_what
+      # The first card with display connectors (vgem also makes a card node, with none).
+      card=$(for c in /sys/class/drm/card*-*; do [ -e "$c" ] && basename "${c%%-*}"; done | head -n1)
+      card=/dev/dri/$card
+      kms_what=$(basename "$(readlink -f "/sys/class/drm/$(basename "$card")/device/driver" 2>/dev/null)" 2>/dev/null)
+      COMP_ENV="LIBSEAT_BACKEND=seatd AQ_DRM_DEVICES=$card HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_CRASHREPORTER=1"
       _comp_launch "$log" "$bin" --config "$COMP_DIR/hyprland.conf"
+      local ok=0
       if WL_SOCK=$(_comp_wait_socket "$COMP_DIR" 40); then
         sleep 2
-        # A headless-only Hyprland may start with no output; add one so windows can map.
+        # With no connected output (a GPU with no monitor), add a headless one so windows can map.
         local sig
         sig=$(basename "$(ls -d "$COMP_DIR"/hypr/*/ 2>/dev/null | head -n1)" 2>/dev/null)
         if [ -n "$sig" ] && command -v hyprctl >/dev/null; then
           XDG_RUNTIME_DIR="$COMP_DIR" HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl monitors 2>/dev/null | grep -q '^Monitor' \
             || XDG_RUNTIME_DIR="$COMP_DIR" HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl output create headless >/dev/null 2>&1
         fi
-        COMP_HOW="$ver, headless only"
-        return 0
+        COMP_HOW="$ver, on $card (${kms_what:-unknown driver}) through seatd"
+        ok=1
       fi
-      COMP_WHY="Hyprland headless did not start: $(grep -i -m1 -E 'critical|error|fail|abort' "$log" | cut -c1-110)"
+      [ "$ok" = 1 ] && return 0
+      COMP_WHY="Hyprland did not start: $(grep -i -m1 -E 'CRIT|what\(\)' "$log" | cut -c1-110)"
       return 1 ;;
     *)
       COMP_WHY="unknown desktop $name"; return 1 ;;
