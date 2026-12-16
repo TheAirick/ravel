@@ -233,14 +233,16 @@ void DownloadFloodFixtureServer::handleClient(int fd)
         resp = htmlResponse(body);
     } else if (path == "/click-flood") {
         QByteArray body = pageHead("Click To Download", "linear-gradient(135deg,#7c3aed,#db2777)")
-            + "<h1>Click anywhere to download one file</h1><p>This page saved one file when it opened.</p>"
+            + "<h1>Click anywhere to download a file</h1><p>This page saved one file when it opened, and tries one more"
+              " on its own after the click.</p>"
             + "<a id=\"first\" download href=\"/dl?t=" + tag + "&i=0\">0</a>"
             + "<a id=\"second\" download href=\"/dl?t=" + tag + "&i=1\">1</a>"
             + "<a id=\"third\" download href=\"/dl?t=" + tag + "&i=2\">2</a>"
             + "<script>window.__probe='click-" + tag + "';window.__clicks=0;"
               "setTimeout(()=>document.getElementById('first').click(),250);"
               "document.addEventListener('click',e=>{if(e.target.tagName==='A')return;window.__clicks++;"
-              "if(window.__clicks===1)document.getElementById('second').click();});"
+              "if(window.__clicks===1){document.getElementById('second').click();"
+              "setTimeout(()=>document.getElementById('third').click(),1500);}});"
               "</script></body></html>";
         resp = htmlResponse(body);
     } else if (path == "/plain") {
@@ -411,7 +413,7 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     h.step(QStringLiteral("12.navigation-drops-held"), reset && heldE && leftPage && !pending() && !bar() && saved(QStringLiteral("e")) == 1,
         QStringLiteral("reset=%1 held=%2 saved=%3 pending=%4").arg(reset).arg(heldE).arg(saved(QStringLiteral("e"))).arg(pending()));
 
-    // ---- 6. A click on the page lets one more download through; a scripted one is held ----
+    // ---- 6. A click on the page lets one more download through; one the page starts later is held ----
     bool const loadedF = load(baseB + QStringLiteral("/click-flood?t=f"), QStringLiteral("click-f"));
     bool const firstF = loadedF && Harness::pumpUntil([&]() { return saved(QStringLiteral("f")) == 1; }, 20000);
     Harness::pumpMs(400);
@@ -429,7 +431,6 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     Harness::pumpMs(500);
     h.step(QStringLiteral("13.click-allows-one-more"), firstF && gestureSaved && !pending(),
         QStringLiteral("clicked=%1 saved=%2 pending=%3").arg(clicked).arg(saved(QStringLiteral("f"))).arg(pending()));
-    Harness::evalJs(view, QStringLiteral("document.getElementById('third').click(); 'ok'"));
     bool const scriptedHeld = Harness::pumpUntil([&]() { return heldCount() == 1 && bar() != nullptr; }, 20000);
     Harness::pumpMs(500);
     h.step(QStringLiteral("14.scripted-download-held"), scriptedHeld && saved(QStringLiteral("f")) == 2 && partials() == 0,

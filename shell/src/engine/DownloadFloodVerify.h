@@ -16,7 +16,8 @@ namespace Ravel {
 // and downloads keep loading while the GUI thread waits. Bind one per site (127.0.0.1 and
 // 127.0.0.2 are two different sites to Ravel). Routes:
 //   /flood?n=N&t=T        a page that clicks N <a download> links to /dl?t=T&i=0..N-1 on load
-//   /click-flood?t=T      a page that downloads T-0 on load and T-1 when the page is clicked
+//   /click-flood?t=T      a page that downloads T-0 on load, T-1 when the page is clicked and
+//                         T-2 on its own 1.5 s after the click
 //   /plain                a plain page
 //   /dl?t=T&i=K           an attachment named "T-K.txt"
 class DownloadFloodFixtureServer {
