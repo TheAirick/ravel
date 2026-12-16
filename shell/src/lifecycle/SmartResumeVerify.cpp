@@ -72,11 +72,11 @@ constexpr char kResumePostFormPage[] =
 
 constexpr char kResumePostResultPage[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Received</title></head>"
-    "<body><h1>Order 42 received</h1></body></html>";
+    "<body><h1>Order 42 received</h1><textarea id=\"reply\" name=\"reply\"></textarea></body></html>";
 
 constexpr char kResumeGetResultPage[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Page</title></head>"
-    "<body><h1>Order page (loaded by address, nothing sent)</h1></body></html>";
+    "<body><h1>Order page (loaded by address, nothing sent)</h1><textarea id=\"reply\" name=\"reply\"></textarea></body></html>";
 
 // A page that can block its own thread, so it can't answer Ravel's capture in time.
 constexpr char kResumeBusyPage[] =
@@ -773,6 +773,73 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
         h.step(QStringLiteral("13.manual-unload-of-post-result-never-resends"),
             unloaded && woken && postsAfter == postsBefore && title == QStringLiteral("Order Page"),
             QStringLiteral("unloaded=%1 title='%2' posts %3 -> %4").arg(yesNo(unloaded), title).arg(postsBefore).arg(postsAfter));
+        tabs->closeTab(tab);
+    }
+
+    // ---- 13b. Erik's rule: a form result unloads under memory pressure only, comes back by a
+    // plain GET of its address (the form is never sent again), and typed text survives ----
+    {
+        int const tab = tabs->createTab(baseA + QStringLiteral("/resume-post-form"), true, -1, true);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-post-form"), 15000);
+        if (view)
+            view->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
+        view = view ? waitForPage(tabs, tab, QStringLiteral("/resume-post-result"), 15000) : nullptr;
+        if (view)
+            view->runJavaScript(QStringLiteral("document.getElementById('reply').value = 'unsent reply';"));
+        Harness::pumpMs(200);
+        int const postsBefore = serverA.postCount();
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        // Past its unload time, and hidden longer than memory pressure's 10 minutes.
+        hideAndAgeTab(tabs, tab, QStringLiteral("1m"));
+        tabs->setTabLastActivatedMsForTesting(tab, QDateTime::currentMSecsSinceEpoch() - 11LL * 60LL * 1000LL);
+        lifecycle->runLifecycleSweepNow();
+        waitDiscardSettled(lifecycle, tabs, tab, 4000);
+        Harness::pumpMs(300);
+        bool const keptBySweep = view && !tabs->isTabUnloaded(tab) && (lifecycle->lastDiscardBlockers(tab) & DiscardBlocker::PostResult)
+            && lifecycle->keptLoadedReason(tab) == QStringLiteral("form result");
+        h.step(QStringLiteral("13b-1.post-result-stays-loaded-without-pressure"), keptBySweep,
+            QStringLiteral("loaded=%1 kept loaded: '%2'").arg(yesNo(!tabs->isTabUnloaded(tab)), lifecycle->keptLoadedReason(tab)));
+
+        // The system is short of memory (6% available): memory pressure may unload it.
+        config->setLifecyclePsiDiscard(true);
+        config->flushPendingWrites();
+        lifecycle->psiMonitor().setSampleProviderForTesting([]() {
+            return PressureSample { .someAvg10 = 42.0, .fullAvg10 = 3.0, .memAvailableBytes = 6, .memTotalBytes = 100 };
+        });
+        int const candidate = lifecycle->selectPsiDiscardCandidate();
+        bool const pulsed = lifecycle->psiMonitor().simulateMemoryPressureForTesting(42.0, /*bypassCooldown=*/true);
+        bool const unloaded = pulsed && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 8000);
+        auto const* entry = tabs->tabById(tab);
+        KeptDiscardState const* kept = entry && entry->discardSnapshot ? entry->discardSnapshot->kept.get() : nullptr;
+        bool const noHistory = !keptStateHasHistory(kept);
+        QString const why = lifecycle->unloadedReason(tab);
+        lifecycle->psiMonitor().setSampleProviderForTesting({});
+        config->setLifecyclePsiDiscard(false);
+        config->flushPendingWrites();
+        h.step(QStringLiteral("13b-2.post-result-unloads-under-memory-pressure"),
+            candidate == tab && unloaded && noHistory && why == QString::fromLatin1(TabLifecycleManager::kFormResultUnloadedReason),
+            QStringLiteral("candidate=%1 (tab %2) unloaded=%3 historyKept=%4 reason='%5'")
+                .arg(candidate)
+                .arg(tab)
+                .arg(yesNo(unloaded), yesNo(!noHistory), why));
+
+        tabs->activateTab(tab);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/resume-post-result"), 15000);
+        QJsonObject last;
+        bool const typedBack = woken && Harness::pumpUntil([&]() {
+            last = Harness::evalJson(woken,
+                QStringLiteral("JSON.stringify({ title: document.title, reply: (document.getElementById('reply') || {}).value || '' })"), 1000);
+            return last.value(QStringLiteral("reply")).toString() == QStringLiteral("unsent reply");
+        }, 4000);
+        Harness::pumpMs(300);
+        int const postsAfter = serverA.postCount();
+        QString const title = last.value(QStringLiteral("title")).toString();
+        h.step(QStringLiteral("13b-3.post-result-comes-back-by-get-never-resent"),
+            unloaded && woken && postsAfter == postsBefore && title == QStringLiteral("Order Page"),
+            QStringLiteral("title='%1' posts %2 -> %3").arg(title).arg(postsBefore).arg(postsAfter));
+        h.step(QStringLiteral("13b-4.post-result-typed-text-survives"), typedBack && lifecycle->unloadedReason(tab).isEmpty(),
+            QStringLiteral("reply='%1' reason after reload='%2'").arg(last.value(QStringLiteral("reply")).toString(), lifecycle->unloadedReason(tab)));
         tabs->closeTab(tab);
     }
 

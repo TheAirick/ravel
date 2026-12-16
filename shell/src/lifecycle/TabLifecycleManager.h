@@ -224,6 +224,13 @@ public:
     // Why a tab that is due to unload stays loaded, in plain words ("still loading", "unsaved text",
     // "spot not saved"), or empty. For the hover meter, the palette socket and `ravel status`.
     QString keptLoadedReason(int tabId) const;
+    // Why an unloaded tab was unloaded when it's worth saying (a form result unloaded for memory),
+    // else empty. For the hover meter, the palette socket and `ravel status --verbose`.
+    QString unloadedReason(int tabId) const;
+    static constexpr char kFormResultUnloadedReason[] = "form result unloaded for memory; reopens by its address, the form isn't sent again";
+    // The blockers an automatic unload for `reason` respects: discardBlockersForTab, except that
+    // memory pressure may unload a form result (Erik's rule; it reopens by a plain GET).
+    quint32 automaticDiscardBlockers(int tabId, DiscardReason reason) const;
     // How the last unload request of a tab was prepared (DiscardPreparation), or -1.
     int lastDiscardPreparation(int tabId) const { return m_lastDiscardPreparation.value(tabId, -1); }
     // When the last declined automatic unload of a tab may be tried again (0 = no back-off).
@@ -328,6 +335,7 @@ private:
     QSet<int> m_discardInFlightTabs;
     QHash<int, qint64> m_discardInFlightSinceMs;
     QHash<int, qint64> m_discardRetryAfterMs;
+    QHash<int, QString> m_unloadedReason; // see unloadedReason()
     QHash<int, qint64> m_loadStoppedAtMs; // when an unload stopped a stuck tab's load (see kStuckLoadingRetryMs)
     std::function<void(int)> m_stopLoadingForTesting;
 

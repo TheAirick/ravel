@@ -1109,6 +1109,89 @@ void testStuckLoadingTabStillUnloadsAndBigTabsGoFirst()
     expect(fx.mgr.selectPsiDiscardCandidate() == big, QStringLiteral("even when it is stuck loading"));
 }
 
+// Erik's form-result rule: under memory pressure, a big tab held only by "form result" unloads
+// (after the ordinary tabs, biggest first) and comes back by its address; the unload-after timer
+// still keeps it loaded, and a form result with typed text stays loaded as before.
+void testFormResultUnloadsOnlyUnderMemoryPressure()
+{
+    QHash<int, quint32> blockers;
+    QHash<int, quint64> sizes;
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"
+        "psi_discard = true\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const plain = fx.tabs.createTab(QStringLiteral("https://plain.example"), false);
+    int const formSmall = fx.tabs.createTab(QStringLiteral("https://shop.example/ordered"), false);
+    int const formBig = fx.tabs.createTab(QStringLiteral("https://bank.example/paid"), false);
+    int const formTyped = fx.tabs.createTab(QStringLiteral("https://forum.example/posted"), false);
+    fx.tabs.activateTab(active);
+    blockers = {
+        { formSmall, DiscardBlocker::PostResult },
+        { formBig, DiscardBlocker::PostResult },
+        { formTyped, DiscardBlocker::PostResult | DiscardBlocker::UserEdits },
+    };
+    // Like RavelWebViewItem: the Ravel-side blockers are never reported for the user's own unload.
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason reason) -> quint32 {
+            return reason == DiscardReason::UserRequest ? DiscardBlocker::None : blockers.value(tabId, DiscardBlocker::None);
+        },
+        [](int) { return true; });
+    sizes = { { plain, 10ULL << 20 }, { formSmall, 100ULL << 20 }, { formBig, 2000ULL << 20 }, { formTyped, 3000ULL << 20 } };
+    fx.mgr.setTabMemoryProviderForTesting([&](int tabId) -> quint64 { return sizes.value(tabId, 0); });
+    pid_t pid = 77101;
+    for (int t : { plain, formSmall, formBig, formTyped }) {
+        fx.mgr.freezer().associateTabWithPid(t, pid++);
+        fx.tabs.setTabLastActivatedMsForTesting(t, fx.now - 15LL * 60LL * 1000LL);
+    }
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(formBig) == QStringLiteral("frozen") && fx.tabs.tabLifecycleState(plain) == QStringLiteral("frozen"),
+        QStringLiteral("form results freeze like any hidden tab"));
+
+    fx.mgr.psiMonitor().setSampleProviderForTesting([]() {
+        return Ravel::PressureSample { .someAvg10 = 30.0, .fullAvg10 = 1.0, .memAvailableBytes = 6, .memTotalBytes = 100 };
+    });
+    expect(fx.mgr.selectPsiDiscardCandidate() == plain,
+        QStringLiteral("under memory pressure the ordinary tab goes before the bigger form results"));
+    expect(fx.mgr.psiMonitor().simulateMemoryPressureForTesting(30.0, /*bypassCooldown=*/true) && fx.tabs.isTabUnloaded(plain),
+        QStringLiteral("the ordinary tab unloads first"));
+    expect(fx.mgr.unloadedReason(plain).isEmpty(), QStringLiteral("an ordinary unload needs no explaining"));
+
+    expect(fx.mgr.selectPsiDiscardCandidate() == formBig,
+        QStringLiteral("then the biggest form result (the bigger one with typed text is never picked)"));
+    fx.now += TabLifecycleManager::kPsiDiscardCooldownMs + 1000;
+    expect(fx.mgr.psiMonitor().simulateMemoryPressureForTesting(30.0, /*bypassCooldown=*/true) && fx.tabs.isTabUnloaded(formBig),
+        QStringLiteral("memory pressure unloads the big form result"));
+    QString const why = fx.mgr.unloadedReason(formBig);
+    expect(why == QString::fromLatin1(TabLifecycleManager::kFormResultUnloadedReason)
+            && fx.mgr.tabSleepInfo(formBig).value(QStringLiteral("unloadedReason")).toString() == why,
+        QStringLiteral("its unload says why, for the meter and `ravel status --verbose` (got '%1')").arg(why));
+    expect(!fx.tabs.isTabUnloaded(formSmall) && !fx.tabs.isTabUnloaded(formTyped), QStringLiteral("one tab per pressure pulse"));
+
+    // The unload-after timer (30 min) passes: form results stay loaded, and say why.
+    fx.now += 20LL * 60LL * 1000LL;
+    fx.sweep();
+    expect(!fx.tabs.isTabUnloaded(formSmall) && fx.mgr.keptLoadedReason(formSmall) == QStringLiteral("form result"),
+        QStringLiteral("without memory pressure a form result stays loaded past its unload time (got '%1')")
+            .arg(fx.mgr.keptLoadedReason(formSmall)));
+    expect(!fx.tabs.isTabUnloaded(formTyped) && fx.mgr.keptLoadedReason(formTyped) == QStringLiteral("unsaved text"),
+        QStringLiteral("a form result with typed text stays loaded and says so"));
+
+    fx.now += TabLifecycleManager::kPsiDiscardCooldownMs + 1000;
+    expect(fx.mgr.selectPsiDiscardCandidate() == formSmall
+            && fx.mgr.psiMonitor().simulateMemoryPressureForTesting(30.0, /*bypassCooldown=*/true) && fx.tabs.isTabUnloaded(formSmall),
+        QStringLiteral("the next pressure pulse unloads the smaller form result"));
+    fx.now += TabLifecycleManager::kPsiDiscardCooldownMs + 1000;
+    expect(fx.mgr.selectPsiDiscardCandidate() < 0, QStringLiteral("typed text keeps the last form result loaded even under pressure"));
+
+    // Back again: loaded, so the reason is gone.
+    fx.tabs.activateTab(formBig);
+    expect(!fx.tabs.isTabUnloaded(formBig) && fx.mgr.unloadedReason(formBig).isEmpty(),
+        QStringLiteral("a form result brought back no longer carries the unload reason"));
+}
+
 // Review must-fix 2: a tab that still says "loading" after its load was stopped is frozen again, waits
 // out a back-off without being thawed, and then unloads.
 void testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads()
@@ -1352,8 +1435,10 @@ void testRavelSideBlockersKeepTabsLoaded()
         QStringLiteral("a POST result page is not unloaded automatically"));
     expect(fx.tabs.tabLifecycleState(upload) == QStringLiteral("frozen") && fx.tabs.tabLifecycleState(receipt) == QStringLiteral("frozen"),
         QStringLiteral("they still freeze"));
-    expect(fx.mgr.selectPsiDiscardCandidate(/*allowFreezeLastResort=*/true) < 0,
-        QStringLiteral("memory pressure skips them too"));
+    // Files to upload keep a tab loaded under memory pressure too; a form result alone doesn't
+    // (Erik's rule, testFormResultUnloadsOnlyUnderMemoryPressure).
+    expect(fx.mgr.selectPsiDiscardCandidate(/*allowFreezeLastResort=*/true) == receipt,
+        QStringLiteral("memory pressure skips the files to upload, not the form result"));
     fx.mgr.discardTabNow(upload);
     fx.mgr.discardTabNow(receipt);
     expect(fx.tabs.isTabUnloaded(upload) && fx.tabs.isTabUnloaded(receipt), QStringLiteral("the user's own unload still works"));
@@ -3435,6 +3520,7 @@ int main(int argc, char** argv)
     testPsiPrefersTabsWhoseDiscardEndsAProcess();
     testStuckLoadingTabStillUnloadsAndBigTabsGoFirst();
     testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads();
+    testFormResultUnloadsOnlyUnderMemoryPressure();
     testActivationThawsEveryProcessBeforeShowing();
     testVisibleGuardUsesFreshProcessSets();
     testNonTabViewsKeepTheirProcessesAwake();

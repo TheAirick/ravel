@@ -1670,6 +1670,7 @@ impl DaemonState {
                     badges,
                     score: score + 200,
                     kept_loaded: String::new(),
+                    unloaded_reason: String::new(),
                 });
             }
         }
@@ -1690,6 +1691,7 @@ impl DaemonState {
                     badges: vec!["Active".to_owned()],
                     score: score + 100,
                     kept_loaded: String::new(),
+                    unloaded_reason: String::new(),
                 });
             }
         }
@@ -1736,6 +1738,7 @@ impl DaemonState {
                         badges: Vec::new(),
                         score,
                         kept_loaded: String::new(),
+                        unloaded_reason: String::new(),
                     });
                 }
             }

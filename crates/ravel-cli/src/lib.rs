@@ -493,6 +493,10 @@ pub struct StatusReport {
     /// why (asked over its palette socket).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept_loaded: Vec<KeptLoadedTab>,
+    /// With `--verbose`: unloaded tabs whose unload is worth explaining (a form result unloaded for
+    /// memory, which reopens by its address), and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unloaded: Vec<KeptLoadedTab>,
 }
 
 /// A tab kept loaded past its unload time, and why ("still loading", "unsaved text", ...).
@@ -516,6 +520,36 @@ pub fn kept_loaded_tabs(items: &[PaletteItem]) -> Vec<KeptLoadedTab> {
         .collect()
 }
 
+/// The unloaded tabs among `items` whose unload Ravel explains (`unloaded_reason`).
+pub fn unloaded_tabs_with_reason(items: &[PaletteItem]) -> Vec<KeptLoadedTab> {
+    items
+        .iter()
+        .filter(|it| it.kind == PaletteItemKind::Tab && !it.unloaded_reason.trim().is_empty())
+        .map(|it| KeptLoadedTab {
+            id: it.id.clone(),
+            title: it.title.clone(),
+            reason: it.unloaded_reason.trim().to_owned(),
+        })
+        .collect()
+}
+
+/// `ravel status --verbose`'s lines for unloaded tabs whose unload Ravel explains.
+pub fn render_unloaded(tabs: &[KeptLoadedTab]) -> String {
+    if tabs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n  unloaded, and why:");
+    for t in tabs {
+        out.push_str(&format!(
+            "\n    {:<8} {} ({})",
+            sanitize_terminal_single_line(&t.id),
+            sanitize_terminal_single_line(&t.title),
+            sanitize_terminal_single_line(&t.reason)
+        ));
+    }
+    out
+}
+
 /// `ravel status --verbose`'s lines for tabs kept loaded past their unload time.
 pub fn render_kept_loaded(tabs: &[KeptLoadedTab]) -> String {
     if tabs.is_empty() {
@@ -533,9 +567,10 @@ pub fn render_kept_loaded(tabs: &[KeptLoadedTab]) -> String {
     out
 }
 
-// Asks the running Ravel window (palette socket, read-only listing) which tabs it keeps loaded
-// past their unload time. Best effort: nothing when no window answers.
-fn query_kept_loaded() -> Vec<KeptLoadedTab> {
+// Asks the running Ravel window (palette socket, read-only listing) for its tabs, to tell which it
+// keeps loaded past their unload time and why some were unloaded. Best effort: nothing when no
+// window answers.
+fn query_tab_items() -> Vec<PaletteItem> {
     let envelope = RequestEnvelope::new(
         1,
         Command::PaletteList(PaletteListRequest {
@@ -548,7 +583,7 @@ fn query_kept_loaded() -> Vec<KeptLoadedTab> {
         return Vec::new();
     };
     match unwrap_response(resp) {
-        Ok(ResponsePayload::PaletteItems { items }) => kept_loaded_tabs(&items),
+        Ok(ResponsePayload::PaletteItems { items }) => items,
         _ => Vec::new(),
     }
 }
@@ -1796,11 +1831,13 @@ fn run_status(
     verbose: bool,
 ) -> Result<String, CliError> {
     let memory_report = memory::sample(Path::new("/proc"), Path::new("/sys"), verbose);
-    let kept_loaded = if verbose {
-        query_kept_loaded()
+    let tab_items = if verbose {
+        query_tab_items()
     } else {
         Vec::new()
     };
+    let kept_loaded = kept_loaded_tabs(&tab_items);
+    let unloaded = unloaded_tabs_with_reason(&tab_items);
     let live_status = socket_path.and_then(|path| {
         let req = RequestEnvelope::new(1, Command::Status);
         let resp = send_request_raw(path, &req).ok()?;
@@ -1832,6 +1869,7 @@ fn run_status(
             shell_connected: Some(shell_connected),
             memory: Some(memory_report.clone()),
             kept_loaded: kept_loaded.clone(),
+            unloaded: unloaded.clone(),
         },
         None => StatusReport {
             ok: false,
@@ -1848,6 +1886,7 @@ fn run_status(
             shell_connected: None,
             memory: Some(memory_report.clone()),
             kept_loaded: kept_loaded.clone(),
+            unloaded: unloaded.clone(),
         },
     };
 
@@ -1891,9 +1930,10 @@ fn run_status(
         )
     };
     Ok(format!(
-        "{base}\n{}{}",
+        "{base}\n{}{}{}",
         memory::render(&memory_report, verbose),
-        render_kept_loaded(&kept_loaded)
+        render_kept_loaded(&kept_loaded),
+        render_unloaded(&unloaded)
     ))
 }
 
@@ -2777,6 +2817,7 @@ mod tests {
             badges: vec!["Frozen".to_owned()],
             score: 1,
             kept_loaded: kept.to_owned(),
+            unloaded_reason: String::new(),
         };
         let items = vec![
             item("tab:39", PaletteItemKind::Tab, "still loading"),
@@ -2804,6 +2845,50 @@ mod tests {
         }))
         .expect("parse");
         assert_eq!(parsed.kept_loaded, "unsaved text");
+        assert!(parsed.unloaded_reason.is_empty());
+    }
+
+    #[test]
+    fn unloaded_form_results_are_listed_with_their_reason() {
+        let item = |id: &str, kind: PaletteItemKind, why: &str| PaletteItem {
+            id: id.to_owned(),
+            kind,
+            title: format!("title {id}"),
+            subtitle: String::new(),
+            workspace: String::new(),
+            workspace_accent: String::new(),
+            favicon: String::new(),
+            shortcut: String::new(),
+            badges: Vec::new(),
+            score: 1,
+            kept_loaded: String::new(),
+            unloaded_reason: why.to_owned(),
+        };
+        let why =
+            "form result unloaded for memory; reopens by its address, the form isn't sent again";
+        let items = vec![
+            item("tab:7", PaletteItemKind::Tab, why),
+            item("tab:8", PaletteItemKind::Tab, ""),
+            item("action:y", PaletteItemKind::Action, "ignored"),
+        ];
+        let tabs = unloaded_tabs_with_reason(&items);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, "tab:7");
+        let text = render_unloaded(&tabs);
+        assert!(text.contains("unloaded, and why"), "{text}");
+        assert!(
+            text.contains("tab:7") && text.contains("the form isn't sent again"),
+            "{text}"
+        );
+        assert_eq!(render_unloaded(&[]), "");
+        assert!(kept_loaded_tabs(&items).is_empty());
+        let json = serde_json::to_value(&items[1]).expect("json");
+        assert!(json.get("unloaded_reason").is_none());
+        let parsed: PaletteItem = serde_json::from_value(serde_json::json!({
+            "id": "tab:7", "kind": "tab", "title": "t", "unloaded_reason": why
+        }))
+        .expect("parse");
+        assert_eq!(parsed.unloaded_reason, why);
     }
 
     #[test]
@@ -3052,6 +3137,7 @@ mod tests {
                                     badges: vec!["Active".to_owned()],
                                     score: 950,
                                     kept_loaded: String::new(),
+                                    unloaded_reason: String::new(),
                                 },
                                 PaletteItem {
                                     id: "action:settings".to_owned(),
@@ -3065,6 +3151,7 @@ mod tests {
                                     badges: vec![],
                                     score: 500,
                                     kept_loaded: String::new(),
+                                    unloaded_reason: String::new(),
                                 },
                             ],
                         },
