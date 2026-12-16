@@ -41,6 +41,17 @@ After that, a paused tab gets no probes and the timer stops. Frozen and unloaded
 probed. A thaw re-checks the poll. `RAVEL_DEBUG_MEDIA_POLL=1` logs each poll probe and each
 audible change.
 
+**Known limit: muted playback in a background tab.** When a page starts playing **muted** in a
+background tab whose poll has already stopped, the engine reports no audio, so nothing wakes the
+poll. Until you switch to that tab, the mini player shows it as paused, and the tab can be frozen
+like any quiet tab. Nothing is lost: freezing stops the video where it is, and unloading saves its
+position. Sound, or any control from the mini player, MPRIS or PiP, wakes the poll at once.
+
+A page-to-shell 'play' ping was considered and left out. The engine's only channel for it is
+console output, which can't be switched off again once on, and while it is on, every object a tab
+logs stays alive in its page process. A follow-up after RAV-48 could probe once before freezing a
+tab that has media instead.
+
 ## Numbers
 
 Before is `main` at `1a10eb1`, after is this branch, both local `Release` builds of `ravel-shell`
