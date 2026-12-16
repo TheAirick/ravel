@@ -54,9 +54,17 @@ def slope_per_hour(ts, ys):
     return sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / den * 3600
 
 
+def opent(path: Path):
+    """A CSV/log of a run, plain or gzipped (the repo keeps the big tables as .gz)."""
+    if not path.exists() and path.with_name(path.name + ".gz").exists():
+        import gzip
+        return gzip.open(path.with_name(path.name + ".gz"), "rt")
+    return open(path)
+
+
 def load(out: Path):
-    samples = list(csv.DictReader(open(out / "samples.csv")))
-    tabs = list(csv.DictReader(open(out / "tabs.csv")))
+    samples = list(csv.DictReader(opent(out / "samples.csv")))
+    tabs = list(csv.DictReader(opent(out / "tabs.csv")))
     events = [json.loads(line) for line in open(out / "events.jsonl") if line.strip()]
     prof = json.loads((out / "profile.json").read_text()) if (out / "profile.json").exists() else {}
     return samples, tabs, events, prof
@@ -80,8 +88,8 @@ def other_work_windows(out: Path, t0: float):
     the cloud-test run directories for runs that predate the logger)."""
     wins = []
     act = out / "activity.csv"
-    if act.exists():
-        rows = list(csv.DictReader(open(act)))
+    if act.exists() or act.with_name("activity.csv.gz").exists():
+        rows = list(csv.DictReader(opent(act)))
         cur = None
         for r in rows:
             t = fnum(r["t"]) - t0
@@ -254,10 +262,13 @@ def vm_sharing_section(md, stats, out, samples, tabs, events, t_start):
     return wins, act_rows
 
 
-def shade(ax, wins, label=True):
+def shade(ax, wins, label=True, strip=False):
+    """Mark other workers' cloud-test windows: a full-height band, or a strip along the top of
+    the axes for charts whose filled areas a band would hide."""
     for k, (a, b, _) in enumerate(wins):
-        ax.axvspan(a / 60, b / 60, color="#fde68a", alpha=0.35, lw=0,
-                   label="other worker's cloud-test" if (label and k == 0) else None)
+        kw = {"ymin": 0.965, "ymax": 1.0, "color": "#d97706", "alpha": 0.8} if strip else \
+             {"color": "#fde68a", "alpha": 0.35}
+        ax.axvspan(a / 60, b / 60, lw=0, label="other worker's cloud-test" if (label and k == 0) else None, **kw)
 
 
 def main() -> int:
@@ -531,7 +542,6 @@ def main() -> int:
              label="whole browser, swapped to zram")
     ax1.set_ylabel("MB (tabs: private memory)")
     ax1.set_title("Tab memory by sleep state over time")
-    ax1.legend(loc="upper left", fontsize=8, ncol=3)
     ax1.grid(alpha=0.3)
     ys2 = [[cnt_t[t][st] for t in times] for st in STATES]
     ax2.stackplot(xm, ys2, colors=[COLORS[s] for s in STATES], alpha=0.85)
@@ -539,10 +549,11 @@ def main() -> int:
     ax2.set_xlabel("run time (min)")
     ax2.grid(alpha=0.3)
     for ax in (ax1, ax2):
-        shade(ax, wins, label=False)
+        shade(ax, wins, label=(ax is ax1), strip=True)
         ax.axvline(t_start / 60, color="#6b7280", lw=0.8, ls=":")
         if w0 and steady:
             ax.axvspan(w0 / 60, w1 / 60, color="#d1fae5", alpha=0.4, lw=0)
+    ax1.legend(loc="upper left", fontsize=8, ncol=3)
     fig.tight_layout()
     fig.savefig(charts / "memory-by-state.png", dpi=110)
     plt.close(fig)

@@ -1,0 +1,872 @@
+{
+  "per_state_all": {
+    "active": {
+      "n": 120,
+      "private_median": 89.56,
+      "private_p90": 89.87,
+      "private_max": 264.22,
+      "pss_median": 91.07,
+      "swap_median": 0.0
+    },
+    "awake": {
+      "n": 159,
+      "private_median": 525.09,
+      "private_p90": 649.702,
+      "private_max": 3338.35,
+      "pss_median": 554.11,
+      "swap_median": 0.0
+    },
+    "doze": {
+      "n": 358,
+      "private_median": 44.41,
+      "private_p90": 78.083,
+      "private_max": 340.97,
+      "pss_median": 47.004999999999995,
+      "swap_median": 128.2
+    },
+    "frozen": {
+      "n": 919,
+      "private_median": 131.31,
+      "private_p90": 1934.4,
+      "private_max": 3590.49,
+      "pss_median": 133.39,
+      "swap_median": 59.64
+    },
+    "unloaded": {
+      "n": 3170,
+      "private_median": 0.0,
+      "private_p90": 0.0,
+      "private_max": 528.92,
+      "pss_median": 0.0,
+      "swap_median": 0.0
+    }
+  },
+  "per_state_steady": {
+    "active": {
+      "n": 20,
+      "private_median": 89.46,
+      "private_p90": 89.57,
+      "private_max": 89.57,
+      "pss_median": 91.09,
+      "swap_median": 0.0
+    },
+    "awake": {
+      "n": 20,
+      "private_median": 647.56,
+      "private_p90": 649.216,
+      "private_max": 650.98,
+      "pss_median": 669.355,
+      "swap_median": 0.0
+    },
+    "doze": {
+      "n": 60,
+      "private_median": 43.3,
+      "private_p90": 43.964999999999996,
+      "private_max": 48.18,
+      "pss_median": 45.12,
+      "swap_median": 129.215
+    },
+    "frozen": {
+      "n": 116,
+      "private_median": 131.83,
+      "private_p90": 1934.4,
+      "private_max": 1934.4,
+      "pss_median": 135.44,
+      "swap_median": 74.16
+    },
+    "unloaded": {
+      "n": 584,
+      "private_median": 0.0,
+      "private_p90": 0.0,
+      "private_max": 0.0,
+      "pss_median": 0.0,
+      "swap_median": 0.0
+    }
+  },
+  "last_sample_tabs": [
+    {
+      "tab": "6",
+      "title": "GNU (home)",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "active",
+      "private_mb": "89.57",
+      "pss_mb": "91.31",
+      "swap_mb": "0.0",
+      "procs": "1"
+    },
+    {
+      "tab": "28",
+      "title": "GitHub Status (always awake)",
+      "kind": "today",
+      "level": "always-awake",
+      "state": "awake",
+      "private_mb": "648.77",
+      "pss_mb": "679.49",
+      "swap_mb": "0.0",
+      "procs": "2"
+    },
+    {
+      "tab": "14",
+      "title": "Lightning map (live)",
+      "kind": "pinned",
+      "level": "doze",
+      "state": "doze",
+      "private_mb": "43.91",
+      "pss_mb": "48.46",
+      "swap_mb": "210.37",
+      "procs": "3"
+    },
+    {
+      "tab": "4",
+      "title": "Element (chat, doze)",
+      "kind": "essential",
+      "level": "doze",
+      "state": "doze",
+      "private_mb": "43.07",
+      "pss_mb": "45.08",
+      "swap_mb": "129.16",
+      "procs": "1"
+    },
+    {
+      "tab": "13",
+      "title": "Wikimedia live edits",
+      "kind": "pinned",
+      "level": "doze",
+      "state": "doze",
+      "private_mb": "12.88",
+      "pss_mb": "13.93",
+      "swap_mb": "90.4",
+      "procs": "1"
+    },
+    {
+      "tab": "39",
+      "title": "Stack Overflow",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "frozen",
+      "private_mb": "1934.4",
+      "pss_mb": "1956.48",
+      "swap_mb": "84.74",
+      "procs": "27"
+    },
+    {
+      "tab": "1",
+      "title": "Wikipedia",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "257.57",
+      "pss_mb": "265.22",
+      "swap_mb": "74.16",
+      "procs": "1"
+    },
+    {
+      "tab": "2",
+      "title": "GitHub: Ladybird",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "131.83",
+      "pss_mb": "135.81",
+      "swap_mb": "133.52",
+      "procs": "1"
+    },
+    {
+      "tab": "3",
+      "title": "Hacker News",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "13.7",
+      "pss_mb": "14.98",
+      "swap_mb": "53.49",
+      "procs": "1"
+    },
+    {
+      "tab": "5",
+      "title": "Probe: essential scroll",
+      "kind": "essential",
+      "level": "freeze",
+      "state": "frozen",
+      "private_mb": "10.33",
+      "pss_mb": "12.37",
+      "swap_mb": "58.62",
+      "procs": "1"
+    },
+    {
+      "tab": "9",
+      "title": "Probe: playing video",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "19",
+      "title": "Probe: scroll",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "15",
+      "title": "AP News",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "10",
+      "title": "Linux kernel",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "29",
+      "title": "Probe: paused video",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "40",
+      "title": "Ars Technica",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "38",
+      "title": "web.dev",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "37",
+      "title": "docs.rs tokio",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "36",
+      "title": "NPR",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "35",
+      "title": "The Verge",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "34",
+      "title": "LWN",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "33",
+      "title": "zram",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "32",
+      "title": "Nature",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "31",
+      "title": "OpenStreetMap",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "30",
+      "title": "arXiv cs.OS",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "18",
+      "title": "YouTube (paused)",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "27",
+      "title": "Photopea",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "17",
+      "title": "r/linux",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "26",
+      "title": "TodoMVC React",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "16",
+      "title": "CNN Lite",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "25",
+      "title": "Excalidraw",
+      "kind": "today",
+      "level": "unload 5m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "24",
+      "title": "cgroup v2 docs",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "23",
+      "title": "Python asyncio",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "12",
+      "title": "cgroups",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "11",
+      "title": "The Guardian",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "22",
+      "title": "Rust std",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "8",
+      "title": "YouTube (playing)",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "21",
+      "title": "MDN JavaScript",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "7",
+      "title": "BBC News",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    },
+    {
+      "tab": "20",
+      "title": "Ladybird issues",
+      "kind": "pinned",
+      "level": "unload 10m",
+      "state": "unloaded",
+      "private_mb": "0.0",
+      "pss_mb": "0.0",
+      "swap_mb": "0.0",
+      "procs": "0"
+    }
+  ],
+  "browser": {
+    "total_pss_mb": {
+      "min": 4071.4,
+      "median": 5418.629999999999,
+      "max": 23591.99,
+      "slope_h": -6504.690414612127,
+      "settled_slope_h": -2811.7475808720114,
+      "settled_first10_median": 5478.8099999999995,
+      "settled_last10_median": 4306.985000000001
+    },
+    "total_private_mb": {
+      "min": 3941.8,
+      "median": 5314.77,
+      "max": 23269.28,
+      "slope_h": -6503.510682686298,
+      "settled_slope_h": -2807.319859353024,
+      "settled_first10_median": 5351.475,
+      "settled_last10_median": 4173.825
+    },
+    "total_swap_mb": {
+      "min": 1114.7,
+      "median": 2069.645,
+      "max": 7132.07,
+      "slope_h": -3207.421025071186,
+      "settled_slope_h": -2296.690928270042,
+      "settled_first10_median": 2538.11,
+      "settled_last10_median": 1159.63
+    },
+    "tabs_private_mb": {
+      "min": 3148.57,
+      "median": 4415.375,
+      "max": 19131.62,
+      "slope_h": -5701.432866171263,
+      "settled_slope_h": -2683.2052320675107,
+      "settled_first10_median": 4420.030000000001,
+      "settled_last10_median": 3251.115
+    },
+    "shell_pss_mb": {
+      "min": 214.39,
+      "median": 273.31500000000005,
+      "max": 498.38,
+      "slope_h": 19.92111674421835,
+      "settled_slope_h": 22.890843881856515,
+      "settled_first10_median": 268.81,
+      "settled_last10_median": 279.71
+    },
+    "network_pss_mb": {
+      "min": 185.2,
+      "median": 257.485,
+      "max": 1342.37,
+      "slope_h": -417.5375331620252,
+      "settled_slope_h": -134.65760900140648,
+      "settled_first10_median": 258.195,
+      "settled_last10_median": 202.22
+    },
+    "image_pss_mb": {
+      "min": 8.38,
+      "median": 30.115000000000002,
+      "max": 369.32,
+      "slope_h": -115.83780679213835,
+      "settled_slope_h": -67.97007032348803,
+      "settled_first10_median": 51.76,
+      "settled_last10_median": 8.48
+    },
+    "gpu_pss_mb": {
+      "min": 169.95,
+      "median": 253.15,
+      "max": 559.93,
+      "slope_h": 16.527901937634564,
+      "settled_slope_h": 21.634163150492267,
+      "settled_first10_median": 233.6,
+      "settled_last10_median": 253.25
+    },
+    "unscoped_renderer_pss_mb": {
+      "min": 60.01,
+      "median": 79.74,
+      "max": 855.08,
+      "slope_h": -182.38929925689285,
+      "settled_slope_h": -4.993263009845284,
+      "settled_first10_median": 90.49,
+      "settled_last10_median": 79.42
+    },
+    "media_pss_mb": {
+      "min": 74.09,
+      "median": 153.59,
+      "max": 883.9,
+      "slope_h": -137.42015973331485,
+      "settled_slope_h": 48.555175808720115,
+      "settled_first10_median": 85.65,
+      "settled_last10_median": 153.84
+    },
+    "media_unscoped": {
+      "min": 8.0,
+      "median": 10.0,
+      "max": 27.0,
+      "slope_h": -8.372664768386695,
+      "settled_slope_h": -1.6033755274261607,
+      "settled_first10_median": 10.0,
+      "settled_last10_median": 10.0
+    },
+    "renderer_anon_mb": {
+      "min": 3207.99,
+      "median": 4462.63,
+      "max": 19796.94,
+      "slope_h": -5860.407406069867,
+      "settled_slope_h": -2680.498621659635,
+      "settled_first10_median": 4474.68,
+      "settled_last10_median": 3309.05
+    },
+    "scopes_anon_mb": {
+      "min": 703.3,
+      "median": 886.95,
+      "max": 4850.5,
+      "slope_h": -625.3803041877908,
+      "settled_slope_h": 105.87187060478205,
+      "settled_first10_median": 793.15,
+      "settled_last10_median": 1056.7
+    },
+    "shell_cg_anon_mb": {
+      "min": 2704.5,
+      "median": 4038.6,
+      "max": 17442.2,
+      "slope_h": -5632.412473088409,
+      "settled_slope_h": -2709.754430379747,
+      "settled_first10_median": 4138.35,
+      "settled_last10_median": 2862.5
+    },
+    "procs": {
+      "min": 63.0,
+      "median": 102.0,
+      "max": 284.0,
+      "slope_h": -136.3873880130565,
+      "settled_slope_h": -73.35302390998594,
+      "settled_first10_median": 106.0,
+      "settled_last10_median": 67.0
+    },
+    "threads": {
+      "min": 1176.0,
+      "median": 2008.5,
+      "max": 5247.0,
+      "slope_h": -2602.147788040836,
+      "settled_slope_h": -1521.3291139240507,
+      "settled_first10_median": 2009.0,
+      "settled_last10_median": 1208.0
+    },
+    "cpu_pct": {
+      "min": 0.2,
+      "median": 1.0,
+      "max": 45.5,
+      "slope_h": -6.166094867699146,
+      "settled_slope_h": -6.8931082981715885,
+      "settled_first10_median": 1.0,
+      "settled_last10_median": 0.6
+    },
+    "shell_fds": {
+      "min": 557.0,
+      "median": 874.0,
+      "max": 2355.0,
+      "slope_h": -1088.354330161817,
+      "settled_slope_h": -577.042194092827,
+      "settled_first10_median": 882.0,
+      "settled_last10_median": 582.0
+    },
+    "shell_fd_pipe": {
+      "min": 254.0,
+      "median": 410.0,
+      "max": 1118.0,
+      "slope_h": -530.2734912146677,
+      "settled_slope_h": -283.90998593530236,
+      "settled_first10_median": 416.0,
+      "settled_last10_median": 266.0
+    },
+    "shell_fd_socket": {
+      "min": 138.0,
+      "median": 217.0,
+      "max": 576.0,
+      "slope_h": -267.6656712271686,
+      "settled_slope_h": -143.7988748241913,
+      "settled_first10_median": 220.0,
+      "settled_last10_median": 144.0
+    },
+    "shell_fd_deleted": {
+      "min": 96.0,
+      "median": 142.5,
+      "max": 434.0,
+      "slope_h": -186.09167303284954,
+      "settled_slope_h": -82.99437412095641,
+      "settled_first10_median": 144.0,
+      "settled_last10_median": 102.0
+    },
+    "shell_fd_pidfd": {
+      "min": 39.0,
+      "median": 72.0,
+      "max": 191.0,
+      "slope_h": -102.95631641086187,
+      "settled_slope_h": -65.65119549929678,
+      "settled_first10_median": 72.0,
+      "settled_last10_median": 40.0
+    },
+    "family_fds": {
+      "min": 3774.0,
+      "median": 6504.0,
+      "max": 16991.0,
+      "slope_h": -8452.771164664213,
+      "settled_slope_h": -4962.528832630099,
+      "settled_first10_median": 6506.0,
+      "settled_last10_median": 3917.0
+    },
+    "palette_rtt_ms": {
+      "min": 1.0,
+      "median": 2.0,
+      "max": 7.2,
+      "slope_h": -0.8153899576359469,
+      "settled_slope_h": -0.27749648382559755,
+      "settled_first10_median": 2.1,
+      "settled_last10_median": 2.0
+    }
+  },
+  "gpu_procs_max": 1.0,
+  "thaw": {
+    "wakes_of_frozen": 6,
+    "measured": 6,
+    "median_ms": 0.79,
+    "p95_ms": 3.8449999999999998,
+    "max_ms": 4.67,
+    "under_50ms": 6
+  },
+  "resume": {
+    "probe_wakes": 6,
+    "unloaded_probe_wakes": 4,
+    "ok": 6,
+    "wrong": 0,
+    "unknown": 0
+  },
+  "reads": {
+    "count": 10,
+    "ok": 10,
+    "median_ms": 2313.0,
+    "peak_mb_max": 573.87,
+    "leftover_procs_max": 0,
+    "automation_tabs_after_max": 0
+  },
+  "problems": {
+    "shell_crash": 0,
+    "shell_hang": 0,
+    "palette_unresponsive": 0,
+    "freezer_unavailable": 0,
+    "unloaded_tab_has_processes": 0,
+    "sampler_error": 0,
+    "stale_scopes_after_crash": 0
+  },
+  "log_crash_lines": 0,
+  "shell_stopped": {
+    "run_s": 4007.3,
+    "wall": "2026-12-16T05:05:29",
+    "phase": "end",
+    "event": "shell_stopped",
+    "was_alive": true,
+    "rc": 0,
+    "stale_scopes": 0,
+    "stale_scope_procs": 0,
+    "stale_frozen": 0
+  },
+  "vm_sharing": {
+    "windows": 4,
+    "covered_min": 47.999999999205265,
+    "rows": [
+      [
+        "VM load average (1 min)",
+        "17.8",
+        "1.6",
+        96,
+        24
+      ],
+      [
+        "VM MemAvailable GB",
+        "18.3",
+        "26.2",
+        96,
+        24
+      ],
+      [
+        "Browser CPU % of one core",
+        "1.0",
+        "1.1",
+        96,
+        24
+      ],
+      [
+        "Shell answer time ms",
+        "2.1",
+        "1.2",
+        96,
+        24
+      ],
+      [
+        "Shell answer time ms, p95",
+        "2.6",
+        "2.2",
+        96,
+        24
+      ],
+      [
+        "Thaw ms",
+        "1.03",
+        "0.76",
+        4,
+        2
+      ],
+      [
+        "Thaw ms, max",
+        "4.67",
+        "0.90",
+        4,
+        2
+      ],
+      [
+        "Wake command ms",
+        "7.8",
+        "4.1",
+        9,
+        3
+      ],
+      [
+        "Unloaded tab \u2192 renderer back ms",
+        "69",
+        "58",
+        4,
+        1
+      ],
+      [
+        "Agent read s",
+        "1.8",
+        "2.8",
+        8,
+        2
+      ]
+    ],
+    "psi_discards": 0,
+    "jumps": 10,
+    "jumps_in_windows": 10,
+    "unloads_in": 34,
+    "unloads_out": 1
+  }
+}
