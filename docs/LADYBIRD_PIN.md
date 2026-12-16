@@ -52,6 +52,10 @@ The canonical pin metadata lives in [`pins/ladybird.json`](../pins/ladybird.json
 
 ### Path B — Pinning Upstream `master` Ahead of `nixpkgs` (`strategy = "override"`)
 
+Normally this is done by `scripts/ladybird-nightly.sh` (RAV-59: newest master, cloud build, full cloud
+test, report, a commit on `ladybird-nightly/<date>`; see AGENTS.md §5). By hand,
+`scripts/update-ladybird-pin.sh --rev <commit>` writes the rev, date and both hashes. The steps it does:
+
 1. Set `"strategy": "override"` in `pins/ladybird.json` and update `rev`, `version`, `commit_date`, `src_hash`, and `cargo_deps_hash`.
 2. `flake.nix` builds `pkgs.ladybird.overrideAttrs (...)` hermetically with vendored Cargo crates (`rustPlatform.fetchCargoVendor`) and zero network access in the Nix sandbox.
 3. Run:
