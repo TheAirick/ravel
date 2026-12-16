@@ -322,9 +322,11 @@ def main() -> int:
                       f"{statistics.median(pss):.1f} | {statistics.median(swp):.1f} | {statistics.median(prc):.0f} | {rid.get(st, 0)} |")
         return res
 
-    md.append("Each row counts tab-samples of tabs that own a renderer (its processes are in the tab's own "
-              "cgroup scope). Same-site tabs share one renderer, which lives in one of their scopes; the others "
-              "(\"riders\") have no process of their own and are counted in the last column only.\n")
+    md.append("Each row counts tab-samples of tabs with a renderer in a cgroup scope. Since the RAV-48 soak fix "
+              "every renderer has its own scope, labelled with the tabs it serves (user.ravel.tabs), so a renderer "
+              "shared by same-site tabs counts for each of them; with older shells (one scope per tab) it lived in "
+              "one of their scopes and the others (\"riders\", no process of their own) are counted in the last "
+              "column only.\n")
     stats["per_state_all"] = state_table(by_state, "Per-tab memory by state, whole soak", riders)
     stats["per_state_steady"] = state_table(by_state_win, "Per-tab memory by state, steady window", riders_win)
 
