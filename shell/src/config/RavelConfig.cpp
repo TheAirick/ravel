@@ -2248,7 +2248,14 @@ bool RavelConfig::setLifecycleKindSleep(QString const& kind, QString const& leve
     if (!unloadAfter.isEmpty() && !isValidSleepDuration(unloadAfter))
         return false;
     QString const keepUnload = level == QStringLiteral("unload") ? unloadAfter : QString();
+    // What this kind had of its own before the old keys were rewritten: "Use default" on a kind
+    // that had nothing of its own is a no-op click on the checked row. It must only migrate, and
+    // keep what the old keys meant (exempt_pinned = true stays Freeze, discard_after = "1h" stays
+    // one hour) instead of clearing the table the migration just wrote.
+    QString const before = lifecycleKindSleep(kind);
     bool const migrated = migrateLegacyLifecycleKeys();
+    if (level.isEmpty() && before.isEmpty())
+        return migrated;
     if (!migrated && lifecycleKindSleep(kind) == level && lifecycleKindUnloadAfter(kind) == keepUnload)
         return false;
     writeLifecycleKind(kind, level, keepUnload);

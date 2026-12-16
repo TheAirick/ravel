@@ -1282,6 +1282,67 @@ void testAutomationSpaceEnabledConfig()
 }
 
 
+void testUseDefaultKeepsMigratedLegacyMeaning()
+{
+    // Review must-fix: with only old keys on disk, the kind's menu shows "Use default" checked.
+    // Clicking it is a no-op click: it may migrate, but must keep what the old keys meant.
+    struct Case {
+        char const* legacy;
+        char const* kind;
+        char const* expectSleep;
+        char const* expectUnload;
+    };
+    for (Case const& c : { Case { "exempt_pinned = true\n", "pinned", "freeze", "" },
+             Case { "exempt_pinned = true\n", "essentials", "freeze", "" },
+             Case { "discard_after = \"1h\"\n", "today", "unload", "1h" },
+             Case { "discard_after = \"never\"\n", "today", "freeze", "" } }) {
+        QTemporaryDir tmp;
+        QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+        QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+        {
+            QFile f(cfgPath);
+            expect(f.open(QIODevice::WriteOnly), QStringLiteral("write legacy config"));
+            f.write(QByteArray("[lifecycle]\n") + c.legacy);
+        }
+        QString const kind = QString::fromLatin1(c.kind);
+        QString const label = QStringLiteral("%1 + Use default on %2").arg(QString::fromLatin1(c.legacy).trimmed(), kind);
+        RavelConfig cfg(false);
+        cfg.loadFromPaths(cfgPath, themePath, false);
+        cfg.setPersistenceEnabled(true);
+        expect(cfg.lifecycleKindSleep(kind).isEmpty(), QStringLiteral("%1: nothing of its own before").arg(label));
+        expect(cfg.setLifecycleKindSleep(kind, QString()), QStringLiteral("%1: the click migrates").arg(label));
+        cfg.flushPendingWrites();
+        expect(!cfg.lifecycleHasLegacyKeys(), QStringLiteral("%1: old keys are gone").arg(label));
+        expect(cfg.lifecycleKindSleep(kind) == QString::fromLatin1(c.expectSleep)
+                && cfg.lifecycleKindUnloadAfter(kind) == QString::fromLatin1(c.expectUnload),
+            QStringLiteral("%1: keeps the old meaning, got '%2' '%3'").arg(label, cfg.lifecycleKindSleep(kind), cfg.lifecycleKindUnloadAfter(kind)));
+        RavelConfig reloaded(false);
+        reloaded.loadFromPaths(cfgPath, themePath, false);
+        expect(reloaded.lifecycleKindSleep(kind) == QString::fromLatin1(c.expectSleep)
+                && reloaded.lifecycleKindUnloadAfter(kind) == QString::fromLatin1(c.expectUnload),
+            QStringLiteral("%1: on disk too").arg(label));
+        // A second click is a real no-op, and Use default still clears a level the user chose.
+        expect(!cfg.setLifecycleKindSleep(kind, QString()) || cfg.lifecycleKindSleep(kind).isEmpty(),
+            QStringLiteral("%1: second click").arg(label));
+    }
+
+    // Without any old keys, Use default on a kind with nothing of its own changes nothing.
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    {
+        QFile f(cfgPath);
+        expect(f.open(QIODevice::WriteOnly), QStringLiteral("write plain config"));
+        f.write("# mine\n");
+    }
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, tmp.filePath(QStringLiteral("theme.toml")), false);
+    cfg.setPersistenceEnabled(true);
+    expect(!cfg.setLifecycleKindSleep(QStringLiteral("pinned"), QString()), QStringLiteral("Use default with nothing to do is a no-op"));
+    cfg.flushPendingWrites();
+    QFile f(cfgPath);
+    expect(f.open(QIODevice::ReadOnly) && f.readAll() == "# mine\n", QStringLiteral("file untouched"));
+}
+
 void testLifecycleKindTablesAndMigration()
 {
     QTemporaryDir tmp;
@@ -1357,6 +1418,7 @@ int main(int argc, char** argv)
     testAppearanceStrictness();
     testAutomationSpaceEnabledConfig();
     testLifecycleKindTablesAndMigration();
+    testUseDefaultKeepsMigratedLegacyMeaning();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";
