@@ -44,12 +44,42 @@ The problems cluster in four places:
 4. **Local denial of service** on the opt-in daemon socket ([L1](#l1)), and page-title control
    characters passed raw to launchers ([L2](#l2)).
 
-Features asked about that **don't exist yet** (so were not tested): `!bang` search shortcuts,
-`rules.toml` / `rules.d` (Sleep rules are listed as "step 5" in RAV-48 but not implemented), and
+Features asked about that **didn't exist yet** when this pass ran (so were not tested): `!bang`
+search shortcuts, `rules.toml` / `rules.d` (Sleep rules were "step 5" of RAV-48; they have since
+landed on `main`, see [docs/rules.md](../rules.md), and still need their own break-it pass), and
 event hooks. The address bar has a `?query` force-search prefix only.
 
 NullBee: the NullBee tools were not available in this worker's session, so every bug below is
 listed for Bird to file under feature RAV-57 (the "NullBee" column says "to file").
+
+---
+
+## Status after fixes
+
+Fixed on branch `TheAirick/rav-57-security-fixes` (2026-12-16). Chaos table after the fixes (full
+run on a Spot VM, 89 cases): **PASS 85, FAIL 1, CRASH 3**, against 13 non-PASS rows before. The only
+rows still not passing are C2 (three cases, an upstream renderer crash) and M6 (needs a UX decision).
+
+| Bug | Status | What changed |
+| --- | --- | --- |
+| [C1](#c1) | Fixed | The shell reads `config.toml` and `theme.toml` with toml++ (a real TOML 1.0 parser), so quoted, dotted and inline-table keys are honoured. Settings writes go through the same parser. |
+| [M2](#m2) | Fixed | Same parser, plus the same size, UTF-8 and table rules as Rust. A parity test runs every fixture in `tests/fixtures/config-parity/` (and a 1000-file fuzz corpus) through both, with the expected results written by Rust; it also checks that both know the same config sections. |
+| [M1](#m1) | Fixed | A `config.toml` that breaks while Ravel runs turns automation off (fail closed). The last good looks, Spaces and Sandboxed logins are kept. Settings can't turn automation back on until the file reads again; fixing the file brings it back. The built-in palette comes back too, so an external-launcher user is never left with no palette. |
+| [M5](#m5) | Fixed (behaviour may change) | `palette.sock` exists only while `automation.enabled` is on and never lists or acts on Sandboxed or trust-off Spaces. With automation off the built-in palette stays active. Whether OS launchers get their own switch is still Erik's decision. |
+| [L2](#l2) | Fixed | Text sent over `palette.sock` is stripped of control, bidi and invisible characters (the emoji joiner stays) and capped at 300 characters. |
+| [M4](#m4) | Fixed | Headless reads of a page that failed to load answer `ok: false` with `reason` `network_error` (and a `network_error` code such as `dns_failed`) or `http_error` (with `http_status`; the page is still included). |
+| [M3](#m3) | Fixed | With no Ravel running, a long link opens directly. The handoff to a running Ravel now takes links up to 160 KiB (more than Linux allows in one command-line argument), so the refusal can't happen in practice. |
+| [L1](#l1) | Fixed | `raveld` gives a request 10 s to arrive once it starts, disconnects clients idle for 30 s, caps waiting connections at 16 (a new one closes the oldest) and connection threads at 64. |
+| [C2](#c2) | Open (upstream) | Not checked against the latest upstream Ladybird yet. |
+| [M6](#m6) | Open | Needs a UX decision (ask before a page saves many files). |
+
+**Release note: stricter config files.** The shell now reads `config.toml` exactly as strictly as
+`ravel status`, `raveld` and the Home-Manager check do. Files the old shell reader quietly tolerated
+but those tools already called broken (for example `chrome = "none"` at the top level instead of a
+`[chrome]` table, raw control characters inside strings, or a multi-line inline table) are now
+invalid in the shell too. At startup that means safe defaults for everything until the file is
+fixed, as with any invalid file, and Settings shows the error. Settings itself never wrote such
+files.
 
 ---
 
@@ -268,7 +298,8 @@ renderer live too) and the new `page-download-flood` (both at `244c654`).
 
 ### Not tested, and why
 
-- **Bangs, `rules.toml` / `rules.d`, event hooks:** not implemented in Ravel yet.
+- **Bangs, `rules.toml` / `rules.d`, event hooks:** not implemented in Ravel when this ran
+  (`rules.toml` / `rules.d` have landed on `main` since; not yet tested here).
 - **Context actions / "Send To Anything", Boosts, Reader Mode, Importer, Settings, Little Arc peek
   UI, Essentials/stacks UI:** these are reached through right-click menus and UI only. Without
   synthetic input (not allowed here) the harness can't drive them; their parsers are covered by the
