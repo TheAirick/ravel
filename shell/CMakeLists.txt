@@ -527,6 +527,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/SmartResumeVerify.cpp
         src/engine/PageProblemVerify.h
         src/engine/PageProblemVerify.cpp
+        src/engine/DownloadFloodVerify.h
+        src/engine/DownloadFloodVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
