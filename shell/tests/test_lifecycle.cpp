@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "engine/HelperLauncherDir.h"
 #include "lifecycle/CgroupFreezer.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/PsiMemoryMonitor.h"
@@ -30,6 +31,10 @@
 #include <sys/mman.h>
 #include <sys/xattr.h>
 #include <sys/wait.h>
+#include <spawn.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <QElapsedTimer>
 #include <cstring>
 
 using Ravel::CgroupFreezer;
@@ -3097,6 +3102,196 @@ void testMemorySamplerFairSplitOnFakeProc()
     expect(!sampler.active(), QStringLiteral("sampling stops when both pages are gone"));
 }
 
+// Review must-fix 1: each direct-placement placeholder shares the shell's memory (CLONE_VM), so /proc
+// shows it with the shell's whole private memory. The totals must not change with N of them alive.
+void testMemorySamplerLeavesOutPlaceholders()
+{
+    QTemporaryDir root;
+    QString const proc = root.filePath(QStringLiteral("proc"));
+    auto addProc = [&](pid_t pid, QByteArray const& comm, pid_t ppid, quint64 cleanKb, quint64 dirtyKb) {
+        QString const dir = proc + QLatin1Char('/') + QString::number(pid);
+        QDir().mkpath(dir);
+        writeFileBytes(dir + QStringLiteral("/stat"), fakeStat(pid, comm, ppid, 10));
+        writeFileBytes(dir + QStringLiteral("/smaps_rollup"), fakeRollup(cleanKb, dirtyKb, 0));
+    };
+    addProc(100, "ravel-shell", 1, 10000, 367000); // the soak's 377 MB shell
+    addProc(101, "WebContent", 100, 1000, 99000);
+    addProc(104, "RequestServer", 100, 500, 7500);
+    TabMemorySampler::Request req;
+    req.procRoot = proc;
+    req.sysBlockRoot = root.filePath(QStringLiteral("sys"));
+    req.swapsPath = root.filePath(QStringLiteral("swaps"));
+    req.shellPid = 100;
+    req.viewPids.insert(1, { 101 });
+    TabMemorySampler::Result const before = TabMemorySampler::sample(req);
+    for (int i = 0; i < 4; ++i) {
+        addProc(300 + i, CgroupFreezer::kPlaceholderComm, 100, 10000, 367000); // the shell's figures again
+        req.excludePids.insert(300 + i);
+    }
+    TabMemorySampler::Result const after = TabMemorySampler::sample(req);
+    expect(after.totalBytes == before.totalBytes && after.helpersBytes == before.helpersBytes
+            && after.shellBytes == before.shellBytes && after.spareBytes == before.spareBytes,
+        QStringLiteral("4 placeholders change nothing: total %1 -> %2, helpers %3 -> %4")
+            .arg(before.totalBytes).arg(after.totalBytes).arg(before.helpersBytes).arg(after.helpersBytes));
+    req.excludePids.clear();
+    TabMemorySampler::Result const unguarded = TabMemorySampler::sample(req);
+    expect(unguarded.helpersBytes == before.helpersBytes + 4ULL * 377000 * 1024,
+        QStringLiteral("(control) without the pid set they would count the shell 4 more times: %1").arg(unguarded.helpersBytes));
+
+    // The real thing: placeholders on the real /proc, left out by the kernel's kcmp even when the pid
+    // set is empty (one started after the request was built), and named so pgrep finds only the shell.
+    QVector<QPair<pid_t, void*>> holders;
+    for (int i = 0; i < 3; ++i) {
+        void* stack = nullptr;
+        pid_t const pid = CgroupFreezer::spawnPlaceholder(&stack);
+        expect(pid > 1, QStringLiteral("a placeholder starts"));
+        if (pid > 1)
+            holders.append({ pid, stack });
+    }
+    bool named = !holders.isEmpty();
+    for (auto const& h : holders) {
+        QByteArray comm;
+        for (int tries = 0; tries < 200; ++tries) { // it names itself right after it starts
+            QFile f(QStringLiteral("/proc/%1/comm").arg(h.first));
+            if (f.open(QIODevice::ReadOnly))
+                comm = f.readAll().trimmed();
+            if (comm == CgroupFreezer::kPlaceholderComm)
+                break;
+            QThread::msleep(5);
+        }
+        named = named && comm == CgroupFreezer::kPlaceholderComm;
+        expect(TabMemorySampler::sharesMemoryWith(getpid(), h.first), QStringLiteral("kcmp sees the shared memory of %1").arg(h.first));
+    }
+    expect(named, QStringLiteral("placeholders are named %1").arg(QLatin1String(CgroupFreezer::kPlaceholderComm)));
+    TabMemorySampler::Request realReq;
+    realReq.shellPid = getpid();
+    TabMemorySampler::Result const real = TabMemorySampler::sample(realReq);
+    quint64 const shellPrivate = real.shellBytes;
+    expect(shellPrivate > 0 && real.helpersBytes < shellPrivate,
+        QStringLiteral("real /proc: %1 live placeholders add nothing (helpers %2 B, shell %3 B)")
+            .arg(holders.size()).arg(real.helpersBytes).arg(shellPrivate));
+    for (auto const& h : holders)
+        CgroupFreezer::killPlaceholder(h.first, h.second);
+}
+
+// RAV-48 review: the helper launcher and its directory. A helper replaced on disk after the shell
+// started (an in-place package upgrade) must not be what new tabs run; the launcher waits only while
+// asked to, stops waiting when told to, and refuses a bad argv[0]; cleanup removes only what it made.
+extern "C" char** environ;
+
+void testHelperLauncherPinsWaitsAndCleansUp()
+{
+    QString const appDir = QCoreApplication::applicationDirPath();
+    QString launcher;
+    for (QString const& c : { appDir + QStringLiteral("/ravel-helper-launcher"),
+             QDir::cleanPath(appDir + QStringLiteral("/../../lib/ravel/ravel-helper-launcher")),
+             QDir::cleanPath(appDir + QStringLiteral("/../lib/ravel/ravel-helper-launcher")) }) {
+        if (QFileInfo(c).isExecutable()) {
+            launcher = c;
+            break;
+        }
+    }
+    expect(!launcher.isEmpty(), QStringLiteral("ravel-helper-launcher is installed next to the tests (%1)").arg(appDir));
+    if (launcher.isEmpty())
+        return;
+    QString const sh = QStringLiteral("/bin/sh");
+    QTemporaryDir tmp;
+    QString const prefix = tmp.filePath(QStringLiteral("prefix"));
+    QString const realLibexec = prefix + QStringLiteral("/libexec");
+    QDir().mkpath(realLibexec);
+    QDir().mkpath(prefix + QStringLiteral("/share/Lagom"));
+    auto writeHelper = [&](QString const& name, QByteArray const& version) {
+        QString const path = realLibexec + QLatin1Char('/') + name;
+        QString const tmpPath = path + QStringLiteral(".new");
+        writeFileBytes(tmpPath, "#!" + sh.toLocal8Bit() + "\necho " + version + " > \"$1\"\n");
+        QFile::setPermissions(tmpPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        ::rename(QFile::encodeName(tmpPath).constData(), QFile::encodeName(path).constData()); // a new file, as a package upgrade does
+    };
+    for (QString const& n : { QStringLiteral("ladybird-render"), QStringLiteral("ladybird-media"), QStringLiteral("ladybird-video"), QStringLiteral("ladybird-net") })
+        writeHelper(n, "v1");
+
+    QString const base = tmp.filePath(QStringLiteral("run/ravel"));
+    QDir().mkpath(base);
+    // A gone shell's directory whose libexec was replaced by a symlink to a directory of someone
+    // else's links: removed, but nothing behind the symlink.
+    QString const victim = tmp.filePath(QStringLiteral("victim"));
+    QDir().mkpath(victim);
+    QFile::link(sh, victim + QStringLiteral("/keep-me"));
+    QString const gone = base + QStringLiteral("/helpers-999999");
+    QDir().mkpath(gone);
+    writeFileBytes(gone + QStringLiteral("/lock"), QByteArray());
+    QFile::link(victim, gone + QStringLiteral("/libexec"));
+    // A running shell in another PID namespace: its pid means nothing here, but it holds its lock.
+    QString const elsewhere = base + QStringLiteral("/helpers-999998");
+    QDir().mkpath(elsewhere);
+    writeFileBytes(elsewhere + QStringLiteral("/lock"), QByteArray());
+    int const heldLock = ::open(QFile::encodeName(elsewhere + QStringLiteral("/lock")).constData(), O_RDONLY | O_CLOEXEC);
+    expect(heldLock >= 0 && ::flock(heldLock, LOCK_EX | LOCK_NB) == 0, QStringLiteral("the other shell's lock is held"));
+
+    QString const libexec = Ravel::prepareHelperLauncherDir(realLibexec, base, launcher);
+    QString const dir = Ravel::helperLauncherDir();
+    expect(libexec == dir + QStringLiteral("/libexec") && dir == base + QStringLiteral("/helpers-%1").arg(::getpid()),
+        QStringLiteral("the launcher directory is made (%1)").arg(libexec));
+    expect(QFileInfo(libexec + QStringLiteral("/ladybird-render")).symLinkTarget() == QFileInfo(launcher).canonicalFilePath()
+            && QFileInfo(libexec + QStringLiteral("/ladybird-net")).symLinkTarget() == QFileInfo(realLibexec + QStringLiteral("/ladybird-net")).canonicalFilePath()
+            && QFileInfo(dir + QStringLiteral("/share")).isSymLink(),
+        QStringLiteral("renderer, media and video go through the launcher; the rest and the resources are the real ones"));
+    char linkBuf[256] = {};
+    ssize_t const linkLen = ::readlink(QFile::encodeName(dir + QStringLiteral("/real-libexec/ladybird-render")).constData(), linkBuf, sizeof(linkBuf) - 1);
+    QString const pinned = linkLen > 0 ? QString::fromLocal8Bit(linkBuf, linkLen) : QString();
+    expect(pinned.startsWith(QStringLiteral("/proc/%1/fd/").arg(::getpid())) && QDir(dir).exists(QStringLiteral("go")),
+        QStringLiteral("the real renderer is linked through the shell's pinned fd (%1)").arg(pinned));
+    QFileInfo const victimLink(victim + QStringLiteral("/keep-me"));
+    expect(!QFileInfo::exists(gone) && victimLink.isSymLink(),
+        QStringLiteral("a gone shell's directory is removed, and nothing a symlink in it points to"));
+    expect(QFileInfo::exists(elsewhere), QStringLiteral("a directory whose shell holds its lock is kept, whatever its pid says"));
+    ::close(heldLock);
+
+    // Runs <libexec>/<name> the way Ladybird does (argv[0] = the full path); returns the exit status,
+    // what the helper wrote, and how long it took.
+    auto run = [&](QString const& argv0, QString const& out, bool releaseAtOnce, qint64& ms) -> int {
+        QByteArray const a0 = QFile::encodeName(argv0);
+        QByteArray const a1 = QFile::encodeName(out);
+        QByteArray const prog = QFile::encodeName(libexec + QStringLiteral("/ladybird-render"));
+        char* argv[] = { const_cast<char*>(a0.constData()), const_cast<char*>(a1.constData()), nullptr };
+        QElapsedTimer t;
+        t.start();
+        pid_t pid = 0;
+        if (::posix_spawn(&pid, prog.constData(), nullptr, nullptr, argv, environ) != 0)
+            return -1;
+        if (releaseAtOnce)
+            Ravel::releaseHelperLauncher(pid);
+        int status = 0;
+        ::waitpid(pid, &status, 0);
+        ms = t.elapsed();
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    };
+    QString const argv0 = libexec + QStringLiteral("/ladybird-render");
+    QString const out = tmp.filePath(QStringLiteral("out"));
+
+    // The package is upgraded in place after the shell started.
+    writeHelper(QStringLiteral("ladybird-render"), "v2");
+    qint64 ms = 0;
+    int rc = run(argv0, out, false, ms);
+    expect(rc == 0 && readFileTrimmed(out) == "v1",
+        QStringLiteral("after the helper file is replaced, new tabs still run the one the shell started with (rc %1, ran '%2')").arg(rc).arg(QString::fromLatin1(readFileTrimmed(out))));
+    expect(ms < 200, QStringLiteral("without wait-for-placement it starts at once (%1 ms)").arg(ms));
+
+    Ravel::setHelperLauncherWaits(true);
+    rc = run(argv0, out, false, ms);
+    expect(rc == 0 && ms >= 240, QStringLiteral("while the shell places directly, an unplaced helper waits about 250 ms, then runs (rc %1, %2 ms)").arg(rc).arg(ms));
+    rc = run(argv0, out, true, ms);
+    expect(rc == 0 && ms < 200, QStringLiteral("a helper the shell won't place (go/<pid>) stops waiting (rc %1, %2 ms)").arg(rc).arg(ms));
+    Ravel::setHelperLauncherWaits(false);
+
+    rc = run(QStringLiteral("ladybird-render"), out, false, ms);
+    expect(rc == 127, QStringLiteral("a bare argv[0] is refused with 127, not run as something else (rc %1)").arg(rc));
+
+    Ravel::removeHelperLauncherDir();
+    expect(!QFileInfo::exists(dir) && QFileInfo::exists(realLibexec + QStringLiteral("/ladybird-render")) && QFileInfo(launcher).exists(),
+        QStringLiteral("at exit the directory goes, and nothing it pointed to"));
+}
+
 void testMemorySamplerMatchesSmapsRollup()
 {
     // A real child process with 48 MB of touched private memory, measured by the sampler and by a
@@ -3269,6 +3464,8 @@ int main(int argc, char** argv)
     testSleepWordsAndMeterTable();
     testMemorySamplerFairSplitOnFakeProc();
     testMemorySamplerMatchesSmapsRollup();
+    testMemorySamplerLeavesOutPlaceholders();
+    testHelperLauncherPinsWaitsAndCleansUp();
     testMenuInfoAndKindDefaults();
 
     if (g_failures > 0) {

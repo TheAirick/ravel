@@ -2171,11 +2171,13 @@ int main(int argc, char* argv[])
             pid_t owner = 0;
             if (process.type() == WebView::ProcessType::MediaServer || process.type() == WebView::ProcessType::VideoDecoderServer) {
                 auto const ownerChild = process.owner_child_id();
-                if (!ownerChild.has_value())
+                auto ownerProcess = ownerChild.has_value() ? WebView::Application::process_manager().find_child(*ownerChild) : Optional<WebView::Process&> {};
+                if (!ownerProcess.has_value() || ownerProcess->type() != WebView::ProcessType::WebContent || ownerProcess->pid() <= 1) {
+                    // A web worker's media: it stays in the shell's cgroup, so its launcher
+                    // (HelperLauncherDir.h) must not wait for a scope.
+                    Ravel::releaseHelperLauncher(pid);
                     return;
-                auto ownerProcess = WebView::Application::process_manager().find_child(*ownerChild);
-                if (!ownerProcess.has_value() || ownerProcess->type() != WebView::ProcessType::WebContent || ownerProcess->pid() <= 1)
-                    return;
+                }
                 owner = ownerProcess->pid();
             } else if (process.type() != WebView::ProcessType::WebContent) {
                 return;
@@ -2186,6 +2188,10 @@ int main(int argc, char* argv[])
                     lifecycle->freezer().adoptHelperProcess(pid, owner);
                 else
                     lifecycle->freezer().adoptProcess(pid);
+                // Not given a scope (sleeping is off, no ready scope and no systemd): don't keep
+                // its launcher waiting.
+                if (!lifecycle->freezer().placementRequested(pid))
+                    Ravel::releaseHelperLauncher(pid);
             };
             if (QThread::currentThread() == lifecycle->thread())
                 adopt();

@@ -12,9 +12,13 @@
 //
 // Ladybird gives helpers only an allowlisted environment, so everything comes from the path it ran:
 //   argv[0]                          <dir>/libexec/<helper>, e.g. .../helpers-1234/libexec/ladybird-render
-//   <dir>/real-libexec/<helper>      the real helper
+//   <dir>/real-libexec/<helper>      the real helper, pinned: a symlink to /proc/<shell pid>/fd/<n>, the
+//                                    file the shell opened at start, so an in-place upgrade of the
+//                                    package never runs a newer helper under the older shell
+//   <dir>/real-path/<helper>         the same by path, only if the pinned one can't be run (it says so)
 //   <dir>/wait-for-placement         present while the shell places new processes itself, at once:
 //                                    wait for the scope; absent: run the helper right away
+//   <dir>/go/<pid>                   the shell won't place this process: stop waiting
 //
 // It never waits more than kMaxWaitNs: a helper the shell does not place then starts where it is.
 
@@ -77,16 +81,20 @@ int main(int argc, char** argv)
     *slash = '\0';
 
     char path[PATH_MAX];
+    char fallback[PATH_MAX];
     char marker[PATH_MAX];
+    char go[PATH_MAX];
     if (snprintf(path, sizeof(path), "%s/real-libexec/%s", dir, name) >= (int)sizeof(path)
-        || snprintf(marker, sizeof(marker), "%s/wait-for-placement", dir) >= (int)sizeof(marker))
+        || snprintf(fallback, sizeof(fallback), "%s/real-path/%s", dir, name) >= (int)sizeof(fallback)
+        || snprintf(marker, sizeof(marker), "%s/wait-for-placement", dir) >= (int)sizeof(marker)
+        || snprintf(go, sizeof(go), "%s/go/%d", dir, (int)getpid()) >= (int)sizeof(go))
         return 127;
 
     if (access(marker, F_OK) == 0) {
         long long const start = nowNs();
         // The shell usually places it within microseconds; poll fast at first, then back off.
         long sleepNs = 20 * 1000;
-        while (!inTabScope() && nowNs() - start < kMaxWaitNs) {
+        while (!inTabScope() && access(go, F_OK) != 0 && nowNs() - start < kMaxWaitNs) {
             struct timespec ts = { 0, sleepNs };
             nanosleep(&ts, NULL);
             if (sleepNs < 500 * 1000)
@@ -95,6 +103,11 @@ int main(int argc, char** argv)
     }
 
     execv(path, argv);
-    fprintf(stderr, "ravel-helper-launcher: cannot run %s: %s\n", path, strerror(errno));
+    int const pinnedErr = errno;
+    // The pinned file can't be run (a /proc this user can't read the shell's fds in): the real helper
+    // by path, which is the same file unless the package was replaced since the shell started.
+    fprintf(stderr, "ravel-helper-launcher: cannot run the pinned %s (%s); running it by path\n", name, strerror(pinnedErr));
+    execv(fallback, argv);
+    fprintf(stderr, "ravel-helper-launcher: cannot run %s: %s\n", fallback, strerror(errno));
     return 127;
 }

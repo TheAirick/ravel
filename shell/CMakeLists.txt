@@ -1588,6 +1588,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/FaviconPalette.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
+    src/engine/HelperLauncherDir.h
+    src/engine/HelperLauncherDir.cpp
     src/engine/HoverOverlayRenderer.h
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
@@ -1700,6 +1702,7 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
+add_dependencies(ravel-lifecycle-tests ravel-helper-launcher)
 
 # RAV-48 step 5: the rules file. Same sources as the lifecycle tests (RulesManager reads tabs from
 # TabManager), plus the rules parser, manager and the starter template.
