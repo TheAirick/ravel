@@ -126,18 +126,15 @@ cloud_vm_start || { echo "launchers: the cloud builder could not start" >&2; ret
 BOPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
 BSSH() { cloud_nolock ssh "${BOPTS[@]}" "$CLOUD_HOST" "$@"; }
 for _ in $(seq 1 30); do BSSH true 2>/dev/null && break; sleep 5; done
-if ! BSSH "nix path-info $RAVEL" >/dev/null 2>&1; then
-  echo "launchers: building .#ravel ($SHA$DIRTY) on the cloud builder (shared lock)" >&2
-  RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . ravel > "$OUT/build.out" 2> "$OUT/build.log" \
-    || { tail -n 30 "$OUT/build.log" >&2; echo "launchers: the Ravel build failed" >&2; return 70; }
-  BSSH "nix path-info $RAVEL" >/dev/null 2>&1 || {
+# Both builds in one cloud-build.sh call, so the run queues for the shared lock once. Extra
+# installables go to `nix build`, evaluated here; the launcher env is the flake in scripts/launchers/nix.
+if ! BSSH "nix path-info $RAVEL $ENVP" >/dev/null 2>&1; then
+  echo "launchers: building .#ravel ($SHA$DIRTY) and the nixpkgs launchers on the cloud builder (shared lock)" >&2
+  RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . ravel "$HERE/nix#launchers-env" > "$OUT/build.out" 2> "$OUT/build.log" \
+    || { tail -n 30 "$OUT/build.log" >&2; echo "launchers: the build failed" >&2; return 70; }
+  BSSH "nix path-info $RAVEL $ENVP" >/dev/null 2>&1 || {
     echo "launchers: the build made a different .#ravel than $RAVEL: the checkout changed while this" \
       "run waited for the lock. Leave it alone during a run, then run again." >&2; return 70; }
-fi
-if ! BSSH "nix path-info $ENVP" >/dev/null 2>&1; then
-  echo "launchers: fetching the nixpkgs launchers onto the cloud builder (shared lock)" >&2
-  (cd "$HERE/nix" && RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . launchers-env) >> "$OUT/build.out" 2>> "$OUT/build.log" \
-    || { tail -n 30 "$OUT/build.log" >&2; echo "launchers: the launcher env build failed" >&2; return 70; }
 fi
 cloud_vm_start || return 69
 BSSH "mkdir -p ravel-launchers/roots && for p in $RAVEL $ENVP; do nix-store --add-root ravel-launchers/roots/$RUN_ID-\$(basename \$p) --indirect -r \$p >/dev/null || exit 1; done" \
