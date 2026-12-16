@@ -3965,6 +3965,18 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
         return;
     }
 
+    // RAV-48 soak bug 8: the user set this tab to Always awake. Automation doesn't override that
+    // (it used to answer "frozen" while the tab stayed awake).
+    if (tabBefore->isLoaded && m_lifecycleManager
+        && m_lifecycleManager->resolvedSleepForTab(target.tabId).level == SleepLevel::AlwaysAwake) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("always_awake"),
+            QStringLiteral("This tab is set to Always awake, so Ravel keeps it running."),
+            target.spaceName));
+        return;
+    }
+
     // Clear agent active state first so TabLifecycleManager no longer treats this tab as agent-exempt.
     clearTabAgentTimer(target.tabId);
     m_tabManager->setTabAgentActive(target.tabId, false);

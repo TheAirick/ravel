@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "engine/HelperLauncherDir.h"
 #include "lifecycle/CgroupFreezer.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/PsiMemoryMonitor.h"
@@ -15,6 +16,7 @@
 #include <QJsonObject>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QThread>
@@ -27,7 +29,12 @@
 #include <mutex>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/xattr.h>
 #include <sys/wait.h>
+#include <spawn.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <QElapsedTimer>
 #include <cstring>
 
 using Ravel::CgroupFreezer;
@@ -63,21 +70,21 @@ void testCgroupPathAndEventsParsing()
     pid_t const shellPid = 4242;
     pid_t const childPid = 9001;
 
-    // RAV-48: one scope per TAB (ravel-tab-<shellPid>-<tabId>.scope), holding every process of the tab.
-    expect(CgroupFreezer::expectedScopeName(shellPid, childPid) == QStringLiteral("ravel-tab-4242-9001.scope"),
-        QStringLiteral("expectedScopeName formats shellPid-tabId"));
-    expect(CgroupFreezer::expectedScopeName(shellPid, 0) == QStringLiteral("ravel-tab-4242-0.scope"),
-        QStringLiteral("expectedScopeName accepts tab id 0"));
+    // RAV-48 soak fix: one scope per PROCESS (ravel-tab-process-<shellPid>-<n>.scope), for its life.
+    expect(CgroupFreezer::expectedScopeName(shellPid, childPid) == QStringLiteral("ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("expectedScopeName formats shellPid-scopeId"));
+    expect(CgroupFreezer::expectedScopeName(shellPid, 0) == QStringLiteral("ravel-tab-process-4242-0.scope"),
+        QStringLiteral("expectedScopeName accepts scope id 0"));
     expect(CgroupFreezer::expectedScopeName(shellPid, -1).isEmpty(),
-        QStringLiteral("expectedScopeName rejects negative tab ids"));
+        QStringLiteral("expectedScopeName rejects negative scope ids"));
     expect(CgroupFreezer::expectedScopeName(1, 5).isEmpty(),
         QStringLiteral("expectedScopeName rejects shell pid 1"));
     expect(CgroupFreezer::expectedScopeName(0, 5).isEmpty(),
         QStringLiteral("expectedScopeName rejects shell pid 0"));
 
-    QByteArray const procCgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-4242-9001.scope\n";
+    QByteArray const procCgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-process-4242-9001.scope\n";
     QString const relPath = CgroupFreezer::parseCgroupV2RelativePath(procCgroup);
-    expect(relPath == QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-4242-9001.scope"),
+    expect(relPath == QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-process-4242-9001.scope"),
         QStringLiteral("parseCgroupV2RelativePath extracts unified hierarchy path"));
     expect(CgroupFreezer::validateScopeCgroupPath(relPath, shellPid, childPid),
         QStringLiteral("valid scope path accepted"));
@@ -87,14 +94,15 @@ void testCgroupPathAndEventsParsing()
         QString(),
         QStringLiteral("/"),
         QStringLiteral("/user.slice/user-1000.slice/user@1000.service"),
-        QStringLiteral("/user.slice/../ravel-tab-4242-9001.scope"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope/"),
-        QStringLiteral("/user.slice//ravel-tab-4242-9001.scope"),
-        QStringLiteral("user.slice/ravel-tab-4242-9001.scope"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9002.scope"),
-        QStringLiteral("/user.slice/ravel-tab-9999-9001.scope"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope/sub"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope\n"),
+        QStringLiteral("/user.slice/../ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9001.scope/"),
+        QStringLiteral("/user.slice//ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("user.slice/ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9002.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-9999-9001.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9001.scope/sub"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9001.scope\n"),
+        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope"), // an older shell's per-tab scope name
     };
     for (QString const& bad : badPaths) {
         expect(!CgroupFreezer::validateScopeCgroupPath(bad, shellPid, childPid),
@@ -723,10 +731,20 @@ QByteArray readFileTrimmed(QString const& path)
     return f.readAll().trimmed();
 }
 
-QString fakeScopeDir(QTemporaryDir const& root, CgroupFreezer const& freezer, int tabId)
+// The scope directory a process sits in, under the fake tree's app.slice ("" when not placed).
+QString fakeScopeDir(QTemporaryDir const& root, CgroupFreezer const& freezer, pid_t pid)
 {
-    return QDir(root.path()).canonicalPath() + QStringLiteral("/app.slice/")
-        + CgroupFreezer::expectedScopeName(freezer.shellPid(), tabId);
+    QString const dir = freezer.cgroupDirForPid(pid);
+    if (dir.isEmpty() || !dir.startsWith(QDir(root.path()).canonicalPath() + QStringLiteral("/app.slice/")))
+        return {};
+    return dir;
+}
+
+QByteArray readTabsXattr(QString const& dir)
+{
+    char buf[256];
+    ssize_t const n = ::getxattr(QFile::encodeName(dir).constData(), "user.ravel.tabs", buf, sizeof(buf));
+    return n >= 0 ? QByteArray(buf, static_cast<qsizetype>(n)) : QByteArray("?");
 }
 
 void testWholeTabFreezeInFakeCgroupTree()
@@ -746,31 +764,51 @@ void testWholeTabFreezeInFakeCgroupTree()
     freezer.setTabPids(tab, { mainPid, iframeA, iframeB }, mainPid);
     freezer.setTabFreezeEligible(tab, true);
 
-    QString const dir = fakeScopeDir(root, freezer, tab);
-    QSet<pid_t> const procs = readProcsFile(dir + QStringLiteral("/cgroup.procs"));
-    expect(procs == QSet<pid_t>({ mainPid, iframeA, iframeB }),
-        QStringLiteral("all three processes of the hidden tab are in its scope's cgroup.procs (got %1)").arg(procs.size()));
-    expect(freezer.cgroupDirForTab(tab) == dir, QStringLiteral("scope dir is ravel-tab-<shell>-<tab>.scope"));
-    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "1",
-        QStringLiteral("the tab's scope has cgroup.freeze = 1"));
-    expect(freezer.isTabFrozen(tab) && freezer.isPidFrozen(iframeA) && freezer.isPidFrozen(iframeB),
+    // One scope per process: three scopes, each holding exactly its process, each frozen.
+    QStringList dirs;
+    for (pid_t pid : { mainPid, iframeA, iframeB }) {
+        QString const dir = fakeScopeDir(root, freezer, pid);
+        expect(!dir.isEmpty() && QFileInfo(dir).fileName().startsWith(QStringLiteral("ravel-tab-process-%1-").arg(freezer.shellPid())),
+            QStringLiteral("process %1 has a ravel-tab-process-<shell>-<n>.scope of its own").arg(pid));
+        expect(readProcsFile(dir + QStringLiteral("/cgroup.procs")) == QSet<pid_t> { pid },
+            QStringLiteral("process %1's scope holds just it").arg(pid));
+        expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "1",
+            QStringLiteral("process %1's scope has cgroup.freeze = 1").arg(pid));
+        QByteArray const label = readTabsXattr(dir);
+        expect(label == "7" || label == "?", QStringLiteral("its user.ravel.tabs names the tab (got %1)").arg(QString::fromLatin1(label)));
+        if (!dirs.contains(dir))
+            dirs.append(dir);
+    }
+    expect(dirs.size() == 3, QStringLiteral("three distinct scopes"));
+    expect(freezer.cgroupDirForTab(tab) == fakeScopeDir(root, freezer, mainPid) && freezer.cgroupDirsForTab(tab).size() == 3,
+        QStringLiteral("the tab's scope is its main process's; it has three"));
+    expect(freezer.isTabFrozen(tab) && freezer.isTabScopeFrozen(tab) && freezer.isPidFrozen(iframeA) && freezer.isPidFrozen(iframeB),
         QStringLiteral("main renderer and both iframe renderers report frozen"));
 
-    // A new iframe process appearing while frozen joins the same (frozen) scope.
+    // A new iframe process appearing while frozen gets a (frozen) scope of its own.
     pid_t const iframeC = 71004;
     freezer.setTabPids(tab, { mainPid, iframeA, iframeB, iframeC }, mainPid);
-    expect(readProcsFile(dir + QStringLiteral("/cgroup.procs")).contains(iframeC),
-        QStringLiteral("a new iframe process is added to the tab's scope"));
+    QString const dirC = fakeScopeDir(root, freezer, iframeC);
+    expect(!dirC.isEmpty() && !dirs.contains(dirC) && readProcsFile(dirC + QStringLiteral("/cgroup.procs")).contains(iframeC)
+            && readFileTrimmed(dirC + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("a new iframe process gets its own frozen scope"));
 
-    // Thawing the tab writes 0 synchronously.
+    // Thawing the tab writes 0 synchronously, everywhere.
     expect(freezer.thawTab(tab), QStringLiteral("thawTab succeeds"));
-    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "0" && !freezer.isTabFrozen(tab),
-        QStringLiteral("thawTab writes cgroup.freeze = 0 synchronously"));
+    bool allThawed = true;
+    for (QString const& dir : freezer.cgroupDirsForTab(tab))
+        allThawed = allThawed && readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "0";
+    expect(allThawed && !freezer.isTabFrozen(tab), QStringLiteral("thawTab writes cgroup.freeze = 0 synchronously"));
 
-    // Containment: nothing outside <root>/app.slice/ravel-tab-<shell>-<tab>.scope was created.
+    // Containment: nothing but ravel-tab-process-<shell>-<n>.scope directories was created.
     QStringList const slices = QDir(root.path() + QStringLiteral("/app.slice")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    expect(slices == QStringList { CgroupFreezer::expectedScopeName(freezer.shellPid(), tab) },
-        QStringLiteral("only the tab's own scope exists in the fake tree"));
+    bool onlyOurs = slices.size() == 4;
+    for (QString const& name : slices) {
+        pid_t shell = 0;
+        int id = -1;
+        onlyOurs = onlyOurs && name.startsWith(QStringLiteral("ravel-tab-process-")) && CgroupFreezer::parseScopeUnitName(name, shell, id) && shell == freezer.shellPid();
+    }
+    expect(onlyOurs, QStringLiteral("only the four processes' scopes exist in the fake tree (got %1)").arg(slices.join(QLatin1Char(','))));
 }
 
 void testSharedRendererNeverFrozenWhileVisible()
@@ -795,24 +833,25 @@ void testSharedRendererNeverFrozenWhileVisible()
         QStringLiteral("the shared renderer of a visible tab is never frozen"));
     expect(freezer.hostsPartOfVisibleTab(shared) && !freezer.isPidFreezable(shared),
         QStringLiteral("shared renderer is flagged as hosting part of a visible tab"));
-    QString const hiddenDir = fakeScopeDir(root, freezer, hiddenTab);
-    expect(!readProcsFile(hiddenDir + QStringLiteral("/cgroup.procs")).contains(shared),
-        QStringLiteral("the shared renderer is not placed in the hidden tab's scope"));
+    expect(readFileTrimmed(fakeScopeDir(root, freezer, shared) + QStringLiteral("/cgroup.freeze")) != "1",
+        QStringLiteral("the shared renderer's scope stays thawed"));
     expect(freezer.isPidFreezeRequested(hiddenIframe),
         QStringLiteral("the hidden tab's own iframe renderer still freezes"));
 
     // Now the other way round: a hidden, frozen tab's iframe process starts hosting part of a tab
-    // the user sees. Its scope thaws at once, the process moves to the visible tab's own unfrozen
-    // scope, and the rest of the hidden tab freezes again.
+    // the user sees. Its scope thaws at once; the process stays where it is (its memory is charged
+    // there), and the rest of the hidden tab stays frozen.
     int const frozenTab = 23;
     int const shownTab = 24;
     pid_t const frozenMain = 73001;
     pid_t const embed = 73002;
     freezer.setTabPids(frozenTab, { frozenMain, embed }, frozenMain);
     freezer.setTabFreezeEligible(frozenTab, true);
-    QString const frozenDir = fakeScopeDir(root, freezer, frozenTab);
-    expect(freezer.isPidFreezeRequested(embed) && readProcsFile(frozenDir + QStringLiteral("/cgroup.procs")).contains(embed),
-        QStringLiteral("embed process frozen inside the hidden tab's scope"));
+    QString const embedDir = fakeScopeDir(root, freezer, embed);
+    QString const frozenDir = fakeScopeDir(root, freezer, frozenMain);
+    expect(freezer.isPidFreezeRequested(embed) && readProcsFile(embedDir + QStringLiteral("/cgroup.procs")).contains(embed)
+            && readFileTrimmed(embedDir + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("embed process frozen in its scope"));
 
     bool sawEmbedFrozenWhileShown = false;
     QObject::connect(&freezer, &CgroupFreezer::pidFrozenChanged, &freezer, [&](qint64 pid, bool frozen) {
@@ -823,14 +862,14 @@ void testSharedRendererNeverFrozenWhileVisible()
     freezer.setTabPids(shownTab, { 74001, embed }, 74001);
     expect(!freezer.isPidFreezeRequested(embed) && !sawEmbedFrozenWhileShown,
         QStringLiteral("embed process thawed as soon as a visible tab hosts it, and never re-frozen"));
-    QString const shownDir = fakeScopeDir(root, freezer, shownTab);
-    expect(readProcsFile(shownDir + QStringLiteral("/cgroup.procs")).contains(embed)
-            && !readProcsFile(frozenDir + QStringLiteral("/cgroup.procs")).contains(embed),
-        QStringLiteral("embed process moved to the visible tab's own (unfrozen) scope"));
-    expect(readFileTrimmed(shownDir + QStringLiteral("/cgroup.freeze")) == "0",
-        QStringLiteral("the visible tab's scope stays thawed"));
+    expect(fakeScopeDir(root, freezer, embed) == embedDir && readProcsFile(embedDir + QStringLiteral("/cgroup.procs")) == QSet<pid_t> { embed },
+        QStringLiteral("embed process stays in its own scope (never moved)"));
+    expect(readFileTrimmed(embedDir + QStringLiteral("/cgroup.freeze")) == "0",
+        QStringLiteral("and that scope is thawed"));
+    QByteArray const label = readTabsXattr(embedDir);
+    expect(label == "23,24" || label == "?", QStringLiteral("its user.ravel.tabs names both tabs (got %1)").arg(QString::fromLatin1(label)));
     expect(freezer.isTabFrozen(frozenTab) && readFileTrimmed(frozenDir + QStringLiteral("/cgroup.freeze")) == "1",
-        QStringLiteral("the hidden tab refreezes without the shared process"));
+        QStringLiteral("the hidden tab's own renderer stays frozen"));
 }
 
 struct LifecycleFixture {
@@ -997,6 +1036,218 @@ void testPsiPrefersTabsWhoseDiscardEndsAProcess()
         QStringLiteral("both hidden tabs frozen"));
     expect(fx.mgr.selectPsiDiscardCandidate() == newerOwn,
         QStringLiteral("PSI prefers the tab whose unload lets a process exit over an older shared one"));
+}
+
+// RAV-48 soak: the cloud soak's 1.9 GB Stack Overflow tab froze half-loaded and stayed frozen all
+// hour: "Loading" kept it from unloading, and a frozen page can never finish loading. Loading
+// alone no longer keeps a tab due to unload; and under memory pressure the biggest tab goes first.
+void testStuckLoadingTabStillUnloadsAndBigTabsGoFirst()
+{
+    // Declared before the fixture: its hooks use them until the fixture is gone.
+    QHash<int, quint32> blockers;
+    int big = -1;
+    int small = -1;
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"
+        "psi_discard = true\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const stuck = fx.tabs.createTab(QStringLiteral("https://stuck.example"), false);
+    int const editing = fx.tabs.createTab(QStringLiteral("https://editing.example"), false);
+    fx.tabs.activateTab(active);
+    blockers = {
+        { stuck, DiscardBlocker::Loading },
+        { editing, DiscardBlocker::Loading | DiscardBlocker::UserEdits },
+    };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason) -> quint32 { return blockers.value(tabId, DiscardBlocker::None); },
+        [](int) { return true; });
+    fx.mgr.freezer().associateTabWithPid(stuck, 77001);
+    fx.mgr.freezer().associateTabWithPid(editing, 77002);
+    // Hidden 10 minutes: frozen (still loading), not due to unload yet.
+    fx.tabs.setTabLastActivatedMsForTesting(stuck, fx.now - 10LL * 60LL * 1000LL);
+    fx.tabs.setTabLastActivatedMsForTesting(editing, fx.now - 10LL * 60LL * 1000LL);
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen") && !fx.tabs.isTabUnloaded(stuck),
+        QStringLiteral("a hidden tab that is still loading freezes like any other"));
+    // Its Unload-after time (30 min) passes, still "loading".
+    fx.now += 25LL * 60LL * 1000LL;
+    fx.sweep();
+    expect(fx.tabs.isTabUnloaded(stuck), QStringLiteral("a tab still loading when due to unload unloads anyway"));
+    expect(!fx.tabs.isTabUnloaded(editing) && fx.mgr.lastDiscardBlockers(editing) == (DiscardBlocker::Loading | DiscardBlocker::UserEdits),
+        QStringLiteral("loading plus a real blocker (typed text) still keeps a tab loaded"));
+    // ... and says why, where it can be found (hover meter data, palette socket, `ravel status`).
+    QVariantMap const editingInfo = fx.mgr.tabSleepInfo(editing);
+    expect(fx.mgr.keptLoadedReason(editing) == QStringLiteral("unsaved text")
+            && editingInfo.value(QStringLiteral("keptLoaded")).toString() == QStringLiteral("unsaved text")
+            && editingInfo.value(QStringLiteral("keptLoadedBlockers")).toStringList().contains(QStringLiteral("user-edits"))
+            && editingInfo.value(QStringLiteral("nextStep")).toString() == QStringLiteral("Kept loaded: unsaved text"),
+        QStringLiteral("the reason a due tab stays loaded is in its sleep info (got '%1' / '%2')")
+            .arg(editingInfo.value(QStringLiteral("keptLoaded")).toString(), editingInfo.value(QStringLiteral("nextStep")).toString()));
+    expect(fx.mgr.keptLoadedReason(stuck).isEmpty(), QStringLiteral("an unloaded tab has no such reason"));
+
+    // Memory pressure: of two frozen "Unload after" tabs, the biggest goes first, even if it was
+    // hidden for less time.
+    small = fx.tabs.createTab(QStringLiteral("https://small.example"), false);
+    big = fx.tabs.createTab(QStringLiteral("https://big.example"), false);
+    fx.tabs.activateTab(active);
+    fx.mgr.freezer().associateTabWithPid(small, 77003);
+    fx.mgr.freezer().associateTabWithPid(big, 77004);
+    fx.tabs.setTabLastActivatedMsForTesting(small, fx.now - 28LL * 60LL * 1000LL);
+    fx.tabs.setTabLastActivatedMsForTesting(big, fx.now - 12LL * 60LL * 1000LL);
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(small) == QStringLiteral("frozen") && fx.tabs.tabLifecycleState(big) == QStringLiteral("frozen"),
+        QStringLiteral("both frozen, neither due to unload yet"));
+    expect(fx.mgr.selectPsiDiscardCandidate() == small, QStringLiteral("sizes unknown: the longest hidden goes first"));
+    fx.mgr.setTabMemoryProviderForTesting([&](int tabId) -> quint64 {
+        return tabId == big ? 1900ULL << 20 : tabId == small ? 12ULL << 20 : 0;
+    });
+    expect(fx.mgr.selectPsiDiscardCandidate() == big, QStringLiteral("the 1.9 GB tab goes before the 12 MB one"));
+    blockers.insert(big, DiscardBlocker::Loading);
+    expect(fx.mgr.selectPsiDiscardCandidate() == big, QStringLiteral("even when it is stuck loading"));
+}
+
+// Erik's form-result rule: under memory pressure, a big tab held only by "form result" unloads
+// (after the ordinary tabs, biggest first) and comes back by its address; the unload-after timer
+// still keeps it loaded, and a form result with typed text stays loaded as before.
+void testFormResultUnloadsOnlyUnderMemoryPressure()
+{
+    QHash<int, quint32> blockers;
+    QHash<int, quint64> sizes;
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"
+        "psi_discard = true\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const plain = fx.tabs.createTab(QStringLiteral("https://plain.example"), false);
+    int const formSmall = fx.tabs.createTab(QStringLiteral("https://shop.example/ordered"), false);
+    int const formBig = fx.tabs.createTab(QStringLiteral("https://bank.example/paid"), false);
+    int const formTyped = fx.tabs.createTab(QStringLiteral("https://forum.example/posted"), false);
+    fx.tabs.activateTab(active);
+    blockers = {
+        { formSmall, DiscardBlocker::PostResult },
+        { formBig, DiscardBlocker::PostResult },
+        { formTyped, DiscardBlocker::PostResult | DiscardBlocker::UserEdits },
+    };
+    // Like RavelWebViewItem: the Ravel-side blockers are never reported for the user's own unload.
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason reason) -> quint32 {
+            return reason == DiscardReason::UserRequest ? DiscardBlocker::None : blockers.value(tabId, DiscardBlocker::None);
+        },
+        [](int) { return true; });
+    sizes = { { plain, 10ULL << 20 }, { formSmall, 100ULL << 20 }, { formBig, 2000ULL << 20 }, { formTyped, 3000ULL << 20 } };
+    fx.mgr.setTabMemoryProviderForTesting([&](int tabId) -> quint64 { return sizes.value(tabId, 0); });
+    pid_t pid = 77101;
+    for (int t : { plain, formSmall, formBig, formTyped }) {
+        fx.mgr.freezer().associateTabWithPid(t, pid++);
+        fx.tabs.setTabLastActivatedMsForTesting(t, fx.now - 15LL * 60LL * 1000LL);
+    }
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(formBig) == QStringLiteral("frozen") && fx.tabs.tabLifecycleState(plain) == QStringLiteral("frozen"),
+        QStringLiteral("form results freeze like any hidden tab"));
+
+    fx.mgr.psiMonitor().setSampleProviderForTesting([]() {
+        return Ravel::PressureSample { .someAvg10 = 30.0, .fullAvg10 = 1.0, .memAvailableBytes = 6, .memTotalBytes = 100 };
+    });
+    expect(fx.mgr.selectPsiDiscardCandidate() == plain,
+        QStringLiteral("under memory pressure the ordinary tab goes before the bigger form results"));
+    expect(fx.mgr.psiMonitor().simulateMemoryPressureForTesting(30.0, /*bypassCooldown=*/true) && fx.tabs.isTabUnloaded(plain),
+        QStringLiteral("the ordinary tab unloads first"));
+    expect(fx.mgr.unloadedReason(plain).isEmpty(), QStringLiteral("an ordinary unload needs no explaining"));
+
+    expect(fx.mgr.selectPsiDiscardCandidate() == formBig,
+        QStringLiteral("then the biggest form result (the bigger one with typed text is never picked)"));
+    fx.now += TabLifecycleManager::kPsiDiscardCooldownMs + 1000;
+    expect(fx.mgr.psiMonitor().simulateMemoryPressureForTesting(30.0, /*bypassCooldown=*/true) && fx.tabs.isTabUnloaded(formBig),
+        QStringLiteral("memory pressure unloads the big form result"));
+    QString const why = fx.mgr.unloadedReason(formBig);
+    expect(why == QString::fromLatin1(TabLifecycleManager::kFormResultUnloadedReason)
+            && fx.mgr.tabSleepInfo(formBig).value(QStringLiteral("unloadedReason")).toString() == why,
+        QStringLiteral("its unload says why, for the meter and `ravel status --verbose` (got '%1')").arg(why));
+    expect(!fx.tabs.isTabUnloaded(formSmall) && !fx.tabs.isTabUnloaded(formTyped), QStringLiteral("one tab per pressure pulse"));
+
+    // The unload-after timer (30 min) passes: form results stay loaded, and say why.
+    fx.now += 20LL * 60LL * 1000LL;
+    fx.sweep();
+    expect(!fx.tabs.isTabUnloaded(formSmall) && fx.mgr.keptLoadedReason(formSmall) == QStringLiteral("form result"),
+        QStringLiteral("without memory pressure a form result stays loaded past its unload time (got '%1')")
+            .arg(fx.mgr.keptLoadedReason(formSmall)));
+    expect(!fx.tabs.isTabUnloaded(formTyped) && fx.mgr.keptLoadedReason(formTyped) == QStringLiteral("unsaved text"),
+        QStringLiteral("a form result with typed text stays loaded and says so"));
+
+    fx.now += TabLifecycleManager::kPsiDiscardCooldownMs + 1000;
+    expect(fx.mgr.selectPsiDiscardCandidate() == formSmall
+            && fx.mgr.psiMonitor().simulateMemoryPressureForTesting(30.0, /*bypassCooldown=*/true) && fx.tabs.isTabUnloaded(formSmall),
+        QStringLiteral("the next pressure pulse unloads the smaller form result"));
+    fx.now += TabLifecycleManager::kPsiDiscardCooldownMs + 1000;
+    expect(fx.mgr.selectPsiDiscardCandidate() < 0, QStringLiteral("typed text keeps the last form result loaded even under pressure"));
+
+    // Back again: loaded, so the reason is gone.
+    fx.tabs.activateTab(formBig);
+    expect(!fx.tabs.isTabUnloaded(formBig) && fx.mgr.unloadedReason(formBig).isEmpty(),
+        QStringLiteral("a form result brought back no longer carries the unload reason"));
+}
+
+// Review must-fix 2: a tab that still says "loading" after its load was stopped is frozen again, waits
+// out a back-off without being thawed, and then unloads.
+void testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads()
+{
+    QHash<int, quint32> blockers;
+    int stops = 0;
+    bool stopClearsLoading = false;
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const stuck = fx.tabs.createTab(QStringLiteral("https://long-poll.example"), false);
+    int const slow = fx.tabs.createTab(QStringLiteral("https://slow.example"), false);
+    fx.tabs.activateTab(active);
+    blockers = { { stuck, DiscardBlocker::Loading }, { slow, DiscardBlocker::Loading } };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason) -> quint32 { return blockers.value(tabId, DiscardBlocker::None); },
+        [](int) { return true; });
+    fx.mgr.setStopLoadingForTesting([&](int tabId) {
+        ++stops;
+        if (tabId == slow && stopClearsLoading)
+            blockers.remove(slow);
+    });
+    fx.mgr.freezer().associateTabWithPid(stuck, 78001);
+    fx.mgr.freezer().associateTabWithPid(slow, 78002);
+    fx.tabs.setTabLastActivatedMsForTesting(stuck, fx.now - 10LL * 60LL * 1000LL);
+    fx.tabs.setTabLastActivatedMsForTesting(slow, fx.now - 10LL * 60LL * 1000LL);
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen"), QStringLiteral("hidden and loading: frozen"));
+
+    // Due to unload; "stop" doesn't take at once for either.
+    fx.now += 25LL * 60LL * 1000LL;
+    fx.sweep();
+    expect(stops == 2, QStringLiteral("both loads were stopped (%1)").arg(stops));
+    expect(!fx.tabs.isTabUnloaded(stuck) && fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen"),
+        QStringLiteral("still loading after the stop: frozen again, not left awake (state %1)").arg(fx.tabs.tabLifecycleState(stuck)));
+    expect(fx.mgr.discardRetryAfterMs(stuck) == fx.now + TabLifecycleManager::kStuckLoadingRetryMs,
+        QStringLiteral("and backs off for %1 ms").arg(TabLifecycleManager::kStuckLoadingRetryMs));
+    expect(fx.mgr.lastDiscardBlockers(stuck) == DiscardBlocker::Loading, QStringLiteral("the reason says loading"));
+
+    // The next sweeps during the back-off neither thaw it nor stop it again.
+    fx.now += 15LL * 1000LL;
+    fx.sweep();
+    expect(stops == 2 && fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen") && !fx.tabs.isTabUnloaded(stuck),
+        QStringLiteral("during the back-off it stays frozen (stops %1)").arg(stops));
+
+    // The slow one's stop has taken effect by now; the stuck one still says "loading". Both unload.
+    stopClearsLoading = true;
+    blockers.remove(slow);
+    fx.now += TabLifecycleManager::kStuckLoadingRetryMs;
+    fx.sweep();
+    expect(fx.tabs.isTabUnloaded(slow), QStringLiteral("a tab whose stop took effect unloads on the retry"));
+    expect(fx.tabs.isTabUnloaded(stuck) && stops == 2,
+        QStringLiteral("a tab still loading after its stop unloads on the retry, without another stop (stops %1)").arg(stops));
 }
 
 void testActivationThawsEveryProcessBeforeShowing()
@@ -1184,72 +1435,156 @@ void testRavelSideBlockersKeepTabsLoaded()
         QStringLiteral("a POST result page is not unloaded automatically"));
     expect(fx.tabs.tabLifecycleState(upload) == QStringLiteral("frozen") && fx.tabs.tabLifecycleState(receipt) == QStringLiteral("frozen"),
         QStringLiteral("they still freeze"));
-    expect(fx.mgr.selectPsiDiscardCandidate(/*allowFreezeLastResort=*/true) < 0,
-        QStringLiteral("memory pressure skips them too"));
+    // Files to upload keep a tab loaded under memory pressure too; a form result alone doesn't
+    // (Erik's rule, testFormResultUnloadsOnlyUnderMemoryPressure).
+    expect(fx.mgr.selectPsiDiscardCandidate(/*allowFreezeLastResort=*/true) == receipt,
+        QStringLiteral("memory pressure skips the files to upload, not the form result"));
     fx.mgr.discardTabNow(upload);
     fx.mgr.discardTabNow(receipt);
     expect(fx.tabs.isTabUnloaded(upload) && fx.tabs.isTabUnloaded(receipt), QStringLiteral("the user's own unload still works"));
 }
 
-// RAV-48 review #4a and #5: processes live in their tab's scope from the start (cgroup v2 charges
-// memory where it was allocated), and a process whose scope's tab is gone is re-homed.
-void testEarlyPlacementAndRehoming()
+// RAV-48 review #4a, soak fix: a process gets a scope of its own as soon as it is known (cgroup v2
+// charges memory where it was allocated), and is never moved again, whatever its tabs do.
+void testEarlyPlacementAndNoMoves()
 {
     QTemporaryDir root;
+    QSet<pid_t> dead; // before the freezer: its hook uses it until the freezer is gone
     CgroupFreezer freezer;
     freezer.setFakeCgroupRootForTesting(root.path());
-    auto procsOf = [&](int tabId) { return readProcsFile(fakeScopeDir(root, freezer, tabId) + QStringLiteral("/cgroup.procs")); };
+    freezer.setPidAliveForTesting([&](pid_t pid) { return !dead.contains(pid); });
+    auto dirOf = [&](pid_t pid) { return fakeScopeDir(root, freezer, pid); };
+    auto procsIn = [&](pid_t pid) { return readProcsFile(dirOf(pid) + QStringLiteral("/cgroup.procs")); };
 
-    // An awake tab's renderer goes into the tab's own scope as soon as it is known.
+    // An awake tab's renderer goes into its scope as soon as it is known.
     freezer.setTabPids(1, { 94001 }, 94001);
-    expect(freezer.tabScopeMode(1) == CgroupFreezer::ScopeMode::None && procsOf(1).contains(94001),
-        QStringLiteral("an awake tab's process is placed in its scope at once"));
-    expect(readFileTrimmed(fakeScopeDir(root, freezer, 1) + QStringLiteral("/cgroup.freeze")) != "1",
-        QStringLiteral("and runs there"));
+    expect(freezer.tabScopeMode(1) == CgroupFreezer::ScopeMode::None && procsIn(94001) == QSet<pid_t> { 94001 },
+        QStringLiteral("an awake tab's process is placed at once"));
+    expect(readFileTrimmed(dirOf(94001) + QStringLiteral("/cgroup.freeze")) != "1", QStringLiteral("and runs there"));
 
     // Visible tabs too: they are the hidden tabs of later.
     freezer.setVisibleTabs({ 2 });
     freezer.setTabPids(2, { 94002 }, 94002);
-    expect(procsOf(2).contains(94002), QStringLiteral("a visible tab's process is placed in its scope"));
+    expect(procsIn(94002).contains(94002), QStringLiteral("a visible tab's process is placed"));
+
+    // A renderer the shell just started gets its scope before it hosts anything; the tab that
+    // later uses it finds it there.
+    freezer.adoptProcess(94020);
+    QString const spareDir = dirOf(94020);
+    expect(!spareDir.isEmpty() && procsIn(94020) == QSet<pid_t> { 94020 }, QStringLiteral("a new renderer is placed at spawn"));
+    freezer.setTabPids(12, { 94020 }, 94020);
+    expect(dirOf(94020) == spareDir, QStringLiteral("the tab that uses it later leaves it where it is"));
 
     // The old behaviour, for comparison: placement only when the tab sleeps.
     freezer.setEarlyPlacementEnabled(false);
     freezer.setTabPids(3, { 94003 }, 94003);
-    expect(freezer.scopeOwnerOfPid(94003) < 0, QStringLiteral("without early placement an awake tab's process stays put"));
+    freezer.adoptProcess(94004);
+    expect(!freezer.isPidPlaced(94003) && !freezer.isPidPlaced(94004),
+        QStringLiteral("without early placement an awake tab's process (or a new renderer) stays put"));
     freezer.setEarlyPlacementEnabled(true);
-    expect(procsOf(3).contains(94003), QStringLiteral("turning early placement on places it"));
+    expect(procsIn(94003).contains(94003) && procsIn(94004).contains(94004), QStringLiteral("turning early placement on places them"));
 
-    // #5: a shared process lives in tab 10's scope; tab 10 closes while hidden tab 11 still uses it.
+    // The cloud soak's Wikipedia tabs: one renderer serves two same-site tabs that sleep and wake
+    // in turn. It used to move to whichever tab was awake, leaving its memory charged behind.
     freezer.setTabPids(10, { 94010 }, 94010);
     freezer.setTabPids(11, { 94011, 94010 }, 94011);
-    expect(freezer.scopeOwnerOfPid(94010) == 10, QStringLiteral("the shared process starts in tab 10's scope"));
+    QString const sharedDir = dirOf(94010);
+    freezer.setTabScopeMode(10, CgroupFreezer::ScopeMode::Scoped);
+    expect(dirOf(94010) == sharedDir && freezer.appliedCpuWeight(10) == CgroupFreezer::kDefaultCpuWeight,
+        QStringLiteral("tab 10 dozes while tab 11 is awake: the shared renderer stays put, at full CPU weight"));
+    freezer.setTabScopeMode(11, CgroupFreezer::ScopeMode::Scoped);
+    expect(dirOf(94010) == sharedDir && readFileTrimmed(sharedDir + QStringLiteral("/cpu.weight")) == "25",
+        QStringLiteral("both doze: it gets the low CPU weight, still where it was"));
+    freezer.setTabScopeMode(10, CgroupFreezer::ScopeMode::None);
     freezer.dissociateTab(10);
-    expect(freezer.scopeOwnerOfPid(94010) == 11 && procsOf(11).contains(94010),
-        QStringLiteral("when tab 10 goes, the process is re-homed with tab 11"));
+    expect(dirOf(94010) == sharedDir && procsIn(94010) == QSet<pid_t> { 94010 },
+        QStringLiteral("tab 10 wakes, then closes: still where it was"));
     freezer.setTabFreezeEligible(11, true);
-    expect(freezer.isPidFreezeRequested(94010) && freezer.isPidFreezeRequested(94011),
-        QStringLiteral("so tab 11's freeze covers it"));
+    expect(freezer.isPidFreezeRequested(94010) && freezer.isPidFreezeRequested(94011)
+            && readFileTrimmed(sharedDir + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("tab 11's freeze covers it"));
+    expect(freezer.sleepingScopeIdsForTab(11).size() == 2, QStringLiteral("tab 11 has two sleeping scopes to reclaim from"));
 
-    // Reclaim never runs on the caller's thread.
+    // Reclaim never runs on the caller's thread, and covers each sleeping scope of the tab.
     QThread* writerThread = nullptr;
-    freezer.setReclaimWriterForTesting([&](QString const&, QByteArray const&) {
+    QStringList paths;
+    freezer.setReclaimWriterForTesting([&](QString const& path, QByteArray const&) {
         writerThread = QThread::currentThread();
+        paths.append(path);
         return true;
     });
     QThread* const callerThread = QThread::currentThread();
     bool doneOnCaller = false;
+    int doneCalls = 0;
     bool reported = false;
-    expect(freezer.startReclaim(11, 4096, [&](bool ok) {
+    expect(freezer.startReclaim(11, 1 << 20, [&](bool ok) {
         reported = ok;
+        ++doneCalls;
         doneOnCaller = QThread::currentThread() == callerThread;
     }),
-        QStringLiteral("a reclaim starts for a scoped tab"));
+        QStringLiteral("a reclaim starts for a sleeping tab"));
     expect(!freezer.startReclaim(999, 4096), QStringLiteral("no reclaim without a scope"));
-    expect(freezer.waitForReclaimsForTesting() && reported, QStringLiteral("the reclaim reports back"));
+    expect(!freezer.startReclaim(1, 4096), QStringLiteral("no reclaim from an awake tab's scope"));
+    expect(freezer.waitForReclaimsForTesting() && reported && doneCalls == 1, QStringLiteral("the reclaim reports back, once"));
+    paths.sort();
+    expect(paths.size() == 2 && paths.first().endsWith(QStringLiteral("/memory.reclaim")),
+        QStringLiteral("memory.reclaim is written in both of the tab's scopes (got %1)").arg(paths.join(QLatin1Char(','))));
     expect(writerThread && writerThread != callerThread && doneOnCaller,
         QStringLiteral("memory.reclaim is written on a worker thread and reported on the caller's"));
-    expect(freezer.scopeMembers(10).isEmpty() && freezer.cgroupDirForTab(10).isEmpty(),
-        QStringLiteral("the closed tab's emptied scope is handed back, not left behind"));
+
+    // A process that exits: its scope is handed back.
+    dead.insert(94001);
+    freezer.setTabPids(1, {}, 0);
+    expect(!freezer.isPidPlaced(94001) && QDir(root.path() + QStringLiteral("/app.slice")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() == 7,
+        QStringLiteral("an exited process's emptied scope is forgotten, not left behind"));
+}
+
+// RAV-48 soak bug 3: a renderer's media decoding process (80-100 MB) stayed in the shell's cgroup,
+// never frozen or compressed with its tab. It now shares its renderer's scope from its start.
+void testMediaHelperSharesItsRenderersScope()
+{
+    QTemporaryDir root;
+    QSet<pid_t> dead; // before the freezer: its hook uses it until the freezer is gone
+    CgroupFreezer freezer;
+    freezer.setFakeCgroupRootForTesting(root.path());
+    freezer.setPidAliveForTesting([&](pid_t pid) { return !dead.contains(pid); });
+    auto dirOf = [&](pid_t pid) { return fakeScopeDir(root, freezer, pid); };
+    auto procsIn = [&](pid_t pid) { return readProcsFile(dirOf(pid) + QStringLiteral("/cgroup.procs")); };
+
+    freezer.adoptProcess(95001);
+    freezer.adoptHelperProcess(95002, 95001);
+    QString const dir = dirOf(95001);
+    expect(!dir.isEmpty() && dirOf(95002) == dir && procsIn(95001) == QSet<pid_t>({ 95001, 95002 }),
+        QStringLiteral("the media helper joins its renderer's scope at its start"));
+    expect(freezer.helperOwner(95002) == 95001, QStringLiteral("and is known as that renderer's helper"));
+
+    freezer.adoptHelperProcess(95003, 95999);
+    expect(!freezer.isPidPlaced(95003), QStringLiteral("a helper whose renderer has no scope waits, without a scope of its own"));
+
+    // The tab's process set (RavelWebViewItem::collectHostingPids) has both.
+    freezer.setTabPids(5, { 95001, 95002 }, 95001);
+    expect(readTabsXattr(dir) == "5" || readTabsXattr(dir) == "?", QStringLiteral("the scope serves tab 5"));
+    freezer.setTabFreezeEligible(5, true);
+    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "1" && freezer.isPidFreezeRequested(95002),
+        QStringLiteral("the tab's freeze freezes the renderer and its helper together"));
+    expect(freezer.sleepingScopeIdsForTab(5).size() == 1, QStringLiteral("one scope to compress, holding both"));
+
+    // A process set that lags behind (helper missing for a moment) changes nothing.
+    freezer.setTabPids(5, { 95001 }, 95001);
+    expect(freezer.isPidPlaced(95002) && dirOf(95002) == dir && freezer.isPidFreezeRequested(95002),
+        QStringLiteral("the helper stays with its renderer, frozen with it, while the tab's set catches up"));
+
+    freezer.setVisibleTabs({ 5 });
+    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) != "1" && !freezer.isPidFreezeRequested(95002),
+        QStringLiteral("shown again: both thaw (the helper is never frozen while its renderer runs)"));
+
+    // The renderer exits first: the scope stays for the helper; then the helper exits too.
+    dead.insert(95001);
+    freezer.setTabPids(5, { 95002 }, 95002);
+    expect(freezer.isPidPlaced(95002) && dirOf(95002) == dir, QStringLiteral("the helper keeps the scope after its renderer exits"));
+    dead.insert(95002);
+    freezer.setTabPids(5, {}, 0);
+    expect(!freezer.isPidPlaced(95002) && freezer.helperOwner(95002) == 0, QStringLiteral("and the scope is forgotten once it exits"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1775,6 +2110,52 @@ void testFrozenTabsCompressAfterAMinute()
     expect(reclaimOf(dirB) == "31457280", QStringLiteral("compressed once its last wake is over 5 minutes ago"));
     expect(fx.reclaimNeverOnThisThread() && !fx.reclaimThreads.isEmpty(),
         QStringLiteral("memory.reclaim is written on a worker thread, never the sweep's (GUI) thread"));
+
+    // Soak bug 6: memory drifts back into a long-frozen scope. Every 10 min while still frozen,
+    // the tab is compressed again if at least 4 MB is charged to it again.
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    clearReclaim(dirA);
+    clearReclaim(dirB);
+    writeFileBytes(dirA + QStringLiteral("/memory.current"), "2097152\n");
+    writeFileBytes(dirB + QStringLiteral("/memory.current"), "1048576\n");
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 2097152\nfile 0\n");
+    writeFileBytes(dirB + QStringLiteral("/memory.stat"), "anon 1048576\nfile 0\n");
+    sweepAt(14 * kMin + 2'000);
+    expect(reclaimOf(dirA).isEmpty() && reclaimOf(dirB).isEmpty(),
+        QStringLiteral("10 min on, under 4 MB came back: nothing to compress again"));
+    writeFileBytes(dirA + QStringLiteral("/memory.current"), "178257920\n");
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 170000000\nfile 8257920\n");
+    sweepAt(20 * kMin);
+    expect(reclaimOf(dirA).isEmpty(), QStringLiteral("not again before another 10 min"));
+    sweepAt(24 * kMin + 3'000);
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    expect(reclaimOf(dirA) == "178257920" && fx.mgr.sleepRuntime(a).compressCount == 2,
+        QStringLiteral("170 MB crept back into the frozen tab's scope: compressed again (got '%1', count %2)")
+            .arg(QString::fromLatin1(reclaimOf(dirA)))
+            .arg(fx.mgr.sleepRuntime(a).compressCount));
+    expect(tabs.tabLifecycleState(a) == QStringLiteral("frozen"), QStringLiteral("still frozen throughout"));
+
+    // RAV-48 review: memory.current includes kernel memory reclaim never frees. 50 MB charged, of
+    // which only 2 MB is anon + file: nothing to compress again. (Level Freeze: it never unloads.)
+    tabs.setTabSleepLevel(a, QStringLiteral("freeze"));
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    clearReclaim(dirA);
+    writeFileBytes(dirA + QStringLiteral("/memory.current"), "52428800\n");
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 1048576\nfile 1048576\nkernel 50331648\n");
+    sweepAt(34 * kMin + 4'000);
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    expect(reclaimOf(dirA).isEmpty(), QStringLiteral("only unreclaimable kernel memory: not compressed again (got '%1')").arg(QString::fromLatin1(reclaimOf(dirA))));
+    // 60 MB of anon that never goes down (reclaim keeps failing): tried, then given up after
+    // kMaxFutileRecompress tries that found the same amount.
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 62914560\nfile 0\nkernel 1048576\n");
+    int const countBefore = fx.mgr.sleepRuntime(a).compressCount;
+    for (int i = 0; i < 6; ++i) {
+        sweepAt((44 + 10 * i) * kMin + 5'000 + i);
+        fx.mgr.freezer().waitForReclaimsForTesting();
+    }
+    int const tries = fx.mgr.sleepRuntime(a).compressCount - countBefore;
+    expect(tries == TabLifecycleManager::kMaxFutileRecompress,
+        QStringLiteral("a re-compress that frees nothing stops after %1 tries (tried %2 times in an hour; state %3, sleep %4)").arg(TabLifecycleManager::kMaxFutileRecompress).arg(tries).arg(tabs.tabLifecycleState(a), fx.mgr.tabSleepInfo(a).value(QStringLiteral("nextStep")).toString()));
 }
 
 void testOneReclaimPerSweep()
@@ -2109,8 +2490,11 @@ void testStaleScopeUnitsAreFoundSafely()
     pid_t shellPid = 0;
     int tabId = -1;
     expect(CgroupFreezer::parseScopeUnitName(QStringLiteral("ravel-tab-4242-17.scope"), shellPid, tabId) && shellPid == 4242 && tabId == 17,
-        QStringLiteral("scope unit names parse"));
-    for (char const* bad : { "ravel-tab-4242.scope", "ravel-tab-1-3.scope", "ravel-tab-x-3.scope", "app-ravel-tab-4242-1.scope", "ravel-tab-4242-1.service" })
+        QStringLiteral("an older shell's per-tab scope unit names parse"));
+    expect(CgroupFreezer::parseScopeUnitName(QStringLiteral("ravel-tab-process-4243-18.scope"), shellPid, tabId) && shellPid == 4243 && tabId == 18,
+        QStringLiteral("per-process scope unit names parse"));
+    for (char const* bad : { "ravel-tab-4242.scope", "ravel-tab-1-3.scope", "ravel-tab-x-3.scope", "app-ravel-tab-4242-1.scope", "ravel-tab-4242-1.service",
+             "ravel-tab-process-4242.scope", "ravel-tab-process-1-3.scope", "ravel-tab-processes-4242-1.scope" })
         expect(!CgroupFreezer::parseScopeUnitName(QString::fromLatin1(bad), shellPid, tabId), QStringLiteral("reject unit name %1").arg(QString::fromLatin1(bad)));
     expect(!CgroupFreezer::parseCgroupEventsPopulated("populated 0\nfrozen 0\n") && CgroupFreezer::parseCgroupEventsPopulated("populated 1\nfrozen 1\n"),
         QStringLiteral("cgroup.events populated parses"));
@@ -2267,11 +2651,11 @@ void testEarlyPlacementFollowsLifecycleSwitch()
     fz.associateTabWithPid(active, 95001);
     fz.associateTabWithPid(hidden, 95002);
     fx.sweep();
-    expect(fz.scopeOwnerOfPid(95001) < 0 && fz.scopeOwnerOfPid(95002) < 0,
+    expect(!fz.isPidPlaced(95001) && !fz.isPidPlaced(95002),
         QStringLiteral("with the lifecycle off, no renderer leaves the shell's cgroup"));
 
     fx.cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\nenabled = true\n"));
-    expect(fz.earlyPlacementEnabled() && fz.scopeOwnerOfPid(95001) == active && fz.scopeOwnerOfPid(95002) == hidden,
+    expect(fz.earlyPlacementEnabled() && fz.isPidPlaced(95001) && fz.isPidPlaced(95002),
         QStringLiteral("turning it on (hot reload) places them"));
 
     fx.cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\nenabled = false\n"));
@@ -2279,7 +2663,7 @@ void testEarlyPlacementFollowsLifecycleSwitch()
     fx.tabs.activateTab(active);
     fz.associateTabWithPid(later, 95003);
     fx.sweep();
-    expect(!fz.earlyPlacementEnabled() && fz.scopeOwnerOfPid(95003) < 0,
+    expect(!fz.earlyPlacementEnabled() && !fz.isPidPlaced(95003),
         QStringLiteral("turning it off again (hot reload) stops placing new renderers"));
     expect(!fz.isPidFreezeRequested(95002) && fz.appliedCpuWeight(hidden) == CgroupFreezer::kDefaultCpuWeight,
         QStringLiteral("ones already placed stay put, awake, at the default CPU weight"));
@@ -2803,6 +3187,196 @@ void testMemorySamplerFairSplitOnFakeProc()
     expect(!sampler.active(), QStringLiteral("sampling stops when both pages are gone"));
 }
 
+// Review must-fix 1: each direct-placement placeholder shares the shell's memory (CLONE_VM), so /proc
+// shows it with the shell's whole private memory. The totals must not change with N of them alive.
+void testMemorySamplerLeavesOutPlaceholders()
+{
+    QTemporaryDir root;
+    QString const proc = root.filePath(QStringLiteral("proc"));
+    auto addProc = [&](pid_t pid, QByteArray const& comm, pid_t ppid, quint64 cleanKb, quint64 dirtyKb) {
+        QString const dir = proc + QLatin1Char('/') + QString::number(pid);
+        QDir().mkpath(dir);
+        writeFileBytes(dir + QStringLiteral("/stat"), fakeStat(pid, comm, ppid, 10));
+        writeFileBytes(dir + QStringLiteral("/smaps_rollup"), fakeRollup(cleanKb, dirtyKb, 0));
+    };
+    addProc(100, "ravel-shell", 1, 10000, 367000); // the soak's 377 MB shell
+    addProc(101, "WebContent", 100, 1000, 99000);
+    addProc(104, "RequestServer", 100, 500, 7500);
+    TabMemorySampler::Request req;
+    req.procRoot = proc;
+    req.sysBlockRoot = root.filePath(QStringLiteral("sys"));
+    req.swapsPath = root.filePath(QStringLiteral("swaps"));
+    req.shellPid = 100;
+    req.viewPids.insert(1, { 101 });
+    TabMemorySampler::Result const before = TabMemorySampler::sample(req);
+    for (int i = 0; i < 4; ++i) {
+        addProc(300 + i, CgroupFreezer::kPlaceholderComm, 100, 10000, 367000); // the shell's figures again
+        req.excludePids.insert(300 + i);
+    }
+    TabMemorySampler::Result const after = TabMemorySampler::sample(req);
+    expect(after.totalBytes == before.totalBytes && after.helpersBytes == before.helpersBytes
+            && after.shellBytes == before.shellBytes && after.spareBytes == before.spareBytes,
+        QStringLiteral("4 placeholders change nothing: total %1 -> %2, helpers %3 -> %4")
+            .arg(before.totalBytes).arg(after.totalBytes).arg(before.helpersBytes).arg(after.helpersBytes));
+    req.excludePids.clear();
+    TabMemorySampler::Result const unguarded = TabMemorySampler::sample(req);
+    expect(unguarded.helpersBytes == before.helpersBytes + 4ULL * 377000 * 1024,
+        QStringLiteral("(control) without the pid set they would count the shell 4 more times: %1").arg(unguarded.helpersBytes));
+
+    // The real thing: placeholders on the real /proc, left out by the kernel's kcmp even when the pid
+    // set is empty (one started after the request was built), and named so pgrep finds only the shell.
+    QVector<QPair<pid_t, void*>> holders;
+    for (int i = 0; i < 3; ++i) {
+        void* stack = nullptr;
+        pid_t const pid = CgroupFreezer::spawnPlaceholder(&stack);
+        expect(pid > 1, QStringLiteral("a placeholder starts"));
+        if (pid > 1)
+            holders.append({ pid, stack });
+    }
+    bool named = !holders.isEmpty();
+    for (auto const& h : holders) {
+        QByteArray comm;
+        for (int tries = 0; tries < 200; ++tries) { // it names itself right after it starts
+            QFile f(QStringLiteral("/proc/%1/comm").arg(h.first));
+            if (f.open(QIODevice::ReadOnly))
+                comm = f.readAll().trimmed();
+            if (comm == CgroupFreezer::kPlaceholderComm)
+                break;
+            QThread::msleep(5);
+        }
+        named = named && comm == CgroupFreezer::kPlaceholderComm;
+        expect(TabMemorySampler::sharesMemoryWith(getpid(), h.first), QStringLiteral("kcmp sees the shared memory of %1").arg(h.first));
+    }
+    expect(named, QStringLiteral("placeholders are named %1").arg(QLatin1String(CgroupFreezer::kPlaceholderComm)));
+    TabMemorySampler::Request realReq;
+    realReq.shellPid = getpid();
+    TabMemorySampler::Result const real = TabMemorySampler::sample(realReq);
+    quint64 const shellPrivate = real.shellBytes;
+    expect(shellPrivate > 0 && real.helpersBytes < shellPrivate,
+        QStringLiteral("real /proc: %1 live placeholders add nothing (helpers %2 B, shell %3 B)")
+            .arg(holders.size()).arg(real.helpersBytes).arg(shellPrivate));
+    for (auto const& h : holders)
+        CgroupFreezer::killPlaceholder(h.first, h.second);
+}
+
+// RAV-48 review: the helper launcher and its directory. A helper replaced on disk after the shell
+// started (an in-place package upgrade) must not be what new tabs run; the launcher waits only while
+// asked to, stops waiting when told to, and refuses a bad argv[0]; cleanup removes only what it made.
+extern "C" char** environ;
+
+void testHelperLauncherPinsWaitsAndCleansUp()
+{
+    QString const appDir = QCoreApplication::applicationDirPath();
+    QString launcher;
+    for (QString const& c : { appDir + QStringLiteral("/ravel-helper-launcher"),
+             QDir::cleanPath(appDir + QStringLiteral("/../../lib/ravel/ravel-helper-launcher")),
+             QDir::cleanPath(appDir + QStringLiteral("/../lib/ravel/ravel-helper-launcher")) }) {
+        if (QFileInfo(c).isExecutable()) {
+            launcher = c;
+            break;
+        }
+    }
+    expect(!launcher.isEmpty(), QStringLiteral("ravel-helper-launcher is installed next to the tests (%1)").arg(appDir));
+    if (launcher.isEmpty())
+        return;
+    QString const sh = QStringLiteral("/bin/sh");
+    QTemporaryDir tmp;
+    QString const prefix = tmp.filePath(QStringLiteral("prefix"));
+    QString const realLibexec = prefix + QStringLiteral("/libexec");
+    QDir().mkpath(realLibexec);
+    QDir().mkpath(prefix + QStringLiteral("/share/Lagom"));
+    auto writeHelper = [&](QString const& name, QByteArray const& version) {
+        QString const path = realLibexec + QLatin1Char('/') + name;
+        QString const tmpPath = path + QStringLiteral(".new");
+        writeFileBytes(tmpPath, "#!" + sh.toLocal8Bit() + "\necho " + version + " > \"$1\"\n");
+        QFile::setPermissions(tmpPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        ::rename(QFile::encodeName(tmpPath).constData(), QFile::encodeName(path).constData()); // a new file, as a package upgrade does
+    };
+    for (QString const& n : { QStringLiteral("ladybird-render"), QStringLiteral("ladybird-media"), QStringLiteral("ladybird-video"), QStringLiteral("ladybird-net") })
+        writeHelper(n, "v1");
+
+    QString const base = tmp.filePath(QStringLiteral("run/ravel"));
+    QDir().mkpath(base);
+    // A gone shell's directory whose libexec was replaced by a symlink to a directory of someone
+    // else's links: removed, but nothing behind the symlink.
+    QString const victim = tmp.filePath(QStringLiteral("victim"));
+    QDir().mkpath(victim);
+    QFile::link(sh, victim + QStringLiteral("/keep-me"));
+    QString const gone = base + QStringLiteral("/helpers-999999");
+    QDir().mkpath(gone);
+    writeFileBytes(gone + QStringLiteral("/lock"), QByteArray());
+    QFile::link(victim, gone + QStringLiteral("/libexec"));
+    // A running shell in another PID namespace: its pid means nothing here, but it holds its lock.
+    QString const elsewhere = base + QStringLiteral("/helpers-999998");
+    QDir().mkpath(elsewhere);
+    writeFileBytes(elsewhere + QStringLiteral("/lock"), QByteArray());
+    int const heldLock = ::open(QFile::encodeName(elsewhere + QStringLiteral("/lock")).constData(), O_RDONLY | O_CLOEXEC);
+    expect(heldLock >= 0 && ::flock(heldLock, LOCK_EX | LOCK_NB) == 0, QStringLiteral("the other shell's lock is held"));
+
+    QString const libexec = Ravel::prepareHelperLauncherDir(realLibexec, base, launcher);
+    QString const dir = Ravel::helperLauncherDir();
+    expect(libexec == dir + QStringLiteral("/libexec") && dir == base + QStringLiteral("/helpers-%1").arg(::getpid()),
+        QStringLiteral("the launcher directory is made (%1)").arg(libexec));
+    expect(QFileInfo(libexec + QStringLiteral("/ladybird-render")).symLinkTarget() == QFileInfo(launcher).canonicalFilePath()
+            && QFileInfo(libexec + QStringLiteral("/ladybird-net")).symLinkTarget() == QFileInfo(realLibexec + QStringLiteral("/ladybird-net")).canonicalFilePath()
+            && QFileInfo(dir + QStringLiteral("/share")).isSymLink(),
+        QStringLiteral("renderer, media and video go through the launcher; the rest and the resources are the real ones"));
+    char linkBuf[256] = {};
+    ssize_t const linkLen = ::readlink(QFile::encodeName(dir + QStringLiteral("/real-libexec/ladybird-render")).constData(), linkBuf, sizeof(linkBuf) - 1);
+    QString const pinned = linkLen > 0 ? QString::fromLocal8Bit(linkBuf, linkLen) : QString();
+    expect(pinned.startsWith(QStringLiteral("/proc/%1/fd/").arg(::getpid())) && QDir(dir).exists(QStringLiteral("go")),
+        QStringLiteral("the real renderer is linked through the shell's pinned fd (%1)").arg(pinned));
+    QFileInfo const victimLink(victim + QStringLiteral("/keep-me"));
+    expect(!QFileInfo::exists(gone) && victimLink.isSymLink(),
+        QStringLiteral("a gone shell's directory is removed, and nothing a symlink in it points to"));
+    expect(QFileInfo::exists(elsewhere), QStringLiteral("a directory whose shell holds its lock is kept, whatever its pid says"));
+    ::close(heldLock);
+
+    // Runs <libexec>/<name> the way Ladybird does (argv[0] = the full path); returns the exit status,
+    // what the helper wrote, and how long it took.
+    auto run = [&](QString const& argv0, QString const& out, bool releaseAtOnce, qint64& ms) -> int {
+        QByteArray const a0 = QFile::encodeName(argv0);
+        QByteArray const a1 = QFile::encodeName(out);
+        QByteArray const prog = QFile::encodeName(libexec + QStringLiteral("/ladybird-render"));
+        char* argv[] = { const_cast<char*>(a0.constData()), const_cast<char*>(a1.constData()), nullptr };
+        QElapsedTimer t;
+        t.start();
+        pid_t pid = 0;
+        if (::posix_spawn(&pid, prog.constData(), nullptr, nullptr, argv, environ) != 0)
+            return -1;
+        if (releaseAtOnce)
+            Ravel::releaseHelperLauncher(pid);
+        int status = 0;
+        ::waitpid(pid, &status, 0);
+        ms = t.elapsed();
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    };
+    QString const argv0 = libexec + QStringLiteral("/ladybird-render");
+    QString const out = tmp.filePath(QStringLiteral("out"));
+
+    // The package is upgraded in place after the shell started.
+    writeHelper(QStringLiteral("ladybird-render"), "v2");
+    qint64 ms = 0;
+    int rc = run(argv0, out, false, ms);
+    expect(rc == 0 && readFileTrimmed(out) == "v1",
+        QStringLiteral("after the helper file is replaced, new tabs still run the one the shell started with (rc %1, ran '%2')").arg(rc).arg(QString::fromLatin1(readFileTrimmed(out))));
+    expect(ms < 200, QStringLiteral("without wait-for-placement it starts at once (%1 ms)").arg(ms));
+
+    Ravel::setHelperLauncherWaits(true);
+    rc = run(argv0, out, false, ms);
+    expect(rc == 0 && ms >= 240, QStringLiteral("while the shell places directly, an unplaced helper waits about 250 ms, then runs (rc %1, %2 ms)").arg(rc).arg(ms));
+    rc = run(argv0, out, true, ms);
+    expect(rc == 0 && ms < 200, QStringLiteral("a helper the shell won't place (go/<pid>) stops waiting (rc %1, %2 ms)").arg(rc).arg(ms));
+    Ravel::setHelperLauncherWaits(false);
+
+    rc = run(QStringLiteral("ladybird-render"), out, false, ms);
+    expect(rc == 127, QStringLiteral("a bare argv[0] is refused with 127, not run as something else (rc %1)").arg(rc));
+
+    Ravel::removeHelperLauncherDir();
+    expect(!QFileInfo::exists(dir) && QFileInfo::exists(realLibexec + QStringLiteral("/ladybird-render")) && QFileInfo(launcher).exists(),
+        QStringLiteral("at exit the directory goes, and nothing it pointed to"));
+}
+
 void testMemorySamplerMatchesSmapsRollup()
 {
     // A real child process with 48 MB of touched private memory, measured by the sampler and by a
@@ -2944,11 +3518,15 @@ int main(int argc, char** argv)
     testSharedRendererNeverFrozenWhileVisible();
     testUpstreamBlockersKeepTabsLoaded();
     testPsiPrefersTabsWhoseDiscardEndsAProcess();
+    testStuckLoadingTabStillUnloadsAndBigTabsGoFirst();
+    testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads();
+    testFormResultUnloadsOnlyUnderMemoryPressure();
     testActivationThawsEveryProcessBeforeShowing();
     testVisibleGuardUsesFreshProcessSets();
     testNonTabViewsKeepTheirProcessesAwake();
     testRavelSideBlockersKeepTabsLoaded();
-    testEarlyPlacementAndRehoming();
+    testEarlyPlacementAndNoMoves();
+    testMediaHelperSharesItsRenderersScope();
     testSleepPolicyResolverTable();
     testSleepLevelsOnSimulatedClock();
     testRuleLevelsFromTheRulesFile();
@@ -2972,6 +3550,8 @@ int main(int argc, char** argv)
     testSleepWordsAndMeterTable();
     testMemorySamplerFairSplitOnFakeProc();
     testMemorySamplerMatchesSmapsRollup();
+    testMemorySamplerLeavesOutPlaceholders();
+    testHelperLauncherPinsWaitsAndCleansUp();
     testMenuInfoAndKindDefaults();
 
     if (g_failures > 0) {

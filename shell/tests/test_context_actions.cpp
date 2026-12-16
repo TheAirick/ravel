@@ -32,7 +32,10 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <spawn.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <thread>
@@ -1443,8 +1446,10 @@ void testOpenUrlFallsBackWithoutQtsLauncher()
     expect(waitUntil([&]() { return QFileInfo::exists(dumps + QStringLiteral("/gio")); }), QStringLiteral("openUrl step 2: gio ran"));
     argsAndEnv(QStringLiteral("gio"), args, env);
     expect(args == QStringList { QStringLiteral("open"), localFile }, QStringLiteral("openUrl step 2: `gio open <file>` (%1)").arg(args.join(QLatin1Char(' '))));
-    expect(!env.contains(QStringLiteral("LIBGL_DRIVERS_PATH")) && !env.contains(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS")),
-        QStringLiteral("openUrl step 2: gio gets the host environment"));
+    // The user's own value may be set (nix develop sets __EGL_VENDOR_LIBRARY_DIRS): only Ravel's must not be.
+    expect(!env.value(QStringLiteral("LIBGL_DRIVERS_PATH")).startsWith(QStringLiteral("/nix/store/fake-mesa/"))
+            && !env.value(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS")).startsWith(QStringLiteral("/nix/store/fake-mesa/")),
+        QStringLiteral("openUrl step 2: gio gets the host environment (EGL dirs '%1')").arg(env.value(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS"))));
     noBrowserRan(QStringLiteral("openUrl step 2"));
 
     // 3. Neither: the desktop portal over D-Bus (a stub on a private bus).
@@ -1535,12 +1540,14 @@ void testEverySpawnPathUsesHostEnvironment()
             QRegularExpression(QStringLiteral(R"(\bposix_spawnp?\s*\(.*hostEnvp\.get\(\))")),
             { { QStringLiteral("src/actions/ContextActionsManager.cpp"), 1 }, { QStringLiteral("src/credentials/CredentialBackends.cpp"), 1 } } },
         { QStringLiteral("exec*/system/popen"),
-            QRegularExpression(QStringLiteral(R"((\bexecv[pe]?\s*\(|\bexecl[pe]?\s*\(|(?<![\w.>])(std)?::system\s*\(|(?<![\w.:>])system\s*\(|\bpopen\s*\())")), {} },
+            QRegularExpression(QStringLiteral(R"((\bexecv[pe]?\s*\(|\bexecl[pe]?\s*\(|\bfexecve\s*\(|\bexecveat\s*\(|(?<![\w.>])(std)?::system\s*\(|(?<![\w.:>])system\s*\(|\bpopen\s*\())")),
+            // The helper launcher runs only the engine helper it stands in for (pinned, then by path),
+            // with Ladybird's allowlisted helper environment unchanged.
+            { { QStringLiteral("tools/ravel-helper-launcher.c"), 2 } } },
         { QStringLiteral("the raw environ"), QRegularExpression(QStringLiteral(R"(\benviron\b)")),
             { { QStringLiteral("src/config/HostEnvironment.h"), 2 } } },
         { QStringLiteral("QProcess::startDetached (static)"),
-            QRegularExpression(QStringLiteral(R"(QProcess::startDetached\s*\()")),
-            { { QStringLiteral("src/config/HostEnvironment.h"), 1 } } },
+            QRegularExpression(QStringLiteral(R"(QProcess::startDetached\s*\()")), {} },
         { QStringLiteral("QDesktopServices::openUrl / Qt.openUrlExternally"),
             QRegularExpression(QStringLiteral(R"((QDesktopServices::openUrl|openUrlExternally)\s*\()")),
             { { QStringLiteral("src/config/HostEnvironment.h"), 1 } } },
@@ -1558,12 +1565,17 @@ void testEverySpawnPathUsesHostEnvironment()
             QRegularExpression(QStringLiteral(R"((QProcess::execute\s*\(|\bstartCommand\s*\())")), {} },
         { QStringLiteral("fork()"), QRegularExpression(QStringLiteral(R"(\bfork\s*\(\s*\))")),
             { { QStringLiteral("src/main.cpp"), 2 } } }, // --verify-lifecycle: fake helpers, no exec
+        // RAV-48 review: a clone() child could exec a host program past HostEnvironment too. The only
+        // one is the direct-placement placeholder, which never execs (and the shell never execs itself
+        // in place: a CLONE_VM placeholder would keep the old address space alive).
+        { QStringLiteral("clone() / clone3 / vfork()"), QRegularExpression(QStringLiteral(R"((\bclone3?\s*\(|\bvfork\s*\())")),
+            { { QStringLiteral("src/lifecycle/CgroupFreezer.cpp"), 1 } } },
     };
     QMap<QString, QMap<QString, int>> found;
     QMap<QString, QStringList> where;
     int scanned = 0;
-    for (QString const& sub : { QStringLiteral("src"), QStringLiteral("qml") }) {
-        QDirIterator it(root + QLatin1Char('/') + sub, { QStringLiteral("*.cpp"), QStringLiteral("*.h"), QStringLiteral("*.qml"), QStringLiteral("*.js") },
+    for (QString const& sub : { QStringLiteral("src"), QStringLiteral("qml"), QStringLiteral("tools") }) {
+        QDirIterator it(root + QLatin1Char('/') + sub, { QStringLiteral("*.cpp"), QStringLiteral("*.h"), QStringLiteral("*.c"), QStringLiteral("*.qml"), QStringLiteral("*.js") },
             QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             QString const path = it.next();
@@ -1587,7 +1599,7 @@ void testEverySpawnPathUsesHostEnvironment()
             }
         }
     }
-    expect(scanned > 50, QStringLiteral("spawn scan read shell/src and shell/qml (%1 files)").arg(scanned));
+    expect(scanned > 50, QStringLiteral("spawn scan read shell/src, shell/qml and shell/tools (%1 files)").arg(scanned));
     for (Rule const& r : rules) {
         QMap<QString, int> const& got = found.value(r.what);
         expect(got == r.allowed,
@@ -1598,6 +1610,80 @@ void testEverySpawnPathUsesHostEnvironment()
 #else
     expect(false, QStringLiteral("RAVEL_SHELL_SOURCE_DIR is not defined for ravel-actions-tests"));
 #endif
+}
+
+// RAV-48 review: Ravel raises its own soft open-file limit; programs it starts get the user's back.
+void testHostProgramsGetTheOriginalFileLimit()
+{
+    struct rlimit original {};
+    if (::getrlimit(RLIMIT_NOFILE, &original) != 0 || original.rlim_max == RLIM_INFINITY || original.rlim_max <= 1024) {
+        expect(true, QStringLiteral("open-file limit test skipped: the hard limit is too low to raise"));
+        return;
+    }
+    struct rlimit raised = original;
+    raised.rlim_cur = original.rlim_max;
+    struct rlimit userLimit = original;
+    userLimit.rlim_cur = 1024;
+    ::setrlimit(RLIMIT_NOFILE, &userLimit);
+    ::setrlimit(RLIMIT_NOFILE, &raised); // as main() does at start
+    HostEnvironment::rememberOriginalFileLimit(1024);
+    QString const sh = QStandardPaths::findExecutable(QStringLiteral("sh"));
+    QTemporaryDir dir;
+    auto readBack = [](QString const& path) {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 5000) {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly)) {
+                QByteArray const v = f.readAll().trimmed();
+                if (!v.isEmpty())
+                    return v;
+            }
+            QThread::msleep(20);
+        }
+        return QByteArray();
+    };
+    QString const detachedOut = dir.filePath(QStringLiteral("detached"));
+    expect(!sh.isEmpty() && HostEnvironment::startDetached(sh, { QStringLiteral("-c"), QStringLiteral("ulimit -n > '%1.tmp' && mv '%1.tmp' '%1'").arg(detachedOut) }),
+        QStringLiteral("startDetached runs sh"));
+    QByteArray const detached = readBack(detachedOut);
+    expect(detached == "1024", QStringLiteral("a program started with startDetached gets the user's limit 1024 (got '%1', Ravel has %2)")
+                                   .arg(QString::fromLatin1(detached)).arg(static_cast<qulonglong>(raised.rlim_cur)));
+
+    QString const spawnedOut = dir.filePath(QStringLiteral("spawned"));
+    QByteArray const script = QStringLiteral("sleep 0.3; ulimit -n > '%1.tmp' && mv '%1.tmp' '%1'").arg(spawnedOut).toLocal8Bit();
+    QByteArray const shPath = sh.toLocal8Bit();
+    char* argv[] = { const_cast<char*>(shPath.constData()), const_cast<char*>("-c"), const_cast<char*>(script.constData()), nullptr };
+    HostEnvironment::Envp hostEnvp;
+    pid_t pid = 0;
+    int const err = ::posix_spawn(&pid, argv[0], nullptr, nullptr, argv, hostEnvp.get());
+    if (err == 0)
+        HostEnvironment::restoreFileLimitOf(pid);
+    QByteArray const spawned = readBack(spawnedOut);
+    if (err == 0)
+        ::waitpid(pid, nullptr, 0);
+    expect(err == 0 && spawned == "1024", QStringLiteral("a posix_spawn()ed program gets the user's limit right after the spawn (got '%1')").arg(QString::fromLatin1(spawned)));
+
+    // A link opened with nothing else changed in Ravel's environment: not through Qt's launcher
+    // (which would pass the raised limit on), but xdg-open with the user's limit.
+    QString const binDir = dir.filePath(QStringLiteral("bin"));
+    QDir().mkpath(binDir);
+    QString const openedOut = dir.filePath(QStringLiteral("opened"));
+    writeTextFile(binDir + QStringLiteral("/xdg-open"),
+        QStringLiteral("#!%1\nulimit -n > '%2.tmp' && mv '%2.tmp' '%2'\n").arg(sh, openedOut).toLocal8Bit(), true);
+    QByteArray const oldPath = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(binDir) + ":" + oldPath);
+    HostEnvironment::qtLauncherCallsForTesting() = 0;
+    bool const openedOk = HostEnvironment::openUrl(QUrl(QStringLiteral("https://example.com/limit")));
+    QByteArray const opened = readBack(openedOut);
+    qputenv("PATH", oldPath);
+    expect(openedOk && opened == "1024" && HostEnvironment::qtLauncherCallsForTesting() == 0,
+        QStringLiteral("a link opened with a raised limit goes to xdg-open with the user's limit (got '%1', Qt launcher calls %2)")
+            .arg(QString::fromLatin1(opened))
+            .arg(HostEnvironment::qtLauncherCallsForTesting()));
+
+    HostEnvironment::rememberOriginalFileLimit(0);
+    ::setrlimit(RLIMIT_NOFILE, &original);
 }
 
 int main(int argc, char** argv)
@@ -1622,6 +1708,7 @@ int main(int argc, char** argv)
     testHostProgramsGetHostEnvironment();
     testOpenUrlFallsBackWithoutQtsLauncher();
     testEverySpawnPathUsesHostEnvironment();
+    testHostProgramsGetTheOriginalFileLimit();
 
     if (g_failures > 0) {
         std::cerr << "ravel-actions-tests: FAILED (" << g_failures << " failure(s))\n";

@@ -38,8 +38,11 @@
 #include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWebCommon/HTML/POSTResource.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/Process.h>
+#include <LibWebView/ProcessManager.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentPage.h>
@@ -4302,11 +4305,25 @@ QList<qint64> RavelWebViewItem::collectHostingPids() const
 {
     QList<qint64> next;
     if (m_pageView && m_pageView->has_traversable()) {
+        QSet<u64> renderers;
         m_pageView->traversable().for_each_hosting_page([&](WebView::WebContentPage& page) {
             pid_t const pid = page.client().pid();
+            renderers.insert(page.client().child_id());
             if (pid > 1 && !next.contains(static_cast<qint64>(pid)))
                 next.append(static_cast<qint64>(pid));
         });
+        // RAV-48 soak: a renderer's media decoding process (80-100 MB) belongs to the renderer's
+        // tabs too, so it sleeps and is counted with them (it shares the renderer's cgroup scope:
+        // CgroupFreezer::adoptHelperProcess).
+        if (WebView::Application::is_initialized()) {
+            WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
+                if ((process.type() != WebView::ProcessType::MediaServer && process.type() != WebView::ProcessType::VideoDecoderServer) || process.pid() <= 1)
+                    return;
+                auto const owner = process.owner_child_id();
+                if (owner.has_value() && renderers.contains(*owner) && !next.contains(static_cast<qint64>(process.pid())))
+                    next.append(static_cast<qint64>(process.pid()));
+            });
+        }
         std::sort(next.begin(), next.end());
     }
     if (next.isEmpty() && m_webContentPid > 1)
