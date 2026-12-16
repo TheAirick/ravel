@@ -14,6 +14,11 @@ QtObject {
     readonly property string mode: RavelConfig.effectiveMotionMode    // "full" | "reduced" | "off"
     readonly property bool reducedMotion: mode !== "full"             // unchanged meaning: no movement
     readonly property bool fadesAllowed: mode !== "off"
+    // Set only by --verify-motion / --record-motion. Animators (the press springs) write the item's
+    // property back only when they finish, so a trace can't see them move; with this set, the
+    // components that use Animators run the same move (same duration, same curve) on a NumberAnimation
+    // twin that updates the item every frame. The product never sets it.
+    property bool traceAnimators: false
     readonly property real scale: reducedMotion ? 0.0 : 1.0
 
     // Movement: full speed under Full, instant otherwise (unchanged behaviour).
@@ -184,6 +189,11 @@ QtObject {
 
     // ---- RAV-53 durations ----
     readonly property int pillGlide: ms(165)        // active tab pill (Ardia GLIDE_MS)
+    // RAV-53 item 1: when the active item moves to or from something that isn't a row in the same
+    // list (an Essential, a folder tile, a split row), the pill fades out at the source and in at
+    // the target instead of flying across. Reduced and Off: it appears and goes at once (item 1:
+    // "jumps; no fade"), so this is a movement-class duration, not fade().
+    readonly property int pillFade: ms(120)
     readonly property int listMove: ms(220)         // rows displaced, folder children, travel (Cra 0.22)
     readonly property int travel: listMove
     readonly property int gapSlide: ms(125)         // drag gap and insertion nudge (Dia via Cra)

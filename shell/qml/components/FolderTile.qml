@@ -50,10 +50,17 @@ Item {
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
     property bool animateEntrance: false
+    // RAV-53 item 2 (Q3): a plain left press opens the tab on the press (split tiles wait for the
+    // release, Q3: "inside a split, wait for release").
+    property bool openOnPress: true
     property int entranceDelayMs: 0
 
-    signal activateRequested(int tabId)
-    signal activateStackRequested(string stackId)
+    // focusPage false: opened on the press (RAV-53 item 2); focusPageRequested follows on a
+    // release that didn't become a drag, so a hover sidebar stays while the press may still drag.
+    signal activateRequested(int tabId, bool focusPage)
+    signal activateStackRequested(string stackId, bool focusPage)
+    signal focusPageRequested()
+    signal pressHeldChanged(bool held)
     signal openStackRequested(string stackId, string stackName, Item anchorTile)
     signal closeStackRequested()
     signal closeTabRequested(int tabId)
@@ -142,15 +149,15 @@ Item {
     Accessible.description: folderName.length > 0 ? qsTr("In folder %1").arg(folderName) : ""
 
     opacity: isBeingDragged ? 0.35 : 1.0
-    scale: tileMouse.pressed ? Motion.pressScaleControl : 1.0
 
-    Behavior on scale {
-        enabled: Motion.scale > 0.0
-        ScaleAnimator {
-            duration: tileMouse.pressed ? Motion.pressDown : Motion.pressUp
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeOutCurve
-        }
+    // RAV-53 item 2: held down with the left button, not dragging.
+    readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
+
+    onPressVisualChanged: tile.pressHeldChanged(pressVisual)
+    PressSpring {
+        target: tile
+        pressed: tile.pressVisual
+        pressedScale: Motion.pressScaleControl
     }
 
     onIsHoveredChanged: tile.hoverStateChanged(isHovered)
@@ -170,6 +177,8 @@ Item {
     }
 
     Component.onDestruction: {
+        if (pressVisual)
+            tile.pressHeldChanged(false)
         if (isHovered)
             tile.hoverStateChanged(false)
     }
@@ -185,9 +194,9 @@ Item {
                 else if (tile.isActive)
                     tile.openStackRequested(tile.stackId, tile.stackName, tile)
                 else
-                    tile.activateStackRequested(tile.stackId)
+                    tile.activateStackRequested(tile.stackId, true)
             } else {
-                tile.activateRequested(tile.tabId)
+                tile.activateRequested(tile.tabId, true)
             }
             event.accepted = true
         }
@@ -318,7 +327,7 @@ Item {
             active: tile.isActive
             glowEnabled: RavelConfig.essentialGlow !== "none"
             hovered: tile.isHovered && !tile.suppressHoverHighlight
-            pressed: tileMouse.pressed
+            pressed: tile.pressVisual
             stackOpen: tile.stackOpen
             opacity: tile.isPeek ? 0.92 : 1.0
             fillA: tile.surfaceFill
@@ -380,14 +389,30 @@ Item {
             property real pressX: 0
             property real pressY: 0
             property bool dragging: false
+            property bool openedOnPress: false
 
             onPressed: function(mouse) {
                 tile.pressedForHoverCard()
+                openedOnPress = false
                 if (mouse.button !== Qt.LeftButton)
                     return
                 pressX = mouse.x
                 pressY = mouse.y
                 dragging = false
+                // RAV-53 item 2 (Q3): a plain press opens the tab now; it stays open if the press
+                // becomes a drag. Split tiles, modifier clicks and an active stack's picker act on
+                // release, as before.
+                if (!tile.openOnPress || mouse.modifiers !== Qt.NoModifier || tile.isSplit)
+                    return
+                if (tile.isStack) {
+                    if (!tile.stackOpen && !tile.isActive) {
+                        openedOnPress = true
+                        tile.activateStackRequested(tile.stackId, false)
+                    }
+                } else {
+                    openedOnPress = true
+                    tile.activateRequested(tile.tabId, false)
+                }
             }
 
             onPositionChanged: function(mouse) {
@@ -426,6 +451,7 @@ Item {
             onReleased: function(mouse) {
                 if (dragging) {
                     dragging = false
+                    openedOnPress = false
                     var gEnd = tile.mapToGlobal(mouse.x, mouse.y)
                     tile.dragEnded(gEnd.x, gEnd.y)
                     return
@@ -458,23 +484,32 @@ Item {
                 }
                 if (mouse.button !== Qt.LeftButton)
                     return
+                if (openedOnPress) {
+                    openedOnPress = false
+                    tile.focusPageRequested()
+                    return
+                }
+                // Releasing outside the tile cancels the click (the visual press springs back).
+                if (mouse.x < 0 || mouse.y < 0 || mouse.x > width || mouse.y > height)
+                    return
 
                 if (tile.isSplit) {
                     var lIdx = tile.paneIndexAtX(mouse.x)
-                    tile.activateRequested(Number(tile.splitPanes[lIdx].tabId))
+                    tile.activateRequested(Number(tile.splitPanes[lIdx].tabId), true)
                 } else if (tile.isStack) {
                     if (tile.stackOpen)
                         tile.closeStackRequested()
                     else if (tile.isActive)
                         tile.openStackRequested(tile.stackId, tile.stackName, tile)
                     else
-                        tile.activateStackRequested(tile.stackId)
+                        tile.activateStackRequested(tile.stackId, true)
                 } else {
-                    tile.activateRequested(tile.tabId)
+                    tile.activateRequested(tile.tabId, true)
                 }
             }
 
             onCanceled: {
+                openedOnPress = false
                 if (dragging) {
                     dragging = false
                     tile.dragEnded(-1, -1)

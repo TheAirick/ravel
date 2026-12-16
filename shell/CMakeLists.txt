@@ -245,6 +245,7 @@ set_source_files_properties(qml/CoreShortcuts.qml
 )
 
 foreach(_comp
+    ActiveRowPill.qml
     AnimatedCloseIcon.qml
     AnimatedCopyIcon.qml
     AnimatedDownloadIcon.qml
@@ -289,6 +290,7 @@ foreach(_comp
     PipWindow.qml
     PopoverCard.qml
     PopoverMenuRow.qml
+    PressSpring.qml
     PopoutGeometry.js
     PopoutTile.qml
     RavelToolTip.qml
@@ -592,6 +594,7 @@ qt_add_qml_module(ravel-shell
         qml/RavelToolTipStyle.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
+        qml/components/ActiveRowPill.qml
         qml/components/AnimatedCloseIcon.qml
         qml/components/AnimatedCopyIcon.qml
         qml/components/AnimatedDownloadIcon.qml
@@ -635,6 +638,7 @@ qt_add_qml_module(ravel-shell
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/PopoverMenuRow.qml
+        qml/components/PressSpring.qml
         qml/components/PopoutTile.qml
         qml/components/RavelToolTip.qml
         qml/components/RavelToolTipHost.qml
