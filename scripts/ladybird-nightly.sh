@@ -102,7 +102,7 @@ META_branch=$BRANCH; META_date=$DATE
 log() { echo "[ladybird-nightly $(date +%H:%M:%S)] $*" >&2; }
 note() { echo "$*" >> "$RUN/notes.txt"; }
 
-# One nightly at a time.
+# One nightly at a time (fd 8; the cloud steps get it closed, so a leftover child can't hold it).
 exec 8>"$STATE/nightly.lock"
 flock -n 8 || { echo "another ladybird-nightly is running" > "$RUN/infra.txt"; finish; return $?; }
 
@@ -194,7 +194,7 @@ for attr in ladybird-engine ravel ravel-tests; do
   log "cloud build .#$attr (waits for the shared lock)"
   start=$SECONDS
   # pipefail: the status is cloud-build.sh's when it fails.
-  out=$("$ROOT/scripts/cloud-build.sh" "$WT" "$attr" 2>"$RUN/build-$attr.log" | tail -n1)
+  out=$("$ROOT/scripts/cloud-build.sh" "$WT" "$attr" 2>"$RUN/build-$attr.log" 8>&- | tail -n1)
   rc=$?
   [ "$rc" = 0 ] && [ -z "$out" ] && rc=1
   printf '%s\t%s\t%s\t%s\n' "$attr" "$rc" $((SECONDS - start)) "$out" >> "$RUN/build.tsv"
@@ -234,7 +234,7 @@ if [ "$SKIP_TESTS" = 1 ]; then
   note "The cloud test was skipped (--skip-tests)."
 else
   log "full cloud test of the new pin"
-  (cd "$WT" && "$WT/scripts/cloud-test.sh" --worktree --out "$RUN/tests-new.md") > "$RUN/cloud-test-new.log" 2>&1
+  (cd "$WT" && "$WT/scripts/cloud-test.sh" --worktree --out "$RUN/tests-new.md") > "$RUN/cloud-test-new.log" 2>&1 8>&-
   echo $? > "$RUN/test_rc.txt"
   local cached="$STATE/baselines/${META_old_rev:0:12}-${BASE_SHA:0:12}.md"
   if [ -n "$BASELINE_TABLE" ]; then
@@ -249,7 +249,7 @@ else
   else
     log "full cloud test of the current pin (baseline)"
     (cd "$WT" && "$WT/scripts/cloud-test.sh" --rev "$BASE_SHA" --copy-back --out "$RUN/tests-base.md") \
-      > "$RUN/cloud-test-base.log" 2>&1
+      > "$RUN/cloud-test-base.log" 2>&1 8>&-
     local brc=$?
     # shellcheck disable=SC2034 # META_* are read by finish() as ${!name}
     if [ -s "$RUN/tests-base.md" ] && ! grep -q '^| nix build .* | FAIL ' "$RUN/tests-base.md"; then
