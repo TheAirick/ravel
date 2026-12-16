@@ -32,15 +32,23 @@ Ravel" (`[palette] enabled`, on by default). It is separate from local automatio
 
 Scripts go to `~/.local/share/ravel/launchers/` (`$XDG_DATA_HOME`). The dmenu-style launchers all
 share [`dmenu/ravel-dmenu`](dmenu/ravel-dmenu); each has a one-line wrapper. A desktop entry
-"Ravel Tabs" lets you open it from the launcher's own app list without setting up a key.
+"Ravel Tabs (Fuzzel)", "Ravel Tabs (Wofi)" and so on lets you open it from the launcher's own app
+list without setting up a key.
 
 ## Safe to connect and disconnect
 
 - Every file `connect` writes has a header line, `… Installed by: ravel launchers connect <name>
   [ravel:<hash>]`; the hash covers the rest of the file.
 - `connect` is idempotent. If a file is already there and isn't Ravel's untouched file (your own
-  file, a symlink, or Ravel's file you edited), it is first moved aside to
-  `<file>.before-ravel-<time>` (or `<file>.ravel-edited-<time>`). Nothing is overwritten unsaved.
+  file, or Ravel's file you edited), it is first moved aside to `<file>.before-ravel-<time>` (or
+  `<file>.ravel-edited-<time>`). Nothing is overwritten unsaved.
+- A file that is a symlink, or a folder Ravel can't write, is managed elsewhere (Home Manager,
+  stow). `connect` then changes nothing, exits with an error, and prints the file to add to your
+  own config (with the Home Manager line for it). Once your config holds exactly that file, `status`
+  shows the launcher as connected; `disconnect` never removes a link.
+- Folder names with spaces or quotes are quoted the way each file format needs. A folder whose name
+  a D-Bus service file can't hold (a quote or backslash, for KRunner) is refused with a plain
+  message.
 - `disconnect` removes only Ravel's own untouched files, keeps a file you edited as
   `<file>.ravel-edited-<time>`, never touches anything else, and puts back a file `connect` moved
   aside. The shared `ravel-dmenu` stays while another connected launcher uses it.
@@ -51,7 +59,8 @@ share [`dmenu/ravel-dmenu`](dmenu/ravel-dmenu); each has a one-line wrapper. A d
 
 The recipes show a plain message in the launcher instead of an empty list:
 "Ravel isn't running. Open Ravel, then search again." or "Launcher search is off in Ravel. …".
-`ravel palette list` exits 3 when Ravel isn't running and 4 when the switch is off.
+`ravel palette list` exits 3 when Ravel isn't running, 4 when the switch is off, and 5 when Ravel
+doesn't answer within 3 seconds ("Ravel didn't answer. It may be busy; try again in a moment.").
 
 Dmenu-style launchers and Rofi list the 200 most relevant items (Ravel's cap per request), then
 every Space and action; launchers that pass what you type to Ravel (Walker, KRunner, Ulauncher)

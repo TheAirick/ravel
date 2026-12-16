@@ -26,7 +26,8 @@ end
 
 local MESSAGES = {
   ["3"] = "Ravel isn't running. Open Ravel, then search again.",
-  ["4"] = "Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.",
+  ["4"] = 'Launcher search is off in Ravel. Turn on Settings > General > Command Palette > "Let your desktop launcher search Ravel".',
+  ["5"] = "Ravel didn't answer. It may be busy; try again in a moment.",
   ["127"] = "The ravel command wasn't found. Install Ravel or set RAVEL_BIN.",
 }
 

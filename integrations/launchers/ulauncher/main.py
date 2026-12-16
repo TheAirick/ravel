@@ -21,7 +21,8 @@ ICON = "images/icon.svg"
 ID_RE = re.compile(r"^[A-Za-z0-9_-]+:[A-Za-z0-9_.-]+$")
 MESSAGES = {
     3: "Ravel isn't running. Open Ravel, then search again.",
-    4: "Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.",
+    4: 'Launcher search is off in Ravel. Turn on Settings > General > Command Palette > "Let your desktop launcher search Ravel".',
+    5: "Ravel didn't answer. It may be busy; try again in a moment.",
 }
 
 
@@ -35,7 +36,7 @@ def palette_list(query):
     except FileNotFoundError:
         return [], "The ravel command wasn't found. Install Ravel or set RAVEL_BIN."
     except subprocess.TimeoutExpired:
-        return [], "Ravel didn't answer in time."
+        return [], "Ravel didn't answer. It may be busy; try again in a moment."
     if proc.returncode != 0:
         first = (proc.stderr.strip().splitlines() or [""])[0]
         if first.startswith("ravel error: "):

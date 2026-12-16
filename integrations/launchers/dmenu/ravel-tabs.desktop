@@ -1,7 +1,7 @@
 # Ravel launcher recipe (@LAUNCHER@). Installed by: ravel launchers connect @LAUNCHER@
 [Desktop Entry]
 Type=Application
-Name=Ravel Tabs
+Name=Ravel Tabs (@LAUNCHER_NAME@)
 GenericName=Search Ravel tabs with @LAUNCHER_NAME@
 Comment=Search and switch Ravel tabs, Spaces and actions
 Icon=ravel

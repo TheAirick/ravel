@@ -24,7 +24,8 @@ RAVEL = os.environ.get("RAVEL_BIN") or "ravel"
 ID_RE = re.compile(r"^[A-Za-z0-9_-]+:[A-Za-z0-9_.-]+$")
 MESSAGES = {
     3: "Ravel isn't running. Open Ravel, then search again.",
-    4: "Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.",
+    4: 'Launcher search is off in Ravel. Turn on Settings > General > Command Palette > "Let your desktop launcher search Ravel".',
+    5: "Ravel didn't answer. It may be busy; try again in a moment.",
 }
 IDLE_EXIT_MS = 10 * 60 * 1000  # D-Bus starts it again on the next search
 
@@ -41,7 +42,7 @@ def palette_list(query):
     except FileNotFoundError:
         return None, "The ravel command wasn't found. Install Ravel or set RAVEL_BIN."
     except subprocess.TimeoutExpired:
-        return None, "Ravel didn't answer in time."
+        return None, "Ravel didn't answer. It may be busy; try again in a moment."
     if proc.returncode != 0:
         first = (proc.stderr.strip().splitlines() or [""])[0].removeprefix("ravel error: ")
         return None, MESSAGES.get(proc.returncode, "Ravel couldn't list tabs: " + first[:160])

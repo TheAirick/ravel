@@ -7,8 +7,11 @@
 //! the user wrote or changed:
 //!
 //! - `connect` is idempotent: an identical file is left alone; Ravel's own older file is replaced;
-//!   anything else (the user's own file, or Ravel's file the user edited, or a symlink) is first
-//!   moved aside to `<file>.before-ravel-<time>` (or `<file>.ravel-edited-<time>`).
+//!   anything else (the user's own file, or Ravel's file the user edited) is first moved aside to
+//!   `<file>.before-ravel-<time>` (or `<file>.ravel-edited-<time>`).
+//! - A file that is a symlink, or a folder Ravel can't write, is managed elsewhere (Home Manager,
+//!   stow): `connect` refuses before writing anything and prints the file to add to the user's own
+//!   config instead. A link whose content is already exactly the recipe counts as connected.
 //! - `disconnect` removes exactly the files Ravel wrote and still recognises, keeps a file the user
 //!   edited as `<file>.ravel-edited-<time>`, never touches a file Ravel didn't write, and puts back
 //!   the user's file that `connect` moved aside.
@@ -113,7 +116,7 @@ const DMENU_SHARED: RecipeFile = RecipeFile {
 // `~/.local/share/ravel` is Ravel's own data directory: removed only if it is empty.
 const OWN_LAUNCHERS_DIR: &[(Base, &str)] = &[(Base::Data, LAUNCHERS_DIR), (Base::Data, "ravel")];
 
-const DMENU_HOW: &str = "Bind @LAUNCHERS_DIR@/ravel-@LAUNCHER@ to a key in your compositor, or pick \"Ravel Tabs\" in @LAUNCHER_NAME@'s app list.";
+const DMENU_HOW: &str = "Bind @LAUNCHERS_DIR@/ravel-@LAUNCHER@ to a key in your compositor, or pick \"Ravel Tabs (@LAUNCHER_NAME@)\" in @LAUNCHER_NAME@'s app list.";
 
 macro_rules! dmenu_recipe {
     ($id:literal, $name:literal, $bin:literal, $src:expr, $how:literal) => {
@@ -291,6 +294,14 @@ pub enum LaunchersError {
     },
     #[error("{0} is a directory, not a file; leaving it alone")]
     NotAFile(PathBuf),
+    /// A target is a symlink or sits in a folder Ravel can't write (Home Manager, stow). Nothing
+    /// was written; the message says what to add to the user's own config.
+    #[error("{0}")]
+    ManagedElsewhere(String),
+    /// The data folder's path can't be written into a recipe safely (control characters, not
+    /// UTF-8, or a quote a D-Bus service file can't hold).
+    #[error("{0}")]
+    UnusualPath(String),
 }
 
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> LaunchersError + '_ {
@@ -412,8 +423,11 @@ pub enum FileState {
     Outdated,
     /// Ravel's file that someone changed since.
     Edited,
-    /// Not written by Ravel (or a symlink, or not readable as text).
+    /// Not written by Ravel (or not readable as text).
     NotRavels,
+    /// A symlink (Home Manager, stow) that doesn't hold exactly the current recipe: Ravel never
+    /// replaces or removes it.
+    ManagedElsewhere,
 }
 
 fn classify(path: &Path, desired: &str) -> Result<FileState, LaunchersError> {
@@ -424,6 +438,13 @@ fn classify(path: &Path, desired: &str) -> Result<FileState, LaunchersError> {
     };
     if meta.is_dir() {
         return Err(LaunchersError::NotAFile(path.to_path_buf()));
+    }
+    if meta.file_type().is_symlink() {
+        // Read through the link only to see whether it already holds the recipe.
+        return Ok(match fs::read(path) {
+            Ok(bytes) if bytes == desired.as_bytes() => FileState::Current,
+            _ => FileState::ManagedElsewhere,
+        });
     }
     if !meta.is_file() {
         return Ok(FileState::NotRavels);
@@ -482,11 +503,106 @@ pub fn launcher_ids() -> Vec<&'static str> {
     RECIPES.iter().map(|r| r.id).collect()
 }
 
-fn fill(template: &str, recipe: &Recipe, dirs: &LauncherDirs) -> String {
+/// How `@LAUNCHERS_DIR@` is written into a file, so a folder with spaces or quotes still works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathFormat {
+    /// Plain text (messages, comments).
+    Plain,
+    /// Inside a double-quoted argument of a Desktop Entry `Exec=` key.
+    DesktopExec,
+    /// A D-Bus service file's `Exec=` (split like a shell command line, no escapes).
+    DbusExec,
+}
+
+impl PathFormat {
+    fn of(rel: &str) -> Self {
+        if rel.ends_with(".desktop") {
+            Self::DesktopExec
+        } else if rel.ends_with(".service") {
+            Self::DbusExec
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+/// Characters that need no quoting in a shell word or an `Exec=` line.
+fn plain_path(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-+,:@".contains(&b))
+}
+
+/// A POSIX shell word: as is when plain, else single-quoted.
+fn sh_quote(s: &str) -> String {
+    if !s.is_empty() && plain_path(s) {
+        return s.to_owned();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Escapes text for a double-quoted Desktop Entry `Exec` argument: the quoting rule (`"`, `` ` ``,
+/// `$` and `\` get a backslash), then the string rule (every backslash doubled), and `%%` for `%`.
+fn desktop_exec_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' | '`' | '$' => {
+                out.push_str("\\\\");
+                out.push(c);
+            }
+            '\\' => out.push_str("\\\\\\\\"),
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn fill_as(template: &str, recipe: &Recipe, dirs: &LauncherDirs, format: PathFormat) -> String {
+    let dir = dirs.launchers_dir().to_string_lossy().into_owned();
+    let in_place = match format {
+        PathFormat::Plain => dir.clone(),
+        PathFormat::DesktopExec => desktop_exec_escape(&dir),
+        PathFormat::DbusExec => sh_quote(&dir),
+    };
     template
-        .replace("@LAUNCHERS_DIR@", &dirs.launchers_dir().to_string_lossy())
+        .replace("@LAUNCHERS_DIR_SH@", &sh_quote(&dir))
+        .replace("@LAUNCHERS_DIR@", &in_place)
         .replace("@LAUNCHER_NAME@", recipe.name)
         .replace("@LAUNCHER@", recipe.id)
+}
+
+fn fill(template: &str, recipe: &Recipe, dirs: &LauncherDirs) -> String {
+    fill_as(template, recipe, dirs, PathFormat::Plain)
+}
+
+/// Refuses a data folder whose path can't be written into this recipe's files safely.
+fn check_launchers_dir(recipe: &Recipe, dirs: &LauncherDirs) -> Result<(), LaunchersError> {
+    let dir = dirs.launchers_dir();
+    let Some(text) = dir.to_str() else {
+        return Err(LaunchersError::UnusualPath(format!(
+            "Ravel can't connect {}: the folder {} has a name that isn't valid UTF-8, so the recipe can't point at it. Set XDG_DATA_HOME to a folder with a plain name, then connect again.",
+            recipe.name,
+            dir.display()
+        )));
+    };
+    if text.chars().any(char::is_control) {
+        return Err(LaunchersError::UnusualPath(format!(
+            "Ravel can't connect {}: the folder {} has a line break or another control character in its name. Set XDG_DATA_HOME to a folder with a plain name, then connect again.",
+            recipe.name,
+            text.escape_debug()
+        )));
+    }
+    let uses_dbus_exec = recipe.files.iter().any(|f| {
+        PathFormat::of(f.rel) == PathFormat::DbusExec && f.source.contains("@LAUNCHERS_DIR@")
+    });
+    if uses_dbus_exec && (text.contains('\'') || text.contains('\\')) {
+        return Err(LaunchersError::UnusualPath(format!(
+            "Ravel can't connect {}: the folder {text} has a quote or a backslash in its name, which a D-Bus service file can't hold. Set XDG_DATA_HOME to a folder without one, then connect again.",
+            recipe.name
+        )));
+    }
+    Ok(())
 }
 
 fn target(file: &RecipeFile, dirs: &LauncherDirs) -> PathBuf {
@@ -494,7 +610,12 @@ fn target(file: &RecipeFile, dirs: &LauncherDirs) -> PathBuf {
 }
 
 fn desired(file: &RecipeFile, recipe: &Recipe, dirs: &LauncherDirs) -> String {
-    stamp(&fill(file.source, recipe, dirs))
+    stamp(&fill_as(
+        file.source,
+        recipe,
+        dirs,
+        PathFormat::of(file.rel),
+    ))
 }
 
 fn installed(recipe: &Recipe, dirs: &LauncherDirs) -> Option<String> {
@@ -588,17 +709,17 @@ fn hookup_of(states: &[(bool, FileState)]) -> Hookup {
         .filter(|(shared, _)| !shared)
         .map(|(_, s)| *s)
         .collect();
-    if own
-        .iter()
-        .all(|s| matches!(s, FileState::Missing | FileState::NotRavels))
-    {
+    let foreign = |s: &FileState| {
+        matches!(
+            s,
+            FileState::Missing | FileState::NotRavels | FileState::ManagedElsewhere
+        )
+    };
+    if own.iter().all(foreign) {
         return Hookup::NotConnected;
     }
     let all: Vec<FileState> = states.iter().map(|(_, s)| *s).collect();
-    if all
-        .iter()
-        .any(|s| matches!(s, FileState::Missing | FileState::NotRavels))
-    {
+    if all.iter().any(foreign) {
         return Hookup::Partial;
     }
     if all.contains(&FileState::Edited) {
@@ -693,9 +814,21 @@ fn move_aside(path: &Path, kind: &str) -> Result<PathBuf, LaunchersError> {
 fn write_atomic(path: &Path, content: &str, executable: bool) -> Result<(), LaunchersError> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(io_err(parent))?;
-    let tmp = with_suffix(path, &format!(".ravel-tmp-{}", std::process::id()));
+    // A fresh file that nobody else owns: never opened through a symlink or over a stray file.
+    let mut n = 0;
+    let (tmp, mut f) = loop {
+        let tmp = with_suffix(path, &format!(".ravel-tmp-{}-{n}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+            Err(err) => return Err(io_err(path)(err)),
+        }
+    };
     let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
         #[cfg(unix)]
@@ -734,15 +867,134 @@ fn newest_before_backup(path: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// The folder a write to `path` would fail in, if it can't be written: the nearest existing
+/// ancestor of `path`, when it lives in the Nix store, has no write bits, or refuses a test file.
+fn unwritable_dir(path: &Path) -> Option<PathBuf> {
+    let mut dir = path.parent()?;
+    let meta = loop {
+        match fs::metadata(dir) {
+            Ok(meta) => break meta,
+            Err(_) => dir = dir.parent()?,
+        }
+    };
+    if !meta.is_dir() {
+        return None; // the write reports it
+    }
+    let in_store = fs::canonicalize(dir).is_ok_and(|c| c.starts_with("/nix/store"));
+    if in_store || meta.permissions().readonly() {
+        return Some(dir.to_path_buf());
+    }
+    let probe = dir.join(format!(".ravel-write-check-{}", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            None
+        }
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            Some(dir.to_path_buf())
+        }
+        Err(_) => None,
+    }
+}
+
+/// The refusal for files managed elsewhere: what is in the way, and the files to add to the
+/// user's own config instead (Home Manager or a stow package).
+fn managed_elsewhere_message(
+    recipe: &Recipe,
+    dirs: &LauncherDirs,
+    blocked: &[(&RecipeFile, PathBuf, String, String)],
+) -> String {
+    let mut out = format!(
+        "Ravel didn't connect {} and changed nothing: {} managed elsewhere (Home Manager, stow or another dotfiles tool).\n",
+        recipe.name,
+        if blocked.len() == 1 { "this file is" } else { "these files are" }
+    );
+    for (_, _, _, why) in blocked {
+        out.push_str(&format!("  {why}\n"));
+    }
+    out.push_str(&format!(
+        "Ravel won't replace a linked file or write into a read-only folder. Add the recipe to your own config instead, then run \"ravel launchers connect {}\" again to set up the rest:\n",
+        recipe.id
+    ));
+    for (file, path, want, _) in blocked {
+        let fname = Path::new(file.rel)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.rel.to_owned());
+        let hm_key = match file.base {
+            Base::Config => "xdg.configFile",
+            Base::Data => "xdg.dataFile",
+        };
+        let under_home = path
+            .strip_prefix(&dirs.home)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| path.display().to_string());
+        let hm = if file.executable {
+            format!(
+                "{hm_key}.\"{}\" = {{ source = ./{fname}; executable = true; }};",
+                file.rel
+            )
+        } else {
+            format!("{hm_key}.\"{}\".source = ./{fname};", file.rel)
+        };
+        out.push_str(&format!(
+            "\n{}\n  Home Manager: {hm}\n  stow or a dotfiles repo: put it at {under_home} in your package{}.\nSave this as {fname}:\n----- 8< ----- {fname} -----\n{}{}----- >8 ----- end of {fname} -----\n",
+            dirs.pretty(path),
+            if file.executable { " and make it executable" } else { "" },
+            want,
+            if want.ends_with('\n') { "" } else { "\n" },
+        ));
+    }
+    out.push_str(&format!(
+        "\nOr remove the link (or make the folder writable) and run \"ravel launchers connect {}\" again.",
+        recipe.id
+    ));
+    out
+}
+
 /// `ravel launchers connect <name>`.
 pub fn connect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, LaunchersError> {
     let recipe = find_recipe(name)?;
-    let mut changed = false;
-    let mut files = Vec::new();
+    check_launchers_dir(recipe, dirs)?;
+    // Look at every file before writing any, so a refusal leaves nothing half done.
+    let mut plan = Vec::new();
+    let mut blocked = Vec::new();
     for file in recipe.files {
         let path = target(file, dirs);
         let want = desired(file, recipe, dirs);
         let state = classify(&path, &want)?;
+        let why = match state {
+            FileState::Current => None,
+            FileState::ManagedElsewhere => Some(match fs::read_link(&path) {
+                Ok(to) => format!("{} is a link to {}", dirs.pretty(&path), to.display()),
+                Err(_) => format!("{} is a link", dirs.pretty(&path)),
+            }),
+            _ => unwritable_dir(&path)
+                .map(|dir| format!("{} can't be written (read-only)", dirs.pretty(&dir))),
+        };
+        if let Some(why) = why {
+            blocked.push((file, path.clone(), want.clone(), why));
+        }
+        plan.push((file, path, want, state));
+    }
+    if !blocked.is_empty() {
+        return Err(LaunchersError::ManagedElsewhere(managed_elsewhere_message(
+            recipe, dirs, &blocked,
+        )));
+    }
+    let mut changed = false;
+    let mut files = Vec::new();
+    let mut link_notes = Vec::new();
+    for (file, path, want, state) in plan {
         let mut backup = None;
         let action = match state {
             FileState::Current => "unchanged",
@@ -761,12 +1013,27 @@ pub fn connect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Launch
                     BACKUP_BEFORE
                 };
                 let moved = move_aside(&path, kind)?;
+                if let Err(err) = write_atomic(&path, &want, file.executable) {
+                    // Put the user's file back where it was.
+                    let _ = fs::rename(&moved, &path);
+                    return Err(err);
+                }
                 backup = Some(moved.to_string_lossy().into_owned());
-                write_atomic(&path, &want, file.executable)?;
                 "written"
             }
+            FileState::ManagedElsewhere => unreachable!("refused above"),
         };
         changed |= action != "unchanged";
+        if action != "unchanged" {
+            if let Some((link, to)) = linked_folder(&path, dirs) {
+                link_notes.push(format!(
+                    "{} went into {} ({} is a link there, perhaps your dotfiles or stow repo).",
+                    dirs.pretty(&path),
+                    to.display(),
+                    dirs.pretty(&link)
+                ));
+            }
+        }
         files.push(FileReport {
             path: path.to_string_lossy().into_owned(),
             state: classify(&path, &want)?,
@@ -778,7 +1045,23 @@ pub fn connect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Launch
     let mut report = report_for(recipe, dirs)?;
     report.files = files;
     report.changed = Some(changed);
+    report.notes.extend(link_notes);
     Ok(report)
+}
+
+/// The first folder between HOME and `path` that is a symlink (a stow-folded or dotfiles folder),
+/// and the real folder the file ended up in.
+fn linked_folder(path: &Path, dirs: &LauncherDirs) -> Option<(PathBuf, PathBuf)> {
+    let parent = path.parent()?;
+    let rel = parent.strip_prefix(&dirs.home).ok()?;
+    let mut at = dirs.home.clone();
+    for part in rel.components() {
+        at.push(part);
+        if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Some((at, fs::canonicalize(parent).ok()?));
+        }
+    }
+    None
 }
 
 /// True when another connected recipe still uses this shared file.
@@ -803,11 +1086,14 @@ pub fn disconnect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Lau
         let path = target(file, dirs);
         let want = desired(file, recipe, dirs);
         let state = classify(&path, &want)?;
+        let is_link = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
         let mut backup = None;
         let mut restored_from = None;
         let mut action = match state {
             FileState::Missing => "nothing",
-            FileState::NotRavels => "kept",
+            // A link belongs to whatever made it (Home Manager, stow), even when it holds the recipe.
+            _ if is_link => "kept",
+            FileState::NotRavels | FileState::ManagedElsewhere => "kept",
             _ if file.shared && shared_still_used(file, recipe, dirs) => "still_used",
             FileState::Current | FileState::Outdated => {
                 fs::remove_file(&path).map_err(io_err(&path))?;
@@ -898,6 +1184,7 @@ fn state_label(state: FileState) -> &'static str {
         FileState::Outdated => "Ravel's, older recipe",
         FileState::Edited => "Ravel's, changed by you",
         FileState::NotRavels => "not Ravel's",
+        FileState::ManagedElsewhere => "a link, managed elsewhere",
     }
 }
 
@@ -921,6 +1208,12 @@ pub fn format_change(report: &LauncherReport, dirs: &LauncherDirs, connecting: b
             "removed" => format!("  removed    {path}"),
             "restored" => format!("  removed    {path}, and put your earlier file back"),
             "moved_aside" => format!("  moved      {path} aside (you had changed it)"),
+            "kept"
+                if f.state == FileState::ManagedElsewhere
+                    || fs::symlink_metadata(&f.path).is_ok_and(|m| m.file_type().is_symlink()) =>
+            {
+                format!("  kept       {path} (a link, managed elsewhere)")
+            }
             "kept" => format!("  kept       {path} (not written by Ravel)"),
             "still_used" => format!("  kept       {path} (another connected launcher uses it)"),
             _ => continue,
@@ -1211,9 +1504,13 @@ mod tests {
         assert!(fs::read_to_string(&svc).unwrap().contains("/opt/mine"));
     }
 
+    fn is_link(p: &Path) -> bool {
+        fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_symlinked_config_is_moved_aside_not_followed() {
+    fn a_symlinked_config_is_refused_and_left_alone() {
         let tmp = tempfile::tempdir().unwrap();
         let d = dirs(tmp.path());
         let real = tmp.path().join("dotfiles-ravel.lua");
@@ -1221,15 +1518,341 @@ mod tests {
         let menu = d.config_home.join("elephant/menus/ravel.lua");
         fs::create_dir_all(menu.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&real, &menu).unwrap();
+        let before = snapshot(tmp.path());
+
+        let err = connect("walker", &d).expect_err("a link is managed elsewhere");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, LaunchersError::ManagedElsewhere(_)),
+            "{err:?}"
+        );
+        assert!(msg.contains("changed nothing"), "{msg}");
+        assert!(msg.contains("Home Manager"), "{msg}");
+        assert!(
+            msg.contains(&format!("is a link to {}", real.display())),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("xdg.configFile.\"elephant/menus/ravel.lua\".source = ./ravel.lua;"),
+            "{msg}"
+        );
+        // The snippet is exactly what connect would write.
+        let want = desired(&RECIPES[0].files[0], &RECIPES[0], &d);
+        assert!(msg.contains(&want), "{msg}");
+        // Nothing moved, written or followed.
+        assert!(is_link(&menu));
+        assert_eq!(fs::read_link(&menu).unwrap(), real);
+        assert_eq!(snapshot(tmp.path()), before);
+        assert_eq!(
+            report_for(&RECIPES[0], &d).unwrap().files[0].state,
+            FileState::ManagedElsewhere
+        );
+
+        // Disconnect keeps the link too.
+        let gone = disconnect("walker", &d).unwrap();
+        assert_eq!(gone.changed, Some(false));
+        assert_eq!(gone.files[0].action.as_deref(), Some("kept"));
+        assert!(format_change(&gone, &d, false).contains("a link, managed elsewhere"));
+        assert!(is_link(&menu));
+
+        // Once the user's own config holds the recipe (the snippet), the launcher counts as
+        // connected, connect has nothing to do, and disconnect still leaves the link alone.
+        fs::write(&real, &want).unwrap();
         let report = connect("walker", &d).unwrap();
-        assert!(report.files[0].backup.is_some());
-        assert_eq!(fs::read_to_string(&real).unwrap(), "-- managed elsewhere\n");
-        disconnect("walker", &d).unwrap();
-        assert!(fs::symlink_metadata(&menu)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(fs::read_to_string(&menu).unwrap(), "-- managed elsewhere\n");
+        assert_eq!(report.changed, Some(false));
+        assert_eq!(report.hookup, Hookup::Connected);
+        assert_eq!(report.files[0].action.as_deref(), Some("unchanged"));
+        let gone = disconnect("walker", &d).unwrap();
+        assert_eq!(gone.files[0].action.as_deref(), Some("kept"));
+        assert!(is_link(&menu));
+        assert_eq!(fs::read_to_string(&real).unwrap(), want);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_linked_file_stops_the_whole_recipe_before_anything_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        // Home Manager owns the shared dmenu script (a dangling link after a store GC, even).
+        let shared = d.data_home.join("ravel/launchers/ravel-dmenu");
+        fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/nix/store/gone-ravel-dmenu", &shared).unwrap();
+        let before = snapshot(tmp.path());
+        let err = connect("fuzzel", &d).expect_err("refused");
+        let msg = err.to_string();
+        assert!(msg.contains("xdg.dataFile.\"ravel/launchers/ravel-dmenu\" = { source = ./ravel-dmenu; executable = true; };"), "{msg}");
+        assert!(msg.contains("make it executable"), "{msg}");
+        // Neither ravel-fuzzel nor the .desktop entry was written.
+        assert_eq!(snapshot(tmp.path()), before);
+        assert!(!d.data_home.join("applications").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_folder_is_refused_as_managed_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let menus = d.config_home.join("elephant/menus");
+        fs::create_dir_all(&menus).unwrap();
+        fs::set_permissions(&menus, fs::Permissions::from_mode(0o555)).unwrap();
+        let err = connect("walker", &d).expect_err("read-only folder");
+        fs::set_permissions(&menus, fs::Permissions::from_mode(0o755)).unwrap();
+        let msg = err.to_string();
+        assert!(
+            matches!(err, LaunchersError::ManagedElsewhere(_)),
+            "{err:?}"
+        );
+        assert!(
+            msg.contains("~/.config/elephant/menus can't be written (read-only)"),
+            "{msg}"
+        );
+        assert!(msg.contains("managed elsewhere"), "{msg}");
+        assert_eq!(fs::read_dir(&menus).unwrap().count(), 0);
+
+        // A missing folder under a read-only one is found too (nearest existing folder).
+        let cfg = d.config_home.clone();
+        fs::remove_dir_all(cfg.join("elephant")).unwrap();
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o555)).unwrap();
+        let err = connect("walker", &d).expect_err("read-only parent");
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            err.to_string().contains("~/.config can't be written"),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_writable_linked_folder_gets_the_file_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let repo = tmp.path().join("dotfiles/elephant/.config/elephant");
+        fs::create_dir_all(repo.join("menus")).unwrap();
+        fs::create_dir_all(&d.config_home).unwrap();
+        std::os::unix::fs::symlink(&repo, d.config_home.join("elephant")).unwrap();
+        let report = connect("walker", &d).unwrap();
+        assert_eq!(report.changed, Some(true));
+        assert!(repo.join("menus/ravel.lua").is_file());
+        let text = format_change(&report, &d, true);
+        assert!(
+            text.contains("~/.config/elephant is a link there"),
+            "{text}"
+        );
+        // Nothing to say when nothing was written.
+        let again = connect("walker", &d).unwrap();
+        assert!(!format_change(&again, &d, true).contains("is a link there"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stray_temp_file_or_link_is_never_written_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let menu = d.config_home.join("elephant/menus/ravel.lua");
+        fs::create_dir_all(menu.parent().unwrap()).unwrap();
+        let victim = tmp.path().join("victim");
+        fs::write(&victim, "keep me\n").unwrap();
+        let stray = with_suffix(&menu, &format!(".ravel-tmp-{}-0", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &stray).unwrap();
+        connect("walker", &d).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me\n");
+        assert!(is_link(&stray));
+        assert_eq!(
+            classify(&menu, &desired(&RECIPES[0].files[0], &RECIPES[0], &d)).unwrap(),
+            FileState::Current
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unusual_folder_names_are_quoted_for_each_file_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let odd = tmp
+            .path()
+            .join("my \"data\" $HOME `x` 50% back\\slash it's");
+        let mut d = dirs(tmp.path());
+        d.data_home = odd.clone();
+        let dir = d.launchers_dir().to_string_lossy().into_owned();
+
+        // Desktop Entry Exec: quoting rule, then string rule, then %%.
+        connect("fuzzel", &d).unwrap();
+        let desktop =
+            fs::read_to_string(odd.join("applications/ravel-tabs-fuzzel.desktop")).unwrap();
+        let exec = desktop.lines().find(|l| l.starts_with("Exec=")).unwrap();
+        let mut want = String::from("Exec=\"");
+        for c in dir.chars() {
+            match c {
+                '"' | '`' | '$' => {
+                    want.push_str(r"\\");
+                    want.push(c);
+                }
+                '\\' => want.push_str(r"\\\\"),
+                '%' => want.push_str("%%"),
+                _ => want.push(c),
+            }
+        }
+        want.push_str("/ravel-fuzzel\"");
+        assert_eq!(exec, want);
+        assert!(desktop.contains("Name=Ravel Tabs (Fuzzel)\n"), "{desktop}");
+
+        // Vicinae's script command: a shell word the shell turns back into the exact path.
+        connect("vicinae", &d).unwrap();
+        let script = fs::read_to_string(odd.join("vicinae/scripts/ravel-tabs.sh")).unwrap();
+        let line = script.lines().find(|l| l.starts_with("script=")).unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{line}\nprintf '%s' \"$script\""))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("{dir}/ravel-vicinae")
+        );
+
+        // D-Bus service files can't hold a quote or backslash: refused, nothing written.
+        let before = snapshot(tmp.path());
+        let err = connect("krunner", &d).expect_err("quote in the folder name");
+        assert!(matches!(err, LaunchersError::UnusualPath(_)), "{err:?}");
+        assert!(err.to_string().contains("D-Bus service file"), "{err}");
+        assert_eq!(snapshot(tmp.path()), before);
+
+        // A folder with spaces works there: single-quoted.
+        let spaced = tmp.path().join("my data");
+        d.data_home = spaced.clone();
+        connect("krunner", &d).unwrap();
+        let svc =
+            fs::read_to_string(spaced.join("dbus-1/services/org.ravelbrowser.krunner.service"))
+                .unwrap();
+        assert!(
+            svc.contains(&format!(
+                "Exec='{}/ravel/launchers'/ravel-krunner\n",
+                spaced.display()
+            )),
+            "{svc}"
+        );
+
+        // A plain folder is written as is.
+        let plain = tmp.path().join("plain");
+        d.data_home = plain.clone();
+        connect("krunner", &d).unwrap();
+        let svc =
+            fs::read_to_string(plain.join("dbus-1/services/org.ravelbrowser.krunner.service"))
+                .unwrap();
+        assert!(
+            svc.contains(&format!(
+                "Exec={}/ravel/launchers/ravel-krunner\n",
+                plain.display()
+            )),
+            "{svc}"
+        );
+
+        // A line break in the folder name is refused for every launcher.
+        d.data_home = tmp.path().join("two\nlines");
+        let err = connect("fuzzel", &d).expect_err("control character");
+        assert!(matches!(err, LaunchersError::UnusualPath(_)), "{err:?}");
+        assert!(!tmp.path().join("two\nlines").exists());
+    }
+
+    /// Runs the shared dmenu script with a fake `ravel` and a fake launcher that "picks" `pick`.
+    /// Returns (lines the launcher was shown, ids passed to `palette exec`).
+    #[cfg(unix)]
+    fn run_dmenu(root: &Path, list: &str, pick: &str) -> (Vec<String>, Vec<String>) {
+        let script = root.join("ravel-dmenu");
+        if !script.exists() {
+            fs::write(&script, SRC_DMENU).unwrap();
+            fs::write(
+                root.join("fake-ravel"),
+                "#!/bin/sh\ncase \"$*\" in\n  *'--kind spaces'*) printf 'space:1\\tspace  Work\\n' ;;\n  *'--kind actions'*) printf 'action:new-tab\\taction  New tab\\n' ;;\n  'palette list'*) cat \"$FAKE_LIST\" ;;\n  'palette exec -- '*) printf '%s\\n' \"$4\" >>\"$FAKE_EXEC\" ;;\n  *) exit 9 ;;\nesac\n",
+            )
+            .unwrap();
+            fs::write(
+                root.join("fake-launcher"),
+                "#!/bin/sh\ncat >\"$FAKE_SHOWN\"\nprintf '%s' \"$FAKE_PICK\"\n",
+            )
+            .unwrap();
+            for f in ["ravel-dmenu", "fake-ravel", "fake-launcher"] {
+                fs::set_permissions(root.join(f), fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        fs::write(root.join("list"), list).unwrap();
+        let _ = fs::remove_file(root.join("exec"));
+        let status = std::process::Command::new("sh")
+            .arg(&script)
+            .arg(root.join("fake-launcher"))
+            .current_dir(root)
+            .env("RAVEL_BIN", root.join("fake-ravel"))
+            .env("TMPDIR", root)
+            .env("FAKE_LIST", root.join("list"))
+            .env("FAKE_EXEC", root.join("exec"))
+            .env("FAKE_SHOWN", root.join("shown"))
+            .env("FAKE_PICK", pick)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let read = |name: &str| -> Vec<String> {
+            fs::read_to_string(root.join(name))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        };
+        (read("shown"), read("exec"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_dmenu_script_maps_every_shown_line_to_exactly_one_item() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let list = [
+            "tab:1\ttab  Docs — a.example",
+            "tab:2\ttab  Docs — a.example",
+            "tab:3\ttab  Docs — a.example (2)",
+            "tab:4\ttab  Docs — a.example",
+            "tab:5\ttab  X",
+            "tab:6\ttab  Xtab  X",
+            "tab:7\ttab  $(touch pwned) `touch pwned2` \"q\" 'q' <b>bold</b> &amp; | ; \\n",
+            "space:1\tspace  Work",
+        ]
+        .join("\n")
+            + "\n";
+        let (shown, exec) = run_dmenu(root, &list, "");
+        assert!(exec.is_empty(), "nothing picked, nothing run: {exec:?}");
+        // Every row once (space:1 also comes from --kind spaces), every line different.
+        assert_eq!(shown.len(), 9, "{shown:?}");
+        let mut uniq = shown.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), shown.len(), "{shown:?}");
+        assert!(
+            shown.contains(&"tab  Docs — a.example (2) (2)".to_owned()),
+            "{shown:?}"
+        );
+
+        // Picking each shown line runs exactly that line's item: one to one.
+        let mut ids = Vec::new();
+        for line in &shown {
+            let (_, exec) = run_dmenu(root, &list, line);
+            assert_eq!(exec.len(), 1, "{line}: {exec:?}");
+            ids.push(exec[0].clone());
+        }
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), shown.len(), "{ids:?}");
+        let tab6 = shown.iter().position(|l| l == "tab  Xtab  X").unwrap();
+        assert_eq!(ids[tab6], "tab:6", "an exact match wins over a doubled one");
+
+        // Anyrun 26.10 prints the choice twice with no newline: still that item.
+        let (_, exec) = run_dmenu(root, &list, "space  Workspace  Work");
+        assert_eq!(exec, ["space:1"]);
+        let (_, exec) = run_dmenu(root, &list, "tab  X");
+        assert_eq!(exec, ["tab:5"]);
+        // Text the launcher made up runs nothing.
+        let (_, exec) = run_dmenu(root, &list, "tab  Nope");
+        assert!(exec.is_empty(), "{exec:?}");
+        // Nothing in a title is ever run.
+        assert!(!root.join("pwned").exists() && !root.join("pwned2").exists());
     }
 
     #[test]

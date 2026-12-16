@@ -15,6 +15,12 @@ if [ -z "${ROFI_RETV:-}" ]; then
     shift
     exec "$(dirname "$0")/ravel-dmenu" rofi -dmenu -i -p Ravel "$@"
   fi
+  case $0 in
+    *[!A-Za-z0-9._/+-]*)
+      # Rofi splits -modi at commas and colons and re-parses the script path with its own quoting,
+      # so a path with spaces or other symbols can't be named there: use the dmenu mode instead.
+      exec "$(dirname "$0")/ravel-dmenu" rofi -dmenu -i -p Ravel "$@" ;;
+  esac
   exec rofi -show ravel -modi "ravel:$0" "$@"
 fi
 
@@ -30,7 +36,8 @@ case $ROFI_RETV in
     case $rc in
       0) ;;
       3) printf "\000message\037Ravel isn't running. Open Ravel, then search again.\n"; exit 0 ;;
-      4) printf '\000message\037Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.\n'; exit 0 ;;
+      4) printf '\000message\037Launcher search is off in Ravel. Turn on Settings > General > Command Palette > "Let your desktop launcher search Ravel".\n'; exit 0 ;;
+      5) printf "\000message\037Ravel didn't answer. It may be busy; try again in a moment.\n"; exit 0 ;;
       127) printf "\000message\037The ravel command wasn't found. Install Ravel or set RAVEL_BIN.\n"; exit 0 ;;
       *) printf "\000message\037Ravel couldn't list tabs: %s\n" "$err"; exit 0 ;;
     esac
