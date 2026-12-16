@@ -788,6 +788,60 @@ void testSelfWriteIgnoredAndExternalEditAndInvalidRecovery()
         QStringLiteral("after file fixed, pending edit flushes to disk"));
 }
 
+// RAV-57 M1: a config that breaks (invalid, garbage, unreadable) while Ravel runs keeps the last
+// good looks but turns automation off, as the CLI and raveld see it; it comes back once fixed.
+void testBrokenConfigFailsClosedForAutomation()
+{
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    QByteArray const good = "[theme]\nmode = \"light\"\n[sidebar]\nside = \"right\"\n"
+                            "[automation]\nenabled = true\ndefault_trust = \"full-control\"\n"
+                            "[automation.spaces.bank]\nlogins = \"sandboxed\"\n";
+    expect(writeTextFile(cfgPath, good), QStringLiteral("M1: seed config with automation on"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, /*watchFiles=*/true);
+    expect(cfg.automationEnabled(), QStringLiteral("M1: automation starts on"));
+
+    struct Broken {
+        char const* label;
+        std::function<void()> breakIt;
+    };
+    Broken const cases[] = {
+        { "invalid TOML", [&]() { writeTextFile(cfgPath, "[automation\nenabled = true\n"); } },
+        { "binary garbage", [&]() { writeTextFile(cfgPath, QByteArray("\x00\xff\xfe garbage \x01", 14)); } },
+        { "duplicate key", [&]() { writeTextFile(cfgPath, "[automation]\nenabled = false\nenabled = true\n"); } },
+        { "unreadable", [&]() { ::chmod(QFile::encodeName(cfgPath).constData(), 0); } },
+    };
+    for (Broken const& c : cases) {
+        QString const label = QString::fromUtf8(c.label);
+        c.breakIt();
+        cfg.reload();
+        expect(!cfg.automationEnabled(), QStringLiteral("M1 (%1): automation fails closed").arg(label));
+        expect(cfg.themeMode() == QStringLiteral("light") && cfg.sidebarSide() == QStringLiteral("right"),
+            QStringLiteral("M1 (%1): the last good looks are kept").arg(label));
+        auto const bank = cfg.rawSpaceAutomationPolicy(QStringLiteral("bank"));
+        expect(bank && bank->logins == QStringLiteral("sandboxed"),
+            QStringLiteral("M1 (%1): Sandboxed logins stay sandboxed").arg(label));
+        cfg.setAutomationEnabled(true);
+        expect(!cfg.automationEnabled(), QStringLiteral("M1 (%1): Settings can't switch automation on while the file is broken").arg(label));
+
+        ::chmod(QFile::encodeName(cfgPath).constData(), 0600);
+        expect(writeTextFile(cfgPath, good), QStringLiteral("M1 (%1): fix the file").arg(label));
+        cfg.reload();
+        expect(cfg.automationEnabled(), QStringLiteral("M1 (%1): automation comes back once the file is fixed").arg(label));
+    }
+
+    // Only theme.toml breaks: config.toml read fine, so its automation settings still apply.
+    expect(writeTextFile(themePath, "[colors]\naccent = \"not-a-colour\"\n"), QStringLiteral("M1: break theme.toml"));
+    cfg.reload();
+    expect(cfg.automationEnabled(), QStringLiteral("M1: a broken theme.toml leaves config.toml's automation as written"));
+    expect(writeTextFile(cfgPath, "[automation]\nenabled = false\n"), QStringLiteral("M1: turn automation off in config.toml"));
+    cfg.reload();
+    expect(!cfg.automationEnabled(), QStringLiteral("M1: config.toml's off still applies while theme.toml is broken"));
+}
+
 void testPersistenceDefaultOffAndThemeFilePrecedence()
 {
     QTemporaryDir sentinel;
@@ -1410,6 +1464,7 @@ int main(int argc, char** argv)
     testEscapingAndTableDrivenSetters();
     testAtomicPermissionsSymlinksFifoAndOversize();
     testSelfWriteIgnoredAndExternalEditAndInvalidRecovery();
+    testBrokenConfigFailsClosedForAutomation();
     testPersistenceDefaultOffAndThemeFilePrecedence();
     testSearchConfigAndAddressResolution();
     testTabHoverCardsConfig();

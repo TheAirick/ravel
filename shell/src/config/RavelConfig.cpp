@@ -1345,13 +1345,31 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
             refreshPersistenceStateFromDisk();
         }
         if (preservePreviousOnError) {
+            // RAV-57 M1: a config that breaks while Ravel runs keeps the last good *looks* (theme,
+            // sidebar, tabs, ...) so the window doesn't jump, but automation fails closed: the
+            // agent bridge turns off, exactly as `ravel status` / raveld see a broken file. When
+            // only theme.toml broke, config.toml itself read fine, so its automation settings apply.
+            bool const prevAutomation = m_state.automationEnabled;
+            if (!configFileValid) {
+                m_state.automationEnabled = false;
+            } else {
+                m_state.automationEnabled = candidate.automationEnabled;
+                m_state.automationSpaceEnabled = candidate.automationSpaceEnabled;
+                m_state.automationDefaultTrust = candidate.automationDefaultTrust;
+                m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
+                m_state.automationSpaces = candidate.automationSpaces;
+            }
+            ++m_automationRevision;
             std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
-                      << " (" << err.toStdString() << "); keeping previous settings\n";
+                      << " (" << err.toStdString() << "); keeping previous settings"
+                      << (!configFileValid && prevAutomation ? ", automation is off until it is fixed" : "") << "\n";
             updateFileWatchers();
             emit configChanged();
             emit persistenceStateChanged();
-            emit configReloadWarning(
-                QStringLiteral("%1 error \u2014 keeping previous settings (%2)").arg(failedFileLabel, err));
+            emit configReloadWarning(!configFileValid && prevAutomation
+                    ? QStringLiteral("%1 error \u2014 keeping previous settings; automation is off until it is fixed (%2)")
+                          .arg(failedFileLabel, err)
+                    : QStringLiteral("%1 error \u2014 keeping previous settings (%2)").arg(failedFileLabel, err));
             return;
         }
         std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
@@ -3186,6 +3204,10 @@ bool RavelConfig::removeFallbackDomain(QString const& exactPattern)
 void RavelConfig::setAutomationEnabled(bool enabled)
 {
     if (m_state.automationEnabled == enabled)
+        return;
+    // RAV-57 M1: while config.toml is broken automation stays off (fail closed); it can't be
+    // switched on from Settings until the file reads again.
+    if (enabled && !m_lastConfigFileValid)
         return;
     commitSetting(
         QStringLiteral("automation"),
