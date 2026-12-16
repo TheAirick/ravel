@@ -10,6 +10,9 @@ Pages (each shows the word "deep" at the innermost level):
   script-div-N.html   N nested <div>s built by script after load, past the HTML parser's own
                       nesting limit; the title becomes "built N" when done
   script-clone-N.html the same tree, then cloneNode(true), innerHTML and textContent on it
+  script-innertext-N.html  the same tree, then document.body.innerText (crashes the renderer at
+                      55,000 levels and more on Ladybird master of December 2026: an upstream bug,
+                      docs/upstream/ladybird-deep-nesting-crash.md); written for INNERTEXT depths
 """
 
 import sys
@@ -17,6 +20,7 @@ from pathlib import Path
 
 DEFAULT = [500, 1000, 2000, 3000, 5000, 8000, 10000, 20000, 100000]
 SCRIPTED = [1000, 5000, 20000, 100000]
+INNERTEXT = [60000]
 
 
 def page(title: str, body: str) -> str:
@@ -48,6 +52,9 @@ def main(argv):
         (out / ("script-div-%d.html" % n)).write_text(script_tree(n))
         (out / ("script-clone-%d.html" % n)).write_text(script_tree(
             n, "var k=r.firstChild.cloneNode(true);var h=r.innerHTML.length;var t=r.textContent.length;"))
+    for n in INNERTEXT:
+        (out / ("script-innertext-%d.html" % n)).write_text(script_tree(
+            n, "document.body.insertAdjacentText('afterbegin','innerText length '+document.body.innerText.length+' ');"))
     return 0
 
 

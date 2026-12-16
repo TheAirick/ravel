@@ -188,6 +188,7 @@ if [ "$MODE" = run ]; then
   tar -C "$ROOT/scripts/soak" -cf - soak.py probe_server.py profile.py report.py vm-activity-logger.sh memstat-logger.sh \
     | "${SSH[@]}" "tar -C $RDIR/scripts -xf -" || return 70
   "${SSH[@]}" "cat > $BASE/assets/fixture.webm" < "$ROOT/shell/tests/fixtures/resume-fixture.webm" || return 70
+  mkdir -p "$(dirname "$OUT")"
   echo "cloud-soak: preparing tools on $HOST" >&2
   # shellcheck disable=SC2029 # expanded here on purpose
   "${SSH[@]}" "set -e; export NIX_CONFIG='experimental-features = nix-command flakes'; cd $BASE
