@@ -160,7 +160,8 @@ scripts/ladybird-nightly.sh --own-vm                 # on a throwaway Spot VM of
 ```
 
 `--own-vm` does the engine compile and both full cloud tests on a GCP Spot VM created for the run
-(`scripts/lib/spot-vm.sh`: t2d-standard-16 in us-west1 by default, ephemeral SSH key in a temp
+(`scripts/lib/spot-vm.sh`: t2d-standard-16 in us-west1 by default, t2d-standard-8 when the
+project's 32-CPU quota can't fit 16 more beside runic-builder, ephemeral SSH key in a temp
 directory, `--instance-termination-action=DELETE`, `--max-run-duration` 135m, label
 `ravel-nightly=1`, deleted when the run ends, then a check that no labelled instance is left). It
 doesn't take the shared lock or wait in its queue, and the report gives the VM's minutes and
