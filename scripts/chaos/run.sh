@@ -239,7 +239,9 @@ while [ -z "$rc" ]; do
   fi
 done
 if [ -n "$OUT" ]; then
-  { echo "Ravel chaos run of $LABEL on $HOST, $(date -u +%Y-%m-%dT%H:%MZ)"; echo
+  # A --host is usually a throwaway VM: keep its address out of a table that may be committed.
+  where=$HOST; [ "$OWN_HOST" = 1 ] && where="the --host machine"
+  { echo "Ravel chaos run of $LABEL on $where, $(date -u +%Y-%m-%dT%H:%MZ)"; echo
     "${SSH[@]}" "cat $RUN_DIR/out/results.md" 2>/dev/null; } > "$OUT"
 fi
 if [ -n "$LOGS" ]; then
