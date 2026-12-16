@@ -947,12 +947,14 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
         QByteArray sessionBytes;
         if (QFile sf(QDir(dir).filePath(QStringLiteral("state/ravel/session.json"))); sf.open(QIODevice::ReadOnly))
             sessionBytes = sf.readAll();
-        bool const onDisk = sessionBytes.contains("\"resume\"") && sessionBytes.contains("\"time\": 83") && !sessionBytes.contains("restart draft text");
+        // RAV-55 writes session.json compact; older builds wrote it indented. Accept either.
+        bool const time83 = sessionBytes.contains("\"time\": 83") || sessionBytes.contains("\"time\":83");
+        bool const onDisk = sessionBytes.contains("\"resume\"") && time83 && !sessionBytes.contains("restart draft text");
         h.step(QStringLiteral("17a.restart-session-json-has-position-not-text"), saveRc == 0 && onDisk,
             QStringLiteral("save rc=%1 resume=%2 time83=%3 formText=%4")
                 .arg(saveRc)
                 .arg(yesNo(sessionBytes.contains("\"resume\"")))
-                .arg(yesNo(sessionBytes.contains("\"time\": 83")))
+                .arg(yesNo(time83))
                 .arg(yesNo(sessionBytes.contains("restart draft text"))));
         int const loadRc = saveRc == 0 ? runChild(QStringLiteral("load"), {}) : -3;
         h.step(QStringLiteral("17b.restart-video-and-scroll-back-form-text-not"), loadRc == 0, QStringLiteral("load rc=%1").arg(loadRc));
