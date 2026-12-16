@@ -7,7 +7,8 @@
 #
 # State: RESULTS (table lines), FAILED, SKIPPED and RETRIED (counts). With RESULTS_TSV set, every
 # result is also appended to that file as "name<TAB>status<TAB>seconds<TAB>detail".
-# Statuses: PASS, FAIL, SKIP and CRASH (the step died on a signal, e.g. SIGILL or SIGSEGV).
+# Statuses: PASS, FAIL, SKIP and CRASH (the step died on a signal, e.g. SIGILL or SIGSEGV), and in
+# the Ladybird smoke KNOWN-BUG (a case that tracks an open upstream bug: reported, never counted).
 
 RESULTS=()
 FAILED=0
@@ -19,7 +20,7 @@ record() { # name status seconds detail
   detail=$(printf '%s' "$4" | tr '|\t\n' '/  ')
   RESULTS+=("$(printf '| %-34s | %-5s | %5ss | %s |' "$1" "$2" "$3" "$detail")")
   case "$2" in
-    PASS) ;;
+    PASS|KNOWN-BUG) ;;
     SKIP*) SKIPPED=$((SKIPPED + 1)) ;;
     *) FAILED=$((FAILED + 1)) ;;
   esac
