@@ -289,6 +289,22 @@ private:
             "  window.__heavyReady = true;"
             "}, 300);"
             "</script></body></html>";
+        // RAV-48 soak: the heavy page with an image that never finishes loading (the server holds the
+        // request 30 s), so the tab is still "loading" when it freezes.
+        static constexpr char kLifecycleHeavyStuckPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Heavy Stuck</title></head>"
+            "<body><h1>Heavy Tab, Still Loading</h1><img src=\"/never-finishes\" width=\"10\" height=\"10\"><script>"
+            "window.__heavy = []; window.__heavyReady = false;"
+            "setTimeout(() => {"
+            "  const chunk = 1 << 20;"
+            "  for (let i = 0; i < 160; ++i) {"
+            "    const a = new Uint8Array(chunk);"
+            "    for (let o = 0; o < chunk; o += 65536) crypto.getRandomValues(a.subarray(o, o + 65536));"
+            "    window.__heavy.push(a);"
+            "  }"
+            "  window.__heavyReady = true;"
+            "}, 300);"
+            "</script></body></html>";
         // RAV-48 review #3: a file input at (0,0)-(200,60) inside a POST form, and the POST's result.
         static constexpr char kLifecycleUploadPage[] =
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Upload</title>"
@@ -1011,6 +1027,8 @@ private:
                         body = kLifecycleFormPage;
                     else if (req.contains("/lifecycle-plain"))
                         body = kLifecyclePlainPage;
+                    else if (req.contains("/lifecycle-heavy-stuck"))
+                        body = kLifecycleHeavyStuckPage;
                     else if (req.contains("/lifecycle-heavy"))
                         body = kLifecycleHeavyPage;
                     // Before the upload page: the POST's Referer header names the upload page.
@@ -7799,6 +7817,46 @@ int main(int argc, char* argv[])
                     memDetails.append(c.detail);
                 }
                 reportStep(QStringLiteral("4b.frozen-tab-gives-memory-back"), step4bOk, memDetails.join(QStringLiteral(" | ")));
+
+                // ---- Step 4g (RAV-48 soak): a big tab frozen half-loaded still unloads on schedule ----
+                // The cloud soak's 1.9 GB Stack Overflow tab froze while still loading and stayed
+                // frozen for the whole hour: "Loading" kept it from unloading, and a frozen page
+                // never finishes loading. Here a ~160 MB page whose image never arrives is frozen
+                // mid-load, then made due to unload ("Unload after 5 min", hidden 6 min): the next
+                // sweep must stop its load and unload it, and its renderer must exit (0 MB).
+                {
+                    QString const stuckUrl = QStringLiteral("http://127.0.0.3:%1/lifecycle-heavy-stuck").arg(verifyLifecycleServerC.port());
+                    int const stuck = tabMgr->createTab(stuckUrl, true, -1, true);
+                    Ravel::RavelWebViewItem* stuckView = nullptr;
+                    bool const filled = pumpUntil([&]() {
+                        stuckView = tabMgr->webViewForTab(stuck);
+                        return stuckView && stuckView->webContentPid() > 1
+                            && evalJsSync(stuckView, QStringLiteral("String(window.__heavyReady === true)"), 500) == QStringLiteral("true");
+                    }, 20000);
+                    bool const stillLoading = filled && stuckView->isLoading();
+                    pid_t const stuckPid = stuckView ? static_cast<pid_t>(stuckView->webContentPid()) : 0;
+                    qint64 const stuckKb = rssAnonKb({ stuckPid });
+                    tabMgr->activateTab(tabB);
+                    pumpMs(150);
+                    tabMgr->setTabSleepLevel(stuck, QStringLiteral("unload"), QStringLiteral("5m"));
+                    bool const frozenLoading = lifecycle->freezeTabNow(stuck)
+                        && pumpUntil([&]() { return lifecycle->freezer().isTabScopeFrozen(stuck); }, 4000)
+                        && stuckView->isLoading();
+                    tabMgr->setTabLastActivatedMsForTesting(stuck, QDateTime::currentMSecsSinceEpoch() - 6LL * 60LL * 1000LL);
+                    lifecycle->runLifecycleSweepNow();
+                    bool const unloaded = pumpUntil([&]() { return tabMgr->isTabUnloaded(stuck); }, 10000);
+                    bool const exited = unloaded && pumpUntil([&]() {
+                        return !QFileInfo::exists(QStringLiteral("/proc/%1").arg(static_cast<qint64>(stuckPid)));
+                    }, 5000);
+                    bool const step4gOk = filled && stillLoading && frozenLoading && stuckKb >= 150 * 1024 && unloaded && exited;
+                    reportStep(QStringLiteral("4g.big-tab-frozen-while-loading-unloads"), step4gOk,
+                        QStringLiteral("RssAnon %1 MB, loading when frozen=%2, unloaded=%3, renderer exited=%4, blockers=%5")
+                            .arg(stuckKb / 1024)
+                            .arg(frozenLoading ? "true" : "false", unloaded ? "true" : "false", exited ? "true" : "false",
+                                Ravel::DiscardBlocker::names(lifecycle->lastDiscardBlockers(stuck)).join(QLatin1Char(','))));
+                    tabMgr->closeTab(stuck);
+                    pumpMs(150);
+                }
 
                 // ---- Step 4c (RAV-48 review #3): chosen files and a POST result keep a tab loaded ----
                 {

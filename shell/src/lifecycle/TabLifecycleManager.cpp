@@ -6,6 +6,7 @@
 #include "model/TabManager.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QRegularExpression>
 #include <QUrl>
 
@@ -814,15 +815,19 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
             // frozen; the next sweep asks again.
             // A declined unload (smart resume couldn't keep the tab's state) waits out its
             // back-off frozen, instead of being thawed and asked again every sweep.
+            // "Loading" alone doesn't keep it: a page still loading after its whole Unload-after
+            // time hidden is stuck (a frozen one can never finish), so discardTabAsync stops the
+            // load and unloads it (the cloud soak's 1.9 GB Stack Overflow tab stayed frozen for
+            // the whole hour, frozen half-loaded).
             if (hiddenMs >= sleep.unloadAfterMs && now >= m_discardRetryAfterMs.value(tab.id, 0)
                 && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
                 quint32 const blockers = discardBlockersForTab(tab.id, DiscardReason::Inactivity);
-                if (blockers == DiscardBlocker::None) {
+                if ((blockers & ~quint32(DiscardBlocker::Loading)) == DiscardBlocker::None) {
                     m_lastDiscardBlockers.remove(tab.id);
                     tabsToDiscard.append(tab.id);
                     break;
                 }
-                m_lastDiscardBlockers.insert(tab.id, blockers);
+                noteKeptLoaded(tab.id, blockers);
             }
             [[fallthrough]];
         case SleepLevel::Freeze:
@@ -877,14 +882,18 @@ int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) c
     qint64 const now = currentTimeMs();
     // Oldest-hidden first, but (like upstream's TabDiscarder) a tab whose discard lets a process
     // exit goes before one whose processes all host other tabs too, which would free nothing.
+    // RAV-48 soak: the biggest first (a 1.9 GB frozen tab frees more than ten small ones), then
+    // the longest hidden.
     struct Best {
         int id { -1 };
+        quint64 bytes { 0 };
         qint64 stamp { std::numeric_limits<qint64>::max() };
-        void offer(int tabId, qint64 anchor)
+        void offer(int tabId, quint64 tabBytes, qint64 anchor)
         {
-            if (anchor < stamp) {
-                stamp = anchor;
+            if (id < 0 || tabBytes > bytes || (tabBytes == bytes && anchor < stamp)) {
                 id = tabId;
+                bytes = tabBytes;
+                stamp = anchor;
             }
         }
     };
@@ -911,23 +920,25 @@ int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) c
         bool const isFreeze = sleep.level == SleepLevel::Freeze;
         if (!isUnload && !(isFreeze && allowFreezeLastResort))
             continue; // Always awake and Doze: never
-        if (discardBlockersForTab(tab.id, DiscardReason::MemoryPressure) != DiscardBlocker::None)
+        // Hidden 10 minutes and still loading: stuck (see runLifecycleSweepNow); its load is stopped.
+        if ((discardBlockersForTab(tab.id, DiscardReason::MemoryPressure) & ~quint32(DiscardBlocker::Loading)) != DiscardBlocker::None)
             continue;
         bool const endsAProcess = discardingEndsAProcessForTab(tab.id);
+        quint64 const bytes = tabMemoryBytes(tab.id);
         if (isUnload) {
             if (tab.lifecycleState == LifecycleState::Frozen) {
-                unloadFrozenAny.offer(tab.id, idleAnchor);
+                unloadFrozenAny.offer(tab.id, bytes, idleAnchor);
                 if (endsAProcess)
-                    unloadFrozenEnding.offer(tab.id, idleAnchor);
+                    unloadFrozenEnding.offer(tab.id, bytes, idleAnchor);
             } else {
-                unloadAwakeAny.offer(tab.id, idleAnchor);
+                unloadAwakeAny.offer(tab.id, bytes, idleAnchor);
                 if (endsAProcess)
-                    unloadAwakeEnding.offer(tab.id, idleAnchor);
+                    unloadAwakeEnding.offer(tab.id, bytes, idleAnchor);
             }
         } else {
-            freezeAny.offer(tab.id, idleAnchor);
+            freezeAny.offer(tab.id, bytes, idleAnchor);
             if (endsAProcess)
-                freezeEnding.offer(tab.id, idleAnchor);
+                freezeEnding.offer(tab.id, bytes, idleAnchor);
         }
     }
 
@@ -1095,6 +1106,25 @@ QString TabLifecycleManager::tabSleepSource(int tabId) const
 qint64 TabLifecycleManager::tabUnloadAfterMs(int tabId) const
 {
     return resolvedSleepForTab(tabId).unloadAfterMs;
+}
+
+quint64 TabLifecycleManager::tabMemoryBytes(int tabId) const
+{
+    if (m_tabMemoryForTesting)
+        return m_tabMemoryForTesting(tabId);
+    if (!m_freezer.usesRealProcesses())
+        return 0;
+    quint64 total = 0;
+    for (pid_t pid : m_freezer.pidsForTab(tabId)) {
+        QFile f(QStringLiteral("/proc/%1/status").arg(static_cast<qint64>(pid)));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        for (QByteArray const& line : f.read(8192).split('\n')) {
+            if (line.startsWith("RssAnon:") || line.startsWith("VmSwap:"))
+                total += line.mid(line.indexOf(':') + 1).trimmed().split(' ').value(0).toULongLong() * 1024ULL;
+        }
+    }
+    return total;
 }
 
 QList<qint64> TabLifecycleManager::tabProcessIds(int tabId) const
@@ -1294,9 +1324,21 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     if (!tab || isTabExemptEntry(*tab, /*forFreeze=*/false))
         return;
     if (reason != DiscardReason::UserRequest) {
-        quint32 const blockers = discardBlockersForTab(tabId, reason);
+        quint32 blockers = discardBlockersForTab(tabId, reason);
+        if (blockers == DiscardBlocker::Loading && (!tab->webView || !tab->webView->hasLivePageView())) {
+            blockers = DiscardBlocker::None; // no page: nothing is loading
+        } else if (blockers == DiscardBlocker::Loading) {
+            // Only called for a tab hidden its whole Unload-after time (or 10 minutes, under memory
+            // pressure): a page still loading by then is stuck, and a frozen one can never finish.
+            // Stop the load (it must run to hear that), then ask again.
+            thawTabSync(tabId);
+            tab->webView->stopLoading();
+            blockers = discardBlockersForTab(tabId, reason);
+            std::cerr << "ravel-shell: tab " << tabId << " was still loading when due to unload; stopped its load"
+                      << (blockers == DiscardBlocker::None ? "\n" : " (still kept loaded)\n");
+        }
         if (blockers != DiscardBlocker::None) {
-            m_lastDiscardBlockers.insert(tabId, blockers);
+            noteKeptLoaded(tabId, blockers);
             return;
         }
     } else {
@@ -1359,8 +1401,10 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
         }
         // A blocker that appeared meanwhile (typed text, a permission prompt), or files waiting to
         // be uploaded (chosen in a picker or dropped onto the page), keeps the tab loaded.
-        quint32 const blockers = discardBlockersForTab(tabId, reason)
+        quint32 blockers = discardBlockersForTab(tabId, reason)
             | (snapshot.filesPending ? quint32(DiscardBlocker::FileSelected) : quint32(DiscardBlocker::None));
+        if (!view || !view->hasLivePageView())
+            blockers &= ~quint32(DiscardBlocker::Loading); // no page: nothing is loading
         if (blockers != DiscardBlocker::None) {
             declineDiscard(tabId, reason, blockers);
             return;
@@ -1389,6 +1433,16 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
         recomputeStats();
         emit tabDiscardCompleted(tabId);
     }
+}
+
+void TabLifecycleManager::noteKeptLoaded(int tabId, quint32 blockers)
+{
+    // Said once per change, so a tab that never unloads on schedule says why in the log.
+    if (m_lastDiscardBlockers.value(tabId, 0) != blockers) {
+        std::cerr << "ravel-shell: tab " << tabId << " is due to unload but stays loaded ("
+                  << DiscardBlocker::names(blockers).join(QStringLiteral(", ")).toStdString() << ")\n";
+    }
+    m_lastDiscardBlockers.insert(tabId, blockers);
 }
 
 void TabLifecycleManager::declineDiscard(int tabId, DiscardReason reason, quint32 why)

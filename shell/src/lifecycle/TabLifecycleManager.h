@@ -167,7 +167,12 @@ public:
     Q_INVOKABLE void thawAllAndShutdown();
 
     bool isTabExempt(int tabId, bool forFreeze) const;
+    // Memory pressure: which tab to unload next. Tabs whose unload ends a process first, then the
+    // biggest (resident plus swapped memory of its processes), then the longest hidden.
     int selectPsiDiscardCandidate(bool allowFreezeLastResort = false) const;
+    // Resident plus swapped anonymous memory of the tab's processes, in bytes (0 when unknown).
+    quint64 tabMemoryBytes(int tabId) const;
+    void setTabMemoryProviderForTesting(std::function<quint64(int tabId)> provider) { m_tabMemoryForTesting = std::move(provider); }
 
     ResolvedSleep resolvedSleepForTab(int tabId) const;
     // RAV-48 step 5: the rules file's sleep level for a tab (position 2 in the order). main.cpp
@@ -270,6 +275,8 @@ private:
     // A declined automatic unload: the tab stays loaded, is frozen again if its level says so,
     // and isn't tried again for kDiscardDeclinedRetryMs.
     void declineDiscard(int tabId, DiscardReason reason, quint32 why);
+    // An unload that is due waits for these blockers (logged once per change).
+    void noteKeptLoaded(int tabId, quint32 blockers);
     void recomputeStats();
     void disconnectAllBindings();
 
@@ -283,6 +290,7 @@ private:
     QHash<int, int> m_lastDiscardPreparation;
     std::function<quint32(int, DiscardReason)> m_discardBlockersForTesting;
     std::function<bool(int)> m_endsAProcessForTesting;
+    std::function<quint64(int)> m_tabMemoryForTesting;
 
     CgroupFreezer m_freezer;
     PsiMemoryMonitor m_psiMonitor;

@@ -1031,6 +1031,64 @@ void testPsiPrefersTabsWhoseDiscardEndsAProcess()
         QStringLiteral("PSI prefers the tab whose unload lets a process exit over an older shared one"));
 }
 
+// RAV-48 soak: the cloud soak's 1.9 GB Stack Overflow tab froze half-loaded and stayed frozen all
+// hour: "Loading" kept it from unloading, and a frozen page can never finish loading. Loading
+// alone no longer keeps a tab due to unload; and under memory pressure the biggest tab goes first.
+void testStuckLoadingTabStillUnloadsAndBigTabsGoFirst()
+{
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"
+        "psi_discard = true\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const stuck = fx.tabs.createTab(QStringLiteral("https://stuck.example"), false);
+    int const editing = fx.tabs.createTab(QStringLiteral("https://editing.example"), false);
+    fx.tabs.activateTab(active);
+    QHash<int, quint32> blockers {
+        { stuck, DiscardBlocker::Loading },
+        { editing, DiscardBlocker::Loading | DiscardBlocker::UserEdits },
+    };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason) -> quint32 { return blockers.value(tabId, DiscardBlocker::None); },
+        [](int) { return true; });
+    fx.mgr.freezer().associateTabWithPid(stuck, 77001);
+    fx.mgr.freezer().associateTabWithPid(editing, 77002);
+    // Hidden 10 minutes: frozen (still loading), not due to unload yet.
+    fx.tabs.setTabLastActivatedMsForTesting(stuck, fx.now - 10LL * 60LL * 1000LL);
+    fx.tabs.setTabLastActivatedMsForTesting(editing, fx.now - 10LL * 60LL * 1000LL);
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(stuck) == QStringLiteral("frozen") && !fx.tabs.isTabUnloaded(stuck),
+        QStringLiteral("a hidden tab that is still loading freezes like any other"));
+    // Its Unload-after time (30 min) passes, still "loading".
+    fx.now += 25LL * 60LL * 1000LL;
+    fx.sweep();
+    expect(fx.tabs.isTabUnloaded(stuck), QStringLiteral("a tab still loading when due to unload unloads anyway"));
+    expect(!fx.tabs.isTabUnloaded(editing) && fx.mgr.lastDiscardBlockers(editing) == (DiscardBlocker::Loading | DiscardBlocker::UserEdits),
+        QStringLiteral("loading plus a real blocker (typed text) still keeps a tab loaded"));
+
+    // Memory pressure: of two frozen "Unload after" tabs, the biggest goes first, even if it was
+    // hidden for less time.
+    int const small = fx.tabs.createTab(QStringLiteral("https://small.example"), false);
+    int const big = fx.tabs.createTab(QStringLiteral("https://big.example"), false);
+    fx.tabs.activateTab(active);
+    fx.mgr.freezer().associateTabWithPid(small, 77003);
+    fx.mgr.freezer().associateTabWithPid(big, 77004);
+    fx.tabs.setTabLastActivatedMsForTesting(small, fx.now - 28LL * 60LL * 1000LL);
+    fx.tabs.setTabLastActivatedMsForTesting(big, fx.now - 12LL * 60LL * 1000LL);
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(small) == QStringLiteral("frozen") && fx.tabs.tabLifecycleState(big) == QStringLiteral("frozen"),
+        QStringLiteral("both frozen, neither due to unload yet"));
+    expect(fx.mgr.selectPsiDiscardCandidate() == small, QStringLiteral("sizes unknown: the longest hidden goes first"));
+    fx.mgr.setTabMemoryProviderForTesting([&](int tabId) -> quint64 {
+        return tabId == big ? 1900ULL << 20 : tabId == small ? 12ULL << 20 : 0;
+    });
+    expect(fx.mgr.selectPsiDiscardCandidate() == big, QStringLiteral("the 1.9 GB tab goes before the 12 MB one"));
+    blockers.insert(big, DiscardBlocker::Loading);
+    expect(fx.mgr.selectPsiDiscardCandidate() == big, QStringLiteral("even when it is stuck loading"));
+}
+
 void testActivationThawsEveryProcessBeforeShowing()
 {
     LifecycleFixture fx(QStringLiteral(
@@ -2979,6 +3037,7 @@ int main(int argc, char** argv)
     testSharedRendererNeverFrozenWhileVisible();
     testUpstreamBlockersKeepTabsLoaded();
     testPsiPrefersTabsWhoseDiscardEndsAProcess();
+    testStuckLoadingTabStillUnloadsAndBigTabsGoFirst();
     testActivationThawsEveryProcessBeforeShowing();
     testVisibleGuardUsesFreshProcessSets();
     testNonTabViewsKeepTheirProcessesAwake();
