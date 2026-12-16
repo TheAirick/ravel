@@ -22,6 +22,18 @@
           }
         );
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
+      # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
+      ladybirdQueuePatches =
+        let
+          dir = ./pins/ladybird-patches;
+          entries = if builtins.pathExists dir then builtins.readDir dir else { };
+          names = builtins.sort builtins.lessThan (
+            builtins.filter (
+              n: entries.${n} == "regular" && builtins.match "[0-9][0-9][0-9][0-9]-.*\\.patch" n != null
+            ) (builtins.attrNames entries)
+          );
+        in
+        map (n: dir + "/${n}") names;
     in
     {
       packages = forAllSystems (
@@ -81,7 +93,11 @@
                       # /run/opengl-driver in LibSandbox::add_gpu_driver_paths so ladybird-gpu
                       # and ladybird-video can load Vulkan/NVIDIA/VA-API drivers under Landlock.
                       ./pins/patches/nixos-landlock-driver-paths.patch
-                    ];
+                    ]
+                    # RAV-59: temporary engine fixes, applied in name order (see
+                    # pins/ladybird-patches/README.md). Each patch is its own store path, so the
+                    # engine changes only when the set of patches or their contents change.
+                    ++ ladybirdQueuePatches;
 
                   postPatch = ''
                     # RAV-55: the CPU-baseline and LTO flags below must name real options.
