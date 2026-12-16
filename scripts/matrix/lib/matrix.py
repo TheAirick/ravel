@@ -181,7 +181,8 @@ def gate_groups(results: list[dict]) -> dict[str, list[dict]]:
 
 
 DESKTOP_GATES = ["smoke test (as shipped)", "compositor starts", "graphics info", "smoke test (Wayland)", "render check",
-                 "pixel check (rounded corners)", "startup cold", "startup warm", "GPU-probe cache"]
+                 "pixel check (rounded corners)", "startup cold", "startup warm", "GPU-probe cache",
+                 "compositor stayed up"]
 
 
 def cmd_report(a) -> None:

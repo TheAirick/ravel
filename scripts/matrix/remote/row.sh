@@ -116,7 +116,8 @@ for desk in ${DESKTOPS:-}; do
   if [ -f "$HERE/missing-$desk" ]; then
     why=$(cat "$HERE/missing-$desk")
     for g in "compositor starts" "graphics info" "smoke test (Wayland)" "render check" \
-             "pixel check (rounded corners)" "startup cold" "startup warm" "GPU-probe cache"; do
+             "pixel check (rounded corners)" "startup cold" "startup warm" "GPU-probe cache" \
+             "compositor stayed up"; do
       record "$g" "SKIP($why)" 0 ""
     done
     continue
@@ -126,13 +127,28 @@ for desk in ${DESKTOPS:-}; do
     why=${COMP_WHY:-did not start}
     record "compositor starts" "SKIP(compositor: ${why//[()]/})" $((SECONDS - start)) "log logs/$desk/compositor.log"
     for g in "graphics info" "smoke test (Wayland)" "render check" "pixel check (rounded corners)" \
-             "startup cold" "startup warm" "GPU-probe cache"; do
+             "startup cold" "startup warm" "GPU-probe cache" "compositor stayed up"; do
       record "$g" "SKIP(compositor did not start)" 0 ""
     done
     desktop_stop
     continue
   fi
   record "compositor starts" PASS $((SECONDS - start)) "$COMP_HOW"
+  # If the compositor dies during a check, that check keeps its result, the rest are SKIP, and
+  # "compositor stayed up" FAILs naming the check (later failures would only be the lost display).
+  COMP_DEAD=""
+  comp_gone() { # step-just-run -> notes the first step the compositor died in, and how
+    [ -n "$COMP_DEAD" ] && return 0
+    kill -0 "$COMP_PID" 2>/dev/null && return 1
+    local crc=0
+    wait "$COMP_PID" 2>/dev/null || crc=$?
+    COMP_DEAD="$1 (exit $crc$( [ "$crc" -gt 128 ] && printf ', %s' "$(signal_name "$crc")"))"
+    sudo -n dmesg 2>/dev/null | tail -n 40 > "$dl/dmesg-after-compositor-exit.log"
+  }
+  skip_if_gone() { # step -> records SKIP and returns 0 if the compositor is gone
+    [ -n "$COMP_DEAD" ] || return 1
+    record "$1" "SKIP(compositor exited during $COMP_DEAD)" 0 ""
+  }
   WENV="QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY=$WL_SOCK QT_FORCE_STDERR_LOGGING=1 $SHELL_ENV"
 
   # Graphics info: which Qt platform, EGL/GL, dma-buf path and presentation GPU the shell picks.
@@ -159,17 +175,25 @@ for desk in ${DESKTOPS:-}; do
     classify_failure "$rc" "$gi"
     record "graphics info" "$FAIL_STATUS" $((SECONDS - s)) "$FAIL_WHY; log logs/$desk/graphics-info.log"
   fi
+  comp_gone "graphics info"
 
-  EXTRA_ENV="$WENV RAVEL_NO_SESSION=1" STEP_TIMEOUT=300 step "smoke test (Wayland)" "$dl/smoke-test.log" \
-    sandbox_run "$dl/smoke-test.log" "$RAVEL/bin/ravel-shell" --smoke-test
-  EXTRA_ENV="$WENV" STEP_TIMEOUT=180 step "render check" "$dl/render-check.log" \
-    sandbox_run "$dl/render-check.log" "$RAVEL/bin/ravel-shell" "--render-check=$PAGE"
-  EXTRA_ENV="$WENV" STEP_TIMEOUT=180 step "pixel check (rounded corners)" "$dl/rounded-corners.log" \
-    sandbox_run "$dl/rounded-corners.log" "$RAVEL/bin/ravel-shell" "--render-check=$PAGE" --verify-rounded-corners
+  skip_if_gone "smoke test (Wayland)" \
+    || EXTRA_ENV="$WENV RAVEL_NO_SESSION=1" STEP_TIMEOUT=300 step "smoke test (Wayland)" "$dl/smoke-test.log" \
+      sandbox_run "$dl/smoke-test.log" "$RAVEL/bin/ravel-shell" --smoke-test
+  comp_gone "smoke test (Wayland)"
+  skip_if_gone "render check" \
+    || EXTRA_ENV="$WENV" STEP_TIMEOUT=180 step "render check" "$dl/render-check.log" \
+      sandbox_run "$dl/render-check.log" "$RAVEL/bin/ravel-shell" "--render-check=$PAGE"
+  comp_gone "render check"
+  skip_if_gone "pixel check (rounded corners)" \
+    || EXTRA_ENV="$WENV" STEP_TIMEOUT=180 step "pixel check (rounded corners)" "$dl/rounded-corners.log" \
+      sandbox_run "$dl/rounded-corners.log" "$RAVEL/bin/ravel-shell" "--render-check=$PAGE" --verify-rounded-corners
+  comp_gone "pixel check (rounded corners)"
 
   # Startup: first sidebar frame and first page on screen (ms from exec), cold (fresh profile each
   # run) and warm (one profile, first run discarded). scripts/bench/shell_audit.py, 20-tab session.
   for kind in cold warm; do
+    skip_if_gone "startup $kind" && continue
     local_args=(startup --bin "$RAVEL/bin/ravel-shell" --wayland-display "$WL_SOCK" --tabs 20 --runs 3 --cpus "$CPUS"
                 --out "$HERE/startup-$desk-$kind.json")
     [ "$kind" = warm ] && local_args+=(--warm-cache)
@@ -197,10 +221,12 @@ PY
       rc=$?
       record "startup $kind" FAIL $((SECONDS - s)) "shell_audit exit $rc; log logs/$desk/startup-$kind.log"
     fi
+    comp_gone "startup $kind"
   done
 
   # GPU-probe cache (RAV-55 speed-1): two graphics-info runs in one profile; the second should say
   # its presentation GPU came from the cache. Builds without the cache never mention it.
+  if skip_if_gone "GPU-probe cache"; then :; else
   cache_sb=$(mktemp -d "${TMPDIR:-/tmp}/ravel-gpucache-XXXXXX")
   SANDBOX_DIR=$cache_sb EXTRA_ENV="$WENV RAVEL_DEBUG_GRAPHICS=1" STEP_TIMEOUT=90 \
     sandbox_run "$dl/gpu-cache-1.log" "$RAVEL/bin/ravel-shell" --print-graphics-info
@@ -216,7 +242,14 @@ PY
     record "GPU-probe cache" FAIL 0 "second start did not use the cache; logs logs/$desk/gpu-cache-*.log"
   fi
   rm -rf "$cache_sb"
+  comp_gone "GPU-probe cache"
+  fi
 
+  if [ -n "$COMP_DEAD" ]; then
+    record "compositor stayed up" FAIL 0 "it exited during: $COMP_DEAD; log logs/$desk/compositor.log"
+  else
+    record "compositor stayed up" PASS 0 ""
+  fi
   desktop_stop
 done
 echo "[matrix] done: $FAILED failed, $SKIPPED skipped"
