@@ -152,13 +152,19 @@ scripts/cloud-build.sh . ladybird-engine --keep-failed
 1. It writes its PID into `runic-cloud-build`'s active directory (`RUNIC_CLOUD_ACTIVE`, else
    `runic-paths cache cloud/active`) *before* waiting for the lock, so the VM stays up while a queue
    exists instead of stopping after every build. Cleanup only ever removes files of dead PIDs.
-2. It waits for `~/.cache/ravel/cloud-build.lock`: one Ravel build on the VM at a time.
+2. It waits for `~/.cache/ravel/cloud-build.lock`: one Ravel build on the VM at a time. If it doesn't
+   really get the lock (the waiting `flock` killed or interrupted, the file can't be opened, or
+   `RAVEL_CLOUD_LOCK_HELD=1` without fd 9 actually holding that lock) it exits 75 and runs nothing.
 3. It runs `runic-cloud-build`. On exit code 69 (the VM couldn't start, e.g. it was still stopping) it
    waits for the instance to leave `STOPPING` and retries up to 5 times (30 s, 60 s, 120 s, 240 s, 480 s).
 4. It removes its PID file at the end; the last user out stops the VM.
 
 `scripts/cloud-test.sh` uses the same helpers (`scripts/lib/cloud-vm.sh`). Both scripts run their whole
 body from a `main()` function, so editing them while a long build runs can't change what runs.
+`scripts/tests/cloud-lock.sh` checks that rule offline in seconds, on a throwaway lock (never the real
+one) with fake `runic-cloud-build`, `gcloud` and `ssh`: it kills only the waiting `flock` of a queued
+`cloud-build.sh` and `cloud-test.sh` and expects exit 75 with no build step run. Run it after any
+change to `scripts/lib/cloud-vm.sh` or to how a script takes the lock.
 
 ### Soak tests: `scripts/soak/cloud-soak.sh`
 
@@ -260,7 +266,8 @@ Offline tests (no cloud): `python3 tests/ladybird-nightly/test_ladybird_nightly.
 exit codes, every way a pass could be faked, keep/drop/stop, report),
 `tests/ladybird-nightly/patch-queue-e2e.sh` (the queue end to end with fake patches) and
 `tests/ladybird-nightly/nightly-e2e.sh` (the whole nightly with fake upstream, builds, cloud tests
-and smoke: verdicts, the lock held throughout, the cost cap, `main` moving).
+and smoke: verdicts, the lock held throughout, the cost cap, `main` moving). The lock it hands down
+on fd 9 is checked by `scripts/tests/cloud-lock.sh` (see §5).
 
 ## 6. Release Notes (`CHANGELOG.md`)
 
