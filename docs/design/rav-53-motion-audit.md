@@ -880,7 +880,8 @@ reviewed by someone else.
   the same list. **Split rows keep their own active capsule** (as item 1 says), so a switch to or from
   a split row, an Essential, a folder tile or another list fades the pill out at the source and in at
   the target (`Motion.pillFade`, 120 ms emil), exactly as mockup 02 does for the Essential. A Space
-  switch or model reset starts fresh (no glide); a row whose delegate scrolled away and came back
+  switch or model reset starts fresh (no glide: the pill looks up the list's active row and
+  snaps to it); a row whose delegate scrolled away and came back
   snaps.
 - **Reduced and Off:** the pill jumps and appears or goes at once (item 1: "jumps; no fade"; mockups
   01 and 02 in reduced mode do the same), so `pillFade` is a movement-class token (`ms(120)`), not
