@@ -44,5 +44,4 @@ main() {
 }
 
 # Everything runs inside main(), so editing this file during a long build can't change what runs.
-main "$@"
-exit $?
+main "$@"; exit $?

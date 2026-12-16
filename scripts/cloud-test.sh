@@ -120,6 +120,9 @@ record() { # name status seconds detail
   echo "[cloud-test] $2 $1 ($3 s) $4"
 }
 # A throwaway HOME/XDG tree per run; Qt offscreen; no session bus unless the host has a user bus.
+# EXTRA_ENV adds variables for one step. The shell runs (smoke test, gates) get SHELL_ENV, which turns
+# off MPRIS and Hyprland PiP IPC; the C++ test binaries do not, since some of them test exactly those.
+SHELL_ENV="RAVEL_DISABLE_MPRIS=1 RAVEL_DISABLE_HYPRLAND_PIP_IPC=1"
 sandbox_run() { # log-file command...
   local log=$1; shift
   local sb; sb=$(mktemp -d "${TMPDIR:-/tmp}/ravel-ct-XXXXXX")
@@ -128,8 +131,8 @@ sandbox_run() { # log-file command...
   [ -S "$BUS" ] && bus="unix:path=$BUS"
   env -i PATH="$PATH" LANG=C.UTF-8 HOME="$sb/home" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" \
     XDG_STATE_HOME="$sb/state" XDG_CACHE_HOME="$sb/cache" XDG_RUNTIME_DIR="$sb/run" TMPDIR="$sb/tmp" \
-    QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS="$bus" RAVEL_DISABLE_MPRIS=1 \
-    RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 ${EXTRA_ENV:-} timeout "${STEP_TIMEOUT:-900}" "$@" > "$log" 2>&1
+    QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS="$bus" \
+    ${EXTRA_ENV:-} timeout "${STEP_TIMEOUT:-900}" "$@" > "$log" 2>&1
   local rc=$?
   rm -rf "$sb"
   return $rc
@@ -167,6 +170,10 @@ if [ ! -S "$BUS" ]; then
 fi
 AVX512=$(grep -c -w avx512f /proc/cpuinfo || true)
 echo "[cloud-test] CPU has AVX-512: $([ "$AVX512" -gt 0 ] && echo yes || echo no)"
+# --verify-lifecycle 4b (frozen-tab-gives-memory-back) asks the kernel to reclaim a frozen tab's
+# memory; anonymous memory can only go to swap or zram, so on a host with neither it cannot pass.
+SWAP_KB=$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo)
+echo "[cloud-test] swap: $((SWAP_KB / 1024)) MB"
 
 start=$SECONDS
 if nix build -L --out-link "$BASE/result-$LABEL" .#ravel .#ravel-tests > "$LOGS/build.log" 2>&1; then
@@ -218,16 +225,16 @@ for t in "$TESTS"/libexec/ravel-tests/ravel-*-tests; do
 done
 
 # The packaged smoke test and the offscreen gates (AGENTS.md section 4).
-STEP_TIMEOUT=300 EXTRA_ENV="RAVEL_NO_SESSION=1" step "ravel-shell --smoke-test" "$LOGS/smoke-test.log" \
+STEP_TIMEOUT=300 EXTRA_ENV="$SHELL_ENV RAVEL_NO_SESSION=1" step "ravel-shell --smoke-test" "$LOGS/smoke-test.log" \
   sandbox_run "$LOGS/smoke-test.log" "$RAVEL/bin/ravel-shell" --smoke-test
 GATES=(settings lifecycle palette icons context-actions autofill essentials clipboard auth-read agent-bridge
        ricing-onboarding popouts tile-folders import reader space-organizer theme-sync)
 for g in "${GATES[@]}"; do
-  EXTRA_ENV="RAVEL_CLI_BIN=$RAVEL/bin/ravel" STEP_TIMEOUT=600 step "--verify-$g" "$LOGS/verify-$g.log" \
+  EXTRA_ENV="$SHELL_ENV RAVEL_CLI_BIN=$RAVEL/bin/ravel" STEP_TIMEOUT=600 step "--verify-$g" "$LOGS/verify-$g.log" \
     sandbox_run "$LOGS/verify-$g.log" "$RAVEL/bin/ravel-shell" "--verify-$g"
 done
 # --verify-resume plays a fixture video that only the tests-on shell embeds.
-STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$LOGS/verify-resume.log" \
+EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$LOGS/verify-resume.log" \
   sandbox_run "$LOGS/verify-resume.log" "$TESTS/bin/ravel-shell" --verify-resume
 
 if [ "${SKIP_CARGO:-0}" != 1 ]; then
@@ -245,6 +252,10 @@ echo "| Step | Result | Time | Detail |"
 echo "| --- | --- | --- | --- |"
 printf '%s\n' "${RESULTS[@]}"
 echo
+if [ "${SWAP_KB:-0}" = 0 ] && grep -q '^FAIL 4b\.' "$LOGS/verify-lifecycle.log" 2>/dev/null; then
+  echo "[cloud-test] note: this host has no swap or zram, so --verify-lifecycle 4b (a frozen tab gives"
+  echo "[cloud-test] memory back) has nowhere to reclaim into; that failure is the host, not the build."
+fi
 echo "[cloud-test] $FAILED step(s) failed; logs in $LOGS on $(hostname)"
 [ "$FAILED" = 0 ]
 REMOTE
@@ -293,5 +304,5 @@ rm -f "$REPORT"
 exit $rc
 }
 
-main "$@"
-exit $?
+# On one line, so bash has read the exit before main runs: editing this file during a run is safe.
+main "$@"; exit $?

@@ -107,6 +107,8 @@ scripts/cloud-test.sh --host user@machine  # any other SSH machine with Nix
 - Precondition: the test machine needs a user D-Bus session bus (`/run/user/<uid>/bus`) for
   `--verify-lifecycle`'s systemd freeze backend. On Debian/Ubuntu that is the `dbus-user-session`
   package; the script fails at once with that fix if the bus is missing.
+- Known host limit: the cloud builder has no swap or zram, so `--verify-lifecycle` check 4b (a frozen
+  tab gives memory back) fails there; the table notes this. Check 4b on a machine with swap or zram.
 
 ### Building in the cloud: `scripts/cloud-build.sh`
 
