@@ -219,6 +219,9 @@ var entries = [
     { id: "motion_mode", page: "appearance", card: "Motion", title: "Motion",
       desc: "Turn animations down.", keywords: ["animation", "reduced motion", "accessibility"],
       key: "motion.mode", kind: "segmented" },
+    { id: "motion_bounce", page: "appearance", card: "Motion", title: "Bounce",
+      desc: "How much things spring as they settle.", keywords: ["spring", "overshoot", "wobble", "playful", "animation"],
+      key: "motion.bounce", kind: "segmented" },
 
     // Tabs
     { id: "tabs_essential_glow", page: "tabs", card: "Essentials", title: "Essential tab glow",
@@ -693,6 +696,7 @@ function valueText(entry, cfg) {
     case "window_radius": return String(cfg.windowRadius) + " px"
     case "window_controls": return labelFor(cfg.windowControls, [])
     case "motion_mode": return labelFor(cfg.motionMode, [])
+    case "motion_bounce": return labelFor(cfg.motionBounce, [])
     case "tabs_essential_glow": return labelFor(cfg.essentialGlow, ["favicon", "Site colors", "workspace", "Space accent", "os-theme", "Desktop accent", "none", "None"])
     case "tabs_link_open_position": return labelFor(cfg.linkOpenPosition, ["below-active", "Below active tab", "bottom", "Bottom", "top", "Top"])
     case "tabs_inherit_folder": return onOff(cfg.inheritFolder)

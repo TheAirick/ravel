@@ -4603,6 +4603,8 @@ int main(int argc, char* argv[])
                             QStringLiteral("left"), QStringLiteral("controls = \"left\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
                         { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_mode"), QStringLiteral("motion"), QStringLiteral("mode"),
                             QStringLiteral("reduced"), QStringLiteral("mode = \"reduced\""), QStringLiteral("\"full\""), QStringLiteral("full") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_bounce"), QStringLiteral("motion"), QStringLiteral("bounce"),
+                            QStringLiteral("playful"), QStringLiteral("bounce = \"playful\""), QStringLiteral("\"none\""), QStringLiteral("none") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_essential_glow"), QStringLiteral("tabs"), QStringLiteral("essential_glow"),
                             QStringLiteral("workspace"), QStringLiteral("essential_glow = \"workspace\""), QStringLiteral("\"os-theme\""), QStringLiteral("os-theme") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_close_button_behavior"), QStringLiteral("tabs"), QStringLiteral("close_button_behavior"),
@@ -4721,6 +4723,99 @@ int main(int argc, char* argv[])
                         QStringLiteral("2.two-way-sync"),
                         allSyncOk,
                         allSyncOk ? QStringLiteral("%1 controls verified both ways").arg(checks.size()) : firstSyncFailure);
+
+                    // ---- Step 2b (RAV-53 §4.1): Bounce row, live tokens, Reduced, System, invalid value ----
+                    {
+                        QObject* motion = qmlEngine(settingsPage)
+                            ? qmlEngine(settingsPage)->singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("Motion"))
+                            : nullptr;
+                        auto mval = [&](char const* name) -> QVariant {
+                            QVariant v = motion ? motion->property(name) : QVariant();
+                            if (v.metaType() == QMetaType::fromType<QJSValue>())
+                                v = v.value<QJSValue>().toVariant();
+                            return v;
+                        };
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                        QQuickItem* bounceCtrl = nullptr;
+                        QQuickItem* bounceRow = nullptr;
+                        QQuickItem* modeRow = nullptr;
+                        pumpUntil([&]() {
+                            bounceCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_motion_bounce"));
+                            bounceRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_motion_bounce"));
+                            modeRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_motion_mode"));
+                            return bounceCtrl && bounceRow && modeRow;
+                        }, 800);
+                        QString bounceFailure;
+                        auto failB = [&](QString const& why) {
+                            if (bounceFailure.isEmpty())
+                                bounceFailure = why;
+                        };
+                        if (!motion || !bounceCtrl || !bounceRow || !modeRow) {
+                            failB(QStringLiteral("Motion singleton or Bounce row missing"));
+                        } else {
+                            config->setMotionMode(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            pumpUntil([&]() { return bounceRow->property("rowEnabled").toBool(); }, 400);
+                            struct BounceLevel {
+                                QString level;
+                                int springPop;
+                                double popCurveY1;
+                            };
+                            QVariantList prevPopShape;
+                            for (BounceLevel const& b : { BounceLevel { QStringLiteral("none"), 378, 1.0 },
+                                     BounceLevel { QStringLiteral("playful"), 666, 1.75 },
+                                     BounceLevel { QStringLiteral("subtle"), 477, 1.56 } }) {
+                                QMetaObject::invokeMethod(bounceCtrl, "activate", Q_ARG(QVariant, b.level));
+                                config->flushPendingWrites();
+                                QString const disk = readTempFile(verifySandboxConfigPath);
+                                if (!disk.contains(QStringLiteral("bounce = \"%1\"").arg(b.level)))
+                                    failB(QStringLiteral("picking %1 did not write motion.bounce").arg(b.level));
+                                QVariantList const popShape = mval("springPopCurve").toList();
+                                if (mval("springPop").toInt() != b.springPop
+                                    || std::abs(mval("popCurve").toList().value(1).toDouble() - b.popCurveY1) > 1e-9
+                                    || popShape.size() != 48 || popShape == prevPopShape
+                                    || mval("bounce").toString() != b.level
+                                    || bounceCtrl->property("currentValue").toString() != b.level)
+                                    failB(QStringLiteral("Motion tokens did not switch live to %1 (springPop %2)").arg(b.level).arg(mval("springPop").toInt()));
+                                prevPopShape = popShape;
+                            }
+                            // Reduced (picked): row disabled, keeps showing the saved level.
+                            config->setMotionMode(QStringLiteral("reduced"));
+                            pumpUntil([&]() { return !bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (bounceRow->property("rowEnabled").toBool()
+                                || bounceRow->property("subtitle").toString() != QStringLiteral("Off while motion is reduced.")
+                                || bounceCtrl->property("currentValue").toString() != QStringLiteral("subtle"))
+                                failB(QStringLiteral("Bounce row not disabled under Reduced (subtitle '%1')").arg(bounceRow->property("subtitle").toString()));
+                            // Reduced from the desktop, under System.
+                            std::optional<bool> const desktopBefore = config->osAnimationsEnabled();
+                            config->setMotionMode(QStringLiteral("system"));
+                            config->setOsAnimationsEnabled(false);
+                            pumpUntil([&]() { return !bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (bounceRow->property("rowEnabled").toBool()
+                                || modeRow->property("subtitle").toString() != QStringLiteral("Following your desktop: Reduced."))
+                                failB(QStringLiteral("System + reducing desktop not shown (mode subtitle '%1')").arg(modeRow->property("subtitle").toString()));
+                            config->setOsAnimationsEnabled(true);
+                            pumpUntil([&]() { return bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (!bounceRow->property("rowEnabled").toBool()
+                                || modeRow->property("subtitle").toString() != QStringLiteral("Following your desktop: Full."))
+                                failB(QStringLiteral("System + full desktop not shown (mode subtitle '%1')").arg(modeRow->property("subtitle").toString()));
+                            config->setOsAnimationsEnabled(desktopBefore);
+                            config->setMotionMode(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            // An invalid file value keeps Subtle and reports the error.
+                            writeTempFile(verifySandboxConfigPath, QByteArrayLiteral("[motion]\nbounce = \"boing\"\n"));
+                            bool const rejected = pumpUntil([&]() { return !config->lastConfigValid(); }, 800);
+                            if (!rejected || !config->lastConfigError().contains(QStringLiteral("invalid motion.bounce 'boing'"))
+                                || config->motionBounce() != QStringLiteral("subtle") || mval("springPop").toInt() != 477)
+                                failB(QStringLiteral("invalid motion.bounce not reported or not kept at subtle (error '%1')").arg(config->lastConfigError()));
+                            writeTempFile(verifySandboxConfigPath, QByteArrayLiteral("[motion]\nmode = \"full\"\n"));
+                            pumpUntil([&]() { return config->lastConfigValid(); }, 800);
+                        }
+                        reportStep(QStringLiteral("2b.motion-bounce"), bounceFailure.isEmpty(),
+                            bounceFailure.isEmpty()
+                                ? QStringLiteral("None/Playful/Subtle write motion.bounce and switch springPop live; disabled under Reduced and a reducing desktop; invalid value keeps Subtle")
+                                : bounceFailure);
+                    }
                 }
 
                 // ---- Step 3: Dark & Light PNG grabs + token color verification ----
