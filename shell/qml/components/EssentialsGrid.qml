@@ -14,6 +14,27 @@ Item {
     property int dropTargetSlotIndex: -1
     property int reorderTargetSlotIndex: -1
     property string reorderTargetZone: "" // "" | "left" | "right"
+    // RAV-53 item 8: the tab a TravelGhost is flying to (its tile stays hidden until it lands).
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+
+    // Travel hooks (RAV-53 item 8): a tile that leaves the grid reports where it was drawn, and a
+    // new tile reports its arrival, so the sidebar can fly the tab between its two homes.
+    // RAV-53 item 8: a tab leaves or joins the Essentials (TravelGhost). tile: { x, y, width, height,
+    // title, faviconSource, isActive, kind, fill } in grid coordinates, from just before the change.
+    signal tileDeparting(int tabId, var tile)
+    signal tileArrived(int tabId)
+
+    function tileForTab(tid) {
+        if (tid < 0)
+            return null
+        for (var i = 0; i < tileRepeater.count; ++i) {
+            var t = tileRepeater.itemAt(i)
+            if (t && !t.isStack && t.tabId === tid)
+                return t
+        }
+        return null
+    }
 
     readonly property int count: essentialsModel.count
     readonly property int columns: 3
@@ -133,6 +154,48 @@ Item {
         tabManager: gridRoot.tabManager
     }
 
+    // The model resets on every change of the Essentials, so compare the tabs before and after.
+    property var _beforeReset: []
+    Connections {
+        target: essentialsModel
+        function onModelAboutToBeReset() {
+            var snap = []
+            for (var i = 0; i < tileRepeater.count; ++i) {
+                var t = tileRepeater.itemAt(i)
+                if (!t || t.isStack || t.tabId < 0)
+                    continue
+                var at = t.mapToItem(gridRoot, 0, 0)
+                snap.push({ tabId: t.tabId, x: at.x, y: at.y, width: t.width, height: t.height,
+                            title: t.title, faviconSource: t.activeFavicon, isActive: t.isActive,
+                            kind: "tile", fill: t.fillA })
+            }
+            gridRoot._beforeReset = snap
+        }
+        function onModelReset() {
+            var before = gridRoot._beforeReset
+            gridRoot._beforeReset = []
+            var now = {}
+            for (var i = 0; i < essentialsModel.count; ++i) {
+                var mi = essentialsModel.index(i, 0)
+                if (Boolean(essentialsModel.data(mi, EssentialsModel.IsStackRole)))
+                    continue
+                var tid = Number(essentialsModel.data(mi, EssentialsModel.TabIdRole))
+                if (tid >= 0)
+                    now[tid] = true
+            }
+            var had = {}
+            for (var b = 0; b < before.length; ++b) {
+                had[before[b].tabId] = true
+                if (!now[before[b].tabId])
+                    gridRoot.tileDeparting(before[b].tabId, before[b])
+            }
+            for (var key in now) {
+                if (!had[key])
+                    gridRoot.tileArrived(Number(key))
+            }
+        }
+    }
+
     Repeater {
         id: tileRepeater
         model: essentialsModel
@@ -166,6 +229,8 @@ Item {
             required lightSilhouette
 
             slotIndex: index
+            travelHiddenTabId: gridRoot.travelHiddenTabId
+            travelReveal: gridRoot.travelReveal
             width: gridRoot.tileW
             height: gridRoot.tileH
             x: Math.round((index % gridRoot.columns) * (gridRoot.tileW + gridRoot.tileGap))

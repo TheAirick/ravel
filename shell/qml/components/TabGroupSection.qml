@@ -24,6 +24,11 @@ Item {
     property bool forceHoverForTesting: false
     property bool isBeingDragged: false
     property color accentOverride: "transparent"
+    // RAV-53 items 5 and 6 (see TabRow): list motion and delegate reuse.
+    property real listFade: 1.0
+    property real listShiftX: 0.0
+    property real listShiftY: 0.0
+    property bool pooled: false
 
     readonly property color effectiveAccent: (accentOverride !== undefined && accentOverride.a > 0.01)
         ? accentOverride
@@ -36,6 +41,8 @@ Item {
     signal contextMenuRequested(string groupId, real localX, real localY, Item anchorItem)
     signal focusedGroupChanged(string groupId)
     signal hoverStateChanged(bool hovered)
+    // Came back from the reuse pool with (possibly) another folder's data.
+    signal reusedFromPool()
     signal groupDragStarted(string groupId, bool isPinned, string title, color groupColor, int childCount, real globalX, real globalY)
     signal groupDragMoved(real globalX, real globalY)
     signal groupDragEnded(real globalX, real globalY)
@@ -52,11 +59,11 @@ Item {
 
     height: Theme.rowH
     activeFocusOnTab: true
-    opacity: isBeingDragged ? 0.35 : 1.0
+    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade
     scale: (dropTargetActive && !isExpanded) ? 1.015 : 1.0
 
     Behavior on scale {
-        enabled: Motion.scale > 0.0
+        enabled: Motion.scale > 0.0 && !groupRow.pooled
         ScaleAnimator {
             duration: Motion.quick
             easing.type: Easing.BezierSpline
@@ -64,22 +71,65 @@ Item {
         }
     }
 
-    transform: Translate {
-        y: groupRow.dragDisplacementY
-        Behavior on y {
-            enabled: Motion.scale > 0.0
-            NumberAnimation {
-                duration: Motion.folderDisplacementMs
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
+    transform: [
+        Translate {
+            y: groupRow.dragDisplacementY
+            Behavior on y {
+                enabled: Motion.scale > 0.0 && !groupRow.pooled
+                NumberAnimation {
+                    duration: Motion.gapSlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.outCubicCurve
+                }
             }
+        },
+        Translate {
+            x: groupRow.listShiftX
+            y: groupRow.listShiftY
         }
+    ]
+
+    onRowHoveredChanged: {
+        if (!groupRow.pooled)
+            groupRow.hoverStateChanged(rowHovered)
+    }
+    Component.onDestruction: {
+        if (rowHovered && !groupRow.pooled)
+            groupRow.hoverStateChanged(false)
     }
 
-    onRowHoveredChanged: groupRow.hoverStateChanged(rowHovered)
-    Component.onDestruction: {
+    // RAV-53 step 0: reused delegates (see TabRow). A rename in progress ends quietly when the row
+    // is pooled; SidebarList starts it again if the row comes back for the folder being renamed.
+    ListView.onPooled: {
+        if (groupRow.pooled)
+            return
         if (rowHovered)
             groupRow.hoverStateChanged(false)
+        groupRow.pooled = true
+        groupRow.renaming = false
+        groupRow.resetTransientState()
+    }
+    ListView.onReused: {
+        groupRow.resetTransientState()
+        groupRow.pooled = false
+        groupHoverWakePill.opacity = groupHoverWakePill.activeHover ? 1.0 : 0.0
+        if (rowHovered)
+            groupRow.hoverStateChanged(true)
+        groupRow.reusedFromPool()
+    }
+
+    function resetTransientState() {
+        groupHoverWakeAnim.stop()
+        groupHoverWakePill.opacity = 0.0
+        viewTogglePopAnim.stop()
+        viewToggle.scale = 1.0
+        groupRow.stopListMotion()
+    }
+
+    function stopListMotion() {
+        groupRow.listFade = 1.0
+        groupRow.listShiftX = 0.0
+        groupRow.listShiftY = 0.0
     }
 
     function startRename() {
@@ -151,7 +201,10 @@ Item {
         }
 
         Component.onCompleted: opacity = activeHover ? 1.0 : 0.0
-        onActiveHoverChanged: syncHoverWake()
+        onActiveHoverChanged: {
+            if (!groupRow.pooled)
+                syncHoverWake()
+        }
 
         NumberAnimation {
             id: groupHoverWakeAnim
@@ -183,7 +236,7 @@ Item {
         id: groupHeaderMouse
         objectName: "tabGroupMouse_" + groupRow.groupId
         anchors.fill: parent
-        enabled: !groupRow.renaming
+        enabled: (!groupRow.renaming) && (!groupRow.pooled || dragging)
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         preventStealing: true
         cursorShape: Qt.PointingHandCursor
@@ -199,6 +252,8 @@ Item {
         }
 
         onPressed: function(mouse) {
+            if (groupRow.pooled && !dragging)
+                return
             dragging = false
             dragEligible = (mouse.button === Qt.LeftButton) && !_isOverChevron(mouse.x, mouse.y)
             pressX = mouse.x
@@ -206,6 +261,8 @@ Item {
         }
 
         onPositionChanged: function(mouse) {
+            if (groupRow.pooled && !dragging)
+                return
             if (!dragEligible || !(mouse.buttons & Qt.LeftButton))
                 return
             var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
@@ -227,6 +284,8 @@ Item {
         }
 
         onReleased: function(mouse) {
+            if (groupRow.pooled && !dragging)
+                return
             if (dragging) {
                 dragging = false
                 dragEligible = false
@@ -287,7 +346,7 @@ Item {
         rotation: groupRow.isExpanded ? 90 : 0
 
         Behavior on rotation {
-            enabled: Motion.scale > 0.0
+            enabled: Motion.scale > 0.0 && !groupRow.pooled
             RotationAnimator {
                 duration: Motion.base
                 easing.type: Easing.BezierSpline
@@ -326,7 +385,7 @@ Item {
         opacity: (groupRow.rowHovered || activeFocus) && !groupRow.renaming && !groupRow.suppressHoverHighlight ? 1.0 : 0.0
 
         Behavior on opacity {
-            enabled: Motion.scale > 0.0
+            enabled: Motion.scale > 0.0 && !groupRow.pooled
             OpacityAnimator {
                 duration: viewToggle.opacity < 0.5 ? Motion.hoverInMs : Motion.hoverOutMs
                 easing.type: Easing.OutCubic
@@ -346,7 +405,7 @@ Item {
         Connections {
             target: groupRow
             function onViewModeChanged() {
-                if (Motion.scale > 0.0 && viewToggle.visible)
+                if (Motion.scale > 0.0 && viewToggle.visible && !groupRow.pooled)
                     viewTogglePopAnim.restart()
             }
         }

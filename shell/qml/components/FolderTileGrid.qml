@@ -74,6 +74,15 @@ Item {
     property bool _morphing: false
     property bool _ready: false
     property bool _startedWithMorph: false
+    // RAV-53 items 5 and 6 (see TabRow): list motion, travel hiding, and delegate reuse.
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+    property real listFade: 1.0
+    property real listShiftX: 0.0
+    property real listShiftY: 0.0
+    property bool pooled: false
+
+    opacity: listFade
 
     height: _displayHeight
 
@@ -88,16 +97,42 @@ Item {
 
     onHeightChanged: grid.layoutChanged()
 
-    transform: Translate {
-        y: grid.dragDisplacementY
-        Behavior on y {
-            enabled: Motion.scale > 0.0
-            NumberAnimation {
-                duration: Motion.folderDisplacementMs
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
+    transform: [
+        Translate {
+            y: grid.dragDisplacementY
+            Behavior on y {
+                enabled: Motion.scale > 0.0 && !grid.pooled
+                NumberAnimation {
+                    duration: Motion.gapSlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.outCubicCurve
+                }
             }
+        },
+        Translate {
+            x: grid.listShiftX
+            y: grid.listShiftY
         }
+    ]
+
+    // RAV-53 step 0: reused delegates (see TabRow). Pooled, the grid isn't "ready", so the tiles of
+    // the folder it comes back for are made without their entrance and its height snaps.
+    ListView.onPooled: {
+        grid.pooled = true
+        grid._ready = false
+        morphAnim.stop()
+        grid.stopListMotion()
+    }
+    ListView.onReused: {
+        grid.stopListMotion()
+        grid._startDisplay()
+        grid.pooled = false
+    }
+
+    function stopListMotion() {
+        grid.listFade = 1.0
+        grid.listShiftX = 0.0
+        grid.listShiftY = 0.0
     }
 
     NumberAnimation {
@@ -119,7 +154,9 @@ Item {
         }
     }
 
-    Component.onCompleted: {
+    Component.onCompleted: grid._startDisplay()
+
+    function _startDisplay() {
         if (Motion.scale > 0.0 && morphFromHeight > 0 && Math.abs(morphFromHeight - targetHeight) > 0.5) {
             _startedWithMorph = true
             _morphing = true
@@ -258,6 +295,9 @@ Item {
         delegate: FolderTile {
             id: tileDelegate
             objectName: "folderTile_" + tabId
+            travelHiddenTabId: grid.travelHiddenTabId
+            travelReveal: grid.travelReveal
+            pooled: grid.pooled
 
             required property int index
             required kind

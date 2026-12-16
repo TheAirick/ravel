@@ -2,7 +2,7 @@ import QtQuick
 import Ravel.Shell
 
 // Visual floating proxy following the pointer during sidebar drag-and-drop (§3.6, RAV-29).
-// Renders at α0.92, scale 1.02, with silky analytic Gaussian drop shadow (zero FBO).
+// Renders at α0.92, lifted to scale 1.02 (RAV-53 item 12), with silky analytic Gaussian drop shadow (zero FBO).
 // Smoothly morphs into a compact 32x32 favicon chip when hovering a drag-to-split target (Image #7).
 Item {
     id: ghost
@@ -41,13 +41,32 @@ Item {
         absorbAnim.restart()
     }
 
+    // RAV-53 item 12: lifting a row scales the ghost from 1.0 to dragLiftScale (1.02) and brings
+    // its shadow in over dragLift (120 ms emil). Reduced and Off: lifted at once.
+    property real liftK: 1.0
     onActiveChanged: {
         if (active) {
             absorbAnim.stop()
             _absorbing = false
             opacity = blockedVisual ? 0.55 : 0.92
-            scale = 1.02
+            if (Motion.reducedMotion) {
+                liftAnim.stop()
+                liftK = 1.0
+            } else {
+                liftK = 0.0
+                liftAnim.restart()
+            }
         }
+    }
+    NumberAnimation {
+        id: liftAnim
+        target: ghost
+        property: "liftK"
+        from: 0.0
+        to: 1.0
+        duration: Motion.dragLift
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.emilEaseOut
     }
 
     onBlockedVisualChanged: {
@@ -60,8 +79,14 @@ Item {
     height: targetHeight
     z: 200
     opacity: blockedVisual ? 0.55 : 0.92
-    scale: 1.02
     enabled: false
+
+    Binding {
+        target: ghost
+        property: "scale"
+        value: 1.0 + (Motion.dragLiftScale - 1.0) * ghost.liftK
+        when: !ghost._absorbing
+    }
 
     Binding {
         target: ghost
@@ -114,7 +139,6 @@ Item {
         }
         onFinished: {
             ghost._absorbing = false
-            ghost.scale = 1.02
             ghost.opacity = 0.92
         }
     }
@@ -145,6 +169,7 @@ Item {
         spread: ghost.chipMode ? 18.0 : 24.0
         offsetY: ghost.chipMode ? 4.0 : 6.0
         active: ghost.active
+        opacity: ghost.liftK
     }
 
     Rectangle {

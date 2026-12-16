@@ -24,6 +24,7 @@ Rectangle {
     // Presses on a spring; the new tab still opens on the click (release), since nothing is
     // there to switch to on the press.
     PressSpring {
+        id: newTabSpring
         target: newTabRow
         pressed: newTabRow.pressVisual
         pressedScale: Motion.pressScaleRow
@@ -41,11 +42,28 @@ Rectangle {
         id: rowHover
     }
 
+    // Reused by SidebarList's ListView (RAV-53 step 0): come back at rest. While pooled its mouse
+    // areas are off, so a press held when it left lets go instead of clicking later.
+    property bool pooled: false
+    ListView.onPooled: newTabRow.pooled = true
+    ListView.onReused: {
+        newTabSpring.rest()
+        newTabRow.pooled = false
+    }
+
     MouseArea {
         id: newTabMouse
+        // Off while the row waits in the list's pool (RAV-53 step 0): a pooled row stays in the scene
+        // and must not catch presses. A press it already held keeps its grab, so the handlers ignore
+        // it too: letting go after a Space switch must not click whatever tab the row showed.
+        enabled: !newTabRow.pooled
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: newTabRow.newTabRequested()
+        onClicked: {
+            if (newTabRow.pooled)
+                return
+            newTabRow.newTabRequested()
+        }
     }
 
     // 18px Lucide "+" glyph centered on the 16px favicon column (§2.9, RAV-34 §4.1)
@@ -99,10 +117,15 @@ Rectangle {
 
         MouseArea {
             id: chevronMouse
+            enabled: !newTabRow.pooled
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: newTabRow.todayMenuRequested(chevronBtn.x, chevronBtn.y + chevronBtn.height + 4, newTabRow)
+            onClicked: {
+                if (newTabRow.pooled)
+                    return
+                newTabRow.todayMenuRequested(chevronBtn.x, chevronBtn.y + chevronBtn.height + 4, newTabRow)
+            }
         }
     }
 }

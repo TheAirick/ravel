@@ -352,6 +352,7 @@ foreach(_comp
     ToastBanner.qml
     ToastSpring.qml
     TopUtilityRow.qml
+    TravelGhost.qml
     UrlPill.qml
     VimHintOverlay.qml
     WebCanvasFrame.qml
@@ -696,6 +697,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ToastBanner.qml
         qml/components/ToastSpring.qml
         qml/components/TopUtilityRow.qml
+        qml/components/TravelGhost.qml
         qml/components/UrlPill.qml
         qml/components/VimHintOverlay.qml
         qml/components/WebCanvasFrame.qml

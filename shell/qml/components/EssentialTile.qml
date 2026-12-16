@@ -58,7 +58,11 @@ Item {
     readonly property bool isHovered: tileHover.hovered || badgeMouse.containsMouse
 
     activeFocusOnTab: true
-    opacity: isBeingDragged ? 0.35 : 1.0
+    // RAV-53 item 8: hidden while a TravelGhost flies to this tile (fades in under Reduced).
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+    readonly property real travelOpacity: (travelHiddenTabId >= 0 && travelHiddenTabId === tabId) ? travelReveal : 1.0
+    opacity: (isBeingDragged ? 0.35 : 1.0) * travelOpacity
 
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging

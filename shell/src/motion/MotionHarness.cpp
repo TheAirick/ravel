@@ -22,6 +22,7 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QVariantAnimation>
@@ -30,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <iostream>
 #include <numbers>
 #include <optional>
@@ -143,6 +145,18 @@ struct Ctx {
     int movedInTab { -1 }; // pill-glide-move: the tab that opens above the rows mid-glide
     int homeTab { -1 };    // the session's own active tab, from before the row fixture
     QPointF pressPt;       // row-press: where the held press went down (the release goes there too)
+    // RAV-53 batch 2 (lists that move): mockup 05's folder, mockup 06's closing and new tabs,
+    // mockup 08's travelling tab, item 14's far rows, and a second Space for the reuse checks.
+    QString folderId;
+    QList<int> folderTabs;  // c1..c5
+    int travelTab { -1 };   // "GitHub · ravel pull requests": pinned, sent to Essentials, dragged
+    int closingTab { -1 };  // tab-close: made in setup, closed by the step
+    int newTab { -1 };      // tab-new: the tab the New Tab row opened
+    QList<int> revealTabs;  // reveal-row: rows below the fold
+    QString otherSpace;     // reuse checks: a second Space with its own rows
+    QPointer<QQuickItem> capturedA; // a row captured at a step (it leaves the model, the watch keeps it)
+    QPointer<QQuickItem> capturedB;
+    QPointF dragPt;
 
     QQuickItem* sidebarList() const { return item(QStringLiteral("sidebarList")); }
     QQuickItem* rowFor(int tabId) const
@@ -270,6 +284,8 @@ void sendMouse(QQuickWindow* window, QEvent::Type type, QPointF scenePt, Qt::Mou
     QMouseEvent ev(type, scenePt, window->mapToGlobal(scenePt), button, buttons, mods);
     QCoreApplication::sendEvent(window, &ev);
 }
+
+QQuickItem* findInTree(QQuickItem* root, QString const& name);
 
 QPointF centerOf(QQuickItem* it)
 {
@@ -401,6 +417,7 @@ struct CurveSpec {
     std::function<std::optional<double>()> to;   // value the curve heads for when it isn't the last sample
     QString fromAfterKey;                        // start from this watch's value right after the trigger
     QString unitName;                            // what pxPerUnit converts to, when it isn't px
+    double delayMs { 0 };                        // the curve starts this long after the trigger (stagger, fold delay)
 };
 
 struct Scenario {
@@ -411,6 +428,13 @@ struct Scenario {
     QList<Step> steps;
     QList<Watch> watches;
     std::function<QList<CurveSpec>()> curves; // read when the run starts (tokens are live)
+    // Read the watches after the frame is rendered, not before: list transitions start in the
+    // frame's layout (polish), so only then do the rows hold what that frame shows.
+    bool readAfterRender { false };
+    // How much later than the usual +-12 ms a curve may start. ListView transitions start in the
+    // layout of the frame after the model changes and tick from the frame after that, and the
+    // reveal scroll waits one more event-loop pass, so list curves may start up to 3 frames late.
+    double startSlackMs { 0 };
 };
 
 struct Sample {
@@ -432,6 +456,571 @@ struct RunResult {
     QHash<QString, QVector<double>> valuesBefore; // label -> watched values just before it fired
     QHash<QString, QVector<double>> valuesAfter;  // label -> watched values once it fired (before the next tick)
 };
+
+// ---------------------------------------------------------------------------------------------
+// RAV-53 batch 2: lists that move (items 5, 6, 8, 12, 14)
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+QQuickItem* listViewOf(Ctx& ctx)
+{
+    QQuickItem* list = ctx.sidebarList();
+    return list ? list->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
+}
+
+QObject* travelGhostOf(Ctx& ctx)
+{
+    return ctx.root->findChild<QObject*>(QStringLiteral("travelGhost"));
+}
+
+QQuickItem* travelBodyOf(Ctx& ctx)
+{
+    QObject* g = travelGhostOf(ctx);
+    return g ? g->findChild<QQuickItem*>(QStringLiteral("travelGhostBody")) : nullptr;
+}
+
+// The "+ New Tab" row the user sees: inline under the list, or the sticky one when the list overflows.
+QQuickItem* newTabRowOf(Ctx& ctx)
+{
+    QQuickItem* list = ctx.sidebarList();
+    QQuickItem* inlineRow = findInTree(list, QStringLiteral("newTabRowInline"));
+    if (inlineRow && inlineRow->isVisible() && inlineRow->parentItem() && inlineRow->parentItem()->height() > 0)
+        return inlineRow;
+    QQuickItem* sticky = findInTree(list, QStringLiteral("newTabRowSticky"));
+    return (sticky && sticky->isVisible()) ? sticky : nullptr;
+}
+
+// A row the list put back in its pool (reuseItems) is no longer on screen: its values read NaN.
+double listProp(QQuickItem* it, char const* prop)
+{
+    return (it && !it->property("pooled").toBool()) ? it->property(prop).toDouble() : kNaN;
+}
+
+// y of an item in the sidebar list's coordinates (transforms included: displacement, list shifts).
+double yInList(Ctx& ctx, QQuickItem* it)
+{
+    QQuickItem* list = ctx.sidebarList();
+    return (it && list) ? it->mapToItem(list, QPointF(0, 0)).y() : kNaN;
+}
+
+QString titleOf(Ctx& ctx, int id)
+{
+    QVector<TabEntry> const all = ctx.tabs->tabs();
+    for (TabEntry const& e : all)
+        if (e.id == id)
+            return e.title;
+    return QString();
+}
+
+// Real time (the animation clock stays put) until the tabs show their page titles, at most maxMs.
+void waitForTitles(Ctx& ctx, QList<std::pair<int, QString>> const& want, int maxMs)
+{
+    QElapsedTimer loading;
+    loading.start();
+    while (loading.elapsed() < maxMs) {
+        bool done = true;
+        for (auto const& w : want)
+            done = done && titleOf(ctx, w.first) == w.second;
+        if (done)
+            break;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+int tabIndexOf(Ctx& ctx, int id)
+{
+    QVector<TabEntry> const all = ctx.tabs->tabs();
+    for (int i = 0; i < all.size(); ++i)
+        if (all.at(i).id == id)
+            return i;
+    return -1;
+}
+
+bool tabExists(Ctx& ctx, int id)
+{
+    return id >= 0 && tabIndexOf(ctx, id) >= 0;
+}
+
+// Mockup 05's pinned folder "Linux Stack" (five children, collapsed) and mockup 08's travelling
+// tab at the end of Today, made once on top of the row fixture.
+void ensureListFixture(Ctx& ctx)
+{
+    ensureRowFixture(ctx);
+    if (ctx.folderId.isEmpty()) {
+        ctx.folderId = ctx.tabs->createGroup(QStringLiteral("Linux Stack"), true, QColor(), QString());
+        QStringList const kids { QStringLiteral("Hyprland Wiki"), QStringLiteral("freedesktop.org Specifications"),
+            QStringLiteral("Qt Quick ListView"), QStringLiteral("Rust Book · Ownership"), QStringLiteral("Kernel Newbies") };
+        QList<std::pair<int, QString>> want;
+        for (QString const& k : kids) {
+            int const id = ctx.tabs->createTabInGroup(ctx.folderId, dataUrl(k), false);
+            ctx.folderTabs << id;
+            want << std::make_pair(id, k);
+        }
+        ctx.travelTab = ctx.tabs->createTab(dataUrl(QStringLiteral("GitHub · ravel pull requests")), false, -1, true);
+        want << std::make_pair(ctx.travelTab, QStringLiteral("GitHub · ravel pull requests"));
+        ctx.tabs->setGroupExpanded(ctx.folderId, false);
+        settleFrames(ctx, 40);
+        waitForTitles(ctx, want, 15000);
+        settleFrames(ctx, 40);
+    }
+    ensureRowFixture(ctx);
+}
+
+// Puts the list fixture back where every batch 2 scenario starts: folder closed, the travelling
+// tab last in Today (not pinned, not an Essential), no closing/new tab left, t1 active, list at the top.
+void resetListFixture(Ctx& ctx)
+{
+    TabManager* tabs = ctx.tabs;
+    if (ctx.newTab >= 0 && tabExists(ctx, ctx.newTab))
+        tabs->closeTab(ctx.newTab);
+    ctx.newTab = -1;
+    if (ctx.closingTab >= 0 && tabExists(ctx, ctx.closingTab))
+        tabs->closeTab(ctx.closingTab);
+    ctx.closingTab = -1;
+    tabs->setGroupExpanded(ctx.folderId, false);
+    QVector<TabEntry> const all = tabs->tabs(); // a copy: the calls below change the list
+    for (TabEntry const& e : all) {
+        if (e.id != ctx.travelTab)
+            continue;
+        if (e.isEssential)
+            tabs->setTabEssential(ctx.travelTab, false);
+        if (e.isPinned)
+            tabs->setTabPinned(ctx.travelTab, false);
+    }
+    if (!ctx.rowTabs.isEmpty() && tabIndexOf(ctx, ctx.travelTab) != tabIndexOf(ctx, ctx.rowTabs.last()) + 1)
+        tabs->reorderTabRelative(ctx.travelTab, ctx.rowTabs.last(), true);
+    tabs->activateTab(ctx.rowTabs.first());
+    if (QQuickItem* view = listViewOf(ctx))
+        QMetaObject::invokeMethod(view, "positionViewAtBeginning");
+    parkPointer(ctx.window);
+    // The fixture's own garbage (tabs and rows it just closed, a Space switched away from) is
+    // collected now, outside the measured run, not by a collection that lands in one of its frames.
+    if (QQmlEngine* engine = qmlEngine(ctx.root))
+        engine->collectGarbage();
+    settleFrames(ctx, 60);
+    ensureRowFixture(ctx);
+    settleRowsStill(ctx);
+}
+
+bool isListScenario(QString const& name)
+{
+    static QStringList const names { QStringLiteral("folder-open"), QStringLiteral("folder-close"), QStringLiteral("tab-new"),
+        QStringLiteral("tab-close"), QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"),
+        QStringLiteral("reveal-row") };
+    return names.contains(name);
+}
+
+CurveSpec curveOf(QString const& key, QString const& trigger, double durationMs, Shape shape)
+{
+    CurveSpec c;
+    c.key = key;
+    c.trigger = trigger;
+    c.durationMs = durationMs;
+    c.shape = std::move(shape);
+    return c;
+}
+
+CurveSpec unitCurve(QString const& key, QString const& trigger, double durationMs, Shape shape, double from, double to,
+    double unitsPerValue = 100.0)
+{
+    CurveSpec c = curveOf(key, trigger, durationMs, std::move(shape));
+    c.from = [from]() -> std::optional<double> { return from; };
+    c.to = [to]() -> std::optional<double> { return to; };
+    c.pxPerUnit = unitsPerValue; // opacity, progress: in % of the travel (2 % limit)
+    c.unitName = QStringLiteral("% of travel");
+    return c;
+}
+
+Shape linearShape(double durationMs)
+{
+    return [durationMs](double tMs) { return durationMs <= 0.0 ? 1.0 : std::clamp(tMs / durationMs, 0.0, 1.0); };
+}
+
+// Mockups 05, 06 and 08 and items 12 and 14, on the real list (docs/design/rav-53-motion-audit.md
+// "Batch 2"). Every scenario starts from resetListFixture: folder closed, t1 active, list at the top.
+void buildListScenario(Ctx& ctx, Scenario& s)
+{
+    ensureListFixture(ctx);
+    TabManager* tabs = ctx.tabs;
+    QQuickWindow* window = ctx.window;
+    QList<int> const t = ctx.rowTabs;
+    QString const gid = ctx.folderId;
+    QList<int> const kids = ctx.folderTabs;
+    QString const name = s.name;
+
+    auto rowWatch = [&ctx](int tabId, char const* prop) {
+        return [&ctx, tabId, prop]() { return listProp(ctx.rowFor(tabId), prop); };
+    };
+    auto rowY = [&ctx](int tabId) {
+        return [&ctx, tabId]() { return yInList(ctx, ctx.rowFor(tabId)); };
+    };
+    auto emil = [&ctx](double d) { return bezierShape(ctx.motionList("emilEaseOut"), d); };
+    auto snappy = [&ctx](double d) { return bezierShape(ctx.motionList("snappyCurve"), d); };
+
+    s.setup = [&ctx]() { resetListFixture(ctx); };
+    s.teardown = [&ctx]() { resetListFixture(ctx); };
+    s.readAfterRender = true;
+    s.startSlackMs = 3 * kFrameMs;
+
+    if (name == QStringLiteral("folder-open") || name == QStringLiteral("folder-close")) {
+        bool const open = name == QStringLiteral("folder-open");
+        // Mockup 05: OPEN_T 600, SHUT_T 2200 (each scenario plays one of them).
+        s.lengthMs = 1300;
+        if (!open) {
+            s.setup = [&ctx, tabs, gid]() {
+                resetListFixture(ctx);
+                tabs->setGroupExpanded(gid, true);
+                settleFrames(ctx, 60);
+                settleRowsStill(ctx);
+            };
+        }
+        s.steps = { { 600, open ? QStringLiteral("open") : QStringLiteral("close"), [&ctx, tabs, gid, kids, open]() {
+                         // Closing: keep the children's rows, they leave the model now.
+                         ctx.capturedA = open ? nullptr : ctx.rowFor(kids.first());
+                         ctx.capturedB = open ? nullptr : ctx.rowFor(kids.last());
+                         tabs->setGroupExpanded(gid, open);
+                     } } };
+        auto kidWatch = [&ctx, kids, open](int i, char const* prop) {
+            return [&ctx, kids, open, i, prop]() {
+                QQuickItem* it = open ? ctx.rowFor(kids.value(i)) : (i == 0 ? ctx.capturedA.data() : ctx.capturedB.data());
+                return listProp(it, prop);
+            };
+        };
+        s.watches = {
+            { QStringLiteral("c1Fade"), kidWatch(0, "listFade") },
+            { QStringLiteral("c1ShiftY"), kidWatch(0, "listShiftY") },
+            { QStringLiteral("t1Y"), rowY(t.first()) },
+        };
+        if (open) {
+            s.watches.append({ QStringLiteral("c3Fade"), rowWatch(kids.value(2), "listFade") });
+            s.watches.append({ QStringLiteral("c5Fade"), rowWatch(kids.value(4), "listFade") });
+        } else {
+            s.watches.append({ QStringLiteral("c5Fade"), kidWatch(4, "listFade") });
+        }
+        s.curves = [&ctx, open, emil, snappy]() {
+            QList<CurveSpec> out;
+            if (open) {
+                double const in = ctx.motionNumber("folderChildIn");
+                double const step = ctx.motionNumber("staggerStep");
+                double const maxD = ctx.motionNumber("staggerMax");
+                out << unitCurve(QStringLiteral("c1Fade"), QStringLiteral("open"), in, emil(in), 0.0, 1.0);
+                CurveSpec c3 = unitCurve(QStringLiteral("c3Fade"), QStringLiteral("open"), in, emil(in), 0.0, 1.0);
+                c3.delayMs = std::min(2 * step, maxD);
+                CurveSpec c5 = unitCurve(QStringLiteral("c5Fade"), QStringLiteral("open"), in, emil(in), 0.0, 1.0);
+                c5.delayMs = std::min(4 * step, maxD);
+                CurveSpec y = curveOf(QStringLiteral("c1ShiftY"), QStringLiteral("open"), in, emil(in));
+                y.from = [&ctx]() -> std::optional<double> { return -ctx.motionNumber("folderChildDropPx"); };
+                y.to = []() -> std::optional<double> { return 0.0; };
+                out << c3 << c5 << y;
+                out << curveOf(QStringLiteral("t1Y"), QStringLiteral("open"), ctx.motionNumber("listMove"), snappy(ctx.motionNumber("listMove")));
+            } else {
+                double const outMs = ctx.motionNumber("folderChildOut");
+                Shape const easeIn = bezierShape(ctx.motionList("easeInCurve"), outMs);
+                out << unitCurve(QStringLiteral("c1Fade"), QStringLiteral("close"), outMs, easeIn, 1.0, 0.0);
+                out << unitCurve(QStringLiteral("c5Fade"), QStringLiteral("close"), outMs, easeIn, 1.0, 0.0);
+                CurveSpec y = curveOf(QStringLiteral("c1ShiftY"), QStringLiteral("close"), outMs, easeIn);
+                y.from = []() -> std::optional<double> { return 0.0; };
+                y.to = [&ctx]() -> std::optional<double> { return -ctx.motionNumber("folderChildRisePx"); };
+                out << y;
+                out << curveOf(QStringLiteral("t1Y"), QStringLiteral("close"), ctx.motionNumber("listMove"), snappy(ctx.motionNumber("listMove")));
+            }
+            return out;
+        };
+    } else if (name == QStringLiteral("tab-new")) {
+        // Mockup 06's add (T.add 500): the New Tab row is pressed and released (its press spring
+        // follows Bounce), and the new tab's row grows in at the end of Today.
+        s.lengthMs = 1500;
+        auto press = [window, &ctx]() {
+            QQuickItem* row = newTabRowOf(ctx);
+            ctx.pressPt = centerOf(row);
+            sendMouse(window, QEvent::MouseButtonPress, ctx.pressPt, Qt::LeftButton, Qt::LeftButton);
+        };
+        auto release = [window, &ctx, tabs]() {
+            int const before = tabs->activeTabId();
+            sendMouse(window, QEvent::MouseButtonRelease, ctx.pressPt, Qt::LeftButton, Qt::NoButton);
+            parkPointer(window);
+            int const now = tabs->activeTabId();
+            ctx.newTab = now != before ? now : -1;
+        };
+        s.steps = { { 300, QStringLiteral("press new tab"), press }, { 500, QStringLiteral("release new tab"), release } };
+        s.watches = {
+            { QStringLiteral("newFade"), [&ctx]() { return listProp(ctx.rowFor(ctx.newTab), "listFade"); } },
+            { QStringLiteral("newTabRowY"), [&ctx]() { return yInList(ctx, newTabRowOf(ctx)); } },
+            { QStringLiteral("newTabRowScale"), [&ctx]() {
+                 QQuickItem* r = newTabRowOf(ctx);
+                 return r ? r->scale() : kNaN;
+             } },
+            { QStringLiteral("pillY"), [&ctx]() {
+                 QQuickItem* p = ctx.pill();
+                 return p ? p->y() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, emil]() {
+            QList<CurveSpec> out;
+            double const pressMs = ctx.motionNumber("springPress");
+            double const relMs = ctx.motionNumber("springRelease");
+            QVariantList const rs = ctx.bounceSet().value(QStringLiteral("releaseSpring")).toList();
+            double const rowScale = ctx.motionNumber("pressScaleRow");
+            double const units = 100.0 / (1.0 - rowScale);
+            CurveSpec down = unitCurve(QStringLiteral("newTabRowScale"), QStringLiteral("press new tab"), pressMs,
+                springShape(0.12, 1.0, pressMs), 1.0, rowScale, units);
+            down.from = {};
+            CurveSpec up = unitCurve(QStringLiteral("newTabRowScale"), QStringLiteral("release new tab"), relMs,
+                springShape(rs.value(0).toDouble(), rs.value(1).toDouble(), relMs), rowScale, 1.0, units);
+            up.from = {};
+            double const fadeIn = ctx.motionNumber("rowFadeIn");
+            CurveSpec fade = unitCurve(QStringLiteral("newFade"), QStringLiteral("release new tab"), fadeIn, emil(fadeIn), 0.0, 1.0);
+            fade.delayMs = ctx.motionNumber("rowFadeDelay");
+            double const grow = ctx.motionNumber("rowGrow");
+            out << down << up << fade << curveOf(QStringLiteral("newTabRowY"), QStringLiteral("release new tab"), grow, emil(grow));
+            return out;
+        };
+    } else if (name == QStringLiteral("tab-close")) {
+        // Mockup 06's close (T.close1): a tab between t3 and t4 closes; it fades and slides left,
+        // and the rows below close the gap from +60 ms.
+        s.lengthMs = 1000;
+        s.setup = [&ctx, tabs, t]() {
+            resetListFixture(ctx);
+            ctx.closingTab = tabs->createTab(dataUrl(QStringLiteral("Hacker News")), false, tabIndexOf(ctx, t.value(2)) + 1, true);
+            settleFrames(ctx, 40);
+            waitForTitles(ctx, { std::make_pair(ctx.closingTab, QStringLiteral("Hacker News")) }, 5000);
+            settleFrames(ctx, 40);
+            settleRowsStill(ctx);
+        };
+        s.steps = { { 400, QStringLiteral("close"), [&ctx, tabs]() {
+                         ctx.capturedA = ctx.rowFor(ctx.closingTab);
+                         tabs->closeTab(ctx.closingTab);
+                         ctx.closingTab = -1;
+                     } } };
+        s.watches = {
+            { QStringLiteral("closeFade"), [&ctx]() { return listProp(ctx.capturedA.data(), "listFade"); } },
+            { QStringLiteral("closeShiftX"), [&ctx]() { return listProp(ctx.capturedA.data(), "listShiftX"); } },
+            { QStringLiteral("t4Y"), rowY(t.value(3)) },
+        };
+        s.curves = [&ctx, emil]() {
+            double const outMs = ctx.motionNumber("rowFadeOut");
+            CurveSpec fade = unitCurve(QStringLiteral("closeFade"), QStringLiteral("close"), outMs,
+                bezierShape(ctx.motionList("leaveCurve"), outMs), 1.0, 0.0);
+            CurveSpec slide = curveOf(QStringLiteral("closeShiftX"), QStringLiteral("close"), outMs, emil(outMs));
+            slide.from = []() -> std::optional<double> { return 0.0; };
+            slide.to = [&ctx]() -> std::optional<double> { return -ctx.motionNumber("rowSlideOutPx"); };
+            double const fold = ctx.motionNumber("rowFold");
+            CurveSpec below = curveOf(QStringLiteral("t4Y"), QStringLiteral("close"), fold, emil(fold));
+            below.delayMs = ctx.motionNumber("rowFoldDelay");
+            return QList<CurveSpec> { fade, slide, below };
+        };
+    } else if (name == QStringLiteral("pin") || name == QStringLiteral("to-essentials")) {
+        // Mockup 08: pin (T.pin 700) flies the row from Today into Pinned; to-essentials (T.ess
+        // 2000) flies it into the Essentials grid and back (tile -> row is the reverse).
+        bool const pin = name == QStringLiteral("pin");
+        s.lengthMs = pin ? 900 : 1500;
+        int const travelTab = ctx.travelTab;
+        if (pin) {
+            s.steps = { { 400, QStringLiteral("pin"), [tabs, travelTab]() { tabs->setTabPinned(travelTab, true); } } };
+        } else {
+            s.steps = {
+                { 400, QStringLiteral("to essentials"), [tabs, travelTab]() { tabs->setTabEssential(travelTab, true); } },
+                { 1000, QStringLiteral("back to the list"), [tabs, travelTab]() { tabs->setTabEssential(travelTab, false); } },
+            };
+        }
+        auto ghost = [&ctx](auto read) {
+            return [&ctx, read]() {
+                QQuickItem* b = travelBodyOf(ctx);
+                return (b && b->isVisible()) ? read(b) : kNaN;
+            };
+        };
+        s.watches = {
+            { QStringLiteral("progress"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return (g && g->property("flying").toBool()) ? g->property("progress").toDouble() : kNaN;
+             } },
+            { QStringLiteral("ghostX"), ghost([](QQuickItem* b) { return b->x(); }) },
+            { QStringLiteral("ghostY"), ghost([](QQuickItem* b) { return b->y(); }) },
+            { QStringLiteral("ghostW"), ghost([](QQuickItem* b) { return b->width(); }) },
+            { QStringLiteral("ghostScale"), ghost([](QQuickItem* b) { return b->scale(); }) },
+            { QStringLiteral("ghostTitle"), [&ctx]() {
+                 QQuickItem* b = travelBodyOf(ctx);
+                 QQuickItem* ttl = b ? findInTree(b, QStringLiteral("travelGhostTitle")) : nullptr;
+                 return (b && b->isVisible() && ttl) ? ttl->opacity() : kNaN;
+             } },
+            { QStringLiteral("hidden"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return g ? g->property("hiddenTabId").toDouble() : kNaN;
+             } },
+            { QStringLiteral("dividerY"), [&ctx]() {
+                 QVariant v;
+                 QQuickItem* list = ctx.sidebarList();
+                 if (list)
+                     QMetaObject::invokeMethod(list, "dividerRowItem", Q_RETURN_ARG(QVariant, v));
+                 return yInList(ctx, qobject_cast<QQuickItem*>(v.value<QObject*>()));
+             } },
+            { QStringLiteral("t6Y"), rowY(t.last()) },
+        };
+        s.curves = [&ctx, pin, snappy]() {
+            double const travel = ctx.motionNumber("travel");
+            QList<CurveSpec> out;
+            QStringList const triggers = pin ? QStringList { QStringLiteral("pin") }
+                                             : QStringList { QStringLiteral("to essentials"), QStringLiteral("back to the list") };
+            for (QString const& trig : triggers)
+                out << unitCurve(QStringLiteral("progress"), trig, travel, snappy(travel), 0.0, 1.0);
+            if (pin) {
+                // Rows between the old and new place make room on listMove (snappy).
+                out << curveOf(QStringLiteral("dividerY"), QStringLiteral("pin"), ctx.motionNumber("listMove"), snappy(ctx.motionNumber("listMove")));
+            } else {
+                double const fade = ctx.motionNumber("travelTitleFade");
+                // Row -> tile: the title fades out over the first 80 ms; tile -> row: in over the last 80.
+                out << unitCurve(QStringLiteral("ghostTitle"), QStringLiteral("to essentials"), fade, linearShape(fade), 1.0, 0.0);
+                CurveSpec in = unitCurve(QStringLiteral("ghostTitle"), QStringLiteral("back to the list"), fade, linearShape(fade), 0.0, 1.0);
+                in.delayMs = travel - fade;
+                out << in;
+            }
+            return out;
+        };
+    } else if (name == QStringLiteral("drag-drop")) {
+        // Item 12: the travelling tab is pressed, lifted (ghost 1.0 -> 1.02 with its shadow over
+        // 120 ms), dragged to the gap under t2 (line shows, t2 and t3 nudge 3 px apart), then to
+        // the gap under t1 (the line glides 90 ms), and dropped: it lands from where it was let go.
+        s.lengthMs = 1800;
+        int const travelTab = ctx.travelTab;
+        auto at = [&ctx](int tabId, double relY) {
+            QQuickItem* r = ctx.rowFor(tabId);
+            return r ? r->mapToScene(QPointF(r->width() * 0.4, r->height() * relY)) : QPointF(-1, -1);
+        };
+        auto move = [window, &ctx](QPointF pt) {
+            ctx.dragPt = pt;
+            sendMouse(window, QEvent::MouseMove, pt, Qt::NoButton, Qt::LeftButton);
+        };
+        s.steps = {
+            { 200, QStringLiteral("press"), [window, &ctx, at, travelTab]() {
+                 ctx.dragPt = at(travelTab, 0.5);
+                 sendMouse(window, QEvent::MouseButtonPress, ctx.dragPt, Qt::LeftButton, Qt::LeftButton);
+             } },
+            { 240, QStringLiteral("nudge"), [&ctx, move]() { move(ctx.dragPt + QPointF(0, -4)); } },
+            { 280, QStringLiteral("lift"), [&ctx, move]() { move(ctx.dragPt + QPointF(0, -14)); } },
+            { 500, QStringLiteral("over t2"), [move, at, t]() { move(at(t.value(1), 0.9)); } },
+            { 900, QStringLiteral("over t1"), [move, at, t]() { move(at(t.value(0), 0.9)); } },
+            { 1300, QStringLiteral("drop"), [window, &ctx]() {
+                 sendMouse(window, QEvent::MouseButtonRelease, ctx.dragPt, Qt::LeftButton, Qt::NoButton);
+                 parkPointer(window);
+             } },
+        };
+        QQuickItem* dragGhost = ctx.item(QStringLiteral("dragGhost"));
+        s.watches = {
+            { QStringLiteral("liftScale"), [dragGhost]() { return (dragGhost && dragGhost->isVisible()) ? dragGhost->scale() : kNaN; } },
+            { QStringLiteral("lineOffset"), [&ctx]() {
+                 QQuickItem* line = ctx.sidebarList() ? ctx.sidebarList()->findChild<QQuickItem*>(QStringLiteral("reorderDropLine")) : nullptr;
+                 return (line && line->isVisible()) ? line->property("glideOffset").toDouble() : kNaN;
+             } },
+            { QStringLiteral("lineY"), [&ctx]() {
+                 QQuickItem* line = ctx.sidebarList() ? ctx.sidebarList()->findChild<QQuickItem*>(QStringLiteral("reorderDropLine")) : nullptr;
+                 return (line && line->isVisible()) ? line->y() : kNaN;
+             } },
+            { QStringLiteral("t2Nudge"), rowWatch(t.value(1), "shiftY") },
+            { QStringLiteral("t3Nudge"), rowWatch(t.value(2), "shiftY") },
+            { QStringLiteral("progress"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return (g && g->property("flying").toBool()) ? g->property("progress").toDouble() : kNaN;
+             } },
+            { QStringLiteral("hidden"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return g ? g->property("hiddenTabId").toDouble() : kNaN;
+             } },
+            { QStringLiteral("droppedIndex"), [&ctx, travelTab]() { return static_cast<double>(tabIndexOf(ctx, travelTab)); } },
+        };
+        s.curves = [&ctx, emil, snappy, t]() {
+            QList<CurveSpec> out;
+            double const lift = ctx.motionNumber("dragLift");
+            double const liftTo = ctx.motionNumber("dragLiftScale");
+            out << unitCurve(QStringLiteral("liftScale"), QStringLiteral("lift"), lift, emil(lift), 1.0, liftTo, 100.0 / (liftTo - 1.0));
+            double const gap = ctx.motionNumber("gapSlide");
+            double const nudge = ctx.motionNumber("gapNudgePx");
+            Shape const outCubic = bezierShape(ctx.motionList("outCubicCurve"), gap);
+            CurveSpec t3 = curveOf(QStringLiteral("t3Nudge"), QStringLiteral("over t2"), gap, outCubic);
+            t3.from = []() -> std::optional<double> { return 0.0; };
+            t3.to = [nudge]() -> std::optional<double> { return nudge; };
+            CurveSpec t2 = curveOf(QStringLiteral("t2Nudge"), QStringLiteral("over t2"), gap, outCubic);
+            t2.from = []() -> std::optional<double> { return 0.0; };
+            t2.to = [nudge]() -> std::optional<double> { return -nudge; };
+            double const glide = ctx.motionNumber("insertLineGlide");
+            CurveSpec line = curveOf(QStringLiteral("lineOffset"), QStringLiteral("over t1"), glide, emil(glide));
+            // From the line under t2 to the line under t1: one row up.
+            line.from = [&ctx, t]() -> std::optional<double> {
+                QQuickItem* a = ctx.rowFor(t.value(0));
+                QQuickItem* b = ctx.rowFor(t.value(1));
+                return (a && b) ? std::optional<double>(b->y() - a->y()) : std::nullopt;
+            };
+            line.to = []() -> std::optional<double> { return 0.0; };
+            double const travel = ctx.motionNumber("travel");
+            out << t3 << t2 << line << unitCurve(QStringLiteral("progress"), QStringLiteral("drop"), travel, snappy(travel), 0.0, 1.0);
+            return out;
+        };
+    } else if (name == QStringLiteral("reveal-row")) {
+        // Item 14: from the top of the list, a row far below becomes active (scroll down just
+        // enough), then t1 again (scroll up), then a row already in view (no scroll).
+        s.lengthMs = 2300;
+        // The 24 rows below the fold exist only during the run: left in place, they would push the
+        // rows later checks press out of view.
+        s.setup = [&ctx, tabs]() {
+            resetListFixture(ctx);
+            if (ctx.revealTabs.isEmpty()) {
+                // 23 unloaded rows, then a loaded page at the bottom: the run switches to a tab
+                // whose page is already there, so its frames measure the scroll, not a web view
+                // being made for a tab that wakes up.
+                QVector<ImportPlanItem> items;
+                for (int i = 0; i < 23; ++i) {
+                    ImportPlanItem it;
+                    it.url = QStringLiteral("https://motion-fixture.example.test/reveal/%1").arg(i);
+                    it.title = QStringLiteral("Reveal tab %1").arg(i + 1);
+                    it.forceToday = true;
+                    items.append(it);
+                }
+                QSet<int> had;
+                for (TabEntry const& e : tabs->tabs())
+                    had.insert(e.id);
+                tabs->applyImportPlan(tabs->currentWorkspaceId(), false, {}, items);
+                for (TabEntry const& e : tabs->tabs()) {
+                    if (!had.contains(e.id))
+                        ctx.revealTabs << e.id;
+                }
+                QString const farTitle = QStringLiteral("Reveal tab 24");
+                int const far = tabs->createTab(dataUrl(farTitle), false, -1, true);
+                ctx.revealTabs << far;
+                waitForTitles(ctx, { { far, farTitle } }, 8000);
+            }
+            settleFrames(ctx, 40);
+            settleRowsStill(ctx);
+        };
+        s.teardown = [&ctx, tabs]() {
+            QList<int> const ids = ctx.revealTabs;
+            ctx.revealTabs.clear();
+            for (int id : ids) {
+                if (tabExists(ctx, id))
+                    tabs->closeTab(id);
+            }
+            resetListFixture(ctx);
+        };
+        s.steps = {
+            { 300, QStringLiteral("reveal down"), [&ctx, tabs]() {
+                 if (!ctx.revealTabs.isEmpty())
+                     tabs->activateTab(ctx.revealTabs.last());
+             } },
+            { 1100, QStringLiteral("reveal up"), [tabs, t]() { tabs->activateTab(t.first()); } },
+            { 1900, QStringLiteral("in view"), [tabs, t]() { tabs->activateTab(t.value(1)); } },
+        };
+        s.watches = {
+            { QStringLiteral("contentY"), [&ctx]() {
+                 QQuickItem* v = listViewOf(ctx);
+                 return v ? v->property("contentY").toDouble() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, snappy]() {
+            double const move = ctx.motionNumber("listMove");
+            return QList<CurveSpec> { curveOf(QStringLiteral("contentY"), QStringLiteral("reveal down"), move, snappy(move)),
+                curveOf(QStringLiteral("contentY"), QStringLiteral("reveal up"), move, snappy(move)) };
+        };
+    }
+}
 
 Scenario makeScenario(Ctx& ctx, QString const& name)
 {
@@ -765,11 +1354,13 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
             };
         }
     }
+    if (isListScenario(name))
+        buildListScenario(ctx, s);
     // The sidebar and toast scenarios run on the session's own tab, as in batch 1a: a row fixture
     // page left active would be resized with the canvas on every dock frame (web view cost, not
     // motion), and would make these budgets depend on which scenarios ran before.
     bool const rowScenario = name == QStringLiteral("pill-glide") || name == QStringLiteral("pill-glide-move")
-        || name == QStringLiteral("row-press");
+        || name == QStringLiteral("row-press") || isListScenario(name);
     if (!rowScenario && ctx.homeTab >= 0) {
         auto const inner = s.setup;
         s.setup = [&ctx, inner]() {
@@ -858,17 +1449,24 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
         smp.sinceTriggerMs = smp.clockMs - lastLabelAt;
         smp.values.resize(s.watches.size());
         smp.animating = !fired.isEmpty();
-        for (int w = 0; w < s.watches.size(); ++w) {
-            smp.values[w] = s.watches[w].read();
-            if (std::abs(smp.values[w] - lastValues[w]) > 1e-6)
-                smp.animating = true;
-            lastValues[w] = smp.values[w];
-        }
+        auto readWatches = [&]() {
+            for (int w = 0; w < s.watches.size(); ++w) {
+                smp.values[w] = s.watches[w].read();
+                if (std::abs(smp.values[w] - lastValues[w]) > 1e-6
+                    || std::isnan(smp.values[w]) != std::isnan(lastValues[w]))
+                    smp.animating = true;
+                lastValues[w] = smp.values[w];
+            }
+        };
+        if (!s.readAfterRender)
+            readWatches();
 
         syncEnd = -1;
         qint64 const g0 = clock.nsecsElapsed();
         QImage const img = ctx.window->grabWindow();
         qint64 const g1 = clock.nsecsElapsed();
+        if (s.readAfterRender)
+            readWatches();
         smp.syncSeen = syncEnd >= g0;
         qint64 const polishSync = smp.syncSeen ? (syncEnd - g0) : (g1 - g0);
         smp.guiMs = static_cast<double>((t1 - t0) + polishSync) / 1.0e6;
@@ -913,7 +1511,8 @@ int watchIndex(Scenario const& s, QString const& key)
 }
 
 // Compares a traced segment with its token curve. The animation's exact start can land up to a
-// frame either side of the trigger (queued starts), so the best start offset within +-12 ms is used;
+// frame either side of the trigger (queued starts), so the best start offset within +-12 ms is used
+// (later still by Scenario::startSlackMs for list transitions);
 // the shape and duration still have to match: every frame within 0.5 px or 2 % of the travel.
 // How well one traced segment follows its curve (best start offset within +-12 ms).
 struct CurveFit {
@@ -924,7 +1523,8 @@ struct CurveFit {
     bool ok() const { return problem.isEmpty() && err <= tolPx; }
 };
 
-CurveFit fitCurve(Scenario const& s, RunResult const& r, CurveSpec const& c)
+// onlyShift: test that one start offset only (a wrong curve held to the right curve's start).
+CurveFit fitCurve(Scenario const& s, RunResult const& r, CurveSpec const& c, std::optional<int> onlyShift = std::nullopt)
 {
     CurveFit f;
     int const wi = watchIndex(s, c.key);
@@ -938,16 +1538,35 @@ CurveFit fitCurve(Scenario const& s, RunResult const& r, CurveSpec const& c)
     if (!c.fromAfterKey.isEmpty())
         from = r.valuesAfter.value(c.trigger).value(watchIndex(s, c.fromAfterKey));
     f.fromV = from.has_value() ? *from : r.valuesBefore.value(c.trigger).value(wi);
+    if (std::isnan(f.fromV)) {
+        f.problem = QStringLiteral("no start value (the watched item didn't exist before the trigger)");
+        return f;
+    }
     // Segment: until the curve ends (+ 3 frames), or the next trigger.
     // With an explicit end value, only frames inside the curve count (what follows is a new state).
-    double const segmentMs = c.to ? c.durationMs : c.durationMs + 3 * kFrameMs;
+    double const segmentMs = (c.to ? c.durationMs : c.durationMs + 3 * kFrameMs) + s.startSlackMs;
     f.last = f.first;
     while (f.last + 1 < r.samples.size()
         && r.samples[f.last + 1].clockMs - f.t0 <= segmentMs
         && (f.last + 1 == f.first || r.samples[f.last + 1].triggers.isEmpty()))
         ++f.last;
+    // The segment covers the delay too (the value waits at its start meanwhile).
     std::optional<double> to = c.to ? c.to() : std::nullopt;
-    f.toV = to.has_value() ? *to : r.samples[f.last].values[wi];
+    if (c.delayMs > 0.0) {
+        while (f.last + 1 < r.samples.size()
+            && r.samples[f.last + 1].clockMs - f.t0 <= segmentMs + c.delayMs
+            && r.samples[f.last + 1].triggers.isEmpty())
+            ++f.last;
+    }
+    // Watches read NaN while their item doesn't exist (a row not laid out yet): those frames don't count.
+    int lastValid = f.last;
+    while (lastValid > f.first && std::isnan(r.samples[lastValid].values[wi]))
+        --lastValid;
+    f.toV = to.has_value() ? *to : r.samples[lastValid].values[wi];
+    if (std::isnan(f.toV)) {
+        f.problem = QStringLiteral("no end value (the watched item never showed up)");
+        return f;
+    }
     double const travelPx = std::abs(f.toV - f.fromV) * c.pxPerUnit;
     f.tolPx = std::max(0.5, 0.02 * travelPx);
     if (travelPx < 0.5) {
@@ -955,11 +1574,15 @@ CurveFit fitCurve(Scenario const& s, RunResult const& r, CurveSpec const& c)
         return f;
     }
     f.err = 1e9;
-    for (int shift = -12; shift <= 12; ++shift) {
+    int const earliest = onlyShift ? *onlyShift : -12 - static_cast<int>(std::ceil(s.startSlackMs));
+    int const latest = onlyShift ? *onlyShift : 12;
+    for (int shift = earliest; shift <= latest; ++shift) {
         double maxErr = 0.0;
         for (int i = f.first; i <= f.last; ++i) {
-            double const t = r.samples[i].clockMs - f.t0 + shift;
-            double const expect = f.fromV + (f.toV - f.fromV) * c.shape(t);
+            if (std::isnan(r.samples[i].values[wi]))
+                continue;
+            double const t = r.samples[i].clockMs - f.t0 + shift - c.delayMs;
+            double const expect = f.fromV + (f.toV - f.fromV) * (t < 0.0 ? 0.0 : c.shape(t));
             maxErr = std::max(maxErr, std::abs(r.samples[i].values[wi] - expect) * c.pxPerUnit);
         }
         if (maxErr < f.err) {
@@ -1257,6 +1880,7 @@ void checkTokens(Ctx& ctx)
 }
 
 void checkRowsReducedAndOff(Ctx& ctx, QString const& mode);
+void checkListReducedAndOff(Ctx& ctx, QString const& mode);
 
 // Reduced: fades only, nothing moves or scales. Off: everything instant.
 void checkReducedAndOff(Ctx& ctx)
@@ -1355,6 +1979,7 @@ void checkReducedAndOff(Ctx& ctx)
 
         // RAV-53 items 1 and 2.
         checkRowsReducedAndOff(ctx, mode);
+        checkListReducedAndOff(ctx, mode);
     }
     ctx.config->setMotionMode(QStringLiteral("full"));
     pump();
@@ -2165,6 +2790,357 @@ void checkRowsReducedAndOff(Ctx& ctx, QString const& mode)
     }
 }
 
+// ---- batch 2 checks ----
+
+// pin, to-essentials, drag-drop: every flight ends with nothing hidden and no ghost left, and the
+// ghost's last frame sits on its destination (the flight's end is the new place, not a jump).
+void checkTravelLands(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    int const wp = watchIndex(s, QStringLiteral("progress"));
+    int const wh = watchIndex(s, QStringLiteral("hidden"));
+    QStringList detail;
+    bool ok = wp >= 0 && wh >= 0;
+    int flights = 0;
+    for (Step const& st : s.steps) {
+        if (st.label != QStringLiteral("pin") && st.label != QStringLiteral("to essentials")
+            && st.label != QStringLiteral("back to the list") && st.label != QStringLiteral("drop"))
+            continue;
+        int const first = r.triggerIndex.value(st.label, -1);
+        int const last = settledIndex(r, st.label);
+        if (first < 0 || last < 0) {
+            ok = false;
+            continue;
+        }
+        bool flew = false;
+        double lastProgress = 0.0;
+        for (int i = first; i <= last; ++i) {
+            double const p = r.samples[i].values[wp];
+            if (!std::isnan(p)) {
+                flew = true;
+                lastProgress = p;
+            }
+        }
+        bool const shown = r.samples[last].values[wh] < 0;
+        bool const hiddenDuring = r.samples[std::min(first + 2, last)].values[wh] >= 0;
+        ok = ok && flew && shown && hiddenDuring && lastProgress > 0.95;
+        flights += flew ? 1 : 0;
+        detail << QStringLiteral("%1: flew %2, last progress %3, destination hidden while flying %4, shown after %5")
+                      .arg(st.label)
+                      .arg(flew ? QStringLiteral("yes") : QStringLiteral("no"))
+                      .arg(lastProgress, 0, 'f', 3)
+                      .arg(hiddenDuring ? QStringLiteral("yes") : QStringLiteral("no"))
+                      .arg(shown ? QStringLiteral("yes") : QStringLiteral("no"));
+    }
+    ctx.report(QStringLiteral("%1 travel flies and lands%2").arg(s.name, tag), ok && flights > 0, detail.join(QStringLiteral("; ")));
+
+    // The lift peaks halfway: scale +1.5 % (travelLift) at the middle of the flight.
+    int const ws = watchIndex(s, QStringLiteral("ghostScale"));
+    if (ws >= 0) {
+        double peak = 1.0;
+        for (Sample const& smp : r.samples)
+            if (!std::isnan(smp.values[ws]))
+                peak = std::max(peak, smp.values[ws]);
+        double const want = 1.0 + ctx.motionNumber("travelLift");
+        ctx.report(QStringLiteral("%1 travel lifts +1.5 %% mid-flight%2").arg(s.name, tag), std::abs(peak - want) < 0.0015,
+            QStringLiteral("peak scale %1, expected %2").arg(peak, 0, 'f', 4).arg(want, 0, 'f', 4));
+    }
+}
+
+// drag-drop: the drop reordered the tab (it now follows t1), and the line and nudges went away.
+void checkDragDrop(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    int const wi = watchIndex(s, QStringLiteral("droppedIndex"));
+    int const wn = watchIndex(s, QStringLiteral("t3Nudge"));
+    int const last = static_cast<int>(r.samples.size()) - 1;
+    int const t1Index = tabIndexOf(ctx, ctx.rowTabs.first());
+    double const dropped = last >= 0 ? r.samples[last].values[wi] : -1;
+    // (teardown already put it back; t1's index is the same before and after)
+    ctx.report(QStringLiteral("drag-drop drop puts the tab under t1%1").arg(tag), last >= 0 && static_cast<int>(dropped) == t1Index + 1,
+        QStringLiteral("dropped at %1, t1 at %2").arg(dropped).arg(t1Index));
+    bool settled = last >= 0 && std::abs(r.samples[last].values[wn]) < 1e-6;
+    ctx.report(QStringLiteral("drag-drop nudges close after the drop%1").arg(tag), settled);
+}
+
+// reveal-row: a row already in view never scrolls the list.
+void checkRevealInView(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    int const wy = watchIndex(s, QStringLiteral("contentY"));
+    int const first = r.triggerIndex.value(QStringLiteral("in view"), -1);
+    bool ok = first > 0;
+    double const before = first > 0 ? r.samples[first - 1].values[wy] : 0.0;
+    for (int i = std::max(0, first); ok && i < r.samples.size(); ++i)
+        ok = std::abs(r.samples[i].values[wy] - before) < 1e-6;
+    ctx.report(QStringLiteral("reveal-row never scrolls for a row in view%1").arg(tag), ok);
+    int const down = r.triggerIndex.value(QStringLiteral("reveal down"), -1);
+    int const up = settledIndex(r, QStringLiteral("reveal down"));
+    bool const moved = down >= 0 && up >= 0 && r.samples[up].values[wy] > r.samples[std::max(0, down - 1)].values[wy] + 1.0;
+    ctx.report(QStringLiteral("reveal-row scrolls to a row below the view%1").arg(tag), moved);
+}
+
+// The list curves are discriminating: each traced segment is also held to a curve it must not
+// match (the curve this batch replaced, or a neighbouring token) and must be rejected.
+void checkListCurvesDiscriminate(Ctx& ctx, Scenario const& s, RunResult const& r)
+{
+    // The wrong curve gets the start the right one was found at: list curves may start late
+    // (startSlackMs), and a free start would let a near neighbour (emil for snappy) slide into place.
+    std::optional<int> rightShift;
+    auto reject = [&](CurveSpec c, QString const& what) {
+        CurveFit const f = fitCurve(s, r, c, rightShift);
+        bool const rejected = f.problem.isEmpty() && !f.ok();
+        ctx.report(QStringLiteral("curve %1 %2.%3 rejects %4").arg(s.name, c.trigger, c.key, what), rejected,
+            QStringLiteral("error %1 (limit %2)").arg(f.err, 0, 'f', 2).arg(f.tolPx, 0, 'f', 2));
+    };
+    if (!s.curves)
+        return;
+    for (CurveSpec c : s.curves()) {
+        CurveFit const right = fitCurve(s, r, c);
+        rightShift = right.ok() ? std::optional<int>(right.shift) : std::nullopt;
+        bool const rowsMove = c.key == QStringLiteral("t1Y") || c.key == QStringLiteral("t4Y") || c.key == QStringLiteral("dividerY")
+            || c.key == QStringLiteral("newTabRowY") || c.key == QStringLiteral("contentY");
+        if (rowsMove) {
+            // Before batch 2: rows displaced on 140 ms easeInOut.
+            CurveSpec old = c;
+            old.durationMs = 140;
+            old.shape = bezierShape(ctx.motionList("easeInOutCurve"), 140);
+            old.delayMs = 0;
+            reject(old, QStringLiteral("the old 140 ms easeInOut"));
+        }
+        if (c.key == QStringLiteral("t4Y")) {
+            CurveSpec noDelay = c; // the fold waits 60 ms before the room closes
+            noDelay.delayMs = 0;
+            reject(noDelay, QStringLiteral("a fold without its 60 ms delay"));
+        }
+        if (c.key == QStringLiteral("c5Fade") && c.delayMs > 0.0) {
+            CurveSpec together = c; // the cascade staggers the children
+            together.delayMs = 0;
+            reject(together, QStringLiteral("children all at once (no stagger)"));
+        }
+        if (c.key == QStringLiteral("progress")) {
+            CurveSpec em = c; // travel is snappy, not emil
+            em.shape = bezierShape(ctx.motionList("emilEaseOut"), c.durationMs);
+            reject(em, QStringLiteral("emilEaseOut (travel runs on snappyCurve)"));
+        }
+    }
+}
+
+// Reduced and Off for batch 2: Reduced fades only (120 ms, together, rows jump; no flight, the
+// destination fades in; the line and the scroll jump); Off: everything at once.
+void checkListReducedAndOff(Ctx& ctx, QString const& mode)
+{
+    bool const reduced = mode == QStringLiteral("reduced");
+    auto run = [&ctx](QString const& n) {
+        Scenario const s = makeScenario(ctx, n);
+        return std::make_pair(s, runScenario(ctx, s, false));
+    };
+    auto atAfter = [](RunResult const& r, QString const& label, double ms) {
+        int const first = r.triggerIndex.value(label, -1);
+        if (first < 0)
+            return -1;
+        double const t0 = r.triggerClock.value(label);
+        int i = first;
+        while (i + 1 < r.samples.size() && r.samples[i].clockMs - t0 < ms)
+            ++i;
+        return i;
+    };
+    {
+        auto [s, r] = run(QStringLiteral("folder-open"));
+        int const w1 = watchIndex(s, QStringLiteral("c1Fade")), w5 = watchIndex(s, QStringLiteral("c5Fade"));
+        int const wy = watchIndex(s, QStringLiteral("c1ShiftY")), wt = watchIndex(s, QStringLiteral("t1Y"));
+        int const first = r.triggerIndex.value(QStringLiteral("open"), -1);
+        int const last = settledIndex(r, QStringLiteral("open"));
+        bool together = first >= 0 && last >= 0, noMove = together, fades = false;
+        for (int i = std::max(0, first); i <= last && first >= 0; ++i) {
+            double const a = r.samples[i].values[w1], b = r.samples[i].values[w5];
+            if (!std::isnan(a) && !std::isnan(b))
+                together = together && std::abs(a - b) < 1e-3;
+            if (!std::isnan(r.samples[i].values[wy]))
+                noMove = noMove && std::abs(r.samples[i].values[wy]) < 1e-6;
+            if (!std::isnan(a) && a > 0.05 && a < 0.95)
+                fades = true;
+        }
+        int const j = atAfter(r, QStringLiteral("open"), 2 * kFrameMs);
+        bool const rowsJump = j >= 0 && last >= 0 && std::abs(r.samples[j].values[wt] - r.samples[last].values[wt]) < 0.5;
+        ctx.report(QStringLiteral("%1: folder children %2, rows jump").arg(mode, reduced ? QStringLiteral("fade in together") : QStringLiteral("show at once")),
+            together && noMove && rowsJump && (reduced ? fades : !fades));
+    }
+    {
+        auto [s, r] = run(QStringLiteral("tab-close"));
+        int const wf = watchIndex(s, QStringLiteral("closeFade")), wb = watchIndex(s, QStringLiteral("t4Y"));
+        int const wx = watchIndex(s, QStringLiteral("closeShiftX"));
+        int const last = settledIndex(r, QStringLiteral("close"));
+        int const early = atAfter(r, QStringLiteral("close"), 3 * kFrameMs);
+        int const late = atAfter(r, QStringLiteral("close"), 150);
+        bool ok = early >= 0 && late >= 0 && last >= 0;
+        if (ok) {
+            double const before = r.valuesBefore.value(QStringLiteral("close")).value(wb);
+            double const end = r.samples[last].values[wb];
+            if (reduced) {
+                // The row fades in place; the rows below wait for it, then jump.
+                ok = std::abs(r.samples[early].values[wb] - before) < 0.5 && std::abs(r.samples[late].values[wb] - end) < 0.5
+                    && r.samples[early].values[wf] < 0.999 && r.samples[early].values[wf] > 0.001
+                    && std::abs(r.samples[early].values[wx]) < 1e-6;
+            } else {
+                ok = std::abs(r.samples[early].values[wb] - end) < 0.5;
+            }
+        }
+        ctx.report(QStringLiteral("%1: a closed row %2").arg(mode, reduced ? QStringLiteral("fades in place, then the rows jump") : QStringLiteral("goes at once")), ok);
+    }
+    {
+        auto [s, r] = run(QStringLiteral("pin"));
+        int const wp = watchIndex(s, QStringLiteral("progress")), wh = watchIndex(s, QStringLiteral("hidden"));
+        bool noFlight = true;
+        for (Sample const& smp : r.samples)
+            noFlight = noFlight && std::isnan(smp.values[wp]);
+        int const early = atAfter(r, QStringLiteral("pin"), 2 * kFrameMs);
+        bool const hiddenAtFirst = early >= 0 && r.samples[early].values[wh] >= 0;
+        int const last = settledIndex(r, QStringLiteral("pin"));
+        bool const shownAfter = last >= 0 && r.samples[last].values[wh] < 0;
+        ctx.report(QStringLiteral("%1: pin %2").arg(mode, reduced ? QStringLiteral("doesn't fly, the new place fades in") : QStringLiteral("doesn't fly or hide")),
+            noFlight && shownAfter && (reduced ? hiddenAtFirst : !hiddenAtFirst));
+    }
+    {
+        auto [s, r] = run(QStringLiteral("reveal-row"));
+        int const wy = watchIndex(s, QStringLiteral("contentY"));
+        int const j = atAfter(r, QStringLiteral("reveal down"), kFrameMs);
+        int const last = settledIndex(r, QStringLiteral("reveal down"));
+        bool const jumps = j >= 0 && last >= 0 && std::abs(r.samples[j].values[wy] - r.samples[last].values[wy]) < 0.5
+            && r.samples[last].values[wy] > 1.0;
+        ctx.report(QStringLiteral("%1: reveal scroll jumps").arg(mode), jumps);
+    }
+}
+
+// Step 0 (RAV-55 finding 3): the list reuses its rows. Hover a row and hold a press on another,
+// start renaming the folder, then switch Space: the rows that come back for the other Space must
+// carry nothing over (press, hover, rename, list motion, the pill), and the same on the way back.
+void checkReuseSpaceSwitch(Ctx& ctx)
+{
+    ensureListFixture(ctx);
+    resetListFixture(ctx);
+    TabManager* tabs = ctx.tabs;
+    QString const home = tabs->currentWorkspaceId();
+    if (ctx.otherSpace.isEmpty()) {
+        ctx.otherSpace = tabs->createWorkspace(QStringLiteral("Motion B"));
+        QVector<ImportPlanItem> items;
+        for (int i = 0; i < 30; ++i) {
+            ImportPlanItem it;
+            it.url = QStringLiteral("https://motion-fixture.example.test/b/%1").arg(i);
+            it.title = QStringLiteral("Space B tab %1").arg(i + 1);
+            it.forceToday = true;
+            items.append(it);
+        }
+        tabs->applyImportPlan(ctx.otherSpace, false, {}, items);
+        tabs->switchWorkspace(home);
+        settleFrames(ctx, 40);
+    }
+    QQuickItem* list = ctx.sidebarList();
+    QQuickItem* view = listViewOf(ctx);
+    if (!list || !view || ctx.otherSpace.isEmpty()) {
+        ctx.report(QStringLiteral("reuse: fixture"), false, QStringLiteral("list or second Space missing"));
+        return;
+    }
+    // The view's live rows and folder rows (itemAtIndex; rows waiting in the pool are culled, not
+    // hidden, so the content item's children would include them): their per-row state.
+    auto rowsClean = [&ctx, view](QStringList* bad) {
+        int seen = 0;
+        int const count = view->property("count").toInt();
+        for (int i = 0; i < count; ++i) {
+            QQuickItem* it = nullptr;
+            QMetaObject::invokeMethod(view, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, it), Q_ARG(int, i));
+            if (!it || !it->isVisible() || it->property("pooled").isNull())
+                continue;
+            ++seen;
+            QString const n = it->objectName().isEmpty() ? QStringLiteral("row:%1").arg(it->property("tabId").toInt()) : it->objectName();
+            auto flag = [&](bool b, char const* what) {
+                if (b)
+                    *bad << QStringLiteral("%1 %2").arg(n, QString::fromLatin1(what));
+            };
+            flag(it->property("pooled").toBool(), "still marked pooled");
+            flag(std::abs(it->property("listFade").toDouble() - 1.0) > 1e-6, "list fade not 1");
+            flag(std::abs(it->property("listShiftX").toDouble()) > 1e-6 || std::abs(it->property("listShiftY").toDouble()) > 1e-6, "list shift not 0");
+            flag(std::abs(it->scale() - 1.0) > 1e-6, "scaled (press spring left over)");
+            flag(it->property("pressVisual").toBool(), "pressed");
+            flag(it->property("renaming").toBool(), "renaming");
+            flag(std::abs(it->opacity() - 1.0) > 1e-6 && !it->property("isBeingDragged").toBool(), "not fully shown");
+        }
+        return seen > 0;
+    };
+
+    // Hover t3, hold a press on t2, start renaming the folder.
+    QQuickItem* hoverRow = ctx.rowFor(ctx.rowTabs.value(2));
+    QQuickItem* pressRow = ctx.rowFor(ctx.rowTabs.value(1));
+    QPointF const pressAt = centerOf(pressRow);
+    sendMouse(ctx.window, QEvent::MouseMove, centerOf(hoverRow), Qt::NoButton, Qt::NoButton);
+    settleFrames(ctx, 10);
+    sendMouse(ctx.window, QEvent::MouseButtonPress, pressAt, Qt::LeftButton, Qt::LeftButton);
+    settleFrames(ctx, 10);
+    list->setProperty("renamingGroupId", ctx.folderId);
+    settleFrames(ctx, 4);
+    bool const heldBefore = list->property("pressHeld").toBool();
+
+    // Switch while all of that is going on (the press is let go in the other Space).
+    QElapsedTimer frameClock;
+    tabs->switchWorkspace(ctx.otherSpace);
+    frameClock.start();
+    renderFrame(ctx.window, ctx.driver);
+    double const switchFrameMs = static_cast<double>(frameClock.nsecsElapsed()) / 1.0e6;
+    int const activeInB = tabs->activeTabId();
+    sendMouse(ctx.window, QEvent::MouseButtonRelease, pressAt, Qt::LeftButton, Qt::NoButton);
+    parkPointer(ctx.window);
+    settleFrames(ctx, 60);
+    // The press began on a home row that went to the pool: its release must click nothing (before
+    // the pool let go of it, it re-opened the home tab under Space B's list).
+    ctx.report(QStringLiteral("reuse: a press held across the switch clicks nothing when let go"),
+        tabs->activeTabId() == activeInB && tabs->currentWorkspaceId() == ctx.otherSpace,
+        QStringLiteral("active tab %1 before the release, %2 after").arg(activeInB).arg(tabs->activeTabId()));
+    QStringList bad;
+    bool const seenB = rowsClean(&bad);
+    bool const pressFree = !list->property("pressHeld").toBool();
+    QString const renamingB = list->property("renamingGroupId").toString();
+    QObject* card = ctx.root->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
+    bool const cardClosed = !card || !card->property("visible").toBool();
+    QVariant hovered = list->property("hoveredRowItem");
+    ctx.report(QStringLiteral("reuse: rows that come back for another Space carry nothing over"),
+        heldBefore && seenB && bad.isEmpty() && pressFree && renamingB.isEmpty() && cardClosed && hovered.value<QObject*>() == nullptr,
+        QStringLiteral("press held before %1, after %2; renaming '%3'; hover card %4; %5")
+            .arg(heldBefore ? QStringLiteral("yes") : QStringLiteral("no"), pressFree ? QStringLiteral("no") : QStringLiteral("yes"), renamingB,
+                cardClosed ? QStringLiteral("closed") : QStringLiteral("open"), bad.isEmpty() ? QStringLiteral("rows clean") : bad.join(QStringLiteral(", "))));
+
+    // The pill sits on Space B's active row.
+    auto pillOnActive = [&ctx]() {
+        QQuickItem* p = ctx.pill();
+        QQuickItem* r = ctx.rowFor(ctx.tabs->activeTabId());
+        return p && r && p->opacity() > 0.999 && std::abs(p->y() - (r->y() + r->property("shiftY").toDouble())) < 0.5;
+    };
+    auto pillWhere = [&ctx]() {
+        QQuickItem* p = ctx.pill();
+        int const active = ctx.tabs->activeTabId();
+        QQuickItem* r = ctx.rowFor(active);
+        return QStringLiteral("active tab %1, row %2 y %3 shift %4; pill %5 y %6 opacity %7")
+            .arg(active)
+            .arg(r ? QStringLiteral("found") : QStringLiteral("missing"))
+            .arg(r ? r->y() : -1.0)
+            .arg(r ? r->property("shiftY").toDouble() : 0.0)
+            .arg(p ? QStringLiteral("found") : QStringLiteral("missing"))
+            .arg(p ? p->y() : -1.0)
+            .arg(p ? p->opacity() : -1.0);
+    };
+    ctx.report(QStringLiteral("reuse: the pill is on the other Space's active row"), pillOnActive(), pillWhere());
+
+    // Back home: clean again, the pill on t1's row, the rows show home's tabs.
+    tabs->switchWorkspace(home);
+    settleFrames(ctx, 60);
+    bad.clear();
+    bool const seenA = rowsClean(&bad);
+    QQuickItem* t1Row = ctx.rowFor(ctx.rowTabs.first());
+    bool const rightRow = t1Row && t1Row->property("tabId").toInt() == ctx.rowTabs.first()
+        && t1Row->property("title").toString() == titleOf(ctx, ctx.rowTabs.first());
+    ctx.report(QStringLiteral("reuse: back home, rows show home's tabs and carry nothing over"),
+        seenA && bad.isEmpty() && rightRow && pillOnActive(), bad.join(QStringLiteral(", ")));
+    std::cout << "NOTE reuse: Space switch frame (switch + first frame, " << view->property("count").toInt()
+              << " rows in the list): " << QString::number(switchFrameMs, 'f', 2).toStdString() << " ms\n" << std::flush;
+    resetListFixture(ctx);
+}
+
 bool prepare(Ctx& ctx, QQuickWindow* window)
 {
     ctx.window = window;
@@ -2258,7 +3234,15 @@ void encodeClips(QString const& outDir, QString const& scenario)
 QStringList scenarioNames()
 {
     return { QStringLiteral("sidebar"), QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast"),
-        QStringLiteral("pill-glide"), QStringLiteral("pill-glide-move"), QStringLiteral("row-press") };
+        QStringLiteral("pill-glide"), QStringLiteral("pill-glide-move"), QStringLiteral("row-press"),
+        QStringLiteral("folder-open"), QStringLiteral("folder-close"), QStringLiteral("tab-new"), QStringLiteral("tab-close"),
+        QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"), QStringLiteral("reveal-row") };
+}
+
+namespace {
+QStringList const kListScenarios { QStringLiteral("folder-open"), QStringLiteral("folder-close"), QStringLiteral("tab-new"),
+    QStringLiteral("tab-close"), QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"),
+    QStringLiteral("reveal-row") };
 }
 
 int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir)
@@ -2410,6 +3394,58 @@ int verifyMotion(QQuickWindow* window)
     checkPressCases(ctx);
     checkPeekPress(ctx);
 
+    // 3c. Batch 2 (items 5, 6, 8, 12, 14): every list scenario at every Bounce level. List moves,
+    // travel, the drag lift and the reveal scroll never bounce, so the same curves must pass at
+    // each level; the New Tab row's press spring does follow Bounce (checked below).
+    setTrace(ctx, true); // 3b left the real Animators on; the New Tab row's press is traced here
+    QHash<QString, std::pair<Scenario, RunResult>> newTabRuns;
+    for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+        ctx.config->setMotionBounce(level);
+        pump();
+        QString const tag = QStringLiteral(" [bounce=%1]").arg(level);
+        for (QString const& name : kListScenarios) {
+            Scenario const s = makeScenario(ctx, name);
+            RunResult const r = runScenario(ctx, s, false);
+            checkCurves(ctx, s, r, tag);
+            if (level == QStringLiteral("subtle"))
+                checkListCurvesDiscriminate(ctx, s, r);
+            if (name == QStringLiteral("pin") || name == QStringLiteral("to-essentials") || name == QStringLiteral("drag-drop"))
+                checkTravelLands(ctx, s, r, tag);
+            if (name == QStringLiteral("drag-drop"))
+                checkDragDrop(ctx, s, r, tag);
+            if (name == QStringLiteral("reveal-row"))
+                checkRevealInView(ctx, s, r, tag);
+            if (name == QStringLiteral("tab-new"))
+                newTabRuns.insert(level, { s, r });
+        }
+    }
+    // The New Tab row's release check tells the Bounce levels apart, like row-press's (3a).
+    for (QString const& played : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+        for (QString const& expected : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+            if (played == expected || !newTabRuns.contains(played))
+                continue;
+            ctx.config->setMotionBounce(expected);
+            pump();
+            auto const& run = newTabRuns[played];
+            bool rejected = false;
+            QString seen;
+            for (CurveSpec const& c : run.first.curves()) {
+                if (c.trigger != QStringLiteral("release new tab") || c.key != QStringLiteral("newTabRowScale"))
+                    continue;
+                CurveFit const f = fitCurve(run.first, run.second, c);
+                rejected = f.problem.isEmpty() && !f.ok();
+                seen = QStringLiteral("error %1 % (limit %2)").arg(f.err, 0, 'f', 2).arg(f.tolPx, 0, 'f', 2);
+            }
+            ctx.report(QStringLiteral("tab-new release check rejects the wrong Bounce level (expects %1, %2's spring played)").arg(expected, played),
+                rejected, seen);
+        }
+    }
+    ctx.config->setMotionBounce(QStringLiteral("subtle"));
+    pump();
+
+    // 3d. Step 0: reused rows carry nothing over a Space switch.
+    checkReuseSpaceSwitch(ctx);
+
     // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space. The press
     // springs run on their real ScaleAnimators here.
     setTrace(ctx, false);
@@ -2421,6 +3457,12 @@ int verifyMotion(QQuickWindow* window)
                      QStringLiteral("pill-glide"), QStringLiteral("pill-glide-move"), QStringLiteral("row-press") }) {
                 if (level != QStringLiteral("subtle")
                     && (name == QStringLiteral("sidebar-dock") || name.startsWith(QStringLiteral("pill-glide"))))
+                    continue;
+                runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1, bounce=%2]").arg(fixture, level));
+            }
+            // Batch 2: list motion is the same at every level; tab-new's press spring isn't.
+            for (QString const& name : kListScenarios) {
+                if (level != QStringLiteral("subtle") && name != QStringLiteral("tab-new"))
                     continue;
                 runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1, bounce=%2]").arg(fixture, level));
             }

@@ -29,6 +29,22 @@ Item {
     // capsule presses on the spring; the pane still opens on release (Q3: "inside a split, wait
     // for release").
     property bool panePressed: false
+    // RAV-53 items 5, 6 and 8 (see TabRow): list motion, travel hiding, and delegate reuse.
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+    property real listFade: 1.0
+    property real listShiftX: 0.0
+    property real listShiftY: 0.0
+    property bool pooled: false
+    readonly property real travelOpacity: {
+        if (travelHiddenTabId < 0 || !splitPanes)
+            return 1.0
+        for (var i = 0; i < splitPanes.length; ++i) {
+            if (splitPanes[i] && Number(splitPanes[i].tabId) === travelHiddenTabId)
+                return travelReveal
+        }
+        return 1.0
+    }
 
     signal activatePaneRequested(int tabId)
     signal unloadPaneRequested(int tabId)
@@ -49,30 +65,75 @@ Item {
     readonly property bool rowHovered: forceHoverForTesting || splitRowHover.hovered
 
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
-    opacity: isBeingDragged ? 0.35 : 1.0
+    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity
 
-    transform: Translate {
-        y: splitRow.dragDisplacementY
-        Behavior on y {
-            enabled: Motion.scale > 0.0
-            NumberAnimation {
-                duration: Motion.folderDisplacementMs
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
+    transform: [
+        Translate {
+            y: splitRow.dragDisplacementY
+            Behavior on y {
+                enabled: Motion.scale > 0.0 && !splitRow.pooled
+                NumberAnimation {
+                    duration: Motion.gapSlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.outCubicCurve
+                }
             }
+        },
+        Translate {
+            x: splitRow.listShiftX
+            y: splitRow.listShiftY
         }
+    ]
+
+    onRowHoveredChanged: {
+        if (!splitRow.pooled)
+            splitRow.hoverStateChanged(rowHovered)
     }
 
-    onRowHoveredChanged: splitRow.hoverStateChanged(rowHovered)
-
     PressSpring {
+        id: splitPressSpring
         target: splitRow
         pressed: splitRow.panePressed
         pressedScale: Motion.pressScaleRow
     }
     Component.onDestruction: {
+        if (rowHovered && !splitRow.pooled)
+            splitRow.hoverStateChanged(false)
+    }
+
+    // RAV-53 step 0: reused delegates (see TabRow).
+    ListView.onPooled: {
+        if (splitRow.pooled)
+            return
         if (rowHovered)
             splitRow.hoverStateChanged(false)
+        splitRow.pooled = true
+        splitRow.resetTransientState()
+    }
+    ListView.onReused: {
+        splitRow.resetTransientState()
+        splitRow.pooled = false
+        splitHoverWakePill.opacity = splitHoverWakePill.activeHover ? 1.0 : 0.0
+        if (rowHovered)
+            splitRow.hoverStateChanged(true)
+    }
+
+    function resetTransientState() {
+        splitDropPopAnim.stop()
+        splitHoverWakeAnim.stop()
+        splitHoverWakePill.opacity = 0.0
+        splitRow.panePressed = false
+        splitPressSpring.rest()
+        splitRow.intraDragPaneIndex = -1
+        splitRow.intraDragTargetIndex = -1
+        splitRow.intraDragOffsetX = 0.0
+        splitRow.stopListMotion()
+    }
+
+    function stopListMotion() {
+        splitRow.listFade = 1.0
+        splitRow.listShiftX = 0.0
+        splitRow.listShiftY = 0.0
     }
 
     HoverHandler {
@@ -80,7 +141,7 @@ Item {
     }
 
     onSplitDropTargetActiveChanged: {
-        if (splitDropTargetActive && Motion.scale > 0.0)
+        if (splitDropTargetActive && Motion.scale > 0.0 && !splitRow.pooled)
             splitDropPopAnim.restart()
     }
 
@@ -172,7 +233,10 @@ Item {
         }
 
         Component.onCompleted: opacity = activeHover ? 1.0 : 0.0
-        onActiveHoverChanged: syncHoverWake()
+        onActiveHoverChanged: {
+            if (!splitRow.pooled)
+                syncHoverWake()
+        }
 
         NumberAnimation {
             id: splitHoverWakeAnim
@@ -277,6 +341,10 @@ Item {
 
                     MouseArea {
                         id: pillMouse
+                        // Off while the row waits in the list's pool (RAV-53 step 0): a pooled row stays in the scene
+                        // and must not catch presses. A press it already held keeps its grab, so the handlers ignore
+                        // it too: letting go after a Space switch must not click whatever tab the row showed.
+                        enabled: !splitRow.pooled || dragMode !== "none"
                         objectName: "splitMiniTabMouse_" + miniPill.paneTabId
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
@@ -294,6 +362,8 @@ Item {
                         }
 
                         onPressed: function(mouse) {
+                            if (splitRow.pooled && dragMode === "none")
+                                return
                             if (mouse.button !== Qt.LeftButton)
                                 return
                             pressX = mouse.x
@@ -309,6 +379,8 @@ Item {
                         }
 
                         onPositionChanged: function(mouse) {
+                            if (splitRow.pooled && dragMode === "none")
+                                return
                             if (!(mouse.buttons & Qt.LeftButton))
                                 return
                             var dx = mouse.x - pressX
@@ -365,6 +437,8 @@ Item {
                         }
 
                         onReleased: function(mouse) {
+                            if (splitRow.pooled && dragMode === "none")
+                                return
                             splitRow.panePressed = false
                             if (dragMode === "intraSwap") {
                                 var fromIdx = splitRow.intraDragPaneIndex
@@ -499,7 +573,7 @@ Item {
                         scale: closeBtnMouse.pressed ? Motion.pressScaleIcon : 1.0
 
                         Behavior on opacity {
-                            enabled: Motion.scale > 0.0
+                            enabled: Motion.scale > 0.0 && !splitRow.pooled
                             OpacityAnimator {
                                 duration: miniPill.showPaneAction ? Motion.hoverInMs : Motion.hoverOutMs
                                 easing.type: Easing.OutCubic
@@ -523,10 +597,13 @@ Item {
 
                         MouseArea {
                             id: closeBtnMouse
+                            enabled: !splitRow.pooled
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: function(mouse) {
+                                if (splitRow.pooled)
+                                    return
                                 if (miniPill.paneUnloadActive && !(mouse.modifiers & Qt.ShiftModifier))
                                     splitRow.unloadPaneRequested(miniPill.paneTabId)
                                 else
@@ -551,7 +628,7 @@ Item {
             z: 10
 
             Behavior on opacity {
-                enabled: !Motion.reducedMotion
+                enabled: !Motion.reducedMotion && !splitRow.pooled
                 OpacityAnimator {
                     duration: Motion.iconFadeIn
                     easing.type: Easing.BezierSpline

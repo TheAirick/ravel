@@ -46,6 +46,22 @@ Item {
     // RAV-53 item 2 (Q3): a plain left press opens the tab on the press. Off where opening the tab
     // replaces the list under the pointer (the Space organizer opens the tab in its Space).
     property bool openOnPress: true
+    // RAV-53 item 8: the tab travelling to this row right now (TravelGhost) and how much of the row
+    // shows meanwhile (0 while the ghost flies, fades 0 -> 1 under Reduced). Set by SidebarList.
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+    readonly property real travelOpacity: (travelHiddenTabId >= 0 && travelHiddenTabId === tabId) ? travelReveal : 1.0
+    // RAV-53 items 5 and 6: list motion driven by SidebarList's add/remove transitions. listFade and
+    // listShift* are the row's own entrance/exit (so the opacity binding below survives them).
+    // Rows keep their height: the room opens and closes by moving the rows below (the design's
+    // "displaced" variant of item 6).
+    property real listFade: 1.0
+    property real listShiftX: 0.0
+    property real listShiftY: 0.0
+    // RAV-53 step 0 (RAV-55 finding 3): SidebarList's ListView reuses delegates. While pooled, the
+    // row reports nothing and its Behaviors are off, so taking on another tab's data on reuse snaps
+    // instead of animating from the old tab's state.
+    property bool pooled: false
 
     // focusPage: also focus the page (and dismiss a hover sidebar). False when the tab opens on
     // the press (RAV-53 item 2): the page is focused on a release that didn't become a drag
@@ -110,25 +126,43 @@ Item {
     }
 
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
-    opacity: isBeingDragged ? 0.35 : 1.0
+    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity
 
-    transform: Translate {
-        id: rowShift
-        y: tabRow.dragDisplacementY
-        Behavior on y {
-            enabled: Motion.scale > 0.0
-            NumberAnimation {
-                duration: Motion.folderDisplacementMs
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
+    transform: [
+        Translate {
+            id: rowShift
+            y: tabRow.dragDisplacementY
+            // RAV-53 item 12: drag gaps and the insertion nudge open and close on gapSlide (125 ms ease-out).
+            Behavior on y {
+                enabled: Motion.scale > 0.0 && !tabRow.pooled
+                NumberAnimation {
+                    duration: Motion.gapSlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.outCubicCurve
+                }
             }
+        },
+        Translate {
+            x: tabRow.listShiftX
+            y: tabRow.listShiftY
         }
-    }
+    ]
 
-    onRowHoveredChanged: tabRow.hoverStateChanged(rowHovered)
-    onIsActiveChanged: tabRow.activeRowChanged(isActive, false)
-    onPressVisualChanged: tabRow.pressHeldChanged(pressVisual)
+    onRowHoveredChanged: {
+        if (!tabRow.pooled)
+            tabRow.hoverStateChanged(rowHovered)
+    }
+    onIsActiveChanged: {
+        if (!tabRow.pooled)
+            tabRow.activeRowChanged(isActive, false)
+    }
+    onPressVisualChanged: {
+        if (!tabRow.pooled)
+            tabRow.pressHeldChanged(pressVisual)
+    }
     Component.onDestruction: {
+        if (tabRow.pooled)
+            return
         if (pressVisual)
             tabRow.pressHeldChanged(false)
         if (rowHovered)
@@ -137,15 +171,75 @@ Item {
             tabRow.activeRowChanged(false, false)
     }
 
+    // Into the pool: report what a destruction would (press, hover, the shared pill), then drop every
+    // per-row state that isn't bound to model data.
+    ListView.onPooled: {
+        if (tabRow.pooled)
+            return
+        if (pressVisual)
+            tabRow.pressHeldChanged(false)
+        if (rowHovered)
+            tabRow.hoverStateChanged(false)
+        if (isActive)
+            tabRow.activeRowChanged(false, false)
+        tabRow.pooled = true
+        tabRow.resetTransientState()
+    }
+    // Out of the pool with another row's data: start clean, as a new delegate would
+    // (Component.onCompleted below).
+    ListView.onReused: {
+        tabRow.resetTransientState()
+        tabRow.pooled = false
+        hoverWakePill.opacity = hoverWakePill.activeHover ? 1.0 : 0.0
+        if (rowHovered)
+            tabRow.hoverStateChanged(true)
+        if (pressVisual)
+            tabRow.pressHeldChanged(true)
+        if (tabRow.recentlySpawned)
+            triggerLandingGlow()
+        if (tabRow.isActive)
+            tabRow.activeRowChanged(true, true)
+    }
+
+    function resetTransientState() {
+        rowDropPopAnim.stop()
+        landingGlowAnim.stop()
+        landingGlow.opacity = 0.0
+        hoverWakeOpacityAnim.stop()
+        hoverWakePill.opacity = 0.0
+        pressSpring.rest()
+        rowMouse.dragging = false
+        rowMouse.openedOnPress = false
+        rowMouse.focusOnRelease = false
+        tabRow.stopListMotion()
+    }
+
+    // Ends any add/remove motion at its rest state (a row that was mid-transition when pooled).
+    function stopListMotion() {
+        tabRow.listFade = 1.0
+        tabRow.listShiftX = 0.0
+        tabRow.listShiftY = 0.0
+    }
+
     PressSpring {
+        id: pressSpring
         target: tabRow
         pressed: tabRow.pressVisual
         pressedScale: Motion.pressScaleRow
     }
 
-    ToolTip.visible: rowHovered && !closeMouse.containsMouse && archiveMinutesRemaining > 0 && !isPinned && !isActive && !RavelConfig.tabHoverCards
-    ToolTip.delay: 600
-    ToolTip.text: qsTr("Archives in %1 min \u00B7 Pin to keep").arg(archiveMinutesRemaining)
+    // Archive warning tooltip, made only while it can show: an attached ToolTip on every row was
+    // ~3 % of a sidebar rebuild (RAV-55 finding 3).
+    Loader {
+        anchors.fill: parent
+        active: tabRow.rowHovered && !closeMouse.containsMouse && tabRow.archiveMinutesRemaining > 0
+            && !tabRow.isPinned && !tabRow.isActive && !RavelConfig.tabHoverCards
+        sourceComponent: Item {
+            ToolTip.visible: true
+            ToolTip.delay: 600
+            ToolTip.text: qsTr("Archives in %1 min \u00B7 Pin to keep").arg(tabRow.archiveMinutesRemaining)
+        }
+    }
 
     function triggerLandingGlow() {
         if (Motion.scale > 0.0)
@@ -160,17 +254,17 @@ Item {
     }
 
     onRecentlySpawnedChanged: {
-        if (recentlySpawned)
+        if (recentlySpawned && !tabRow.pooled)
             triggerLandingGlow()
     }
 
     onDropTargetActiveChanged: {
-        if (dropTargetActive && Motion.scale > 0.0)
+        if (dropTargetActive && Motion.scale > 0.0 && !tabRow.pooled)
             rowDropPopAnim.restart()
     }
 
     onSplitDropTargetActiveChanged: {
-        if (splitDropTargetActive && Motion.scale > 0.0)
+        if (splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled)
             rowDropPopAnim.restart()
     }
 
@@ -197,7 +291,7 @@ Item {
     Connections {
         target: tabRow.tabManager
         function onTabSpawnedInBackground(spawnedId) {
-            if (spawnedId === tabRow.tabId)
+            if (spawnedId === tabRow.tabId && !tabRow.pooled)
                 tabRow.triggerLandingGlow()
         }
     }
@@ -249,7 +343,7 @@ Item {
             border.color: Theme.withA(Theme.workspaceAccent, 0.55)
 
             Behavior on x {
-                enabled: tabRow.splitDropTargetActive && Motion.scale > 0.0
+                enabled: tabRow.splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled
                 NumberAnimation {
                     duration: Motion.quick
                     easing.type: Easing.BezierSpline
@@ -268,7 +362,7 @@ Item {
             opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
 
             Behavior on opacity {
-                enabled: !Motion.reducedMotion
+                enabled: !Motion.reducedMotion && !tabRow.pooled
                 OpacityAnimator {
                     duration: Motion.iconFadeIn
                     easing.type: Easing.BezierSpline
@@ -316,7 +410,10 @@ Item {
         }
 
         Component.onCompleted: opacity = activeHover ? 1.0 : 0.0
-        onActiveHoverChanged: syncHoverWake()
+        onActiveHoverChanged: {
+            if (!tabRow.pooled)
+                syncHoverWake()
+        }
 
         NumberAnimation {
             id: hoverWakeOpacityAnim
@@ -374,6 +471,10 @@ Item {
 
     MouseArea {
         id: rowMouse
+        // Off while the row waits in the list's pool (RAV-53 step 0): a pooled row stays in the scene
+        // and must not catch presses. A press it already held keeps its grab, so the handlers ignore
+        // it too: letting go after a Space switch must not click whatever tab the row showed.
+        enabled: !tabRow.pooled || dragging
         objectName: "tabRowMouse_" + tabRow.tabId
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
@@ -387,6 +488,8 @@ Item {
         property bool focusOnRelease: false
 
         onPressed: function(mouse) {
+            if (tabRow.pooled && !dragging)
+                return
             tabRow.pressedForHoverCard()
             openedOnPress = false
             focusOnRelease = false
@@ -414,6 +517,8 @@ Item {
         }
 
         onPositionChanged: function(mouse) {
+            if (tabRow.pooled && !dragging)
+                return
             if (!(mouse.buttons & Qt.LeftButton))
                 return
             var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
@@ -436,6 +541,8 @@ Item {
         }
 
         onReleased: function(mouse) {
+            if (tabRow.pooled && !dragging)
+                return
             if (dragging) {
                 dragging = false
                 openedOnPress = false
@@ -496,7 +603,7 @@ Item {
         opacity: !tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0)
 
         Behavior on opacity {
-            enabled: Motion.scale > 0.0
+            enabled: Motion.scale > 0.0 && !tabRow.pooled
             OpacityAnimator {
                 duration: Motion.quick
                 easing.type: Easing.BezierSpline
@@ -682,6 +789,7 @@ Item {
         color: audioMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
         Behavior on anchors.rightMargin {
+            enabled: !tabRow.pooled
             NumberAnimation {
                 duration: Motion.fast
                 easing.type: Easing.BezierSpline
@@ -702,10 +810,15 @@ Item {
 
         MouseArea {
             id: audioMouse
+            enabled: !tabRow.pooled
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: tabRow.toggleMuteRequested(tabRow.tabId)
+            onClicked: {
+                if (tabRow.pooled)
+                    return
+                tabRow.toggleMuteRequested(tabRow.tabId)
+            }
         }
     }
 
@@ -727,7 +840,7 @@ Item {
         scale: closeMouse.pressed ? Motion.pressScaleIcon : 1.0
 
         Behavior on opacity {
-            enabled: Motion.scale > 0.0
+            enabled: Motion.scale > 0.0 && !tabRow.pooled
             OpacityAnimator {
                 duration: tabRow.showClose ? Motion.hoverInMs : Motion.hoverOutMs
                 easing.type: Easing.OutCubic
@@ -743,11 +856,18 @@ Item {
             }
         }
 
-        ToolTip.visible: closeMouse.containsMouse
-        ToolTip.delay: 450
-        ToolTip.text: tabRow.unloadActionActive
-            ? qsTr("Unload tab")
-            : (tabRow.isStack ? qsTr("Close stack") : qsTr("Close tab"))
+        // Made only while hovered (RAV-55 finding 3).
+        Loader {
+            anchors.fill: parent
+            active: closeMouse.containsMouse
+            sourceComponent: Item {
+                ToolTip.visible: true
+                ToolTip.delay: 450
+                ToolTip.text: tabRow.unloadActionActive
+                    ? qsTr("Unload tab")
+                    : (tabRow.isStack ? qsTr("Close stack") : qsTr("Close tab"))
+            }
+        }
 
         AnimatedCloseIcon {
             id: actionGlyph
@@ -762,11 +882,14 @@ Item {
 
         MouseArea {
             id: closeMouse
+            enabled: !tabRow.pooled
             objectName: "tabCloseMouse_" + tabRow.tabId
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: function(mouse) {
+                if (tabRow.pooled)
+                    return
                 if (tabRow.isStack) {
                     tabRow.closeStackRequested(tabRow.stackId)
                 } else if (tabRow.unloadActionActive && !(mouse.modifiers & Qt.ShiftModifier)) {

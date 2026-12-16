@@ -21,7 +21,7 @@ Item {
     property string draggingSplitGroupId: ""
     property string draggingGroupId: ""
     property string dropTargetRowKey: ""
-    property string dropInsertEdge: "" // "" | "top" | "bottom" (reorder line for cross-Space / edge drops)
+    property string dropInsertEdge: "" // "" | "top" | "bottom" (reorder line: same-Space reorders, cross-Space and folder edge drops)
     property bool dropBlocked: false
     property color accentOverride: "transparent"
     property string splitDropTargetRowKey: ""
@@ -84,6 +84,9 @@ Item {
     signal rowHoverChanged(Item rowItem, bool isNowHovered)
     signal rowPressed()
     signal listScrolled()
+    // A row went into the ListView's reuse pool (RAV-53 step 0): anything holding on to it (the
+    // hover card) lets go, since it comes back showing another tab.
+    signal rowRecycled(Item rowItem)
 
     function bumpLayoutRevision() {
         _layoutRevision += 1
@@ -155,6 +158,19 @@ Item {
         listView.forceLayout()
         var item = rowItemForTab(tid)
         return rowHoldsTab(item, tid) ? item : null
+    }
+
+    // The row or folder tile drawing tab tabId when it is on screen (RAV-53 item 8: where the
+    // TravelGhost lands), else null.
+    function visibleItemForTab(tabId) {
+        listView.forceLayout()
+        var item = rowItemForTab(tabId)
+        if (!item || !rowHoldsTab(item, tabId) || !item.visible)
+            return null
+        var p = item.mapToItem(listView, 0, 0)
+        if (p.y + item.height <= 0 || p.y >= listView.height)
+            return null
+        return item
     }
 
     function rowHoldsTab(item, tabId) {
@@ -403,14 +419,38 @@ Item {
         }
     }
 
-    function displacementForRowIndex(rowIndex, _rev) {
-        if (sidebarList.dragTargetFolderId.length === 0 || sidebarList.dragFolderInsertIndex < 0)
+    // RAV-53 item 12: while a reorder line shows, the rows either side of it nudge 3 px apart
+    // (the row above up, the row below down). Reduced and Off: no nudge.
+    readonly property int _nudgeTargetIndex: {
+        if (sidebarList.dropTargetRowKey.length === 0 || sidebarList.dropInsertEdge.length === 0 || Motion.reducedMotion)
+            return -1
+        for (var i = 0; i < listModel.count; ++i) {
+            if (sidebarList._rowKeyAt(i) === sidebarList.dropTargetRowKey)
+                return i
+        }
+        return -1
+    }
+    function nudgeForRowIndex(rowIndex) {
+        var t = sidebarList._nudgeTargetIndex
+        if (t < 0)
             return 0
-        if (!isGroupExpanded(sidebarList.dragTargetFolderId))
-            return 0
-        if (rowIndex >= sidebarList.dragFolderInsertIndex)
-            return Theme.rowH + Theme.rowGap
+        var below = sidebarList.dropInsertEdge === "bottom" ? t + 1 : t
+        if (rowIndex === below)
+            return Motion.gapNudgePx
+        if (rowIndex === below - 1)
+            return -Motion.gapNudgePx
         return 0
+    }
+
+    function displacementForRowIndex(rowIndex, _rev) {
+        var nudge = sidebarList.nudgeForRowIndex(rowIndex)
+        if (sidebarList.dragTargetFolderId.length === 0 || sidebarList.dragFolderInsertIndex < 0)
+            return nudge
+        if (!isGroupExpanded(sidebarList.dragTargetFolderId))
+            return nudge
+        if (rowIndex >= sidebarList.dragFolderInsertIndex)
+            return Theme.rowH + Theme.rowGap + nudge
+        return nudge
     }
 
     function dropGapY(insertIdx, _rev) {
@@ -545,6 +585,245 @@ Item {
 
     function clearRowHover() {
         clearRowHoverImmediate()
+    }
+
+    function itemWithin(item, ancestor) {
+        for (var it = item; it; it = it.parent) {
+            if (it === ancestor)
+                return true
+        }
+        return false
+    }
+
+    // ---- RAV-53 batch 2 (items 5, 6, 8, 14): which motion each model change plays ----
+    //
+    // The ListView starts its add/remove/displaced transitions at the next layout, after the model
+    // has sent everything for one change. SidebarListModel sends a folder toggle as the header's
+    // dataChanged (IsExpandedRole) plus the children's inserts or removes, in one synchronous burst:
+    // expanding sends the header change first, collapsing sends the removes first. So each burst is
+    // classified as it arrives (per row key) and read when the transitions start:
+    //   add:    "cascade" (a folder opened: item 5) | "grow" (a new row: item 6)
+    //   remove: "cascade" (a folder closed: item 5) | "fold" (a closed row: item 6)
+    //   a row the TravelGhost carries (item 8) shows neither: it hides and the ghost flies.
+    // A Space switch or reset is "bulk": no list motion at all (and rows are reused, step 0).
+    property bool _bulk: false
+    property bool _burstOpen: false
+    property var _burstExpanded: ({})      // gid -> true/false, folders toggled in this burst
+    property var _burstRemoved: []         // [{ key, ancestors }] removed in this burst
+    property var _addKindByKey: ({})
+    property var _removeKindByKey: ({})
+    property string _addDisplaceKind: "grow"     // "cascade" | "grow" | "travel"
+    property string _removeDisplaceKind: "fold"  // "cascade" | "fold" | "travel"
+    property bool _footerArmed: false            // the list footer glides on its next move
+    readonly property bool listMotionEnabled: Motion.fadesAllowed && !sidebarList._bulk
+    // Set by Sidebar: the TravelGhost that carries tabs to their new place (item 8). Null: no travel.
+    property Item travelGhost: null
+    readonly property int travelHiddenTabId: travelGhost ? travelGhost.hiddenTabId : -1
+    readonly property real travelReveal: travelGhost ? travelGhost.revealOpacity : 1.0
+
+    function _beginBulk() {
+        sidebarList._bulk = true
+        sidebarList._footerArmed = false
+        Qt.callLater(sidebarList._endBulk)
+    }
+    function _endBulk() {
+        listView.forceLayout()
+        sidebarList._bulk = false
+    }
+
+    function _openBurst() {
+        if (sidebarList._burstOpen)
+            return
+        sidebarList._burstOpen = true
+        sidebarList._burstExpanded = ({})
+        sidebarList._burstRemoved = []
+        sidebarList._addDisplaceKind = "grow"
+        sidebarList._removeDisplaceKind = "fold"
+        sidebarList._footerArmed = true
+        Qt.callLater(sidebarList._closeBurst)
+    }
+    function _closeBurst() {
+        sidebarList._burstOpen = false
+        sidebarList._burstExpanded = ({})
+        sidebarList._burstRemoved = []
+    }
+
+    function _rowKeyAt(i) {
+        return String(listModel.data(listModel.index(i, 0), SidebarListModel.RowKeyRole) || "")
+    }
+    function _depthAt(i) {
+        return Number(listModel.data(listModel.index(i, 0), SidebarListModel.DepthRole))
+    }
+    // The folders a row sits in, innermost first (walks up to the rows with a smaller depth).
+    function _ancestorGroups(i) {
+        var out = []
+        var d = sidebarList._depthAt(i)
+        for (var k = i - 1; k >= 0 && d > 0; --k) {
+            var dk = sidebarList._depthAt(k)
+            if (dk >= d)
+                continue
+            var mi = listModel.index(k, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole) || "") === "group")
+                out.push(String(listModel.data(mi, SidebarListModel.GroupIdRole) || ""))
+            d = dk
+        }
+        return out
+    }
+    function _anyToggled(ancestors, expanded) {
+        for (var i = 0; i < ancestors.length; ++i) {
+            if (sidebarList._burstExpanded[ancestors[i]] === expanded)
+                return true
+        }
+        return false
+    }
+
+    function _noteInserted(first, last) {
+        sidebarList._openBurst()
+        var cascade = false
+        for (var i = first; i <= last; ++i) {
+            var anc = sidebarList._ancestorGroups(i)
+            var kind = sidebarList._anyToggled(anc, true) ? "cascade" : "grow"
+            cascade = cascade || kind === "cascade"
+            sidebarList._addKindByKey[sidebarList._rowKeyAt(i)] = kind
+            sidebarList._noteArrivalAt(i)
+        }
+        if (cascade)
+            sidebarList._addDisplaceKind = "cascade"
+    }
+
+    function _noteAboutToRemove(first, last) {
+        sidebarList._openBurst()
+        for (var i = first; i <= last; ++i) {
+            var key = sidebarList._rowKeyAt(i)
+            sidebarList._removeKindByKey[key] = "fold"
+            sidebarList._burstRemoved.push({ key: key, ancestors: sidebarList._ancestorGroups(i) })
+            sidebarList._noteDepartureAt(i)
+        }
+    }
+
+    // A folder's expanded flag changed: on expand its children arrive after this (cascade in);
+    // on collapse they already left in this burst (cascade out).
+    function _noteExpandedChanged(row) {
+        sidebarList._openBurst()
+        var mi = listModel.index(row, 0)
+        var gid = String(listModel.data(mi, SidebarListModel.GroupIdRole) || "")
+        var expanded = Boolean(listModel.data(mi, SidebarListModel.IsExpandedRole))
+        sidebarList._burstExpanded[gid] = expanded
+        if (expanded)
+            return
+        var any = false
+        for (var i = 0; i < sidebarList._burstRemoved.length; ++i) {
+            var r = sidebarList._burstRemoved[i]
+            if (r.ancestors.indexOf(gid) >= 0) {
+                sidebarList._removeKindByKey[r.key] = "cascade"
+                any = true
+            }
+        }
+        if (any)
+            sidebarList._removeDisplaceKind = "cascade"
+    }
+
+    // ---- RAV-53 item 8: departures and arrivals for the TravelGhost ----
+    function _tabRowInfo(item) {
+        if (!item || item.tabId === undefined || item.tabId < 0 || Boolean(item.isStack))
+            return null
+        return { title: String(item.title || ""), faviconSource: String(item.faviconSource || ""),
+                 isActive: Boolean(item.isActive), kind: "row" }
+    }
+    // Only rows on screen take off: a row scrolled out of view has nowhere visible to fly from.
+    function _rowOnScreen(item) {
+        if (!item)
+            return false
+        var top = item.y - listView.contentY
+        return top + item.height > 0 && top < listView.height
+    }
+    function _noteDepartureAt(i) {
+        if (!sidebarList.travelGhost)
+            return
+        var mi = listModel.index(i, 0)
+        if (String(listModel.data(mi, SidebarListModel.KindRole) || "") !== "tab")
+            return
+        var item = listView.itemAtIndex(i)
+        var info = sidebarList._tabRowInfo(item)
+        if (!info || !sidebarList._rowOnScreen(item))
+            return
+        sidebarList.travelGhost.noteDeparture(item.tabId, sidebarList.travelGhost.rectOf(item), info)
+    }
+    function _noteArrivalAt(i) {
+        if (!sidebarList.travelGhost)
+            return
+        var mi = listModel.index(i, 0)
+        if (String(listModel.data(mi, SidebarListModel.KindRole) || "") !== "tab"
+                || Boolean(listModel.data(mi, SidebarListModel.IsStackRole)))
+            return
+        sidebarList.travelGhost.noteArrival(Number(listModel.data(mi, SidebarListModel.TabIdRole)), "row")
+    }
+    // A pin, unpin, move into a folder or drop: one row moves inside the list.
+    property var _movingTabIds: []
+    function _noteAboutToMove(start, end) {
+        sidebarList._openBurst()
+        var ids = []
+        for (var i = start; i <= end; ++i) {
+            var mi = listModel.index(i, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole) || "") === "tab")
+                ids.push(Number(listModel.data(mi, SidebarListModel.TabIdRole)))
+            sidebarList._noteDepartureAt(i)
+        }
+        sidebarList._movingTabIds = ids
+    }
+    function _noteMoved() {
+        if (sidebarList.travelGhost) {
+            for (var i = 0; i < sidebarList._movingTabIds.length; ++i)
+                sidebarList.travelGhost.noteArrival(sidebarList._movingTabIds[i], "row")
+        }
+        sidebarList._movingTabIds = []
+    }
+    // The ghost paired a departure with an arrival in this list: rows make room on travel timing.
+    function noteTravelPaired() {
+        sidebarList._addDisplaceKind = sidebarList._addDisplaceKind === "cascade" ? "cascade" : "travel"
+        sidebarList._removeDisplaceKind = sidebarList._removeDisplaceKind === "cascade" ? "cascade" : "travel"
+    }
+    function _travelClaims(item) {
+        return sidebarList.travelGhost !== null && item && item.tabId !== undefined
+            && sidebarList.travelGhost.claims(Number(item.tabId))
+    }
+
+    // Per-item transition parameters, read when each item's transition starts.
+    function addKindFor(item) {
+        if (!item)
+            return "grow"
+        if (sidebarList._travelClaims(item))
+            return "travel"
+        return sidebarList._addKindByKey[String(item.rowKey || "")] || "grow"
+    }
+    function removeKindFor(item) {
+        if (!item)
+            return "fold"
+        if (sidebarList._travelClaims(item))
+            return "travel"
+        return sidebarList._removeKindByKey[String(item.rowKey || "")] || "fold"
+    }
+    function addStagger(index, targets) {
+        if (!targets || targets.length === undefined || targets.length === 0)
+            return 0
+        var lo = targets[0]
+        for (var i = 1; i < targets.length; ++i)
+            lo = Math.min(lo, targets[i])
+        return Math.min(Math.max(0, index - lo) * Motion.staggerStep, Motion.staggerMax)
+    }
+
+    // A delegate went into the reuse pool (RAV-53 step 0, RAV-55 finding 3). The row has already
+    // reported its press, hover and the pill as a destruction would; this drops what the list and
+    // the hover card still hold for it.
+    function noteRowPooled(rowItem) {
+        if (!rowItem)
+            return
+        if (sidebarList.hoveredRowItem && sidebarList.itemWithin(sidebarList.hoveredRowItem, rowItem)) {
+            folderHaloLeaveTimer.stop()
+            sidebarList.hoveredRowKey = ""
+            sidebarList.hoveredRowItem = null
+        }
+        sidebarList.rowRecycled(rowItem)
     }
 
     function renameFocusedGroup() {
@@ -1248,22 +1527,134 @@ Item {
 
     Connections {
         target: listModel
-        function onRowsInserted() { sidebarList.bumpLayoutRevision() }
+        function onRowsInserted(parent, first, last) {
+            if (!sidebarList._bulk)
+                sidebarList._noteInserted(first, last)
+            sidebarList.bumpLayoutRevision()
+        }
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            if (!sidebarList._bulk)
+                sidebarList._noteAboutToRemove(first, last)
+        }
         function onRowsRemoved() {
             sidebarList.clearStaleRenamingGroup()
             sidebarList.bumpLayoutRevision()
         }
-        function onDataChanged() { sidebarList.bumpLayoutRevision() }
+        function onRowsAboutToBeMoved(parent, start, end) {
+            if (!sidebarList._bulk)
+                sidebarList._noteAboutToMove(start, end)
+        }
+        function onRowsMoved() {
+            if (!sidebarList._bulk)
+                sidebarList._noteMoved()
+            sidebarList.bumpLayoutRevision()
+        }
+        function onDataChanged(topLeft, bottomRight, roles) {
+            if (!sidebarList._bulk && roles && roles.indexOf(SidebarListModel.IsExpandedRole) >= 0) {
+                for (var r = topLeft.row; r <= bottomRight.row; ++r) {
+                    if (String(listModel.data(listModel.index(r, 0), SidebarListModel.KindRole) || "") === "group")
+                        sidebarList._noteExpandedChanged(r)
+                }
+            }
+            sidebarList.bumpLayoutRevision()
+        }
+        function onModelAboutToBeReset() {
+            sidebarList._beginBulk()
+        }
         function onModelReset() {
             sidebarList.clearStaleRenamingGroup()
             sidebarList.clearRowHover()
             sidebarList.bumpLayoutRevision()
             activePill.reset()
         }
-        // The list now shows another Space: its active row is a fresh start, not a glide.
+        // The list now shows another Space: its active row is a fresh start, not a glide, and its
+        // rows arrive without list motion (RAV-53 batch 2).
         function onWorkspaceIdChanged() {
+            sidebarList._beginBulk()
             activePill.reset()
         }
+    }
+
+    // RAV-53 item 14: when the active tab changes to a row outside the list's view (Ctrl+Tab, a
+    // palette pick, a background tab Ravel reveals), scroll just enough to show the whole row over
+    // listMove (220 ms snappy); never when it's already in view. More than two views away: jump to
+    // one view away first, then glide. Reduced and Off: at once. Not during a Space switch, a drag,
+    // or in the Space organizer.
+    Connections {
+        target: sidebarList.tabManager
+        function onActiveTabChanged() {
+            if (!sidebarList.organizerMode)
+                Qt.callLater(sidebarList.revealActiveRow)
+        }
+    }
+
+    function revealActiveRow() {
+        if (!sidebarList.tabManager || sidebarList._bulk || sidebarList.organizerMode
+                || sidebarList.draggingTabId >= 0 || sidebarList.draggingStackId.length > 0
+                || sidebarList.draggingSplitGroupId.length > 0 || sidebarList.draggingGroupId.length > 0
+                || !sidebarList.visible || listView.height <= 0)
+            return
+        var tid = sidebarList.tabManager.activeTabId
+        if (tid < 0)
+            return
+        listView.forceLayout()
+        var idx = listModel.rowIndexForTab(tid)
+        if (idx < 0)
+            return
+        var top, bottom
+        var item = sidebarList.rowItemForTab(tid)
+        if (item && sidebarList.rowHoldsTab(item, tid)) {
+            var p = item.mapToItem(listView.contentItem, 0, 0)
+            top = p.y
+            bottom = p.y + item.height
+        } else {
+            // Not made yet (far off screen): let the view say where the row would be.
+            var keepY = listView.contentY
+            listView.positionViewAtIndex(idx, ListView.Contain)
+            var made = sidebarList.rowItemForTab(tid)
+            if (!made) {
+                listView.contentY = keepY
+                return
+            }
+            var q = made.mapToItem(listView.contentItem, 0, 0)
+            top = q.y
+            bottom = q.y + made.height
+            listView.contentY = keepY
+        }
+        var viewTop = listView.contentY
+        var viewBottom = viewTop + listView.height
+        var target
+        if (top < viewTop)
+            target = top
+        else if (bottom > viewBottom)
+            target = bottom - listView.height
+        else
+            return // already in view
+        var minY = listView.originY
+        var maxY = Math.max(minY, listView.originY + listView.contentHeight - listView.height)
+        target = Math.max(minY, Math.min(maxY, target))
+        revealScroll.stop()
+        if (Motion.reducedMotion) {
+            listView.contentY = target
+            return
+        }
+        // Far away: start one view short of the row, so the glide covers a bounded distance.
+        var dist = target - listView.contentY
+        if (Math.abs(dist) > 2 * listView.height)
+            listView.contentY = target - (dist > 0 ? listView.height : -listView.height)
+        revealScroll.from = listView.contentY
+        revealScroll.to = target
+        revealScroll.start()
+    }
+
+    NumberAnimation {
+        id: revealScroll
+        objectName: "sidebarRevealScroll"
+        target: listView
+        property: "contentY"
+        duration: Motion.listMove
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.snappyCurve
     }
 
     // Single clipping container in the sidebar (§5.3)
@@ -1277,7 +1668,13 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 400
+        // RAV-53 step 0 (RAV-55 finding 3): rows that leave the list go to a pool and come back for
+        // the next rows instead of being made again, so a Space switch rebinds rows rather than
+        // building 200 new ones. Every row resets its own per-row state on ListView.onPooled /
+        // onReused; noteRowPooled() drops what the list and the hover card hold.
+        reuseItems: true
         onContentYChanged: sidebarList.listScrolled()
+        onMovementStarted: revealScroll.stop()
 
         HoverHandler {
             id: listViewHover
@@ -1440,9 +1837,74 @@ Item {
             width: Math.max(20, listView.width - 12)
             height: 2
             radius: 1
-            y: targetRow
-                ? Math.round(sidebarList.dropInsertEdge === "bottom" ? (targetRow.y + targetRow.height + 1) : (targetRow.y - 2))
-                : 0
+            // RAV-53 item 12: the line glides to its new place (insertLineGlide, 90 ms emil) instead of
+            // jumping. Relative (§5.1 rule 1): only the offset from where it belongs animates, so a
+            // list that moves meanwhile moves the line with it. Reduced and Off: it jumps.
+            function _lineYFor(row) {
+                return row
+                    ? Math.round(sidebarList.dropInsertEdge === "bottom" ? (row.y + row.height + 1) : (row.y - 2))
+                    : 0
+            }
+            readonly property real baseY: _lineYFor(targetRow)
+            property real glideOffset: 0.0
+            property real _shownY: -1
+            // Where the line was drawn when it last hid. Every pointer move clears the drop target
+            // and sets it again, so the line hides and shows within one event; it glides on from here
+            // instead of jumping. Forgotten once it stays hidden past that event.
+            property real _lastDrawnY: -1
+            y: baseY + glideOffset
+            function _glideFrom(from) {
+                lineGlide.stop()
+                if (Motion.reducedMotion || Math.abs(from) < 0.01) {
+                    reorderDropLine.glideOffset = 0.0
+                    return
+                }
+                reorderDropLine.glideOffset = from
+                lineGlide.from = from
+                lineGlide.start()
+            }
+            function _forgetLastDrawn() {
+                if (!reorderDropLine.visible)
+                    reorderDropLine._lastDrawnY = -1
+            }
+            onBaseYChanged: {
+                if (!reorderDropLine.visible)
+                    return
+                var was = reorderDropLine._shownY
+                reorderDropLine._shownY = baseY
+                if (was < 0) {
+                    lineGlide.stop()
+                    reorderDropLine.glideOffset = 0.0
+                    return
+                }
+                reorderDropLine._glideFrom(was + reorderDropLine.glideOffset - baseY)
+            }
+            onVisibleChanged: {
+                if (!visible) {
+                    reorderDropLine._lastDrawnY = reorderDropLine._shownY >= 0
+                        ? reorderDropLine._shownY + reorderDropLine.glideOffset : -1
+                    lineGlide.stop()
+                    reorderDropLine.glideOffset = 0.0
+                    reorderDropLine._shownY = -1
+                    Qt.callLater(reorderDropLine._forgetLastDrawn)
+                } else {
+                    // Read the row, not baseY: baseY may not have caught up with targetRow yet.
+                    var y = reorderDropLine._lineYFor(reorderDropLine.targetRow)
+                    reorderDropLine._shownY = y
+                    var last = reorderDropLine._lastDrawnY
+                    reorderDropLine._lastDrawnY = -1
+                    reorderDropLine._glideFrom(last >= 0 ? last - y : 0.0)
+                }
+            }
+            NumberAnimation {
+                id: lineGlide
+                target: reorderDropLine
+                property: "glideOffset"
+                to: 0.0
+                duration: Motion.insertLineGlide
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
             color: sidebarList.dropBlocked ? Theme.inkA(0.25) : sidebarList.effectiveAccent
         }
 
@@ -1453,34 +1915,148 @@ Item {
             onDoubleClicked: sidebarList.newTabRequested()
         }
 
+        // RAV-53 items 5 and 6: rows that arrive and leave. Every row delegate has listFade and
+        // listShiftX/Y (its own entrance/exit, so its opacity binding survives); the kind of each
+        // row's motion comes from SidebarList's per-burst classifier (addKindFor/removeKindFor).
+        //   cascade in  (folder opens):  from 6 px above and transparent, 160 ms emil, staggered
+        //                                min(i x 14, 84) ms; rows below move 220 ms snappy
+        //   grow        (a new row):     fades in 140 ms emil from +50 ms; rows below 180 ms emil
+        //   cascade out (folder closes): fades 90 ms easeIn while rising 4 px; rows below 220 snappy
+        //   fold        (a closed row):  fades 120 ms leaveCurve, slides 8 px left (120 emil); rows
+        //                                below close the gap from +60 ms over 200 ms emil
+        //   travel      (item 8):        hidden at once (the TravelGhost flies); rows 220 snappy
+        // This is the design's "displaced" variant of item 6 (the room opens and closes by moving
+        // the rows below, rows keep their height): see docs/design/rav-53-motion-audit.md, batch 2.
+        // Reduced: fades only (120 ms); rows jump, after the fade when something leaves. Off: none.
         add: Transition {
-            enabled: Motion.scale > 0.0
-            OpacityAnimator {
-                from: 0.0
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
+            id: addTrans
+            enabled: sidebarList.listMotionEnabled
+            readonly property string kind: sidebarList.addKindFor(addTrans.ViewTransition.item)
+            readonly property bool reduced: Motion.reducedMotion
+            SequentialAnimation {
+                PropertyAction {
+                    property: "listFade"
+                    value: addTrans.kind === "travel" ? 1.0 : 0.0
+                }
+                PropertyAction {
+                    property: "listShiftY"
+                    value: (addTrans.kind === "cascade" && !addTrans.reduced) ? -Motion.folderChildDropPx : 0.0
+                }
+                PauseAnimation {
+                    duration: addTrans.reduced ? 0
+                        : (addTrans.kind === "cascade"
+                            ? sidebarList.addStagger(addTrans.ViewTransition.index, addTrans.ViewTransition.targetIndexes)
+                            : (addTrans.kind === "grow" ? Motion.rowFadeDelay : 0))
+                }
+                ParallelAnimation {
+                    NumberAnimation {
+                        property: "listFade"
+                        to: 1.0
+                        duration: addTrans.kind === "travel" ? 0
+                            : (addTrans.reduced ? Motion.fade(Motion.reducedFade)
+                                : (addTrans.kind === "cascade" ? Motion.folderChildIn : Motion.rowFadeIn))
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                    NumberAnimation {
+                        property: "listShiftY"
+                        to: 0.0
+                        duration: (addTrans.kind === "cascade" && !addTrans.reduced) ? Motion.folderChildIn : 0
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
             }
         }
 
         remove: Transition {
-            enabled: Motion.scale > 0.0
-            OpacityAnimator {
-                to: 0.0
-                duration: Motion.fast
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
+            id: removeTrans
+            enabled: sidebarList.listMotionEnabled
+            readonly property string kind: sidebarList.removeKindFor(removeTrans.ViewTransition.item)
+            readonly property bool reduced: Motion.reducedMotion
+            ParallelAnimation {
+                NumberAnimation {
+                    property: "listFade"
+                    to: 0.0
+                    duration: removeTrans.kind === "travel" ? 0
+                        : (removeTrans.reduced ? Motion.fade(Motion.reducedFade)
+                            : (removeTrans.kind === "cascade" ? Motion.folderChildOut : Motion.rowFadeOut))
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: (removeTrans.kind === "cascade" || removeTrans.reduced)
+                        ? (removeTrans.reduced ? Motion.emilEaseOut : Motion.easeInCurve)
+                        : Motion.leaveCurve
+                }
+                NumberAnimation {
+                    property: "listShiftX"
+                    to: (removeTrans.kind === "fold" && !removeTrans.reduced) ? -Motion.rowSlideOutPx : 0.0
+                    duration: (removeTrans.kind === "fold" && !removeTrans.reduced) ? Motion.rowFadeOut : 0
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+                NumberAnimation {
+                    property: "listShiftY"
+                    to: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? -Motion.folderChildRisePx : 0.0
+                    duration: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? Motion.folderChildOut : 0
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeInCurve
+                }
             }
         }
 
-        displaced: Transition {
-            enabled: Motion.scale > 0.0
+        addDisplaced: Transition {
+            id: addDisplacedTrans
+            enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+            readonly property string kind: sidebarList._addDisplaceKind
             NumberAnimation {
-                property: "y"
-                duration: Motion.quick
+                properties: "x,y"
+                duration: addDisplacedTrans.kind === "grow" ? Motion.rowGrow : Motion.listMove
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInOutCurve
+                easing.bezierCurve: addDisplacedTrans.kind === "grow" ? Motion.emilEaseOut : Motion.snappyCurve
+            }
+        }
+
+        removeDisplaced: Transition {
+            id: removeDisplacedTrans
+            enabled: sidebarList.listMotionEnabled
+            readonly property string kind: sidebarList._removeDisplaceKind
+            readonly property bool reduced: Motion.reducedMotion
+            SequentialAnimation {
+                // Fold: the room closes from +60 ms. Reduced: rows jump once what left has faded.
+                PauseAnimation {
+                    duration: removeDisplacedTrans.reduced
+                        ? (removeDisplacedTrans.kind === "travel" ? 0 : Motion.fade(Motion.reducedFade))
+                        : (removeDisplacedTrans.kind === "fold" ? Motion.rowFoldDelay : 0)
+                }
+                NumberAnimation {
+                    properties: "x,y"
+                    duration: removeDisplacedTrans.reduced ? 0
+                        : (removeDisplacedTrans.kind === "fold" ? Motion.rowFold : Motion.listMove)
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: removeDisplacedTrans.kind === "fold" ? Motion.emilEaseOut : Motion.snappyCurve
+                }
+            }
+        }
+
+        // Item 8: a row that moves (pin, unpin, into a folder, a drop) is carried by the TravelGhost
+        // and waits hidden at its new place; one that isn't (off screen) slides on listMove.
+        move: Transition {
+            id: moveTrans
+            enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+            NumberAnimation {
+                properties: "x,y"
+                duration: sidebarList._travelClaims(moveTrans.ViewTransition.item) ? 0 : Motion.listMove
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.snappyCurve
+            }
+        }
+
+        moveDisplaced: Transition {
+            enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+            NumberAnimation {
+                properties: "x,y"
+                duration: Motion.listMove
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.snappyCurve
             }
         }
 
@@ -1521,6 +2097,8 @@ Item {
                     width: listView.width
                     tabManager: sidebarList.tabManager
                     openOnPress: !sidebarList.organizerMode
+                    travelHiddenTabId: sidebarList.travelHiddenTabId
+                    travelReveal: sidebarList.travelReveal
                     dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     splitDropInsertLeft: sidebarList.splitDropInsertLeft
@@ -1529,6 +2107,10 @@ Item {
                     isBeingDragged: isStack
                         ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
                         : (sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId)
+                    onPooledChanged: {
+                        if (pooled)
+                            sidebarList.noteRowPooled(tabDelegate)
+                    }
 
                     onHoverStateChanged: function(isNowHovered) {
                         sidebarList.setRowHovered(tabDelegate.rowKey, tabDelegate.index, tabDelegate, isNowHovered)
@@ -1596,10 +2178,16 @@ Item {
 
                     width: listView.width
                     tabManager: sidebarList.tabManager
+                    travelHiddenTabId: sidebarList.travelHiddenTabId
+                    travelReveal: sidebarList.travelReveal
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                     suppressHoverHighlight: sidebarList.dragSuppressHover
                     isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
+                    onPooledChanged: {
+                        if (pooled)
+                            sidebarList.noteRowPooled(splitDelegate)
+                    }
 
                     onHoverStateChanged: function(isNowHovered) {
                         sidebarList.setRowHovered(splitDelegate.rowKey, splitDelegate.index, splitDelegate, isNowHovered)
@@ -1654,6 +2242,15 @@ Item {
                     suppressHoverHighlight: sidebarList.dragSuppressHover
                     isBeingDragged: sidebarList.draggingGroupId.length > 0 && sidebarList.draggingGroupId === groupId
                     accentOverride: sidebarList.accentOverride
+                    onPooledChanged: {
+                        if (pooled)
+                            sidebarList.noteRowPooled(groupDelegate)
+                    }
+                    // Back from the pool for the folder being renamed: start the rename again.
+                    onReusedFromPool: {
+                        if (sidebarList.renamingGroupId === groupDelegate.groupId && !groupDelegate.renaming)
+                            groupDelegate.startRename()
+                    }
 
                     onHoverStateChanged: function(isNowHovered) {
                         sidebarList.setRowHovered(groupDelegate.rowKey, groupDelegate.index, groupDelegate, isNowHovered)
@@ -1671,6 +2268,8 @@ Item {
                     Connections {
                         target: sidebarList
                         function onRenamingGroupIdChanged() {
+                            if (groupDelegate.pooled)
+                                return
                             if (sidebarList.renamingGroupId === groupDelegate.groupId && !groupDelegate.renaming)
                                 groupDelegate.startRename()
                             else if (groupDelegate.renaming && sidebarList.renamingGroupId !== groupDelegate.groupId)
@@ -1731,6 +2330,8 @@ Item {
                     workspaceId: sidebarList.workspaceId
                     gridRowIndex: index
                     openOnPress: !sidebarList.organizerMode
+                    travelHiddenTabId: sidebarList.travelHiddenTabId
+                    travelReveal: sidebarList.travelReveal
                     folderName: title
                     morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
@@ -1744,6 +2345,10 @@ Item {
                     gridReorderRowKey: sidebarList.gridReorderRowKey
                     gridReorderEdge: sidebarList.gridReorderEdge
                     openStackId: sidebarList.openStackId
+                    onPooledChanged: {
+                        if (pooled)
+                            sidebarList.noteRowPooled(tileGridDelegate)
+                    }
 
                     onLayoutChanged: sidebarList.bumpLayoutRevision()
                     onTileHoverStateChanged: function(tileItem, isNowHovered) {
@@ -1802,23 +2407,40 @@ Item {
             DelegateChoice {
                 roleValue: "divider"
                 SectionDivider {
+                    id: dividerDelegate
                     objectName: "sectionDivider"
                     required property int index
+                    // List motion (RAV-53 items 5 and 6, see TabRow).
+                    property real listFade: 1.0
+                    property real listShiftX: 0.0
+                    property real listShiftY: 0.0
+                    opacity: listFade
+                    ListView.onPooled: {
+                        listFade = 1.0
+                        listShiftX = 0.0
+                        listShiftY = 0.0
+                    }
                     width: listView.width
                     pinnedCollapsed: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCollapsed : false
                     pinnedCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCount : 0
                     todayCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.todayCount : 0
-                    transform: Translate {
-                        y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        Behavior on y {
-                            enabled: Motion.scale > 0.0
-                            NumberAnimation {
-                                duration: Motion.folderDisplacementMs
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.emilEaseOut
+                    transform: [
+                        Translate {
+                            y: sidebarList.displacementForRowIndex(dividerDelegate.index, sidebarList._layoutRevision)
+                            Behavior on y {
+                                enabled: Motion.scale > 0.0
+                                NumberAnimation {
+                                    duration: Motion.gapSlide
+                                    easing.type: Easing.BezierSpline
+                                    easing.bezierCurve: Motion.outCubicCurve
+                                }
                             }
+                        },
+                        Translate {
+                            x: dividerDelegate.listShiftX
+                            y: dividerDelegate.listShiftY
                         }
-                    }
+                    ]
                     onTogglePinnedCollapsed: {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.togglePinnedCollapsed()
@@ -1837,21 +2459,37 @@ Item {
             DelegateChoice {
                 roleValue: "newTab"
                 NewTabRow {
+                    id: newTabDelegate
                     objectName: "newTabRowTop"
                     required property int index
+                    property real listFade: 1.0
+                    property real listShiftX: 0.0
+                    property real listShiftY: 0.0
+                    opacity: listFade
+                    ListView.onPooled: {
+                        listFade = 1.0
+                        listShiftX = 0.0
+                        listShiftY = 0.0
+                    }
                     width: listView.width
                     todayMenuOpen: todayMenu.visible
-                    transform: Translate {
-                        y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        Behavior on y {
-                            enabled: Motion.scale > 0.0
-                            NumberAnimation {
-                                duration: Motion.folderDisplacementMs
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.emilEaseOut
+                    transform: [
+                        Translate {
+                            y: sidebarList.displacementForRowIndex(newTabDelegate.index, sidebarList._layoutRevision)
+                            Behavior on y {
+                                enabled: Motion.scale > 0.0
+                                NumberAnimation {
+                                    duration: Motion.gapSlide
+                                    easing.type: Easing.BezierSpline
+                                    easing.bezierCurve: Motion.outCubicCurve
+                                }
                             }
+                        },
+                        Translate {
+                            x: newTabDelegate.listShiftX
+                            y: newTabDelegate.listShiftY
                         }
-                    }
+                    ]
                     onNewTabRequested: sidebarList.newTabRequested()
                     onTodayMenuRequested: function(lx, ly, anchor) {
                         sidebarList.openTodayMenu(lx, ly, anchor)
@@ -1862,22 +2500,71 @@ Item {
 
         // Inline bottom "+ New Tab" row when list does not overflow (Mac Ardia §2.9)
         footer: Item {
+            id: listFooter
+            objectName: "sidebarListFooter"
             width: listView.width
             height: (!sidebarList.organizerMode && sidebarList.newTabPosition === "bottom" && !sidebarList.listOverflows)
                 ? (Theme.rowH + Theme.rowGap)
                 : 0
             visible: height > 0
-            transform: Translate {
-                y: sidebarList.displacementForRowIndex(listModel.count, sidebarList._layoutRevision)
-                Behavior on y {
-                    enabled: Motion.scale > 0.0
-                    NumberAnimation {
-                        duration: Motion.folderDisplacementMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
+            // RAV-53 item 6: the footer isn't one of the ListView's items, so its displaced
+            // transitions don't move it; it glides here instead, on the same timing as the rows
+            // (relative: only the offset from where it belongs animates).
+            property real glideOffset: 0.0
+            property real _lastY: -1
+            property var _curve: Motion.emilEaseOut
+            onYChanged: {
+                var was = listFooter._lastY
+                listFooter._lastY = y
+                var armed = sidebarList._footerArmed
+                sidebarList._footerArmed = false
+                if (was < 0 || !armed || !listFooter.visible || !sidebarList.listMotionEnabled) {
+                    footerGlide.stop()
+                    listFooter.glideOffset = 0.0
+                    return
+                }
+                var from = was + listFooter.glideOffset - y
+                var down = from < 0 // the footer moved down: rows arrived
+                var kind = down ? sidebarList._addDisplaceKind : sidebarList._removeDisplaceKind
+                footerGlide.stop()
+                listFooter.glideOffset = from
+                footerPause.duration = Motion.reducedMotion
+                    ? ((down || kind === "travel") ? 0 : Motion.fade(Motion.reducedFade))
+                    : (kind === "fold" ? Motion.rowFoldDelay : 0)
+                footerMove.from = from
+                footerMove.duration = Motion.reducedMotion ? 0
+                    : (kind === "grow" ? Motion.rowGrow : (kind === "fold" ? Motion.rowFold : Motion.listMove))
+                listFooter._curve = (kind === "grow" || kind === "fold") ? Motion.emilEaseOut : Motion.snappyCurve
+                footerGlide.start()
+            }
+            SequentialAnimation {
+                id: footerGlide
+                PauseAnimation { id: footerPause }
+                NumberAnimation {
+                    id: footerMove
+                    target: listFooter
+                    property: "glideOffset"
+                    to: 0.0
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: listFooter._curve
                 }
             }
+            transform: [
+                Translate {
+                    y: sidebarList.displacementForRowIndex(listModel.count, sidebarList._layoutRevision)
+                    Behavior on y {
+                        enabled: Motion.scale > 0.0
+                        NumberAnimation {
+                            duration: Motion.gapSlide
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.outCubicCurve
+                        }
+                    }
+                },
+                Translate {
+                    y: listFooter.glideOffset
+                }
+            ]
 
             NewTabRow {
                 objectName: "newTabRowInline"

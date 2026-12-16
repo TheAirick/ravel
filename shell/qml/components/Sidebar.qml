@@ -674,6 +674,14 @@ Item {
         if (isCrossSpace && (lHit.kind === "tab" || lHit.kind === "split")) {
             dragState.dwellTargetRowKey = lHit.rowKey
             dragState.dropInsertEdge = (lHit.zone === "bottom" || lHit.relY >= 0.5) ? "bottom" : "top"
+        } else if (!isCrossSpace && dragState.sourceKind === "row" && !dragState.isStack
+            && (lHit.kind === "tab" || lHit.kind === "split") && (lHit.zone === "top" || lHit.zone === "bottom")
+            && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
+            && (!dragState.isSplit || lHit.splitGroupId !== dragState.splitGroupId)) {
+            // RAV-53 item 12: a same-Space reorder shows where the row will land, with the same
+            // edge rule finishDrag uses (bottom zone: after the row, top zone: before it).
+            dragState.dwellTargetRowKey = lHit.rowKey
+            dragState.dropInsertEdge = lHit.zone === "bottom" ? "bottom" : "top"
         }
     }
 
@@ -902,6 +910,7 @@ Item {
                 var activateSplit = !target || target.key !== "organizer"
                 sidebar.tabManager.splitTabs(dragState.dwellTargetTabId, dragState.tabId, dragState.dwellInsertLeft, activateSplit)
             } else if (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId.length > 0) {
+                sidebar.noteDropDeparture()
                 if (dragState.isSplit && dragState.splitGroupId.length > 0) {
                     sidebar.tabManager.setSplitGroupFolder(dragState.splitGroupId, dragState.dwellTargetGroupId)
                 } else if (dragState.isStack && dragState.sourceKind !== "popoverUnstack") {
@@ -936,6 +945,7 @@ Item {
             var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
             var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
             if (eHit.inGrid) {
+                sidebar.noteDropDeparture()
                 if (eHit.slotIndex >= 0) {
                     var insertSlot = eHit.zone === "right" ? (eHit.slotIndex + 1) : eHit.slotIndex
                     if (dragState.sourceKind === "essential" && eHit.slotIndex !== dragState.sourceSlotIndex) {
@@ -967,6 +977,8 @@ Item {
         var dropTarget = target || { list: sidebarList, key: "main", ws: sidebar.tabManager ? String(sidebar.tabManager.activeWorkspaceId || "") : "" }
         var listLocal = dropTarget.list.mapFromGlobal(gx, gy)
         var lHit = dropTarget.list.hitTestLocal(listLocal.x, listLocal.y)
+        if (dropTarget.key === "main")
+            sidebar.noteDropDeparture()
         if (lHit.kind !== "none") {
             if (dragState.sourceKind === "popoverUnstack") {
                 sidebar.tabManager.unstackTab(dragState.tabId)
@@ -1191,6 +1203,18 @@ Item {
             onMoveSpaceRequested: function(kind, id, wsId, anchor, opts) {
                 sidebar.requestMove(kind, id, wsId, anchor, opts)
             }
+            // RAV-53 item 8: to and from Essentials, the tab travels.
+            travelHiddenTabId: travelGhost.hiddenTabId
+            travelReveal: travelGhost.revealOpacity
+            onTileDeparting: function(tid, tile) {
+                if (!essentialsGrid.visible || essentialsGrid.height <= 0)
+                    return
+                var p = essentialsGrid.mapToItem(travelGhost.parent, tile.x, tile.y)
+                travelGhost.noteDeparture(tid, { x: p.x, y: p.y, width: tile.width, height: tile.height }, tile)
+            }
+            onTileArrived: function(tid) {
+                travelGhost.noteArrival(tid, "tile")
+            }
         }
 
         // Workspace-scoped scrolling list container + Archived Tabs slide-up drawer (§2.6–§2.9, §4.4)
@@ -1208,6 +1232,7 @@ Item {
                 height: parent.height
                 tabManager: sidebar.tabManager
                 newTabPosition: sidebar.newTabPosition
+                travelGhost: travelGhost
                 draggingTabId: (dragState.active && dragState.sourceListKey === "main" && dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit) ? dragState.tabId : -1
                 draggingStackId: (dragState.active && dragState.sourceListKey === "main" && dragState.sourceKind === "row" && dragState.isStack) ? dragState.stackId : ""
                 draggingSplitGroupId: (dragState.active && dragState.sourceListKey === "main" && dragState.sourceKind === "row" && dragState.isSplit) ? dragState.splitGroupId : ""
@@ -1281,6 +1306,7 @@ Item {
                 }
                 onRowPressed: tabHoverCard.dismiss(true)
                 onListScrolled: tabHoverCard.dismiss(true)
+                onRowRecycled: function(rowItem) { tabHoverCard.forgetRow(rowItem) }
             }
 
             // Dark-glass Archive Drawer sliding up over the list region (§4.4)
@@ -1373,6 +1399,36 @@ Item {
         pointerTracker: sidebar.pointerTracker
         suppressed: sidebar.tabHoverSuppressed
         onFocusUrlBarRequested: sidebar.focusUrlBarRequested()
+    }
+
+    // RAV-53 item 8: tabs travel to their new home (pin, Essentials, folders, drops).
+    TravelGhost {
+        id: travelGhost
+        anchors.fill: parent
+        z: 210
+        locate: function(tid) { return sidebar.travelTargetFor(tid) }
+        onPaired: sidebarList.noteTravelPaired()
+    }
+
+    // Where tab tid is drawn now, for the TravelGhost: its Essential tile, or its row or folder tile
+    // in the list when that is on screen.
+    function travelTargetFor(tid) {
+        var tile = (essentialsGrid.visible && essentialsGrid.height > 0) ? essentialsGrid.tileForTab(tid) : null
+        if (tile)
+            return tile
+        return sidebarList.visibleItemForTab(tid)
+    }
+
+    // A dragged tab dropped where it stays in this sidebar: it lands from where it was let go.
+    function noteDropDeparture() {
+        if (!dragState.active || dragState.tabId < 0 || dragState.isStack || dragState.isSplit || dragState.isGroup
+                || dragState.sourceKind === "popoverUnstack")
+            return
+        travelGhost.noteDeparture(dragState.tabId,
+            { x: dragGhost.x, y: dragGhost.y, width: dragGhost.width, height: dragGhost.height },
+            { title: dragState.title, faviconSource: dragState.faviconSource, isActive: false,
+              kind: dragGhost.tileMode ? "tile" : "row", fill: Theme.popover },
+            { override: true, flyHome: true })
     }
 
     // Floating drag proxy visual (§3.6, RAV-29 & RAV-47)
