@@ -105,9 +105,12 @@ step() { # name log command...
     return 0
   fi
   classify_failure "$rc" "$log"
-  local checks
+  local checks shown
   checks=$(failed_checks "$log")
-  record "$name" "$FAIL_STATUS" "$secs" "$FAIL_WHY${checks:+; $checks}; log logs/$(basename "$log")"
+  shown="logs/$(basename "$log")"
+  # LOGS_ROOT (optional): show the log's path relative to it instead of logs/<name>.
+  [ -n "${LOGS_ROOT:-}" ] && shown=${log#"$LOGS_ROOT"/}
+  record "$name" "$FAIL_STATUS" "$secs" "$FAIL_WHY${checks:+; $checks}; log $shown"
   return $rc
 }
 

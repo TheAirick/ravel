@@ -223,7 +223,11 @@ def cmd_report(a) -> None:
             flags.append("AMX")
         cpu_cell = f"{cpu}" + (f" ({', '.join(flags)})" if flags else "") + (f", {sysinfo['NPROC']} vCPU, {sysinfo.get('MEM_GB', '?')} GB" if sysinfo.get("NPROC") else "")
         distro = sysinfo.get("OS", meta.get("DISTRO", ""))
-        gpu = sysinfo.get("GPU", "") or ("none (Mesa software)" if not meta.get("GPU") else meta.get("GPU"))
+        if sysinfo:
+            gpu = sysinfo.get("GPU", "") or "none (Mesa software)"
+        else:  # the row never ran: say what it asked for
+            gpu = meta.get("GPU") or ("nvidia-l4 (built into G2)" if meta.get("MACHINE", "").startswith("g2-")
+                                      else "none (Mesa software)")
         if sysinfo.get("NVIDIA_DRIVER"):
             gpu += f", driver {sysinfo['NVIDIA_DRIVER']}"
         cost = f"${float(meta.get('USD', '0') or 0):.2f}"
@@ -233,8 +237,12 @@ def cmd_report(a) -> None:
                      "error": f"SKIP(setup failed: {reason})", "preempted": f"SKIP(Spot VM preempted: {reason})"}[status]
             off = read_tsv(d / "results-offscreen.tsv")
             if not off:
+                # The reason once, in the first column; the other cells point back to it.
+                wanted = meta.get("DESKTOPS", "").split()
+                rest = [cell("SKIP(row skipped)")] * 4 + [
+                    cell("SKIP(row skipped)" if desk in wanted else "SKIP(not in covering set)") for desk in DESKTOPS]
                 w(f"| {title} | {cpu_cell if sysinfo else meta.get('MACHINE', '')} | {distro} | {gpu} | "
-                  + " | ".join([cell(label)] * (5 + len(DESKTOPS))) + f" | {cost} |")
+                  + " | ".join([cell(label)] + rest) + f" | {cost} |")
                 continue
         off = read_tsv(d / "results-offscreen.tsv")
         g = gate_groups(off)
@@ -295,7 +303,7 @@ def cmd_report(a) -> None:
                 if gname.startswith("startup") and kind(r["status"]) == "PASS":
                     note = r["detail"]
                 elif kind(r["status"]) not in ("PASS",) and not r["status"].startswith("SKIP("):
-                    note = r["detail"][:70]
+                    note = r["detail"][:120]
                 cells.append(cell(r["status"], note))
             gp = read_env(ctx["d"] / f"gpu-{desk}.env")
             path = gp.get("PATH_LONG", "unknown")

@@ -18,6 +18,7 @@ cd "$HERE" || return 70
 . "$HERE/desktops.sh"
 STEP_TAG=matrix
 LOGS=$HERE/logs
+LOGS_ROOT=$HERE # failure details name logs/offscreen/<test>.log, logs/<desktop>/<check>.log
 mkdir -p "$LOGS"
 rm -f "$HERE"/results-*.tsv "$HERE"/gpu-*.env "$HERE"/startup-*.json
 trap 'desktop_stop' EXIT

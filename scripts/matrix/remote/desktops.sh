@@ -94,7 +94,7 @@ EOF
       kwin_wayland --help 2>&1 | grep -q -- '--no-lockscreen' && opts+=(--no-lockscreen)
       kwin_wayland --help 2>&1 | grep -q -- '--no-global-shortcuts' && opts+=(--no-global-shortcuts)
       kwin_wayland --help 2>&1 | grep -q -- '--no-kactivities' && opts+=(--no-kactivities)
-      COMP_ENV="QT_QPA_PLATFORM=offscreen KWIN_WAYLAND_NO_PERMISSION_CHECKS=1"
+      COMP_ENV="QT_QPA_PLATFORM=offscreen KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 QT_LOGGING_RULES=kwin_*.debug=true"
       if command -v dbus-run-session >/dev/null; then
         _comp_launch "$log" dbus-run-session -- kwin_wayland --virtual --width 1280 --height 800 \
           --socket wl-ravel "${opts[@]}"

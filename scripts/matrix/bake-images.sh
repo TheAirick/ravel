@@ -86,11 +86,19 @@ local VSSH_OPTS; mapfile -t VSSH_OPTS < <(vm_ssh_opts)
 local NIXOS_OUT=""
 if [[ " ${WANT[*]} " == *" nixos "* ]]; then
   cloud_vm_register "ravel-matrix-bake $RUN_ID"
-  echo "bake: building the NixOS image on $CLOUD_VM (scripts/cloud-build.sh, shared lock)" >&2
-  NIXOS_OUT=$(cd "$HERE/images" && RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . nixos-gce 2> "$MATRIX_TMP/nixos-build.log" | tail -n1)
+  cloud_vm_start || { echo "bake: the cloud builder could not start" >&2; return 69; }
+  local want
+  want=$(cd "$HERE/images" && nix eval --raw .#nixos-gce.outPath 2>/dev/null) || want=""
+  if [ -n "$want" ] && cloud_nolock ssh -i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+      -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "$CLOUD_HOST" "nix path-info $want" >/dev/null 2>&1; then
+    NIXOS_OUT=$want
+    echo "bake: the NixOS image is already built on $CLOUD_VM" >&2
+  else
+    echo "bake: building the NixOS image on $CLOUD_VM (scripts/cloud-build.sh, shared lock)" >&2
+    NIXOS_OUT=$(cd "$HERE/images" && RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . nixos-gce 2> "$MATRIX_TMP/nixos-build.log" | tail -n1)
+  fi
   case "$NIXOS_OUT" in /nix/store/*) ;; *) tail -n 30 "$MATRIX_TMP/nixos-build.log" >&2; echo "bake: NixOS image build failed" >&2; return 70 ;; esac
   echo "bake: NixOS image: $NIXOS_OUT" >&2
-  cloud_vm_start || { echo "bake: the cloud builder could not start" >&2; return 69; }
 fi
 
 # ---- the helper VM and one blank disk per image -----------------------------------------------------
