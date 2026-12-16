@@ -1,0 +1,23 @@
+[12:28:45] headless-read article.html run 1 rc=0 wall_ms=327 peak={"pss_kb": 244884, "private_kb": 180100, "n": 6}
+[12:28:46] headless-read app.html run 1 rc=0 wall_ms=881 peak={"pss_kb": 330145, "private_kb": 265420, "n": 7}
+[12:28:47] headless-read article.html run 2 rc=0 wall_ms=256 peak={"pss_kb": 193371, "private_kb": 130848, "n": 6}
+[12:28:48] headless-read app.html run 2 rc=0 wall_ms=862 peak={"pss_kb": 323517, "private_kb": 259052, "n": 6}
+[12:28:48] headless-read article.html run 3 rc=0 wall_ms=300 peak={"pss_kb": 194613, "private_kb": 131832, "n": 6}
+[12:28:49] headless-read app.html run 3 rc=0 wall_ms=816 peak={"pss_kb": 319875, "private_kb": 255092, "n": 7}
+[12:28:49] shell up: automation.sock after 320 ms (exists: yes)
+[12:29:35] auth read 1 (first in shell) article: 14 ms; {   "ok": false,   "status": "error",   "reason": "space_not_found",   "message": "The requested Space was not found.",   "space": "automation",   "url": "http://127.0.0.1:8765/article.html",   "fetched_at": "2026-12-15T20:29:35Z" } 
+[12:29:37] auth read 2 app.html: 3 ms ok="ok": false
+[12:29:37] auth read 3 article.html: 3 ms ok="ok": false
+[12:29:37] auth read 4 app.html: 2 ms ok="ok": false
+[12:29:37] auth read 5 article.html: 3 ms ok="ok": false
+[12:29:37] auth read 6 app.html: 3 ms ok="ok": false
+[12:29:37] auth read 7 article.html: 2 ms ok="ok": false
+[12:29:37] auth read 8 app.html: 3 ms ok="ok": false
+[12:29:37] auth read 9 article.html: 3 ms ok="ok": false
+[12:29:37] auth read 10 app.html: 2 ms ok="ok": false
+[12:29:37] auth read 11 article.html: 2 ms ok="ok": false
+[12:30:09] open-tab 1: {   "ok": false,   "status": "error",   "reason": "space_not_found",   "message": "The requested Space was not found.",   "space": "automation",   "fetched_at": "2026-12-15T20:30:09Z" } 
+[12:30:09] open-tab 2: {   "ok": false,   "status": "error",   "reason": "space_not_found",   "message": "The requested Space was not found.",   "space": "automation",   "fetched_at": "2026-12-15T20:30:09Z" } 
+[12:30:09] open-tab 3: {   "ok": false,   "status": "error",   "reason": "space_not_found",   "message": "The requested Space was not found.",   "space": "automation",   "fetched_at": "2026-12-15T20:30:09Z" } 
+[12:30:59] auth read 12 after agent tabs slept: 3 ms ok="ok": false
+[12:31:02] done

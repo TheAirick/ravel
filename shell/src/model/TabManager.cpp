@@ -1035,6 +1035,8 @@ void TabManager::clearSandbox()
 {
     if (WebView::Application::is_initialized())
         RavelWebApplication::the().reset_private_browsing_session();
+    // RAV-54: let PrivateSessionKeeper drop the wiped jar before the views below are recreated.
+    emit privateSessionReset();
     for (auto const& tab : m_tabs) {
         if (tab.isEssential || !tab.internalPage.isEmpty())
             continue;
