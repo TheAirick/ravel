@@ -10423,6 +10423,16 @@ void test_shell_handoff_and_peek_geometry_store()
         check(!QFileInfo::exists(sockPath),
             "RAV-31: ShellHandoff cleanly unlinks its Unix socket on stop()");
 
+        // RAV-57 M3: the 8 KiB limit belongs to the handoff channel. With no Ravel running, an
+        // over-long link is not "rejected": the caller starts Ravel and opens it itself.
+        {
+            QString hugeErr;
+            auto const stNoPeer = Ravel::ShellHandoff::sendRequest(
+                sockPath, QStringLiteral("open"), QStringLiteral("https://example.com/?q=") + QString(9000, QLatin1Char('a')), &hugeErr);
+            check(stNoPeer == Ravel::ShellHandoff::SendStatus::NoRunningInstance,
+                "RAV-57: an over-8-KiB link with no running Ravel reports NoRunningInstance (opened by this process)");
+        }
+
         // Stale-socket recovery: create an orphaned bound socket (closed fd, inode remains), then recover cleanly!
         QString const staleSockPath = tempDir.filePath(QStringLiteral("ravel/stale.sock"));
         {

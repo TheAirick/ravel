@@ -422,12 +422,9 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
         return SendStatus::Rejected;
     }
 
+    // RAV-57 M3: the 8 KiB limit is the handoff channel's, so it only applies once a running
+    // Ravel is found below. With none running, the caller opens the (long) URL itself.
     QByteArray const payload = serializeRequestLine(action, url);
-    if (static_cast<size_t>(payload.size()) > kMaxPayloadBytes) {
-        if (outError)
-            *outError = QStringLiteral("handoff payload exceeds 8 KiB limit");
-        return SendStatus::Rejected;
-    }
 
     sockaddr_un addr {};
     if (!make_sockaddr_un(socketPath, addr, outError))
@@ -463,6 +460,14 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     if (rc < 0) {
         ::close(fd);
         return SendStatus::NoRunningInstance;
+    }
+
+    if (static_cast<size_t>(payload.size()) > kMaxPayloadBytes) {
+        ::close(fd);
+        if (outError)
+            *outError = QStringLiteral("the link is too long to pass to the Ravel that is already running "
+                                       "(over 8 KiB); open it from that window, or close Ravel and open it again");
+        return SendStatus::Rejected;
     }
 
     if (!write_all_with_timeout(fd, payload, timeoutMs)) {
