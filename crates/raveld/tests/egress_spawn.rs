@@ -8,6 +8,7 @@
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use raveld::engine::{EngineError, ShellEngineBridge};
@@ -23,6 +24,14 @@ fn find_bash() -> Option<PathBuf> {
     })
 }
 
+/// Tests in this binary run one at a time. Each writes a fake shell script and then executes it;
+/// if another test thread forks while that script is still open for writing, the child holds the
+/// write fd until it execs, and executing the script fails with ETXTBSY ("Text file busy").
+fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn fake_shell(dir: &Path, body: &str) -> Option<PathBuf> {
     let bash = find_bash()?;
     let path = dir.join("fake-ravel-shell");
@@ -34,6 +43,7 @@ fn fake_shell(dir: &Path, body: &str) -> Option<PathBuf> {
 /// private TMPDIR that is gone after the run.
 #[test]
 fn headless_run_gets_proxy_env_and_a_temp_dir_that_is_removed() {
+    let _serial = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(shell) = fake_shell(
         dir.path(),
@@ -70,6 +80,7 @@ printf '{"ok":true,"url":"https://example.com/","title":"t","markdown":"hp=%s;hp
 /// is reported as `Blocked` (never the filter's error page as content).
 #[test]
 fn top_level_page_refused_by_the_filter_is_reported_as_blocked() {
+    let _serial = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(shell) = fake_shell(
         dir.path(),
@@ -91,6 +102,7 @@ printf '{"ok":true,"url":"http://127.0.0.1:9/","title":"x","markdown":"Ravel blo
 /// A subresource refused by the filter does not fail the read; it is counted.
 #[test]
 fn refused_subresources_are_counted_not_fatal() {
+    let _serial = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(shell) = fake_shell(
         dir.path(),
@@ -117,6 +129,7 @@ printf '{"ok":true,"url":"https://example.com/","title":"x","markdown":"page"}\n
 /// never as a read of the browser's error page.
 #[test]
 fn failed_load_is_reported_as_load_failed() {
+    let _serial = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(shell) = fake_shell(
         dir.path(),
@@ -146,6 +159,7 @@ fn failed_load_is_reported_as_load_failed() {
 /// RAV-57 M4: an HTTP error status is a failed load too, with its status.
 #[test]
 fn http_error_status_is_reported_as_load_failed() {
+    let _serial = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(shell) = fake_shell(
         dir.path(),
@@ -171,6 +185,7 @@ fn http_error_status_is_reported_as_load_failed() {
 /// filter's 403); that is still reported as `Blocked`, not as a plain load failure.
 #[test]
 fn failed_load_refused_by_the_filter_is_still_blocked() {
+    let _serial = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(shell) = fake_shell(
         dir.path(),
