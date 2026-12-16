@@ -7976,15 +7976,6 @@ int main(int argc, char* argv[])
                     }
                     return total;
                 };
-                auto scopeAnonKb = [&](pid_t pid) -> qint64 {
-                    QString const dir = lifecycle->freezer().cgroupDirForPid(pid);
-                    if (dir.isEmpty())
-                        return -1;
-                    QFile f(dir + QStringLiteral("/memory.stat"));
-                    if (!f.open(QIODevice::ReadOnly))
-                        return -1;
-                    return static_cast<qint64>(Ravel::CgroupFreezer::parseMemoryStat(f.readAll()).value(QStringLiteral("anon")) / 1024);
-                };
                 struct MemCase {
                     QString name;
                     bool ok { false };
@@ -7994,47 +7985,85 @@ int main(int argc, char* argv[])
                     QString detail {};
                 };
                 QList<MemCase> memCases;
-                // Every process of `tabs`, charged where it should be? Returns RssAnon not charged
-                // to the process's own scope (summed), or -1 when a process has no scope.
-                // `startupKb` sums what each process may leave outside its scope. A renderer starts
-                // as ravel-helper-launcher, is moved into a ready scope by writing its pid to
-                // cgroup.procs right after the spawn (direct placement), and only then runs the real
-                // helper. What it touched before that write (the launcher's ~250 KB) stays charged to
-                // the shell's cgroup: cgroup v2 never moves charges. Allowed: that, capped at 1 MB,
-                // + 2 MB. Without the launcher a renderer touches 16-21 MB before the write on a slow
-                // machine (Linux 6.1, the cloud builder) and fails here; a process placed the slow
-                // way (through systemd) gets nothing, so 4b fails if direct placement stops working.
+                // Every process of `tabs`, charged where it should be? Per scope the tab's processes
+                // sit in: Σ RssAnon of everything in the scope (a renderer and its media helpers)
+                // minus the scope's anon, summed over the scopes; -1 when a process has no scope.
+                // A renderer starts as ravel-helper-launcher, is moved into a ready scope by writing
+                // its pid to cgroup.procs right after the spawn (direct placement), and only then runs
+                // the real helper, so all it leaves charged to the shell's cgroup (cgroup v2 never
+                // moves charges) is what the launcher touched: about 200-250 KB. The limit: each
+                // directly placed process may hold at most kPlacementLimitKb when placed (the shell
+                // reads it right after the move, an upper bound for what stays outside), and its scope
+                // may leave at most that much outside. Without the launcher a renderer holds 0.9-3 MB
+                // when placed on a fast desktop and 16-21 MB on a slow machine (Linux 6.1, the cloud
+                // builder), so 4b fails without it; a process placed through systemd may leave nothing.
+                constexpr qint64 kPlacementLimitKb = 1024;
                 int directPids = 0;
                 int scopedPids = 0;
-                auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes, qint64& startupKb) -> qint64 {
+                QStringList placementProblems;
+                auto pidRssAnonKb = [&](qint64 pid) -> qint64 { return rssAnonKb({ pid }); };
+                auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes, qint64& allowedKb) -> qint64 {
                     QSet<qint64> pids;
                     for (int tid : tabs) {
                         for (qint64 pid : lifecycle->tabProcessIds(tid))
                             pids.insert(pid);
                     }
-                    qint64 outside = 0;
-                    startupKb = 0;
+                    if (pids.isEmpty())
+                        return -1;
+                    QSet<pid_t> const placeholders = lifecycle->freezer().placeholderPids();
+                    QMap<QString, QSet<qint64>> byScope;
                     for (qint64 pid : pids) {
-                        qint64 const rss = rssAnonKb({ pid });
-                        qint64 const charged = scopeAnonKb(static_cast<pid_t>(pid));
-                        qint64 const atPlacement = lifecycle->freezer().rssAnonAtPlacementKb(static_cast<pid_t>(pid));
-                        bool const direct = lifecycle->freezer().placedDirectly(static_cast<pid_t>(pid));
-                        notes.append(QStringLiteral("pid %1 RssAnon %2 MB, in its scope %3 MB, %4 KB when placed%5")
-                                         .arg(pid)
-                                         .arg(rss / 1024)
-                                         .arg(charged / 1024)
-                                         .arg(atPlacement)
-                                         .arg(direct ? QStringLiteral(" (directly)") : QStringLiteral(" (through systemd)")));
-                        if (rss < 0 || charged < 0)
+                        QString const dir = lifecycle->freezer().cgroupDirForPid(static_cast<pid_t>(pid));
+                        if (dir.isEmpty()) {
+                            notes.append(QStringLiteral("pid %1 has no scope").arg(pid));
                             return -1;
-                        outside += std::max<qint64>(0, rss - charged);
-                        ++scopedPids;
-                        if (direct) {
-                            ++directPids;
-                            startupKb += std::clamp<qint64>(atPlacement, 0, 1024) + 2 * 1024;
                         }
+                        byScope[dir].insert(pid);
                     }
-                    return pids.isEmpty() ? -1 : outside;
+                    qint64 outside = 0;
+                    allowedKb = 0;
+                    for (auto it = byScope.begin(); it != byScope.end(); ++it) {
+                        QSet<qint64> members = it.value();
+                        QFile procs(it.key() + QStringLiteral("/cgroup.procs"));
+                        if (procs.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : procs.readAll().split('\n')) {
+                                qint64 const p = line.trimmed().toLongLong();
+                                if (p > 1 && !placeholders.contains(static_cast<pid_t>(p)))
+                                    members.insert(p);
+                            }
+                        }
+                        QFile stat(it.key() + QStringLiteral("/memory.stat"));
+                        if (!stat.open(QIODevice::ReadOnly))
+                            return -1;
+                        qint64 const scopeAnon = static_cast<qint64>(Ravel::CgroupFreezer::parseMemoryStat(stat.readAll()).value(QStringLiteral("anon")) / 1024);
+                        qint64 rssSum = 0;
+                        for (qint64 pid : members) {
+                            qint64 const rss = pidRssAnonKb(pid);
+                            if (rss < 0)
+                                continue; // gone since the scope was listed
+                            rssSum += rss;
+                            qint64 const atPlacement = lifecycle->freezer().rssAnonAtPlacementKb(static_cast<pid_t>(pid));
+                            bool const direct = lifecycle->freezer().placedDirectly(static_cast<pid_t>(pid));
+                            notes.append(QStringLiteral("pid %1 RssAnon %2 MB, %3 KB when placed%4")
+                                             .arg(pid)
+                                             .arg(rss / 1024)
+                                             .arg(atPlacement)
+                                             .arg(direct ? QStringLiteral(" (directly)") : QStringLiteral(" (through systemd)")));
+                            ++scopedPids;
+                            if (direct) {
+                                ++directPids;
+                                allowedKb += kPlacementLimitKb;
+                                if (atPlacement > kPlacementLimitKb)
+                                    placementProblems.append(QStringLiteral("pid %1 held %2 KB when placed (limit %3 KB)").arg(pid).arg(atPlacement).arg(kPlacementLimitKb));
+                            }
+                        }
+                        notes.append(QStringLiteral("scope %1: RssAnon %2 MB, charged to it %3 MB")
+                                         .arg(QFileInfo(it.key()).fileName())
+                                         .arg(rssSum / 1024)
+                                         .arg(scopeAnon / 1024));
+                        outside += std::max<qint64>(0, rssSum - scopeAnon);
+                    }
+                    return outside;
                 };
                 auto waitHeavy = [&](int tid) -> Ravel::RavelWebViewItem* {
                     Ravel::RavelWebViewItem* view = nullptr;
@@ -8060,7 +8089,9 @@ int main(int argc, char* argv[])
                     QList<qint64> const pids(pidSet.cbegin(), pidSet.cend());
                     QStringList notes;
                     qint64 startupKb = 0;
+                    int const problemsBefore = static_cast<int>(placementProblems.size());
                     c.outsideKb = chargedOutsideKb(tabs, notes, startupKb);
+                    bool const placedSmall = placementProblems.size() == problemsBefore;
                     c.beforeKb = rssAnonKb(pids);
                     bool frozen = true;
                     for (int tid : tabs) {
@@ -8110,7 +8141,7 @@ int main(int argc, char* argv[])
                     double const drop = dropPct();
                     qint64 const allowedOutside = startupKb;
                     c.ok = frozen && compressed && c.beforeKb > 0 && c.afterKb >= 0
-                        && c.outsideKb >= 0 && c.outsideKb <= allowedOutside
+                        && c.outsideKb >= 0 && c.outsideKb <= allowedOutside && placedSmall
                         && (!requireBig || c.beforeKb >= 150 * 1024) && drop >= 50.0;
                     c.detail = QStringLiteral("%1: RssAnon %2 MB -> %3 MB (-%4%), %5 KB charged outside the renderers' own scopes (allowed %6 KB); frozen=%7 compressed=%8; %9")
                                    .arg(c.name)
@@ -8243,12 +8274,13 @@ int main(int argc, char* argv[])
                 }
                 struct utsname uts {};
                 QString const kernel = ::uname(&uts) == 0 ? QString::fromLocal8Bit(uts.release) : QStringLiteral("unknown");
-                memDetails.append(QStringLiteral("Linux %1: total charged outside the renderers' own scopes: %2 KB across %3 renderers (%4 placed directly, helper launcher %5)")
+                memDetails.append(QStringLiteral("Linux %1: total charged outside the renderers' own scopes: %2 KB across %3 processes (%4 placed directly, helper launcher %5)%6")
                                       .arg(kernel)
                                       .arg(totalOutsideKb)
                                       .arg(scopedPids)
                                       .arg(directPids)
-                                      .arg(Ravel::helperLauncherActive() ? QStringLiteral("on") : QStringLiteral("off")));
+                                      .arg(Ravel::helperLauncherActive() ? QStringLiteral("on") : QStringLiteral("off"))
+                                      .arg(placementProblems.isEmpty() ? QString() : QStringLiteral("; too much before placement: ") + placementProblems.join(QStringLiteral(", "))));
                 for (MemCase const& c : memCases)
                     memDetails.append(c.detail);
                 reportStep(QStringLiteral("4b.frozen-tab-gives-memory-back"), step4bOk, memDetails.join(QStringLiteral(" | ")));
