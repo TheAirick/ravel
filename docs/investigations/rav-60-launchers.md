@@ -13,8 +13,10 @@
     Ravel isn't running. `connect` and `disconnect` add and remove exactly the recipe.
 - **Quick with 517 tabs.** Ravel answers `palette list --limit 200` in about 9 ms.
   - Dmenu-style launchers have the whole list 32–60 ms after the recipe starts.
-  - Walker (through Elephant) answers in about 65 ms, Rofi's script mode lists in 46 ms, and
-    KRunner's `Match` takes 12 ms.
+  - Walker (through Elephant) answers in about 65 ms and Rofi's script mode lists in 46 ms.
+    KRunner's `Match` time is not known yet: the run below passed its query to `gdbus` unquoted,
+    so the timed call was most likely refused for its arguments (fixed in the harness; the next
+    run measures it).
   - Timings measured from inside a container include about 80 ms of `docker exec`.
 - **Nothing to install, nothing until asked.**
   - The recipes are 21 KB of shell, Lua and Python, with no compiled code and no new dependencies.
@@ -188,6 +190,11 @@ and Sandboxed-Space hiding are in). The raw results are in
 | bemenu | ubuntu | bemenu 0.6.15+dfsg-1build2 | PASS | 34 ms | 10/10 |  |
 | bemenu | nixpkgs | bemenu 0.6.23 | PASS | 32 ms | 10/10 |  |
 | anyrun | nixpkgs | anyrun 26.10.0 | PASS | 32 ms | 10/10 |  |
+
+KRunner's list times above aren't trustworthy: that check sent `Match Filler 4` to `gdbus`
+without quotes, so it was most likely timing a call refused for its arguments. KRunner's list,
+switch, Space and hidden checks used one-word queries and are not affected. The harness now quotes
+the query and requires matches.
 
 "List time" means:
 
