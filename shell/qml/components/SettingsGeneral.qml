@@ -264,7 +264,7 @@ Column {
             objectName: "settingsRow_palette_enabled"
             title: qsTr("Let your desktop launcher search Ravel")
             // RAV-57 M5: palette.sock follows only this switch, not local automation.
-            subtitle: qsTr("Open tabs, Spaces and actions show up in your launcher. It can switch to them but never read pages, and Sandboxed Spaces never show up.")
+            subtitle: qsTr("Open tabs, Spaces and actions show up in your launcher. While this is on, any program running as you, AI agents included, can list your tab titles and site names and switch tabs and Spaces. It can't read pages, and Sandboxed Spaces never show up.")
             stacked: generalRoot.stacked
             showDivider: true
             clickableRow: true

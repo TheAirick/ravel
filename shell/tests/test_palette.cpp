@@ -6,6 +6,7 @@
 #include "palette/PaletteServer.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -696,6 +697,59 @@ void testPaletteSocketTrustAndTitles()
     expect(fbOk.value(QStringLiteral("ok")).toBool() && fallbackRequests == 1,
         QStringLiteral("socket open-fallback works for an ordinary tab"));
 
+    // history: opens in the active Space: never into a Sandboxed one from the socket.
+    Ravel::HistoryStore history(/*standaloneForTesting=*/true);
+    history.recordVisit(QStringLiteral("https://shared.example/visited"), QStringLiteral("Shared visit"), {}, workId, 1700000001000LL);
+    provider.setHistoryStoreForTesting(&history);
+    QString const histId = QStringLiteral("history:%1")
+        .arg(Ravel::HistoryStore::stableIdForUrl(QStringLiteral("https://shared.example/visited")));
+    mgr.switchWorkspace(bankId);
+    mgr.activateTab(bankTab);
+    int const tabsBeforeHist = mgr.rowCount();
+    QVariantMap const histHidden = provider.executeFromSocket(histId);
+    expect(!histHidden.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == tabsBeforeHist
+            && mgr.activeTabId() == bankTab
+            && histHidden.value(QStringLiteral("message")).toString() == QStringLiteral("History entry not found"),
+        QStringLiteral("socket history: is refused while a Sandboxed Space is active, and opens no tab"));
+    mgr.switchWorkspace(workId);
+    mgr.activateTab(workTab);
+    QVariantMap const histOk = provider.executeFromSocket(histId);
+    expect(histOk.value(QStringLiteral("ok")).toBool() && mgr.activeUrl() == QStringLiteral("https://shared.example/visited")
+            && !mgr.isWorkspaceSandboxed(mgr.activeWorkspaceId()),
+        QStringLiteral("socket history: opens in an ordinary active Space"));
+    provider.setHistoryStoreForTesting(nullptr);
+
+    // Archived Sandboxed tabs remember it: hidden from the socket even once the Space isn't Sandboxed.
+    int const bankOld = mgr.createTabInWorkspace(bankId, QStringLiteral("https://bank.example/archived57"), false);
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    QVector<int> allIds;
+    for (Ravel::TabEntry const& t : mgr.tabs())
+        allIds.append(t.id);
+    for (int id : allIds)
+        mgr.setTabLastActiveMsForTesting(id, id == bankOld ? 1 : nowMs);
+    expect(mgr.runAutoArchivePass(nowMs) == 1 && mgr.tabById(bankOld) == nullptr,
+        QStringLiteral("the old Sandboxed tab is archived"));
+    QString bankArchiveId;
+    for (QVariant const& v : mgr.archivedTabs()) {
+        QVariantMap const m = v.toMap();
+        if (m.value(QStringLiteral("url")).toString().contains(QStringLiteral("archived57"))) {
+            bankArchiveId = m.value(QStringLiteral("archiveId")).toString();
+            expect(m.value(QStringLiteral("sandboxed")).toBool(), QStringLiteral("the archive entry remembers it was Sandboxed"));
+        }
+    }
+    cfg.setSpaceLoginsMode(bankId, QStringLiteral("shared"));
+    QString const archListed = listedUrls(provider.searchJson(QString(), QStringLiteral("archive"), 50));
+    expect(!bankArchiveId.isEmpty() && !archListed.contains(QStringLiteral("archived57")) && !archListed.contains(bankArchiveId),
+        QStringLiteral("socket never lists an archived Sandboxed tab, even after its Space is shared: %1").arg(archListed));
+    int const tabsBeforeArch = mgr.rowCount();
+    QVariantMap const archHidden = provider.executeFromSocket(QStringLiteral("archive:%1").arg(bankArchiveId));
+    expect(!archHidden.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == tabsBeforeArch
+            && archHidden.value(QStringLiteral("message")).toString() == QStringLiteral("Archived tab not found"),
+        QStringLiteral("socket archive: refuses an archived Sandboxed tab"));
+    expect(provider.search(QStringLiteral("bank"), QStringLiteral("archive"), 20).size() == 1,
+        QStringLiteral("the built-in palette still finds the archived Sandboxed tab"));
+    cfg.setSpaceLoginsMode(bankId, QStringLiteral("sandboxed"));
+
     // Launcher switch off: nothing over the socket path, every exec refused.
     cfg.setPaletteEnabled(false);
     expect(provider.searchJson(QString(), QStringLiteral("all"), 50).isEmpty(),
@@ -750,8 +804,9 @@ void testPaletteSocketTrustAndTitles()
         R"({"version":1,"id":1,"command":{"type":"palette_list","query":".example","kind":"tab","limit":50}})");
     QJsonArray const items = listRes.value(QStringLiteral("payload")).toObject().value(QStringLiteral("items")).toArray();
     QString const socketListed = listedUrls(items);
-    expect(listRes.value(QStringLiteral("status")).toString() == QStringLiteral("ok") && items.size() == 2
-            && socketListed.contains(QStringLiteral("work.example")) && !socketListed.contains(QStringLiteral("bank.example")),
+    expect(listRes.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+            && socketListed.contains(QStringLiteral("work.example")) && socketListed.contains(QStringLiteral("private.example"))
+            && !socketListed.contains(QStringLiteral("bank.example")),
         QStringLiteral("palette_list over the socket returns the Work and Private tabs, not Bank: %1").arg(socketListed));
     QJsonObject const execRes = socketRequest(sockPath,
         QStringLiteral(R"({"version":1,"id":2,"command":{"type":"palette_exec","item_id":"space:%1"}})").arg(bankId).toUtf8());

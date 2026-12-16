@@ -587,7 +587,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 title = !subtitle.isEmpty() ? subtitle : QStringLiteral("Archived Tab");
 
             QString const wsId = m.value(QStringLiteral("workspaceId")).toString();
-            if (forSocket && isWorkspaceHiddenFromSocket(wsId))
+            if (forSocket && (isWorkspaceHiddenFromSocket(wsId) || m.value(QStringLiteral("sandboxed")).toBool()))
                 continue;
             WorkspaceEntry const* ws = m_tabManager->workspaceById(wsId);
             QString const wsName = ws ? ws->name : QStringLiteral("Default");
@@ -743,6 +743,11 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
     if (!cfg || !cfg->paletteEnabled())
         return makeExecResult(false, itemId, {}, QStringLiteral("Desktop launcher search is off"));
 
+    // history: and an archived tab whose Space is gone open in the active Space: never while that
+    // is a Sandboxed Space, or any local process could load shared-history pages into the
+    // Sandboxed session.
+    bool const activeSpaceHidden = m_tabManager && isWorkspaceHiddenFromSocket(m_tabManager->activeWorkspaceId());
+
     // Same answer as for an id that doesn't exist, so the socket can't probe hidden Spaces.
     if (prefix == QStringLiteral("tab") && m_tabManager) {
         int tabId = -1;
@@ -754,6 +759,8 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
         if (isWorkspaceHiddenFromSocket(target))
             return makeExecResult(false, itemId, {}, QStringLiteral("Space not found"));
     } else if (prefix == QStringLiteral("history")) {
+        if (activeSpaceHidden)
+            return makeExecResult(false, itemId, {}, QStringLiteral("History entry not found"));
         if (HistoryStore const* history = effectiveHistoryStore()) {
             for (HistoryEntry const& entry : history->entries()) {
                 QString const id = !entry.stableId.isEmpty() ? entry.stableId : HistoryStore::stableIdForUrl(entry.url);
@@ -764,8 +771,12 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
     } else if (prefix == QStringLiteral("archive") && m_tabManager) {
         for (QVariant const& v : m_tabManager->archivedTabs()) {
             QVariantMap const m = v.toMap();
-            if (m.value(QStringLiteral("archiveId")).toString() == target
-                && isWorkspaceHiddenFromSocket(m.value(QStringLiteral("workspaceId")).toString()))
+            if (m.value(QStringLiteral("archiveId")).toString() != target)
+                continue;
+            QString const wsId = m.value(QStringLiteral("workspaceId")).toString();
+            bool const orphaned = !m_tabManager->workspaceById(wsId);
+            if (isWorkspaceHiddenFromSocket(wsId) || m.value(QStringLiteral("sandboxed")).toBool()
+                || (orphaned && activeSpaceHidden))
                 return makeExecResult(false, itemId, {}, QStringLiteral("Archived tab not found"));
         }
     } else if (prefix == QStringLiteral("action") && target == QStringLiteral("open-fallback") && m_tabManager) {

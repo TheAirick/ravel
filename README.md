@@ -226,9 +226,13 @@ isn't AI, so this is not local automation:
 - it follows only the launcher switch, `[palette] enabled` (Settings: *Let your desktop launcher
   search Ravel*), which is on by default; `automation.enabled` and agent trust don't affect it;
 - a launcher can list open tabs, Spaces, archived tabs, recent history and actions, and switch to
-  or open them; it gets titles and addresses only and can never read page content;
+  or open them; it gets titles and site names only and can never read page content;
+- **anyone running as you can use it:** while the switch is on, any program running as your user,
+  AI agents included (even with local automation off), can list the titles and site names of your
+  tabs, history and archive, and switch tabs and Spaces. Turn the switch off if you don't want that;
 - it never lists or opens anything from a Sandboxed Space (`logins = "sandboxed"`, Ravel's private
-  session), and *Open Current Page in Fallback Browser* is refused while a Sandboxed tab is active;
+  session), including tabs archived from one; while a Sandboxed Space is active it won't open
+  history or archived pages into it, and *Open Current Page in Fallback Browser* is refused;
 - page titles reach the launcher without control or text-direction characters and capped at 300
   characters, so a page can't fake another entry.
 
