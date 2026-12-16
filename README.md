@@ -131,6 +131,22 @@ inputs.ravel.url = "github:TheAirick/ravel";
 environment.systemPackages = [ inputs.ravel.packages.${pkgs.system}.ravel ];
 ```
 
+### Nix on other distros (Ubuntu, Fedora, Arch, …)
+
+Use `ravel-portable` there. It is the same Ravel plus Mesa from Ravel's own nixpkgs, because a Nix
+program can't load the distro's graphics drivers:
+
+```sh
+nix run github:TheAirick/ravel#ravel-portable
+nix profile install github:TheAirick/ravel#ravel-portable
+```
+
+It draws with Mesa's GPU drivers on Intel and AMD (and nouveau, virtio), and with the CPU elsewhere.
+NVIDIA's own driver can't be loaded from Nix: Ravel says so and draws with the CPU; start it through
+[nixGL](https://github.com/nix-community/nixGL) for GPU drawing. Plain `ravel` (the default, about
+820 MiB smaller) is for NixOS, where it uses the system's drivers; on other distros it draws in
+software and says how to get GPU drawing.
+
 ### Home-Manager
 
 ```nix

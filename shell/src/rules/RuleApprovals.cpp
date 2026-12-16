@@ -14,7 +14,11 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <vector>
 
+#include <cerrno>
+#include <grp.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -106,26 +110,67 @@ QString RuleApprovals::promptText(Rule const& rule)
         .arg(file.isEmpty() ? QStringLiteral("rules.toml") : file, rule.run.value(0), when.value(rule.on, QStringLiteral("on its event")));
 }
 
+bool RuleApprovals::groupIsPrivate(QByteArray const& userName, unsigned userPrimaryGid, unsigned fileGid, GroupInfo const& group)
+{
+    if (userName.isEmpty() || !group.known || fileGid != userPrimaryGid || group.name != userName)
+        return false;
+    return std::all_of(group.members.cbegin(), group.members.cend(), [&](QByteArray const& m) { return m == userName; });
+}
+
+bool RuleApprovals::groupIsUsersPrivateGroup(unsigned fileGid)
+{
+    long const hint = std::max(::sysconf(_SC_GETPW_R_SIZE_MAX), ::sysconf(_SC_GETGR_R_SIZE_MAX));
+    std::vector<char> buf(static_cast<size_t>(hint > 0 ? hint : 16384));
+    struct passwd pw {};
+    struct passwd* pwFound = nullptr;
+    int rc = 0;
+    while ((rc = ::getpwuid_r(::getuid(), &pw, buf.data(), buf.size(), &pwFound)) == ERANGE && buf.size() < (1u << 20))
+        buf.resize(buf.size() * 2);
+    if (rc != 0 || !pwFound)
+        return false;
+    QByteArray const userName(pw.pw_name);
+    unsigned const primaryGid = pw.pw_gid;
+
+    GroupInfo group;
+    struct group gr {};
+    struct group* grFound = nullptr;
+    while ((rc = ::getgrgid_r(static_cast<gid_t>(fileGid), &gr, buf.data(), buf.size(), &grFound)) == ERANGE && buf.size() < (1u << 20))
+        buf.resize(buf.size() * 2);
+    if (rc == 0 && grFound) {
+        group.known = true;
+        group.name = QByteArray(gr.gr_name);
+        for (char** m = gr.gr_mem; m && *m; ++m)
+            group.members.append(QByteArray(*m));
+    }
+    return groupIsPrivate(userName, primaryGid, fileGid, group);
+}
+
 bool RuleApprovals::fileIsSafeForRun(QString const& path)
 {
+    // Group write is fine when the group is only the user (the private group of umask 002).
+    auto writableByOthers = [](struct stat const& s) {
+        if (s.st_mode & S_IWOTH)
+            return true;
+        return (s.st_mode & S_IWGRP) && !groupIsUsersPrivateGroup(s.st_gid);
+    };
     struct stat st {};
     if (::stat(QFile::encodeName(path).constData(), &st) != 0)
         return false;
     if (!S_ISREG(st.st_mode))
         return false;
-    if (st.st_mode & (S_IWGRP | S_IWOTH))
+    if (writableByOthers(st))
         return false;
     if (st.st_uid != ::getuid() && st.st_uid != 0)
         return false;
     // The folders matter too: in a folder others can write to, the file (or a symlink to it) can
     // be swapped. Both the folder of the path as given and the folder of the real file are
     // checked; a sticky folder (like /nix/store) is fine.
-    auto folderIsSafe = [](QString const& file) {
+    auto folderIsSafe = [&](QString const& file) {
         struct stat dir {};
         QString const folder = QFileInfo(file).absolutePath();
         if (::stat(QFile::encodeName(folder).constData(), &dir) != 0)
             return false;
-        if ((dir.st_mode & (S_IWGRP | S_IWOTH)) && !(dir.st_mode & S_ISVTX))
+        if (writableByOthers(dir) && !(dir.st_mode & S_ISVTX))
             return false;
         return dir.st_uid == ::getuid() || dir.st_uid == 0;
     };

@@ -11,6 +11,7 @@
 COMP_PID=""
 COMP_DIR=""
 COMP_VKMS=0 # 1 while desktops.sh has vkms loaded for Hyprland
+COMP_UDMABUF="" # what desktops.sh did to /dev/udmabuf for KWin: "", "loaded", or "mode NNN"
 
 _comp_wait_socket() { # glob-dir seconds -> prints the socket path
   local dir=$1 secs=$2 i s
@@ -95,6 +96,31 @@ EOF
       kwin_wayland --help 2>&1 | grep -q -- '--no-global-shortcuts' && opts+=(--no-global-shortcuts)
       kwin_wayland --help 2>&1 | grep -q -- '--no-kactivities' && opts+=(--no-kactivities)
       COMP_ENV="QT_QPA_PLATFORM=offscreen KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES=kwin_*.debug=true"
+      # KWin 6 composites only with OpenGL (its QPainter compositor is gone). With no DRM render node
+      # its one software render device is /dev/udmabuf (llvmpipe drawing into udmabuf buffers);
+      # without that, KWin logs "Found no render device!" and never paints anything, for any client
+      # (RAV-58 bug 5; minimal repro in docs/investigations/rav-58-kwin-repro). A real Plasma session
+      # always has its KMS device to fall back on, so give the headless --virtual session the device
+      # it needs, only while KWin runs (like vkms for Hyprland).
+      local kmajor kdev_note=""
+      kmajor=$(printf '%s' "$ver" | grep -o -m1 -E '[0-9]+' | head -n1)
+      if [ "${kmajor:-0}" -ge 6 ] && ! ls /dev/dri/renderD* >/dev/null 2>&1; then
+        if [ ! -e /dev/udmabuf ] && sudo -n modprobe udmabuf 2>/dev/null; then
+          COMP_UDMABUF=loaded
+          udevadm settle 2>/dev/null || sleep 1
+        fi
+        if [ -e /dev/udmabuf ] && { [ ! -r /dev/udmabuf ] || [ ! -w /dev/udmabuf ]; }; then
+          local mode
+          mode=$(stat -c %a /dev/udmabuf)
+          # A module this script loaded is unloaded again on stop; otherwise put the mode back.
+          sudo -n chmod a+rw /dev/udmabuf 2>/dev/null && [ -z "$COMP_UDMABUF" ] && COMP_UDMABUF="mode $mode"
+        fi
+        if [ -r /dev/udmabuf ] && [ -w /dev/udmabuf ]; then
+          kdev_note=", software render device /dev/udmabuf (no DRM render node)"
+        else
+          kdev_note=", no render device (no DRM render node, no usable /dev/udmabuf): KWin 6 won't composite"
+        fi
+      fi
       if command -v dbus-run-session >/dev/null; then
         _comp_launch "$log" dbus-run-session -- kwin_wayland --virtual --width 1280 --height 800 \
           --socket wl-ravel "${opts[@]}"
@@ -103,7 +129,7 @@ EOF
       fi
       if WL_SOCK=$(_comp_wait_socket "$COMP_DIR" 40); then
         sleep 2  # kwin creates the socket before its outputs are ready
-        COMP_HOW="$ver, virtual backend"
+        COMP_HOW="$ver, virtual backend$kdev_note"
         return 0
       fi
       COMP_WHY="kwin_wayland --virtual did not start: $(grep -i -m1 -E 'fatal|error|fail|abort' "$log" | cut -c1-110)"
@@ -206,6 +232,11 @@ desktop_stop() {
     sudo -n modprobe -r vkms 2>/dev/null || true
     COMP_VKMS=0
   fi
+  case "$COMP_UDMABUF" in
+    loaded) sudo -n modprobe -r udmabuf 2>/dev/null || true ;;
+    "mode "*) sudo -n chmod "${COMP_UDMABUF#mode }" /dev/udmabuf 2>/dev/null || true ;;
+  esac
+  COMP_UDMABUF=""
   [ -n "$COMP_DIR" ] && rm -rf "$COMP_DIR"
   COMP_DIR=""
 }

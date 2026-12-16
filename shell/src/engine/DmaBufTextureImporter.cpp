@@ -243,12 +243,27 @@ bool is_wayland_subsurface_forced()
     return env && *env && std::strcmp(env, "0") != 0;
 }
 
+bool is_software_scene_graph_requested()
+{
+    // QQuickWindow::graphicsApi() only reports the RHI backend (OpenGL even after
+    // setGraphicsApi(Software)), so read the requested adaptation the way Qt Quick does.
+    QString backend = QQuickWindow::sceneGraphBackend();
+    if (backend.isEmpty())
+        backend = qEnvironmentVariable("QMLSCENE_DEVICE");
+    if (backend.isEmpty())
+        backend = qEnvironmentVariable("QT_QUICK_BACKEND");
+    return backend == QStringLiteral("software");
+}
+
 bool is_qt_dmabuf_enabled_for_platform()
 {
 #if defined(RAVEL_HAS_EGL_DMABUF)
     if (is_wayland_subsurface_forced())
         return false;
     if (!qGuiApp)
+        return false;
+    // RAV-58: with Qt Quick's software renderer (no OpenGL driver) there is no EGL to import into.
+    if (is_software_scene_graph_requested())
         return false;
     QString const platform = QGuiApplication::platformName();
     return platform.startsWith(QStringLiteral("wayland"));

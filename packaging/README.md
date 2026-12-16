@@ -9,6 +9,7 @@ manifest, and AppStream metadata.
 | Method | Command | Builds Ladybird? | Status |
 |---|---|---|---|
 | NixOS flake | `nix run github:TheAirick/ravel` / `environment.systemPackages = [ ravel.packages.${system}.ravel ];` | yes, or from a binary cache | supported |
+| Nix on other distros | `nix profile install github:TheAirick/ravel#ravel-portable` (ships Mesa; plain `ravel` only finds drivers on NixOS) | yes, or from a binary cache | supported |
 | Home-Manager | `imports = [ ravel.homeModules.default ]; programs.ravel.enable = true;` | same | supported |
 | Arch / Omarchy | `packaging/omarchy/install.sh` or `cd packaging/aur && makepkg -si` | yes (needs network for upstream vcpkg) | preview |
 | Flatpak | `flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/com.ravelbrowser.ravel.yml` | yes (offline, pinned) | preview, not on Flathub |
