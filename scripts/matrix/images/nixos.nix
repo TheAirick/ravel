@@ -94,8 +94,9 @@ in
   zramSwap.memoryPercent = 50;
 
   # The matrix's test user. Its key is the run's throwaway key, read from the instance metadata
-  # ("ravel:<key>" lines of ssh-keys) at boot, so logging in doesn't depend on the guest agent's
-  # account daemon (which didn't set the user up on this image). OS Login is off for matrix VMs.
+  # ("ravel:<key>" lines of ssh-keys) at boot. OS Login must be off: google-compute-config turns it
+  # on, and its PAM account module refuses every user that isn't an OS Login user ("Access denied
+  # for user ravel by PAM account configuration"), even with enable-oslogin=FALSE in the metadata.
   security.googleOsLogin.enable = lib.mkForce false;
   users.users.ravel = {
     isNormalUser = true;

@@ -84,7 +84,7 @@ of the full cross product.
 | --- | --- | --- | --- | --- | --- |
 | `n2-icelake-ubuntu` | Intel Ice Lake (N2), AVX-512 | none | Ubuntu 24.04 LTS | Weston, Sway, KDE, GNOME | The most common distro on an AVX-512 Intel, with all four desktops Ubuntu packages (it has no Hyprland). |
 | `c3-sapphire-fedora` | Intel Sapphire Rapids (C3), AVX-512 + AMX | none | Fedora 45 | Weston, Sway, KDE, GNOME, (Hyprland) | The newest Intel CPU, with Fedora's newest KWin and Mutter. Fedora 45 doesn't package Hyprland (SKIP). |
-| `n2d-zen2-arch` | AMD Zen 2 (N2D Rome) | none (vgem + vkms) | Arch | Weston, Sway, KDE, GNOME, Hyprland | AMD, the rolling distro, and the only place every desktop is packaged, including Hyprland. |
+| `n2d-zen2-arch` | AMD Zen 2 (N2D Rome) | none (vkms for Hyprland) | Arch | Weston, Sway, KDE, GNOME, Hyprland | AMD, the rolling distro, and the only place every desktop is packaged, including Hyprland. |
 | `e2-lowend-nixos` | E2, 2 vCPU, 4 GB | none | NixOS | Weston, Sway | Stands in for a low-end laptop. NixOS is the one distro where the package's GL path is native. |
 | `t4-nixos` | N1 (Skylake-era) | NVIDIA T4 | NixOS | Hyprland, Weston, Sway | Hyprland on a real GPU, and the NVIDIA open kernel module on NixOS. |
 | `l4-ubuntu` | G2 (Cascade Lake) | NVIDIA L4 | Ubuntu 24.04 | GNOME, KDE, Weston | The newest NVIDIA GPU, with the big two desktops on a GPU. |
@@ -101,10 +101,11 @@ Why some desktops need help to run headless:
 - **Hyprland** won't start without a KMS device. Its backend (Aquamarine) gets its buffer allocator
   from a DRM device, even for headless outputs. On a GPU-less VM the matrix loads `vkms`, the kernel's
   virtual display, and runs `seatd` so the test user can open it. It does this only while Hyprland
-  runs: wlroots (Sway) picks up a vkms card too, then can't allocate buffers on it and never repaints.
-  That made Sway's render check fail in an earlier run, which was a matrix fault, not Ravel's.
-- The Arch row also loads **vgem**, a render node with no display, so KWin and Mutter see a DRM
-  device. Fedora and Ubuntu rows have none. That difference turned out to matter for KWin (bug 5 below).
+  runs: wlroots (Sway) picks up any DRM device it finds, vkms or vgem, then fails to allocate buffers
+  on it ("gbm_bo_create failed: Permission denied"), and Ravel's render check times out. Two earlier
+  runs failed Sway's render check on Arch for this reason. That was a matrix fault, not Ravel's, and
+  it's why the GPU-less rows have no DRM device at all, like a real machine without a GPU.
+- With the vgem render node loaded, KWin 6.8 behaves differently (bug 5 below).
 - Non-NixOS distros have no `/run/opengl-driver`, which is where the Nix-built shell looks for its GL
   driver (bug 1). After the "as shipped" smoke test, the matrix links Mesa from Ravel's own nixpkgs
   there (`remote/link-gl-drivers.sh`, plus the host's NVIDIA libraries on GPU rows) so the rest of the
@@ -146,26 +147,72 @@ and in the hand-off for Bird to file (project `ravel`, feature `RAV-58`).
    `!bytes.contains("312")` against the whole saved-session JSON, so it fails whenever any timestamp
    in that JSON happens to contain the digits 312. Seen once on the Fedora/C3 row (epoch ≈
    1797399312). It passed 30 of 30 runs on rerun.
-4. **A presentation test failed once on Sapphire Rapids (low, probably timing).**
+4. **A presentation test is flaky on 4-vCPU machines (low, timing).**
    `ravel-presentation-tests` › "RAV-47 §6.2 #4: qt-dmabuf organizer steady-state keeps
-   overlayCovered=false; wayland-dmabuf picker toggles overlayCovered cleanly" failed on the C3/Fedora
-   row in run `1215-2225-f480`. It passed on the other machines and on the builder. The check toggles
-   the presentation mode and opens or closes the Space picker with only a single `processEvents()`
-   between each step and the assertion, so a slower or busier machine can see the old state.
+   overlayCovered=false; wayland-dmabuf picker toggles overlayCovered cleanly" failed in 3 of the 9
+   offscreen passes on matrix VMs (twice on C3/Fedora, once on N2D/Arch). It hasn't failed on the
+   builder. The check switches the presentation mode and opens or closes the Space picker, then
+   asserts after a single `processEvents()`, so a slower machine can still see the old state.
 5. **Under KWin 6.8 with no DRM device, the page never appears (medium).** In a KWin 6.8.4
    session (headless `--virtual`) on a machine with no GPU and no DRM device at all, the shell starts
    and draws the sidebar, and the page loads. But the page never reaches the screen: startup reports
    no "first page on screen" in 30 s, and `--render-check` times out with `pageLoaded=true,
    sceneGraphRendered=false`, meaning the window stopped rendering frames. This happens every time on
-   Fedora 45. On Arch it was shown by A/B on the same image (run `1215-2244-d27e`): with only the
-   vgem render node present it passes, without it it fails. KWin 5.27 (Ubuntu 24.04), Mutter, Sway
+   Fedora 45 and on Arch. An A/B test on the same Arch image (run `1215-2244-d27e`) shows the
+   device is what matters: with the vgem render node loaded it passes, without it it fails. KWin 5.27 (Ubuntu 24.04), Mutter, Sway
    and Weston are fine in the same no-device setup. Real users get this setup in VMs without
-   3D acceleration. The cause could be on KWin's side (software compositing), but the shell should
-   still show the page.
+   3D acceleration. KWin's own log (kept as `logs/kde/compositor.log`) says "Attempting to load the
+   OpenGL scene" → "Found no render device!" at start, then keeps running, and the "compositor
+   stayed up" check passes. So KWin composites without GL in this setup, and something in that path
+   never lets Ravel's page frames through. The cause could be on KWin's side, but Ravel draws its
+   own sidebar fine there, so it should be able to show the page too.
+6. **`--verify-palette` (an AGENTS.md gate) fails on 4-vCPU machines (medium: a gate that depends on
+   machine size).** Check `3.socket-latency-and-exec` requires the Palette socket's p95 latency
+   under 10 ms. On the 4-vCPU matrix VMs it measured 12.6–15.8 ms (median 0.4–1.4 ms) and failed in
+   5 of 10 offscreen passes, across all three CPUs. On the 16-vCPU builder it passes. One slow
+   request in twenty is enough to fail it. Either the limit or the way it is measured (p95 of a short
+   burst, with the event loop polled every 5 ms) needs loosening for ordinary laptops.
+7. **The render check sometimes captures a blank page frame (low, probably a race in the check).**
+   On Fedora 45 + Weston 15, `--render-check` failed with `hasVariance=false, corner=#1c1c1e` (the
+   page frame was all one colour) in 2 of 3 passes: once in the render check, once in the pixel
+   check, never both in one pass. The same page renders correctly in the other step and at startup,
+   so the check probably takes the first frame after "loaded" before the content is painted.
+8. **Weston 13 died once under the render check (unknown cause; not proven to be Ravel's).** On
+   Ubuntu 24.04, Weston 13.0.0 exited without a word in its log while `--render-check` ran (1 of 3
+   passes), so every later check on that desktop failed with "Connection refused". The matrix now
+   detects this: the check during which the compositor died keeps its result, later checks are
+   SKIP(compositor exited during …), and "compositor stayed up" FAILs with the exit status and the
+   kernel log tail. If a client can crash Weston, that's Weston's bug. It's still worth a look,
+   since it happened while Ravel was the only client.
 
 ## What was skipped, and why
 
-@@SKIPS@@
+- **All four GPU rows (T4, L4, P4, V100): SKIP, because the billing account is free tier.** GCP
+  refuses to create any VM with a GPU on this project ("non-TPU accelerators are not available"
+  while the billing account is in the free tier). The matrix recognises that refusal and records the
+  row as SKIP with the reason instead of trying every zone. Erik will decide about upgrading the
+  billing account. Afterwards, the GPU rows run on their own with:
+
+  ```sh
+  scripts/matrix/run.sh --rows t4-nixos,l4-ubuntu,p4-ubuntu,v100-ubuntu2204 --parallel 3
+  ```
+
+  The estimate for that is **$3.32** (1.25 h per row at Spot prices; the real rows here took about
+  10 minutes each, so the real cost should be well under $1). The NVIDIA side (host libraries linked
+  next to Mesa, `nvidia-drm` modesetting, Hyprland on the GPU's KMS device through seatd) is written
+  but has never run on a GPU. Expect some fixing on the first GPU run.
+- **P100: SKIP.** GCP no longer offers the P100 in any zone (`gcloud compute accelerator-types list`
+  has none), so it's in the matrix only as a SKIP row. K80 was left out as agreed.
+- **Hyprland on Fedora 45 and Ubuntu: SKIP / not in the set.** Neither distro packages Hyprland
+  (Fedora 45's repositories and Ubuntu 24.04's have no `hyprland`). It runs on Arch (with vkms) and
+  is in the T4/NixOS row for the GPU case.
+- **GPU-probe cache: SKIP everywhere.** rav-55-speed-1 (the GPU-probe cache, `gpu.json`) isn't
+  merged into `main`, so this build has no cache to check. The check is written: two
+  `--print-graphics-info` runs in one profile, and the second must say its presentation GPU came
+  from the cache. It turns itself on once a build mentions the cache.
+- **AMD Zen 3 and Intel Cascade Lake have no CPU row of their own.** Zen 3 is the builder's CPU
+  (`scripts/cloud-test.sh` passes there), and Cascade Lake is the G2 (L4) host, which is skipped with
+  the GPU rows.
 
 ## Cost
 
