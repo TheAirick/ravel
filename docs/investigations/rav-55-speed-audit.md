@@ -455,13 +455,20 @@ Each task is its own `rav-<id>-<slug>` branch with before/after numbers from
 10. **(Optional, measured) LTO:** `LADYBIRD_ENABLE_LTO=ON` and shell IPO.
     - Keep only if Speedometer or startup improve outside the noise.
 
-### Shared cloud builder change (2026-12-15)
+### Shared cloud builder changes (2026-12-15)
 
-For the RAV-55 cloud test pass (`scripts/cloud-test.sh`), the shared `runic-builder` VM (Debian 12) now
-has the **`dbus-user-session`** package (1.14.10-1~deb12u1), installed once with `apt-get`. It gives
-the `builder` user a D-Bus session bus, which `--verify-lifecycle` needs to reach the systemd user
-manager. Nothing else on the VM was changed. Other projects use the same builder, so note it if
-something there starts behaving differently with a session bus present.
+For the RAV-55 cloud test pass (`scripts/cloud-test.sh`), two approved changes on the shared
+`runic-builder` VM (Debian 12, 32 GB RAM). Other projects use the same builder, so note them if
+something there starts behaving differently. Nothing else on the VM was changed.
+
+1. **`dbus-user-session`** (1.14.10-1~deb12u1), installed once with `apt-get`. It gives the `builder`
+   user a D-Bus session bus, which `--verify-lifecycle` needs to reach the systemd user manager.
+2. **8 GB of zram swap**: `systemd-zram-generator` (1.1.2-2+b2) with `/etc/systemd/zram-generator.conf`
+   = `[zram0]` `zram-size = min(ram / 4, 8192)`, started once (`systemd-zram-setup@zram0`,
+   `dev-zram0.swap`); `swap.target` brings it back on every boot. Before it the VM had no swap, so
+   `--verify-lifecycle` check 4b (a frozen tab gives memory back) could not pass there: the kernel had
+   nowhere to put the frozen tab's anonymous memory. zram uses no disk and also gives Nix builds some
+   headroom.
 
 ## 7. Bugs found (NullBee `report_bug` wasn't available to this worker; please file)
 
