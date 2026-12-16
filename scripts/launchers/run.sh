@@ -130,6 +130,9 @@ if ! BSSH "nix path-info $RAVEL" >/dev/null 2>&1; then
   echo "launchers: building .#ravel ($SHA$DIRTY) on the cloud builder (shared lock)" >&2
   RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . ravel > "$OUT/build.out" 2> "$OUT/build.log" \
     || { tail -n 30 "$OUT/build.log" >&2; echo "launchers: the Ravel build failed" >&2; return 70; }
+  BSSH "nix path-info $RAVEL" >/dev/null 2>&1 || {
+    echo "launchers: the build made a different .#ravel than $RAVEL: the checkout changed while this" \
+      "run waited for the lock. Leave it alone during a run, then run again." >&2; return 70; }
 fi
 if ! BSSH "nix path-info $ENVP" >/dev/null 2>&1; then
   echo "launchers: fetching the nixpkgs launchers onto the cloud builder (shared lock)" >&2
