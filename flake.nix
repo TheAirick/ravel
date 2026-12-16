@@ -566,6 +566,11 @@ EOF
                 flag
             ) prev.cmakeFlags;
             postInstall = (prev.postInstall or "") + ''
+              # RAV-58 bug 2: the tests name ravelTestSource only in UTF-16 strings (QStringLiteral),
+              # which Nix's reference scanner can't see, so it was missing from the closure on any
+              # machine that didn't build it. Name it in plain text too.
+              mkdir -p "$out/share/ravel-tests"
+              echo "${ravelTestSource}" > "$out/share/ravel-tests/test-data-path"
               mkdir -p "$out/libexec/ravel-tests"
               for test in ravel-*-tests; do
                 if [ -x "$test" ]; then
