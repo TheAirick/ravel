@@ -7,7 +7,7 @@ import "SleepMenu.js" as SleepMenu
 // RAV-51's grouped cards). Overview tiles, the sleep Defaults, and a table of every tab with the
 // memory it really uses (private memory, shared processes split fairly; never RSS).
 //
-// Memory is sampled only while this page is on screen (TabMemorySampler viewer "performance").
+// Memory is sampled only while this page is on screen (a TabMemorySampler viewer of its own).
 Column {
     id: performanceRoot
 
@@ -23,6 +23,9 @@ Column {
     property var totals: TabMemorySampler.totals
     property var summary: ({ total: 0, sleeping: 0 })
     readonly property bool sampling: performanceRoot.visible
+    // Each page has its own viewer name: a Settings tab per window and Peek can show this page at
+    // once, and hiding one must not stop the other's samples.
+    readonly property string viewerKey: TabMemorySampler.newViewerKey("performance")
 
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
@@ -35,19 +38,19 @@ Column {
 
     onSamplingChanged: {
         if (performanceRoot.sampling) {
-            TabMemorySampler.addViewer("performance")
+            TabMemorySampler.addViewer(performanceRoot.viewerKey)
             performanceRoot.refresh()
         } else {
-            TabMemorySampler.removeViewer("performance")
+            TabMemorySampler.removeViewer(performanceRoot.viewerKey)
         }
     }
     Component.onCompleted: {
         if (performanceRoot.sampling) {
-            TabMemorySampler.addViewer("performance")
+            TabMemorySampler.addViewer(performanceRoot.viewerKey)
             performanceRoot.refresh()
         }
     }
-    Component.onDestruction: TabMemorySampler.removeViewer("performance")
+    Component.onDestruction: TabMemorySampler.removeViewer(performanceRoot.viewerKey)
 
     Connections {
         target: RavelConfig

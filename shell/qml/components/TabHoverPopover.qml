@@ -497,7 +497,7 @@ Popup {
 
     // Sample memory only while the card is on screen (§2.8). Each window has its own card, so each
     // registers under its own name: closing one never stops another's samples.
-    readonly property string _viewerKey: "hover-card:" + String(Math.floor(Math.random() * 1e9))
+    readonly property string _viewerKey: TabMemorySampler.newViewerKey("hover-card")
     onVisibleChanged: {
         if (hoverCard.visible) {
             TabMemorySampler.addViewer(hoverCard._viewerKey)

@@ -111,6 +111,9 @@ public:
     // Visibility gating: the hover card and the Performance page register while they are shown.
     Q_INVOKABLE void addViewer(QString const& who);
     Q_INVOKABLE void removeViewer(QString const& who);
+    // A viewer name no other viewer has ("performance:3"). Every hover card and Performance page
+    // registers under its own, so hiding one never stops another's samples (two windows, Peek).
+    Q_INVOKABLE QString newViewerKey(QString const& prefix) { return QStringLiteral("%1:%2").arg(prefix).arg(++m_nextViewerKey); }
     Q_INVOKABLE bool hasViewer(QString const& who) const { return m_viewers.contains(who); }
     QStringList viewers() const { return QStringList(m_viewers.cbegin(), m_viewers.cend()); }
     // {known, privateBytes, swapBytes, cpuPercent, cpuNotable, text ("142 MB")}
@@ -144,6 +147,7 @@ private:
 
     QPointer<TabLifecycleManager> m_lifecycle;
     QSet<QString> m_viewers;
+    int m_nextViewerKey { 0 };
     QTimer m_timer;
     Result m_result;
     // CPU per tab over the last two intervals, for "notable" (a few seconds, not one blip).

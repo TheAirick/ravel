@@ -2656,6 +2656,18 @@ void testMemorySamplerFairSplitOnFakeProc()
         QStringLiteral("tabMemory text: %1").arg(m1.value(QStringLiteral("text")).toString()));
     sampler.removeViewer(QStringLiteral("hover-card"));
     expect(!sampler.active(), QStringLiteral("sampling stops with the last viewer"));
+
+    // Two Performance pages (two windows, or Peek): each has its own viewer name, so closing one
+    // keeps the other sampling.
+    QString const pageA = sampler.newViewerKey(QStringLiteral("performance"));
+    QString const pageB = sampler.newViewerKey(QStringLiteral("performance"));
+    expect(pageA != pageB && pageA.startsWith(QStringLiteral("performance:")), QStringLiteral("viewer keys are unique: %1 %2").arg(pageA, pageB));
+    sampler.addViewer(pageA);
+    sampler.addViewer(pageB);
+    sampler.removeViewer(pageA);
+    expect(sampler.active() && sampler.hasViewer(pageB), QStringLiteral("closing one page keeps the other sampling"));
+    sampler.removeViewer(pageB);
+    expect(!sampler.active(), QStringLiteral("sampling stops when both pages are gone"));
 }
 
 void testMemorySamplerMatchesSmapsRollup()

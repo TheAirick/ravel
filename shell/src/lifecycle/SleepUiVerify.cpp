@@ -12,6 +12,7 @@
 #include <QImage>
 #include <QPointer>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
@@ -575,6 +576,40 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
             && findItem(perf, QStringLiteral("settingsRow_lifecycle_pinned")) && findItem(perf, QStringLiteral("settingsRow_lifecycle_today"))
             && !findItem(perf, QStringLiteral("settingsRow_lifecycle_exempt_pinned"));
         c.step(QStringLiteral("10c.defaults-card-replaces-old-toggle"), defaultsOk);
+
+        // 10e. Two Performance pages at once (a Settings tab in another window, or Peek): each
+        // registers under its own viewer name, so hiding or closing one keeps the other sampling.
+        {
+            QStringList const viewersBefore = sampler->viewers();
+            QQmlComponent comp(&engine);
+            comp.loadFromModule(QStringLiteral("Ravel.Shell"), QStringLiteral("SettingsPerformance"));
+            auto* second = qobject_cast<QQuickItem*>(comp.create());
+            bool const created = second != nullptr;
+            if (second) {
+                second->setParentItem(window->contentItem());
+                second->setWidth(600);
+                second->setVisible(true);
+            }
+            pumpMs(150);
+            QStringList const viewersBoth = sampler->viewers();
+            if (second)
+                second->setVisible(false);
+            pumpMs(150);
+            bool const stillAfterHide = sampler->active() && sampler->viewers() == viewersBefore;
+            delete second;
+            second = nullptr;
+            pumpMs(150);
+            int const samplesNow = sampler->sampleCount();
+            bool const stillSampling = pumpUntil([&]() { return sampler->sampleCount() > samplesNow; }, 3500);
+            bool const ok = created && viewersBefore.size() == 1 && viewersBoth.size() == 2
+                && stillAfterHide && sampler->viewers() == viewersBefore && stillSampling;
+            c.step(QStringLiteral("10e.two-performance-pages-keep-own-viewers"), ok,
+                QStringLiteral("before [%1], both [%2], after [%3], still sampling %4%5")
+                    .arg(viewersBefore.join(QLatin1Char(',')), viewersBoth.join(QLatin1Char(',')),
+                        sampler->viewers().join(QLatin1Char(',')))
+                    .arg(stillSampling)
+                    .arg(comp.isError() ? QStringLiteral(" (") + comp.errorString().trimmed() + QStringLiteral(")") : QString()));
+        }
         if (page) {
             window->resize(1440, 2300);
             pumpMs(400);
