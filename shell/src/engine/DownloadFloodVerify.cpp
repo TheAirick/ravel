@@ -448,10 +448,16 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
 
     // ---- 7. Site Controls: the Automatic Downloads row, its choices and Reset Site Permissions ----
     QObject* siteControls = root->findChild<QObject*>(QStringLiteral("siteControlsPopover"));
+    // Evaluated in SiteControlPopover.qml's own context (where its ids live): the context of an
+    // object declared inside it, here the Automatic Downloads flyout.
+    QObject* downloadsFlyout = siteControls ? siteControls->findChild<QObject*>(QStringLiteral("siteControlsDownloadsFlyout")) : nullptr;
+    if (!downloadsFlyout)
+        downloadsFlyout = root->findChild<QObject*>(QStringLiteral("siteControlsDownloadsFlyout"));
     auto inSiteControls = [&](QString const& js) -> QVariant {
-        if (!siteControls)
+        QQmlContext* context = downloadsFlyout ? qmlContext(downloadsFlyout) : nullptr;
+        if (!context)
             return {};
-        QQmlExpression expr(qmlContext(siteControls), siteControls, js);
+        QQmlExpression expr(context, siteControls, js);
         QVariant const value = expr.evaluate();
         if (expr.hasError())
             std::cerr << "  site controls: " << expr.error().toString().toStdString() << '\n';
@@ -460,13 +466,13 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     auto rowState = [&]() {
         return inSiteControls(QStringLiteral("downloadsRow.visible ? downloadsRow.subtitle : 'hidden'")).toString();
     };
-    inSiteControls(QStringLiteral("openNear(null, false)"));
+    inSiteControls(QStringLiteral("siteControls.openNear(null, false)"));
     bool const scOpen = siteControls && Harness::pumpUntil([&]() { return siteControls->property("opened").toBool(); }, 3000);
     QString const blockedRow = rowState();
     h.step(QStringLiteral("15.site-controls-downloads-row"), scOpen && blockedRow == QStringLiteral("Blocked")
             && guard->sitePermission(siteKeyB) == QStringLiteral("block"),
-        QStringLiteral("open=%1 row=\"%2\" permission=%3").arg(scOpen).arg(blockedRow, guard->sitePermission(siteKeyB)));
-    inSiteControls(QStringLiteral("openDownloadsMenu()"));
+        QStringLiteral("flyout=%1 open=%2 row=\"%3\" permission=%4").arg(downloadsFlyout != nullptr).arg(scOpen).arg(blockedRow, guard->sitePermission(siteKeyB)));
+    inSiteControls(QStringLiteral("siteControls.openDownloadsMenu()"));
     Harness::pumpMs(250);
     int const choices = inSiteControls(QStringLiteral("downloadsFlyout.menuItems.length")).toInt();
     inSiteControls(QStringLiteral("downloadsFlyout.menuItemTriggered('allow')"));
@@ -482,7 +488,7 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
             && guard->sitePermission(siteKeyB) == QStringLiteral("ask") && storedPermission(siteKeyB).isEmpty()
             && guard->sitePermission(siteKeyA) == QStringLiteral("allow"),
         QStringLiteral("row=\"%1\" B=%2 A=%3").arg(resetRow, guard->sitePermission(siteKeyB), guard->sitePermission(siteKeyA)));
-    inSiteControls(QStringLiteral("close()"));
+    inSiteControls(QStringLiteral("siteControls.close()"));
     Harness::pumpMs(300);
 
     h.step(QStringLiteral("18.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
