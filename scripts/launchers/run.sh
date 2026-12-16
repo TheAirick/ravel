@@ -3,7 +3,10 @@
 #
 #   scripts/launchers/run.sh [--rows arch,fedora,ubuntu,nixpkgs] [--only REGEX] [--out DIR]
 #                            [--timing-runs N] [--machine TYPE] [--max-usd N] [--hold MIN]
+#                            [--quota-wait MIN]
 #
+# --quota-wait MIN (default 150): while the project's CPU quota is full (the cloud builder and
+# other workers' VMs share it), try creating the VM again every 2 minutes for up to MIN minutes.
 # --hold MIN keeps the VM up MIN minutes after the drive (for debugging the harness: the SSH key
 # and address are in <out>/hold.env meanwhile, and both are gone when the VM is); it is deleted
 # afterwards (or on Ctrl-C) as always, and by its --max-run-duration at the latest.
@@ -40,6 +43,7 @@ USD_PER_HOUR=0.045 # e2-standard-4 Spot, us-west1, Dec 2026 (approximate); disk 
 MAX_USD=1
 HOURS=2
 HOLD=0
+QUOTA_WAIT=150
 while [ $# -gt 0 ]; do
   case "$1" in
     --rows) ROWS=$2; shift 2 ;;
@@ -50,7 +54,8 @@ while [ $# -gt 0 ]; do
     --usd-per-hour) USD_PER_HOUR=$2; shift 2 ;;
     --max-usd) MAX_USD=$2; shift 2 ;;
     --hold) HOLD=$2; shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    --quota-wait) QUOTA_WAIT=$2; shift 2 ;;
+    -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "launchers: unknown argument: $1" >&2; return 2 ;;
   esac
 done
@@ -146,18 +151,29 @@ eval "$(ssh-agent -s -a "$TMP/agent.sock")" >/dev/null || return 70
 AGENT_PID=$SSH_AGENT_PID
 ssh-add -q "$TMP/id" 2>/dev/null || return 70
 echo "launchers: creating $NAME ($MACHINE Spot, max ${HOURS}h, deleted when it stops) in $ZONE" >&2
-CREATED=$(date +%s)
-if ! G compute instances create "$NAME" --zone="$ZONE" --machine-type="$MACHINE" \
+# The project's CPU quota is shared with the cloud builder and other workers' VMs: while it is
+# full, wait for room (up to --quota-wait minutes) instead of failing.
+QUOTA_END=$(( $(date +%s) + QUOTA_WAIT * 60 ))
+while :; do
+  CREATED=$(date +%s)
+  if G compute instances create "$NAME" --zone="$ZONE" --machine-type="$MACHINE" \
     --provisioning-model=SPOT --instance-termination-action=DELETE --max-run-duration="${HOURS}h" \
     --labels="ravel-launchers=1,ravel-launchers-run=$RUN_ID" \
     --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
     --boot-disk-size=50GB --boot-disk-type=pd-balanced --no-service-account --no-scopes \
     --metadata="ssh-keys=ravel:$(cat "$TMP/id.pub"),block-project-ssh-keys=TRUE,enable-oslogin=FALSE" \
     > "$OUT/create.log" 2>&1; then
+    break
+  fi
+  if grep -q -i "quota" "$OUT/create.log" && [ "$(date +%s)" -lt "$QUOTA_END" ]; then
+    echo "launchers: the project's CPU quota is full ($(grep -o -m1 'limit name = [^ ]*' "$OUT/create.log" | cut -d' ' -f4)); trying again in 2 min" >&2
+    sleep 120
+    continue
+  fi
   tail -n 5 "$OUT/create.log" >&2
   echo "launchers: creating the VM failed" >&2
   return 69
-fi
+done
 IP=$(G compute instances describe "$NAME" --zone="$ZONE" --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
 IIP=$(G compute instances describe "$NAME" --zone="$ZONE" --format='value(networkInterfaces[0].networkIP)')
 VOPTS=(-i "$TMP/id" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o "UserKnownHostsFile=$TMP/known_hosts"
