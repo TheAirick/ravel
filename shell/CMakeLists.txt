@@ -2339,7 +2339,8 @@ add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
 
 # RAV-56: known-bug repros (expected-fail). The binary exits 0 while every listed bug still
 # reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.
-# `--fuzz N` runs the seeded TabManager structure fuzzer (exploration only, not part of CTest).
+# `--fuzz N` runs the seeded TabManager structure fuzzer; ravel-tabmodel-fuzz runs 3000 sessions
+# of 200 steps and fails on any model invariant break.
 # Same sources and settings as ravel-tabmodel-tests, so the two never drift apart.
 get_target_property(_ravel_known_bugs_sources ravel-tabmodel-tests SOURCES)
 list(REMOVE_ITEM _ravel_known_bugs_sources tests/test_tab_model.cpp)
@@ -2351,6 +2352,8 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
     endif()
 endforeach()
 add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
+add_test(NAME ravel-tabmodel-fuzz COMMAND ravel-known-bugs-tests --fuzz 3000 --steps 200)
+set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
 
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
