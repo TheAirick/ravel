@@ -236,13 +236,14 @@ inline bool openUrlThroughPortal(QUrl const& url, int timeoutMs = 3000)
 #endif
 }
 
-// QDesktopServices::openUrl, except when Ravel changed its environment. Qt's launcher would then
-// pass Ravel's variables on, and with no xdg-open it starts firefox or google-chrome itself. So:
-// xdg-open, else `gio open`, both with the host environment; else the desktop portal; else false
-// (the caller says it couldn't open it). Never Qt's launcher.
+// QDesktopServices::openUrl, except when Ravel changed its environment or raised its open-file
+// limit. Qt's launcher would then pass Ravel's variables (and limit) on, and with no xdg-open it
+// starts firefox or google-chrome itself. So: xdg-open, else `gio open`, both with the host
+// environment and the user's limit; else the desktop portal; else false (the caller says it
+// couldn't open it). Never Qt's launcher.
 inline bool openUrl(QUrl const& url)
 {
-    if (!changed())
+    if (!changed() && originalFileLimit() == 0)
         return openUrlUnchanged(url);
     QString const target = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
     QString const xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));

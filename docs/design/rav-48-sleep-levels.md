@@ -563,7 +563,11 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
     descheduled right after the spawn). A media helper joins its renderer's scope the same way.
     - The placeholder shares the shell's memory and file table (`clone(CLONE_VM | CLONE_FILES)`), so
       it costs no memory, holds no socket open and causes no copy-on-write. It blocks every signal,
-      dies with the shell (`PR_SET_PDEATHSIG`) and is killed once its renderer is inside.
+      dies with the shell (`PR_SET_PDEATHSIG`) and is killed once its renderer is inside. It is
+      named `ravel-scopehold`, and everything that adds up memory leaves it out: the tab meter
+      (`TabMemorySampler`, by the freezer's placeholder pids and, on the real `/proc`, by
+      `kcmp(KCMP_VM)` against the shell), `ravel status` and the soak scripts (by name or `kcmp`).
+      Counted as a child, each placeholder would add the shell's whole private memory again.
     - The kernel lets us move a process between two cgroups only if we may write `cgroup.procs` of
       their common parent. A shell in a login session's scope (an SSH or TTY login, Hyprland started
       without a session manager) shares only root-owned `user-<uid>.slice` with its tab scopes, so it
@@ -583,25 +587,45 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
       waits until `/proc/self/cgroup` names a `ravel-tab-process-*` scope (at most 250 ms), then
       executes the real helper from `helpers-<pid>/real-libexec/`. Every page the helper ever
       touches is charged to its scope.
+      - **The helper always matches the shell.** Ladybird pins its helpers by file descriptor, so
+        an in-place upgrade (a distro package or a tarball, not Nix) can't start new helpers for an
+        old shell. Executing a path would undo that, so the shell opens each real helper once at
+        start (`O_PATH`) and `real-libexec/<name>` points to `/proc/<shell pid>/fd/<n>`: the launcher
+        executes the file the shell started with, even after it was replaced on disk
+        (`testHelperLauncherPinsWaitsAndCleansUp` swaps it and checks). Only if that fails does it
+        fall back to `real-path/<name>`, the real directory, and say so on stderr.
+      - **No waiting for nothing.** A process the shell won't place (a worker's media helper, or
+        any process whose placement wasn't asked for) gets `go/<pid>`, and the launcher stops
+        waiting at once; the file is removed 10 s later.
       - Ladybird gives helpers only an allowlisted environment, so the launcher learns everything
         from its own path: the real helper from `real-libexec`, and whether to wait from
         `wait-for-placement`, a file present only while the shell places processes directly. When
         direct placement is off or given up, the launcher runs the helper at once.
       - The directory is removed at exit; a shell that is gone leaves its directory to the next
-        shell, which removes it. `RAVEL_NO_HELPER_LAUNCHER=1` turns the launcher off. The package
+        shell, which removes it. A shell holds an `flock` on `helpers-<pid>/lock` while it runs, so
+        "gone" means the lock is free (a reused pid can't keep a stale directory). Removal never
+        follows a symlink: only directories this user owns are entered, and the symlinks in them
+        are removed, not what they point to. `RAVEL_NO_HELPER_LAUNCHER=1` turns the launcher off. The package
         installs it in `lib/ravel/`, out of reach of the Qt wrapper hook, so the helpers never see
         the shell's Qt environment.
       - The AudioServer, the network, image and GPU helpers run directly, as before: they stay in
         the shell's cgroup.
     - The shell records each process's RssAnon when its placement is confirmed
       (`CgroupFreezer::rssAnonAtPlacementKb`; with the launcher about 230 KB). `--verify-lifecycle`
-      4b reports the kernel, the total charged outside the renderers' scopes, and whether the
-      launcher is on. It allows a directly placed renderer only its amount at placement (capped at
-      1 MB) + 2 MB, and a renderer placed through systemd nothing, so 4b fails if the launcher or
-      direct placement stops working.
+      4b reports the kernel, the total charged outside the renderers' scopes, how many processes
+      were placed directly, and whether the launcher is on. It checks each scope: the RssAnon of
+      the processes in it (placeholders left out) minus the scope's own `anon` is what they left
+      charged elsewhere. A directly placed process may leave at most 1 MB and must have held at most
+      1 MB when it was placed; a process placed through systemd may leave nothing. So 4b fails
+      without the launcher on any kernel: on the desktop (Linux 6.18) with
+      `RAVEL_NO_HELPER_LAUNCHER=1`, renderers held 1148-1460 KB when placed and 4b failed with
+      5204 KB outside; with the launcher it reports 0 KB across 5 processes.
   - `memory.reclaim` stops (EAGAIN) after a few passes that make little progress; on a busy machine
     one compress can fall short. The periodic re-compress of a frozen tab that is still big catches
-    that; 4b compresses again (at most twice) for the same reason.
+    that; 4b compresses again (at most twice) for the same reason. Re-compress measures what
+    reclaim can reach (`memory.stat` anon + file, not `memory.current`, which includes kernel
+    memory reclaim can't touch) and stops after three tries in a row that left the same amount
+    (within 1 MB); a new freeze starts the count again.
 - **Visible guard inputs (review fix):** Ladybird reports nothing when a visible page gains a frame
   after it finished loading, or when the Peek window's page is put in an existing renderer. So the
   process sets of what the user sees (visible tabs, and every web view that isn't a tab: Peek and any
@@ -634,13 +658,21 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   and the meter says why. The sweep retries every 15 s.
   - **"Loading" alone never keeps a due tab loaded (cloud soak fix):** a tab frozen while its page
     was still loading would otherwise never unload (a frozen page never finishes loading; the soak's
-    1.9 GB Stack Overflow tab stayed frozen for the whole hour). Ravel stops the load, then unloads
-    it, and logs that it did. Any other blocker is logged once each time the reasons change
+    1.9 GB Stack Overflow tab stayed frozen for the whole hour). Ravel thaws it, stops the load and
+    asks again. If it still says loading, it is frozen again and left alone for 60 s
+    (`kStuckLoadingRetryMs`); if it is still loading then, and stayed hidden all along, it unloads
+    anyway. Both steps are logged. Any other blocker is logged once each time the reasons change
     (`tab N is due to unload but stays loaded (...)`).
   - **Under memory pressure (PSI) the biggest tab goes first:** within each PSI tier (frozen tabs due
     to unload, then other unload-level tabs, then freeze-level tabs; in each, tabs whose unload lets
     a renderer exit before the rest), the tab whose renderers hold the most memory (RssAnon + swap)
     goes first, then the one hidden longest.
+  - **Form results under memory pressure (Erik's rule):** a tab held only by `post-result` (§5.2)
+    may be unloaded by memory pressure, never by the Unload-after timer. In each tier it comes after
+    the other tabs of that level (unload level: after every other unload-level tab; freeze level,
+    critical pressure only: after the other freeze-level tabs), biggest first. It comes back by a
+    plain GET of its address, typed text comes back through smart resume, and the unload says why
+    (`unloadedReason`, the palette's `unloaded_reason`, `ravel status --verbose`).
 
 ### 3.2 Config keys (`config.toml`)
 
@@ -979,7 +1011,7 @@ overrides the user's levels.
 | Anything inside **cross-origin iframes**: an embedded YouTube player on a blog, a payment form, a comments widget | **No** | Ravel's script can only read the top document and same-origin frames. Embedded players start from the beginning. |
 | Text in rich editors (`contenteditable`: Gmail compose, Google Docs, Notion, Discord's message box) | **No** | Not a form field. This is why Ladybird's `UserEdits` blocker stops automatic unloads of such tabs: they stay frozen until you're done. |
 | In-memory app state (an open dialog, a draft only in JS memory, an infinite-scroll feed past its first page, a player queue) | **No** | Gone with the process. Single-page apps that keep state in the URL, `history.state` or `sessionStorage` come back; others reload to their start screen. |
-| Pages reached by submitting a form (POST) | **Not unloaded automatically** | Reloading could submit the form again, or GET a different page. Ravel sees the POST in the tab's current history entry (blocker `post-result`); such tabs stay frozen. A manual unload still works (asks first, Step 4). |
+| Pages reached by submitting a form (POST) | **Not unloaded by the Unload-after timer; unloaded under memory pressure** | Reloading could submit the form again, or GET a different page. Ravel sees the POST in the tab's current history entry (blocker `post-result`); such tabs stay frozen. Under real memory pressure (Erik's rule) a tab held only by this blocker unloads after the other tabs, biggest first, and comes back by a plain GET of its address: its history isn't kept, so the POST body is never sent again. Typed text comes back as on any page. A manual unload still works (asks first, Step 4). |
 | Earlier back/forward entries reached by a form POST | Come back, **loaded by address** | Upstream keeps the form body in each entry, so Back after a restore would send it again. Ravel drops those bodies from the kept history (`DiscardBridge`); Back loads the page by its address instead. |
 | Files chosen in a file input (an upload not sent yet) | **Not unloaded automatically** | Chosen files can't be restored. Ravel notes the choice when the file picker returns files (blocker `file-selected`) until the page is left; the tab stays frozen. |
 | `file://` pages with granted permissions | Reloaded, permissions not kept | Upstream behaviour. |

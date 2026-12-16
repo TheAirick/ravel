@@ -1664,6 +1664,24 @@ void testHostProgramsGetTheOriginalFileLimit()
         ::waitpid(pid, nullptr, 0);
     expect(err == 0 && spawned == "1024", QStringLiteral("a posix_spawn()ed program gets the user's limit right after the spawn (got '%1')").arg(QString::fromLatin1(spawned)));
 
+    // A link opened with nothing else changed in Ravel's environment: not through Qt's launcher
+    // (which would pass the raised limit on), but xdg-open with the user's limit.
+    QString const binDir = dir.filePath(QStringLiteral("bin"));
+    QDir().mkpath(binDir);
+    QString const openedOut = dir.filePath(QStringLiteral("opened"));
+    writeTextFile(binDir + QStringLiteral("/xdg-open"),
+        QStringLiteral("#!%1\nulimit -n > '%2.tmp' && mv '%2.tmp' '%2'\n").arg(sh, openedOut).toLocal8Bit(), true);
+    QByteArray const oldPath = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(binDir) + ":" + oldPath);
+    HostEnvironment::qtLauncherCallsForTesting() = 0;
+    bool const openedOk = HostEnvironment::openUrl(QUrl(QStringLiteral("https://example.com/limit")));
+    QByteArray const opened = readBack(openedOut);
+    qputenv("PATH", oldPath);
+    expect(openedOk && opened == "1024" && HostEnvironment::qtLauncherCallsForTesting() == 0,
+        QStringLiteral("a link opened with a raised limit goes to xdg-open with the user's limit (got '%1', Qt launcher calls %2)")
+            .arg(QString::fromLatin1(opened))
+            .arg(HostEnvironment::qtLauncherCallsForTesting()));
+
     HostEnvironment::rememberOriginalFileLimit(0);
     ::setrlimit(RLIMIT_NOFILE, &original);
 }
