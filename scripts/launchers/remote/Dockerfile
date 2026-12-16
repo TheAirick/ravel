@@ -8,7 +8,10 @@ ARG UID=1000
 ARG GID=1000
 COPY install-packages.sh /install-packages.sh
 RUN sh /install-packages.sh "$DISTRO"
-RUN (getent group "$GID" >/dev/null || groupadd -g "$GID" ravel) \
- && (getent passwd "$UID" | cut -d: -f1 | xargs -r userdel -r 2>/dev/null || true) \
+# The test user gets the VM user's uid/gid so the bind-mounted palette socket and output dirs work.
+# A base image's own uid-$UID user (ubuntu:24.04 has "ubuntu") goes first, with its group.
+RUN (getent passwd "$UID" | cut -d: -f1 | xargs -r userdel -r 2>/dev/null || true) \
+ && (getent group "$GID" >/dev/null || groupadd -g "$GID" ravel) \
  && useradd -m -u "$UID" -g "$GID" -s /bin/bash ravel \
- && mkdir -p "/run/user/$UID" /shim && chown "$UID:$GID" "/run/user/$UID" && chmod 700 "/run/user/$UID"
+ && mkdir -p /home/ravel/.config /home/ravel/.local/share "/run/user/$UID" /shim \
+ && chown -R "$UID:$GID" /home/ravel "/run/user/$UID" /shim && chmod 700 "/run/user/$UID"

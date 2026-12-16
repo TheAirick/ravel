@@ -926,7 +926,6 @@ def main():
     for case in live:
         if case.launcher == "rofi-dmenu":
             continue
-        rc, before, _ = case.row.sh("cd ~ && find . -path ./.cache -prune -o -type f -newer ~/.config/sway/config -print | grep -v -E '^./(\\.cache|\\.local/state)' | sort")
         rc, out, err = case.row.sh("ravel launchers disconnect %s && ravel --json launchers status" % case.connect_name)
         left = []
         try:
