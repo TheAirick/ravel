@@ -514,3 +514,101 @@ new `djf5r89c…`:
 | e2-lowend-nixos matrix row (NixOS 27.05) | EGL Mesa, GL llvmpipe (LLVM 21.1.8), qt-dmabuf, GPU device llvmpipe | identical, plus `Graphics drivers: system (/run/opengl-driver)`, `Qt Quick renderer: OpenGL` |
 | Erik's NixOS PC (private headless Weston, throwaway HOME) | EGL Mesa, GL llvmpipe, qt-dmabuf, GPU device RTX 4070 SUPER / NVIDIA 595.104.02; smoke exit 0 | identical, plus `Graphics drivers: system (/run/opengl-driver)`; smoke exit 0 |
 | runic-builder (Debian 12, no `/run/opengl-driver`) | "failed to create temporary OpenGL/EGL probe context", qsg-texture; Wayland smoke **exit 134** | `Graphics drivers: bundled (…mesa-26.3.2)`, EGL Mesa, GL llvmpipe, qt-dmabuf; smoke exit 0 |
+
+## Fixes from the review of ee78a45 / 8cfdf0e
+
+The review approved bugs 2, 3, 4, 5 and 7 and the NixOS behaviour, and asked for two fixes plus
+some nice-to-haves. Branch tip after this: `800777c` + this doc. It is merged with local main `fb92aea`.
+
+1. **`.#ravel` stays lean; `.#ravel-portable` ships Mesa** (`50ddfcd`).
+   - **The problem:** the bundled Mesa (mesa-26.3.2 + llvm-21.1.8-lib) was in `.#ravel`, which
+     NixOS and RunicOS install and never load it from.
+   - **The fix:** `ravel-shell` now reads the fallback tree at run time from
+     `RAVEL_FALLBACK_GL_DRIVER_DIR`, then removes it from its environment. A Ravel restarted through
+     the wrapper after an update therefore picks up the new package's Mesa. The compile-time define
+     is gone.
+   - `.#ravel-portable` is `.#ravel` plus a binary wrapper (`--inherit-argv0`) that sets the
+     variable to `pkgs.mesa`.
+   - `packages.default` stays `.#ravel`. README and packaging/README tell other distros to install
+     `ravel-portable`.
+
+   Closure sizes (on runic-builder):
+
+   | Package | Bytes | Size |
+   | --- | --- | --- |
+   | main `fb92aea`'s base `.#ravel` (`3d0iidkj`) | 1,805,327,584 | 1.68 GiB |
+   | `.#ravel` (`nnyjcnq6`) | 1,808,598,936 | 1.68 GiB |
+   | `.#ravel-portable` (`vik5nnnf`) | 2,671,282,608 | 2.49 GiB |
+
+   - Lean `.#ravel` has no mesa-26.3.2 and no llvm-21 in its closure.
+   - Lean `.#ravel` is +3.1 MiB over the base, which is new code from main.
+   - `.#ravel-portable` is +823 MiB over lean `.#ravel`: llvm-21.1.8-lib 599 MiB plus Mesa.
+
+   Plain `.#ravel` on a distro other than NixOS still never aborts. On runic-builder (Debian 12,
+   private Weston) it prints "no OpenGL driver could be loaded (graphics drivers: none), so Ravel
+   draws in software … on other distros install ravel-portable (from the same flake) or start Ravel
+   through nixGL for GPU drawing". It shows `Qt Quick renderer: software` and the smoke test exits 0.
+   `.#ravel-portable` there shows `Graphics drivers: bundled (…mesa-26.3.2)`, GL llvmpipe and
+   qt-dmabuf, and the smoke test exits 0.
+2. **No host program gets Ravel's GL variables** (`00d57c6`).
+   - **The problem:** stdin_json "Send To" actions and the password-manager CLIs went through
+     `posix_spawn(environ)`. Main's new rules-editor launch used Qt directly.
+   - **The fix:** all three now use `HostEnvironment` (`Envp` for posix_spawn).
+   - **New test, part 1 (ravel-actions-tests):** with Ravel's GL variables set, four launch paths
+     each start a stub that dumps its environment: a stdin_json action, a detached action, Open
+     Actions Folder via xdg-open, and `HostEnvironment::startDetached`. Each dump must contain none
+     of the GL variables, the user's own `XDG_DATA_DIRS`, and the rest of the environment.
+   - **New test, part 2:** a source scan lists every process launch in `shell/src` and `shell/qml`
+     and fails on any that bypasses `HostEnvironment`.
+   - `ravel-credentials-tests` checks `runSubprocess` the same way.
+   - **Negative controls:** with `environ` put back, the tests fail with 12 and 8 failures.
+3. **Nice-to-haves done:**
+   - **NVIDIA:** with NVIDIA's proprietary driver loaded off NixOS, Ravel prints one notice line, and
+     `--print-graphics-info` adds a "Graphics note:" line.
+   - **Vulkan isolation:** the bundled Vulkan is isolated with `VK_DRIVER_FILES`/`VK_ICD_FILENAMES`
+     (only the bundled ICDs) and `VK_LOADER_LAYERS_DISABLE=~implicit~`, for Ravel only.
+   - **Report:** report.md marks KDE cells where the matrix gave KWin `/dev/udmabuf`
+     ("udmabuf given").
+   - **KWin repro:** `kwin-repro/run.sh` now exits non-zero unless the bug reproduces. Run on this
+     PC: A 0 callbacks, B 297, exit 0.
+   - **Matrix packages:** the matrix ships `.#ravel` to NixOS rows and `.#ravel-portable` to the
+     others, and the report says which.
+
+Checks:
+
+- **NixOS is unchanged** (Erik's PC, private headless Weston, throwaway HOME):
+  - Main's package and the lean `.#ravel` give the same `--print-graphics-info` (EGL Mesa, llvmpipe,
+    qt-dmabuf, GPU device RTX 4070 SUPER / NVIDIA 595.104.02), apart from the two added lines
+    (`Graphics drivers: system (/run/opengl-driver)`).
+  - Smoke test exits 0 with both.
+- **Matrix run `1216-0245-d7f3`** (`--no-gl-shim`): cost **$0.036**. The leftovers check said
+  "nothing labelled ravel-matrix=1 remains", and `gcloud` instances and disks with that label are
+  empty.
+  - **n2-icelake-ubuntu with `.#ravel-portable`:**
+    - smoke test (as shipped) PASS on Weston, Sway, KDE and GNOME;
+    - render check, pixel check and startup PASS on Sway, KDE and GNOME;
+    - graphics info shows "bundled (…mesa-26.3.2)" and C++ tests pass 19/19.
+    - Weston 13 died again during the render check (the same `kiosk-shell.so+0x3c50` segfault, bug 8).
+    - `--verify-settings` check 22 (RAV-48 rules page, from main) read "9 rules · 3 problems" where
+      it expects 2. It passed 22/22 here in both lean and portable mode (6 runs on one core), on
+      the builder and on the NixOS row; unexplained, for the RAV-48 owner.
+  - **e2-lowend-nixos with `.#ravel`:**
+    - every desktop check PASS, graphics info "system (/run/opengl-driver)";
+    - presentation Bug #3/#6 failed again (bug 9);
+    - two new gates from main failed on this slow shared-core VM: `--verify-motion`
+      sidebar-dock with 200 tabs (p95 2.9 ms against a 2.0 ms limit) and `--verify-crash` check 2.
+- **`scripts/cloud-test.sh` on `800777c`:** 2 steps failed.
+  - **`cargo test`:** a doctest saw a stale `ravel_ipc` in the builder's shared cargo-target dir.
+    `cargo test --workspace` in the same run's source with a fresh target dir passes everything,
+    and so does `cargo test -p ravel-cli --doc` locally; no Rust changed on this branch.
+  - **`--verify-palette` 3.socket-latency (bug 6, p95 12.2 ms against a 10 ms limit):** A/B on the
+    loaded builder, alternating the previous build (`djf5r89c`, passed before) and this one, fails
+    check 3 in 4 of 5 runs for each. When the builder was quiet, both passed (p95 8.0 and 5.9 ms).
+  - Every other step passed, including the new actions and credentials tests and the packaged smoke
+    test.
+
+Not done (for Backlog):
+
+- an NVIDIA pass-through (nix-gl-host style, probed in a child process first);
+- the wrapper variables from wrapQtApps (`QT_PLUGIN_PATH`, `QML(2)_IMPORT_PATH`, `FONTCONFIG_FILE`,
+  `LADYBIRD_*`), which still reach host programs; this predates this branch.
