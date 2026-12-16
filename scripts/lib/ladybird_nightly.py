@@ -3,7 +3,7 @@
 
 Everything here is testable offline (tests/ladybird-nightly/test_ladybird_nightly.py):
 
-  verdict      the run's facts -> pass / build-broke / tests-regressed / infra-error (+ exit code)
+  verdict      the run's facts -> pass / build-broke / tests-regressed / infra-error / incomplete (+ exit code)
   decide       one patch's state + its regression-test result -> keep / drop / stop
   header       a patch file's header fields (Why, Upstream, Test, Drop-when)
   areas        a `git log --format='%h%x09%cs%x09%s'` dump -> commits grouped by engine area
