@@ -10,7 +10,8 @@
 # Options:
 #   --rows LIST       rows to run (default all); --row ID is the same for one row
 #   --parallel N      VMs at a time, 1-3 (default 2)
-#   --out DIR         run directory (default ~/.cache/ravel/matrix-runs/<run id>)
+#   --out DIR         run directory (default ~/.cache/ravel/matrix-runs/<run id>); a later run may add
+#                     rows to an existing one (its report then covers all rows there)
 #   --max-usd N       refuse to start if the estimate is above N dollars (default 25)
 #   --desktops-only   leave out the offscreen pass (C++ tests and --verify-* gates); for debugging
 #   --no-gl-shim      don't link /run/opengl-driver on non-NixOS distros (desktop checks run as shipped)
@@ -206,9 +207,11 @@ mapfile -t VSSH_OPTS < <(vm_ssh_opts)
 # Job control: every row gets its own process group, so cleanup can stop all of a row at once.
 set -m
 mapfile -t ROWS < <("${MPY[@]}" rows "$MATRIX" --select "$SEL")
-order=0
+mapfile -t ALL_ROWS < <("${MPY[@]}" rows "$MATRIX" --select all)
 for rid in "${ROWS[@]}"; do
-  order=$((order + 1))
+  # The report orders rows as matrix.toml does, so runs that add rows to one --out dir line up.
+  order=0
+  for i in "${!ALL_ROWS[@]}"; do [ "${ALL_ROWS[$i]}" = "$rid" ] && order=$((i + 1)); done
   while [ "$(jobs -rp | wc -l)" -ge "$PARALLEL" ]; do wait -n; done
   run_row "$rid" "$order" &
   ROW_PIDS+=($!)
