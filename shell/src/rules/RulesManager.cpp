@@ -757,34 +757,40 @@ Rules::Target RulesManager::targetForTab(TabEntry const& tab) const
     return t;
 }
 
-SleepSetting RulesManager::sleepRuleForTab(int tabId)
+// The index of the first rule with a sleep level that matches the tab, or -1. Cached per
+// (host or URL, folders, Space, kind); a reload clears the cache.
+int RulesManager::sleepRuleIndexForTab(int tabId)
 {
     if (!m_tabManager || m_set.rules.isEmpty())
-        return {};
+        return -1;
     auto const* tab = m_tabManager->tabById(tabId);
     if (!tab || !tab->internalPage.isEmpty() || TabManager::isInternalUrl(tab->url))
-        return {};
+        return -1;
     Rules::Target const t = targetForTab(*tab);
     QString host;
     QString const nurl = Rules::normalizeUrl(t.url, &host);
     QString const key = (m_usesUrl ? nurl : host) + QChar(0x1f) + t.folders.join(QChar(0x1e)) + QChar(0x1f) + t.spaceId
         + QChar(0x1f) + t.spaceName + QChar(0x1f) + t.kind;
-    int index = -1;
     auto it = m_cache.constFind(key);
-    if (it != m_cache.constEnd()) {
-        index = it.value();
-    } else {
-        for (qsizetype i = 0; i < m_set.rules.size(); ++i) {
-            Rules::Rule const& r = m_set.rules.at(i);
-            if (!r.sleep.isEmpty() && Rules::ruleMatches(r, t)) {
-                index = static_cast<int>(i);
-                break;
-            }
+    if (it != m_cache.constEnd())
+        return it.value();
+    int index = -1;
+    for (qsizetype i = 0; i < m_set.rules.size(); ++i) {
+        Rules::Rule const& r = m_set.rules.at(i);
+        if (!r.sleep.isEmpty() && Rules::ruleMatches(r, t)) {
+            index = static_cast<int>(i);
+            break;
         }
-        if (m_cache.size() >= kMaxCacheEntries)
-            m_cache.clear();
-        m_cache.insert(key, index);
     }
+    if (m_cache.size() >= kMaxCacheEntries)
+        m_cache.clear();
+    m_cache.insert(key, index);
+    return index;
+}
+
+SleepSetting RulesManager::sleepRuleForTab(int tabId)
+{
+    int const index = sleepRuleIndexForTab(tabId);
     if (index < 0)
         return {};
     Rules::Rule const& r = m_set.rules.at(index);
@@ -794,25 +800,19 @@ SleepSetting RulesManager::sleepRuleForTab(int tabId)
     return SleepSetting::of(*level, *level == SleepLevel::Unload ? r.unloadAfterMs : 0);
 }
 
+// Same cached lookup as sleepRuleForTab, so the level and the rule named next to it always agree.
 QVariantMap RulesManager::sleepRuleInfoForTab(int tabId)
 {
     QVariantMap out;
-    if (!m_tabManager)
+    int const index = sleepRuleIndexForTab(tabId);
+    if (index < 0)
         return out;
-    auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || !tab->internalPage.isEmpty() || TabManager::isInternalUrl(tab->url))
-        return out;
-    Rules::Target const t = targetForTab(*tab);
-    for (Rules::Rule const& r : m_set.rules) {
-        if (!r.sleep.isEmpty() && Rules::ruleMatches(r, t)) {
-            out.insert(QStringLiteral("label"), r.label());
-            out.insert(QStringLiteral("name"), r.name.value_or(QString()));
-            out.insert(QStringLiteral("index"), r.index);
-            out.insert(QStringLiteral("file"), r.file);
-            out.insert(QStringLiteral("line"), r.line);
-            break;
-        }
-    }
+    Rules::Rule const& r = m_set.rules.at(index);
+    out.insert(QStringLiteral("label"), r.label());
+    out.insert(QStringLiteral("name"), r.name.value_or(QString()));
+    out.insert(QStringLiteral("index"), r.index);
+    out.insert(QStringLiteral("file"), r.file);
+    out.insert(QStringLiteral("line"), r.line);
     return out;
 }
 

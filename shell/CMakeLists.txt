@@ -1622,8 +1622,10 @@ get_target_property(_ravel_rules_test_defs ravel-lifecycle-tests COMPILE_DEFINIT
 if(_ravel_rules_test_defs)
     target_compile_definitions(ravel-rules-tests PRIVATE ${_ravel_rules_test_defs})
 endif()
+# Written like the tabmodel and config-writer tests, so the flake's .#ravel-tests points it at a
+# store copy of tests/fixtures (the shared Rust/C++ rules fixtures live in tests/fixtures/rules).
 target_compile_definitions(ravel-rules-tests PRIVATE
-    RAVEL_RULES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/rules"
+    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
 )
 
 target_compile_options(ravel-rules-tests PRIVATE

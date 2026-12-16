@@ -76,7 +76,7 @@ void pump(int ms)
 
 QString fixtureDir()
 {
-    return QStringLiteral(RAVEL_RULES_FIXTURE_DIR);
+    return QStringLiteral(RAVEL_REPO_ROOT_DIR "/tests/fixtures/rules");
 }
 
 QByteArray readBytes(QString const& path)
@@ -558,6 +558,32 @@ void testTabLevels()
     expect(rm.cacheSize() == 0, QStringLiteral("tabs: a reload clears the cache"));
 }
 
+// A rule without a name is named by its number in its file and where it is.
+void testUnnamedRuleLabel()
+{
+    QTemporaryDir tmp;
+    QString const dir = tmp.filePath(QStringLiteral("ravel"));
+    QDir().mkpath(dir + QStringLiteral("/rules.d"));
+    saveInPlace(QDir(dir).filePath(QStringLiteral("rules.d/20-pack.toml")),
+        "# A drop-in pack\n"
+        "[[rule]]\nname = \"Docs\"\nhost = \"docs.example\"\nopen_in_space = \"Work\"\n"
+        "\n[[rule]]\nhost = \"news.example\"\nsleep = \"freeze\"\n");
+    RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QString());
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    RulesManager rm(true);
+    rm.configure({ true, QString(), dir });
+    rm.bind(&tabs, &cfg);
+    int const news = tabs.createTab(QStringLiteral("https://news.example/today"), false);
+    QString const label = rm.sleepRuleLabelForTab(news);
+    expect(label == QStringLiteral("rule 2 (rules.d/20-pack.toml:7)"),
+        QStringLiteral("tabs: an unnamed rule reads as its number, file and line (%1)").arg(label));
+    int const cachedAfterLabel = rm.cacheSize();
+    expect(cachedAfterLabel >= 1 && rm.sleepRuleForTab(news).level == SleepLevel::Freeze && rm.cacheSize() == cachedAfterLabel,
+        QStringLiteral("tabs: the label and the level share one cached lookup (%1 entries)").arg(rm.cacheSize()));
+}
+
 void testRunApprovals()
 {
     QTemporaryDir tmp;
@@ -676,6 +702,7 @@ int main(int argc, char** argv)
     testStarterFileCreation();
     testExplicitFileAndNoProfile();
     testTabLevels();
+    testUnnamedRuleLabel();
     testRunApprovals();
     testBigFileParsesOffTheGuiThread();
 

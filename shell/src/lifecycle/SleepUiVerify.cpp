@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QJSValue>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -663,6 +664,30 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         c.step(QStringLiteral("11b.rules-toml-in-hover-meter"), open && meterRight() == QStringLiteral("Never sleeps"),
             QStringLiteral("'%1' | '%2'").arg(meterLeft(), meterRight()));
         shooter.shot(QStringLiteral("hover-meter-rule"), meterItem(), 18);
+
+        // Saving the file while the card is open renames the rule on the card at once (not on its
+        // 15 s refresh).
+        auto cardSource = [&]() {
+            QVariant v = hoverCard->property("meterInfo");
+            if (v.metaType() == QMetaType::fromType<QJSValue>())
+                v = v.value<QJSValue>().toVariant();
+            return v.toMap().value(QStringLiteral("sourceLabel")).toString();
+        };
+        QByteArray renamed = text;
+        renamed.replace("Verify notes stay awake", "Renamed verify rule");
+        {
+            QFile f(path + QStringLiteral(".tmp~"));
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(renamed);
+        }
+        QFile::remove(path);
+        QFile::rename(path + QStringLiteral(".tmp~"), path);
+        QString const wantRenamed = QStringLiteral("rule \"Renamed verify rule\" (rules.toml:3)");
+        QElapsedTimer renameTimer;
+        renameTimer.start();
+        bool const renamedShown = pumpUntil([&]() { return cardSource() == wantRenamed; }, 2000);
+        c.step(QStringLiteral("11c.open-hover-card-follows-a-rules-save"), renamedShown && hoverCard->property("visible").toBool(),
+            QStringLiteral("'%1' after %2 ms").arg(cardSource()).arg(renameTimer.elapsed()));
         QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
         QFile::remove(path);
         rules->reloadNow();
