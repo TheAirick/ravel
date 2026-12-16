@@ -2014,8 +2014,11 @@ int main(int argc, char* argv[])
         // spare one too, before any tab uses it), so all the memory it ever allocates is charged
         // where freezing and memory.reclaim reach it. ProcessManager::on_process_added runs right
         // after the spawn, on the thread that started the process.
-        // A renderer's media decoding process (MediaServer, 80-100 MB, one per renderer) joins
-        // its renderer's scope the same way (owner_child_id is set before this runs).
+        // A renderer's media decoding process (MediaServer, 80-100 MB, one per renderer) and its
+        // hardware video decoder (VideoDecoderServer, one per MediaServer) join the renderer's
+        // scope the same way (owner_child_id, the renderer, is set before this runs). Only their
+        // renderer's MediaServer ever asks them anything. The AudioServer stays in the shell's
+        // cgroup: the shell asks it things synchronously (microphone permission) at any time.
         // Scopes ready in advance, so a renderer is moved into one microseconds after its spawn.
         Ravel::TabLifecycleManager::instance()->freezer().prepareDirectPlacement();
         WebView::Application::process_manager().on_process_added = [](WebView::Process& process) {
@@ -2023,7 +2026,7 @@ int main(int argc, char* argv[])
                 return;
             pid_t const pid = process.pid();
             pid_t owner = 0;
-            if (process.type() == WebView::ProcessType::MediaServer) {
+            if (process.type() == WebView::ProcessType::MediaServer || process.type() == WebView::ProcessType::VideoDecoderServer) {
                 auto const ownerChild = process.owner_child_id();
                 if (!ownerChild.has_value())
                     return;

@@ -525,8 +525,12 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
     `owner_child_id` names the renderer) joins the renderer's own scope when it starts, and is in
     the renderer's tabs' process sets. So it is frozen, dozed and compressed exactly when the
     renderer is, counts in the tab's memory, and can never be frozen while its renderer runs (the
-    shell asks it things synchronously on the renderer's behalf). Shared helpers (network, image,
-    GPU, audio) stay in the shell's cgroup.
+    shell asks it things synchronously on the renderer's behalf). Its hardware video decoder
+    (`.ladybird-video`, one per media process, also owned by the renderer) does the same: only its
+    media process ever asks it anything. Shared helpers (network, image, GPU) stay in the shell's
+    cgroup, and so does the per-renderer audio process (`.ladybird-audio`): the shell asks it
+    things synchronously at any time (a site's microphone permission changing), which a frozen
+    process would never answer.
   - Each scope carries the tabs it serves (comma-separated tab ids) in the extended attribute
     `user.ravel.tabs` on its cgroup directory, for tools such as `scripts/soak/`. It is updated as
     tabs come and go; `?` while unknown.

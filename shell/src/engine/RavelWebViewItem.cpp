@@ -4316,7 +4316,7 @@ QList<qint64> RavelWebViewItem::collectHostingPids() const
         // CgroupFreezer::adoptHelperProcess).
         if (WebView::Application::is_initialized()) {
             WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
-                if (process.type() != WebView::ProcessType::MediaServer || process.pid() <= 1)
+                if ((process.type() != WebView::ProcessType::MediaServer && process.type() != WebView::ProcessType::VideoDecoderServer) || process.pid() <= 1)
                     return;
                 auto const owner = process.owner_child_id();
                 if (owner.has_value() && renderers.contains(*owner) && !next.contains(static_cast<qint64>(process.pid())))
