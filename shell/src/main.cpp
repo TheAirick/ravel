@@ -52,6 +52,7 @@
 #include "palette/PaletteServer.h"
 #include "reader/ReaderArticleModel.h"
 
+#include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
 
@@ -1890,19 +1891,29 @@ int main(int argc, char* argv[])
 
     bool const qtDmaBufEnabled = Ravel::is_qt_dmabuf_enabled_for_platform();
     bool const waylandDmaBufSupported = Ravel::WaylandPageSurface::is_supported();
-    auto const& presentationGpu = Ravel::presentation_gpu_info();
+    // RAV-55: the Vulkan side of the GPU probe runs on a worker thread (or is skipped on a cache hit).
+    // The engine joins it when it launches its helpers; every early return below joins it too, so the
+    // worker never outlives main().
+    Ravel::start_presentation_gpu_probe();
+    ScopeGuard joinPresentationGpuProbe { [] { (void)Ravel::presentation_gpu_info(); } };
 
     if (Ravel::debug_graphics_enabled() && !printGraphicsInfo && !smokeTest) {
         std::cerr << "ravel-shell: graphics platform=" << QGuiApplication::platformName().toStdString()
                   << " qtDmaBuf=" << (qtDmaBufEnabled ? "enabled" : "disabled")
-                  << " waylandDmaBuf=" << (waylandDmaBufSupported ? "supported" : "unavailable");
+                  << " waylandDmaBuf=" << (waylandDmaBufSupported ? "supported" : "unavailable")
+                  << '\n';
+    }
+
+    auto printPresentationGpuDebug = [] {
+        auto const& presentationGpu = Ravel::presentation_gpu_info();
+        std::cerr << "ravel-shell: presentation source=" << Ravel::presentation_gpu_source();
         if (presentationGpu.has_value()) {
             std::cerr << " drm=" << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device)
                       << " gpu=\"" << presentationGpu->device_name.characters() << "\""
                       << " modifiers=" << presentationGpu->drm_format_modifiers.size();
         }
         std::cerr << '\n';
-    }
+    };
 
     OwnPtr<Ravel::RavelWebApplication> webApp;
     int sigtermHandlerId = 0;
@@ -1963,6 +1974,9 @@ int main(int argc, char* argv[])
             return 1;
         }
         webApp = web_app_or_error.release_value();
+        // The engine has already waited for the GPU probe while launching its helpers.
+        if (Ravel::debug_graphics_enabled() && !printGraphicsInfo)
+            printPresentationGpuDebug();
         if (!qtDmaBufEnabled && !waylandDmaBufSupported) {
             // Off Wayland / offscreen / missing protocols: ask Compositor for CPU-shared backing stores.
             webApp->notify_compositor_gpu_presentation_unavailable();
@@ -2005,7 +2019,9 @@ int main(int argc, char* argv[])
                 std::cout << "Wayland dma-buf surface: " << (waylandDmaBufSupported ? "supported" : "unavailable") << '\n';
                 std::cout << "Expected presentationMode: "
                           << (willUseQtDmaBuf ? "qt-dmabuf" : (waylandDmaBufSupported ? "wayland-dmabuf" : "qsg-texture")) << '\n';
+                auto const& presentationGpu = Ravel::presentation_gpu_info();
                 if (presentationGpu.has_value()) {
+                    std::cout << "Presentation GPU source: " << Ravel::presentation_gpu_source() << '\n';
                     std::cout << "Wayland DRM device: "
                               << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device) << '\n';
                     std::cout << "Presentation GPU: " << presentationGpu->device_name.characters()
@@ -2015,6 +2031,10 @@ int main(int argc, char* argv[])
                               << presentationGpu->drm_format_modifiers.size() << '\n';
                 } else {
                     std::cout << "Presentation GPU: <none>\n";
+                    // "timeout" here explains a bug report: the helpers run on their default GPU.
+                    std::cout << "Presentation GPU source: " << Ravel::presentation_gpu_source() << '\n';
+                    if (auto const liveModifiers = Ravel::presentation_drm_format_modifiers(); !liveModifiers.is_empty())
+                        std::cout << "Importable XRGB8888 modifiers: " << liveModifiers.size() << '\n';
                 }
                 auto const report = webApp->describe_platform_features_for_report({});
                 std::cout << report.characters();
