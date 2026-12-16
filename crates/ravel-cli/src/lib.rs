@@ -1490,7 +1490,14 @@ fn run_rules(
                 }
                 serde_json::to_string_pretty(&value)?
             } else {
-                format_rules_check(&set, &sources, explicit, enabled, config_path)
+                // Rule values and file names are echoed: no raw control characters on a terminal.
+                rules::escape_for_terminal(&format_rules_check(
+                    &set,
+                    &sources,
+                    explicit,
+                    enabled,
+                    config_path,
+                ))
             };
             if unreadable {
                 return Err(CliError::RulesUnreadable { report });
@@ -1558,7 +1565,12 @@ fn run_rules(
                 }
                 return Ok(serde_json::to_string_pretty(&value)?);
             }
-            Ok(format_rules_test(&decisions, &set, enabled, config_path))
+            Ok(rules::escape_for_terminal(&format_rules_test(
+                &decisions,
+                &set,
+                enabled,
+                config_path,
+            )))
         }
     }
 }

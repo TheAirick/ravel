@@ -11,6 +11,7 @@
 //! strings, whole numbers, `true`/`false`, and one-level arrays (which may span lines).
 
 use serde_json::{json, Map, Value as Json};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ pub const MAX_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_RULES: usize = 1000;
 pub const MAX_PATTERNS_PER_KEY: usize = 64;
 pub const MAX_PATTERN_CHARS: usize = 2048;
+/// Problems kept per file; the rest become one "...and N more" line.
+pub const MAX_PROBLEMS_PER_FILE: usize = 200;
 pub const KNOWN_VERSION: i64 = 1;
 
 const SKIPPED: &str = " That setting was skipped; the rule still applies.";
@@ -232,8 +235,39 @@ fn is_bare_key_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
+/// Per-character lower case with no context (no Greek final-sigma rule), the same as Qt's
+/// `QString::toLower`.
 fn eq_ignore_case(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+}
+
+/// Control characters in text echoed back in a message are written as `\u001b`, so a message
+/// can't repaint a terminal.
+fn escape_controls(s: String) -> String {
+    let bad = |c: char| (c as u32) < 0x20 || (0x7f..=0x9f).contains(&(c as u32));
+    if !s.chars().any(bad) {
+        return s;
+    }
+    let mut out = String::with_capacity(s.len() + 16);
+    for c in s.chars() {
+        if bad(c) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Text for a terminal: every line of `s` with its control characters escaped (see
+/// `escape_controls`); the line breaks stay.
+pub fn escape_for_terminal(s: &str) -> String {
+    s.split('\n')
+        .map(|line| escape_controls(line.to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn did_you_mean(word: &str, choices: &[&str]) -> String {
@@ -665,11 +699,13 @@ struct RawRule {
     index: usize,
     entries: Vec<Entry>,
     dupes: Vec<Dupe>,
+    /// key -> index in `entries`
+    by_key: HashMap<String, usize>,
 }
 
 impl RawRule {
     fn find(&self, key: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.key == key)
+        self.by_key.get(key).map(|&i| &self.entries[i])
     }
 }
 
@@ -721,18 +757,14 @@ impl Parser {
     }
 
     fn fail<T>(&self, message: impl Into<String>) -> PResult<T> {
-        Err(SyntaxError {
-            line: self.li + 1,
-            column: self.ci + 1,
-            message: message.into(),
-        })
+        Self::fail_at(self.li + 1, self.ci + 1, message)
     }
 
     fn fail_at<T>(line: usize, column: usize, message: impl Into<String>) -> PResult<T> {
         Err(SyntaxError {
             line,
             column,
-            message: message.into(),
+            message: escape_controls(message.into()),
         })
     }
 
@@ -741,18 +773,36 @@ impl Parser {
             file: self.file.clone(),
             line,
             severity,
-            message,
+            message: escape_controls(message),
         });
     }
 
-    fn skip_list_gap(&mut self) -> bool {
+    /// At a '#': the rest of the line is a comment. TOML allows tab but no other control
+    /// characters there (a lone CR included). Fails at the first one.
+    fn check_comment(&mut self) -> PResult<()> {
+        let start = self.ci + 1;
+        let bad = self.lines[self.li][start..]
+            .iter()
+            .position(|&c| is_control(c) && c != '\t');
+        if let Some(k) = bad {
+            self.ci = start + k;
+            return self.fail("control characters aren't allowed in comments");
+        }
+        Ok(())
+    }
+
+    /// Inside a list: skip spaces, comments and line ends. `Ok(false)` at the end of the file.
+    fn skip_list_gap(&mut self) -> PResult<bool> {
         loop {
             self.skip_ws();
             if !self.at_eol() && self.cur() != '#' {
-                return true;
+                return Ok(true);
+            }
+            if !self.at_eol() {
+                self.check_comment()?;
             }
             if self.li + 1 >= self.lines.len() {
-                return false;
+                return Ok(false);
             }
             self.li += 1;
             self.ci = 0;
@@ -883,7 +933,7 @@ impl Parser {
         let not_closed = "this list isn't closed; add a ]";
         self.ci += 1;
         let mut items = Vec::new();
-        if !self.skip_list_gap() {
+        if !self.skip_list_gap()? {
             return Self::fail_at(open_line, open_col, not_closed);
         }
         if self.cur() == ']' {
@@ -892,12 +942,12 @@ impl Parser {
         }
         loop {
             items.push(self.parse_value(true)?);
-            if !self.skip_list_gap() {
+            if !self.skip_list_gap()? {
                 return Self::fail_at(open_line, open_col, not_closed);
             }
             if self.cur() == ',' {
                 self.ci += 1;
-                if !self.skip_list_gap() {
+                if !self.skip_list_gap()? {
                     return Self::fail_at(open_line, open_col, not_closed);
                 }
                 if self.cur() == ']' {
@@ -1064,6 +1114,9 @@ impl Parser {
         if !self.at_eol() && self.cur() != '#' {
             return self.fail("expected the end of the line after the table header");
         }
+        if !self.at_eol() {
+            self.check_comment()?;
+        }
         let name_col = name_start + 1;
         if name.is_empty() {
             return Self::fail_at(line_no, name_col, "a table name is missing");
@@ -1125,6 +1178,9 @@ impl Parser {
             self.ci = 0;
             self.skip_ws();
             if self.at_eol() || self.cur() == '#' {
+                if !self.at_eol() {
+                    self.check_comment()?;
+                }
                 self.li += 1;
                 continue;
             }
@@ -1159,6 +1215,9 @@ impl Parser {
             if !self.at_eol() && self.cur() != '#' {
                 return self.fail("expected the end of the line after the value");
             }
+            if !self.at_eol() {
+                self.check_comment()?;
+            }
             self.handle_entry(key, value, line_no);
             self.li += 1;
         }
@@ -1170,7 +1229,7 @@ impl Parser {
         match self.state {
             State::Ignore => return,
             State::Rule => {
-                if let Some(first) = self.raw.entries.iter().find(|e| e.key == key) {
+                if let Some(first) = self.raw.find(&key) {
                     let first_line = first.line;
                     self.raw.dupes.push(Dupe {
                         key,
@@ -1178,6 +1237,7 @@ impl Parser {
                         first_line,
                     });
                 } else {
+                    self.raw.by_key.insert(key.clone(), self.raw.entries.len());
                     self.raw.entries.push(Entry { key, value, line });
                 }
                 return;
@@ -1684,6 +1744,17 @@ pub fn parse_file(raw_bytes: &[u8], file_name: &str) -> FileResult {
     }
     let mut problems = parser.problems;
     problems.sort_by_key(|p| p.line); // stable, like std::stable_sort in C++
+    if problems.len() > MAX_PROBLEMS_PER_FILE {
+        let more = problems.len() - MAX_PROBLEMS_PER_FILE;
+        let line = problems[MAX_PROBLEMS_PER_FILE].line;
+        problems.truncate(MAX_PROBLEMS_PER_FILE);
+        problems.push(Problem {
+            file: file_name.to_owned(),
+            line,
+            severity: Severity::Warning,
+            message: format!("...and {more} more problems in this file."),
+        });
+    }
     FileResult {
         file: file_name.to_owned(),
         ok: true,
@@ -2096,32 +2167,50 @@ pub fn rules_sources(config_dir: &Path) -> Vec<RulesSource> {
     out
 }
 
-/// Reads and parses one file. An unreadable file becomes a file-level error.
+/// Opens `path` for reading without blocking (a FIFO would block a plain open) and checks
+/// that what was opened is a regular file. `Ok(None)` when it isn't one.
+fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if !fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    // The path may have been swapped between the two checks.
+    Ok(file.metadata()?.is_file().then_some(file))
+}
+
+/// Reads and parses one file. An unreadable file becomes a file-level error; so does a
+/// directory, a FIFO or a device, with the same message the shell shows.
 pub fn load_source(source: &RulesSource) -> FileResult {
-    let read = fs::File::open(&source.path).and_then(|f| {
+    let unreadable = |message: String| FileResult {
+        file: source.display.clone(),
+        ok: false,
+        error: SyntaxError {
+            line: 0,
+            column: 0,
+            message,
+        },
+        version: KNOWN_VERSION,
+        rules: Vec::new(),
+        problems: Vec::new(),
+    };
+    let read = open_regular_file(&source.path).and_then(|f| {
         use std::io::Read;
+        let Some(f) = f else { return Ok(None) };
         let mut buf = Vec::new();
         f.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut buf)?;
-        Ok(buf)
+        Ok(Some(buf))
     });
     match read {
-        Ok(bytes) => parse_file(&bytes, &source.display),
-        Err(err) => FileResult {
-            file: source.display.clone(),
-            ok: false,
-            error: SyntaxError {
-                line: 0,
-                column: 0,
-                message: if err.kind() == io::ErrorKind::PermissionDenied {
-                    "Ravel isn't allowed to read this file".to_owned()
-                } else {
-                    format!("this file can't be read ({err})")
-                },
-            },
-            version: KNOWN_VERSION,
-            rules: Vec::new(),
-            problems: Vec::new(),
-        },
+        Ok(Some(bytes)) => parse_file(&bytes, &source.display),
+        Ok(None) => unreadable("this isn't a regular file".to_owned()),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            unreadable("Ravel isn't allowed to read this file".to_owned())
+        }
+        Err(err) => unreadable(format!("this file can't be read ({err})")),
     }
 }
 
@@ -2185,12 +2274,18 @@ mod tests {
             &fs::read_to_string(fixtures_dir().join("evaluate.json")).expect("evaluate.json"),
         )
         .expect("evaluate.json parses");
-        let file = cases["rules_file"].as_str().expect("rules_file");
-        let bytes = fs::read(fixtures_dir().join(file)).expect("rules file");
-        let set = combine(vec![parse_file(&bytes, file)]);
+        let default_file = cases["rules_file"].as_str().expect("rules_file").to_owned();
+        let load = |file: &str| {
+            let bytes = fs::read(fixtures_dir().join(file)).expect("rules file");
+            combine(vec![parse_file(&bytes, file)])
+        };
+        let default_set = load(&default_file);
         let list = cases["cases"].as_array().expect("cases").clone();
         assert!(list.len() >= 8);
         for (n, case) in list.iter().enumerate() {
+            // A case may name its own rules file.
+            let own = case["rules_file"].as_str().map(load);
+            let set = own.as_ref().unwrap_or(&default_set);
             let t = &case["target"];
             let s = |k: &str| t[k].as_str().unwrap_or("").to_owned();
             let target = Target {
@@ -2290,7 +2385,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(dir.path().join("rules.toml"), "").expect("write");
         fs::create_dir(dir.path().join("rules.d")).expect("mkdir");
-        for n in ["20-b.toml", "10-a.toml", "notes.txt", ".hidden.toml"] {
+        // The shell lists rules.d case-sensitively too, so 30-c.TOML is not read.
+        for n in [
+            "20-b.toml",
+            "10-a.toml",
+            "notes.txt",
+            ".hidden.toml",
+            "30-c.TOML",
+        ] {
             fs::write(dir.path().join("rules.d").join(n), "").expect("write");
         }
         let names: Vec<String> = rules_sources(dir.path())

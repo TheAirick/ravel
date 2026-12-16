@@ -549,3 +549,94 @@ fn cli_rules_honor_the_off_switch() {
     assert!(stdout.contains("Rules are off"), "{stdout}");
     assert!(!stdout.contains("Chat stays reachable"), "{stdout}");
 }
+
+/// Runs `ravel` and kills it after 10 s, so a hang fails the test instead of the run.
+fn run_ravel_with_deadline(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    let mut child = ProcessCommand::new(ravel_bin())
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ravel");
+    let started = std::time::Instant::now();
+    while child.try_wait().expect("wait").is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!("ravel {args:?} was still running after 10 s");
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait_with_output().expect("output")
+}
+
+#[test]
+fn cli_rules_check_does_not_hang_on_a_fifo() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let fifo = dir.path().join("rules.toml");
+    let made = ProcessCommand::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success());
+    let output = run_ravel_with_deadline(&[
+        config_flag(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "check".as_ref(),
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("this isn't a regular file"), "{stdout}");
+
+    let output = run_ravel_with_deadline(&[
+        config_flag(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "test".as_ref(),
+        "https://example.com".as_ref(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+}
+
+fn config_flag() -> &'static std::ffi::OsStr {
+    "--config".as_ref()
+}
+
+#[test]
+fn cli_rules_read_only_lower_case_toml_drop_ins_and_escape_control_characters() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    fs::create_dir(dir.path().join("rules.d")).expect("mkdir");
+    // The shell lists rules.d case-sensitively too: *.TOML is not a rules file.
+    fs::write(
+        dir.path().join("rules.d/20-pack.TOML"),
+        "[[rule]]\nhost = \"example.com\"\nsleep = \"doze\"\n",
+    )
+    .expect("write upper");
+    let output = run_ravel(&[
+        config_flag(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "check".as_ref(),
+    ]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("No rules file yet"));
+
+    // A value with an ESC sequence is echoed escaped, never raw.
+    fs::write(
+        dir.path().join("rules.d/10-esc.toml"),
+        "[[rule]]\nhost = \"example.com\"\nsleep = \"\\u001b[31mRED\"\n",
+    )
+    .expect("write esc");
+    let output = run_ravel(&[
+        config_flag(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "check".as_ref(),
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
+    assert!(stdout.contains("\\u001b[31mRED"), "{stdout}");
+}

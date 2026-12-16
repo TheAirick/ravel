@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 1,
+        "line": 1,
+        "message": "expected a key, like sleep = \"doze\""
+      },
+      "file": "bom-double.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}
