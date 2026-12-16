@@ -154,11 +154,6 @@ Item {
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
 
     onPressVisualChanged: tile.pressHeldChanged(pressVisual)
-    Component.onDestruction: {
-        if (pressVisual)
-            tile.pressHeldChanged(false)
-    }
-
     PressSpring {
         target: tile
         pressed: tile.pressVisual
@@ -182,6 +177,8 @@ Item {
     }
 
     Component.onDestruction: {
+        if (pressVisual)
+            tile.pressHeldChanged(false)
         if (isHovered)
             tile.hoverStateChanged(false)
     }
