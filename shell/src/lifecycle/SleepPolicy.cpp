@@ -1,6 +1,10 @@
 #include "lifecycle/SleepPolicy.h"
 
+#include "lifecycle/DiscardBlockers.h"
+
 #include <QRegularExpression>
+
+#include <cmath>
 
 #include <algorithm>
 
@@ -187,6 +191,197 @@ SleepSetting SleepPolicy::settingFromStrings(QString const& level, QString const
         out.unloadAfterMs = ms > 0 ? ms : 0;
     }
     return out;
+}
+
+QString SleepPolicy::levelShort(SleepLevel level, qint64 unloadAfterMs)
+{
+    switch (level) {
+    case SleepLevel::AlwaysAwake:
+        return QStringLiteral("Always awake");
+    case SleepLevel::Doze:
+        return QStringLiteral("Doze");
+    case SleepLevel::Freeze:
+        return QStringLiteral("Freeze");
+    case SleepLevel::Unload:
+        break;
+    }
+    QString const span = formatDuration(unloadAfterMs);
+    return span.isEmpty() ? QStringLiteral("Unload") : QStringLiteral("Unload %1").arg(span);
+}
+
+QString SleepPolicy::levelLong(SleepLevel level, qint64 unloadAfterMs)
+{
+    switch (level) {
+    case SleepLevel::AlwaysAwake:
+        return QStringLiteral("Never sleeps");
+    case SleepLevel::Doze:
+        return QStringLiteral("Doze when hidden");
+    case SleepLevel::Freeze:
+        return QStringLiteral("Freeze when hidden");
+    case SleepLevel::Unload:
+        break;
+    }
+    return QStringLiteral("Unload after %1").arg(formatSpan(unloadAfterMs));
+}
+
+QString SleepPolicy::sourceLabel(SleepSource source, QString const& detail)
+{
+    switch (source) {
+    case SleepSource::Tab:
+        return QStringLiteral("this tab");
+    case SleepSource::Rule:
+        return detail.isEmpty() ? QStringLiteral("rules.toml") : QStringLiteral("rules.toml %1").arg(detail);
+    case SleepSource::Folder:
+        return detail.trimmed().isEmpty() ? QStringLiteral("folder") : QStringLiteral("%1 folder").arg(detail.trimmed());
+    case SleepSource::Notifications:
+        return QStringLiteral("notifications");
+    case SleepSource::Essentials:
+        return QStringLiteral("Essentials");
+    case SleepSource::Pinned:
+        return QStringLiteral("Pinned");
+    case SleepSource::Today:
+        return QStringLiteral("Today");
+    case SleepSource::Global:
+        return QStringLiteral("Ravel default");
+    }
+    return QStringLiteral("Ravel default");
+}
+
+QString SleepPolicy::stateWord(QString const& state)
+{
+    if (state == QLatin1String("dozing"))
+        return QStringLiteral("Dozing");
+    if (state == QLatin1String("frozen"))
+        return QStringLiteral("Frozen");
+    if (state == QLatin1String("discarded") || state == QLatin1String("unloaded"))
+        return QStringLiteral("Unloaded");
+    return QStringLiteral("Awake");
+}
+
+QString SleepPolicy::formatRemaining(qint64 ms)
+{
+    // Whole minutes only, so the text changes at most once a minute (design §2.5).
+    if (ms < 90LL * 1000LL)
+        return QStringLiteral("1 min");
+    qint64 const minutes = (ms + 30LL * 1000LL) / (60LL * 1000LL);
+    if (minutes < 60)
+        return QStringLiteral("%1 min").arg(minutes);
+    qint64 const h = minutes / 60;
+    qint64 const m = minutes % 60;
+    return m == 0 ? QStringLiteral("%1 h").arg(h) : QStringLiteral("%1 h %2 m").arg(h).arg(m);
+}
+
+QString SleepPolicy::formatSpan(qint64 ms)
+{
+    qint64 const minutes = std::max<qint64>(1, ms / (60LL * 1000LL));
+    if (minutes % (24 * 60) == 0)
+        return QStringLiteral("%1 d").arg(minutes / (24 * 60));
+    if (minutes < 60)
+        return QStringLiteral("%1 min").arg(minutes);
+    qint64 const h = minutes / 60;
+    qint64 const m = minutes % 60;
+    return m == 0 ? QStringLiteral("%1 h").arg(h) : QStringLiteral("%1 h %2 m").arg(h).arg(m);
+}
+
+QString SleepPolicy::blockerReason(quint32 blockers)
+{
+    // Most telling first; one reason is enough for one quiet line.
+    static constexpr struct {
+        quint32 bit;
+        char const* words;
+    } kReasons[] = {
+        { DiscardBlocker::UserEdits, "unsaved text" },
+        { DiscardBlocker::FileSelected, "files to upload" },
+        { DiscardBlocker::PostResult, "form result" },
+        { DiscardBlocker::AwaitingPermissionPrompt, "permission prompt" },
+        { DiscardBlocker::PlayingAudio, "playing sound" },
+        { DiscardBlocker::RecentlyPlayedAudio, "recent sound" },
+        { DiscardBlocker::CapturingAudio, "microphone" },
+        { DiscardBlocker::CapturingVideo, "camera" },
+        { DiscardBlocker::UsingLocation, "location" },
+        { DiscardBlocker::OwnsAView, "Picture-in-Picture" },
+        { DiscardBlocker::DevToolsConnected, "developer tools" },
+        { DiscardBlocker::StateNotKept, "spot not saved" },
+        { DiscardBlocker::Loading, "still loading" },
+    };
+    for (auto const& r : kReasons) {
+        if (blockers & r.bit)
+            return QString::fromLatin1(r.words);
+    }
+    return blockers ? QStringLiteral("page is busy") : QString();
+}
+
+QString SleepPolicy::formatMediaTime(double seconds)
+{
+    if (!(seconds >= 0.0) || !std::isfinite(seconds))
+        return {};
+    qint64 const total = static_cast<qint64>(std::floor(seconds));
+    qint64 const h = total / 3600;
+    qint64 const m = (total % 3600) / 60;
+    qint64 const s = total % 60;
+    if (h > 0)
+        return QStringLiteral("%1:%2:%3").arg(h).arg(m, 2, 10, QLatin1Char('0')).arg(s, 2, 10, QLatin1Char('0'));
+    return QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QLatin1Char('0'));
+}
+
+QString SleepPolicy::meterNextStep(SleepMeterFacts const& f)
+{
+    SleepLevel const level = f.sleep.level;
+    qint64 const unloadMs = f.sleep.unloadAfterMs;
+
+    if (f.state == QLatin1String("discarded") || f.state == QLatin1String("unloaded")) {
+        if (f.resumeSeconds >= 1.0) // DiscardSnapshot::kMinResumeSeconds
+            return QStringLiteral("Resumes at %1").arg(formatMediaTime(f.resumeSeconds));
+        if (f.hasResumePoint)
+            return QStringLiteral("Your spot is saved");
+        return {};
+    }
+    if (!f.lifecycleEnabled)
+        return QStringLiteral("Sleeping is off");
+
+    if (f.state == QLatin1String("dozing")) {
+        if (f.sleep.source == SleepSource::Notifications)
+            return QStringLiteral("Notifications on");
+        return QStringLiteral("Never unloads");
+    }
+
+    if (f.state == QLatin1String("frozen")) {
+        if (level != SleepLevel::Unload)
+            return QStringLiteral("Never unloads");
+        qint64 const left = unloadMs - f.hiddenMs;
+        if (f.unloadBlockers != 0 && left <= 0)
+            return QStringLiteral("Kept loaded: %1").arg(blockerReason(f.unloadBlockers));
+        if (left <= 0)
+            return QStringLiteral("Unloads soon");
+        return QStringLiteral("Unloads in %1").arg(formatRemaining(left));
+    }
+
+    // Awake.
+    if (f.visible)
+        return levelLong(level, unloadMs);
+    if (level == SleepLevel::AlwaysAwake)
+        return QStringLiteral("Never sleeps");
+    if (!f.keptAwake.isEmpty())
+        return QStringLiteral("Kept awake: %1").arg(f.keptAwake);
+
+    bool const sleepsInPlace = f.canFreeze && f.freezeAfterMs > 0;
+    if (sleepsInPlace) {
+        qint64 const left = f.freezeAfterMs - f.hiddenMs;
+        if (left > 0) {
+            QString const verb = level == SleepLevel::Doze ? QStringLiteral("Dozes") : QStringLiteral("Freezes");
+            return QStringLiteral("%1 in %2").arg(verb, formatRemaining(left));
+        }
+    }
+    if (level == SleepLevel::Unload) {
+        qint64 const left = unloadMs - f.hiddenMs;
+        if (f.unloadBlockers != 0 && left <= 0)
+            return QStringLiteral("Kept loaded: %1").arg(blockerReason(f.unloadBlockers));
+        if (left > 0)
+            return QStringLiteral("Unloads in %1").arg(formatRemaining(left));
+        return QStringLiteral("Unloads soon");
+    }
+    // Hidden past the grace period but not asleep yet (the sweep runs every 15 s).
+    return level == SleepLevel::Doze ? QStringLiteral("Dozes soon") : QStringLiteral("Freezes soon");
 }
 
 }

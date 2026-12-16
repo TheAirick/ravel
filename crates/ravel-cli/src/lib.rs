@@ -1,4 +1,5 @@
 pub mod mcp;
+pub mod memory;
 mod public_read;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -55,8 +56,14 @@ pub struct CliArgs {
 /// Supported `ravel` subcommands.
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum CliCommand {
-    /// Inspect local configuration, automation kill switch, and live `raveld` daemon status.
-    Status,
+    /// Inspect local configuration, automation kill switch, live `raveld` daemon status, and the
+    /// memory Ravel really uses (private memory counted once, the same numbers as Settings →
+    /// Performance).
+    Status {
+        /// Also list every process and the sleeping tabs' cgroup scopes.
+        #[arg(long)]
+        verbose: bool,
+    },
 
     /// Open a URL in `raveld` (offscreen by default, or `--visible` for a live window).
     Open {
@@ -417,7 +424,7 @@ impl From<CliReadFormat> for ReadFormat {
 }
 
 /// Structured status summary printed by `ravel status`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatusReport {
     pub ok: bool,
     pub cli_version: String,
@@ -435,6 +442,9 @@ pub struct StatusReport {
     pub active_tabs: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell_connected: Option<bool>,
+    /// What running Ravel windows use (RAV-48), read from /proc.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<memory::MemoryReport>,
 }
 
 fn socket_peer_label(socket_path: &Path) -> &'static str {
@@ -512,7 +522,7 @@ pub enum CliError {
 /// Builds a versioned [`RequestEnvelope`] for any [`CliCommand`].
 pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, CliError> {
     let ipc_command = match command {
-        CliCommand::Status => Command::Status,
+        CliCommand::Status { .. } => Command::Status,
         CliCommand::Open {
             url,
             visible,
@@ -807,12 +817,13 @@ pub(crate) fn run_with_socket_overrides(
         None => resolve_socket_path(),
     };
 
-    if matches!(args.command, CliCommand::Status) {
+    if let CliCommand::Status { verbose } = args.command {
         return run_status(
             &loaded.config,
             &loaded.path,
             socket_path_result.ok().as_deref(),
             args.json,
+            verbose,
         );
     }
 
@@ -1395,7 +1406,9 @@ fn run_status(
     config_path: &Path,
     socket_path: Option<&Path>,
     json: bool,
+    verbose: bool,
 ) -> Result<String, CliError> {
+    let memory_report = memory::sample(Path::new("/proc"), Path::new("/sys"), verbose);
     let live_status = socket_path.and_then(|path| {
         let req = RequestEnvelope::new(1, Command::Status);
         let resp = send_request_raw(path, &req).ok()?;
@@ -1425,6 +1438,7 @@ fn run_status(
             daemon_pid: Some(daemon_pid),
             active_tabs: Some(active_tabs),
             shell_connected: Some(shell_connected),
+            memory: Some(memory_report.clone()),
         },
         None => StatusReport {
             ok: false,
@@ -1439,6 +1453,7 @@ fn run_status(
             daemon_pid: None,
             active_tabs: None,
             shell_connected: None,
+            memory: Some(memory_report.clone()),
         },
     };
 
@@ -1451,8 +1466,8 @@ fn run_status(
         .as_deref()
         .unwrap_or("<unset: XDG_RUNTIME_DIR not set or invalid>");
 
-    if report.daemon_running {
-        Ok(format!(
+    let base = if report.daemon_running {
+        format!(
             "ravel {} (IPC v{})\ndaemon: running (raveld {}, pid={})\nworkspace: {}\nautomation.enabled: true\nactive_tabs: {}\nshell_connected: {}\nsocket: {}",
             report.cli_version,
             report.protocol_version,
@@ -1462,25 +1477,29 @@ fn run_status(
             report.active_tabs.unwrap_or(0),
             report.shell_connected.unwrap_or(false),
             sanitize_terminal_single_line(socket_display),
-        ))
+        )
     } else if !report.automation_enabled {
-        Ok(format!(
+        format!(
             "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: false (off by default)\nsocket: {}\nhint: enable `[automation] enabled = true` in {} and start `raveld` (or run `raveld --enable-automation`).",
             report.cli_version,
             report.protocol_version,
             sanitize_terminal_single_line(&report.default_workspace),
             sanitize_terminal_single_line(socket_display),
             sanitize_terminal_single_line(&report.config_path),
-        ))
+        )
     } else {
-        Ok(format!(
+        format!(
             "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: true\nsocket: {}\nhint: start the daemon with `raveld`.",
             report.cli_version,
             report.protocol_version,
             sanitize_terminal_single_line(&report.default_workspace),
             sanitize_terminal_single_line(socket_display),
-        ))
-    }
+        )
+    };
+    Ok(format!(
+        "{base}\n{}",
+        memory::render(&memory_report, verbose)
+    ))
 }
 
 fn send_request(
@@ -2359,7 +2378,7 @@ mod tests {
             config: Some(missing_cfg),
             socket: Some(missing_sock),
             json: false,
-            command: CliCommand::Status,
+            command: CliCommand::Status { verbose: false },
         })
         .expect("status should succeed");
 

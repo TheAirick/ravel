@@ -41,8 +41,6 @@ QtObject {
     readonly property color tabActiveBorder: dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
     readonly property color splitActiveCapsuleFill: dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.62)
     readonly property color splitActivePaneFill: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.90)
-    // Quiet frost indicator dot for kernel-paused tabs (RAV-7)
-    readonly property color tabFrozenDot: "#7DCFFF"
     readonly property color stroke: inkA(0.13)
     readonly property color strokeHover: inkA(0.16)
     readonly property color strokeStrong: inkA(0.28)
@@ -305,4 +303,21 @@ QtObject {
     readonly property int urlBarHeight: urlPillH
     readonly property int navButtonSize: utilityBtn
     readonly property int loadingBarHeight: loadingLineH
+
+    // ---- RAV-48 sleep levels (docs/design/rav-48-sleep-levels.md §2.0) ----
+    readonly property color sleepFrozenTone: Qt.rgba(0x7D / 255, 0xCF / 255, 0xFF / 255, 0.85)
+    readonly property int   sleepGlyph: 10                       // meter glyph
+    readonly property int   hoverMeterH: 14
+    readonly property int   hoverMeterGap: 6                     // tiles → meter
+    readonly property int   menuChipH: 22
+    readonly property int   menuChipRadius: 6
+    readonly property int   menuChipGap: 4
+    readonly property int   menuChipPadX: 8
+    readonly property color menuChipFill: inkA(0.06)
+    readonly property color menuChipFillHover: inkA(0.10)
+    readonly property color menuChipSelFill: withA(workspaceAccent, 0.18)
+    readonly property color menuChipSelStroke: withA(workspaceAccent, 0.45)
+    readonly property int   perfRowH: pick(36, 40, 44)
+    readonly property int   perfStatH: pick(56, 64, 68)
+    readonly property string fontMono: "monospace"
 }
