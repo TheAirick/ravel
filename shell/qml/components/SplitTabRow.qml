@@ -393,6 +393,9 @@ Item {
                                     pt.y,
                                     splitRow)
                             } else if (mouse.button === Qt.LeftButton) {
+                                // Releasing outside the pane cancels the click, as on rows and tiles.
+                                if (mouse.x < 0 || mouse.y < 0 || mouse.x > width || mouse.y > height)
+                                    return
                                 splitRow.activatePaneRequested(miniPill.paneTabId)
                             }
                         }
