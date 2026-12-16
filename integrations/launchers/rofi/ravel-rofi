@@ -1,0 +1,59 @@
+#!/bin/sh
+# Ravel launcher recipe (rofi). Installed by: ravel launchers connect rofi
+#
+# Search and switch Ravel tabs, Spaces and actions in Rofi (X11, and Rofi 2.x / the Wayland fork).
+#   ravel-rofi            opens Rofi with a "ravel" script-mode tab (bind this to a key)
+#   ravel-rofi --dmenu    the same list through Rofi's dmenu mode (shared ravel-dmenu script)
+# In your own Rofi setup: rofi -show ravel -modi "ravel:/path/to/ravel-rofi"
+# Titles and addresses only; Sandboxed Spaces never show up. RAVEL_BIN: the ravel command.
+set -u
+RAVEL=${RAVEL_BIN:-ravel}
+LIMIT=${RAVEL_LAUNCHER_LIMIT:-200}
+
+if [ -z "${ROFI_RETV:-}" ]; then
+  if [ "${1:-}" = --dmenu ]; then
+    shift
+    exec "$(dirname "$0")/ravel-dmenu" rofi -dmenu -i -p Ravel "$@"
+  fi
+  case $0 in
+    *[!A-Za-z0-9._/+-]*)
+      # Rofi splits -modi at commas and colons and re-parses the script path with its own quoting,
+      # so a path with spaces or other symbols can't be named there: use the dmenu mode instead.
+      exec "$(dirname "$0")/ravel-dmenu" rofi -dmenu -i -p Ravel "$@" ;;
+  esac
+  exec rofi -show ravel -modi "ravel:$0" "$@"
+fi
+
+case $ROFI_RETV in
+  0)
+    printf '\000prompt\037Ravel\n'
+    printf '\000no-custom\037true\n'
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ravel-rofi.XXXXXX") || exit 0
+    list=$("$RAVEL" palette list --dmenu --limit "$LIMIT" 2>"$tmp")
+    rc=$?
+    err=$(sed -n '1s/^ravel error: //p' "$tmp" | cut -c1-160)
+    rm -f "$tmp"
+    case $rc in
+      0) ;;
+      3) printf "\000message\037Ravel isn't running. Open Ravel, then search again.\n"; exit 0 ;;
+      4) printf '\000message\037Launcher search is off in Ravel. Turn on Settings > General > Command Palette > "Let your desktop launcher search Ravel".\n'; exit 0 ;;
+      5) printf "\000message\037Ravel didn't answer. It may be busy; try again in a moment.\n"; exit 0 ;;
+      127) printf "\000message\037The ravel command wasn't found. Install Ravel or set RAVEL_BIN.\n"; exit 0 ;;
+      *) printf "\000message\037Ravel couldn't list tabs: %s\n" "$err"; exit 0 ;;
+    esac
+    # Every Space and action after the most relevant items (with many tabs those are all tabs).
+    more=$("$RAVEL" palette list --dmenu --kind spaces --limit 200 2>/dev/null
+      "$RAVEL" palette list --dmenu --kind actions --limit 200 2>/dev/null)
+    # Each row shows the text; its id rides along as ROFI_INFO (never shown, never run).
+    tab=$(printf '\t')
+    printf '%s\n%s\n' "$list" "$more" | awk -F '\t' '!seen[$1]++' | while IFS=$tab read -r id text; do
+      [ -n "$id" ] && [ -n "$text" ] && printf '%s\000info\037%s\n' "$text" "$id"
+    done
+    ;;
+  1)
+    [ -n "${ROFI_INFO:-}" ] || exit 0
+    # Run detached and print nothing, so Rofi closes right away.
+    "$RAVEL" palette exec -- "$ROFI_INFO" >/dev/null 2>&1 &
+    ;;
+esac
+exit 0

@@ -17,7 +17,13 @@ fn main() -> ExitCode {
         }
         Err(err) => {
             eprintln!("ravel error: {err}");
-            ExitCode::FAILURE
+            // Launcher recipes (integrations/launchers) turn these into friendly messages.
+            match err {
+                CliError::PaletteNotRunning { .. } => ExitCode::from(3),
+                CliError::PaletteDisabled { .. } => ExitCode::from(4),
+                CliError::PaletteNoAnswer { .. } => ExitCode::from(5),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

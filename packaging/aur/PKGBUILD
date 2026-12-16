@@ -154,6 +154,9 @@ package() {
     install -Dm644 "packaging/icons/variants/ravel-${variant}.png" \
       "$pkgdir/usr/share/ravel/icons/ravel-${variant}.png"
   done
+  # RAV-60: launcher recipes (plain text, about 30 KB), to read or copy by hand.
+  install -dm755 "$pkgdir/usr/share/ravel"
+  cp -r integrations/launchers "$pkgdir/usr/share/ravel/launchers"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$srcdir/ladybird/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ladybird"
 }
