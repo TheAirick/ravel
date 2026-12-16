@@ -375,7 +375,7 @@ void DownloadGuard::fetchNow(QString const& url, QString const& filename, bool i
     auto parsed = URL::Parser::basic_parse(ak_string_from_qstring(url));
     if (!parsed.has_value())
         return;
-    auto& app = RavelWebApplication::the();
+    WebView::Application& app = RavelWebApplication::the();
     m_fetching = true;
     // Same resolver as any download (unique name in the Downloads folder, reserved until done).
     auto destination = app.default_path_for_downloaded_file(ak_byte_string_from_qstring(filename));
