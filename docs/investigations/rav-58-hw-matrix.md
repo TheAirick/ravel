@@ -406,3 +406,100 @@ Not done:
   metadata flags.
 - Renaming the branch to carry `rav-58`: a fix builder is building on `rav-55-hw-matrix`, so it
   keeps its name. The commits carry RAV-58.
+
+## Fixes (branch `TheAirick/rav-58-matrix-fixes`)
+
+Proof run: `1216-0136-e888` at `ee78a45` (the fixes plus the review fixes `d94132c`), rows
+n2-icelake-ubuntu, c3-sapphire-fedora, n2d-zen2-arch and e2-lowend-nixos, with
+`--no-gl-shim --repeat-flaky 10`. Every desktop check ran the package as built. Its report
+(`~/.cache/ravel/matrix-runs/1216-0136-e888/report.md`) was rebuilt after `e19051a` (below). It cost
+**$0.067** (estimate $0.43). The leftovers check said "nothing labelled ravel-matrix=1 remains", and
+`gcloud compute instances list` / `disks list` filtered on that label are empty. That is the only
+matrix run this fix needed. `scripts/cloud-test.sh` on `ee78a45`: 0 steps failed, 0 skipped.
+
+### What changed in the matrix
+
+| Check | Before (`final-8f368d3`, GL shim on) | After (`1216-0136-e888`, no shim) |
+| --- | --- | --- |
+| smoke test (as shipped), Ubuntu/Fedora/Arch, every desktop | CRASH (SIGABRT, `Failed to create RHI`) on all 13 | PASS on all 13 |
+| KDE (KWin 6.8) on Fedora and Arch: render check, pixel check, startup | FAIL (no page in 30 s) | PASS; startup page 931 ms (Fedora), 1113 ms (Arch) |
+| ravel-tests closure has its fixtures | FAIL on all 4 rows | PASS on all 4 rows |
+| `ravel-lifecycle-tests`, 10 more runs | (failed once in 9 passes) | 10/10 on all 4 rows |
+| `ravel-presentation-tests`, 10 more runs | (failed 3 in 9 passes on 4 vCPU) | 10/10 on the three 4-vCPU rows; 4/10 on the 2-vCPU E2 (new bug 9) |
+| render check + pixel check, 10 more runs each | (blank frame in 2 of 3 on Fedora/Weston) | 10/10 and 10/10 on all 4 rows |
+| `--verify-palette` | FAIL on 2 rows (bug 6, not in scope) | PASS on all 4 (still timing-dependent) |
+| Weston 13 (Ubuntu) | died once (bug 8) | died once more, SIGSEGV in kiosk-shell (below) |
+
+### Per bug
+
+1. **Nix package aborts on non-NixOS (fixed).** Cause: nixpkgs' libglvnd looks for EGL vendors only
+   in `/run/opengl-driver`, which exists only on NixOS, and a Nix-glibc process can't load the
+   host's Mesa or NVIDIA driver anyway. So Qt got no OpenGL and `qFatal`'d. Fix: the package carries
+   nixpkgs' Mesa (`RAVEL_FALLBACK_GL_DRIVER_DIR`, `flake.nix`). `ravel-shell` points GL/EGL/GBM/VA/Vulkan
+   at it **only when `/run/opengl-driver` is missing** and the user hasn't chosen an EGL vendor
+   themselves. The GL-only variables are set for Ravel alone and removed again for every host
+   program Ravel starts (`config/HostEnvironment.h`: xdg-open, the file manager, the restart after
+   an update). If OpenGL still can't start, the shell switches Qt Quick to its software renderer and
+   says so in one line. If the window's renderer fails later, it prints what failed and
+   `QT_QUICK_BACKEND=software`, then exits 1 instead of aborting. `--print-graphics-info` now shows
+   `Graphics drivers: system|bundled|user (…)` and `Qt Quick renderer: OpenGL|software`.
+   Cost: the `.#ravel` closure grows from 1.7 GiB to 2.5 GiB (Mesa 272 MiB + LLVM 550 MiB on disk,
+   about 154 MiB compressed to download). On NixOS it is downloaded but never loaded.
+2. **ravel-tests lacks its fixtures (fixed).** Cause: the fixture path is a UTF-16 `QStringLiteral`,
+   invisible to Nix's reference scanner. Fix: `ravel-tests` also writes the path as ASCII to
+   `share/ravel-tests/test-data-path`, so the source tree is in its closure.
+3. **Lifecycle test fails when a timestamp contains "312" (fixed).** Cause: a substring search over
+   the whole JSON. Fix: walk the JSON and flag only a `resume` key/value or a number equal to 312 or
+   1800. A positive control (the same Space with shared logins must save `resume` = 312) proves the
+   walk still sees a resume point.
+4. **Presentation §6.2 #4 flaky (fixed).** Cause: it asserted `overlayCovered` after one
+   `processEvents()`. Fix: wait up to 3 s for the expected value, then require it to hold for 150 ms.
+   Locally, under a CPU hog on one core, the old build failed this check 1 in 6 times and the new one 0 in 6.
+5. **KWin 6.8 with no render device shows nothing (KWin's, not Ravel's; matrix fixed).** Cause: KWin
+   6.8 composites only with OpenGL. With no DRM node and no `/dev/udmabuf`, `Compositor::start()`
+   logs "Found no render device!" … "We are going to quit KWin now", calls `qApp->quit()` before its
+   event loop runs (a no-op), keeps accepting clients and never paints or sends a frame callback.
+   Repro: `docs/investigations/rav-58-kwin-repro/run.sh` (nixpkgs KWin 6.8.4 `--virtual` in bwrap). A
+   100-line wl_shm client gets 0 frame callbacks in 5 s with no device, and about 300 with
+   `/dev/udmabuf`. No client can be shown, so Ravel has nothing to fall back to. A real Plasma session
+   always has its KMS device. Fix in the matrix: KWin 6+ on a row without a DRM render node gets
+   udmabuf loaded (or its mode opened) and put back afterwards. KWin's log on both rows now reads
+   "Chose /dev/udmabuf as the primary GPU … OpenGL compositing has been successfully initialized".
+7. **Render check sometimes captured a blank page frame (fixed).** Cause: the check took the first
+   frame after "loaded", before the page content was painted. Fix: if the frame has no content yet,
+   keep polling (and asking for updates) for up to 5 s; the result line reports
+   `waitedForContentMs`. A frame that is still blank after 5 s still fails.
+8. **Weston 13 crash (not fixed, out of scope; new evidence).** It happened again on Ubuntu 24.04
+   during "startup cold". The kernel log (`logs/weston/dmesg-after-compositor-exit.log`) has
+   `weston: segfault at ffffffffffffff80 … error 5 in kiosk-shell.so[+0x3c50]`: a read through a NULL
+   list link minus 0x80 (`container_of` on an empty or freed list) inside Weston's kiosk shell, while
+   Ravel windows open and close. That points at Weston 13's kiosk-shell, not at Ravel.
+
+New, found by this run:
+
+9. **Two presentation checks are flaky on a shared-core 2-vCPU machine (low, timing; not fixed).**
+   On e2-lowend-nixos, "Bug #3: clicking dividerPinnedToggle again expands Pinned section" and
+   "Bug #6: default unset Tab Group folder icon renders crisp Theme.iconPrimary" failed in 7 of 11
+   runs, never on the 4-vCPU rows. It isn't this branch: they run before the one test this branch
+   changed, and no QML or model code changed. Locally, the old (`1a2fe34`) and new Nix builds both
+   pass them every time on one core, even with a CPU hog, but a slower debug build fails them too.
+   Bug #3's mechanism is in the test: collapsing Pinned removes rows and moves the divider through
+   ListView's transitions, and the test clicks the second time at the old scene position after one
+   `processEvents()`, so on a slow machine the click misses. It should look up the toggle again and
+   wait for `pinnedCollapsed` to change.
+
+Also fixed: `e19051a` (in `scripts/matrix/lib/matrix.py`, from `d94132c`): `expected-offscreen.txt`'s
+trailing newline made an expected step named "" that no row records, so every row showed
+"host and test setup" as SKIP(1/3: missing from the results) plus an untitled column. It now reads
+PASS 2/2.
+
+### NixOS is unchanged
+
+`--print-graphics-info`, same Weston 16 headless setup, old package `3d0iidkj…` (main `1a2fe34`) vs
+new `djf5r89c…`:
+
+| Where | Before | After |
+| --- | --- | --- |
+| e2-lowend-nixos matrix row (NixOS 27.05) | EGL Mesa, GL llvmpipe (LLVM 21.1.8), qt-dmabuf, GPU device llvmpipe | identical, plus `Graphics drivers: system (/run/opengl-driver)`, `Qt Quick renderer: OpenGL` |
+| Erik's NixOS PC (private headless Weston, throwaway HOME) | EGL Mesa, GL llvmpipe, qt-dmabuf, GPU device RTX 4070 SUPER / NVIDIA 595.104.02; smoke exit 0 | identical, plus `Graphics drivers: system (/run/opengl-driver)`; smoke exit 0 |
+| runic-builder (Debian 12, no `/run/opengl-driver`) | "failed to create temporary OpenGL/EGL probe context", qsg-texture; Wayland smoke **exit 134** | `Graphics drivers: bundled (…mesa-26.3.2)`, EGL Mesa, GL llvmpipe, qt-dmabuf; smoke exit 0 |
