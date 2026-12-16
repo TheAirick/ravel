@@ -910,8 +910,8 @@ reviewed by someone else.
   and in the hover sidebar that dismisses the card. Doing that on the press would hide the card
   under the pointer and cancel any drag, so a tab opened on the press asks for the page's focus on
   a release that didn't become a drag (`focusPageRequested`). `ChromeHost.dismissSidebarPeek` also refuses
-  while a left press is held on the sidebar (a passive `PointHandler`, `sidebarPointerHeld`) or a
-  drag is running; a dismissal asked for under a held press runs on its release (not if it became a
+  while a row or tile is held down (rows, folder tiles and Essentials report `pressHeldChanged`;
+  `Sidebar.pointerHeld` feeds `ChromeHost.sidebarPointerHeld`) or a drag is running; a dismissal asked for under a held press runs on its release (not if it became a
   drag). After a drag ends, the card leaves only if the pointer is no longer over it.
 - **Popover anchors.** `StackPopover` anchors to the unscaled geometry of the row or tile it opens
   from, so a press never moves it.
