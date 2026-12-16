@@ -11,6 +11,8 @@
 #      compositing", "quit KWin now", keeps running, and sends 0 frame callbacks;
 #   B. the same plus /dev/udmabuf (KWin's software render device): llvmpipe compositing, ~300.
 # Needs Nix and bwrap; B needs read/write access to the host's /dev/udmabuf (else it is skipped).
+# Exit status: 0 when the bug reproduced (A: 0 callbacks; B: more than 0, or skipped), 1 when it
+# didn't, 2 when a case couldn't run (no Wayland connection, build failure).
 # Nothing here touches the running desktop: the compositor's socket is in a private runtime dir.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,7 +30,7 @@ xml=$proto/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
   "$work/xdg-shell-protocol.c" -L"$wl/lib" -Wl,-rpath,"$wl/lib" -lwayland-client || exit 1
 echo "KWin: $("$kwin/bin/kwin_wayland" --version 2>/dev/null)"
 
-run_case() { # name extra-bwrap-args...
+run_case() { # name extra-bwrap-args...; prints frame-count's line; returns its status (0 frames>0, 1 none, 2 error)
   local name=$1; shift
   local rt=$work/rt-$name
   mkdir -p "$rt"; chmod 700 "$rt"
@@ -47,11 +49,23 @@ run_case() { # name extra-bwrap-args...
   return $rc
 }
 
+verdict=0
 echo "A. no render device, no /dev/udmabuf:"
 run_case nodevice
+case $? in
+  1) echo "  A as expected: no frame callbacks" ;;
+  0) echo "  A did NOT reproduce: KWin sent frame callbacks with no render device"; verdict=1 ;;
+  *) echo "  A could not run"; verdict=2 ;;
+esac
 if [ -r /dev/udmabuf ] && [ -w /dev/udmabuf ]; then
   echo "B. no render device, with /dev/udmabuf (KWin's software render device):"
   run_case udmabuf --dev-bind /dev/udmabuf /dev/udmabuf
+  case $? in
+    0) echo "  B as expected: frame callbacks arrive" ;;
+    1) echo "  B did NOT go as expected: no frame callbacks even with /dev/udmabuf"; [ $verdict = 0 ] && verdict=1 ;;
+    *) echo "  B could not run"; verdict=2 ;;
+  esac
 else
   echo "B. skipped: /dev/udmabuf is missing or not read/write for $(id -un) (modprobe udmabuf; setfacl -m u:$(id -un):rw /dev/udmabuf)"
 fi
+exit $verdict

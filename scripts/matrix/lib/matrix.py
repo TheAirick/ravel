@@ -219,6 +219,12 @@ def gl_shimmed(sysinfo: dict) -> bool:
 
 
 GL_NOTE = "GL driver supplied by the matrix"
+UDMABUF_NOTE = "udmabuf given"
+
+
+def udmabuf_given(gpu_env: dict) -> bool:
+    """KWin 6 on a machine with no DRM render node: the matrix gave it /dev/udmabuf (bug 5)."""
+    return "/dev/udmabuf" in gpu_env.get("COMPOSITOR", "")
 
 
 def report_header(out: Path, run: dict) -> str:
@@ -231,7 +237,11 @@ def report_header(out: Path, run: dict) -> str:
         h.append("")
     else:
         h.append(f"Run `{run.get('RUN_ID', '?')}` of commit `{run.get('COMMIT', '?')}`.\n")
-    h.append(f"- Ravel under test: `{run.get('RAVEL', '?')}` and `{run.get('TESTS', '?')}`.")
+    if run.get("RAVEL_PORTABLE"):
+        h.append(f"- Ravel under test: `.#ravel` `{run.get('RAVEL', '?')}` on NixOS rows, `.#ravel-portable` "
+                 f"`{run['RAVEL_PORTABLE']}` (ships Mesa) on the other distros, and `{run.get('TESTS', '?')}`.")
+    else:
+        h.append(f"- Ravel under test: `{run.get('RAVEL', '?')}` and `{run.get('TESTS', '?')}`.")
     fx = run.get("FIXTURES_NOT_IN_CLOSURE", "").strip()
     if run.get("FIXTURES_SCAN", "ok") != "ok":
         h.append("- The scan for test fixtures missing from the ravel-tests closure **failed**: none were shipped, "
@@ -290,6 +300,8 @@ def cmd_report(a) -> None:
             flags.append("AMX")
         cpu_cell = f"{cpu}" + (f" ({', '.join(flags)})" if flags else "") + (f", {sysinfo['NPROC']} vCPU, {sysinfo.get('MEM_GB', '?')} GB" if sysinfo.get("NPROC") else "")
         distro = sysinfo.get("OS", meta.get("DISTRO", ""))
+        if meta.get("RAVEL_PACKAGE"):
+            distro += f" (`.#{meta['RAVEL_PACKAGE']}`)"
         if sysinfo:
             gpu = sysinfo.get("GPU", "") or "none (Mesa software)"
         else:  # the row never ran: say what it asked for
@@ -338,7 +350,8 @@ def cmd_report(a) -> None:
             st, note = aggregate(res)
             gp = read_env(d / f"gpu-{desk}.env")
             extra = gp.get("PATH_SHORT", "")
-            dcells.append(cell(st, "; ".join(x for x in (note, extra, GL_NOTE if shim and res else "") if x)))
+            udma = UDMABUF_NOTE if udmabuf_given(gp) and res else ""
+            dcells.append(cell(st, "; ".join(x for x in (note, extra, GL_NOTE if shim and res else "", udma) if x)))
             drs[desk] = {r["name"]: r for r in res}
         desktop_rows.append((rid, title, drs, {"d": d, "shim": shim}))
         w(f"| {title} | {cpu_cell} | {distro} | {gpu} | " + " | ".join(cells + dcells) + f" | {cost} |")
@@ -386,7 +399,8 @@ def cmd_report(a) -> None:
                 cells.append(cell(r["status"], note))
             gp = read_env(ctx["d"] / f"gpu-{desk}.env")
             path = gp.get("PATH_LONG", "unknown")
-            label = f"{rid} · {DESKTOP_NAMES[desk]}" + (f" ({GL_NOTE})" if ctx["shim"] else "")
+            notes = [n for n in (GL_NOTE if ctx["shim"] else "", UDMABUF_NOTE if udmabuf_given(gp) else "") if n]
+            label = f"{rid} · {DESKTOP_NAMES[desk]}" + (f" ({'; '.join(notes)})" if notes else "")
             w(f"| {label} | " + " | ".join(cells) + f" | {path} |")
     desk_table = "\n".join(lines)
     lines.clear()
