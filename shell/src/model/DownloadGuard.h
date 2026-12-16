@@ -41,7 +41,6 @@ public:
     static constexpr char kPermissionKey[] = "permission.automaticDownloads";
     static constexpr char kPermissionPrefix[] = "permission.";
 
-    explicit DownloadGuard(QObject* parent = nullptr);
     ~DownloadGuard() override;
 
     static DownloadGuard* instance();
@@ -132,6 +131,10 @@ signals:
     void sitePrefsStoreChanged();
 
 private:
+    // One guard for the whole shell: QML must get it through create(), which returns instance()
+    // (with a public default constructor QML would build a second one that no view reports to).
+    explicit DownloadGuard(QObject* parent = nullptr);
+
     qint64 now() const;
     AutoDownloadPermission permissionFor(QString const& site, bool isPrivate) const;
     void storePermission(QString const& site, bool isPrivate, AutoDownloadPermission permission);
