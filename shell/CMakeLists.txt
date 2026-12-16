@@ -440,6 +440,7 @@ qt_add_executable(ravel-shell
     src/engine/PrivateSessionKeeper.h
     src/engine/PrivateSessionKeeper.cpp
     src/engine/RavelWebApplication.h
+    src/engine/HelperLauncherDir.cpp
     src/engine/RavelWebApplication.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
@@ -559,6 +560,8 @@ qt_add_qml_module(ravel-shell
         src/model/PeekGeometryStore.cpp
         src/model/SessionStore.h
         src/model/SessionStore.cpp
+        src/model/OpenFileLimit.h
+        src/model/OpenFileLimit.cpp
         src/model/SidebarListModel.h
         src/model/SidebarListModel.cpp
         src/model/SitePrefsStore.h
@@ -862,6 +865,17 @@ install(TARGETS ravel-shell
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
 
+# RAV-48: renderers, media and video helpers start as this launcher, which waits until the shell has
+# put it into its tab's cgroup scope and then runs the real helper (src/engine/HelperLauncherDir.h).
+# Plain C and libc only: it must touch next to no memory before the helper runs.
+add_executable(ravel-helper-launcher tools/ravel-helper-launcher.c)
+target_compile_options(ravel-helper-launcher PRIVATE -O2 -Wall -Wextra)
+# In lib/ravel, not libexec: the Nix package's wrapQtAppsHook wraps everything in bin and libexec, and a
+# wrapped launcher would hand the Qt wrapper's environment to every renderer.
+install(TARGETS ravel-helper-launcher
+    RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}/ravel"
+)
+
 if(RAVEL_BUILD_TESTS)
 enable_testing()
 
@@ -1034,6 +1048,8 @@ add_executable(ravel-presentation-tests
     src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
@@ -1265,6 +1281,8 @@ add_executable(ravel-tabmodel-tests
     src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
@@ -1574,6 +1592,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/FaviconPalette.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
+    src/engine/HelperLauncherDir.h
+    src/engine/HelperLauncherDir.cpp
     src/engine/HoverOverlayRenderer.h
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
@@ -1610,6 +1630,8 @@ add_executable(ravel-lifecycle-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/importer/ImportSafety.h
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
@@ -1684,6 +1706,7 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
+add_dependencies(ravel-lifecycle-tests ravel-helper-launcher)
 
 # RAV-48 step 5: the rules file. Same sources as the lifecycle tests (RulesManager reads tabs from
 # TabManager), plus the rules parser, manager and the starter template.
@@ -1803,6 +1826,8 @@ add_executable(ravel-palette-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/importer/ImportSafety.h
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
@@ -2106,6 +2131,8 @@ add_executable(ravel-essentials-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/model/SitePrefsStore.h
     src/model/SitePrefsStore.cpp
     src/importer/ImportSafety.h
@@ -2311,6 +2338,8 @@ add_executable(ravel-boosts-vim-tests
     src/lifecycle/SleepPolicy.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/importer/ImportSafety.h
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h

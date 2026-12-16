@@ -214,6 +214,7 @@ bool CredentialBackends::runSubprocess(
         errorOut = QStringLiteral("Failed to launch password manager command.");
         return false;
     }
+    HostEnvironment::restoreFileLimitOf(pid); // the user's open-file limit, not Ravel's raised one
 
     ::close(stdoutPipe[1]);
     ::close(stderrPipe[1]);

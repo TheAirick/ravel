@@ -1,0 +1,45 @@
+{"run_s": 1.1, "wall": "2026-12-16T12:10:37", "phase": "setup", "event": "shell_started", "pid": 98648, "start": 1}
+{"run_s": 10.1, "wall": "2026-12-16T12:10:46", "phase": "load", "event": "load_tab", "tab": 1, "title": "Wikipedia", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 19.1, "wall": "2026-12-16T12:10:55", "phase": "load", "event": "load_tab", "tab": 2, "title": "GitHub: Ladybird", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 28.1, "wall": "2026-12-16T12:11:04", "phase": "load", "event": "load_tab", "tab": 3, "title": "Hacker News", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 42.1, "wall": "2026-12-16T12:11:18", "phase": "load", "event": "load_tab", "tab": 4, "title": "Element (chat, doze)", "ok": true, "scoped": true, "procs": 1, "secs": 14.0}
+{"run_s": 56.1, "wall": "2026-12-16T12:11:32", "phase": "load", "event": "load_tab", "tab": 5, "title": "Probe: essential scroll", "ok": true, "scoped": true, "procs": 2, "secs": 14.0}
+{"run_s": 65.1, "wall": "2026-12-16T12:11:41", "phase": "load", "event": "load_tab", "tab": 7, "title": "BBC News", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 74.2, "wall": "2026-12-16T12:11:50", "phase": "load", "event": "load_tab", "tab": 8, "title": "YouTube (playing)", "ok": true, "scoped": true, "procs": 2, "secs": 9.0}
+{"run_s": 88.2, "wall": "2026-12-16T12:12:04", "phase": "load", "event": "load_tab", "tab": 9, "title": "Probe: playing video", "ok": true, "scoped": true, "procs": 2, "secs": 14.0}
+{"run_s": 97.2, "wall": "2026-12-16T12:12:13", "phase": "load", "event": "load_tab", "tab": 10, "title": "Linux kernel", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 106.2, "wall": "2026-12-16T12:12:22", "phase": "load", "event": "load_tab", "tab": 11, "title": "The Guardian", "ok": true, "scoped": true, "procs": 27, "secs": 9.0}
+{"run_s": 115.2, "wall": "2026-12-16T12:12:31", "phase": "load", "event": "load_tab", "tab": 12, "title": "cgroups", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 124.2, "wall": "2026-12-16T12:12:40", "phase": "load", "event": "load_tab", "tab": 13, "title": "Wikimedia live edits", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 133.2, "wall": "2026-12-16T12:12:49", "phase": "load", "event": "load_tab", "tab": 14, "title": "Lightning map (live)", "ok": true, "scoped": true, "procs": 4, "secs": 9.0}
+{"run_s": 142.3, "wall": "2026-12-16T12:12:58", "phase": "load", "event": "load_tab", "tab": 15, "title": "AP News", "ok": true, "scoped": true, "procs": 32, "secs": 9.0}
+{"run_s": 151.3, "wall": "2026-12-16T12:13:07", "phase": "load", "event": "load_tab", "tab": 16, "title": "CNN Lite", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 160.3, "wall": "2026-12-16T12:13:16", "phase": "load", "event": "load_tab", "tab": 17, "title": "r/linux", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 169.4, "wall": "2026-12-16T12:13:25", "phase": "load", "event": "load_tab", "tab": 18, "title": "YouTube (paused)", "ok": true, "scoped": true, "procs": 2, "secs": 9.0}
+{"run_s": 183.4, "wall": "2026-12-16T12:13:39", "phase": "load", "event": "load_tab", "tab": 19, "title": "Probe: scroll", "ok": true, "scoped": true, "procs": 2, "secs": 14.0}
+{"run_s": 192.4, "wall": "2026-12-16T12:13:48", "phase": "load", "event": "load_tab", "tab": 20, "title": "Ladybird issues", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 201.4, "wall": "2026-12-16T12:13:57", "phase": "load", "event": "load_tab", "tab": 21, "title": "MDN JavaScript", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 210.5, "wall": "2026-12-16T12:14:06", "phase": "load", "event": "load_tab", "tab": 22, "title": "Rust std", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 219.5, "wall": "2026-12-16T12:14:15", "phase": "load", "event": "load_tab", "tab": 23, "title": "Python asyncio", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 228.5, "wall": "2026-12-16T12:14:24", "phase": "load", "event": "load_tab", "tab": 24, "title": "cgroup v2 docs", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 242.5, "wall": "2026-12-16T12:14:38", "phase": "load", "event": "load_tab", "tab": 25, "title": "Excalidraw", "ok": true, "scoped": true, "procs": 1, "secs": 14.0}
+{"run_s": 251.6, "wall": "2026-12-16T12:14:47", "phase": "load", "event": "load_tab", "tab": 26, "title": "TodoMVC React", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 265.6, "wall": "2026-12-16T12:15:01", "phase": "load", "event": "load_tab", "tab": 27, "title": "Photopea", "ok": true, "scoped": true, "procs": 2, "secs": 14.0}
+{"run_s": 274.6, "wall": "2026-12-16T12:15:10", "phase": "load", "event": "load_tab", "tab": 28, "title": "GitHub Status (always awake)", "ok": true, "scoped": true, "procs": 2, "secs": 9.0}
+{"run_s": 288.6, "wall": "2026-12-16T12:15:24", "phase": "load", "event": "load_tab", "tab": 29, "title": "Probe: paused video", "ok": true, "scoped": true, "procs": 2, "secs": 14.0}
+{"run_s": 297.7, "wall": "2026-12-16T12:15:33", "phase": "load", "event": "load_tab", "tab": 30, "title": "arXiv cs.OS", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 311.7, "wall": "2026-12-16T12:15:47", "phase": "load", "event": "load_tab", "tab": 31, "title": "OpenStreetMap", "ok": true, "scoped": true, "procs": 1, "secs": 14.0}
+{"run_s": 320.7, "wall": "2026-12-16T12:15:56", "phase": "load", "event": "load_tab", "tab": 32, "title": "Nature", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 329.8, "wall": "2026-12-16T12:16:05", "phase": "load", "event": "load_tab", "tab": 33, "title": "zram", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 338.8, "wall": "2026-12-16T12:16:14", "phase": "load", "event": "load_tab", "tab": 34, "title": "LWN", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 352.8, "wall": "2026-12-16T12:16:28", "phase": "load", "event": "load_tab", "tab": 35, "title": "The Verge", "ok": true, "scoped": true, "procs": 24, "secs": 14.0}
+{"run_s": 361.9, "wall": "2026-12-16T12:16:37", "phase": "load", "event": "load_tab", "tab": 36, "title": "NPR", "ok": true, "scoped": true, "procs": 32, "secs": 9.0}
+{"run_s": 370.9, "wall": "2026-12-16T12:16:46", "phase": "load", "event": "load_tab", "tab": 37, "title": "docs.rs tokio", "ok": true, "scoped": true, "procs": 1, "secs": 9.0}
+{"run_s": 379.9, "wall": "2026-12-16T12:16:55", "phase": "load", "event": "load_tab", "tab": 38, "title": "web.dev", "ok": true, "scoped": true, "procs": 3, "secs": 9.0}
+{"run_s": 389.0, "wall": "2026-12-16T12:17:04", "phase": "load", "event": "load_tab", "tab": 39, "title": "Stack Overflow", "ok": true, "scoped": true, "procs": 23, "secs": 9.1}
+{"run_s": 403.0, "wall": "2026-12-16T12:17:19", "phase": "load", "event": "load_tab", "tab": 40, "title": "Ars Technica", "ok": true, "scoped": true, "procs": 19, "secs": 14.1}
+{"run_s": 403.2, "wall": "2026-12-16T12:17:19", "phase": "load", "event": "load_done", "scopes": 223, "tabs_with_scopes": 40, "backend": "systemd-cgroup-v2 (ravel-tab scopes present)"}
+{"run_s": 535.8, "wall": "2026-12-16T12:19:31", "phase": "soak", "event": "agent_read", "url": "https://en.wikipedia.org/wiki/Cgroups", "rc": 0, "ok": true, "status": "ok", "chars": 4000, "ms": 2596, "peak_reader_procs": 7, "peak_reader_pss_mb": 509.24, "leftover_reader_procs": 0, "leftover_reader_pss_mb": 0.0, "automation_tabs_after": 0, "automation_private_mb_after": 0}
+{"run_s": 839.3, "wall": "2026-12-16T12:24:35", "phase": "soak", "event": "agent_read", "url": "https://docs.kernel.org/admin-guide/cgroup-v2.html", "rc": 0, "ok": true, "status": "ok", "chars": 4000, "ms": 5384, "peak_reader_procs": 6, "peak_reader_pss_mb": 450.72, "leftover_reader_procs": 0, "leftover_reader_pss_mb": 0.0, "automation_tabs_after": 0, "automation_private_mb_after": 0}
+{"run_s": 955.4, "wall": "2026-12-16T12:26:31", "phase": "soak", "event": "wake", "tab": 2, "title": "GitHub: Ladybird", "kind": "essential", "level": "freeze", "reason": "scheduled (frozen)", "state_before": "frozen", "probe": "", "exec_rtt_ms": 48.81, "exec_ok": true, "thaw_ms": 5.61, "thaw_under_50ms": true, "state_while_shown": "active"}
+{"run_s": 1607.0, "wall": "2026-12-16T12:37:22", "phase": "end", "event": "shell_stopped", "was_alive": true, "rc": 0, "stale_scopes": 0, "stale_scope_procs": 0, "stale_frozen": 0}

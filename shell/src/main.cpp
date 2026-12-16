@@ -45,6 +45,8 @@
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SessionStore.h"
+#include "model/OpenFileLimit.h"
+#include "engine/HelperLauncherDir.h"
 #include "model/SettingsRoutes.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
@@ -56,6 +58,8 @@
 #include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
+#include <LibWebView/Process.h>
+#include <LibWebView/ProcessManager.h>
 
 #include <QApplication>
 #include <QBuffer>
@@ -124,12 +128,14 @@
 #include <poll.h>
 #include <string_view>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <thread>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <vector>
 
@@ -283,6 +289,22 @@ private:
         static constexpr char kLifecycleHeavyPage[] =
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Heavy</title></head>"
             "<body><h1>Heavy Tab</h1><script>"
+            "window.__heavy = []; window.__heavyReady = false;"
+            "setTimeout(() => {"
+            "  const chunk = 1 << 20;"
+            "  for (let i = 0; i < 160; ++i) {"
+            "    const a = new Uint8Array(chunk);"
+            "    for (let o = 0; o < chunk; o += 65536) crypto.getRandomValues(a.subarray(o, o + 65536));"
+            "    window.__heavy.push(a);"
+            "  }"
+            "  window.__heavyReady = true;"
+            "}, 300);"
+            "</script></body></html>";
+        // RAV-48 soak: the heavy page with an image that never finishes loading (the server holds the
+        // request 30 s), so the tab is still "loading" when it freezes.
+        static constexpr char kLifecycleHeavyStuckPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Heavy Stuck</title></head>"
+            "<body><h1>Heavy Tab, Still Loading</h1><img src=\"/never-finishes\" width=\"10\" height=\"10\"><script>"
             "window.__heavy = []; window.__heavyReady = false;"
             "setTimeout(() => {"
             "  const chunk = 1 << 20;"
@@ -1016,6 +1038,8 @@ private:
                         body = kLifecycleFormPage;
                     else if (req.contains("/lifecycle-plain"))
                         body = kLifecyclePlainPage;
+                    else if (req.contains("/lifecycle-heavy-stuck"))
+                        body = kLifecycleHeavyStuckPage;
                     else if (req.contains("/lifecycle-heavy"))
                         body = kLifecycleHeavyPage;
                     // Before the upload page: the POST's Referer header names the upload page.
@@ -1201,6 +1225,19 @@ int main(int argc, char* argv[])
 {
     // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
     ::signal(SIGPIPE, SIG_IGN);
+    // RAV-56: raise the soft open-file limit to the hard limit before anything opens files or
+    // starts helpers (they inherit it): under systemd the soft limit is 1024, which ran out at
+    // about 25 tabs. Then hold back a few descriptors for saving the session.
+    {
+        auto const fdLimit = Ravel::OpenFileLimit::raiseSoftToHard();
+        if (fdLimit.changed)
+            Ravel::HostEnvironment::rememberOriginalFileLimit(fdLimit.softBefore); // for programs Ravel starts
+        if (fdLimit.changed)
+            std::cerr << "ravel-shell: open file limit raised from " << fdLimit.softBefore << " to " << fdLimit.softAfter << "\n";
+        else if (fdLimit.error != 0)
+            std::cerr << "ravel-shell: could not raise the open file limit (" << std::strerror(fdLimit.error) << "); it stays at " << fdLimit.softAfter << "\n";
+        Ravel::OpenFileLimit::armReserve();
+    }
     apply_standalone_qt_env_fallbacks();
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
@@ -2098,7 +2135,12 @@ int main(int argc, char* argv[])
 
         auto web_app_or_error = Ravel::RavelWebApplication::create(
             engine_args,
-            libexec_or_error.release_value(),
+            // RAV-48: renderers, media and video helpers start as ravel-helper-launcher, which waits
+            // until the shell has put it into its tab's scope (HelperLauncherDir.h).
+            ByteString(Ravel::prepareHelperLauncherDir(QString::fromUtf8(libexec_or_error.value().characters()),
+                verifyConfigSandboxDir && verifyConfigSandboxDir->isValid() ? verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel")) : QString())
+                           .toUtf8()
+                           .constData()),
             Ravel::RavelWebApplication::EventLoopMode::QtGui,
             Ravel::RavelWebApplication::ProcessCoordination::Isolated);
         if (web_app_or_error.is_error()) {
@@ -2111,6 +2153,60 @@ int main(int argc, char* argv[])
         // The engine has already waited for the GPU probe while launching its helpers.
         if (Ravel::debug_graphics_enabled() && !printGraphicsInfo)
             printPresentationGpuDebug();
+        // RAV-48 soak fix: every renderer gets its own cgroup scope the moment it is started (a
+        // spare one too, before any tab uses it), so all the memory it ever allocates is charged
+        // where freezing and memory.reclaim reach it. ProcessManager::on_process_added runs right
+        // after the spawn, on the thread that started the process.
+        // A renderer's media decoding process (MediaServer, 80-100 MB, one per renderer) and its
+        // hardware video decoder (VideoDecoderServer, one per MediaServer) join the renderer's
+        // scope the same way (owner_child_id, the renderer, is set before this runs). Only their
+        // renderer's MediaServer ever asks them anything. The AudioServer stays in the shell's
+        // cgroup: the shell asks it things synchronously (microphone permission) at any time.
+        // Scopes ready in advance, so a renderer is moved into one microseconds after its spawn.
+        // ravel-helper-launcher waits for its scope only while the shell places processes directly.
+        Ravel::TabLifecycleManager::instance()->freezer().setDirectPlacementListener(Ravel::setHelperLauncherWaits);
+        Ravel::TabLifecycleManager::instance()->freezer().prepareDirectPlacement();
+        WebView::Application::process_manager().on_process_added = [](WebView::Process& process) {
+            if (process.pid() <= 1)
+                return;
+            pid_t const pid = process.pid();
+            pid_t owner = 0;
+            if (process.type() == WebView::ProcessType::MediaServer || process.type() == WebView::ProcessType::VideoDecoderServer) {
+                auto const ownerChild = process.owner_child_id();
+                auto ownerProcess = ownerChild.has_value() ? WebView::Application::process_manager().find_child(*ownerChild) : Optional<WebView::Process&> {};
+                if (!ownerProcess.has_value() || ownerProcess->type() != WebView::ProcessType::WebContent || ownerProcess->pid() <= 1) {
+                    // A web worker's media: it stays in the shell's cgroup, so its launcher
+                    // (HelperLauncherDir.h) must not wait for a scope.
+                    Ravel::releaseHelperLauncher(pid);
+                    return;
+                }
+                owner = ownerProcess->pid();
+            } else if (process.type() != WebView::ProcessType::WebContent) {
+                return;
+            }
+            auto* lifecycle = Ravel::TabLifecycleManager::instance();
+            auto adopt = [lifecycle, pid, owner]() {
+                if (owner > 1)
+                    lifecycle->freezer().adoptHelperProcess(pid, owner);
+                else
+                    lifecycle->freezer().adoptProcess(pid);
+                // Not given a scope (sleeping is off, no ready scope and no systemd): don't keep
+                // its launcher waiting.
+                if (!lifecycle->freezer().placementRequested(pid))
+                    Ravel::releaseHelperLauncher(pid);
+            };
+            if (QThread::currentThread() == lifecycle->thread())
+                adopt();
+            else
+                QMetaObject::invokeMethod(lifecycle, adopt, Qt::QueuedConnection);
+            // The helper joins its renderer's tabs' process sets once ProcessManager lists it
+            // (right after this callback returns).
+            if (owner > 1) {
+                QMetaObject::invokeMethod(lifecycle, [lifecycle, owner]() {
+                    lifecycle->resyncTabsHostedBy(owner);
+                }, Qt::QueuedConnection);
+            }
+        };
         // Off Wayland / offscreen / missing protocols, each view asks the Compositor for CPU-shared
         // backing stores itself (RavelWebViewItem: set_presents_from_cpu_memory).
 
@@ -7525,14 +7621,19 @@ int main(int argc, char* argv[])
                 auto evalJsSync = [&](Ravel::RavelWebViewItem* view, QString const& script, int timeoutMs = 2000) -> QString {
                     if (!view)
                         return {};
-                    bool done = false;
-                    QString out;
-                    view->evaluateJavaScript(script, [&](QString const& res) {
-                        out = res;
-                        done = true;
+                    // Shared state: a reply that arrives after the timeout must not write to this
+                    // (by then gone) stack frame.
+                    struct Reply {
+                        bool done { false };
+                        QString out;
+                    };
+                    auto reply = std::make_shared<Reply>();
+                    view->evaluateJavaScript(script, [reply](QString const& res) {
+                        reply->out = res;
+                        reply->done = true;
                     });
-                    pumpUntil([&]() { return done; }, timeoutMs);
-                    return out;
+                    pumpUntil([&]() { return reply->done; }, timeoutMs);
+                    return reply->out;
                 };
 
                 if (!rootWindow || !tabMgr || !lifecycle) {
@@ -7583,8 +7684,8 @@ int main(int argc, char* argv[])
                 }, 4000);
 
                 QString const scopeDirA = lifecycle->freezer().cgroupDirForPid(pidA);
-                // RAV-48: one scope per tab (ravel-tab-<shell>-<tab>.scope), holding every process of the tab.
-                QString const expectedScopeSuffix = QStringLiteral("/") + Ravel::CgroupFreezer::expectedScopeName(::getpid(), tabA);
+                // RAV-48 soak fix: one scope per process (ravel-tab-process-<shell>-<n>.scope), for its whole life.
+                QString const expectedScopeSuffix = QStringLiteral("/") + lifecycle->freezer().scopeNameForTab(tabA);
                 QString cgroupEventsText;
                 if (!scopeDirA.isEmpty()) {
                     QFile ef(scopeDirA + QStringLiteral("/cgroup.events"));
@@ -7607,6 +7708,7 @@ int main(int argc, char* argv[])
                     && (scrollBeforeFreeze >= 600.0)
                     && frozenInKernel
                     && scopeDirA.endsWith(expectedScopeSuffix)
+                    && QFileInfo(scopeDirA).fileName().startsWith(QStringLiteral("ravel-tab-process-%1-").arg(::getpid()))
                     && eventsFrozen1
                     && readStartOk && readEndOk
                     && (cpuDeltaFrozen == 0);
@@ -7735,7 +7837,7 @@ int main(int argc, char* argv[])
                     bool const ok = slept && dozePid > 1
                         && tabMgr->tabLifecycleState(alwaysAwakeTab) == QStringLiteral("dozing")
                         && !lifecycle->freezer().isPidFrozen(dozePid)
-                        && lifecycle->freezer().cgroupDirForPid(dozePid).endsWith(QStringLiteral("/") + Ravel::CgroupFreezer::expectedScopeName(::getpid(), alwaysAwakeTab))
+                        && !dozeDir.isEmpty() && lifecycle->freezer().cgroupDirForPid(dozePid) == dozeDir
                         && lifecycle->freezer().appliedCpuWeight(alwaysAwakeTab) == Ravel::CgroupFreezer::kDozeCpuWeight;
                     reportStep(
                         QStringLiteral("3b.doze-low-priority"),
@@ -7847,19 +7949,20 @@ int main(int argc, char* argv[])
                 config->setLifecyclePsiDiscard(false);
                 config->flushPendingWrites();
 
-                // ---- Step 4b (RAV-48 review #4): a frozen tab really gives its memory back ----
-                // A tab holding ~160 MB of private memory is hidden, frozen and compressed; its
-                // renderer's RssAnon (/proc/<pid>/status) is read before and after. Done twice: with
-                // the renderer placed in its tab's scope from the start (Ravel now), and placed only
-                // when it sleeps (before this fix), where cgroup v2 leaves the memory charged to the
-                // shell's cgroup so memory.reclaim on the tab's scope can't reach it.
-                struct HeavyResult {
-                    bool ok { false };
-                    qint64 beforeKb { -1 };
-                    qint64 afterKb { -1 };
-                    qint64 scopeBytesBefore { -1 };
-                    QString detail;
-                };
+                // ---- Step 4b (RAV-48 review #4, soak fix): a frozen tab really gives its memory back ----
+                // cgroup v2 charges a page to the cgroup of the process that first touched it and
+                // never moves the charge, so a renderer's memory can only be reclaimed through its
+                // scope if the renderer allocated it there. Every renderer now has a scope of its
+                // own from the moment it starts. For each case below: before sleeping, each of the
+                // tab's renderers must have (almost) all its anonymous memory (RssAnon,
+                // /proc/<pid>/status) charged to its own scope (memory.stat anon); frozen and
+                // compressed, its RssAnon must drop by at least half.
+                //   heavy       a tab holding ~160 MB;
+                //   shared      two same-site tabs sharing one renderer, put to sleep in turn (the
+                //               cloud soak's Wikipedia / GitHub tabs, whose renderer used to move
+                //               between the tabs' scopes and leave its memory behind);
+                //   cross-site  a tab whose cross-site navigation starts a new renderer;
+                //   popup       a window.open() popup tab.
                 auto rssAnonKb = [](QList<qint64> const& pids) -> qint64 {
                     qint64 total = 0;
                     for (qint64 pid : pids) {
@@ -7873,11 +7976,96 @@ int main(int argc, char* argv[])
                     }
                     return total;
                 };
-                auto measureHeavyTab = [&](QString const& url, bool earlyPlacement) -> HeavyResult {
-                    HeavyResult r;
-                    auto& freezer = lifecycle->freezer();
-                    freezer.setEarlyPlacementEnabled(earlyPlacement);
-                    int const tid = tabMgr->createTab(url, true, -1, true);
+                struct MemCase {
+                    QString name;
+                    bool ok { false };
+                    qint64 beforeKb { -1 };
+                    qint64 afterKb { -1 };
+                    qint64 outsideKb { -1 }; // RssAnon not charged to the processes' own scopes
+                    QString detail {};
+                };
+                QList<MemCase> memCases;
+                // Every process of `tabs`, charged where it should be? Per scope the tab's processes
+                // sit in: Σ RssAnon of everything in the scope (a renderer and its media helpers)
+                // minus the scope's anon, summed over the scopes; -1 when a process has no scope.
+                // A renderer starts as ravel-helper-launcher, is moved into a ready scope by writing
+                // its pid to cgroup.procs right after the spawn (direct placement), and only then runs
+                // the real helper, so all it leaves charged to the shell's cgroup (cgroup v2 never
+                // moves charges) is what the launcher touched: about 200-250 KB. The limit: each
+                // directly placed process may hold at most kPlacementLimitKb when placed (the shell
+                // reads it right after the move, an upper bound for what stays outside), and its scope
+                // may leave at most that much outside. Without the launcher a renderer holds 0.9-3 MB
+                // when placed on a fast desktop and 16-21 MB on a slow machine (Linux 6.1, the cloud
+                // builder), so 4b fails without it; a process placed through systemd may leave nothing.
+                constexpr qint64 kPlacementLimitKb = 1024;
+                int directPids = 0;
+                int scopedPids = 0;
+                QStringList placementProblems;
+                auto pidRssAnonKb = [&](qint64 pid) -> qint64 { return rssAnonKb({ pid }); };
+                auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes, qint64& allowedKb) -> qint64 {
+                    QSet<qint64> pids;
+                    for (int tid : tabs) {
+                        for (qint64 pid : lifecycle->tabProcessIds(tid))
+                            pids.insert(pid);
+                    }
+                    if (pids.isEmpty())
+                        return -1;
+                    QSet<pid_t> const placeholders = lifecycle->freezer().placeholderPids();
+                    QMap<QString, QSet<qint64>> byScope;
+                    for (qint64 pid : pids) {
+                        QString const dir = lifecycle->freezer().cgroupDirForPid(static_cast<pid_t>(pid));
+                        if (dir.isEmpty()) {
+                            notes.append(QStringLiteral("pid %1 has no scope").arg(pid));
+                            return -1;
+                        }
+                        byScope[dir].insert(pid);
+                    }
+                    qint64 outside = 0;
+                    allowedKb = 0;
+                    for (auto it = byScope.begin(); it != byScope.end(); ++it) {
+                        QSet<qint64> members = it.value();
+                        QFile procs(it.key() + QStringLiteral("/cgroup.procs"));
+                        if (procs.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : procs.readAll().split('\n')) {
+                                qint64 const p = line.trimmed().toLongLong();
+                                if (p > 1 && !placeholders.contains(static_cast<pid_t>(p)))
+                                    members.insert(p);
+                            }
+                        }
+                        QFile stat(it.key() + QStringLiteral("/memory.stat"));
+                        if (!stat.open(QIODevice::ReadOnly))
+                            return -1;
+                        qint64 const scopeAnon = static_cast<qint64>(Ravel::CgroupFreezer::parseMemoryStat(stat.readAll()).value(QStringLiteral("anon")) / 1024);
+                        qint64 rssSum = 0;
+                        for (qint64 pid : members) {
+                            qint64 const rss = pidRssAnonKb(pid);
+                            if (rss < 0)
+                                continue; // gone since the scope was listed
+                            rssSum += rss;
+                            qint64 const atPlacement = lifecycle->freezer().rssAnonAtPlacementKb(static_cast<pid_t>(pid));
+                            bool const direct = lifecycle->freezer().placedDirectly(static_cast<pid_t>(pid));
+                            notes.append(QStringLiteral("pid %1 RssAnon %2 MB, %3 KB when placed%4")
+                                             .arg(pid)
+                                             .arg(rss / 1024)
+                                             .arg(atPlacement)
+                                             .arg(direct ? QStringLiteral(" (directly)") : QStringLiteral(" (through systemd)")));
+                            ++scopedPids;
+                            if (direct) {
+                                ++directPids;
+                                allowedKb += kPlacementLimitKb;
+                                if (atPlacement > kPlacementLimitKb)
+                                    placementProblems.append(QStringLiteral("pid %1 held %2 KB when placed (limit %3 KB)").arg(pid).arg(atPlacement).arg(kPlacementLimitKb));
+                            }
+                        }
+                        notes.append(QStringLiteral("scope %1: RssAnon %2 MB, charged to it %3 MB")
+                                         .arg(QFileInfo(it.key()).fileName())
+                                         .arg(rssSum / 1024)
+                                         .arg(scopeAnon / 1024));
+                        outside += std::max<qint64>(0, rssSum - scopeAnon);
+                    }
+                    return outside;
+                };
+                auto waitHeavy = [&](int tid) -> Ravel::RavelWebViewItem* {
                     Ravel::RavelWebViewItem* view = nullptr;
                     bool const loaded = pumpUntil([&]() {
                         view = tabMgr->webViewForTab(tid);
@@ -7886,60 +8074,262 @@ int main(int argc, char* argv[])
                     bool const filled = loaded && pumpUntil([&]() {
                         return evalJsSync(view, QStringLiteral("String(window.__heavyReady === true)")) == QStringLiteral("true");
                     }, 20000);
-                    pid_t const mainPid = view ? static_cast<pid_t>(view->webContentPid()) : 0;
-                    bool const placedEarly = mainPid > 1 && freezer.scopeOwnerOfPid(mainPid) == tid;
-                    // Back to Tab B (active since Step 4), so Tab A stays hidden for Step 5.
+                    return filled ? view : nullptr;
+                };
+                // Freezes and compresses `tabs` (hidden), then fills in the case.
+                auto sleepAndMeasure = [&](MemCase& c, QList<int> const& tabs, bool requireBig) {
+                    auto& freezer = lifecycle->freezer();
                     tabMgr->activateTab(tabB);
                     pumpMs(200);
-                    if (!earlyPlacement) {
-                        // The old code put a tab's renderer in its scope only when the tab slept.
-                        freezer.setEarlyPlacementEnabled(true);
-                        pumpUntil([&]() { return freezer.scopeOwnerOfPid(mainPid) == tid; }, 3000);
+                    QSet<qint64> pidSet;
+                    for (int tid : tabs) {
+                        for (qint64 pid : lifecycle->tabProcessIds(tid))
+                            pidSet.insert(pid);
                     }
-                    QList<qint64> const pids = lifecycle->tabProcessIds(tid);
-                    r.beforeKb = rssAnonKb(pids);
-                    QString const scopeDir = freezer.cgroupDirForTab(tid);
-                    {
-                        QFile mf(scopeDir + QStringLiteral("/memory.current"));
-                        if (mf.open(QIODevice::ReadOnly))
-                            r.scopeBytesBefore = mf.readAll().trimmed().toLongLong();
+                    QList<qint64> const pids(pidSet.cbegin(), pidSet.cend());
+                    QStringList notes;
+                    qint64 startupKb = 0;
+                    int const problemsBefore = static_cast<int>(placementProblems.size());
+                    c.outsideKb = chargedOutsideKb(tabs, notes, startupKb);
+                    bool const placedSmall = placementProblems.size() == problemsBefore;
+                    c.beforeKb = rssAnonKb(pids);
+                    bool frozen = true;
+                    for (int tid : tabs) {
+                        tabMgr->setTabSleepLevel(tid, QStringLiteral("freeze"));
+                        lifecycle->sleepTabNow(tid);
                     }
-                    tabMgr->setTabSleepLevel(tid, QStringLiteral("freeze"));
-                    lifecycle->sleepTabNow(tid);
-                    bool const frozen = pumpUntil([&]() { return freezer.isTabScopeFrozen(tid); }, 4000);
-                    // "Sleep now" again once the scope is frozen: freeze + compress (in the background).
-                    lifecycle->sleepTabNow(tid);
-                    bool const compressed = frozen && pumpUntil([&]() {
-                        return lifecycle->sleepRuntime(tid).compressed && freezer.reclaimsInFlight() == 0;
-                    }, 60000);
+                    for (int tid : tabs)
+                        frozen = pumpUntil([&]() { return freezer.isTabScopeFrozen(tid); }, 4000) && frozen;
+                    bool compressed = frozen;
+                    // "Sleep now" again once frozen: freeze + compress (in the background).
+                    for (int tid : tabs) {
+                        lifecycle->sleepTabNow(tid);
+                        compressed = compressed && pumpUntil([&]() {
+                            return lifecycle->sleepRuntime(tid).compressed && freezer.reclaimsInFlight() == 0;
+                        }, 60000);
+                    }
                     pumpMs(300);
-                    r.afterKb = rssAnonKb(pids);
-                    r.ok = filled && frozen && compressed && r.beforeKb > 0 && r.afterKb >= 0
-                        && (earlyPlacement == placedEarly);
-                    r.detail = QStringLiteral("pids=%1 placedEarly=%2 frozen=%3 compressed=%4 scopeMemoryBefore=%5MB")
-                                   .arg(pids.size())
-                                   .arg(placedEarly ? "true" : "false", frozen ? "true" : "false", compressed ? "true" : "false")
-                                   .arg(r.scopeBytesBefore / (1024 * 1024));
+                    c.afterKb = rssAnonKb(pids);
+                    auto dropPct = [&]() {
+                        return c.beforeKb > 0 ? 100.0 * static_cast<double>(c.beforeKb - c.afterKb) / static_cast<double>(c.beforeKb) : 0.0;
+                    };
+                    // memory.reclaim gives up (EAGAIN) after a few passes that make little progress, which
+                    // a busy machine (another run swapping its tabs back in, zram compressing on a loaded
+                    // CPU) can cause once. Ravel compresses a frozen tab again later when it is still big
+                    // (re-compress); do the same here, on the tab's own scopes, at most twice.
+                    int reclaimRetries = 0;
+                    while (frozen && compressed && dropPct() < 50.0 && reclaimRetries < 2) {
+                        ++reclaimRetries;
+                        pumpMs(2000);
+                        for (int tid : tabs)
+                            freezer.startReclaim(tid, static_cast<quint64>(std::max<qint64>(c.beforeKb, 0)) * 1024);
+                        pumpUntil([&]() { return freezer.reclaimsInFlight() == 0; }, 60000);
+                        pumpMs(300);
+                        c.afterKb = rssAnonKb(pids);
+                    }
+                    if (reclaimRetries > 0) {
+                        qint64 swapFreeKb = -1;
+                        QFile meminfo(QStringLiteral("/proc/meminfo"));
+                        if (meminfo.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : meminfo.readAll().split('\n')) {
+                                if (line.startsWith("SwapFree:"))
+                                    swapFreeKb = line.mid(9).trimmed().split(' ').value(0).toLongLong();
+                            }
+                        }
+                        notes.append(QStringLiteral("compressed again %1x after a short reclaim (SwapFree %2 MB)").arg(reclaimRetries).arg(swapFreeKb / 1024));
+                    }
+                    double const drop = dropPct();
+                    qint64 const allowedOutside = startupKb;
+                    c.ok = frozen && compressed && c.beforeKb > 0 && c.afterKb >= 0
+                        && c.outsideKb >= 0 && c.outsideKb <= allowedOutside && placedSmall
+                        && (!requireBig || c.beforeKb >= 150 * 1024) && drop >= 50.0;
+                    c.detail = QStringLiteral("%1: RssAnon %2 MB -> %3 MB (-%4%), %5 KB charged outside the renderers' own scopes (allowed %6 KB); frozen=%7 compressed=%8; %9")
+                                   .arg(c.name)
+                                   .arg(c.beforeKb / 1024)
+                                   .arg(c.afterKb / 1024)
+                                   .arg(QString::number(drop, 'f', 0))
+                                   .arg(c.outsideKb)
+                                   .arg(allowedOutside)
+                                   .arg(frozen ? "true" : "false", compressed ? "true" : "false", notes.join(QStringLiteral("; ")));
+                };
+                QString const plainUrlD = lifecyclePlainUrlD;
+                QString const heavyUrlE = lifecycleHeavyUrlE;
+                QString const heavyUrlF = lifecycleHeavyUrlF;
+
+                // heavy
+                {
+                    MemCase c { QStringLiteral("heavy") };
+                    int const tid = tabMgr->createTab(heavyUrlE, true, -1, true);
+                    if (waitHeavy(tid))
+                        sleepAndMeasure(c, { tid }, /*requireBig=*/true);
+                    else
+                        c.detail = QStringLiteral("heavy: the page never filled");
+                    memCases.append(c);
                     tabMgr->closeTab(tid);
                     pumpMs(150);
-                    return r;
-                };
-                HeavyResult const late = measureHeavyTab(lifecycleHeavyUrlF, /*earlyPlacement=*/false);
-                HeavyResult const early = measureHeavyTab(lifecycleHeavyUrlE, /*earlyPlacement=*/true);
-                auto dropPct = [](HeavyResult const& r) {
-                    return r.beforeKb > 0 ? 100.0 * static_cast<double>(r.beforeKb - r.afterKb) / static_cast<double>(r.beforeKb) : 0.0;
-                };
-                bool const step4bOk = early.ok && late.ok && early.beforeKb >= 150 * 1024 && dropPct(early) >= 50.0;
-                reportStep(
-                    QStringLiteral("4b.frozen-tab-gives-memory-back"),
-                    step4bOk,
-                    QStringLiteral("now: RssAnon %1 MB -> %2 MB (-%3%) [%4]; placed only when asleep (old): RssAnon %5 MB -> %6 MB (-%7%) [%8]")
-                        .arg(early.beforeKb / 1024)
-                        .arg(early.afterKb / 1024)
-                        .arg(QString::number(dropPct(early), 'f', 0), early.detail)
-                        .arg(late.beforeKb / 1024)
-                        .arg(late.afterKb / 1024)
-                        .arg(QString::number(dropPct(late), 'f', 0), late.detail));
+                }
+                // shared
+                {
+                    MemCase c { QStringLiteral("shared") };
+                    int const t1 = tabMgr->createTab(heavyUrlF, true, -1, true);
+                    auto* v1 = waitHeavy(t1);
+                    int const t2 = tabMgr->createTab(heavyUrlF + QStringLiteral("?second"), true, -1, true);
+                    auto* v2 = waitHeavy(t2);
+                    bool const shared = v1 && v2 && v1->webContentPid() == v2->webContentPid();
+                    if (v1 && v2) {
+                        // Take turns: t1 dozes while t2 is shown, then t2 dozes while t1 is shown
+                        // (the old code moved the shared renderer to the awake tab's scope each time).
+                        tabMgr->setTabSleepLevel(t1, QStringLiteral("doze"));
+                        lifecycle->sleepTabNow(t1);
+                        pumpMs(300);
+                        tabMgr->activateTab(t1);
+                        pumpMs(200);
+                        evalJsSync(v1, QStringLiteral("(window.__more = new Uint8Array(96 << 20).fill(7), 'ok')"));
+                        tabMgr->setTabSleepLevel(t2, QStringLiteral("doze"));
+                        lifecycle->sleepTabNow(t2);
+                        pumpMs(300);
+                        sleepAndMeasure(c, { t1, t2 }, /*requireBig=*/true);
+                        c.detail += QStringLiteral("; one renderer for both tabs=%1").arg(shared ? "true" : "false");
+                    } else {
+                        c.detail = QStringLiteral("shared: a page never filled");
+                    }
+                    memCases.append(c);
+                    tabMgr->closeTab(t2);
+                    tabMgr->closeTab(t1);
+                    pumpMs(150);
+                }
+                // cross-site
+                {
+                    MemCase c { QStringLiteral("cross-site") };
+                    int const tid = tabMgr->createTab(plainUrlD, true, -1, true);
+                    Ravel::RavelWebViewItem* view = nullptr;
+                    pumpUntil([&]() {
+                        view = tabMgr->webViewForTab(tid);
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-plain"));
+                    }, 8000);
+                    qint64 const firstPid = view ? view->webContentPid() : 0;
+                    if (view)
+                        view->loadUrl(heavyUrlE + QStringLiteral("?cross-site"));
+                    bool const filled = view && waitHeavy(tid);
+                    qint64 const secondPid = view ? view->webContentPid() : 0;
+                    if (filled)
+                        sleepAndMeasure(c, { tid }, /*requireBig=*/true);
+                    else
+                        c.detail = QStringLiteral("cross-site: the page never filled");
+                    c.detail += QStringLiteral("; new renderer=%1 (%2 -> %3)").arg(firstPid != secondPid ? "true" : "false").arg(firstPid).arg(secondPid);
+                    memCases.append(c);
+                    tabMgr->closeTab(tid);
+                    pumpMs(150);
+                }
+                // popup
+                {
+                    MemCase c { QStringLiteral("popup") };
+                    int const opener = tabMgr->createTab(plainUrlD + QStringLiteral("?opener"), true, -1, true);
+                    Ravel::RavelWebViewItem* openerView = nullptr;
+                    pumpUntil([&]() {
+                        openerView = tabMgr->webViewForTab(opener);
+                        return openerView && openerView->webContentPid() > 1 && !openerView->isLoading();
+                    }, 8000);
+                    QSet<int> before;
+                    for (auto const& t : tabMgr->tabs())
+                        before.insert(t.id);
+                    // Pop-ups need a user gesture: cover the opener with an element whose click
+                    // calls window.open(), then click it (an in-process mouse event on the offscreen
+                    // window, as the other verify steps do).
+                    if (openerView) {
+                        evalJsSync(openerView, QStringLiteral(
+                            "(document.body.innerHTML = '<div id=\"pop\" style=\"position:fixed;inset:0;background:#cde\" "
+                            "onclick=\"window.open(\\'%1?popup\\', \\'_blank\\')\">open</div>', 'ok')").arg(heavyUrlF));
+                        pumpMs(200);
+                        QPointF const c = openerView->mapToScene(QPointF(openerView->width() * 0.5, openerView->height() * 0.5));
+                        QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &press);
+                        QCoreApplication::sendEvent(rootWindow, &release);
+                    }
+                    int popup = -1;
+                    pumpUntil([&]() {
+                        for (auto const& t : tabMgr->tabs()) {
+                            if (!before.contains(t.id))
+                                popup = t.id;
+                        }
+                        return popup >= 0;
+                    }, 5000);
+                    if (popup >= 0 && waitHeavy(popup))
+                        sleepAndMeasure(c, { popup }, /*requireBig=*/true);
+                    else
+                        c.detail = popup >= 0 ? QStringLiteral("popup: the page never filled") : QStringLiteral("popup: window.open opened no tab");
+                    memCases.append(c);
+                    if (popup >= 0)
+                        tabMgr->closeTab(popup);
+                    tabMgr->closeTab(opener);
+                    pumpMs(150);
+                }
+                bool step4bOk = memCases.size() == 4;
+                QStringList memDetails;
+                qint64 totalOutsideKb = 0;
+                for (MemCase const& c : memCases) {
+                    step4bOk = step4bOk && c.ok;
+                    totalOutsideKb += std::max<qint64>(0, c.outsideKb);
+                }
+                // The launcher is installed and not turned off, so it must be in use: a fast renderer
+                // can stay under the 1 MB placement limit without it, so the limit alone isn't proof.
+                bool const launcherExpected = !Ravel::helperLauncherPath().isEmpty() && !qEnvironmentVariableIsSet("RAVEL_NO_HELPER_LAUNCHER");
+                bool const launcherMissing = launcherExpected && !Ravel::helperLauncherActive();
+                step4bOk = step4bOk && !launcherMissing;
+                struct utsname uts {};
+                QString const kernel = ::uname(&uts) == 0 ? QString::fromLocal8Bit(uts.release) : QStringLiteral("unknown");
+                memDetails.append(QStringLiteral("Linux %1: total charged outside the renderers' own scopes: %2 KB across %3 processes (%4 placed directly, helper launcher %5)%6")
+                                      .arg(kernel)
+                                      .arg(totalOutsideKb)
+                                      .arg(scopedPids)
+                                      .arg(directPids)
+                                      .arg(Ravel::helperLauncherActive() ? QStringLiteral("on") : QStringLiteral("off"))
+                                      .arg((placementProblems.isEmpty() ? QString() : QStringLiteral("; too much before placement: ") + placementProblems.join(QStringLiteral(", ")))
+                                          + (launcherMissing ? QStringLiteral("; the helper launcher is installed (%1) but not in use").arg(Ravel::helperLauncherPath()) : QString())));
+                for (MemCase const& c : memCases)
+                    memDetails.append(c.detail);
+                reportStep(QStringLiteral("4b.frozen-tab-gives-memory-back"), step4bOk, memDetails.join(QStringLiteral(" | ")));
+
+                // ---- Step 4g (RAV-48 soak): a big tab frozen half-loaded still unloads on schedule ----
+                // The cloud soak's 1.9 GB Stack Overflow tab froze while still loading and stayed
+                // frozen for the whole hour: "Loading" kept it from unloading, and a frozen page
+                // never finishes loading. Here a ~160 MB page whose image never arrives is frozen
+                // mid-load, then made due to unload ("Unload after 5 min", hidden 6 min): the next
+                // sweep must stop its load and unload it, and its renderer must exit (0 MB).
+                {
+                    QString const stuckUrl = QStringLiteral("http://127.0.0.3:%1/lifecycle-heavy-stuck").arg(verifyLifecycleServerC.port());
+                    int const stuck = tabMgr->createTab(stuckUrl, true, -1, true);
+                    Ravel::RavelWebViewItem* stuckView = nullptr;
+                    bool const filled = pumpUntil([&]() {
+                        stuckView = tabMgr->webViewForTab(stuck);
+                        return stuckView && stuckView->webContentPid() > 1
+                            && evalJsSync(stuckView, QStringLiteral("String(window.__heavyReady === true)"), 500) == QStringLiteral("true");
+                    }, 20000);
+                    bool const stillLoading = filled && stuckView->isLoading();
+                    pid_t const stuckPid = stuckView ? static_cast<pid_t>(stuckView->webContentPid()) : 0;
+                    qint64 const stuckKb = rssAnonKb({ stuckPid });
+                    tabMgr->activateTab(tabB);
+                    pumpMs(150);
+                    tabMgr->setTabSleepLevel(stuck, QStringLiteral("unload"), QStringLiteral("5m"));
+                    bool const frozenLoading = lifecycle->freezeTabNow(stuck)
+                        && pumpUntil([&]() { return lifecycle->freezer().isTabScopeFrozen(stuck); }, 4000)
+                        && stuckView->isLoading();
+                    tabMgr->setTabLastActivatedMsForTesting(stuck, QDateTime::currentMSecsSinceEpoch() - 6LL * 60LL * 1000LL);
+                    lifecycle->runLifecycleSweepNow();
+                    bool const unloaded = pumpUntil([&]() { return tabMgr->isTabUnloaded(stuck); }, 10000);
+                    bool const exited = unloaded && pumpUntil([&]() {
+                        return !QFileInfo::exists(QStringLiteral("/proc/%1").arg(static_cast<qint64>(stuckPid)));
+                    }, 5000);
+                    bool const step4gOk = filled && stillLoading && frozenLoading && stuckKb >= 150 * 1024 && unloaded && exited;
+                    reportStep(QStringLiteral("4g.big-tab-frozen-while-loading-unloads"), step4gOk,
+                        QStringLiteral("RssAnon %1 MB, loading when frozen=%2, unloaded=%3, renderer exited=%4, blockers=%5")
+                            .arg(stuckKb / 1024)
+                            .arg(frozenLoading ? "true" : "false", unloaded ? "true" : "false", exited ? "true" : "false",
+                                Ravel::DiscardBlocker::names(lifecycle->lastDiscardBlockers(stuck)).join(QLatin1Char(','))));
+                    tabMgr->closeTab(stuck);
+                    pumpMs(150);
+                }
 
                 // ---- Step 4c (RAV-48 review #3): chosen files and a POST result keep a tab loaded ----
                 {
@@ -8137,7 +8527,7 @@ int main(int argc, char* argv[])
                     bool const bothFrozen = scoped && writeFreeze(orphanDir, '1') && writeFreeze(childDir, '1')
                         && pumpUntil([&]() { return frozenNow(orphanDir) && frozenNow(childDir); }, 4000);
                     auto ownScopes = [&]() {
-                        return QDir(fz.appSliceDir()).entryList({ QStringLiteral("ravel-tab-%1-*.scope").arg(::getpid()) }, QDir::Dirs | QDir::NoDotAndDotDot);
+                        return QDir(fz.appSliceDir()).entryList({ QStringLiteral("ravel-tab-process-%1-*.scope").arg(::getpid()) }, QDir::Dirs | QDir::NoDotAndDotDot);
                     };
                     QStringList const ownBefore = ownScopes();
 
@@ -8148,7 +8538,7 @@ int main(int argc, char* argv[])
                     // This shell's scopes are never in the list (they may still come and go on their own).
                     bool ownUntouched = !ownBefore.isEmpty() && !ownScopes().isEmpty();
                     for (QString const& name : stopped)
-                        ownUntouched = ownUntouched && !name.startsWith(QStringLiteral("ravel-tab-%1-").arg(::getpid()));
+                        ownUntouched = ownUntouched && !name.startsWith(QStringLiteral("ravel-tab-process-%1-").arg(::getpid()));
 
                     // Clean up the stand-ins: thaw and end this shell's child; its empty scope goes away.
                     writeFreeze(childDir, '0');
@@ -8177,6 +8567,139 @@ int main(int argc, char* argv[])
                 } else {
                     reportStep(QStringLiteral("4e.crashed-shell-scopes-cleaned"), true,
                         QStringLiteral("skipped: no systemd cgroup v2 backend (%1)").arg(lifecycle->freezeBackend()));
+                }
+
+                // ---- Step 4i (RAV-48 soak bug 3): a tab's media helper sleeps with it ----
+                // The soak's media decoding processes (80-100 MB each) stayed in the shell's cgroup,
+                // never frozen or compressed. A page that loads a short generated WAV gets a
+                // MediaServer; it must be in the tab's process set, share its renderer's scope, and
+                // freeze with the tab.
+                {
+                    int const mediaTab = tabMgr->createTab(lifecyclePlainUrlD + QStringLiteral("?media"), true, -1, true);
+                    Ravel::RavelWebViewItem* mediaView = nullptr;
+                    pumpUntil([&]() {
+                        mediaView = tabMgr->webViewForTab(mediaTab);
+                        return mediaView && mediaView->webContentPid() > 1 && !mediaView->isLoading();
+                    }, 8000);
+                    pid_t const rendererPid = mediaView ? static_cast<pid_t>(mediaView->webContentPid()) : 0;
+                    if (mediaView) {
+                        evalJsSync(mediaView, QStringLiteral(
+                            "(() => { const rate = 8000, n = rate * 2; const b = new ArrayBuffer(44 + n * 2); const v = new DataView(b);"
+                            " const w = (o, s) => { for (let i = 0; i < s.length; ++i) v.setUint8(o + i, s.charCodeAt(i)); };"
+                            " w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);"
+                            " v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);"
+                            " v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);"
+                            " for (let i = 0; i < n; ++i) v.setInt16(44 + i * 2, Math.round(Math.sin(i / 8) * 8000), true);"
+                            " const a = document.createElement('audio'); a.preload = 'auto'; a.muted = true;"
+                            " a.src = URL.createObjectURL(new Blob([b], { type: 'audio/wav' })); document.body.appendChild(a); a.load();"
+                            " window.__mediaAudio = a; return 'ok'; })()"));
+                    }
+                    auto mediaHelperOf = [&]() -> pid_t {
+                        for (qint64 pid : lifecycle->tabProcessIds(mediaTab)) {
+                            if (pid != rendererPid && lifecycle->freezer().helperOwner(static_cast<pid_t>(pid)) == rendererPid)
+                                return static_cast<pid_t>(pid);
+                        }
+                        return 0;
+                    };
+                    pid_t helperPid = 0;
+                    pumpUntil([&]() {
+                        helperPid = mediaHelperOf();
+                        return helperPid > 1 && lifecycle->freezer().isPidPlaced(helperPid);
+                    }, 15000);
+                    QString const rendererDir = lifecycle->freezer().cgroupDirForPid(rendererPid);
+                    bool const sameScope = helperPid > 1 && !rendererDir.isEmpty() && lifecycle->freezer().cgroupDirForPid(helperPid) == rendererDir;
+                    QByteArray comm;
+                    {
+                        QFile f(QStringLiteral("/proc/%1/comm").arg(helperPid));
+                        if (helperPid > 1 && f.open(QIODevice::ReadOnly))
+                            comm = f.readAll().trimmed();
+                    }
+                    tabMgr->activateTab(tabB);
+                    pumpMs(150);
+                    tabMgr->setTabSleepLevel(mediaTab, QStringLiteral("freeze"));
+                    bool const frozenTogether = sameScope && lifecycle->freezeTabNow(mediaTab) && pumpUntil([&]() {
+                        return lifecycle->freezer().isPidFrozen(rendererPid) && lifecycle->freezer().isPidFrozen(helperPid);
+                    }, 4000);
+                    bool const step4iOk = helperPid > 1 && sameScope && frozenTogether;
+                    reportStep(QStringLiteral("4i.media-helper-sleeps-with-its-tab"), step4iOk,
+                        QStringLiteral("renderer=%1 mediaHelper=%2 (%3) inTabSet=%4 sameScope=%5 frozenTogether=%6")
+                            .arg(rendererPid)
+                            .arg(helperPid)
+                            .arg(QString::fromUtf8(comm))
+                            .arg(helperPid > 1 ? "true" : "false", sameScope ? "true" : "false", frozenTogether ? "true" : "false"));
+                    tabMgr->closeTab(mediaTab);
+                    pumpMs(150);
+                }
+
+                // ---- Step 4h (RAV-56): open files at 100 tabs ----
+                // Under systemd the soft open-file limit is 1024; the cloud soak ran out at ~25 tabs
+                // and crashed at ~32. The shell raises it to the hard limit at startup. Here 100 tabs
+                // over five sites are opened (each shown once, as a user would), then closed: the
+                // shell's open files per tab are measured, must fit well inside the limit, and must
+                // be given back when the tabs close.
+                {
+                    struct rlimit lim {};
+                    ::getrlimit(RLIMIT_NOFILE, &lim);
+                    quint64 nrOpen = 1048576;
+                    {
+                        QFile f(QStringLiteral("/proc/sys/fs/nr_open"));
+                        if (f.open(QIODevice::ReadOnly))
+                            nrOpen = f.readAll().trimmed().toULongLong();
+                    }
+                    quint64 const soft = Ravel::OpenFileLimit::softLimit();
+                    quint64 const wantSoft = lim.rlim_max == RLIM_INFINITY ? nrOpen : static_cast<quint64>(lim.rlim_max);
+                    bool const limitRaised = soft == 0 || soft >= wantSoft;
+                    QStringList const sites { lifecyclePlainUrl, lifecyclePlainUrlC, lifecyclePlainUrlD, lifecycleSameSiteUrlF, peekPage1Url };
+                    int const fdsBefore = Ravel::OpenFileLimit::openCount();
+                    QList<int> many;
+                    for (int i = 0; i < 100; ++i) {
+                        QString const url = sites.at(i % sites.size()) + QStringLiteral("?tab=%1").arg(i);
+                        many.append(tabMgr->createTab(url, true, -1, true));
+                        pumpMs(60);
+                    }
+                    auto loadedCount = [&]() {
+                        int n = 0;
+                        for (int tid : many) {
+                            auto* v = tabMgr->webViewForTab(tid);
+                            n += (v && v->webContentPid() > 1 && !v->isLoading()) || tabMgr->tabLifecycleState(tid) == QStringLiteral("frozen") ? 1 : 0;
+                        }
+                        return n;
+                    };
+                    pumpUntil([&]() { return loadedCount() == static_cast<int>(many.size()); }, 60000);
+                    int const loaded = loadedCount();
+                    tabMgr->activateTab(tabB);
+                    pumpMs(500);
+                    QSet<qint64> renderers;
+                    for (int tid : many) {
+                        for (qint64 pid : lifecycle->tabProcessIds(tid))
+                            renderers.insert(pid);
+                    }
+                    int const fdsAt100 = Ravel::OpenFileLimit::openCount();
+                    double const perTab = (fdsAt100 - fdsBefore) / 100.0;
+                    for (int tid : many)
+                        tabMgr->closeTab(tid);
+                    int fdsAfter = -1;
+                    // Closed tabs' processes exit and their connections close over the next moments.
+                    pumpUntil([&]() {
+                        fdsAfter = Ravel::OpenFileLimit::openCount();
+                        return fdsAfter <= fdsBefore + 32;
+                    }, 15000);
+                    // Well inside the limit (a quarter of it at most), at most 64 per tab (the
+                    // soak's worst was ~59), and given back once the tabs close.
+                    bool const step4hOk = limitRaised && loaded == 100 && fdsBefore > 0 && fdsAt100 > 0
+                        && (soft == 0 || static_cast<quint64>(fdsAt100) <= soft / 4)
+                        && perTab <= 64.0 && fdsAfter >= 0 && fdsAfter <= fdsBefore + 32;
+                    reportStep(QStringLiteral("4h.open-files-at-100-tabs"), step4hOk,
+                        QStringLiteral("softLimit=%1 hard=%2 raised=%3 tabsLoaded=%4 renderers=%5 shellFds %6 -> %7 at 100 tabs (%8 per tab) -> %9 after closing")
+                            .arg(soft)
+                            .arg(lim.rlim_max == RLIM_INFINITY ? QStringLiteral("unlimited") : QString::number(static_cast<quint64>(lim.rlim_max)))
+                            .arg(limitRaised ? "true" : "false")
+                            .arg(loaded)
+                            .arg(renderers.size())
+                            .arg(fdsBefore)
+                            .arg(fdsAt100)
+                            .arg(QString::number(perTab, 'f', 1))
+                            .arg(fdsAfter));
                 }
 
                 // ---- Step 5: Re-freeze Tab A right before exit + zero QML warnings + ~/.config/ravel untouched ----
@@ -12424,15 +12947,31 @@ Window {
                     && (sleptState == QStringLiteral("frozen") || sleptState == QStringLiteral("discarded")
                         || !sleepRes.value(QStringLiteral("is_loaded")).toBool(true));
 
-                bool const check5Ok = switchedOk && splitOk && sleepOk;
+                // RAV-48 soak bug 8: an Always-awake tab is refused (denied: always_awake) and
+                // stays awake, instead of a "frozen" answer for a tab that never sleeps.
+                int const awakeTab = tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl + QStringLiteral("?always-awake"), false);
+                waitTabReady(awakeTab, QStringLiteral("/agent-app"));
+                tabMgr->setTabSleepLevel(awakeTab, QStringLiteral("always-awake"));
+                QJsonObject const awakeRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                    { QStringLiteral("tab_id"), awakeTab },
+                });
+                auto const* awakeAfter = tabMgr->tabById(awakeTab);
+                bool const awakeOk = awakeRes.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && awakeRes.value(QStringLiteral("reason")).toString() == QStringLiteral("always_awake")
+                    && awakeAfter && awakeAfter->isLoaded && tabMgr->tabLifecycleState(awakeTab) != QStringLiteral("frozen");
+
+                bool const check5Ok = switchedOk && splitOk && sleepOk && awakeOk;
                 reportStep(
                     QStringLiteral("5.split-switch-space-and-sleep-tab"),
                     check5Ok,
-                    QStringLiteral("attentionNotSwitched=%1 splitTab=%2 stayedInSpace=%3 sleepState=%4")
+                    QStringLiteral("attentionNotSwitched=%1 splitTab=%2 stayedInSpace=%3 sleepState=%4 alwaysAwake=%5/%6 state=%7")
                         .arg(switchedOk ? "true" : "false")
                         .arg(splitNewTabId)
                         .arg(tabMgr->activeWorkspaceId() == roSpaceId ? "true" : "false")
-                        .arg(sleptState));
+                        .arg(sleptState)
+                        .arg(awakeRes.value(QStringLiteral("status")).toString(), awakeRes.value(QStringLiteral("reason")).toString(),
+                            tabMgr->tabLifecycleState(awakeTab)));
 
                 // Check 6 (Opus 5.5 security hardening regressions: M1-M4, S1-S3, Quick Nits)
                 QString const sensitiveUrl = baseUrl + QStringLiteral("/agent-sensitive");
