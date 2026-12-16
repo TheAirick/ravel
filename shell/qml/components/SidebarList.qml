@@ -90,23 +90,36 @@ Item {
     }
 
     function activateFromRow(tabId) {
+        sidebarList.openFromRow(tabId, true)
+    }
+
+    function activateStackFromRow(stackId) {
+        sidebarList.openStackFromRow(stackId, true)
+    }
+
+    // focusPage false: the tab opened on the press (RAV-53 item 2); the row asks for the page's
+    // focus on its release instead, so a hover sidebar isn't dismissed under a press that may
+    // still become a drag.
+    function openFromRow(tabId, focusPage) {
         if (!sidebarList.tabManager)
             return
         if (sidebarList.organizerMode)
             sidebarList.tabManager.openTabInSpace(tabId)
         else
             sidebarList.tabManager.activateTab(tabId)
-        sidebarList.focusWebViewRequested()
+        if (focusPage)
+            sidebarList.focusWebViewRequested()
     }
 
-    function activateStackFromRow(stackId) {
+    function openStackFromRow(stackId, focusPage) {
         if (!sidebarList.tabManager)
             return
         if (sidebarList.organizerMode)
             sidebarList.tabManager.openStackInSpace(stackId)
         else
             sidebarList.tabManager.activateStack(stackId)
-        sidebarList.focusWebViewRequested()
+        if (focusPage)
+            sidebarList.focusWebViewRequested()
     }
 
     onDragTargetFolderIdChanged: bumpLayoutRevision()
@@ -1487,9 +1500,10 @@ Item {
                         else
                             activePill.rowInactive(tabDelegate)
                     }
-                    onActivateRequested: function(id) {
-                        sidebarList.activateFromRow(id)
+                    onActivateRequested: function(id, focusPage) {
+                        sidebarList.openFromRow(id, focusPage)
                     }
+                    onFocusPageRequested: sidebarList.focusWebViewRequested()
                     onUnloadRequested: function(id) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.unloadTab(id)
@@ -1695,12 +1709,13 @@ Item {
                         sidebarList.setTileHovered(tileItem, tileGridDelegate.index, isNowHovered)
                     }
                     onTilePressedForHoverCard: sidebarList.rowPressed()
-                    onActivateTabRequested: function(id) {
-                        sidebarList.activateFromRow(id)
+                    onActivateTabRequested: function(id, focusPage) {
+                        sidebarList.openFromRow(id, focusPage)
                     }
-                    onActivateStackRequested: function(sid) {
-                        sidebarList.activateStackFromRow(sid)
+                    onActivateStackRequested: function(sid, focusPage) {
+                        sidebarList.openStackFromRow(sid, focusPage)
                     }
+                    onTileFocusPageRequested: sidebarList.focusWebViewRequested()
                     onOpenStackPopoverRequested: function(sid, sname, anchor) {
                         sidebarList.openStackPopoverRequested(sid, sname, anchor)
                     }

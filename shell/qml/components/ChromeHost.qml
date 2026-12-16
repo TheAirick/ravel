@@ -113,6 +113,27 @@ Item {
     readonly property bool sidebarUrlBarFocused: sidebarItem ? Boolean(sidebarItem.urlBarFocused) : false
     readonly property bool sidebarResizing: sidebarItem ? Boolean(sidebarItem.resizing) : false
     readonly property bool sidebarDragActive: sidebarItem ? Boolean(sidebarItem.dragActive) : false
+    // RAV-53 item 2: a left press is held on the sidebar (rows and tiles open their tab on the
+    // press, and that press may still become a drag). The hover sidebar is not dismissed under it.
+    readonly property bool sidebarPointerHeld: sidebarPressWatch.active
+    // A dismissal asked for while a press was held runs when it is released (unless it became a drag).
+    property bool _peekDismissAfterPress: false
+
+    onSidebarPointerHeldChanged: {
+        if (host.sidebarPointerHeld || !host._peekDismissAfterPress)
+            return
+        host._peekDismissAfterPress = false
+        if (!host.sidebarDragActive)
+            Qt.callLater(host.dismissSidebarPeek)
+    }
+    onSidebarDragActiveChanged: {
+        if (host.sidebarDragActive) {
+            host._peekDismissAfterPress = false
+            return
+        }
+        // A drag from the hover sidebar ended: leave it if the pointer is no longer over it.
+        Qt.callLater(host.scheduleSidebarPeekDismiss)
+    }
     readonly property bool sidebarSiteControlsOpen: sidebarItem && sidebarItem.siteControlsOpen !== undefined
         ? Boolean(sidebarItem.siteControlsOpen)
         : false
@@ -580,6 +601,12 @@ Item {
     function dismissSidebarPeek() {
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
+        // Never under a held press or a drag from the card: hiding it would take the pointer grab
+        // from the row and cancel the drag. A held press gets the dismissal on its release.
+        if (host.sidebarPeeking && (host.sidebarDragActive || host.sidebarPointerHeld)) {
+            host._peekDismissAfterPress = !host.sidebarDragActive
+            return
+        }
         if (!host.sidebarPeeking) {
             if (!host.peekAnimating && !host.pinFromPeekAnimating)
                 host.peekSurfaceVisible = false
@@ -1173,6 +1200,15 @@ Item {
                     radius: Theme.radiusControl
                     borderWidth: Theme.borderWidth
                 }
+            }
+
+            // Passive watch for a held left press on the sidebar (sidebarPointerHeld); it only
+            // takes a passive grab, so rows and tiles keep the press and their drags.
+            PointHandler {
+                id: sidebarPressWatch
+                objectName: "sidebarPressWatch"
+                target: null
+                acceptedButtons: Qt.LeftButton
             }
 
             // Passive pointer hover tracker over the floating peek card (never steals child input)

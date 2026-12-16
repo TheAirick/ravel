@@ -189,15 +189,18 @@ Item {
                 }
             }
 
-            onActivateRequested: function(tid, sid, stacked) {
+            onActivateRequested: function(tid, sid, stacked, focusPage) {
                 if (!gridRoot.tabManager)
                     return
                 if (stacked && sid.length > 0)
                     gridRoot.tabManager.activateStack(sid)
                 else
                     gridRoot.tabManager.activateTab(tid)
-                gridRoot.focusWebViewRequested()
+                // Opened on the press: the page is focused on the release (focusPageRequested).
+                if (focusPage)
+                    gridRoot.focusWebViewRequested()
             }
+            onFocusPageRequested: gridRoot.focusWebViewRequested()
 
             onOpenStackRequested: function(sid, anchor) {
                 gridRoot.openStackPopoverRequested(sid, anchor)

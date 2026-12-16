@@ -47,7 +47,11 @@ Item {
     // replaces the list under the pointer (the Space organizer opens the tab in its Space).
     property bool openOnPress: true
 
-    signal activateRequested(int tabId)
+    // focusPage: also focus the page (and dismiss a hover sidebar). False when the tab opens on
+    // the press (RAV-53 item 2): the page is focused on a release that didn't become a drag
+    // (focusPageRequested), so the hover sidebar stays while the press may still turn into a drag.
+    signal activateRequested(int tabId, bool focusPage)
+    signal focusPageRequested()
     signal unloadRequested(int tabId)
     signal closeRequested(int tabId)
     signal closeStackRequested(string stackId)
@@ -375,10 +379,12 @@ Item {
         property bool dragging: false
         // RAV-53 item 2 (Q3): the press already opened the tab, so the release does nothing more.
         property bool openedOnPress: false
+        property bool focusOnRelease: false
 
         onPressed: function(mouse) {
             tabRow.pressedForHoverCard()
             openedOnPress = false
+            focusOnRelease = false
             if (mouse.button !== Qt.LeftButton)
                 return
             pressX = mouse.x
@@ -397,7 +403,8 @@ Item {
                 }
             } else {
                 openedOnPress = true
-                tabRow.activateRequested(tabRow.tabId)
+                focusOnRelease = true
+                tabRow.activateRequested(tabRow.tabId, false)
             }
         }
 
@@ -427,6 +434,7 @@ Item {
             if (dragging) {
                 dragging = false
                 openedOnPress = false
+                focusOnRelease = false
                 var gEnd = tabRow.mapToGlobal(mouse.x, mouse.y)
                 tabRow.dragEnded(gEnd.x, gEnd.y)
                 return
@@ -441,6 +449,10 @@ Item {
             } else if (mouse.button === Qt.LeftButton) {
                 if (openedOnPress) {
                     openedOnPress = false
+                    if (focusOnRelease) {
+                        focusOnRelease = false
+                        tabRow.focusPageRequested()
+                    }
                     return
                 }
                 // Releasing outside the row cancels the click (the visual press springs back).
@@ -453,13 +465,14 @@ Item {
                     else if (tabRow.tabManager)
                         tabRow.tabManager.activateStack(tabRow.stackId)
                 } else {
-                    tabRow.activateRequested(tabRow.tabId)
+                    tabRow.activateRequested(tabRow.tabId, true)
                 }
             }
         }
 
         onCanceled: {
             openedOnPress = false
+            focusOnRelease = false
             if (dragging) {
                 dragging = false
                 tabRow.dragEnded(-1, -1)

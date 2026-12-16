@@ -55,8 +55,11 @@ Item {
     property bool openOnPress: true
     property int entranceDelayMs: 0
 
-    signal activateRequested(int tabId)
-    signal activateStackRequested(string stackId)
+    // focusPage false: opened on the press (RAV-53 item 2); focusPageRequested follows on a
+    // release that didn't become a drag, so a hover sidebar stays while the press may still drag.
+    signal activateRequested(int tabId, bool focusPage)
+    signal activateStackRequested(string stackId, bool focusPage)
+    signal focusPageRequested()
     signal openStackRequested(string stackId, string stackName, Item anchorTile)
     signal closeStackRequested()
     signal closeTabRequested(int tabId)
@@ -187,9 +190,9 @@ Item {
                 else if (tile.isActive)
                     tile.openStackRequested(tile.stackId, tile.stackName, tile)
                 else
-                    tile.activateStackRequested(tile.stackId)
+                    tile.activateStackRequested(tile.stackId, true)
             } else {
-                tile.activateRequested(tile.tabId)
+                tile.activateRequested(tile.tabId, true)
             }
             event.accepted = true
         }
@@ -400,11 +403,11 @@ Item {
                 if (tile.isStack) {
                     if (!tile.stackOpen && !tile.isActive) {
                         openedOnPress = true
-                        tile.activateStackRequested(tile.stackId)
+                        tile.activateStackRequested(tile.stackId, false)
                     }
                 } else {
                     openedOnPress = true
-                    tile.activateRequested(tile.tabId)
+                    tile.activateRequested(tile.tabId, false)
                 }
             }
 
@@ -479,6 +482,7 @@ Item {
                     return
                 if (openedOnPress) {
                     openedOnPress = false
+                    tile.focusPageRequested()
                     return
                 }
                 // Releasing outside the tile cancels the click (the visual press springs back).
@@ -487,16 +491,16 @@ Item {
 
                 if (tile.isSplit) {
                     var lIdx = tile.paneIndexAtX(mouse.x)
-                    tile.activateRequested(Number(tile.splitPanes[lIdx].tabId))
+                    tile.activateRequested(Number(tile.splitPanes[lIdx].tabId), true)
                 } else if (tile.isStack) {
                     if (tile.stackOpen)
                         tile.closeStackRequested()
                     else if (tile.isActive)
                         tile.openStackRequested(tile.stackId, tile.stackName, tile)
                     else
-                        tile.activateStackRequested(tile.stackId)
+                        tile.activateStackRequested(tile.stackId, true)
                 } else {
-                    tile.activateRequested(tile.tabId)
+                    tile.activateRequested(tile.tabId, true)
                 }
             }
 

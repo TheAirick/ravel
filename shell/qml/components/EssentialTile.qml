@@ -37,7 +37,10 @@ Item {
     property bool isBeingDragged: false
     property bool pointerOverPopover: false
 
-    signal activateRequested(int tabId, string stackId, bool isStack)
+    // focusPage false: opened on the press (RAV-53 item 2); focusPageRequested follows on a
+    // release that didn't become a drag, so a hover sidebar stays while the press may still drag.
+    signal activateRequested(int tabId, string stackId, bool isStack, bool focusPage)
+    signal focusPageRequested()
     signal openStackRequested(string stackId, Item anchorTile)
     signal closeStackRequested()
     signal contextMenuRequested(real localX, real localY, Item anchorTile)
@@ -141,7 +144,7 @@ Item {
             tile.openStackRequested(tile.stackId, tile)
             event.accepted = true
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            tile.activateRequested(tile.tabId, tile.stackId, tile.isStack)
+            tile.activateRequested(tile.tabId, tile.stackId, tile.isStack, true)
             event.accepted = true
         }
     }
@@ -245,10 +248,10 @@ Item {
                 return
             if (!tile.isStack) {
                 openedOnPress = true
-                tile.activateRequested(tile.tabId, "", false)
+                tile.activateRequested(tile.tabId, "", false, false)
             } else if (!tile.stackOpen && !tile.isActive) {
                 openedOnPress = true
-                tile.activateRequested(tile.tabId, tile.stackId, true)
+                tile.activateRequested(tile.tabId, tile.stackId, true, false)
             }
         }
 
@@ -282,6 +285,7 @@ Item {
                 return
             if (openedOnPress) {
                 openedOnPress = false
+                tile.focusPageRequested()
                 return
             }
             // Releasing outside the tile cancels the click (the visual press springs back).
@@ -294,13 +298,13 @@ Item {
             // - S1 (Active stack) -> open StackPopover (S3)
             // - S3 (Open) -> close StackPopover
             if (!tile.isStack) {
-                tile.activateRequested(tile.tabId, "", false)
+                tile.activateRequested(tile.tabId, "", false, true)
             } else if (tile.stackOpen) {
                 tile.closeStackRequested()
             } else if (tile.isActive) {
                 tile.openStackRequested(tile.stackId, tile)
             } else {
-                tile.activateRequested(tile.tabId, tile.stackId, true)
+                tile.activateRequested(tile.tabId, tile.stackId, true, true)
             }
         }
 
