@@ -156,7 +156,15 @@ Ravel follows upstream Ladybird `master` (Ladybird has no releases). One command
 scripts/ladybird-nightly.sh                          # newest master, on top of HEAD
 scripts/ladybird-nightly.sh --rev <commit> --highlights notes.txt
 scripts/ladybird-nightly.sh --dry-run                # pin + patch-queue check only, no cloud
+scripts/ladybird-nightly.sh --own-vm                 # on a throwaway Spot VM of its own (no lock)
 ```
+
+`--own-vm` does the engine compile and both full cloud tests on a GCP Spot VM created for the run
+(`scripts/lib/spot-vm.sh`: t2d-standard-16 in us-west1 by default, ephemeral SSH key in a temp
+directory, `--instance-termination-action=DELETE`, `--max-run-duration` 135m, label
+`ravel-nightly=1`, deleted when the run ends, then a check that no labelled instance is left). It
+doesn't take the shared lock or wait in its queue, and the report gives the VM's minutes and
+estimated cost. `scripts/cloud-test.sh --host U@H --key FILE --no-lock` is how it tests there.
 
 It resolves the commit, updates `pins/ladybird.json` (`scripts/update-ladybird-pin.sh`: rev, version,
 date, `src_hash`, `cargo_deps_hash`), checks the patch queue, builds `.#ladybird-engine`, `.#ravel`
