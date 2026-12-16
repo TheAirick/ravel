@@ -22,6 +22,7 @@
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
+#include "engine/EngineCompat.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/EmbeddedMetadata.h"
 #include "engine/GlassBridge.h"
@@ -2119,7 +2120,7 @@ int main(int argc, char* argv[])
             printPresentationGpuDebug();
         if (!qtDmaBufEnabled && !waylandDmaBufSupported) {
             // Off Wayland / offscreen / missing protocols: ask Compositor for CPU-shared backing stores.
-            webApp->notify_compositor_gpu_presentation_unavailable();
+            Ravel::EngineCompat::notifyGpuPresentationUnavailable(*webApp);
         }
 
         // Ensure SIGTERM / SIGINT unwind cleanly through Qt and Ladybird ProcessManager

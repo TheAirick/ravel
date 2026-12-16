@@ -167,6 +167,60 @@ builder. It builds through `scripts/cloud-build.sh`, runs at nice 10, keeps 10 G
 free for other workers, and fits the soak inside the VM's 4-hour run time. Ctrl-C ends the soak.
 Results and the method are in `docs/investigations/rav-48-cloud-soak.md`.
 
+### Nightly Ladybird updates: `scripts/ladybird-nightly.sh`
+
+Ravel follows upstream Ladybird `master` (Ladybird has no releases). One command does a whole bump:
+
+```sh
+scripts/ladybird-nightly.sh                          # newest master, on top of HEAD
+scripts/ladybird-nightly.sh --rev <commit> --highlights notes.txt
+scripts/ladybird-nightly.sh --dry-run                # pin + patch-queue check only, no cloud
+scripts/ladybird-nightly.sh --own-vm                 # on a throwaway Spot VM of its own (no lock)
+```
+
+`--own-vm` does the engine compile and both full cloud tests on a GCP Spot VM created for the run
+(`scripts/lib/spot-vm.sh`: t2d-standard-16 in us-west1 by default, t2d-standard-8 when the
+project's 32-CPU quota can't fit 16 more beside runic-builder, ephemeral SSH key in a temp
+directory, `--instance-termination-action=DELETE`, `--max-run-duration` 135m, label
+`ravel-nightly=1`, deleted when the run ends, then a check that no labelled instance is left). It
+doesn't take the shared lock or wait in its queue, and the report gives the VM's minutes and
+estimated cost. `scripts/cloud-test.sh --host U@H --key FILE --no-lock` is how it tests there.
+
+It resolves the commit, updates `pins/ladybird.json` (`scripts/update-ladybird-pin.sh`: rev, version,
+date, `src_hash`, `cargo_deps_hash`), checks the patch queue, builds `.#ladybird-engine`, `.#ravel`
+and `.#ravel-tests` with `scripts/cloud-build.sh` (GC-rooted on the builder and under
+`~/.cache/ravel/gc-roots/ladybird-nightly-<date>-*`), runs the full `scripts/cloud-test.sh` on the
+new pin and on the current one, runs `scripts/ladybird-smoke.sh` (real sites, the deep-DOM pages,
+the RAV-57 hostile pages when `scripts/chaos/` exists) on both builds, and writes a report
+(`docs/investigations/ladybird-nightly/<date>.md` and `.json`) plus the release-notes fragment
+`changes/unreleased/ladybird-<date>.md` (`kind: engine`, 3 to 6 plain-English highlights credited
+to the Ladybird team; pass them with `--highlights`). Work happens in a scratch worktree; your
+checkout is not touched. On `pass` it commits the bump on `ladybird-nightly/<date>` (message
+`RAV-59: …`). It never pushes or merges; Bird merges a passing bump into `main` without a review,
+and a reviewer looks only when a run fails.
+
+The last line of output is the verdict, for automation:
+`ladybird-nightly: verdict=<v> exit=<n> branch=<b> report=<path>`
+
+| Exit | Verdict | Meaning | What to do |
+| --- | --- | --- | --- |
+| 0 | `pass` (or `up-to-date`) | Builds, and everything that passed on the current pin still passes | Merge `ladybird-nightly/<date>` |
+| 10 | `build-broke` | The engine or the shell doesn't build (often a LibWebView API change), or a patch no longer applies and its bug is still there | Fix the shell side or rebase the patch in small `RAV-59:` commits, then run again |
+| 11 | `tests-regressed` | It builds, but a check that passed on the current pin fails now (cloud test, smoke, or a kept patch's test) | Read the report's "Broke" line; reduce the case and draft an upstream report |
+| 12 | `infra-error` | Network, Nix, the cloud builder, a held lock, or the branch already exists | Try again later; nothing about the engine is known |
+
+Patch queue (`pins/ladybird-patches/`, rules in its `README.md`): temporary engine fixes for
+crashes, security problems or bugs that break real sites badly, each small, each with an upstream
+issue (Bird files it; Ladybird takes bug reports but not pull requests from non-maintainers), a
+regression test and a drop condition. `flake.nix` applies them in name order. On every bump a
+patch that no longer applies, or that upstream already contains, is left out and its regression
+test is run on the engine built without it: if it passes the patch is dropped automatically; if it
+still fails the run stops with `build-broke`.
+
+Offline tests (no cloud): `python3 tests/ladybird-nightly/test_ladybird_nightly.py` (verdicts,
+exit codes, keep/drop/stop, report) and `tests/ladybird-nightly/patch-queue-e2e.sh` (the queue end
+to end with fake patches).
+
 ## 6. Release Notes (`CHANGELOG.md`)
 
 `CHANGELOG.md` is Ravel's running list of builds, newest first, written for everyone: one bold

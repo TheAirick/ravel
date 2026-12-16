@@ -25,6 +25,10 @@ Item {
     property int intraDragPaneIndex: -1
     property int intraDragTargetIndex: -1
     property real intraDragOffsetX: 0.0
+    // RAV-53 item 2: a pane is held down with the left button and hasn't become a drag. The whole
+    // capsule presses on the spring; the pane still opens on release (Q3: "inside a split, wait
+    // for release").
+    property bool panePressed: false
 
     signal activatePaneRequested(int tabId)
     signal unloadPaneRequested(int tabId)
@@ -60,6 +64,12 @@ Item {
     }
 
     onRowHoveredChanged: splitRow.hoverStateChanged(rowHovered)
+
+    PressSpring {
+        target: splitRow
+        pressed: splitRow.panePressed
+        pressedScale: Motion.pressScaleRow
+    }
     Component.onDestruction: {
         if (rowHovered)
             splitRow.hoverStateChanged(false)
@@ -239,7 +249,9 @@ Item {
                         ? Theme.withA(Theme.workspaceAccent, 0.22)
                         : (paneActive
                             ? Theme.splitActivePaneFill
-                            : (pillHovered ? Theme.inkA(0.10) : Theme.inkA(0.06)))
+                            : ((pillMouse.pressed && splitRow.panePressed)
+                                ? Theme.inkA(0.13)
+                                : (pillHovered ? Theme.inkA(0.10) : Theme.inkA(0.06))))
                     border.width: (isIntraSwapTarget || isIntraDragged) ? 1.5 : (paneActive ? 1 : 0)
                     border.color: isIntraSwapTarget
                         ? Theme.withA(Theme.workspaceAccent, 0.85)
@@ -288,6 +300,12 @@ Item {
                             pressY = mouse.y
                             pressCapsuleX = miniPill.mapToItem(capsule, mouse.x, mouse.y).x
                             dragMode = "none"
+                            splitRow.panePressed = true
+                        }
+                        // A press that becomes a drag (swap or move) springs back at once.
+                        onDragModeChanged: {
+                            if (dragMode !== "none")
+                                splitRow.panePressed = false
                         }
 
                         onPositionChanged: function(mouse) {
@@ -347,6 +365,7 @@ Item {
                         }
 
                         onReleased: function(mouse) {
+                            splitRow.panePressed = false
                             if (dragMode === "intraSwap") {
                                 var fromIdx = splitRow.intraDragPaneIndex
                                 var toIdx = splitRow.intraDragTargetIndex
@@ -374,11 +393,15 @@ Item {
                                     pt.y,
                                     splitRow)
                             } else if (mouse.button === Qt.LeftButton) {
+                                // Releasing outside the pane cancels the click, as on rows and tiles.
+                                if (mouse.x < 0 || mouse.y < 0 || mouse.x > width || mouse.y > height)
+                                    return
                                 splitRow.activatePaneRequested(miniPill.paneTabId)
                             }
                         }
 
                         onCanceled: {
+                            splitRow.panePressed = false
                             if (dragMode === "intraSwap") {
                                 dragMode = "none"
                                 resetIntraSwap()

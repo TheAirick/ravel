@@ -37,7 +37,11 @@ Item {
     property bool isBeingDragged: false
     property bool pointerOverPopover: false
 
-    signal activateRequested(int tabId, string stackId, bool isStack)
+    // focusPage false: opened on the press (RAV-53 item 2); focusPageRequested follows on a
+    // release that didn't become a drag, so a hover sidebar stays while the press may still drag.
+    signal activateRequested(int tabId, string stackId, bool isStack, bool focusPage)
+    signal focusPageRequested()
+    signal pressHeldChanged(bool held)
     signal openStackRequested(string stackId, Item anchorTile)
     signal closeStackRequested()
     signal contextMenuRequested(real localX, real localY, Item anchorTile)
@@ -55,14 +59,20 @@ Item {
 
     activeFocusOnTab: true
     opacity: isBeingDragged ? 0.35 : 1.0
-    scale: tileMouse.pressed ? Motion.pressScaleControl : 1.0
 
-    Behavior on scale {
-        ScaleAnimator {
-            duration: tileMouse.pressed ? Motion.pressDown : Motion.pressUp
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeOutCurve
-        }
+    // RAV-53 item 2: held down with the left button, not dragging.
+    readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
+
+    onPressVisualChanged: tile.pressHeldChanged(pressVisual)
+    Component.onDestruction: {
+        if (pressVisual)
+            tile.pressHeldChanged(false)
+    }
+
+    PressSpring {
+        target: tile
+        pressed: tile.pressVisual
+        pressedScale: Motion.pressScaleControl
     }
 
     onDropTargetActiveChanged: {
@@ -141,7 +151,7 @@ Item {
             tile.openStackRequested(tile.stackId, tile)
             event.accepted = true
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            tile.activateRequested(tile.tabId, tile.stackId, tile.isStack)
+            tile.activateRequested(tile.tabId, tile.stackId, tile.isStack, true)
             event.accepted = true
         }
     }
@@ -194,7 +204,7 @@ Item {
         active: tile.isActive
         glowEnabled: RavelConfig.essentialGlow !== "none"
         hovered: tile.isHovered
-        pressed: tileMouse.pressed
+        pressed: tile.pressVisual
         stackOpen: tile.stackOpen
         fillA: tile.fillA
         fillB: tile.fillB
@@ -229,13 +239,27 @@ Item {
         property real pressLocalX: 0
         property real pressLocalY: 0
         property bool dragging: false
+        property bool openedOnPress: false
 
         onPressed: function(mouse) {
+            openedOnPress = false
             if (mouse.button !== Qt.LeftButton)
                 return
             pressLocalX = mouse.x
             pressLocalY = mouse.y
             dragging = false
+            // RAV-53 item 2 (Q3): a plain press opens the Essential now (an inactive stack opens
+            // its last-used tab); it stays open if the press becomes a drag. An active or open
+            // stack's picker and modifier clicks act on release, as before.
+            if (mouse.modifiers !== Qt.NoModifier)
+                return
+            if (!tile.isStack) {
+                openedOnPress = true
+                tile.activateRequested(tile.tabId, "", false, false)
+            } else if (!tile.stackOpen && !tile.isActive) {
+                openedOnPress = true
+                tile.activateRequested(tile.tabId, tile.stackId, true, false)
+            }
         }
 
         onPositionChanged: function(mouse) {
@@ -255,6 +279,7 @@ Item {
         onReleased: function(mouse) {
             if (dragging) {
                 dragging = false
+                openedOnPress = false
                 var gEnd = tile.mapToGlobal(mouse.x, mouse.y)
                 tile.dragEnded(gEnd.x, gEnd.y)
                 return
@@ -265,6 +290,14 @@ Item {
             }
             if (mouse.button !== Qt.LeftButton)
                 return
+            if (openedOnPress) {
+                openedOnPress = false
+                tile.focusPageRequested()
+                return
+            }
+            // Releasing outside the tile cancels the click (the visual press springs back).
+            if (mouse.x < 0 || mouse.y < 0 || mouse.x > width || mouse.y > height)
+                return
 
             // §3.1 State machine on click:
             // - Plain Essential -> activate tab
@@ -272,17 +305,18 @@ Item {
             // - S1 (Active stack) -> open StackPopover (S3)
             // - S3 (Open) -> close StackPopover
             if (!tile.isStack) {
-                tile.activateRequested(tile.tabId, "", false)
+                tile.activateRequested(tile.tabId, "", false, true)
             } else if (tile.stackOpen) {
                 tile.closeStackRequested()
             } else if (tile.isActive) {
                 tile.openStackRequested(tile.stackId, tile)
             } else {
-                tile.activateRequested(tile.tabId, tile.stackId, true)
+                tile.activateRequested(tile.tabId, tile.stackId, true, true)
             }
         }
 
         onCanceled: {
+            openedOnPress = false
             if (dragging) {
                 dragging = false
                 tile.dragEnded(-1, -1)
