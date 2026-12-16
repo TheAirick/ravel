@@ -17,7 +17,8 @@ Column {
         { key: "ladybird", name: "Ladybird", license: "BSD 2-Clause", what: qsTr("Web engine") },
         { key: "qt", name: "Qt", license: "LGPL-3.0", what: qsTr("Interface toolkit") },
         { key: "inter", name: "Inter", license: "SIL OFL 1.1", what: qsTr("Interface typeface") },
-        { key: "lucide", name: "Lucide", license: "ISC", what: qsTr("Icons") }
+        { key: "lucide", name: "Lucide", license: "ISC", what: qsTr("Icons") },
+        { key: "tomlplusplus", name: "toml++", license: "MIT", what: qsTr("Settings file reader") }
     ]
 
     width: parent ? parent.width : 0

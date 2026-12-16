@@ -109,7 +109,12 @@ inline QString formatTomlString(QString const& value)
             out.append(QStringLiteral("\\t"));
             break;
         default:
-            out.append(ch);
+            // Any other control character is invalid raw in a TOML string (RAV-57: the shell now
+            // reads config.toml with a real parser, which refuses them).
+            if (ch.unicode() < 0x20 || ch.unicode() == 0x7f)
+                out.append(QStringLiteral("\\u%1").arg(static_cast<uint>(ch.unicode()), 4, 16, QLatin1Char('0')));
+            else
+                out.append(ch);
             break;
         }
     }

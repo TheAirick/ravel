@@ -60,6 +60,9 @@ struct ArchivedTabEntry {
     QString workspaceId;
     qint64 archivedAtMs { 0 };
     int originalTodayOrder { 0 };
+    // RAV-57: archived from a Sandboxed Space. Kept with the entry (and in session.json) so it
+    // stays hidden from palette.sock even if its Space later goes away or changes.
+    bool sandboxed { false };
 };
 
 struct TabGroupEntry {

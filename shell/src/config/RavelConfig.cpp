@@ -4,6 +4,7 @@
 
 #include "config/SafeFileRead.h"
 #include "config/TomlLite.h"
+#include "config/TomlReader.h"
 #include "engine/GlassBridge.h"
 
 #include <AK/StringView.h>
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -37,165 +39,107 @@ constexpr qint64 kMaxConfigFileBytes = 1024 * 1024;
 constexpr qint64 kMaxThemeFileBytes = 256 * 1024;
 constexpr int kMaxThemeIncludeDepth = 4;
 
-bool parse_quoted_toml_string(QString const& raw, QString& out)
-{
-    QString const trimmed = raw.trimmed();
-    if (trimmed.size() >= 2 && trimmed.startsWith(QLatin1Char('"')) && trimmed.endsWith(QLatin1Char('"'))) {
-        QString result;
-        result.reserve(trimmed.size() - 2);
-        bool escaped = false;
-        for (qsizetype i = 1; i + 1 < trimmed.size(); ++i) {
-            QChar const ch = trimmed.at(i);
-            if (escaped) {
-                switch (ch.unicode()) {
-                case 'n':
-                    result.append(QLatin1Char('\n'));
-                    break;
-                case 't':
-                    result.append(QLatin1Char('\t'));
-                    break;
-                case 'r':
-                    result.append(QLatin1Char('\r'));
-                    break;
-                case '\\':
-                    result.append(QLatin1Char('\\'));
-                    break;
-                case '"':
-                    result.append(QLatin1Char('"'));
-                    break;
-                default:
-                    result.append(ch);
-                    break;
-                }
-                escaped = false;
-            } else if (ch == QLatin1Char('\\')) {
-                escaped = true;
-            } else if (ch == QLatin1Char('"')) {
-                return false;
-            } else {
-                result.append(ch);
-            }
-        }
-        if (escaped)
-            return false;
-        out = result;
-        return true;
-    }
-    if (trimmed.size() >= 2 && trimmed.startsWith(QLatin1Char('\'')) && trimmed.endsWith(QLatin1Char('\''))) {
-        QString const inner = trimmed.mid(1, trimmed.size() - 2);
-        if (inner.contains(QLatin1Char('\'')))
-            return false;
-        out = inner;
-        return true;
-    }
-    return false;
-}
+// The top-level sections of config.toml, in the same order as Rust's KNOWN_SECTION_FIELDS
+// (crates/ravel-ipc/src/config.rs). Only these are walked into: a section missing here is skipped
+// as unknown. ravel-config-parity-tests checks this list against Rust's
+// (tests/fixtures/config-parity/known-sections.json).
+QStringList const kKnownConfigSections = {
+    QStringLiteral("chrome"),
+    QStringLiteral("zero_chrome"),
+    QStringLiteral("sidebar"),
+    QStringLiteral("window"),
+    QStringLiteral("theme"),
+    QStringLiteral("appearance"),
+    QStringLiteral("search"),
+    QStringLiteral("tabs"),
+    QStringLiteral("lifecycle"),
+    QStringLiteral("palette"),
+    QStringLiteral("actions"),
+    QStringLiteral("credentials"),
+    QStringLiteral("motion"),
+    QStringLiteral("media"),
+    QStringLiteral("peek"),
+    QStringLiteral("fallback"),
+    QStringLiteral("keys"),
+    QStringLiteral("boosts"),
+    QStringLiteral("vim"),
+    QStringLiteral("reader"),
+    QStringLiteral("workspaces"),
+    QStringLiteral("rules"),
+    QStringLiteral("automation"),
+};
 
-QString unquote_toml_string(QString const& raw)
-{
-    QString parsed;
-    if (parse_quoted_toml_string(raw, parsed))
-        return parsed;
-    return raw.trimmed();
-}
+// RAV-48 tab-kind sleep tables under [lifecycle].
+QStringList const kLifecycleKindTables = {
+    QStringLiteral("essentials"),
+    QStringLiteral("pinned"),
+    QStringLiteral("today"),
+};
 
-bool parse_toml_string_array(QString const& raw, QStringList& out)
+// RAV-57 C1/M2: typed accessors over the real TOML tree (config/TomlReader). Each one refuses a
+// value of the wrong TOML type, as serde does for the Rust loader, so `enabled = "true"` or a table
+// where a string belongs fails the file on both sides.
+bool parse_quoted_toml_string(Toml::Value const& value, QString& out)
 {
-    QString const trimmed = raw.trimmed();
-    if (!trimmed.startsWith(QLatin1Char('[')) || !trimmed.endsWith(QLatin1Char(']')))
+    if (!value.isString())
         return false;
-
-    QString const inner = trimmed.mid(1, trimmed.size() - 2).trimmed();
-    out.clear();
-    if (inner.isEmpty())
-        return true;
-
-    qsizetype i = 0;
-    qsizetype const n = inner.size();
-    while (i < n) {
-        while (i < n && inner.at(i).isSpace())
-            ++i;
-        if (i >= n)
-            break;
-
-        QChar const quote = inner.at(i);
-        if (quote != QLatin1Char('"') && quote != QLatin1Char('\''))
-            return false;
-
-        qsizetype const start = i;
-        ++i;
-        bool escaped = false;
-        bool closed = false;
-        while (i < n) {
-            QChar const ch = inner.at(i);
-            if (quote == QLatin1Char('"') && escaped) {
-                escaped = false;
-                ++i;
-                continue;
-            }
-            if (quote == QLatin1Char('"') && ch == QLatin1Char('\\')) {
-                escaped = true;
-                ++i;
-                continue;
-            }
-            if (ch == quote) {
-                closed = true;
-                ++i;
-                break;
-            }
-            ++i;
-        }
-        if (!closed)
-            return false;
-
-        QString elem;
-        if (!parse_quoted_toml_string(inner.mid(start, i - start), elem))
-            return false;
-        out.append(elem);
-
-        while (i < n && inner.at(i).isSpace())
-            ++i;
-        if (i < n) {
-            if (inner.at(i) != QLatin1Char(','))
-                return false;
-            ++i;
-        }
-    }
+    out = value.string;
     return true;
 }
 
-bool parse_toml_bool(QString const& raw, bool& out)
+// The string itself, or a display form of a non-string (for error messages, and for enum checks a
+// non-string can never pass).
+QString unquote_toml_string(Toml::Value const& value)
 {
-    QString const trimmed = raw.trimmed();
-    if (trimmed == QStringLiteral("true")) {
-        out = true;
-        return true;
-    }
-    if (trimmed == QStringLiteral("false")) {
-        out = false;
-        return true;
-    }
-    return false;
+    if (value.isString())
+        return value.string;
+    return QStringLiteral("<%1 %2>").arg(value.typeName(), value.display());
 }
 
-bool parse_toml_int(QString const& raw, int& out)
+bool parse_toml_string_array(Toml::Value const& value, QStringList& out)
 {
-    bool ok = false;
-    int const parsed = raw.trimmed().toInt(&ok);
-    if (ok)
-        out = parsed;
-    return ok;
+    if (!value.isArray())
+        return false;
+    QStringList result;
+    result.reserve(value.items.size());
+    for (Toml::Value const& item : value.items) {
+        if (!item.isString())
+            return false;
+        result.append(item.string);
+    }
+    out = result;
+    return true;
 }
 
-bool parse_toml_double(QString const& raw, double& out)
+bool parse_toml_bool(Toml::Value const& value, bool& out)
 {
-    bool ok = false;
-    double const parsed = raw.trimmed().toDouble(&ok);
-    if (ok && std::isfinite(parsed)) {
-        out = parsed;
+    if (value.type != Toml::Value::Type::Boolean)
+        return false;
+    out = value.boolean;
+    return true;
+}
+
+bool parse_toml_int(Toml::Value const& value, int& out)
+{
+    if (value.type != Toml::Value::Type::Integer)
+        return false;
+    if (value.integer < std::numeric_limits<int>::min() || value.integer > std::numeric_limits<int>::max())
+        return false;
+    out = static_cast<int>(value.integer);
+    return true;
+}
+
+bool parse_toml_double(Toml::Value const& value, double& out)
+{
+    // serde reads a TOML integer into an f64 too (`line_height = 2`).
+    if (value.type == Toml::Value::Type::Integer) {
+        out = static_cast<double>(value.integer);
         return true;
     }
-    return false;
+    if (value.type != Toml::Value::Type::Float || !std::isfinite(value.floating))
+        return false;
+    out = value.floating;
+    return true;
 }
 
 bool is_valid_hex_rgb(QString const& value)
@@ -211,80 +155,45 @@ bool is_valid_hex_rgb(QString const& value)
     return true;
 }
 
-bool parse_simple_toml(
-    QString const& content,
-    std::function<void(QString const&, QString const&, QString const&)> const& visitor,
-    QString* syntaxErrorOut = nullptr)
+using TomlVisitor = std::function<void(QString const& section, QString const& key, Toml::Value const& value)>;
+
+// Walks a parsed TOML document the way the old line reader presented it: one visitor call per
+// key, with `section` the dotted path of the table holding it. Every table is also passed to the
+// visitor (so a table where a scalar belongs fails its type check, and empty tables still count);
+// only tables for which `descend(path)` is true are walked into. Quoted keys, dotted keys and inline
+// tables all arrive here in the same shape as `[section]` + `key = value`.
+void walk_toml_table(
+    Toml::Value const& table,
+    QStringList& path,
+    std::function<bool(QStringList const&)> const& descend,
+    TomlVisitor const& visitor)
 {
-    QString currentSection;
-    bool inArrayOfTables = false;
-    QString normalized = content;
-    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    QStringList const lines = normalized.split(QLatin1Char('\n'));
-    for (qsizetype lineIdx = 0; lineIdx < lines.size(); ++lineIdx) {
-        QString const line = TomlLite::stripTomlComment(lines.at(lineIdx)).trimmed();
-        if (line.isEmpty())
+    QString const section = path.join(QLatin1Char('.'));
+    for (auto const& [key, value] : table.entries) {
+        visitor(section, key, value);
+        if (!value.isTable())
             continue;
-        if (line.startsWith(QLatin1Char('['))) {
-            if (!line.endsWith(QLatin1Char(']'))) {
-                if (syntaxErrorOut)
-                    *syntaxErrorOut = QStringLiteral("malformed section header '%1'").arg(line);
-                return false;
-            }
-            // Skip array-of-tables [[...]] and its keys.
-            if (line.startsWith(QStringLiteral("[["))) {
-                if (!line.endsWith(QStringLiteral("]]"))) {
-                    if (syntaxErrorOut)
-                        *syntaxErrorOut = QStringLiteral("malformed array table header '%1'").arg(line);
-                    return false;
-                }
-                inArrayOfTables = true;
-                currentSection.clear();
-                continue;
-            }
-            inArrayOfTables = false;
-            currentSection = line.mid(1, line.size() - 2).trimmed();
-            if (currentSection.isEmpty()) {
-                if (syntaxErrorOut)
-                    *syntaxErrorOut = QStringLiteral("empty section header []");
-                return false;
-            }
-            continue;
-        }
-        if (inArrayOfTables)
-            continue;
-
-        qsizetype const eqIdx = line.indexOf(QLatin1Char('='));
-        if (eqIdx <= 0) {
-            if (syntaxErrorOut)
-                *syntaxErrorOut = QStringLiteral("expected key = value on line %1").arg(lineIdx + 1);
-            return false;
-        }
-        QString const key = line.left(eqIdx).trimmed();
-        QString value = line.mid(eqIdx + 1).trimmed();
-
-        // Support multi-line TOML arrays (`domains = [\n "a",\n "b",\n]`).
-        if (value.startsWith(QLatin1Char('[')) && !TomlLite::isBalancedTomlArray(value)) {
-            while (lineIdx + 1 < lines.size() && !TomlLite::isBalancedTomlArray(value)) {
-                ++lineIdx;
-                QString const nextPart = TomlLite::stripTomlComment(lines.at(lineIdx)).trimmed();
-                if (!nextPart.isEmpty())
-                    value += QLatin1Char(' ') + nextPart;
-            }
-            if (!TomlLite::isBalancedTomlArray(value)) {
-                if (syntaxErrorOut)
-                    *syntaxErrorOut = QStringLiteral("unterminated array for key '%1'").arg(key);
-                return false;
-            }
-        }
-
-        if (key.isEmpty() || value.isEmpty()) {
-            if (syntaxErrorOut)
-                *syntaxErrorOut = QStringLiteral("incomplete assignment on line %1").arg(lineIdx + 1);
-            return false;
-        }
-        visitor(currentSection, key, value);
+        path.append(key);
+        if (descend(path))
+            walk_toml_table(value, path, descend, visitor);
+        path.removeLast();
     }
+}
+
+bool visit_toml_document(
+    QString const& content,
+    std::function<bool(QStringList const&)> const& descend,
+    TomlVisitor const& visitor,
+    QString* syntaxErrorOut)
+{
+    Toml::ParseResult const parsed = Toml::parse(content);
+    if (!parsed.ok) {
+        if (syntaxErrorOut)
+            *syntaxErrorOut = parsed.error;
+        return false;
+    }
+    QStringList path;
+    walk_toml_table(parsed.root, path, descend, visitor);
     return true;
 }
 
@@ -360,6 +269,11 @@ RavelConfig::RavelConfig(bool autoLoadFromDisk, QObject* parent)
     } else {
         recomputeDerivedState(m_state);
     }
+}
+
+QStringList RavelConfig::knownConfigSections()
+{
+    return kKnownConfigSections;
 }
 
 RavelConfig* RavelConfig::instance()
@@ -1323,7 +1237,12 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         if (cfgRead.status == ReadFileStatus::Ok) {
             // Validate raw disk config first so invalid files keep configEditable == false.
             ConfigState rawCheck;
-            if (!cfgRead.content.isEmpty() && !applyConfigToml(rawCheck, cfgRead.content, err)) {
+            if (!Toml::isValidUtf8(cfgRead.rawBytes)) {
+                // RAV-57 M2: Rust's loader refuses a file that isn't UTF-8; so does the shell.
+                valid = false;
+                configFileValid = false;
+                err = QStringLiteral("config.toml is not valid UTF-8");
+            } else if (!cfgRead.content.isEmpty() && !applyConfigToml(rawCheck, cfgRead.content, err)) {
                 valid = false;
                 configFileValid = false;
             } else {
@@ -1331,16 +1250,26 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
                     ? cfgRead.content
                     : ConfigTomlEditor::apply(cfgRead.content, overlay);
                 if (!candidateText.isEmpty() && !applyConfigToml(candidate, candidateText, err, &fileWarnings)) {
-                    valid = false;
-                    configFileValid = false;
+                    // Unsaved Settings edits that don't fit this file: the file itself is fine, so
+                    // use it as it is (the save then reports the problem) rather than treating
+                    // the user's config as broken.
+                    std::cerr << "ravel-shell: unsaved settings don't apply to config.toml (" << err.toStdString()
+                              << "); using the file as it is\n";
+                    candidate = ConfigState {};
+                    fileWarnings.clear();
+                    err.clear();
+                    if (!cfgRead.content.isEmpty())
+                        applyConfigToml(candidate, cfgRead.content, err, &fileWarnings);
                 }
             }
         } else if (cfgRead.status == ReadFileStatus::NotFound) {
             if (!overlay.isEmpty()) {
                 QString const candidateText = ConfigTomlEditor::apply(QString(), overlay);
                 if (!candidateText.isEmpty() && !applyConfigToml(candidate, candidateText, err)) {
-                    valid = false;
-                    configFileValid = false;
+                    std::cerr << "ravel-shell: unsaved settings don't form a valid config.toml (" << err.toStdString()
+                              << "); using defaults\n";
+                    candidate = ConfigState {};
+                    err.clear();
                 }
             }
         } else {
@@ -1426,13 +1355,31 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
             refreshPersistenceStateFromDisk();
         }
         if (preservePreviousOnError) {
+            // RAV-57 M1: a config that breaks while Ravel runs keeps the last good *looks* (theme,
+            // sidebar, tabs, ...) so the window doesn't jump, but automation fails closed: the
+            // agent bridge turns off, exactly as `ravel status` / raveld see a broken file. When
+            // only theme.toml broke, config.toml itself read fine, so its automation settings apply.
+            bool const prevAutomation = m_state.automationEnabled;
+            if (!configFileValid) {
+                m_state.automationEnabled = false;
+            } else {
+                m_state.automationEnabled = candidate.automationEnabled;
+                m_state.automationSpaceEnabled = candidate.automationSpaceEnabled;
+                m_state.automationDefaultTrust = candidate.automationDefaultTrust;
+                m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
+                m_state.automationSpaces = candidate.automationSpaces;
+            }
+            ++m_automationRevision;
             std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
-                      << " (" << err.toStdString() << "); keeping previous settings\n";
+                      << " (" << err.toStdString() << "); keeping previous settings"
+                      << (!configFileValid && prevAutomation ? ", automation is off until it is fixed" : "") << "\n";
             updateFileWatchers();
             emit configChanged();
             emit persistenceStateChanged();
-            emit configReloadWarning(
-                QStringLiteral("%1 error \u2014 keeping previous settings (%2)").arg(failedFileLabel, err));
+            emit configReloadWarning(!configFileValid && prevAutomation
+                    ? QStringLiteral("%1 error \u2014 keeping previous settings; automation is off until it is fixed (%2)")
+                          .arg(failedFileLabel, err)
+                    : QStringLiteral("%1 error \u2014 keeping previous settings (%2)").arg(failedFileLabel, err));
             return;
         }
         std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
@@ -1584,7 +1531,13 @@ void RavelConfig::flushPendingWrites()
         diskText = fresh.content;
     }
 
-    QString const newText = ConfigTomlEditor::apply(diskText, m_pendingEdits);
+    bool editable = true;
+    QString const newText = ConfigTomlEditor::apply(diskText, m_pendingEdits, &editable);
+    if (!editable) {
+        // The file changed on disk into something that isn't valid TOML since the last reload.
+        setSaveState(QStringLiteral("blocked"), QStringLiteral("config.toml has a syntax error; fix it before saving."), false);
+        return;
+    }
     if (!creatingNewFile && newText == diskText) {
         m_pendingEdits.clear();
         setSaveState(QStringLiteral("saved"), {}, false);
@@ -3296,6 +3249,10 @@ void RavelConfig::setAutomationEnabled(bool enabled)
 {
     if (m_state.automationEnabled == enabled)
         return;
+    // RAV-57 M1: while config.toml is broken automation stays off (fail closed); it can't be
+    // switched on from Settings until the file reads again.
+    if (enabled && !m_lastConfigFileValid)
+        return;
     commitSetting(
         QStringLiteral("automation"),
         QStringLiteral("enabled"),
@@ -4347,15 +4304,42 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
             warningsOut->append(clean);
     };
 
+    // Tables the schema has: the top-level sections, [lifecycle.<kind>], [automation.spaces] and
+    // [automation.spaces.<id>]. Anything else that is a table is handed to the visitor as a value
+    // (an unknown entry, or a type error where a scalar belongs), like the Rust loader does.
+    auto descend = [](QStringList const& path) {
+        if (path.size() == 1)
+            return kKnownConfigSections.contains(path.at(0));
+        if (path.size() == 2) {
+            if (path.at(0) == QStringLiteral("lifecycle"))
+                return kLifecycleKindTables.contains(path.at(1));
+            return path.at(0) == QStringLiteral("automation") && path.at(1) == QStringLiteral("spaces");
+        }
+        if (path.size() == 3) {
+            return path.at(0) == QStringLiteral("automation") && path.at(1) == QStringLiteral("spaces")
+                && !path.at(2).contains(QLatin1Char('.'));
+        }
+        return false;
+    };
+
     QString syntaxError;
-    bool const parsedOk = parse_simple_toml(
+    bool const parsedOk = visit_toml_document(
         content,
-        [&](QString const& section, QString const& key, QString const& rawValue) {
+        descend,
+        [&](QString const& section, QString const& key, Toml::Value const& rawValue) {
             if (!valid)
                 return;
 
             if (section.isEmpty()) {
-                unknown(key);
+                if (kKnownConfigSections.contains(key)) {
+                    if (!rawValue.isTable())
+                        fail(QStringLiteral("[%1] must be a table, not a %2").arg(key, rawValue.typeName()));
+                    return;
+                }
+                bool isSection = rawValue.isTable();
+                for (Toml::Value const& item : rawValue.items)
+                    isSection = isSection || item.isTable();
+                unknown(isSection ? QLatin1Char('[') + key + QLatin1Char(']') : key);
                 return;
             }
 
@@ -4576,7 +4560,9 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid tabs.archive_after '%1'").arg(v));
                     }
                 } else if (key == QStringLiteral("middle_click")) {
-                    // Validated/owned by tabs schema; kept for backward compatibility.
+                    // Owned by the tabs schema; kept for backward compatibility (a string, as in Rust).
+                    if (!rawValue.isString())
+                        fail(QStringLiteral("tabs.middle_click must be a string"));
                 } else if (key == QStringLiteral("close_button_behavior")) {
                     QString const v = unquote_toml_string(rawValue);
                     if (v == QStringLiteral("unload-then-close") || v == QStringLiteral("close"))
@@ -4704,6 +4690,9 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("lifecycle.notifications_doze must be a boolean"));
                     else
                         target.lifecycleNotificationsDoze = doze;
+                } else if (kLifecycleKindTables.contains(key)) {
+                    if (!rawValue.isTable())
+                        fail(QStringLiteral("lifecycle.%1 must be a table").arg(key));
                 } else {
                     unknown(QStringLiteral("lifecycle.") + key);
                 }
@@ -4940,20 +4929,19 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
             }
 
             if (section == QStringLiteral("keys")) {
-                if (key == QStringLiteral("toggle_sidebar")) {
-                    QString const v = unquote_toml_string(rawValue).trimmed();
-                    if (!v.isEmpty())
-                        target.toggleSidebarKey = v;
-                } else if (key == QStringLiteral("workspace_prev")) {
-                    QString const v = unquote_toml_string(rawValue).trimmed();
-                    if (!v.isEmpty())
-                        target.workspacePrevKey = v;
-                } else if (key == QStringLiteral("workspace_next")) {
-                    QString const v = unquote_toml_string(rawValue).trimmed();
-                    if (!v.isEmpty())
-                        target.workspaceNextKey = v;
-                } else if (key == QStringLiteral("workspace_n")) {
-                    // Accepted keys from shared [keys] schema.
+                QString* keyField = nullptr;
+                if (key == QStringLiteral("toggle_sidebar"))
+                    keyField = &target.toggleSidebarKey;
+                else if (key == QStringLiteral("workspace_prev"))
+                    keyField = &target.workspacePrevKey;
+                else if (key == QStringLiteral("workspace_next"))
+                    keyField = &target.workspaceNextKey;
+                if (keyField || key == QStringLiteral("workspace_n")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v))
+                        fail(QStringLiteral("keys.%1 must be a string").arg(key));
+                    else if (keyField && !v.trimmed().isEmpty())
+                        *keyField = v.trimmed();
                 } else {
                     unknown(QStringLiteral("keys.") + key);
                 }
@@ -5104,7 +5092,10 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
 
             if (section == QStringLiteral("workspaces")) {
                 if (key == QStringLiteral("default_workspace")) {
-                    if (unquote_toml_string(rawValue).trimmed().isEmpty())
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v))
+                        fail(QStringLiteral("workspaces.default_workspace must be a string"));
+                    else if (v.trimmed().isEmpty())
                         fail(QStringLiteral("workspaces.default_workspace must not be empty"));
                 } else {
                     unknown(QStringLiteral("workspaces.") + key);
@@ -5137,9 +5128,29 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid automation.default_trust '%1'").arg(unquote_toml_string(rawValue)));
                     else
                         target.automationDefaultTrust = v;
+                } else if (key == QStringLiteral("spaces")) {
+                    if (!rawValue.isTable())
+                        fail(QStringLiteral("automation.spaces must be a table"));
                 } else {
                     unknown(QStringLiteral("automation.") + key);
                 }
+                return;
+            }
+
+            // [automation.spaces.<id>] itself: every Space key must be a table with a clean id, even
+            // an empty one (Rust: `BTreeMap<String, SpaceAutomationConfig>` + validate()).
+            if (section == QStringLiteral("automation.spaces")) {
+                bool keyOk = false;
+                QString const cleanSpaceKey = normalizeSpaceAutomationKey(key, &keyOk);
+                if (!keyOk || cleanSpaceKey != key) {
+                    fail(QStringLiteral("invalid automation space key '%1' (expected lowercase ASCII [a-z0-9_-])").arg(key));
+                    return;
+                }
+                if (!rawValue.isTable()) {
+                    fail(QStringLiteral("automation.spaces.%1 must be a table").arg(key));
+                    return;
+                }
+                target.automationSpaces[cleanSpaceKey];
                 return;
             }
 
@@ -5261,9 +5272,10 @@ bool RavelConfig::applyThemeToml(
     };
 
     QString syntaxError;
-    bool const parsedOk = parse_simple_toml(
+    bool const parsedOk = visit_toml_document(
         content,
-        [&](QString const& section, QString const& key, QString const& rawValue) {
+        [](QStringList const& path) { return path.size() == 1; },
+        [&](QString const& section, QString const& key, Toml::Value const& rawValue) {
             if (!valid)
                 return;
 

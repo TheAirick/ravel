@@ -373,7 +373,8 @@ int PaletteProvider::scoreFuzzyMatch(QString const& queryLower, QString const& c
 QVector<PaletteItemResult> PaletteProvider::searchItems(
     QString const& query,
     QString const& kind,
-    int limit) const
+    int limit,
+    bool forSocket) const
 {
     QString const normalizedKind = normalizeKindFilter(kind);
     if (normalizedKind.isEmpty())
@@ -417,6 +418,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         std::sort(stamps.begin(), stamps.end());
 
         for (TabEntry const& tab : tabs) {
+            if (forSocket && isWorkspaceHiddenFromSocket(tab.workspaceId))
+                continue;
             WorkspaceEntry const* ws = m_tabManager->workspaceById(tab.workspaceId);
             QString const wsName = ws ? ws->name : QStringLiteral("Default");
             QString const wsAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7");
@@ -485,6 +488,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         int const scanLimit = emptyQuery ? std::min<int>(static_cast<int>(entries.size()), 12) : static_cast<int>(entries.size());
         for (int i = 0; i < scanLimit; ++i) {
             HistoryEntry const& entry = entries.at(i);
+            if (forSocket && !entry.workspaceId.isEmpty() && isWorkspaceHiddenFromSocket(entry.workspaceId))
+                continue;
             QString subtitle = HistoryStore::displayHostForUrl(entry.url);
             if (subtitle.isEmpty())
                 subtitle = entry.url;
@@ -539,6 +544,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         for (WorkspaceEntry const& ws : m_tabManager->workspaces()) {
             if (m_tabManager->isAutomationWorkspace(ws.id) && !autoSpaceVisible)
                 continue;
+            if (forSocket && isWorkspaceHiddenFromSocket(ws.id))
+                continue;
             int const count = m_tabManager->workspaceTabCount(ws.id);
             QString const subtitle = (count == 0)
                 ? QStringLiteral("Empty Space")
@@ -584,6 +591,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 title = !subtitle.isEmpty() ? subtitle : QStringLiteral("Archived Tab");
 
             QString const wsId = m.value(QStringLiteral("workspaceId")).toString();
+            if (forSocket && (isWorkspaceHiddenFromSocket(wsId) || m.value(QStringLiteral("sandboxed")).toBool()))
+                continue;
             WorkspaceEntry const* ws = m_tabManager->workspaceById(wsId);
             QString const wsName = ws ? ws->name : QStringLiteral("Default");
             QString const wsAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7");
@@ -662,11 +671,128 @@ QVariantList PaletteProvider::search(QString const& query, QString const& kind, 
 
 QJsonArray PaletteProvider::searchJson(QString const& query, QString const& kind, int limit) const
 {
-    QVector<PaletteItemResult> const items = searchItems(query, kind, limit);
     QJsonArray out;
-    for (PaletteItemResult const& item : items)
+    if (RavelConfig const* cfg = effectiveConfig(); !cfg || !cfg->paletteEnabled())
+        return out;
+    QVector<PaletteItemResult> items = searchItems(query, kind, limit, /*forSocket=*/true);
+    for (PaletteItemResult& item : items) {
+        item.title = sanitizeSocketText(item.title);
+        item.subtitle = sanitizeSocketText(item.subtitle);
+        item.workspace = sanitizeSocketText(item.workspace);
+        for (QString& badge : item.badges)
+            badge = sanitizeSocketText(badge);
         out.append(item.toJsonObject());
+    }
     return out;
+}
+
+bool PaletteProvider::isWorkspaceHiddenFromSocket(QString const& workspaceId) const
+{
+    RavelConfig const* cfg = effectiveConfig();
+    if (!cfg || !cfg->paletteEnabled())
+        return true;
+    if (workspaceId.isEmpty() || !m_tabManager)
+        return false;
+    // Sandboxed Spaces run in Ravel's private session (their tabs' views use it), the only private
+    // browsing Ravel has; they never reach a launcher. Agent trust doesn't matter here: a launcher
+    // isn't an agent and can't read pages.
+    return m_tabManager->isWorkspaceSandboxed(workspaceId);
+}
+
+QString PaletteProvider::sanitizeSocketText(QString const& text, int maxChars)
+{
+    QString out;
+    out.reserve(std::min<qsizetype>(text.size(), maxChars));
+    int chars = 0;
+    for (qsizetype i = 0; i < text.size() && chars < maxChars; ++i) {
+        char32_t cp = text.at(i).unicode();
+        qsizetype width = 1;
+        if (text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate()) {
+            cp = QChar::surrogateToUcs4(text.at(i), text.at(i + 1));
+            width = 2;
+        } else if (text.at(i).isSurrogate()) {
+            continue; // a lone surrogate
+        }
+        if (cp == '\t' || cp == '\n' || cp == '\r') {
+            if (!out.isEmpty() && !out.endsWith(QLatin1Char(' '))) {
+                out.append(QLatin1Char(' '));
+                ++chars;
+            }
+            continue;
+        }
+        bool const control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
+        bool const bidi = (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0x200e
+            || cp == 0x200f || cp == 0x061c;
+        // Zero-width joiner (U+200D) stays: it can't reorder text, and emoji sequences such as
+        // family or profession emoji need it. Soft hyphen and interlinear annotation marks go.
+        bool const invisible = cp == 0x200b || cp == 0x200c || (cp >= 0x2060 && cp <= 0x2064) || cp == 0xfeff
+            || (cp >= 0xe0000 && cp <= 0xe007f) || cp == 0x2028 || cp == 0x2029 || cp == 0x00ad
+            || (cp >= 0xfff9 && cp <= 0xfffb);
+        if (control || bidi || invisible)
+            continue;
+        out.append(text.mid(i, width));
+        i += width - 1;
+        ++chars;
+    }
+    return out.trimmed();
+}
+
+QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
+{
+    QString const trimmed = itemId.trimmed();
+    qsizetype const colonIdx = trimmed.indexOf(QLatin1Char(':'));
+    QString const prefix = colonIdx > 0 ? trimmed.left(colonIdx) : QString();
+    QString const target = colonIdx > 0 ? trimmed.mid(colonIdx + 1) : QString();
+    RavelConfig const* cfg = effectiveConfig();
+    if (!cfg || !cfg->paletteEnabled())
+        return makeExecResult(false, itemId, {}, QStringLiteral("Desktop launcher search is off"));
+
+    // history: and an archived tab whose Space is gone open in the active Space: never while that
+    // is a Sandboxed Space, or any local process could load shared-history pages into the
+    // Sandboxed session.
+    bool const activeSpaceHidden = m_tabManager && isWorkspaceHiddenFromSocket(m_tabManager->activeWorkspaceId());
+
+    // Same answer as for an id that doesn't exist, so the socket can't probe hidden Spaces.
+    if (prefix == QStringLiteral("tab") && m_tabManager) {
+        int tabId = -1;
+        if (parseStrictPositiveInt(target, tabId)) {
+            if (TabEntry const* entry = m_tabManager->tabById(tabId); entry && isWorkspaceHiddenFromSocket(entry->workspaceId))
+                return makeExecResult(false, itemId, {}, QStringLiteral("Tab not found"));
+        }
+    } else if (prefix == QStringLiteral("space")) {
+        if (isWorkspaceHiddenFromSocket(target))
+            return makeExecResult(false, itemId, {}, QStringLiteral("Space not found"));
+    } else if (prefix == QStringLiteral("history")) {
+        if (activeSpaceHidden)
+            return makeExecResult(false, itemId, {}, QStringLiteral("History entry not found"));
+        if (HistoryStore const* history = effectiveHistoryStore()) {
+            for (HistoryEntry const& entry : history->entries()) {
+                QString const id = !entry.stableId.isEmpty() ? entry.stableId : HistoryStore::stableIdForUrl(entry.url);
+                if (id == target && !entry.workspaceId.isEmpty() && isWorkspaceHiddenFromSocket(entry.workspaceId))
+                    return makeExecResult(false, itemId, {}, QStringLiteral("History entry not found"));
+            }
+        }
+    } else if (prefix == QStringLiteral("archive") && m_tabManager) {
+        for (QVariant const& v : m_tabManager->archivedTabs()) {
+            QVariantMap const m = v.toMap();
+            if (m.value(QStringLiteral("archiveId")).toString() != target)
+                continue;
+            QString const wsId = m.value(QStringLiteral("workspaceId")).toString();
+            bool const orphaned = !m_tabManager->workspaceById(wsId);
+            if (isWorkspaceHiddenFromSocket(wsId) || m.value(QStringLiteral("sandboxed")).toBool()
+                || (orphaned && activeSpaceHidden))
+                return makeExecResult(false, itemId, {}, QStringLiteral("Archived tab not found"));
+        }
+    } else if (prefix == QStringLiteral("action") && target == QStringLiteral("open-fallback") && m_tabManager) {
+        // Hands the active page's address to another browser: never for a Sandboxed tab. Same
+        // answer as when there is no page, so the socket can't tell a Sandboxed tab is active.
+        if (TabEntry const* active = m_tabManager->tabById(m_tabManager->activeTabId());
+            active && isWorkspaceHiddenFromSocket(active->workspaceId))
+            return makeExecResult(false, trimmed, target, QStringLiteral("No active web page to launch"));
+    }
+    QVariantMap result = execute(itemId);
+    result.insert(QStringLiteral("message"), sanitizeSocketText(result.value(QStringLiteral("message")).toString()));
+    return result;
 }
 
 QVariantMap PaletteProvider::execute(QString const& itemId)

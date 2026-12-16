@@ -1,0 +1,74 @@
+[chrome]
+mode = "sidebar"
+sidebar_position = "left"
+
+[zero_chrome]
+command_bar = false
+
+[sidebar]
+side = "right"
+width = 290
+collapsed = true
+density = "compact"
+new_tab_position = "top"
+stack_popover_trigger = "hover"
+
+[window]
+controls = "left"
+glass = "off"
+inset = 8
+radius = 12
+
+[theme]
+mode = "system"
+accent = "#7AA2F7"
+glass_opacity = 0.82
+glass_tint = "#181926"
+font_family = "Inter"
+include = ""
+
+[appearance]
+app_icon = "indigo"
+app_icon_desktop = false
+
+[tabs]
+collapsed_group_shows = "active"
+archive_after = "24h"
+middle_click = "below-source"
+close_button_behavior = "close"
+show_close_on_active = true
+essential_glow = "os-theme"
+link_open_position = "below-active"
+inherit_folder = true
+hover_cards = true
+
+[motion]
+mode = "reduced"
+
+[media]
+auto_pip = false
+mini_player = true
+mpris = false
+
+[peek]
+enabled = true
+open_external_links_in_peek = false
+
+[fallback]
+browser = "firefox"
+domains = ["netflix.com", "*.spotify.com"]
+auto_redirect = true
+
+[keys]
+toggle_sidebar = "Ctrl+Shift+S"
+workspace_prev = "Ctrl+Alt+Left"
+workspace_next = "Ctrl+Alt+Right"
+workspace_n = "Alt+{n}"
+
+[workspaces]
+default_workspace = "Work"
+
+[automation]
+enabled = false
+default_trust = "off"
+allow_agent_auth = false

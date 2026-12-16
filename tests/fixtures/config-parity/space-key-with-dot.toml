@@ -1,0 +1,5 @@
+[automation]
+enabled = true
+
+[automation.spaces."a.b"]
+trust = "off"

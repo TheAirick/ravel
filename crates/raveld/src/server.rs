@@ -5,9 +5,9 @@ use ravel_ipc::{
     resolve_automation_socket_path, resolve_effective_palette_provider,
     resolve_palette_socket_path, validate_auth_http_url, validate_url, verify_socket_file,
     write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust,
-    Command, ErrorCode, FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse,
-    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig,
-    ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    Command, ErrorCode, OpenRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
+    PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig, ReadFormat,
+    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
     SnapshotRequest, SpaceActionRequest, TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     SOCKET_FILE_MODE,
 };
@@ -24,8 +24,21 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 use thiserror::Error;
 
+/// Requests handled at the same time (a headless read can take a while).
 const MAX_CONCURRENT_CLIENTS: usize = 32;
-const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// RAV-57 L1: connections still waiting for (or sending) a request. When a new connection would
+/// go over this, the oldest waiting one is closed, so idle or slow clients can never lock
+/// others out.
+const MAX_PENDING_CLIENTS: usize = 16;
+/// RAV-57 L1: connection threads in total. A thread blocked writing a large answer to a client
+/// that never reads is neither pending nor busy; this caps those too. New connections over it
+/// are closed at once.
+const MAX_CLIENT_THREADS: usize = 64;
+/// How long a connection may sit idle before sending its next request.
+const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// RAV-57 L1: once a request's first byte arrives, the whole line must arrive within this time,
+/// however slowly it drips.
+const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(10);
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const STALE_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -2046,6 +2059,7 @@ impl DaemonServer {
         } = self;
 
         let active_clients = Arc::new(AtomicUsize::new(0));
+        let slots = Arc::new(ClientSlots::default());
         let listener_fd = bound.listener.as_raw_fd();
         let shutdown_fd = shutdown_read_fd.as_raw_fd();
         let mut last_config_stamp = state.config_path.as_deref().map(stat_config_file);
@@ -2092,16 +2106,23 @@ impl DaemonServer {
                 loop {
                     match bound.listener.accept() {
                         Ok((stream, _addr)) => {
-                            let current = active_clients.fetch_add(1, Ordering::AcqRel);
-                            if current >= MAX_CONCURRENT_CLIENTS {
-                                active_clients.fetch_sub(1, Ordering::AcqRel);
-                                let _ = send_overloaded_error(stream);
+                            if !try_reserve_client_thread(&active_clients) {
+                                // Over the thread cap: refuse (closes the connection).
+                                drop(stream);
                                 continue;
                             }
+                            // Registered as pending here, on the accept thread, so the oldest
+                            // waiting connection is closed before a new one is let in.
+                            let Some(id) = slots.enter_pending(&stream) else {
+                                active_clients.fetch_sub(1, Ordering::AcqRel);
+                                continue;
+                            };
                             let state = Arc::clone(&state);
                             let counter = Arc::clone(&active_clients);
+                            let slots = Arc::clone(&slots);
                             thread::spawn(move || {
-                                handle_client(stream, &state);
+                                handle_client(stream, id, &state, &slots);
+                                slots.leave_pending(id);
                                 counter.fetch_sub(1, Ordering::AcqRel);
                             });
                         }
@@ -2140,47 +2161,185 @@ impl DaemonServer {
     }
 }
 
-fn handle_client(stream: UnixStream, state: &DaemonState) {
+/// Takes one of the [`MAX_CLIENT_THREADS`] connection-thread slots; `false` when all are in use.
+fn try_reserve_client_thread(active_clients: &AtomicUsize) -> bool {
+    active_clients
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_CLIENT_THREADS).then_some(n + 1)
+        })
+        .is_ok()
+}
+
+/// RAV-57 L1: who is waiting for a request (pending) and how many requests are being handled
+/// (busy). Pending connections are kept oldest first; going over [`MAX_PENDING_CLIENTS`] closes
+/// the oldest one, so a flood of idle or slow connections can delay a real client by at most
+/// one request's time, never lock it out.
+#[derive(Default)]
+struct ClientSlots {
+    pending: Mutex<std::collections::VecDeque<(u64, UnixStream)>>,
+    busy: AtomicUsize,
+    next_id: AtomicU64,
+}
+
+impl ClientSlots {
+    /// Registers a connection as waiting for a request and returns its id (`None` if the
+    /// stream can't be tracked). Closes the oldest waiting connection when over the cap.
+    fn enter_pending(&self, stream: &UnixStream) -> Option<u64> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.reenter_pending(id, stream).then_some(id)
+    }
+
+    fn reenter_pending(&self, id: u64, stream: &UnixStream) -> bool {
+        let Ok(handle) = stream.try_clone() else {
+            return false;
+        };
+        let evicted = {
+            let mut pending = self.pending.lock().expect("client slots lock poisoned");
+            pending.push_back((id, handle));
+            if pending.len() > MAX_PENDING_CLIENTS {
+                pending.pop_front()
+            } else {
+                None
+            }
+        };
+        if let Some((_, oldest)) = evicted {
+            // Wakes that connection's blocked read with EOF; its thread then exits.
+            let _ = oldest.shutdown(std::net::Shutdown::Both);
+        }
+        true
+    }
+
+    fn leave_pending(&self, id: u64) {
+        let mut pending = self.pending.lock().expect("client slots lock poisoned");
+        pending.retain(|(pid, _)| *pid != id);
+    }
+
+    fn try_enter_busy(&self) -> bool {
+        self.busy
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_CONCURRENT_CLIENTS).then_some(n + 1)
+            })
+            .is_ok()
+    }
+
+    fn leave_busy(&self) {
+        self.busy.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// What reading one request line produced.
+#[derive(Debug, PartialEq, Eq)]
+enum RequestRead {
+    Line(Vec<u8>),
+    Eof,
+    TooLarge,
+    TimedOut,
+    Failed,
+}
+
+/// Reads NDJSON request lines with an idle timeout before a request starts and a total
+/// deadline once it has started (RAV-57 L1: a client dripping one byte at a time can't hold a
+/// connection past [`REQUEST_READ_DEADLINE`]).
+struct RequestReader {
+    stream: UnixStream,
+    buf: Vec<u8>,
+    idle_timeout: Duration,
+    request_deadline: Duration,
+}
+
+impl RequestReader {
+    fn new(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            buf: Vec::new(),
+            idle_timeout: CLIENT_IDLE_TIMEOUT,
+            request_deadline: REQUEST_READ_DEADLINE,
+        }
+    }
+
+    fn next_line(&mut self, max_bytes: usize) -> RequestRead {
+        use std::io::Read;
+        let mut started = (!self.buf.is_empty()).then(std::time::Instant::now);
+        let mut scanned = 0;
+        loop {
+            if let Some(pos) = self.buf[scanned..].iter().position(|b| *b == b'\n') {
+                let mut line: Vec<u8> = self.buf.drain(..=scanned + pos).collect();
+                line.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                if line.len() > max_bytes {
+                    return RequestRead::TooLarge;
+                }
+                return RequestRead::Line(line);
+            }
+            scanned = self.buf.len();
+            if self.buf.len() > max_bytes {
+                return RequestRead::TooLarge;
+            }
+            let timeout = match started {
+                None => self.idle_timeout,
+                Some(t0) => match self.request_deadline.checked_sub(t0.elapsed()) {
+                    Some(left) if !left.is_zero() => left,
+                    _ => return RequestRead::TimedOut,
+                },
+            };
+            if self.stream.set_read_timeout(Some(timeout)).is_err() {
+                return RequestRead::Failed;
+            }
+            let mut chunk = [0u8; 16 * 1024];
+            match self.stream.read(&mut chunk) {
+                Ok(0) if self.buf.is_empty() => return RequestRead::Eof,
+                // A last request without its newline, then EOF: same as before (one request).
+                Ok(0) => return RequestRead::Line(std::mem::take(&mut self.buf)),
+                Ok(n) => {
+                    started.get_or_insert_with(std::time::Instant::now);
+                    self.buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    return RequestRead::TimedOut;
+                }
+                Err(_) => return RequestRead::Failed,
+            }
+        }
+    }
+}
+
+fn handle_client(stream: UnixStream, id: u64, state: &DaemonState, slots: &ClientSlots) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
 
     let Ok(write_stream) = stream.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(stream);
+    let mut reader = RequestReader::new(stream);
     let mut writer = BufWriter::new(write_stream);
+    let mut first = true;
 
     loop {
-        match read_bounded_line(&mut reader, MAX_FRAME_BYTES) {
-            Ok(None) => break,
-            Ok(Some(line)) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let response = match serde_json::from_str::<RequestEnvelope>(trimmed) {
-                    Ok(req) => state.handle_request(req),
-                    Err(err) => ResponseEnvelope::error(
-                        0,
-                        ErrorCode::InvalidRequest,
-                        format!("malformed IPC request JSON: {err}"),
-                    ),
-                };
-                if write_ndjson_frame(&mut writer, &response, MAX_FRAME_BYTES).is_err() {
-                    break;
-                }
-            }
-            Err(FrameError::TooLarge { limit }) => {
+        if !first && !slots.reenter_pending(id, &reader.stream) {
+            break;
+        }
+        first = false;
+        let read = reader.next_line(MAX_FRAME_BYTES);
+        slots.leave_pending(id);
+        let line = match read {
+            RequestRead::Line(line) => line,
+            RequestRead::Eof | RequestRead::TimedOut | RequestRead::Failed => break,
+            RequestRead::TooLarge => {
                 let resp = ResponseEnvelope::error(
                     0,
                     ErrorCode::FrameTooLarge,
-                    format!("request exceeded maximum frame size of {limit} bytes"),
+                    format!("request exceeded maximum frame size of {MAX_FRAME_BYTES} bytes"),
                 );
                 let _ = write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES);
                 break;
             }
-            Err(FrameError::InvalidUtf8(err)) => {
+        };
+        let line = match String::from_utf8(line) {
+            Ok(line) => line,
+            Err(err) => {
                 let resp = ResponseEnvelope::error(
                     0,
                     ErrorCode::InvalidRequest,
@@ -2189,20 +2348,37 @@ fn handle_client(stream: UnixStream, state: &DaemonState) {
                 let _ = write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES);
                 break;
             }
-            Err(FrameError::Io(_)) | Err(FrameError::Json(_)) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let response = if slots.try_enter_busy() {
+            let response = match serde_json::from_str::<RequestEnvelope>(trimmed) {
+                Ok(req) => state.handle_request(req),
+                Err(err) => ResponseEnvelope::error(
+                    0,
+                    ErrorCode::InvalidRequest,
+                    format!("malformed IPC request JSON: {err}"),
+                ),
+            };
+            slots.leave_busy();
+            response
+        } else {
+            overloaded_response()
+        };
+        if write_ndjson_frame(&mut writer, &response, MAX_FRAME_BYTES).is_err() {
+            break;
         }
     }
 }
 
-fn send_overloaded_error(stream: UnixStream) -> Result<(), FrameError> {
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let mut writer = BufWriter::new(stream);
-    let resp = ResponseEnvelope::error(
+fn overloaded_response() -> ResponseEnvelope {
+    ResponseEnvelope::error(
         0,
         ErrorCode::Internal,
         "raveld busy: too many concurrent local IPC clients",
-    );
-    write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES)
+    )
 }
 
 fn cleanup_stale_socket_if_dead(socket_path: &Path) -> Result<(), ServerError> {
@@ -2363,5 +2539,135 @@ impl Drop for SignalGuard {
                 let _ = libc::sigaction(sig, &raw const sa, std::ptr::null_mut());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod slow_client_tests {
+    //! RAV-57 L1: idle or slow local clients can't lock others out of raveld.
+    use super::*;
+    use std::io::{Read, Write};
+    use std::time::Instant;
+
+    #[test]
+    fn request_reader_returns_lines_and_a_final_line_without_newline() {
+        let (mut client, server) = UnixStream::pair().expect("pair");
+        client
+            .write_all(b"{\"a\":1}\r\n{\"b\":2}\n{\"c\":3}")
+            .expect("write");
+        client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown");
+        let mut reader = RequestReader::new(server);
+        assert_eq!(
+            reader.next_line(1024),
+            RequestRead::Line(b"{\"a\":1}".to_vec())
+        );
+        assert_eq!(
+            reader.next_line(1024),
+            RequestRead::Line(b"{\"b\":2}".to_vec())
+        );
+        assert_eq!(
+            reader.next_line(1024),
+            RequestRead::Line(b"{\"c\":3}".to_vec())
+        );
+        assert_eq!(reader.next_line(1024), RequestRead::Eof);
+    }
+
+    #[test]
+    fn request_reader_refuses_an_oversized_line() {
+        let (mut client, server) = UnixStream::pair().expect("pair");
+        client.write_all(&[b'x'; 64]).expect("write");
+        let mut reader = RequestReader::new(server);
+        assert_eq!(reader.next_line(16), RequestRead::TooLarge);
+    }
+
+    #[test]
+    fn a_dripping_request_times_out_at_its_deadline() {
+        let (mut client, server) = UnixStream::pair().expect("pair");
+        let mut reader = RequestReader::new(server);
+        reader.request_deadline = Duration::from_millis(400);
+        let dripper = thread::spawn(move || {
+            for _ in 0..40 {
+                if client.write_all(b" ").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let t0 = Instant::now();
+        assert_eq!(reader.next_line(1024), RequestRead::TimedOut);
+        let took = t0.elapsed();
+        assert!(
+            took < Duration::from_millis(1500),
+            "a byte every 50 ms must not extend the deadline (took {took:?})"
+        );
+        drop(reader);
+        dripper.join().expect("dripper");
+    }
+
+    #[test]
+    fn an_idle_connection_times_out() {
+        let (_client, server) = UnixStream::pair().expect("pair");
+        let mut reader = RequestReader::new(server);
+        reader.idle_timeout = Duration::from_millis(200);
+        assert_eq!(reader.next_line(1024), RequestRead::TimedOut);
+    }
+
+    #[test]
+    fn going_over_the_pending_cap_closes_the_oldest_waiting_connection() {
+        let slots = ClientSlots::default();
+        let mut clients = Vec::new();
+        let mut ids = Vec::new();
+        for _ in 0..=MAX_PENDING_CLIENTS {
+            let (client, server) = UnixStream::pair().expect("pair");
+            ids.push(slots.enter_pending(&server).expect("tracked"));
+            clients.push((client, server));
+        }
+        // The first (oldest) server end was shut down: reading it gives EOF at once.
+        let (_, oldest) = &mut clients[0];
+        oldest
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut byte = [0u8; 1];
+        assert_eq!(oldest.read(&mut byte).expect("read"), 0);
+        // The newest is untouched.
+        let (newest_client, newest_server) = clients.last_mut().expect("newest");
+        newest_client.write_all(b"x").expect("write newest");
+        newest_server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        assert_eq!(newest_server.read(&mut byte).expect("read newest"), 1);
+        assert_eq!(
+            slots.pending.lock().expect("lock").len(),
+            MAX_PENDING_CLIENTS
+        );
+        for id in ids {
+            slots.leave_pending(id);
+        }
+        assert!(slots.pending.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn busy_slots_are_capped() {
+        let slots = ClientSlots::default();
+        for _ in 0..MAX_CONCURRENT_CLIENTS {
+            assert!(slots.try_enter_busy());
+        }
+        assert!(!slots.try_enter_busy());
+        slots.leave_busy();
+        assert!(slots.try_enter_busy());
+    }
+
+    #[test]
+    fn connection_threads_are_capped() {
+        let active = AtomicUsize::new(0);
+        for _ in 0..MAX_CLIENT_THREADS {
+            assert!(try_reserve_client_thread(&active));
+        }
+        assert!(!try_reserve_client_thread(&active));
+        assert_eq!(active.load(Ordering::Acquire), MAX_CLIENT_THREADS);
+        active.fetch_sub(1, Ordering::AcqRel);
+        assert!(try_reserve_client_thread(&active));
     }
 }

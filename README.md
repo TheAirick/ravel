@@ -233,6 +233,50 @@ web = "public"                   # allowed-only (default) | public
   - Live agent tabs (`ravel_open_tab`, `ravel_navigate`) only open public sites when the Space also uses `logins = "sandboxed"`; Spaces that share your saved logins stay limited to `allowed_domains`. Live tabs run in the normal browser with that Space's sandboxed cookie jar: Ravel checks the address they open (including what the name resolves to), but not what the page itself loads, so prefer `ravel_read` for just reading a page. Those address lookups run off the browser's UI thread and are cached for a minute. A command that needs an address Ravel hasn't checked yet (a new site, a redirect, an expired answer) waits for the lookup within its own timeout and then carries on; if the lookup is too slow it fails with `timeout` before doing anything, and it never runs later. Closing or sleeping a tab and listing tabs never wait on DNS.
   - The kill switch (`automation.enabled`), Space trust `off`, and the untrusted-content guardrails still apply.
 
+### Desktop launchers (`palette.sock`)
+
+External launchers (Walker, Rofi, Fuzzel, Runic Palette, …) search Ravel over
+`$XDG_RUNTIME_DIR/ravel/palette.sock` (`ravel palette list` / `ravel palette exec`). A palette
+isn't AI, so this is not local automation:
+
+- it follows only the launcher switch, `[palette] enabled` (Settings: *Let your desktop launcher
+  search Ravel*), which is on by default; `automation.enabled` and agent trust don't affect it;
+- a launcher can list open tabs, Spaces, archived tabs, recent history and actions, and switch to
+  or open them; it gets titles and site names only and can never read page content;
+- **anyone running as you can use it:** while the switch is on, any program running as your user,
+  AI agents included (even with local automation off), can list the titles and site names of your
+  tabs, history and archive, and switch tabs and Spaces. Turn the switch off if you don't want that;
+- it never lists or opens anything from a Sandboxed Space (`logins = "sandboxed"`, Ravel's private
+  session), including tabs archived from one; while a Sandboxed Space is active it won't open
+  history or archived pages into it, and *Open Current Page in Fallback Browser* is refused;
+- page titles reach the launcher without control or text-direction characters and capped at 300
+  characters, so a page can't fake another entry.
+
+### When `config.toml` breaks while Ravel runs
+
+If `config.toml` stops being valid TOML (or readable) while Ravel is running, the shell keeps your
+last good looks, tabs and Space settings — including Sandboxed logins — but **local automation turns
+off** (fail closed) until the file reads again; Ravel shows a warning, and Settings can't switch automation back on
+meanwhile. Fix the file and automation comes back as it was. A broken `theme.toml` alone only keeps
+the last good looks. `ravel status`, `raveld` and the shell read the file with the same TOML rules
+(the shell uses [toml++](https://marzer.github.io/tomlplusplus/), header-only, from nixpkgs; a
+shared fixture set and fuzz corpus in `tests/fixtures/config-parity/` keep the Rust and C++
+readers agreeing).
+
+### Headless reads that fail
+
+`ravel-shell --headless-read <url>` (also `--headless-check`, `--headless-snapshot`) prints
+`ok: false` when the page didn't load, never the browser's error page as content:
+
+```json
+{"ok":false,"status":"error","reason":"network_error","network_error":"dns_failed","error":"The page could not be loaded: Unable to resolve host","url":"https://no-such-host.example/"}
+```
+
+`network_error` is one of `dns_failed`, `connection_failed`, `timed_out`, `tls_failed`,
+`too_many_redirects`, `redirect_blocked`, `blocked`, `bad_response`, `proxy_unresolved`,
+`invalid_url` or `unknown`. An HTTP error answer gives `"reason": "http_error"` with
+`http_status` and still includes the server's page; successful reads carry `http_status` too.
+
 ---
 
 ## Architecture & Development

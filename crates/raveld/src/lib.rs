@@ -349,6 +349,46 @@ mod tests {
         handle.join().expect("server thread");
     }
 
+    /// RAV-57 L1: 40 idle connections that each sent one byte don't lock a real client out.
+    #[test]
+    fn idle_connection_flood_does_not_lock_out_a_real_client() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("ravel").join("socket");
+        let server = DaemonServer::bind(
+            socket_path.clone(),
+            RavelConfig::default(),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind server");
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("server run"));
+
+        let mut held = Vec::new();
+        for _ in 0..40 {
+            let mut s = UnixStream::connect(&socket_path).expect("connect idle client");
+            s.write_all(b"{").expect("send one byte");
+            held.push(s);
+        }
+        thread::sleep(std::time::Duration::from_millis(300));
+        let t0 = std::time::Instant::now();
+        let pong = send_ipc(&socket_path, &RequestEnvelope::new(1, Command::Ping));
+        assert!(
+            matches!(pong.result, ResponseResult::Ok { .. }),
+            "ping during the flood: {pong:?}"
+        );
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(5),
+            "ping took {:?}",
+            t0.elapsed()
+        );
+
+        drop(held);
+        shutdown.trigger();
+        handle.join().expect("server thread");
+    }
+
     fn send_ipc(socket: &std::path::Path, req: &RequestEnvelope) -> ResponseEnvelope {
         let stream = UnixStream::connect(socket).expect("connect to daemon socket");
         let mut writer = BufWriter::new(stream.try_clone().expect("clone stream"));

@@ -847,9 +847,14 @@ family = "Inter Variable"
         "rejected config-invalid-bounds.toml falls back cleanly to safe defaults");
 
     // Direct checks for top-level chrome key vs [chrome] mode and negative/excessive window.inset.
-    check(cfg.loadFromTomlStrings(QStringLiteral("chrome = \"none\"\n")) && cfg.chromeMode() != QStringLiteral("none")
-            && cfg.configWarnings() == QStringList { QStringLiteral("chrome") },
-        "RavelConfig ignores top-level chrome = \"none\" with a warning (RAV-6: unknown keys never invalidate the config)");
+    // RAV-57: `chrome` is a known section, so a plain value there is a type error (as in Rust:
+    // tests/fixtures/config-parity/known-section-as-scalar.toml); an unknown top-level key is
+    // still only a warning.
+    check(!cfg.loadFromTomlStrings(QStringLiteral("chrome = \"none\"\n")) && cfg.chromeMode() != QStringLiteral("none"),
+        "RavelConfig refuses top-level chrome = \"none\" (a section must be a table, as in the Rust loader)");
+    check(cfg.loadFromTomlStrings(QStringLiteral("chrome_style = \"none\"\n")) && cfg.chromeMode() != QStringLiteral("none")
+            && cfg.configWarnings() == QStringList { QStringLiteral("chrome_style") },
+        "RavelConfig ignores an unknown top-level key with a warning (RAV-6: unknown keys never invalidate the config)");
     check(cfg.loadFromTomlStrings(QStringLiteral("[chrome]\nmode = \"none\"\n"))
             && cfg.chromeMode() == QStringLiteral("none"),
         "RavelConfig accepts [chrome] mode = \"none\"");
@@ -6310,12 +6315,88 @@ void test_qml_singleton_members_exist()
     check(missing.isEmpty(), "Every Theme/Motion member used in QML is declared in Theme.qml/Motion.qml (RAV-56)");
 }
 
+// RAV56-CFG-1..4, moved from test_known_bugs.cpp once RAV-57 C1/M2 (toml++) fixed them: the
+// shell reads these valid TOML spellings the way raveld does.
+// RAV-57: an archived tab from a Sandboxed Space remembers it, across a session save and load,
+// so palette.sock keeps it hidden even if its Space later goes away or stops being Sandboxed.
+void test_archived_sandboxed_tabs_remember_it()
+{
+    QTemporaryDir tmp;
+    QString const sessionFile = tmp.filePath(QStringLiteral("session.json"));
+    Ravel::RavelConfig cfg(/*autoLoadFromDisk=*/false);
+    Ravel::TabManager src;
+    src.setConfigForTesting(&cfg);
+    src.setSessionPathForTesting(sessionFile);
+    QString const bankId = src.createWorkspace(QStringLiteral("Bank"));
+    cfg.setSpaceLoginsMode(bankId, QStringLiteral("sandboxed"));
+    int const keep = src.createTab(QStringLiteral("https://keep.example.com"), true);
+    int const plainOld = src.createTab(QStringLiteral("https://plain-old.example.com"), false);
+    int const bankOld = src.createTabInWorkspace(bankId, QStringLiteral("https://bank-old.example.com"), false);
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    for (int id : { plainOld, bankOld })
+        src.setTabLastActiveMsForTesting(id, nowMs - 20LL * 3600LL * 1000LL);
+    src.activateTab(keep);
+    check(src.runAutoArchivePass(nowMs) == 2, "RAV-57: archived one ordinary and one Sandboxed tab");
+    check(src.saveSessionNow(), "RAV-57: session with archived tabs saves");
+
+    Ravel::RavelConfig dstCfg(/*autoLoadFromDisk=*/false);
+    Ravel::TabManager dst;
+    dst.setConfigForTesting(&dstCfg);
+    dst.setSessionPathForTesting(sessionFile);
+    check(dst.loadSession(), "RAV-57: session with archived tabs loads");
+    bool bankSandboxed = false;
+    bool plainSandboxed = true;
+    for (QVariant const& v : dst.archivedTabs()) {
+        QVariantMap const m = v.toMap();
+        if (m.value(QStringLiteral("url")).toString().contains(QStringLiteral("bank-old")))
+            bankSandboxed = m.value(QStringLiteral("sandboxed")).toBool();
+        if (m.value(QStringLiteral("url")).toString().contains(QStringLiteral("plain-old")))
+            plainSandboxed = m.value(QStringLiteral("sandboxed")).toBool();
+    }
+    check(bankSandboxed && !plainSandboxed,
+        "RAV-57: archived tabs keep whether they were Sandboxed across a session save and load");
+}
+
+void test_config_reads_toml_like_raveld()
+{
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral(
+            "[sidebar]\nwidth = 300\n\n"
+            "[automation]\nenabled = true\n\n"
+            "[automation.spaces.\"work\"]\ntrust = \"read-only\"\n"));
+        check(ok && cfg.spaceAutomationTrust(QStringLiteral("work")) == QStringLiteral("read-only"),
+            "RAV56-CFG-1: quoted table key [automation.spaces.\"work\"] is read like [automation.spaces.work]");
+    }
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral(
+            "[lifecycle]\nenabled = true\npinned = { sleep = \"unload\", unload_after = \"2h\" }\n"));
+        check(ok && cfg.lifecycleKindSleep(QStringLiteral("pinned")) == QStringLiteral("unload"),
+            "RAV56-CFG-2: inline table pinned = { sleep = \"unload\" } under [lifecycle] applies");
+    }
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[theme]\nfont_family = \"Caf\\u00e9 Sans\"\n"));
+        check(ok && cfg.fontFamily() == QString::fromUtf8("Caf\xC3\xA9 Sans"),
+            "RAV56-CFG-3: \\u00e9 escape in a TOML string is decoded");
+    }
+    {
+        Ravel::RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\npinned.sleep = \"unload\"\n"));
+        check(ok && cfg.lifecycleKindSleep(QStringLiteral("pinned")) == QStringLiteral("unload"),
+            "RAV56-CFG-4: dotted key pinned.sleep under [lifecycle] applies");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
 
     test_tab_creation_switching_and_closing();
+    test_config_reads_toml_like_raveld();
+    test_archived_sandboxed_tabs_remember_it();
     test_middle_click_smart_placement();
     test_tab_groups_crud_and_utilities();
     test_today_clear_sort_and_tidy();

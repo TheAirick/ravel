@@ -1,0 +1,4 @@
+chrome = "none"
+
+[automation]
+enabled = true

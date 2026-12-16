@@ -1,0 +1,8 @@
+[automation]
+enabled = true
+allow_agent_auth = true
+automation_space_enabled = false
+
+[automation.spaces.x]
+allow_agent_auth = true
+trust = "read-only"

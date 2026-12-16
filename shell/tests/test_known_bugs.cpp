@@ -46,7 +46,7 @@ bool strictMode = false;
 bool traceMode = false;
 
 // `fixed` is true once the bug no longer reproduces.
-void known_bug(bool fixed, char const* id, char const* what)
+[[maybe_unused]] void known_bug(bool fixed, char const* id, char const* what)
 {
     if (fixed) {
         ++xpassCount;
@@ -58,58 +58,9 @@ void known_bug(bool fixed, char const* id, char const* what)
     std::cout << "XFAIL: " << id << ": " << what << '\n';
 }
 
-// ---------------------------------------------------------------------------------------------
-// Bug: the shell's hand-written TOML subset reads valid TOML differently from raveld's `toml`
-// crate. The Home Manager module checks the generated file with `raveld --check-config`, so a
-// file that passes that check can still be rejected or half-read by the shell.
-// ---------------------------------------------------------------------------------------------
-
-void bug_config_quoted_space_key_rejected()
-{
-    // `[automation.spaces."work"]` is the same table as `[automation.spaces.work]` in TOML.
-    // raveld accepts it; the shell keeps the quotes in the key, fails the whole file and falls
-    // back to safe defaults (every other setting in the file is dropped too).
-    Ravel::RavelConfig cfg(false);
-    bool const ok = cfg.loadFromTomlStrings(QStringLiteral(
-        "[sidebar]\nwidth = 300\n\n"
-        "[automation]\nenabled = true\n\n"
-        "[automation.spaces.\"work\"]\ntrust = \"read-only\"\n"));
-    known_bug(ok && cfg.spaceAutomationTrust(QStringLiteral("work")) == QStringLiteral("read-only"),
-        "RAV56-CFG-1",
-        "quoted table key [automation.spaces.\"work\"] fails the whole config.toml in the shell");
-}
-
-void bug_config_inline_table_ignored()
-{
-    // `pinned = { sleep = "unload" }` inside [lifecycle] is valid TOML and raveld applies it.
-    // The shell reports "unknown key lifecycle.pinned" and ignores the sleep level.
-    Ravel::RavelConfig cfg(false);
-    bool const ok = cfg.loadFromTomlStrings(QStringLiteral(
-        "[lifecycle]\nenabled = true\npinned = { sleep = \"unload\", unload_after = \"2h\" }\n"));
-    known_bug(ok && cfg.lifecycleKindSleep(QStringLiteral("pinned")) == QStringLiteral("unload"),
-        "RAV56-CFG-2",
-        "inline table pinned = { sleep = \"unload\" } under [lifecycle] is ignored by the shell");
-}
-
-void bug_config_unicode_escape_mangled()
-{
-    // TOML basic strings support \uXXXX. The shell drops the backslash and keeps "u00e9".
-    Ravel::RavelConfig cfg(false);
-    bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[theme]\nfont_family = \"Caf\\u00e9 Sans\"\n"));
-    known_bug(ok && cfg.fontFamily() == QString::fromUtf8("Caf\xC3\xA9 Sans"),
-        "RAV56-CFG-3",
-        "\\u00e9 escape in a TOML string is read as the letters u00e9");
-}
-
-void bug_config_dotted_key_ignored()
-{
-    // `[lifecycle]` + `pinned.sleep = "unload"` (a dotted key) is valid TOML and raveld applies it.
-    Ravel::RavelConfig cfg(false);
-    bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\npinned.sleep = \"unload\"\n"));
-    known_bug(ok && cfg.lifecycleKindSleep(QStringLiteral("pinned")) == QStringLiteral("unload"),
-        "RAV56-CFG-4",
-        "dotted key pinned.sleep under [lifecycle] is ignored by the shell");
-}
+// RAV56-CFG-1..4 (the shell's hand-written TOML subset read valid TOML differently from raveld)
+// were fixed by RAV-57 C1/M2 (toml++); their checks now live in test_tab_model.cpp
+// (test_config_reads_toml_like_raveld).
 
 // ---------------------------------------------------------------------------------------------
 // Structure fuzzer: random sidebar operations, then model invariants and a session round trip.
@@ -663,11 +614,6 @@ int main(int argc, char* argv[])
     }
     if (fuzzSessions > 0)
         return run_fuzz(fuzzSessions, fuzzSteps, fuzzSeed);
-
-    bug_config_quoted_space_key_rejected();
-    bug_config_inline_table_ignored();
-    bug_config_unicode_escape_mangled();
-    bug_config_dotted_key_ignored();
 
     std::cout << "ravel-known-bugs-tests: " << xfailCount << " known bug(s) still reproduce, "
               << xpassCount << " look fixed\n";
