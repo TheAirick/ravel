@@ -2,22 +2,32 @@
 
 **In short:**
 
-- **Unloaded and frozen tabs come close to the near-0 MB goal.**
+- **Unloaded tabs reach the near-0 MB goal; frozen tabs do not yet.**
   - Unloaded tabs use exactly 0 MB in every steady sample of all three runs.
-  - A frozen tab whose memory is charged to its own cgroup scope drops to **4–14 MB** of private
-    memory, with the rest compressed in zram.
+  - **A typical frozen tab still holds about 50–55 MB of private memory** after it is compressed:
+    the median per tab is 53, 56 and 52 MB in the three runs, and in each run the middle half
+    of single-renderer tabs falls within 42–99 MB. About 65 MB per renderer is charged outside the tab's own
+    scope, so compressing the tab cannot reach it (bug 2).
+  - Ad-heavy news tabs, which have 3–41 renderers each, stay at 0.1–2.6 GB while frozen (a median
+    of about 1 GB) until their unload timer fires.
+  - **Best case today: 4–15 MB.** Only a few tabs reach it (Hacker News, one probe page, once
+    Ladybird's issues page): the ones whose memory happens to be charged to their own scope. That
+    is where every frozen tab should land once bug 2 is fixed.
   - Doze tabs cost 13–106 MB (a median of about 42 MB).
 - **Waking works.** 43 of 43 frozen-tab wakes thawed in under 50 ms (median 0.8 ms, max 46 ms),
   and 43 of 43 smart-resume checks put scroll and video back where they were, including after an
   unload.
 - **Agent reads are clean.** 65 of 65 `ravel read` calls returned content and left nothing running.
-- **No leak in the churn soak.** Over 4.6 hours of soak in two parts, the shell's memory fell
-  16 MB/h and the GPU process was flat. The shell's open files follow its live processes.
+- **No growth in the churn soak.** In part 2 (2.8 h after settling), the 95% upper bounds of the
+  trends are −2.0 MB/h for the shell and +15.7 MB/h for the GPU process. These intervals allow for
+  autocorrelation. The shell's open files follow its live processes. Unloading tabs pulls every
+  trend down, so a leak smaller than that fall could hide inside it.
 - **No crashes or hangs** with the open-files limit raised.
 - **Two problems keep frozen tabs from the target, and the shell crashes at a normal desktop
   limit:**
   - Renderer memory allocated before a renderer joins its tab's scope stays charged to the shell,
-    so compressing the tab cannot reach it. GitHub stays at 132 MB frozen (bug 2).
+    so compressing the tab cannot reach it. It costs about 65 MB per renderer: a typical frozen
+    tab sits at 50–55 MB, GitHub at 132 MB, and news tabs at up to 2.6 GB (bug 2).
   - Stack Overflow, a Today tab set to unload after 5 min, never unloaded in any run and stayed
     frozen at 1.4–2.9 GB (bug 7).
   - At the usual desktop open-files limit of 1024, the shell crashes at about 32 tabs (bug 1).
@@ -30,14 +40,27 @@ they have not been filed. None is fixed on this branch.
 | | Run A (1 h, all states) | Run B part 1 (churn) | Run B part 2 (churn) |
 | --- | --- | --- | --- |
 | Unloaded tab, private MB | **0.0** | **0.0** | **0.0** |
-| Frozen tab, private MB (owner tabs, steady window) | 10–14 own scope; 132–258 bug 2; 1934 bug 7 | median 190 | median 52 (Hacker News 4.3) |
+| **Frozen tab, typical**: private MB per tab after compression, median (middle half) | **53** (47–68) | **56** (42–99) | **52** (43–65) |
+| Frozen news tab with 3–41 renderers, median (range) | 1017 (226–1991) | 1219 (133–2169) | 1009 (114–2622) |
+| Frozen tab, best case (memory charged to its own scope) | 10–14 | 11–15 | 4.3–6 (Hacker News) |
 | Doze tab, private MB | 13–48 | 42 (median) | 32–106 |
 | Thaw < 50 ms | 6/6 (max 4.7 ms) | 10/10 (max 34 ms) | 27/27 (max 46 ms) |
 | Smart resume ok | 6/6 | 10/10 | 27/27 |
 | `ravel read` ok, leftovers | 10/10, 0 | 17/17, 0 | 38/38, 0 |
-| Shell PSS slope after settling | – | −26 ± 9 MB/h | −16 ± 2 MB/h |
+| Shell PSS trend after settling, ± 95% (upper bound) | +23 ± 19 MB/h over 0.7 h, too short to tell | −26 ± 53 MB/h (+26) | **−16 ± 14 MB/h (−2.0)** |
+| GPU process PSS trend after settling, ± 95% (upper bound) | +22 ± 30 MB/h | −88 ± 124 MB/h (+36) | **−1.4 ± 17 MB/h (+15.7)** |
 | Crashes / hangs | 0 / 0 | 0 / 0 (stopped with the VM) | 0 / 0 |
 | Other workers' cloud-tests running | 81% of the time | 91% | 86% |
+
+How the frozen rows are measured:
+
+- They count owner tabs only (the tab whose scope holds the renderer), in samples from 3 min into
+  each frozen spell onward, once Ravel has compressed the tab. The value is the median per tab.
+- All per-tab numbers count only the processes in the tab's own scope. Per-tab state kept inside
+  the shell (session, history, thumbnails) is not counted.
+- The middle-half and news numbers were computed from each run's `tabs.csv.gz` for this summary.
+  The run reports give the per-state tables.
+- The ± values are 95% intervals that allow for autocorrelation (see "Leak verdict").
 
 ## How the soak runs
 
@@ -140,7 +163,7 @@ Actions (`events.jsonl`):
   refused, and more). Each
   fuzz call states what must happen, and any other outcome is logged.
 
-## Run A: one hour, all states (the near-0 MB proof)
+## Run A: one hour, all states (unloaded tabs reach 0 MB, frozen tabs only in the best case)
 
 Started 2026-12-16 03:58 VM time (UTC). It loaded all 40 tabs in 7 min (one by one, waiting for
 enough free memory between them), then ran 50 min with wakes and agent reads, then 10 quiet
@@ -152,7 +175,10 @@ minutes with no actions (the green window in the chart). Data: `rav-48-cloud-soa
 ### Per-tab memory by state
 
 These are owner tabs only: the tab whose scope holds the renderer. The window is the quiet last
-10 minutes, and memory is private memory of the tab's own processes.
+10 minutes, and memory is private memory of the tab's own processes. By then most tabs had
+reached their unload timers, so only six frozen owner tabs are left in this window, and the two
+best cases are two of them. Across the whole run the typical frozen tab held 53 MB (the middle
+half 47–68 MB; see the summary table).
 
 | State | Tab-samples | Private MB (median) | Private MB (range) | Swapped to zram MB (median) | Processes |
 | --- | ---: | ---: | --- | ---: | ---: |
@@ -166,19 +192,32 @@ These are owner tabs only: the tab whose scope holds the renderer. The window is
 
 ![Per-tab private memory by state](rav-48-cloud-soak/run-A/charts/per-tab-by-state.png)
 
-The near-0 promise holds where the design says it should:
+The near-0 goal holds for unloaded tabs. Frozen tabs reach it only in the best case:
 
 - **Unloaded is exactly 0 MB.** No process stays behind in any of 584 tab-samples, and no tab ever
   had processes for two samples in a row while it showed as unloaded. Reloading takes 58–70 ms until
-  a renderer is back in the tab's scope.
+  a renderer is back in the tab's scope. Outside the steady windows a tab sometimes showed
+  processes in a single sample while it was marked unloaded: the sample fell between the unload
+  and its processes exiting. Examples are the paused YouTube tab at 529 MB at 8 min in Run A, and
+  223, 70, 369 and 275 MB once each in Run B.
+- **A typical frozen tab stays at about 50 MB private** (arXiv 45, MDN 46, Python 47, Rust 50,
+  Nature 50, LWN 53, OpenStreetMap 68, three of the four probe pages 59–67 MB). It sits there in
+  the minutes between freezing and its unload timer. Almost none of it is charged to the tab's
+  scope, so compression cannot reach it (bug 2).
 - **A frozen tab whose memory is charged to its own scope drops to 10–14 MB private.** The rest
   (50–60 MB) is compressed in zram. What is left is not the scope's: the scope itself has under
-  0.5 MB charged (bug 2).
-- **Frozen tabs that don't get there** fall into two groups. In the first, the renderer's memory
-  is charged to the shell, not the tab: GitHub 132 MB, Wikipedia 258 MB, and the playing-video
-  probe after its reload (70 MB, most likely the warm-up of Ladybird's spare renderer). That is
-  bug 2, and once it is fixed these tabs should drop to the same 10–14 MB. The second group is Stack Overflow, which never unloaded (bug 7).
+  0.5 MB charged. Only the essential-scroll probe, Hacker News and Ladybird's issues page got
+  there. This is the best case, and where every frozen tab should land once bug 2 is fixed.
+- **Frozen tabs far above that** fall into two groups. The first is more of bug 2, with the
+  renderer's memory charged to the shell instead of the tab:
+  - GitHub 132 MB and Wikipedia 258 MB;
+  - the news tabs, at 0.2–2 GB with one ~65 MB share per iframe renderer.
+
+  The second group is Stack Overflow, which never unloaded (bug 7).
 - **Doze** costs 13–48 MB, with most of the page in zram, as designed.
+- **Compression is not free.** zram is VM-wide. In Run A it held up to 8.0 GB of pages (7.1 GB of
+  them the browser's), which is its full 8 GB size, compressed 5.9× into 1.4 GB of RAM. In Run B it
+  held 4.8× compressed. So a frozen tab's 50–60 MB in zram still costs about 10–12 MB of RAM.
 
 ### Whole browser
 
@@ -197,9 +236,21 @@ Without the Stack Overflow anomaly the whole browser would sit at about 2.2 GB w
 - the rest for the home tab and the Doze tabs.
 
 The 23.6 GB peak is the load phase: every tab awake at once, and news sites with 25–33 iframe
-renderers each (2.3–2.8 GB per news tab awake). The harness waits for 5 GB of free memory before
-opening each tab. Even so, right after loading, with a cloud-test starting, the VM's free memory
-fell to about 0.4 GB (see "Sharing the VM"). The soak saw no crash.
+renderers each (2.3–2.8 GB per news tab awake). The harness waited for 5 GB of free memory before
+opening each tab. Even so, at 10 min, right after loading and with a cloud-test starting:
+
+- the browser was at 11.9 GB PSS;
+- zram was full;
+- the VM's MemAvailable fell to **0.4 GB**.
+
+That put the other workers' builds and tests at risk, not only the soak. The soak itself did not crash,
+but it was too close. Since then the harness has these
+guards:
+
+- It waits for **10 GB** free before opening each tab.
+- It pauses wakes, reads and churn while less than 10 GB is free, and logs this as
+  `memory_guard_pause` / `memory_guard_resume`.
+- `--load-limit N` opens only the first N tabs, for smaller runs.
 
 ![Leak watch](rav-48-cloud-soak/run-A/charts/leak-watch.png)
 
@@ -280,34 +331,55 @@ must be refused. Every one of them did what was expected.
 
 ![Run B part 2: tab memory by sleep state](rav-48-cloud-soak/run-B2/charts/memory-by-state.png)
 
-### Leak verdict: no leak found
+### Leak verdict: no growth found
 
 The check is the least-squares slope of each process's PSS once the soak has settled, from 20 min
 into the soak to the end, so that the tabs opened in the load phase have frozen, compressed and
-unloaded. The ± is the 95% confidence interval.
+unloaded. Samples 30 s apart are strongly correlated, so a plain least-squares interval would be
+5–7 times too narrow. `report.py` therefore widens it:
 
-| Process | Part 1 (1.1 h settled) | Part 2 (2.8 h settled) | Part 2 start → end |
-| --- | ---: | ---: | --- |
-| **Shell** (`ravel-shell`) PSS | −26 ± 9 MB/h | **−16 ± 2 MB/h** | 421 → 332 MB |
-| **GPU process** PSS | −88 ± 12 MB/h | **−1.4 ± 2.9 MB/h** | 314 → 280 MB |
-| Network helper PSS | −151 ± 24 MB/h | −68 ± 5 MB/h | 356 → 170 MB |
-| Media helpers PSS | −185 ± 43 MB/h | −88 ± 10 MB/h | 390 → 199 MB |
-| Shell open files | −25 ± 30 /h | −164 ± 10 /h | 888 → 584 |
-| Threads, whole browser | −59 ± 48 /h | −429 ± 26 /h | 2022 → 1208 |
-| Whole browser PSS | −1865 ± 366 MB/h | −1146 ± 87 MB/h | 6964 → 3950 MB |
+- It treats the residuals as AR(1), so the effective number of samples is n_eff = n·(1 − r₁)/(1 + r₁),
+  where r₁ is their lag-1 autocorrelation.
+- It scales the standard error to match and uses Student's t with n_eff − 2 degrees of freedom.
 
-None of them grows. The shell gives memory back slowly over hours, and the GPU process is flat.
-In part 2, a leak above about 2 MB/h in the shell or 3 MB/h in the GPU process would have shown as
-a positive slope. The shell's open files, pipes, sockets, shared-memory files and pidfds all follow
-the number of live processes and come back down when tabs unload, with no residue after 86 wakes, 113
-unloads and 67 fuzz calls. There is one limit to this: two sessions of 1.1 h and 2.8 h are
-not one 7-hour session, so a leak that only shows after many hours of one session is not ruled out.
+The ± is that 95% interval. The upper bound is the largest growth per hour the data still allows.
+
+| Process | Part 1 (1.1 h settled) | Part 2 (2.8 h settled) | Part 2 upper bound | Part 2 start → end |
+| --- | ---: | ---: | ---: | --- |
+| **Shell** (`ravel-shell`) PSS | −26 ± 53 MB/h | **−16 ± 14 MB/h** | **−2.0 MB/h** | 421 → 332 MB |
+| **GPU process** PSS | −88 ± 124 MB/h | **−1.4 ± 17 MB/h** | **+15.7 MB/h** | 314 → 280 MB |
+| Network helper PSS | −151 ± 387 MB/h | −68 ± 37 MB/h | −31 MB/h | 356 → 170 MB |
+| Media helpers PSS | −185 ± 286 MB/h | −88 ± 58 MB/h | −30 MB/h | 390 → 199 MB |
+| Shell open files | −25 ± 169 /h | −164 ± 65 /h | −99 /h | 888 → 584 |
+| Threads, whole browser | −59 ± 305 /h | −429 ± 191 /h | −238 /h | 2022 → 1208 |
+| Whole browser PSS | −1865 ± 2848 MB/h | −1146 ± 418 MB/h | −728 MB/h | 6964 → 3950 MB |
+
+Nothing grows:
+
+- **Part 2.** The shell falls by at least 2 MB/h, and the GPU process grows by at most 15.7 MB/h.
+- **Part 1.** It is too short to say much on its own: its intervals are wide (n_eff 5–8).
+- **Run A.** Its 0.7 h settled window shows the shell at +23 ± 19 MB/h (269 → 280 MB). That is
+  too short and too close to loading to tell settling from growth, and part 2's 2.8 h do not show
+  it.
+
+There are two limits to this:
+
+- Unloading tabs pulls every trend down, so a leak smaller than that fall could hide inside it.
+  These numbers rule out a large leak, not a small one.
+- Two sessions of 1.1 h and 2.8 h are not one 7-hour session, so a leak that only shows after many
+  hours of one session is not ruled out.
+
+The shell's open files, pipes, sockets, shared-memory files and pidfds all follow the number of live
+processes and come back down when tabs unload, with no residue after 86 wakes, 113 unloads and 67
+fuzz calls.
 
 ![Run B part 2: leak watch](rav-48-cloud-soak/run-B2/charts/leak-watch.png)
 
 ### Sleep states in Run B
 
-The near-0 results of Run A held in both parts.
+Run A's results held in both parts. Unloaded tabs stayed at 0 MB. Frozen tabs held about 50 MB
+(single-renderer median 56 and 52 MB), with the best cases far lower and the news tabs far
+higher. The steady-window medians below mix those groups.
 
 | State (steady window) | Part 1: private MB per tab, median | Part 2: private MB per tab, median | Notes |
 | --- | ---: | ---: | --- |
@@ -349,7 +421,9 @@ There were also other workers' builds and a chaos run. The windows come from the
 directories for Run A (`run-A/other-tests.csv`) and from a read-only logger of the cloud-test run
 lock, every 30 s, for Run B (`activity.csv`, `scripts/soak/vm-activity-logger.sh`). Each run's
 `charts/vm-sharing.png` puts them next to VM load, memory, PSI and response times, and its
-`report.md` has the full table.
+`report.md` has the full table. "Without a cloud-test" there only means that no cloud-test held
+the run lock: other workers' builds and chaos runs may still have been running, so it is not an
+idle VM.
 
 ![Run B part 2 next to other workers' cloud-tests](rav-48-cloud-soak/run-B2/charts/vm-sharing.png)
 
@@ -366,15 +440,21 @@ lock, every 30 s, for Run B (`activity.csv`, `scripts/soak/vm-activity-logger.sh
     AP News.
 - **PSI discards:**
   - Ravel made 0 memory-pressure unloads in all three runs. Every unload was a sleep timer, a
-    `ravel sleep-tab`, or a close.
-  - The closest call was Run A at about 10 min. VM MemAvailable fell to about 0.4 GB (the browser
-    at about 11 GB right after loading 40 tabs, plus a cloud-test starting).
+    `ravel sleep-tab`, or a close. The count comes from the shell's `memory pressure (…) unloading
+    idle tab` log lines. Each run keeps just those lines in `psi-discards.txt`, which is empty in all
+    three runs. The full shell logs are not committed because they hold third-party ad and cookie
+    IDs.
+  - The closest call was Run A at about 10 min. VM MemAvailable fell to about 0.4 GB, with zram
+    full. That was mostly the soak's own doing: the browser was at 11.9 GB PSS right after loading
+    40 tabs, and a cloud-test was starting. The soak was a risk to the other workers there, which
+    is why the harness now keeps 10 GB free (see Run A, "Whole browser").
   - Even then Ravel could not have unloaded anything. Memory-pressure unloads skip any tab the user
     saw in the last 10 minutes (`kMinPsiHiddenMs`), and the harness had just shown every tab. That
     is by design, but it means a burst of tab opening is exactly when the pressure safety net
     cannot help.
 - **Slowdowns:**
-  - Shell response times stayed at 1–2 ms median and 2.2–3.3 ms p95, with or without a cloud-test.
+  - Shell response times stayed at 1–2 ms median and 2.2–3.3 ms p95, with or without a cloud-test
+    (with the caveat above).
   - Agent reads were no slower.
   - The only visible effect is on thaw time under heavy CPU contention (20–34 ms instead of under
     1 ms, above), still under 50 ms.
@@ -420,8 +500,8 @@ charge (design §3.1, "where a tab's memory is charged"). Ravel moves a renderer
 only after it knows the tab's process set. Everything the renderer allocated before that stays
 charged to the shell's own cgroup. That includes the warm-up of the spare renderer Ladybird keeps
 ready, which is about 60–70 MB of JS realm, fonts and so on. `memory.reclaim` on the tab's scope
-cannot reach it, so a frozen, compressed renderer bottoms out at about 65 MB private instead of a
-few MB.
+cannot reach it, so a frozen, compressed renderer bottoms out at about 45–70 MB private (a median of
+52–56 MB per tab across the runs) instead of a few MB. This is the typical frozen tab today.
 
 Run A measures this directly. For each frozen tab in the steady window, compare its processes'
 private memory with what is charged to its scope (`memory.current`):
@@ -572,7 +652,8 @@ s), `events.jsonl` (wakes, reads, churn, fuzz, problems),
 `probes.jsonl.gz` (what the probe pages reported every second), `profile.json`, `report.md` (all
 tables), `stats.json` and `charts/`. Run B adds `activity.csv` (other workers' cloud-tests, VM
 load, PSI) and `memstat.log.gz` (cgroup memory counters of the frozen tab scopes every 2 min).
-`run-A/other-tests.csv` has the cloud-test windows of Run A, from their run directories.
+`run-A/other-tests.csv` has the cloud-test windows of Run A, from their run directories. Each run's
+`psi-discards.txt` holds the shell's memory-pressure unload lines, and is empty in all three.
 `evidence/fd-exhaustion-crash.txt` is the shell log of the crash in bug 1.
 
 | Run | Directory | Charts |
@@ -589,11 +670,35 @@ scripts/soak/cloud-soak.sh --run B                 # 7 hours with churn
 scripts/soak/cloud-soak.sh --run A --nofile 1024   # the desktop default: shows bug 1
 scripts/soak/cloud-soak.sh --attach <label>        # follow a running soak again
 scripts/soak/cloud-soak.sh --fetch <label>         # copy a finished one back and chart it
+scripts/soak/cloud-soak.sh --run A --minutes 6 --soak-args "--load-limit 6"   # a short check run
 ```
 
-A soak that would outlast the VM's 4-hour run time is shortened to fit, with a message. If Compute
-Engine stops the VM during a run anyway, `cloud-soak.sh` starts it again, keeps the data recorded
-up to the stop, and exits with 72.
+A soak that would outlast the VM's 4-hour run time is shortened to fit, with a message. `soak.py`
+also gets an absolute deadline 25 min before the VM's stop (`--deadline-epoch`), so a slow load
+phase cannot push it past that. If Compute Engine stops the VM during a run anyway, `cloud-soak.sh`
+starts it again, keeps the data recorded up to the stop, and exits with 72.
+
+The script keeps the soak alive and keeps the VM up for as long as it runs:
+
+- It counts itself as a VM user first, before its build, so the "last one out stops the VM" of
+  `scripts/cloud-build.sh` cannot stop the VM between the build and the soak.
+- It holds one `ssh -N` session, which keeps the builder's systemd user manager running (the
+  builder has no linger). If that session drops, it is opened again within about a second, well
+  inside the user manager's 10 s stop delay.
+
+**Ctrl-C ends the soak.** When the script stops, it closes that session and releases the VM, so
+the user manager stops the soak, and the VM stops if nobody else is using it. `--attach` is for
+following a run from a second terminal, or after a short loss of contact. `--fetch` collects
+whatever a run recorded.
+
+Both fixes were checked with 6-minute runs on the VM:
+
+- The soak's VM-user file appeared a second before the build's, while the build waited for the
+  lock.
+- Killing the `ssh -N` session brought a new one up in 1.1 s, with the soak and both side loggers
+  still running.
+- The run ended with exit 0 and left no processes, tab scopes or PID files behind. The browser
+  profile was removed from the VM after the fetch.
 
 Results go to `docs/investigations/rav-48-cloud-soak/<label>/` by default. `scripts/soak/report.py
 <dir>` re-makes the tables (`report.md`), `stats.json` and the charts from the CSVs (plain or gzipped), using matplotlib from the Ravel flake's nixpkgs.

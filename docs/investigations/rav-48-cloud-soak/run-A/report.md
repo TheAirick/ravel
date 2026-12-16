@@ -72,32 +72,34 @@ Each row counts tab-samples of tabs that own a renderer (its processes are in th
 
 Slope after settling: least-squares slope from 27 min to the end (80 samples, 0.7 h).
 
-| Measure | min | median | max | slope per hour | slope per hour after settling | settled start → end |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Total PSS MB | 4071.4 | 5418.6 | 23592.0 | -6504.69 | -2811.75 | 5479 → 4307 |
-| Total private MB | 3941.8 | 5314.8 | 23269.3 | -6503.51 | -2807.32 | 5351 → 4174 |
-| Total swapped MB | 1114.7 | 2069.6 | 7132.1 | -3207.42 | -2296.69 | 2538 → 1160 |
-| Tabs private MB | 3148.6 | 4415.4 | 19131.6 | -5701.43 | -2683.21 | 4420 → 3251 |
-| Shell PSS MB | 214.4 | 273.3 | 498.4 | 19.92 | 22.89 | 269 → 280 |
-| Network helper PSS MB | 185.2 | 257.5 | 1342.4 | -417.54 | -134.66 | 258 → 202 |
-| Image decoder PSS MB | 8.4 | 30.1 | 369.3 | -115.84 | -67.97 | 52 → 8 |
-| GPU process PSS MB | 169.9 | 253.2 | 559.9 | 16.53 | 21.63 | 234 → 253 |
-| Renderers outside tab scopes PSS MB | 60.0 | 79.7 | 855.1 | -182.39 | -4.99 | 90 → 79 |
-| Media helper processes PSS MB | 74.1 | 153.6 | 883.9 | -137.42 | 48.56 | 86 → 154 |
-| Media helpers outside tab scopes | 8.0 | 10.0 | 27.0 | -8.37 | -1.60 | 10 → 10 |
-| Renderers' anonymous memory MB | 3208.0 | 4462.6 | 19796.9 | -5860.41 | -2680.50 | 4475 → 3309 |
-| …of which charged to tab scopes MB | 703.3 | 887.0 | 4850.5 | -625.38 | 105.87 | 793 → 1057 |
-| Anonymous memory charged to the shell's cgroup MB | 2704.5 | 4038.6 | 17442.2 | -5632.41 | -2709.75 | 4138 → 2862 |
-| Processes | 63.0 | 102.0 | 284.0 | -136.39 | -73.35 | 106 → 67 |
-| Threads | 1176.0 | 2008.5 | 5247.0 | -2602.15 | -1521.33 | 2009 → 1208 |
-| CPU % of one core | 0.2 | 1.0 | 45.5 | -6.17 | -6.89 | 1 → 1 |
-| Shell open files | 557.0 | 874.0 | 2355.0 | -1088.35 | -577.04 | 882 → 582 |
-| Shell pipes | 254.0 | 410.0 | 1118.0 | -530.27 | -283.91 | 416 → 266 |
-| Shell sockets | 138.0 | 217.0 | 576.0 | -267.67 | -143.80 | 220 → 144 |
-| Shell deleted/shm files | 96.0 | 142.5 | 434.0 | -186.09 | -82.99 | 144 → 102 |
-| Shell pidfds | 39.0 | 72.0 | 191.0 | -102.96 | -65.65 | 72 → 40 |
-| Open files, whole browser | 3774.0 | 6504.0 | 16991.0 | -8452.77 | -4962.53 | 6506 → 3917 |
-| Shell answer time ms | 1.0 | 2.0 | 7.2 | -0.82 | -0.28 | 2 → 2 |
+The ± is a 95% interval allowing for autocorrelation (residuals as AR(1); n_eff is the effective number of independent samples). A falling trend, such as tabs reaching their unload timers, can hide a smaller leak inside it, so the upper bound is the most growth the data rules out, not a leak floor.
+
+| Measure | min | median | max | slope per hour | slope per hour after settling (± 95%) | n_eff | 95% upper bound per hour | settled start → end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Total PSS MB | 4071.4 | 5418.6 | 23592.0 | -6504.69 | -2811.7 ± 4883.4 | 6 | 2071.7 | 5479 → 4307 |
+| Total private MB | 3941.8 | 5314.8 | 23269.3 | -6503.51 | -2807.3 ± 4932.1 | 5 | 2124.8 | 5351 → 4174 |
+| Total swapped MB | 1114.7 | 2069.6 | 7132.1 | -3207.42 | -2296.7 ± 23274.8 | 3 | 20978.1 | 2538 → 1160 |
+| Tabs private MB | 3148.6 | 4415.4 | 19131.6 | -5701.43 | -2683.2 ± 4928.2 | 5 | 2245.0 | 4420 → 3251 |
+| Shell PSS MB | 214.4 | 273.3 | 498.4 | 19.92 | 22.9 ± 19.2 | 13 | 42.1 | 269 → 280 |
+| Network helper PSS MB | 185.2 | 257.5 | 1342.4 | -417.54 | -134.7 ± 225.5 | 5 | 90.8 | 258 → 202 |
+| Image decoder PSS MB | 8.4 | 30.1 | 369.3 | -115.84 | -68.0 ± 26.5 | 41 | -41.5 | 52 → 8 |
+| GPU process PSS MB | 169.9 | 253.2 | 559.9 | 16.53 | 21.6 ± 30.3 | 11 | 52.0 | 234 → 253 |
+| Renderers outside tab scopes PSS MB | 60.0 | 79.7 | 855.1 | -182.39 | -5.0 ± 24.7 | 10 | 19.7 | 90 → 79 |
+| Media helper processes PSS MB | 74.1 | 153.6 | 883.9 | -137.42 | 48.6 ± 190.8 | 9 | 239.3 | 86 → 154 |
+| Media helpers outside tab scopes | 8.0 | 10.0 | 27.0 | -8.37 | -1.6 ± 3.6 | 11 | 2.0 | 10 → 10 |
+| Renderers' anonymous memory MB | 3208.0 | 4462.6 | 19796.9 | -5860.41 | -2680.5 ± 4907.6 | 5 | 2227.1 | 4475 → 3309 |
+| …of which charged to tab scopes MB | 703.3 | 887.0 | 4850.5 | -625.38 | 105.9 ± 923.6 | 7 | 1029.5 | 793 → 1057 |
+| Anonymous memory charged to the shell's cgroup MB | 2704.5 | 4038.6 | 17442.2 | -5632.41 | -2709.8 ± 6008.7 | 5 | 3299.0 | 4138 → 2862 |
+| Processes | 63.0 | 102.0 | 284.0 | -136.39 | -73.4 ± 529.4 | 4 | 456.1 | 106 → 67 |
+| Threads | 1176.0 | 2008.5 | 5247.0 | -2602.15 | -1521.3 ± 11310.0 | 4 | 9788.6 | 2009 → 1208 |
+| CPU % of one core | 0.2 | 1.0 | 45.5 | -6.17 | -6.9 ± 6.4 | 55 | -0.5 | 1 → 1 |
+| Shell open files | 557.0 | 874.0 | 2355.0 | -1088.35 | -577.0 ± 4719.2 | 3 | 4142.2 | 882 → 582 |
+| Shell pipes | 254.0 | 410.0 | 1118.0 | -530.27 | -283.9 ± 2088.9 | 4 | 1805.0 | 416 → 266 |
+| Shell sockets | 138.0 | 217.0 | 576.0 | -267.67 | -143.8 ± 1059.1 | 4 | 915.3 | 220 → 144 |
+| Shell deleted/shm files | 96.0 | 142.5 | 434.0 | -186.09 | -83.0 ± 174.8 | 4 | 91.8 | 144 → 102 |
+| Shell pidfds | 39.0 | 72.0 | 191.0 | -102.96 | -65.7 ± 437.5 | 4 | 371.8 | 72 → 40 |
+| Open files, whole browser | 3774.0 | 6504.0 | 16991.0 | -8452.77 | -4962.5 ± 36975.0 | 4 | 32012.4 | 6506 → 3917 |
+| Shell answer time ms | 1.0 | 2.0 | 7.2 | -0.82 | -0.3 ± 3.5 | 7 | 3.2 | 2 → 2 |
 
 **Waking tabs (palette socket, the launcher path)**
 
@@ -150,7 +152,7 @@ At the end the shell was running; SIGTERM exit code 0; tab scopes left behind: 0
 | fe549aa-20261215-204007-1071823 | 41.4 | 45.3 |
 | ecb4f33-20261215-205341-1144565 | 55.0 | 66.5 |
 
-| Measure (soak phase) | With a cloud-test running | Without | n with | n without |
+| Measure (soak phase) | With a cloud-test running | Without (other builds may still run) | n with | n without |
 | --- | ---: | ---: | ---: | ---: |
 | VM load average (1 min) | 17.8 | 1.6 | 96 | 24 |
 | VM MemAvailable GB | 18.3 | 26.2 | 96 | 24 |

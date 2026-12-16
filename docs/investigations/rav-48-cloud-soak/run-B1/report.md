@@ -75,32 +75,34 @@ Each row counts tab-samples of tabs that own a renderer (its processes are in th
 
 Slope after settling: least-squares slope from 30 min to the end (134 samples, 1.1 h).
 
-| Measure | min | median | max | slope per hour | slope per hour after settling | settled start → end |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Total PSS MB | 5445.5 | 7174.9 | 17249.3 | -3253.12 | -1865.00 | 7074 → 5748 |
-| Total private MB | 5300.4 | 7011.0 | 17037.7 | -3242.99 | -1852.36 | 6915 → 5591 |
-| Total swapped MB | 1844.3 | 2118.2 | 4582.2 | -543.85 | 315.67 | 1982 → 2324 |
-| Tabs private MB | 4408.4 | 5613.8 | 13957.7 | -2679.55 | -1403.83 | 5544 → 4555 |
-| Shell PSS MB | 266.3 | 314.5 | 346.7 | -0.27 | -26.31 | 304 → 272 |
-| Network helper PSS MB | 254.8 | 387.0 | 916.6 | -263.67 | -150.73 | 385 → 268 |
-| Image decoder PSS MB | 8.9 | 10.6 | 350.1 | -16.38 | -7.02 | 11 → 9 |
-| GPU process PSS MB | 227.0 | 324.8 | 400.1 | -68.12 | -88.03 | 332 → 276 |
-| Renderers outside tab scopes PSS MB | 78.5 | 88.9 | 798.1 | -77.44 | 5.55 | 89 → 83 |
-| Media helper processes PSS MB | 99.5 | 301.9 | 533.7 | -121.67 | -184.84 | 322 → 184 |
-| Media helpers outside tab scopes | 10.0 | 12.0 | 25.0 | -1.78 | -0.29 | 12 → 12 |
-| Renderers' anonymous memory MB | 4473.1 | 5689.9 | 14437.9 | -2755.46 | -1403.16 | 5623 → 4624 |
-| …of which charged to tab scopes MB | 190.4 | 527.7 | 3307.2 | -415.69 | -325.18 | 472 → 241 |
-| Anonymous memory charged to the shell's cgroup MB | 4675.3 | 6095.5 | 12785.9 | -2794.24 | -1548.23 | 6096 → 4950 |
-| Processes | 107.0 | 116.0 | 286.0 | -37.48 | -2.97 | 114 → 114 |
-| Threads | 2129.0 | 2220.5 | 5250.0 | -788.25 | -59.26 | 2215 → 2211 |
-| CPU % of one core | 0.3 | 1.1 | 81.3 | -4.22 | -2.14 | 1 → 1 |
-| Shell open files | 905.0 | 971.5 | 2297.0 | -305.71 | -25.41 | 964 → 959 |
-| Shell pipes | 426.0 | 456.0 | 1098.0 | -151.00 | -12.71 | 452 → 450 |
-| Shell sockets | 224.0 | 239.0 | 562.0 | -75.91 | -6.16 | 237 → 236 |
-| Shell deleted/shm files | 145.0 | 163.0 | 407.0 | -46.44 | -3.30 | 162 → 160 |
-| Shell pidfds | 80.0 | 83.0 | 191.0 | -32.18 | -2.72 | 83 → 83 |
-| Open files, whole browser | 6377.0 | 6755.5 | 16733.0 | -2588.11 | -268.52 | 6756 → 6654 |
-| Shell answer time ms | 1.0 | 1.3 | 8.1 | 0.07 | 0.03 | 1 → 2 |
+The ± is a 95% interval allowing for autocorrelation (residuals as AR(1); n_eff is the effective number of independent samples). A falling trend, such as tabs reaching their unload timers, can hide a smaller leak inside it, so the upper bound is the most growth the data rules out, not a leak floor.
+
+| Measure | min | median | max | slope per hour | slope per hour after settling (± 95%) | n_eff | 95% upper bound per hour | settled start → end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Total PSS MB | 5445.5 | 7174.9 | 17249.3 | -3253.12 | -1865.0 ± 2848.1 | 6 | 983.1 | 7074 → 5748 |
+| Total private MB | 5300.4 | 7011.0 | 17037.7 | -3242.99 | -1852.4 ± 2840.8 | 6 | 988.4 | 6915 → 5591 |
+| Total swapped MB | 1844.3 | 2118.2 | 4582.2 | -543.85 | 315.7 ± 413.4 | 10 | 729.1 | 1982 → 2324 |
+| Tabs private MB | 4408.4 | 5613.8 | 13957.7 | -2679.55 | -1403.8 ± 2156.3 | 7 | 752.5 | 5544 → 4555 |
+| Shell PSS MB | 266.3 | 314.5 | 346.7 | -0.27 | -26.3 ± 52.7 | 8 | 26.3 | 304 → 272 |
+| Network helper PSS MB | 254.8 | 387.0 | 916.6 | -263.67 | -150.7 ± 387.1 | 4 | 236.3 | 385 → 268 |
+| Image decoder PSS MB | 8.9 | 10.6 | 350.1 | -16.38 | -7.0 ± 10.8 | 105 | 3.8 | 11 → 9 |
+| GPU process PSS MB | 227.0 | 324.8 | 400.1 | -68.12 | -88.0 ± 123.8 | 5 | 35.8 | 332 → 276 |
+| Renderers outside tab scopes PSS MB | 78.5 | 88.9 | 798.1 | -77.44 | 5.5 ± 63.6 | 17 | 69.2 | 89 → 83 |
+| Media helper processes PSS MB | 99.5 | 301.9 | 533.7 | -121.67 | -184.8 ± 286.1 | 7 | 101.2 | 322 → 184 |
+| Media helpers outside tab scopes | 10.0 | 12.0 | 25.0 | -1.78 | -0.3 ± 5.1 | 8 | 4.8 | 12 → 12 |
+| Renderers' anonymous memory MB | 4473.1 | 5689.9 | 14437.9 | -2755.46 | -1403.2 ± 2212.4 | 7 | 809.3 | 5623 → 4624 |
+| …of which charged to tab scopes MB | 190.4 | 527.7 | 3307.2 | -415.69 | -325.2 ± 1323.5 | 7 | 998.3 | 472 → 241 |
+| Anonymous memory charged to the shell's cgroup MB | 4675.3 | 6095.5 | 12785.9 | -2794.24 | -1548.2 ± 1308.0 | 7 | -240.2 | 6096 → 4950 |
+| Processes | 107.0 | 116.0 | 286.0 | -37.48 | -3.0 ± 16.1 | 10 | 13.1 | 114 → 114 |
+| Threads | 2129.0 | 2220.5 | 5250.0 | -788.25 | -59.3 ± 305.0 | 8 | 245.7 | 2215 → 2211 |
+| CPU % of one core | 0.3 | 1.1 | 81.3 | -4.22 | -2.1 ± 3.1 | 75 | 0.9 | 1 → 1 |
+| Shell open files | 905.0 | 971.5 | 2297.0 | -305.71 | -25.4 ± 169.4 | 9 | 144.0 | 964 → 959 |
+| Shell pipes | 426.0 | 456.0 | 1098.0 | -151.00 | -12.7 ± 74.4 | 8 | 61.7 | 452 → 450 |
+| Shell sockets | 224.0 | 239.0 | 562.0 | -75.91 | -6.2 ± 38.9 | 8 | 32.7 | 237 → 236 |
+| Shell deleted/shm files | 145.0 | 163.0 | 407.0 | -46.44 | -3.3 ± 49.7 | 9 | 46.4 | 162 → 160 |
+| Shell pidfds | 80.0 | 83.0 | 191.0 | -32.18 | -2.7 ± 10.9 | 7 | 8.2 | 83 → 83 |
+| Open files, whole browser | 6377.0 | 6755.5 | 16733.0 | -2588.11 | -268.5 ± 901.2 | 9 | 632.7 | 6756 → 6654 |
+| Shell answer time ms | 1.0 | 1.3 | 8.1 | 0.07 | 0.0 ± 0.8 | 60 | 0.8 | 1 → 2 |
 
 **Waking tabs (palette socket, the launcher path)**
 
@@ -167,6 +169,7 @@ Frozen tabs woken: 10; thaw measured 10 times; median 0.74 ms, p95 32.64 ms, max
 | sampler_error | 0 |
 | stale_scopes_after_crash | 0 |
 | shell log lines that look like a crash | 0 |
+| memory guard: waits before opening a tab / pauses of wakes, reads and churn | 2 / 0 |
 
 **Sharing the VM with other workers' cloud-tests**
 
@@ -186,7 +189,7 @@ Frozen tabs woken: 10; thaw measured 10 times; median 0.74 ms, p95 32.64 ms, max
 | 3688820-20261215-221755-1304142 | 70.7 | 86.1 |
 | 102ca40-20261215-223324-1305329 | 86.1 | 96.0 |
 
-| Measure (soak phase) | With a cloud-test running | Without | n with | n without |
+| Measure (soak phase) | With a cloud-test running | Without (other builds may still run) | n with | n without |
 | --- | ---: | ---: | ---: | ---: |
 | VM load average (1 min) | 4.0 | 1.8 | 158 | 16 |
 | VM MemAvailable GB | 21.2 | 23.8 | 158 | 16 |
