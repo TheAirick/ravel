@@ -1,4 +1,5 @@
 #include "config/FallbackLauncher.h"
+#include "config/HostEnvironment.h"
 
 #include "config/RavelConfig.h"
 
@@ -405,7 +406,7 @@ bool FallbackLauncher::launchInternal(
         return false;
     }
 
-    bool const started = QProcess::startDetached(spec->program, spec->args);
+    bool const started = HostEnvironment::startDetached(spec->program, spec->args);
     if (!started) {
         emit fallbackFailed(
             QStringLiteral("Failed to launch %1.").arg(spec->displayName));

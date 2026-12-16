@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "config/HostEnvironment.h"
 #include "model/UrlDisplayParts.h"
 
 #include "config/SafeFileRead.h"
@@ -1666,7 +1667,7 @@ bool RavelConfig::openConfigFile()
         m_lastDesktopOpenTarget = m_configPath;
         return true;
     }
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(m_configPath));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(m_configPath));
 }
 
 bool RavelConfig::openConfigFolder()
@@ -1681,14 +1682,14 @@ bool RavelConfig::openConfigFolder()
         m_lastDesktopOpenTarget = dirPath;
         return true;
     }
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(dirPath));
 }
 
 bool RavelConfig::openThemeFile()
 {
     if (m_resolvedThemeFilePath.isEmpty() || !QFileInfo::exists(m_resolvedThemeFilePath))
         return false;
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(m_resolvedThemeFilePath));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(m_resolvedThemeFilePath));
 }
 
 QString RavelConfig::pendingTomlSnippet() const

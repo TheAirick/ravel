@@ -101,17 +101,21 @@ echo "cloud-test: testing $LABEL on $HOST" >&2
 
 # ---- send the source ----------------------------------------------------------------------------
 # Every run has its own directory, so nothing here touches files a previous run may still use.
+# The runner gives every source file a fresh mtime once it holds run.lock (fresh_mtimes): git archive
+# stamps files with the commit time, and even "now" at send time can be older than the shared cargo
+# target's last build when an earlier run is still going, so cargo would take this tree as unchanged
+# and test the previous run's code. tar -m here only keeps the commit time out of the extracted tree.
 REMOTE_DIR=ravel-cloud-test
 RUN_DIR=$REMOTE_DIR/runs/$LABEL-$(date +%Y%m%d-%H%M%S)-$$
 "${SSH[@]}" "mkdir -p $RUN_DIR/src" || { echo "cloud-test: remote setup failed" >&2; exit 70; }
 if [ "$WORKTREE" = 1 ]; then
   # Tracked and untracked files, but nothing .gitignore excludes (build output, local secrets).
   git -C "$ROOT" ls-files -z -co --exclude-standard | tar -C "$ROOT" --null -T - -cf - \
-    | "${SSH[@]}" "tar -C $RUN_DIR/src -xf -"
+    | "${SSH[@]}" "tar -m -C $RUN_DIR/src -xf -"
   send=("${PIPESTATUS[@]}")
   send=("${send[1]}" "${send[2]}")
 else
-  git -C "$ROOT" archive --format=tar "$SHA" | "${SSH[@]}" "tar -C $RUN_DIR/src -xf -"
+  git -C "$ROOT" archive --format=tar "$SHA" | "${SSH[@]}" "tar -m -C $RUN_DIR/src -xf -"
   send=("${PIPESTATUS[@]}")
 fi
 [ "${send[0]}" = 0 ] && [ "${send[1]}" = 0 ] || { echo "cloud-test: sending the source failed" >&2; exit 70; }
@@ -121,8 +125,10 @@ fi
 # local shell doesn't abort a 30-minute engine build; this side follows its log until it ends.
 REPORT=$(mktemp)
 RUNNER=$(mktemp)
-# The runner is the shared step library (scripts/lib/test-steps.sh) followed by this script's body.
-{ echo 'set -uo pipefail'; cat "$ROOT/scripts/lib/test-steps.sh"; } > "$RUNNER" || exit 70
+# The runner: the shared step library (scripts/lib/test-steps.sh, whose rules
+# scripts/tests/cloud-test-steps.sh checks), then this script's body.
+{ echo 'set -uo pipefail'; cat "$ROOT/scripts/lib/test-steps.sh"; } > "$RUNNER" \
+  || { echo "cloud-test: cannot read scripts/lib/test-steps.sh" >&2; exit 70; }
 cat >> "$RUNNER" <<'REMOTE'
 # Runs on the test machine, from $RUN_DIR (its own directory), under ~/ravel-cloud-test/run.lock.
 # Inputs from the environment: LABEL, RUN_DIR, SKIP_CARGO.
@@ -133,6 +139,8 @@ SRC=$RUN_DIR/src
 LOGS=$RUN_DIR/logs
 mkdir -p "$LOGS"
 cd "$SRC" || return 70
+# Under run.lock: newer than anything an earlier run built in the shared cargo target (see above).
+fresh_mtimes . || return 70
 
 # Keep the newest 5 run directories (each holds its build's result GC roots); drop the layout
 # from before runs had their own directories.
@@ -208,15 +216,67 @@ else
   record "engine has no AVX-512 (zmm)" FAIL $((SECONDS - start)) "engine or objdump not found"
 fi
 
-# Every C++ test binary, the packaged smoke test, the offscreen gates and --verify-resume.
+# Every C++ test binary, the packaged smoke test, the offscreen gates and --verify-resume. The gates
+# are the `ravel-shell --verify-*` lines of AGENTS.md section 4 of the commit under test, so a new
+# gate is picked up without editing this script. A gate that fails only on timing checks gets one
+# retry (other users share the VM; see step()).
 run_cxx_tests "$TESTS" "$LOGS"
-run_shell_gates "$RAVEL" "$TESTS" AGENTS.md "$LOGS"
+sed -n '/^## 4\./,/^## 5\./p' AGENTS.md > "$LOGS/agents-section-4.md"
+mapfile -t GATES < <(shell_gates "$LOGS/agents-section-4.md")
+if [ "${#GATES[@]}" -gt 0 ]; then
+  record "gates listed in AGENTS.md section 4" PASS 0 "${#GATES[@]}: ${GATES[*]}"
+else
+  record "gates listed in AGENTS.md section 4" FAIL 0 "none found"
+fi
+GATE_RETRY_TIMING=1 run_shell_gates "$RAVEL" "$TESTS" "$LOGS/agents-section-4.md" "$LOGS"
+
+# Section 4's Python checks (`nix develop --command python3 scripts/<name>.py [--flag ...]`, e.g. the
+# release-notes check), run in the commit's dev shell, also picked up without editing this script.
+mapfile -t PY_CHECKS < <(sed -n -E 's/^nix develop --command (python3 scripts\/[A-Za-z0-9_.\/-]+\.py( --[a-z0-9-]+)*) *$/\1/p' \
+  "$LOGS/agents-section-4.md" | awk '!seen[$0]++')
+for c in "${PY_CHECKS[@]}"; do
+  n=$(printf '%s' "$c" | sed -E 's/^python3 scripts\///; s/[^A-Za-z0-9_.-]+/-/g')
+  # shellcheck disable=SC2086 # $c is "python3 scripts/x.py --flags", split into words on purpose
+  step "$c" "$LOGS/py-$n.log" bash -c 'nix develop --command '"$c"' > "$1" 2>&1' _ "$LOGS/py-$n.log"
+done
+
+# The rules' tests (timing retries, and the stale-cargo race with a real cargo from the commit's dev
+# shell). The copy sent with this runner is the one that ran this table; when the commit under test
+# has a different copy (a branch tested from another checkout), that one runs as well, so a branch
+# that breaks the rules fails here and not after its merge.
+rules_test() { # DIR LOG: run DIR/tests/cloud-test-steps.sh, which sources DIR/lib/test-steps.sh
+  if [ "${SKIP_CARGO:-0}" != 1 ]; then
+    nix develop --command bash "$1/tests/cloud-test-steps.sh"
+  else
+    bash "$1/tests/cloud-test-steps.sh"
+  fi > "$2" 2>&1
+}
+RULES=$RUN_DIR/rules
+if [ ! -f scripts/tests/cloud-test-steps.sh ]; then
+  step "cloud-test rules (sent; none in commit)" "$LOGS/cloud-test-steps.log" rules_test "$RULES" "$LOGS/cloud-test-steps.log"
+elif cmp -s scripts/lib/test-steps.sh "$RULES/lib/test-steps.sh" \
+     && cmp -s scripts/tests/cloud-test-steps.sh "$RULES/tests/cloud-test-steps.sh"; then
+  step "cloud-test rules (sent = commit's)" "$LOGS/cloud-test-steps.log" rules_test "$RULES" "$LOGS/cloud-test-steps.log"
+else
+  step "cloud-test rules (sent copy)" "$LOGS/cloud-test-steps.log" rules_test "$RULES" "$LOGS/cloud-test-steps.log"
+  step "cloud-test rules (commit's copy)" "$LOGS/cloud-test-steps-commit.log" rules_test "$SRC/scripts" "$LOGS/cloud-test-steps-commit.log"
+fi
 
 if [ "${SKIP_CARGO:-0}" != 1 ]; then
   export CARGO_TARGET_DIR=$BASE/cargo-target
+  if [ -d "$CARGO_TARGET_DIR" ] && newer_than "$CARGO_TARGET_DIR" "$SRC/Cargo.toml"; then
+    # Something there is newer than sources touched at the start of this run (under run.lock): a
+    # clock step, or a cargo left over from an earlier run. Cargo could take this tree as unchanged.
+    echo "[cloud-test] a build newer than this run's sources is in the shared cargo target (clock step or a stray cargo); rebuilding from scratch"
+    rm -rf "$CARGO_TARGET_DIR"
+  fi
   start=$SECONDS
-  if nix develop --command cargo test --workspace > "$LOGS/cargo-test.log" 2>&1; then
-    record "cargo test --workspace" PASS $((SECONDS - start)) "$(grep -E '^test result' "$LOGS/cargo-test.log" | awk '{p+=$4; f+=$6} END {print p" passed, "f" failed"}')"
+  # cargo clean -p for every workspace crate first: they rebuild anyway (fresh_mtimes), and then no
+  # mtime question (a clock step, a stray cargo still writing) can hand this run another tree's
+  # build. Registry dependencies stay cached.
+  if nix develop --command bash -c "$(declare -f clean_workspace_crates); clean_workspace_crates && cargo test --workspace" \
+       > "$LOGS/cargo-test.log" 2>&1; then
+    record "cargo test --workspace" PASS $((SECONDS - start)) "$(grep -E '^test result' "$LOGS/cargo-test.log" | awk '{p+=$4; f+=$6} END {print p" passed, "f" failed"}'); $(grep -m1 '^cargo clean -p:' "$LOGS/cargo-test.log" | cut -d: -f2- | sed 's/^ //')"
   else
     record "cargo test --workspace" FAIL $((SECONDS - start)) "log logs/cargo-test.log"
   fi
@@ -228,14 +288,20 @@ echo
 results_table
 echo
 lifecycle_swap_note "$LOGS"
-echo "[cloud-test] $FAILED step(s) failed, $SKIPPED skipped; logs in $LOGS on $(hostname)"
+echo "[cloud-test] $FAILED step(s) failed, $SKIPPED skipped, $RETRIED retried once for timing; logs in $LOGS on $(hostname)"
 [ "$FAILED" = 0 ]
 }
 main "$@"; exit $?
 REMOTE
 "${SSH[@]}" "cat > $RUN_DIR/run.sh" < "$RUNNER" || { echo "cloud-test: sending the runner failed" >&2; exit 70; }
+# The runner's rules and their tests, from this checkout (the commit under test may predate them).
+tar -C "$ROOT/scripts" -cf - lib/test-steps.sh tests/cloud-test-steps.sh \
+  | "${SSH[@]}" "mkdir -p $RUN_DIR/rules && tar -m -C $RUN_DIR/rules -xf -" \
+  || { echo "cloud-test: sending the runner's tests failed" >&2; exit 70; }
 # A run from an earlier cloud-test can outlive its local script (Ctrl-C, lost contact); it holds
-# run.lock on the remote side until it ends. Wait for it rather than run alongside it.
+# run.lock on the remote side until it ends. Wait for it rather than run alongside it. flock -o: the
+# run's own processes don't inherit the lock, so a helper left running can't hold it forever. The
+# trade-off: if only the flock process dies (OOM killer), the lock is free while run.sh goes on.
 waited=0
 until "${SSH[@]}" "flock -n $REMOTE_DIR/run.lock true"; do
   [ "$waited" = 0 ] && echo "cloud-test: a previous cloud-test is still running on $HOST; waiting for it..." >&2
@@ -243,7 +309,7 @@ until "${SSH[@]}" "flock -n $REMOTE_DIR/run.lock true"; do
   [ "$waited" -ge 5400 ] && { echo "cloud-test: the previous run on $HOST did not end within 90 minutes" >&2; exit 75; }
   sleep 30
 done
-"${SSH[@]}" "cd $RUN_DIR && : > run.log && { LABEL='$LABEL' RUN_DIR=\$HOME/$RUN_DIR SKIP_CARGO=$SKIP_CARGO setsid flock \$HOME/$REMOTE_DIR/run.lock bash -c 'bash run.sh > run.log 2>&1; echo \$? > run.rc' < /dev/null > /dev/null 2>&1 & }" \
+"${SSH[@]}" "cd $RUN_DIR && : > run.log && { LABEL='$LABEL' RUN_DIR=\$HOME/$RUN_DIR SKIP_CARGO=$SKIP_CARGO setsid flock -o \$HOME/$REMOTE_DIR/run.lock bash -c 'bash run.sh > run.log 2>&1; echo \$? > run.rc' < /dev/null > /dev/null 2>&1 & }" \
   || { echo "cloud-test: starting the run failed" >&2; exit 70; }
 shown=0
 rc=""
