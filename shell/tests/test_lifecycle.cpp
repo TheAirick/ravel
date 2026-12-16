@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QThread>
@@ -25,6 +26,7 @@
 #include <mutex>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/xattr.h>
 #include <sys/wait.h>
 #include <cstring>
 
@@ -61,21 +63,21 @@ void testCgroupPathAndEventsParsing()
     pid_t const shellPid = 4242;
     pid_t const childPid = 9001;
 
-    // RAV-48: one scope per TAB (ravel-tab-<shellPid>-<tabId>.scope), holding every process of the tab.
-    expect(CgroupFreezer::expectedScopeName(shellPid, childPid) == QStringLiteral("ravel-tab-4242-9001.scope"),
-        QStringLiteral("expectedScopeName formats shellPid-tabId"));
-    expect(CgroupFreezer::expectedScopeName(shellPid, 0) == QStringLiteral("ravel-tab-4242-0.scope"),
-        QStringLiteral("expectedScopeName accepts tab id 0"));
+    // RAV-48 soak fix: one scope per PROCESS (ravel-tab-process-<shellPid>-<n>.scope), for its life.
+    expect(CgroupFreezer::expectedScopeName(shellPid, childPid) == QStringLiteral("ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("expectedScopeName formats shellPid-scopeId"));
+    expect(CgroupFreezer::expectedScopeName(shellPid, 0) == QStringLiteral("ravel-tab-process-4242-0.scope"),
+        QStringLiteral("expectedScopeName accepts scope id 0"));
     expect(CgroupFreezer::expectedScopeName(shellPid, -1).isEmpty(),
-        QStringLiteral("expectedScopeName rejects negative tab ids"));
+        QStringLiteral("expectedScopeName rejects negative scope ids"));
     expect(CgroupFreezer::expectedScopeName(1, 5).isEmpty(),
         QStringLiteral("expectedScopeName rejects shell pid 1"));
     expect(CgroupFreezer::expectedScopeName(0, 5).isEmpty(),
         QStringLiteral("expectedScopeName rejects shell pid 0"));
 
-    QByteArray const procCgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-4242-9001.scope\n";
+    QByteArray const procCgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-process-4242-9001.scope\n";
     QString const relPath = CgroupFreezer::parseCgroupV2RelativePath(procCgroup);
-    expect(relPath == QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-4242-9001.scope"),
+    expect(relPath == QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-process-4242-9001.scope"),
         QStringLiteral("parseCgroupV2RelativePath extracts unified hierarchy path"));
     expect(CgroupFreezer::validateScopeCgroupPath(relPath, shellPid, childPid),
         QStringLiteral("valid scope path accepted"));
@@ -85,14 +87,15 @@ void testCgroupPathAndEventsParsing()
         QString(),
         QStringLiteral("/"),
         QStringLiteral("/user.slice/user-1000.slice/user@1000.service"),
-        QStringLiteral("/user.slice/../ravel-tab-4242-9001.scope"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope/"),
-        QStringLiteral("/user.slice//ravel-tab-4242-9001.scope"),
-        QStringLiteral("user.slice/ravel-tab-4242-9001.scope"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9002.scope"),
-        QStringLiteral("/user.slice/ravel-tab-9999-9001.scope"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope/sub"),
-        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope\n"),
+        QStringLiteral("/user.slice/../ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9001.scope/"),
+        QStringLiteral("/user.slice//ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("user.slice/ravel-tab-process-4242-9001.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9002.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-9999-9001.scope"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9001.scope/sub"),
+        QStringLiteral("/user.slice/ravel-tab-process-4242-9001.scope\n"),
+        QStringLiteral("/user.slice/ravel-tab-4242-9001.scope"), // an older shell's per-tab scope name
     };
     for (QString const& bad : badPaths) {
         expect(!CgroupFreezer::validateScopeCgroupPath(bad, shellPid, childPid),
@@ -721,10 +724,20 @@ QByteArray readFileTrimmed(QString const& path)
     return f.readAll().trimmed();
 }
 
-QString fakeScopeDir(QTemporaryDir const& root, CgroupFreezer const& freezer, int tabId)
+// The scope directory a process sits in, under the fake tree's app.slice ("" when not placed).
+QString fakeScopeDir(QTemporaryDir const& root, CgroupFreezer const& freezer, pid_t pid)
 {
-    return QDir(root.path()).canonicalPath() + QStringLiteral("/app.slice/")
-        + CgroupFreezer::expectedScopeName(freezer.shellPid(), tabId);
+    QString const dir = freezer.cgroupDirForPid(pid);
+    if (dir.isEmpty() || !dir.startsWith(QDir(root.path()).canonicalPath() + QStringLiteral("/app.slice/")))
+        return {};
+    return dir;
+}
+
+QByteArray readTabsXattr(QString const& dir)
+{
+    char buf[256];
+    ssize_t const n = ::getxattr(QFile::encodeName(dir).constData(), "user.ravel.tabs", buf, sizeof(buf));
+    return n >= 0 ? QByteArray(buf, static_cast<qsizetype>(n)) : QByteArray("?");
 }
 
 void testWholeTabFreezeInFakeCgroupTree()
@@ -744,31 +757,51 @@ void testWholeTabFreezeInFakeCgroupTree()
     freezer.setTabPids(tab, { mainPid, iframeA, iframeB }, mainPid);
     freezer.setTabFreezeEligible(tab, true);
 
-    QString const dir = fakeScopeDir(root, freezer, tab);
-    QSet<pid_t> const procs = readProcsFile(dir + QStringLiteral("/cgroup.procs"));
-    expect(procs == QSet<pid_t>({ mainPid, iframeA, iframeB }),
-        QStringLiteral("all three processes of the hidden tab are in its scope's cgroup.procs (got %1)").arg(procs.size()));
-    expect(freezer.cgroupDirForTab(tab) == dir, QStringLiteral("scope dir is ravel-tab-<shell>-<tab>.scope"));
-    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "1",
-        QStringLiteral("the tab's scope has cgroup.freeze = 1"));
-    expect(freezer.isTabFrozen(tab) && freezer.isPidFrozen(iframeA) && freezer.isPidFrozen(iframeB),
+    // One scope per process: three scopes, each holding exactly its process, each frozen.
+    QStringList dirs;
+    for (pid_t pid : { mainPid, iframeA, iframeB }) {
+        QString const dir = fakeScopeDir(root, freezer, pid);
+        expect(!dir.isEmpty() && QFileInfo(dir).fileName().startsWith(QStringLiteral("ravel-tab-process-%1-").arg(freezer.shellPid())),
+            QStringLiteral("process %1 has a ravel-tab-process-<shell>-<n>.scope of its own").arg(pid));
+        expect(readProcsFile(dir + QStringLiteral("/cgroup.procs")) == QSet<pid_t> { pid },
+            QStringLiteral("process %1's scope holds just it").arg(pid));
+        expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "1",
+            QStringLiteral("process %1's scope has cgroup.freeze = 1").arg(pid));
+        QByteArray const label = readTabsXattr(dir);
+        expect(label == "7" || label == "?", QStringLiteral("its user.ravel.tabs names the tab (got %1)").arg(QString::fromLatin1(label)));
+        if (!dirs.contains(dir))
+            dirs.append(dir);
+    }
+    expect(dirs.size() == 3, QStringLiteral("three distinct scopes"));
+    expect(freezer.cgroupDirForTab(tab) == fakeScopeDir(root, freezer, mainPid) && freezer.cgroupDirsForTab(tab).size() == 3,
+        QStringLiteral("the tab's scope is its main process's; it has three"));
+    expect(freezer.isTabFrozen(tab) && freezer.isTabScopeFrozen(tab) && freezer.isPidFrozen(iframeA) && freezer.isPidFrozen(iframeB),
         QStringLiteral("main renderer and both iframe renderers report frozen"));
 
-    // A new iframe process appearing while frozen joins the same (frozen) scope.
+    // A new iframe process appearing while frozen gets a (frozen) scope of its own.
     pid_t const iframeC = 71004;
     freezer.setTabPids(tab, { mainPid, iframeA, iframeB, iframeC }, mainPid);
-    expect(readProcsFile(dir + QStringLiteral("/cgroup.procs")).contains(iframeC),
-        QStringLiteral("a new iframe process is added to the tab's scope"));
+    QString const dirC = fakeScopeDir(root, freezer, iframeC);
+    expect(!dirC.isEmpty() && !dirs.contains(dirC) && readProcsFile(dirC + QStringLiteral("/cgroup.procs")).contains(iframeC)
+            && readFileTrimmed(dirC + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("a new iframe process gets its own frozen scope"));
 
-    // Thawing the tab writes 0 synchronously.
+    // Thawing the tab writes 0 synchronously, everywhere.
     expect(freezer.thawTab(tab), QStringLiteral("thawTab succeeds"));
-    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "0" && !freezer.isTabFrozen(tab),
-        QStringLiteral("thawTab writes cgroup.freeze = 0 synchronously"));
+    bool allThawed = true;
+    for (QString const& dir : freezer.cgroupDirsForTab(tab))
+        allThawed = allThawed && readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "0";
+    expect(allThawed && !freezer.isTabFrozen(tab), QStringLiteral("thawTab writes cgroup.freeze = 0 synchronously"));
 
-    // Containment: nothing outside <root>/app.slice/ravel-tab-<shell>-<tab>.scope was created.
+    // Containment: nothing but ravel-tab-process-<shell>-<n>.scope directories was created.
     QStringList const slices = QDir(root.path() + QStringLiteral("/app.slice")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    expect(slices == QStringList { CgroupFreezer::expectedScopeName(freezer.shellPid(), tab) },
-        QStringLiteral("only the tab's own scope exists in the fake tree"));
+    bool onlyOurs = slices.size() == 4;
+    for (QString const& name : slices) {
+        pid_t shell = 0;
+        int id = -1;
+        onlyOurs = onlyOurs && name.startsWith(QStringLiteral("ravel-tab-process-")) && CgroupFreezer::parseScopeUnitName(name, shell, id) && shell == freezer.shellPid();
+    }
+    expect(onlyOurs, QStringLiteral("only the four processes' scopes exist in the fake tree (got %1)").arg(slices.join(QLatin1Char(','))));
 }
 
 void testSharedRendererNeverFrozenWhileVisible()
@@ -793,24 +826,25 @@ void testSharedRendererNeverFrozenWhileVisible()
         QStringLiteral("the shared renderer of a visible tab is never frozen"));
     expect(freezer.hostsPartOfVisibleTab(shared) && !freezer.isPidFreezable(shared),
         QStringLiteral("shared renderer is flagged as hosting part of a visible tab"));
-    QString const hiddenDir = fakeScopeDir(root, freezer, hiddenTab);
-    expect(!readProcsFile(hiddenDir + QStringLiteral("/cgroup.procs")).contains(shared),
-        QStringLiteral("the shared renderer is not placed in the hidden tab's scope"));
+    expect(readFileTrimmed(fakeScopeDir(root, freezer, shared) + QStringLiteral("/cgroup.freeze")) != "1",
+        QStringLiteral("the shared renderer's scope stays thawed"));
     expect(freezer.isPidFreezeRequested(hiddenIframe),
         QStringLiteral("the hidden tab's own iframe renderer still freezes"));
 
     // Now the other way round: a hidden, frozen tab's iframe process starts hosting part of a tab
-    // the user sees. Its scope thaws at once, the process moves to the visible tab's own unfrozen
-    // scope, and the rest of the hidden tab freezes again.
+    // the user sees. Its scope thaws at once; the process stays where it is (its memory is charged
+    // there), and the rest of the hidden tab stays frozen.
     int const frozenTab = 23;
     int const shownTab = 24;
     pid_t const frozenMain = 73001;
     pid_t const embed = 73002;
     freezer.setTabPids(frozenTab, { frozenMain, embed }, frozenMain);
     freezer.setTabFreezeEligible(frozenTab, true);
-    QString const frozenDir = fakeScopeDir(root, freezer, frozenTab);
-    expect(freezer.isPidFreezeRequested(embed) && readProcsFile(frozenDir + QStringLiteral("/cgroup.procs")).contains(embed),
-        QStringLiteral("embed process frozen inside the hidden tab's scope"));
+    QString const embedDir = fakeScopeDir(root, freezer, embed);
+    QString const frozenDir = fakeScopeDir(root, freezer, frozenMain);
+    expect(freezer.isPidFreezeRequested(embed) && readProcsFile(embedDir + QStringLiteral("/cgroup.procs")).contains(embed)
+            && readFileTrimmed(embedDir + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("embed process frozen in its scope"));
 
     bool sawEmbedFrozenWhileShown = false;
     QObject::connect(&freezer, &CgroupFreezer::pidFrozenChanged, &freezer, [&](qint64 pid, bool frozen) {
@@ -821,14 +855,14 @@ void testSharedRendererNeverFrozenWhileVisible()
     freezer.setTabPids(shownTab, { 74001, embed }, 74001);
     expect(!freezer.isPidFreezeRequested(embed) && !sawEmbedFrozenWhileShown,
         QStringLiteral("embed process thawed as soon as a visible tab hosts it, and never re-frozen"));
-    QString const shownDir = fakeScopeDir(root, freezer, shownTab);
-    expect(readProcsFile(shownDir + QStringLiteral("/cgroup.procs")).contains(embed)
-            && !readProcsFile(frozenDir + QStringLiteral("/cgroup.procs")).contains(embed),
-        QStringLiteral("embed process moved to the visible tab's own (unfrozen) scope"));
-    expect(readFileTrimmed(shownDir + QStringLiteral("/cgroup.freeze")) == "0",
-        QStringLiteral("the visible tab's scope stays thawed"));
+    expect(fakeScopeDir(root, freezer, embed) == embedDir && readProcsFile(embedDir + QStringLiteral("/cgroup.procs")) == QSet<pid_t> { embed },
+        QStringLiteral("embed process stays in its own scope (never moved)"));
+    expect(readFileTrimmed(embedDir + QStringLiteral("/cgroup.freeze")) == "0",
+        QStringLiteral("and that scope is thawed"));
+    QByteArray const label = readTabsXattr(embedDir);
+    expect(label == "23,24" || label == "?", QStringLiteral("its user.ravel.tabs names both tabs (got %1)").arg(QString::fromLatin1(label)));
     expect(freezer.isTabFrozen(frozenTab) && readFileTrimmed(frozenDir + QStringLiteral("/cgroup.freeze")) == "1",
-        QStringLiteral("the hidden tab refreezes without the shared process"));
+        QStringLiteral("the hidden tab's own renderer stays frozen"));
 }
 
 struct LifecycleFixture {
@@ -1189,65 +1223,99 @@ void testRavelSideBlockersKeepTabsLoaded()
     expect(fx.tabs.isTabUnloaded(upload) && fx.tabs.isTabUnloaded(receipt), QStringLiteral("the user's own unload still works"));
 }
 
-// RAV-48 review #4a and #5: processes live in their tab's scope from the start (cgroup v2 charges
-// memory where it was allocated), and a process whose scope's tab is gone is re-homed.
-void testEarlyPlacementAndRehoming()
+// RAV-48 review #4a, soak fix: a process gets a scope of its own as soon as it is known (cgroup v2
+// charges memory where it was allocated), and is never moved again, whatever its tabs do.
+void testEarlyPlacementAndNoMoves()
 {
     QTemporaryDir root;
     CgroupFreezer freezer;
     freezer.setFakeCgroupRootForTesting(root.path());
-    auto procsOf = [&](int tabId) { return readProcsFile(fakeScopeDir(root, freezer, tabId) + QStringLiteral("/cgroup.procs")); };
+    QSet<pid_t> dead;
+    freezer.setPidAliveForTesting([&](pid_t pid) { return !dead.contains(pid); });
+    auto dirOf = [&](pid_t pid) { return fakeScopeDir(root, freezer, pid); };
+    auto procsIn = [&](pid_t pid) { return readProcsFile(dirOf(pid) + QStringLiteral("/cgroup.procs")); };
 
-    // An awake tab's renderer goes into the tab's own scope as soon as it is known.
+    // An awake tab's renderer goes into its scope as soon as it is known.
     freezer.setTabPids(1, { 94001 }, 94001);
-    expect(freezer.tabScopeMode(1) == CgroupFreezer::ScopeMode::None && procsOf(1).contains(94001),
-        QStringLiteral("an awake tab's process is placed in its scope at once"));
-    expect(readFileTrimmed(fakeScopeDir(root, freezer, 1) + QStringLiteral("/cgroup.freeze")) != "1",
-        QStringLiteral("and runs there"));
+    expect(freezer.tabScopeMode(1) == CgroupFreezer::ScopeMode::None && procsIn(94001) == QSet<pid_t> { 94001 },
+        QStringLiteral("an awake tab's process is placed at once"));
+    expect(readFileTrimmed(dirOf(94001) + QStringLiteral("/cgroup.freeze")) != "1", QStringLiteral("and runs there"));
 
     // Visible tabs too: they are the hidden tabs of later.
     freezer.setVisibleTabs({ 2 });
     freezer.setTabPids(2, { 94002 }, 94002);
-    expect(procsOf(2).contains(94002), QStringLiteral("a visible tab's process is placed in its scope"));
+    expect(procsIn(94002).contains(94002), QStringLiteral("a visible tab's process is placed"));
+
+    // A renderer the shell just started gets its scope before it hosts anything; the tab that
+    // later uses it finds it there.
+    freezer.adoptProcess(94020);
+    QString const spareDir = dirOf(94020);
+    expect(!spareDir.isEmpty() && procsIn(94020) == QSet<pid_t> { 94020 }, QStringLiteral("a new renderer is placed at spawn"));
+    freezer.setTabPids(12, { 94020 }, 94020);
+    expect(dirOf(94020) == spareDir, QStringLiteral("the tab that uses it later leaves it where it is"));
 
     // The old behaviour, for comparison: placement only when the tab sleeps.
     freezer.setEarlyPlacementEnabled(false);
     freezer.setTabPids(3, { 94003 }, 94003);
-    expect(freezer.scopeOwnerOfPid(94003) < 0, QStringLiteral("without early placement an awake tab's process stays put"));
+    freezer.adoptProcess(94004);
+    expect(!freezer.isPidPlaced(94003) && !freezer.isPidPlaced(94004),
+        QStringLiteral("without early placement an awake tab's process (or a new renderer) stays put"));
     freezer.setEarlyPlacementEnabled(true);
-    expect(procsOf(3).contains(94003), QStringLiteral("turning early placement on places it"));
+    expect(procsIn(94003).contains(94003) && procsIn(94004).contains(94004), QStringLiteral("turning early placement on places them"));
 
-    // #5: a shared process lives in tab 10's scope; tab 10 closes while hidden tab 11 still uses it.
+    // The cloud soak's Wikipedia tabs: one renderer serves two same-site tabs that sleep and wake
+    // in turn. It used to move to whichever tab was awake, leaving its memory charged behind.
     freezer.setTabPids(10, { 94010 }, 94010);
     freezer.setTabPids(11, { 94011, 94010 }, 94011);
-    expect(freezer.scopeOwnerOfPid(94010) == 10, QStringLiteral("the shared process starts in tab 10's scope"));
+    QString const sharedDir = dirOf(94010);
+    freezer.setTabScopeMode(10, CgroupFreezer::ScopeMode::Scoped);
+    expect(dirOf(94010) == sharedDir && freezer.appliedCpuWeight(10) == CgroupFreezer::kDefaultCpuWeight,
+        QStringLiteral("tab 10 dozes while tab 11 is awake: the shared renderer stays put, at full CPU weight"));
+    freezer.setTabScopeMode(11, CgroupFreezer::ScopeMode::Scoped);
+    expect(dirOf(94010) == sharedDir && readFileTrimmed(sharedDir + QStringLiteral("/cpu.weight")) == "25",
+        QStringLiteral("both doze: it gets the low CPU weight, still where it was"));
+    freezer.setTabScopeMode(10, CgroupFreezer::ScopeMode::None);
     freezer.dissociateTab(10);
-    expect(freezer.scopeOwnerOfPid(94010) == 11 && procsOf(11).contains(94010),
-        QStringLiteral("when tab 10 goes, the process is re-homed with tab 11"));
+    expect(dirOf(94010) == sharedDir && procsIn(94010) == QSet<pid_t> { 94010 },
+        QStringLiteral("tab 10 wakes, then closes: still where it was"));
     freezer.setTabFreezeEligible(11, true);
-    expect(freezer.isPidFreezeRequested(94010) && freezer.isPidFreezeRequested(94011),
-        QStringLiteral("so tab 11's freeze covers it"));
+    expect(freezer.isPidFreezeRequested(94010) && freezer.isPidFreezeRequested(94011)
+            && readFileTrimmed(sharedDir + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("tab 11's freeze covers it"));
+    expect(freezer.sleepingScopeIdsForTab(11).size() == 2, QStringLiteral("tab 11 has two sleeping scopes to reclaim from"));
 
-    // Reclaim never runs on the caller's thread.
+    // Reclaim never runs on the caller's thread, and covers each sleeping scope of the tab.
     QThread* writerThread = nullptr;
-    freezer.setReclaimWriterForTesting([&](QString const&, QByteArray const&) {
+    QStringList paths;
+    freezer.setReclaimWriterForTesting([&](QString const& path, QByteArray const&) {
         writerThread = QThread::currentThread();
+        paths.append(path);
         return true;
     });
     QThread* const callerThread = QThread::currentThread();
     bool doneOnCaller = false;
+    int doneCalls = 0;
     bool reported = false;
-    expect(freezer.startReclaim(11, 4096, [&](bool ok) {
+    expect(freezer.startReclaim(11, 1 << 20, [&](bool ok) {
         reported = ok;
+        ++doneCalls;
         doneOnCaller = QThread::currentThread() == callerThread;
     }),
-        QStringLiteral("a reclaim starts for a scoped tab"));
+        QStringLiteral("a reclaim starts for a sleeping tab"));
     expect(!freezer.startReclaim(999, 4096), QStringLiteral("no reclaim without a scope"));
-    expect(freezer.waitForReclaimsForTesting() && reported, QStringLiteral("the reclaim reports back"));
+    expect(!freezer.startReclaim(1, 4096), QStringLiteral("no reclaim from an awake tab's scope"));
+    expect(freezer.waitForReclaimsForTesting() && reported && doneCalls == 1, QStringLiteral("the reclaim reports back, once"));
+    paths.sort();
+    expect(paths.size() == 2 && paths.first().endsWith(QStringLiteral("/memory.reclaim")),
+        QStringLiteral("memory.reclaim is written in both of the tab's scopes (got %1)").arg(paths.join(QLatin1Char(','))));
     expect(writerThread && writerThread != callerThread && doneOnCaller,
         QStringLiteral("memory.reclaim is written on a worker thread and reported on the caller's"));
-    expect(freezer.scopeMembers(10).isEmpty() && freezer.cgroupDirForTab(10).isEmpty(),
-        QStringLiteral("the closed tab's emptied scope is handed back, not left behind"));
+
+    // A process that exits: its scope is handed back.
+    dead.insert(94001);
+    freezer.setTabPids(1, {}, 0);
+    expect(!freezer.isPidPlaced(94001) && QDir(root.path() + QStringLiteral("/app.slice")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() == 7,
+        QStringLiteral("an exited process's emptied scope is forgotten, not left behind"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2107,8 +2175,11 @@ void testStaleScopeUnitsAreFoundSafely()
     pid_t shellPid = 0;
     int tabId = -1;
     expect(CgroupFreezer::parseScopeUnitName(QStringLiteral("ravel-tab-4242-17.scope"), shellPid, tabId) && shellPid == 4242 && tabId == 17,
-        QStringLiteral("scope unit names parse"));
-    for (char const* bad : { "ravel-tab-4242.scope", "ravel-tab-1-3.scope", "ravel-tab-x-3.scope", "app-ravel-tab-4242-1.scope", "ravel-tab-4242-1.service" })
+        QStringLiteral("an older shell's per-tab scope unit names parse"));
+    expect(CgroupFreezer::parseScopeUnitName(QStringLiteral("ravel-tab-process-4243-18.scope"), shellPid, tabId) && shellPid == 4243 && tabId == 18,
+        QStringLiteral("per-process scope unit names parse"));
+    for (char const* bad : { "ravel-tab-4242.scope", "ravel-tab-1-3.scope", "ravel-tab-x-3.scope", "app-ravel-tab-4242-1.scope", "ravel-tab-4242-1.service",
+             "ravel-tab-process-4242.scope", "ravel-tab-process-1-3.scope", "ravel-tab-processes-4242-1.scope" })
         expect(!CgroupFreezer::parseScopeUnitName(QString::fromLatin1(bad), shellPid, tabId), QStringLiteral("reject unit name %1").arg(QString::fromLatin1(bad)));
     expect(!CgroupFreezer::parseCgroupEventsPopulated("populated 0\nfrozen 0\n") && CgroupFreezer::parseCgroupEventsPopulated("populated 1\nfrozen 1\n"),
         QStringLiteral("cgroup.events populated parses"));
@@ -2265,11 +2336,11 @@ void testEarlyPlacementFollowsLifecycleSwitch()
     fz.associateTabWithPid(active, 95001);
     fz.associateTabWithPid(hidden, 95002);
     fx.sweep();
-    expect(fz.scopeOwnerOfPid(95001) < 0 && fz.scopeOwnerOfPid(95002) < 0,
+    expect(!fz.isPidPlaced(95001) && !fz.isPidPlaced(95002),
         QStringLiteral("with the lifecycle off, no renderer leaves the shell's cgroup"));
 
     fx.cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\nenabled = true\n"));
-    expect(fz.earlyPlacementEnabled() && fz.scopeOwnerOfPid(95001) == active && fz.scopeOwnerOfPid(95002) == hidden,
+    expect(fz.earlyPlacementEnabled() && fz.isPidPlaced(95001) && fz.isPidPlaced(95002),
         QStringLiteral("turning it on (hot reload) places them"));
 
     fx.cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\nenabled = false\n"));
@@ -2277,7 +2348,7 @@ void testEarlyPlacementFollowsLifecycleSwitch()
     fx.tabs.activateTab(active);
     fz.associateTabWithPid(later, 95003);
     fx.sweep();
-    expect(!fz.earlyPlacementEnabled() && fz.scopeOwnerOfPid(95003) < 0,
+    expect(!fz.earlyPlacementEnabled() && !fz.isPidPlaced(95003),
         QStringLiteral("turning it off again (hot reload) stops placing new renderers"));
     expect(!fz.isPidFreezeRequested(95002) && fz.appliedCpuWeight(hidden) == CgroupFreezer::kDefaultCpuWeight,
         QStringLiteral("ones already placed stay put, awake, at the default CPU weight"));
@@ -2912,7 +2983,7 @@ int main(int argc, char** argv)
     testVisibleGuardUsesFreshProcessSets();
     testNonTabViewsKeepTheirProcessesAwake();
     testRavelSideBlockersKeepTabsLoaded();
-    testEarlyPlacementAndRehoming();
+    testEarlyPlacementAndNoMoves();
     testSleepPolicyResolverTable();
     testSleepLevelsOnSimulatedClock();
     testRuleLevelsFromTheRulesFile();
