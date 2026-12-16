@@ -66,6 +66,14 @@ public:
         QString* outError = nullptr,
         int timeoutMs = kDefaultClientTimeoutMs);
 
+    // Single-instance claim (RAV-56): an exclusive flock on `shell.lock` next to the handoff
+    // socket, taken before the engine starts, so two launches a few ms apart can't both start a
+    // browser on the same profile. Held: returns the open fd (keep it for the process's life; the
+    // kernel releases it when the process ends). Another instance holds it: returns -1 with
+    // `outHeldByOther` true. Any other failure: -1 with `outHeldByOther` false (callers start
+    // anyway, as before single-instance existed).
+    static int claimInstanceLock(QString const& socketPath, bool* outHeldByOther, QString* outError = nullptr);
+
     // Starts listening on `socketPath` (creating a 0700 parent dir and 0600 socket).
     // Safely recovers stale sockets after a connect-test; never unlinks a live peer's socket.
     bool startListening(QString const& socketPath, QString* outError = nullptr, bool* outAlreadyRunning = nullptr);

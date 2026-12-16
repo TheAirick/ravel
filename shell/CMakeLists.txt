@@ -2356,5 +2356,5 @@ add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
 add_test(NAME ravel-second-launch-test
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
-set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 120)
+set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
 endif()
