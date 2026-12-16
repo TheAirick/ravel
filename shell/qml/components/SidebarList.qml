@@ -1208,6 +1208,11 @@ Item {
             sidebarList.clearStaleRenamingGroup()
             sidebarList.clearRowHover()
             sidebarList.bumpLayoutRevision()
+            activePill.reset()
+        }
+        // The list now shows another Space: its active row is a fresh start, not a glide.
+        function onWorkspaceIdChanged() {
+            activePill.reset()
         }
     }
 
@@ -1358,6 +1363,15 @@ Item {
             }
         }
 
+        // RAV-53 item 1: the shared active tab pill, under the rows; it glides between them.
+        ActiveRowPill {
+            id: activePill
+            parent: listView.contentItem
+            z: -4
+            x: 0
+            width: listView.width
+        }
+
         // Crisp 2px horizontal reorder / cross-Space insertion line (RAV-47 §4.6)
         Rectangle {
             id: reorderDropLine
@@ -1453,6 +1467,7 @@ Item {
 
                     width: listView.width
                     tabManager: sidebarList.tabManager
+                    openOnPress: !sidebarList.organizerMode
                     dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     splitDropInsertLeft: sidebarList.splitDropInsertLeft
@@ -1466,6 +1481,12 @@ Item {
                         sidebarList.setRowHovered(tabDelegate.rowKey, tabDelegate.index, tabDelegate, isNowHovered)
                     }
                     onPressedForHoverCard: sidebarList.rowPressed()
+                    onActiveRowChanged: function(active, fresh) {
+                        if (active)
+                            activePill.rowActive(tabDelegate, tabDelegate.rowKey, fresh)
+                        else
+                            activePill.rowInactive(tabDelegate)
+                    }
                     onActivateRequested: function(id) {
                         sidebarList.activateFromRow(id)
                     }
@@ -1654,6 +1675,7 @@ Item {
                     tabManager: sidebarList.tabManager
                     workspaceId: sidebarList.workspaceId
                     gridRowIndex: index
+                    openOnPress: !sidebarList.organizerMode
                     folderName: title
                     morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)

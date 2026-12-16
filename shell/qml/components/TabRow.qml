@@ -43,6 +43,9 @@ Item {
     property real dragDisplacementY: 0.0
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
+    // RAV-53 item 2 (Q3): a plain left press opens the tab on the press. Off where opening the tab
+    // replaces the list under the pointer (the Space organizer opens the tab in its Space).
+    property bool openOnPress: true
 
     signal activateRequested(int tabId)
     signal unloadRequested(int tabId)
@@ -56,12 +59,21 @@ Item {
     signal dragEnded(real globalX, real globalY)
     signal hoverStateChanged(bool hovered)
     signal pressedForHoverCard()
+    // RAV-53 item 1: tells SidebarList's shared active pill (ActiveRowPill) that this row became
+    // active or stopped being active (also when its delegate is created or destroyed while active).
+    // `fresh`: the delegate was just created (the ListView may not have placed it yet).
+    signal activeRowChanged(bool active, bool fresh)
 
     // Indented child pill geometry inside expanded folders (RAV-32, Ardia parity)
     readonly property int pillLeftInset: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
     readonly property int pillRightInset: depth > 0 ? 6 : 0
     readonly property real pillX: pillLeftInset
     readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
+    // Live drag displacement (the Translate below), so the shared pill follows it.
+    readonly property real shiftY: rowShift.y
+    // RAV-53 item 2: the row is held down (left button, not dragging). Drives the press spring,
+    // the pressed fill, and the shared pill's press.
+    readonly property bool pressVisual: rowMouse.pressed && (rowMouse.pressedButtons & Qt.LeftButton) && !rowMouse.dragging
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
@@ -95,6 +107,7 @@ Item {
     opacity: isBeingDragged ? 0.35 : 1.0
 
     transform: Translate {
+        id: rowShift
         y: tabRow.dragDisplacementY
         Behavior on y {
             enabled: Motion.scale > 0.0
@@ -107,9 +120,18 @@ Item {
     }
 
     onRowHoveredChanged: tabRow.hoverStateChanged(rowHovered)
+    onIsActiveChanged: tabRow.activeRowChanged(isActive, false)
     Component.onDestruction: {
         if (rowHovered)
             tabRow.hoverStateChanged(false)
+        if (isActive)
+            tabRow.activeRowChanged(false, false)
+    }
+
+    PressSpring {
+        target: tabRow
+        pressed: tabRow.pressVisual
+        pressedScale: Motion.pressScaleRow
     }
 
     ToolTip.visible: rowHovered && !closeMouse.containsMouse && archiveMinutesRemaining > 0 && !isPinned && !isActive && !RavelConfig.tabHoverCards
@@ -124,6 +146,8 @@ Item {
     Component.onCompleted: {
         if (tabRow.recentlySpawned)
             triggerLandingGlow()
+        if (tabRow.isActive)
+            tabRow.activeRowChanged(true, true)
     }
 
     onRecentlySpawnedChanged: {
@@ -245,29 +269,6 @@ Item {
         }
     }
 
-    // Active tab subtle ambient glow (clean Workspace-accent soft halo, zero dark shadow bleed, RAV-32)
-    Item {
-        id: activeAmbientGlow
-        objectName: "tabRowActiveGlow"
-        visible: tabRow.isActive
-        x: tabRow.pillX
-        y: 0
-        width: tabRow.pillWidth
-        height: parent.height
-        enabled: false
-
-        SoftShadow {
-            objectName: "tabRowActiveAccentHalo"
-            anchors.fill: parent
-            radius: Theme.radiusRow
-            blurSigma: 7.0
-            spread: 10.0
-            offsetY: 0.0
-            shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
-            active: tabRow.isActive && !tabRow.isSoftwareRenderer
-        }
-    }
-
     // Per-row Ardia velvety hover wake pill (50ms OutCubic in / 200ms OutCubic out, RAV-32).
     // Each row owns its own trailing pill so sweeping the cursor down the sidebar leaves a soft
     // 4-6 row fading wake (100% -> 70% -> 40% -> 15% -> 0%), cleanly indented inside folders.
@@ -316,7 +317,9 @@ Item {
         }
     }
 
-    // Main row pill: luminous frosted glass when active with crisp rim (RAV-32).
+    // Pressed fill (RAV-53 item 2). The active fill is SidebarList's shared ActiveRowPill
+    // (item 1), drawn under the rows; this shows the press in every motion mode, also under
+    // Reduced and Off where nothing scales.
     Rectangle {
         id: pillSurface
         objectName: "tabRowPillSurface"
@@ -325,23 +328,8 @@ Item {
         width: tabRow.pillWidth
         height: parent.height
         radius: Theme.radiusRow
-        color: tabRow.isActive ? Theme.tabActiveFill : "transparent"
-        border.width: tabRow.isActive ? Theme.borderWidth : 0
-        border.color: tabRow.isActive
-            ? Qt.tint(Theme.tabActiveBorder, Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.18))
-            : "transparent"
-
-        // Restrained top-edge glass highlight inside active pill
-        Rectangle {
-            visible: tabRow.isActive
-            x: 1
-            y: 1
-            width: Math.max(0, parent.width - 2)
-            height: 1
-            radius: 1
-            color: Theme.withA(Theme.ink, Theme.dark ? 0.12 : 0.35)
-            enabled: false
-        }
+        color: tabRow.pressVisual ? Theme.fillPressed : "transparent"
+        enabled: false
     }
 
     // 600 ms landing glow on background smart middle-click spawn (§4.2 & §5.2)
@@ -385,14 +373,32 @@ Item {
         property real pressX: 0
         property real pressY: 0
         property bool dragging: false
+        // RAV-53 item 2 (Q3): the press already opened the tab, so the release does nothing more.
+        property bool openedOnPress: false
 
         onPressed: function(mouse) {
             tabRow.pressedForHoverCard()
+            openedOnPress = false
             if (mouse.button !== Qt.LeftButton)
                 return
             pressX = mouse.x
             pressY = mouse.y
             dragging = false
+            // A plain single press opens the tab now, as Arc does (Q3). Ctrl/Shift/Alt/Meta picks
+            // keep acting on release. If the press then becomes a drag, the tab stays open: the
+            // dragged tab is the one the press picked (the design is silent here; see RAV-53 §2
+            // build notes). An active stack row opens its picker on release, as before.
+            if (!tabRow.openOnPress || mouse.modifiers !== Qt.NoModifier)
+                return
+            if (tabRow.isStack) {
+                if (!tabRow.isActive && tabRow.tabManager) {
+                    openedOnPress = true
+                    tabRow.tabManager.activateStack(tabRow.stackId)
+                }
+            } else {
+                openedOnPress = true
+                tabRow.activateRequested(tabRow.tabId)
+            }
         }
 
         onPositionChanged: function(mouse) {
@@ -420,6 +426,7 @@ Item {
         onReleased: function(mouse) {
             if (dragging) {
                 dragging = false
+                openedOnPress = false
                 var gEnd = tabRow.mapToGlobal(mouse.x, mouse.y)
                 tabRow.dragEnded(gEnd.x, gEnd.y)
                 return
@@ -432,6 +439,13 @@ Item {
             } else if (mouse.button === Qt.RightButton) {
                 tabRow.contextMenuRequested(tabRow.tabId, tabRow.isStack, tabRow.stackId, mouse.x, mouse.y, tabRow)
             } else if (mouse.button === Qt.LeftButton) {
+                if (openedOnPress) {
+                    openedOnPress = false
+                    return
+                }
+                // Releasing outside the row cancels the click (the visual press springs back).
+                if (mouse.x < 0 || mouse.y < 0 || mouse.x > width || mouse.y > height)
+                    return
                 // §3.5: Stacked Pinned row clicks follow §3.1 (inactive -> activate MRU; active -> open StackPopover)
                 if (tabRow.isStack) {
                     if (tabRow.isActive)
@@ -445,6 +459,7 @@ Item {
         }
 
         onCanceled: {
+            openedOnPress = false
             if (dragging) {
                 dragging = false
                 tabRow.dragEnded(-1, -1)

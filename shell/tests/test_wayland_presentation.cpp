@@ -4154,10 +4154,12 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-32 Polish: sweeping dragged tab across full expanded folder span + gaps + bottom slot has ZERO dead-zone drops or flicker");
                                         }
 
-                                        // Verify active TabRow pill uses lighter frosted glass fill with ZERO dark grounding shadow bleed
+                                        // Verify active TabRow pill uses lighter frosted glass fill with ZERO dark grounding shadow bleed.
+                                        // RAV-53 item 1: the active fill is SidebarList's shared pill, drawn under the active row.
                                         {
-                                            auto* activePillSurface = outsideRow->findChild<QQuickItem*>(QStringLiteral("tabRowPillSurface"));
-                                            auto* activeGlow = outsideRow->findChild<QQuickItem*>(QStringLiteral("tabRowActiveGlow"));
+                                            auto* sharedPill = curSidebarList->findChild<QQuickItem*>(QStringLiteral("sidebarActivePill"));
+                                            auto* activePillSurface = sharedPill ? sharedPill->findChild<QQuickItem*>(QStringLiteral("sidebarActivePillFill")) : nullptr;
+                                            auto* activeGlow = sharedPill ? sharedPill->findChild<QQuickItem*>(QStringLiteral("tabRowActiveGlow")) : nullptr;
                                             bool hasDarkShadowRect = false;
                                             if (activeGlow) {
                                                 for (auto* ch : activeGlow->childItems()) {

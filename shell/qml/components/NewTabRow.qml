@@ -13,9 +13,21 @@ Rectangle {
 
     readonly property bool rowHovered: rowHover.hovered || chevronMouse.containsMouse
 
+    // RAV-53 item 2: held down with the left button (the Today menu chevron has its own button).
+    readonly property bool pressVisual: newTabMouse.pressed
+
     height: Theme.rowH
     radius: Theme.radiusRow
-    color: rowHovered ? Theme.fillHover : "transparent"
+    // Pressed fill shows the press in every motion mode (Reduced and Off don't scale).
+    color: pressVisual ? Theme.inkA(0.08) : (rowHovered ? Theme.fillHover : "transparent")
+
+    // Presses on a spring; the new tab still opens on the click (release), since nothing is
+    // there to switch to on the press.
+    PressSpring {
+        target: newTabRow
+        pressed: newTabRow.pressVisual
+        pressedScale: Motion.pressScaleRow
+    }
 
     Behavior on color {
         ColorAnimation {

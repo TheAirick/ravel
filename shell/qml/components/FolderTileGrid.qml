@@ -33,6 +33,8 @@ Item {
     property string gridReorderRowKey: ""
     property string gridReorderEdge: ""
     property string openStackId: ""
+    // RAV-53 item 2: tiles open their tab on the press (off in the Space organizer).
+    property bool openOnPress: true
 
     signal activateTabRequested(int tabId)
     signal activateStackRequested(string stackId)
@@ -286,6 +288,7 @@ Item {
             required archiveMinutesRemaining
 
             slotIndex: index
+            openOnPress: grid.openOnPress
             folderName: grid.folderName
             groupColor: grid.groupColor
             tileLineKey: grid.groupId + ":" + Math.floor(index / Math.max(1, grid.cols))
