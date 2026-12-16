@@ -1,0 +1,561 @@
+#!/usr/bin/env python3
+"""Pure logic for scripts/ladybird-nightly.sh (RAV-59): no network, no Nix, no cloud.
+
+Everything here is testable offline (tests/ladybird-nightly/test_ladybird_nightly.py):
+
+  verdict      the run's facts -> pass / build-broke / tests-regressed / infra-error (+ exit code)
+  decide       one patch's state + its regression-test result -> keep / drop / stop
+  header       a patch file's header fields (Why, Upstream, Test, Drop-when)
+  areas        a `git log --format='%h%x09%cs%x09%s'` dump -> commits grouped by engine area
+  compare      two results tables (cloud-test / smoke) -> what broke, what got fixed, faster/slower
+  report       facts.json -> the Markdown + JSON report, and the engine change fragment
+
+Only the Python standard library is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+# ---- verdicts -----------------------------------------------------------------------------------
+
+EXIT_CODES = {
+    "pass": 0,
+    "up-to-date": 0,
+    "build-broke": 10,
+    "tests-regressed": 11,
+    "infra-error": 12,
+}
+
+# Exit codes of scripts/cloud-build.sh / cloud-test.sh that mean "the machine", not "the code".
+INFRA_RCS = {69, 70, 71, 75, 129, 130, 143}
+
+
+def verdict(facts: dict) -> tuple[str, str]:
+    """Classify a run. Returns (verdict, one-line reason).
+
+    facts keys (all optional except where noted):
+      up_to_date: bool                 the pin already is the requested commit
+      infra: str                       a setup/network/VM problem that stopped the run
+      build_rc: int                    exit code of the cloud build (0 = built)
+      build_step: str                  which build failed (for the reason)
+      patch_stop: str                  a patch no longer applies and its test still fails
+      patch_tests_failed: [str]        kept patches whose regression test fails with them applied
+      test_rc: int                     exit code of cloud-test.sh (None/absent = not run)
+      regressions: [str]               steps that passed on the current pin and fail on the new one
+      new_failures_no_baseline: [str]  failing steps when there was no baseline to compare with
+      smoke_regressions: [str]         smoke/chaos cases that passed before and fail now
+    """
+    if facts.get("up_to_date"):
+        return "up-to-date", "the pin already is the newest Ladybird commit"
+    if facts.get("infra"):
+        return "infra-error", facts["infra"]
+    if facts.get("patch_stop"):
+        return "build-broke", facts["patch_stop"]
+    rc = facts.get("build_rc")
+    if rc is not None and rc != 0:
+        if rc in INFRA_RCS:
+            return "infra-error", "the cloud builder was unavailable during %s (exit %d)" % (
+                facts.get("build_step", "the build"), rc)
+        return "build-broke", "%s failed (exit %d)" % (facts.get("build_step", "the build"), rc)
+    if rc is None:
+        return "infra-error", "the build did not run"
+    test_rc = facts.get("test_rc")
+    if test_rc is not None and test_rc in INFRA_RCS:
+        return "infra-error", "cloud-test lost the cloud builder (exit %d)" % test_rc
+    if facts.get("test_build_failed"):
+        return "build-broke", "the cloud-test build of .#ravel .#ravel-tests failed"
+    broken = list(facts.get("regressions") or []) + list(facts.get("new_failures_no_baseline") or [])
+    broken += ["smoke: " + s for s in facts.get("smoke_regressions") or []]
+    broken += ["patch test: " + s for s in facts.get("patch_tests_failed") or []]
+    if broken:
+        return "tests-regressed", "now failing: " + ", ".join(broken)
+    if test_rc is None and not facts.get("tests_skipped"):
+        return "infra-error", "the tests did not run"
+    return "pass", "built and every test that passed on the current pin still passes"
+
+
+# ---- patch queue --------------------------------------------------------------------------------
+
+PATCH_STATES = ("applies", "upstream", "conflict")
+
+
+def decide(state: str, test_passes_without: bool | None) -> tuple[str, str]:
+    """What to do with one patch on a bump.
+
+    state: "applies" (applies cleanly, in order), "upstream" (the new source already contains
+    the change: it reverse-applies), "conflict" (neither).
+    test_passes_without: its regression test's result on the engine built *without* it, or None
+    when that test was not run (a patch that applies is built in, so its test isn't needed).
+    """
+    if state not in PATCH_STATES:
+        raise ValueError("unknown patch state %r" % state)
+    if state == "applies":
+        return "keep", "applies cleanly"
+    if test_passes_without is None:
+        return "pending", "needs its regression test on the engine built without it"
+    if test_passes_without:
+        why = "upstream already contains it" if state == "upstream" else "it no longer applies"
+        return "drop", "%s, and its regression test passes without it" % why
+    if state == "upstream":
+        return "stop", "upstream appears to contain the change, but its regression test still fails"
+    return "stop", "it no longer applies and its regression test still fails without it"
+
+
+HEADER_FIELDS = {
+    "why": "Why",
+    "upstream": "Upstream",
+    "test": "Test",
+    "drop_when": "Drop-when",
+}
+
+
+def parse_header(text: str) -> dict:
+    """Header fields of a queue patch: `Key: value` lines before the first diff (the first of a
+    repeated key wins)."""
+    out = {k: "" for k in HEADER_FIELDS}
+    names = {v.lower(): k for k, v in HEADER_FIELDS.items()}
+    for line in text.splitlines():
+        if line.startswith(("diff --git", "--- ", "Index: ")):
+            break
+        m = re.match(r"^([A-Za-z-]+):\s*(.*)$", line)
+        if m and m.group(1).lower() in names and not out[names[m.group(1).lower()]]:
+            out[names[m.group(1).lower()]] = m.group(2).strip()
+    return out
+
+
+def header_problems(fields: dict) -> list[str]:
+    missing = [HEADER_FIELDS[k] for k in ("why", "test", "drop_when") if not fields.get(k)]
+    return ["missing %s:" % m for m in missing]
+
+
+# ---- upstream changes ---------------------------------------------------------------------------
+
+AREAS = [
+    ("JS", "JavaScript and WebAssembly"),
+    ("CSS/layout", "CSS, layout and text"),
+    ("DOM/HTML", "DOM, HTML and web APIs"),
+    ("Graphics", "Painting, compositing and images"),
+    ("Media", "Audio and video"),
+    ("Networking", "Networking and security"),
+    ("LibWebView API", "LibWebView and browser UI (what Ravel's shell builds on)"),
+    ("Build/tests", "Build, tests and tooling"),
+    ("Other", "Everything else"),
+]
+
+_CSS_WORDS = re.compile(
+    r"\b(css|style|styles|layout|grid|flex|flexbox|font|fonts|text|glyph|selector|selectors|box|boxes|"
+    r"table|inline|float|floats|margin|padding|border|transform|animation|transition|scroll|cascade|"
+    r"calc|color|sizing|line|baseline|block|formatting|counter|media query|@)",
+    re.I,
+)
+
+
+def area_of(subject: str) -> str:
+    prefix, _, rest = subject.partition(":")
+    if not rest:
+        return "Other"
+    libs = re.split(r"[+/ ,]+", prefix.strip())
+    first = libs[0]
+    s = subject.lower()
+    if first in ("LibJS", "LibWasm", "LibRegex", "LibGC", "LibUnicode") or first.startswith("LibJS"):
+        return "JS"
+    if first in ("LibWebView", "UI", "Hub", "LibWebCommon", "Ladybird", "WebDriver", "LibDevTools", "Browser"):
+        return "LibWebView API"
+    if first in ("LibMedia", "LibMediaCodecs", "LibMediaClient", "MediaServer", "LibAudio", "AudioServer",
+                 "VideoDecoderServer", "LibVideo", "LibCamera", "CameraServer", "LibWebRTC"):
+        return "Media"
+    if first in ("RequestServer", "LibRequests", "LibHTTP", "LibTLS", "LibURL", "LibDNS", "LibCrypto"):
+        return "Networking"
+    if first in ("LibGfx", "LibCompositing", "Compositor", "LibImageDecoderClient", "ImageDecoder", "LibSkia",
+                 "LibPainting"):
+        return "Graphics"
+    if first in ("Meta", "CI", "Tests", "Documentation", "Toolchain", "Fuzzers", "Utilities", "Lagom", "vcpkg",
+                 "Flatpak", "Base") or first.startswith("Tests"):
+        return "Build/tests"
+    if first.startswith("LibWeb"):
+        if "/CSS" in prefix or "/Layout" in prefix or "/Painting" in prefix or _CSS_WORDS.search(rest):
+            if "/Painting" in prefix or re.search(r"\bpaint", s):
+                return "Graphics"
+            return "CSS/layout"
+        if re.search(r"\b(fetch|http|cookie|cors|csp|websocket)", s):
+            return "Networking"
+        if re.search(r"\b(media|video|audio)", s):
+            return "Media"
+        return "DOM/HTML"
+    return "Other"
+
+
+_NOTABLE = re.compile(
+    r"\b(implement|add support|support|crash|crashes|hang|faster|speed|slow|cache|port .* to rust|"
+    r"fix .*leak|memory|security|sandbox|hardware|vulkan|va-api|now)\b",
+    re.I,
+)
+
+
+def parse_log(text: str) -> list[dict]:
+    commits = []
+    for line in text.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        commits.append({"hash": parts[0], "date": parts[1], "subject": parts[2]})
+    return commits
+
+
+def group_areas(commits: list[dict], per_area: int = 6) -> list[dict]:
+    groups = {key: [] for key, _ in AREAS}
+    for c in commits:
+        groups[area_of(c["subject"])].append(c)
+    out = []
+    for key, title in AREAS:
+        cs = groups[key]
+        if not cs:
+            continue
+        notable = [c for c in cs if _NOTABLE.search(c["subject"].partition(":")[2])]
+        notable = notable[:per_area] if notable else cs[:min(3, per_area)]
+        out.append({"area": key, "title": title, "count": len(cs),
+                    "notable": [{"hash": c["hash"], "subject": c["subject"]} for c in notable]})
+    return out
+
+
+def auto_highlights(groups: list[dict]) -> list[str]:
+    """A plain fallback when no hand-written highlights are given: counts per area, no jargon."""
+    words = {
+        "JS": "to how fast and how correctly pages run scripts",
+        "CSS/layout": "to how pages are laid out and styled",
+        "DOM/HTML": "to how pages and web features behave",
+        "Graphics": "to how pages and images are drawn",
+        "Media": "to audio and video playback",
+        "Networking": "to how pages load and stay secure",
+    }
+    out = []
+    for g in sorted(groups, key=lambda g: -g["count"]):
+        if g["area"] in words and len(out) < 4:
+            out.append("%d changes %s." % (g["count"], words[g["area"]]))
+    return out or ["Many small fixes from the Ladybird team."]
+
+
+# ---- results tables -----------------------------------------------------------------------------
+
+ROW = re.compile(r"^\|\s*(?P<name>[^|]+?)\s*\|\s*(?P<status>[A-Z][A-Z-]*)\s*\|\s*(?P<secs>\d+)s\s*\|\s*(?P<detail>.*?)\s*\|\s*$")
+
+
+def parse_table(text: str) -> dict:
+    """Rows of a results table (scripts/lib/test-steps.sh format) keyed by step name."""
+    rows = {}
+    for line in text.splitlines():
+        m = ROW.match(line.strip())
+        if not m or m.group("name") in ("Step", "---"):
+            continue
+        rows[m.group("name")] = {"status": m.group("status"), "secs": int(m.group("secs")),
+                                 "detail": m.group("detail")}
+    return rows
+
+
+def _ok(status: str) -> bool:
+    return status == "PASS"
+
+
+def compare(base: dict | None, new: dict, slower_ratio: float = 1.5, min_secs: int = 10) -> dict:
+    """What changed between the current pin's results and the new pin's."""
+    out = {"regressions": [], "fixed": [], "still_failing": [], "new_failures_no_baseline": [],
+           "new_steps": [], "missing_steps": [], "faster": [], "slower": []}
+    for name, row in new.items():
+        if base is None:
+            if not _ok(row["status"]) and not row["status"].startswith("SKIP"):
+                out["new_failures_no_baseline"].append(name)
+            continue
+        b = base.get(name)
+        if b is None:
+            out["new_steps"].append(name)
+            if not _ok(row["status"]) and not row["status"].startswith("SKIP"):
+                out["new_failures_no_baseline"].append(name)
+            continue
+        if _ok(b["status"]) and not _ok(row["status"]) and not row["status"].startswith("SKIP"):
+            out["regressions"].append(name)
+        elif not _ok(b["status"]) and _ok(row["status"]):
+            out["fixed"].append(name)
+        elif not _ok(b["status"]) and not _ok(row["status"]) and not row["status"].startswith("SKIP"):
+            out["still_failing"].append(name)
+        if _ok(b["status"]) and _ok(row["status"]) and max(b["secs"], row["secs"]) >= min_secs:
+            if row["secs"] >= b["secs"] * slower_ratio:
+                out["slower"].append({"step": name, "before": b["secs"], "after": row["secs"]})
+            elif b["secs"] >= row["secs"] * slower_ratio:
+                out["faster"].append({"step": name, "before": b["secs"], "after": row["secs"]})
+    if base is not None:
+        out["missing_steps"] = [n for n in base if n not in new]
+    return out
+
+
+# ---- report -------------------------------------------------------------------------------------
+
+def _md_table(rows: dict) -> list[str]:
+    lines = ["| Step | Result | Time | Detail |", "| --- | --- | --- | --- |"]
+    for name, r in rows.items():
+        lines.append("| %s | %s | %ds | %s |" % (name, r["status"], r["secs"], r["detail"]))
+    return lines
+
+
+def render_report(f: dict) -> str:
+    """The Markdown report. f is the facts JSON written by scripts/ladybird-nightly.sh."""
+    L = []
+    date = f["date"]
+    L.append("# Ladybird nightly %s: %s" % (date, f["verdict"]))
+    L.append("")
+    L.append("**Verdict: `%s`** (exit %d). %s" % (f["verdict"], EXIT_CODES[f["verdict"]], f["reason"]))
+    L.append("")
+    old, new = f["old"], f["new"]
+    L.append("| | Ladybird commit | Date |")
+    L.append("| --- | --- | --- |")
+    L.append("| Current pin | `%s` | %s |" % (old["rev"][:12], old["commit_date"]))
+    L.append("| New pin | `%s` | %s |" % (new["rev"][:12], new["commit_date"]))
+    L.append("")
+    L.append("%d upstream commits from %s to %s. Branch: `%s`%s." % (
+        f.get("commit_count", 0), old["commit_date"][:10], new["commit_date"][:10], f.get("branch", "-"),
+        "" if f["verdict"] == "pass" else " (not created: the run did not pass)"))
+    L.append("")
+    hl = f.get("highlights") or []
+    if hl:
+        L.append("## Engine highlights")
+        L.append("")
+        L.append("Highlights from the Ladybird team's work on the engine (for the release notes):")
+        L.append("")
+        L.extend("- " + h for h in hl)
+        L.append("")
+    L.append("## Ravel results compared with the current pin")
+    L.append("")
+    cmp_ = f.get("compare") or {}
+    def items(key):
+        v = cmp_.get(key) or []
+        return ", ".join(x if isinstance(x, str) else "%s (%ds -> %ds)" % (x["step"], x["before"], x["after"])
+                         for x in v) or "none"
+    if f.get("baseline_label"):
+        L.append("Baseline: %s." % f["baseline_label"])
+        L.append("")
+    L.append("- **Broke** (passed on the current pin, fails now): %s" % items("regressions"))
+    if cmp_.get("new_failures_no_baseline"):
+        L.append("- **Failing with no baseline to compare**: %s" % items("new_failures_no_baseline"))
+    L.append("- **Fixed** (failed on the current pin, passes now): %s" % items("fixed"))
+    L.append("- **Still failing on both**: %s" % items("still_failing"))
+    L.append("- **Faster** (at least 1.5x): %s" % items("faster"))
+    L.append("- **Slower** (at least 1.5x): %s" % items("slower"))
+    sm = f.get("smoke_compare") or {}
+    if f.get("smoke"):
+        L.append("- **Smoke** (real sites, deep DOM, hostile pages): broke: %s; fixed: %s; faster: %s; slower: %s" % (
+            ", ".join(sm.get("regressions") or []) or "none", ", ".join(sm.get("fixed") or []) or "none",
+            ", ".join("%s (%ds -> %ds)" % (x["step"], x["before"], x["after"]) for x in sm.get("faster") or []) or "none",
+            ", ".join("%s (%ds -> %ds)" % (x["step"], x["before"], x["after"]) for x in sm.get("slower") or []) or "none"))
+    L.append("")
+    pq = f.get("patches") or []
+    L.append("## Patch queue")
+    L.append("")
+    if not pq:
+        L.append("No patches in `pins/ladybird-patches/`: the engine is plain upstream Ladybird (plus the NixOS "
+                 "packaging patch).")
+    else:
+        L.append("| Patch | State on the new source | Regression test without it | Decision |")
+        L.append("| --- | --- | --- | --- |")
+        for p in pq:
+            t = p.get("test_without")
+            L.append("| `%s` | %s | %s | **%s**: %s |" % (
+                p["name"], p["state"], "not needed" if t is None else ("passes" if t else "fails"),
+                p["decision"], p["why"]))
+    L.append("")
+    L.append("## Notable upstream changes, by area")
+    L.append("")
+    for g in f.get("areas") or []:
+        L.append("### %s (%d commits)" % (g["title"], g["count"]))
+        L.append("")
+        for c in g["notable"]:
+            L.append("- %s (`%s`)" % (c["subject"], c["hash"][:9]))
+        L.append("")
+    if f.get("build"):
+        L.append("## Build")
+        L.append("")
+        for b in f["build"]:
+            L.append("- `.#%s`: %s in %ds%s" % (b["attr"], "built" if b["rc"] == 0 else "FAILED (exit %d)" % b["rc"],
+                                              b["secs"], (" -> `%s`" % b["out"]) if b.get("out") else ""))
+        L.append("")
+    for key, title in (("tests_new", "Full cloud test on the new pin"), ("tests_base", "Full cloud test on the current pin"),
+                       ("smoke", "Smoke on the new pin"), ("smoke_base", "Smoke on the current pin")):
+        if f.get(key):
+            L.append("## " + title)
+            L.append("")
+            L.extend(_md_table(f[key]))
+            L.append("")
+    if f.get("notes"):
+        L.append("## Notes")
+        L.append("")
+        L.extend("- " + n for n in f["notes"])
+        L.append("")
+    return "\n".join(L).rstrip() + "\n"
+
+
+def render_fragment(highlights: list[str]) -> str:
+    return "---\nkind: engine\n---\n" + "".join("- %s\n" % h for h in highlights[:6])
+
+
+# ---- assembling a run ---------------------------------------------------------------------------
+
+def _read(p: Path) -> str:
+    return p.read_text(errors="replace") if p.exists() else ""
+
+
+def _env(p: Path) -> dict:
+    out = {}
+    for line in _read(p).splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            out[k.strip()] = v
+    return out
+
+
+def assemble(run: Path) -> dict:
+    """Collect what scripts/ladybird-nightly.sh left in its run directory into one facts dict,
+    with the verdict. Files (all optional but meta.env):
+      meta.env           date, branch, old_rev, old_date, new_rev, new_date, commit_count,
+                         baseline_label, up_to_date=1, tests_skipped=1, smoke_skipped=1
+      infra.txt          why the run could not go on (machine/network)
+      patch_stop.txt     why the patch queue stopped the run
+      build.tsv          attr, rc, seconds, store path
+      test_rc.txt        exit code of cloud-test.sh on the new pin
+      tests-new.md, tests-base.md, smoke-new.md, smoke-base.md   results tables
+      queue.tsv          name, state, test (pass/fail/none), decision, why, upstream
+      upstream.log       git log --format='%H%x09%cs%x09%s' old..new
+      highlights.txt     engine highlights, one per line
+      notes.txt          notes for the report, one per line
+    """
+    m = _env(run / "meta.env")
+    f: dict = {
+        "date": m.get("date", ""),
+        "branch": m.get("branch", ""),
+        "old": {"rev": m.get("old_rev", ""), "commit_date": m.get("old_date", "")},
+        "new": {"rev": m.get("new_rev", ""), "commit_date": m.get("new_date", "")},
+        "commit_count": int(m.get("commit_count") or 0),
+        "baseline_label": m.get("baseline_label", ""),
+        "notes": [n for n in _read(run / "notes.txt").splitlines() if n.strip()],
+        "highlights": [h.strip().lstrip("-* ").strip() for h in _read(run / "highlights.txt").splitlines() if h.strip()],
+    }
+    facts: dict = {}
+    if m.get("up_to_date") == "1":
+        facts["up_to_date"] = True
+    if _read(run / "infra.txt").strip():
+        facts["infra"] = _read(run / "infra.txt").strip()
+    if _read(run / "patch_stop.txt").strip():
+        facts["patch_stop"] = _read(run / "patch_stop.txt").strip()
+    build = []
+    for line in _read(run / "build.tsv").splitlines():
+        p = line.split("\t")
+        if len(p) >= 3:
+            build.append({"attr": p[0], "rc": int(p[1]), "secs": int(p[2]), "out": p[3] if len(p) > 3 else ""})
+    f["build"] = build
+    if build:
+        bad = [b for b in build if b["rc"] != 0]
+        facts["build_rc"] = bad[0]["rc"] if bad else 0
+        facts["build_step"] = "the cloud build of .#%s" % (bad[0]["attr"] if bad else build[-1]["attr"])
+    if _read(run / "test_rc.txt").strip():
+        facts["test_rc"] = int(_read(run / "test_rc.txt").strip())
+    if m.get("tests_skipped") == "1":
+        facts["tests_skipped"] = True
+    new_t = parse_table(_read(run / "tests-new.md"))
+    base_t = parse_table(_read(run / "tests-base.md")) if (run / "tests-base.md").exists() else None
+    if new_t:
+        f["tests_new"] = new_t
+        f["compare"] = compare(base_t, new_t)
+        facts["regressions"] = f["compare"]["regressions"]
+        facts["new_failures_no_baseline"] = f["compare"]["new_failures_no_baseline"]
+        facts["test_build_failed"] = any(k.startswith("nix build") and v["status"] == "FAIL" for k, v in new_t.items())
+    if base_t:
+        f["tests_base"] = base_t
+    smoke_new = parse_table(_read(run / "smoke-new.md"))
+    smoke_base = parse_table(_read(run / "smoke-base.md")) if (run / "smoke-base.md").exists() else None
+    if smoke_new:
+        f["smoke"] = smoke_new
+        f["smoke_compare"] = compare(smoke_base, smoke_new, min_secs=5)
+        # Real sites can fail for reasons of their own: smoke failures only block the bump when
+        # the same case passed on the current pin in this run.
+        facts["smoke_regressions"] = f["smoke_compare"]["regressions"] if smoke_base else []
+    if smoke_base:
+        f["smoke_base"] = smoke_base
+    patches, failed_kept = [], []
+    for line in _read(run / "queue.tsv").splitlines():
+        p = (line.split("\t") + [""] * 6)[:6]
+        if not p[0]:
+            continue
+        t = {"pass": True, "fail": False}.get(p[2])
+        patches.append({"name": p[0], "state": p[1], "test_without": None if p[1] == "applies" else t,
+                        "test": p[2], "decision": p[3], "why": p[4], "upstream": p[5]})
+        if p[1] == "applies" and p[2] == "fail":
+            failed_kept.append(p[0])
+    f["patches"] = patches
+    facts["patch_tests_failed"] = failed_kept
+    log = _read(run / "upstream.log")
+    if log:
+        f["areas"] = group_areas(parse_log(log))
+        if not f["commit_count"]:
+            f["commit_count"] = len(parse_log(log))
+    if not f["highlights"] and f.get("areas") and not facts.get("up_to_date"):
+        f["highlights"] = auto_highlights(f["areas"])
+    v, why = verdict(facts)
+    f["verdict"], f["reason"], f["exit_code"] = v, why, EXIT_CODES[v]
+    f["facts"] = facts
+    return f
+
+
+# ---- CLI ----------------------------------------------------------------------------------------
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("verdict"); s.add_argument("facts")
+    s = sub.add_parser("decide"); s.add_argument("state"); s.add_argument("test", choices=["pass", "fail", "none"])
+    s = sub.add_parser("header"); s.add_argument("patch")
+    s = sub.add_parser("areas"); s.add_argument("log")
+    s = sub.add_parser("compare"); s.add_argument("base"); s.add_argument("new")
+    s = sub.add_parser("table"); s.add_argument("file")
+    s = sub.add_parser("report"); s.add_argument("facts"); s.add_argument("--md", required=True)
+    s.add_argument("--json", required=True); s.add_argument("--fragment")
+    s = sub.add_parser("assemble"); s.add_argument("run_dir"); s.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+
+    if a.cmd == "assemble":
+        f = assemble(Path(a.run_dir))
+        Path(a.out).write_text(json.dumps(f, indent=2, sort_keys=True) + "\n")
+        print("%s\t%d\t%s" % (f["verdict"], f["exit_code"], f["reason"]))
+        return 0
+
+    if a.cmd == "verdict":
+        v, why = verdict(json.loads(Path(a.facts).read_text()))
+        print("%s\t%d\t%s" % (v, EXIT_CODES[v], why))
+    elif a.cmd == "decide":
+        d, why = decide(a.state, {"pass": True, "fail": False, "none": None}[a.test])
+        print("%s\t%s" % (d, why))
+    elif a.cmd == "header":
+        fields = parse_header(Path(a.patch).read_text(errors="replace"))
+        fields["problems"] = header_problems(fields)
+        print(json.dumps(fields))
+    elif a.cmd == "areas":
+        print(json.dumps(group_areas(parse_log(Path(a.log).read_text(errors="replace")))))
+    elif a.cmd == "table":
+        print(json.dumps(parse_table(Path(a.file).read_text(errors="replace"))))
+    elif a.cmd == "compare":
+        base = parse_table(Path(a.base).read_text(errors="replace")) if a.base != "-" else None
+        print(json.dumps(compare(base, parse_table(Path(a.new).read_text(errors="replace")))))
+    elif a.cmd == "report":
+        f = json.loads(Path(a.facts).read_text())
+        Path(a.md).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.md).write_text(render_report(f))
+        Path(a.json).write_text(json.dumps(f, indent=2, sort_keys=True) + "\n")
+        if a.fragment and f.get("highlights"):
+            Path(a.fragment).parent.mkdir(parents=True, exist_ok=True)
+            Path(a.fragment).write_text(render_fragment(f["highlights"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
