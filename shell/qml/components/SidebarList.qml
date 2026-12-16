@@ -142,6 +142,36 @@ Item {
         return item
     }
 
+    // The row (or tile) of the active tab, for the shared pill. Right after a Space switch the
+    // ListView hasn't applied the model's removals yet, so itemAtIndex() can still answer with the
+    // old Space's row at the same index: lay the list out first, then make sure the row really
+    // holds the active tab.
+    function activeRowItem() {
+        if (!sidebarList.tabManager)
+            return null
+        var tid = sidebarList.tabManager.activeTabId
+        if (tid < 0)
+            return null
+        listView.forceLayout()
+        var item = rowItemForTab(tid)
+        return rowHoldsTab(item, tid) ? item : null
+    }
+
+    function rowHoldsTab(item, tabId) {
+        if (!item)
+            return false
+        if (item.tabId !== undefined)
+            return Number(item.tabId) === tabId
+        var panes = item.splitPanes
+        if (panes && panes.length !== undefined) {
+            for (var i = 0; i < panes.length; ++i) {
+                if (panes[i] && Number(panes[i].tabId) === tabId)
+                    return true
+            }
+        }
+        return false
+    }
+
     function directChildSpanHeight(gid) {
         var startIdx = listModel.rowIndexForGroup(gid)
         if (startIdx < 0)
@@ -1391,7 +1421,7 @@ Item {
             x: 0
             width: listView.width
             activeRowFinder: (function() {
-                return sidebarList.tabManager ? sidebarList.rowItemForTab(sidebarList.tabManager.activeTabId) : null
+                return sidebarList.tabManager ? sidebarList.activeRowItem() : null
             })
         }
 

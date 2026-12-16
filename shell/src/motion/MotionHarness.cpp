@@ -2041,6 +2041,90 @@ void checkPressCases(Ctx& ctx)
         tabs->deleteWorkspace(ws);
         frames(30);
     }
+
+    // Space switch where both Spaces' active rows sit at the same list index, one in a folder (a
+    // different indent). Until the ListView lays out, itemAtIndex() still answers with the old
+    // Space's row at that index; the pill must not take that row and then glide off it.
+    {
+        home();
+        QString const homeWs = tabs->activeWorkspaceId();
+        QObject* model = list ? list->findChild<QObject*>(QStringLiteral("sidebarListModel"), Qt::FindDirectChildrenOnly) : nullptr;
+        if (!model && list)
+            model = list->findChild<QObject*>(QStringLiteral("sidebarListModel"));
+        auto rowIndex = [model](int tabId) {
+            int i = -1;
+            if (model)
+                QMetaObject::invokeMethod(model, "rowIndexForTab", Q_RETURN_ARG(int, i), Q_ARG(int, tabId));
+            return i;
+        };
+        auto depthOf = [](QQuickItem* r) { return r ? r->property("depth").toInt() : -1; };
+
+        QString const ws = tabs->createWorkspace(QStringLiteral("Motion same index"));
+        tabs->switchWorkspace(ws);
+        pump();
+        frames(6);
+        QString const gid = tabs->createGroup(QStringLiteral("Motion folder"));
+        int const target = gid.isEmpty() ? -1 : tabs->createTabInGroup(gid, dataUrl(QStringLiteral("Same index")), true);
+        pump();
+        frames(10);
+        if (target >= 0 && rowIndex(target) < 0) {
+            tabs->toggleGroupExpanded(gid);
+            pump();
+            frames(10);
+        }
+        int const index = rowIndex(target);
+        int const targetDepth = depthOf(ctx.rowFor(target));
+
+        tabs->switchWorkspace(homeWs);
+        home();
+        int other = -1;
+        for (TabEntry const& e : tabs->tabs()) {
+            if (index >= 0 && rowIndex(e.id) == index) {
+                QQuickItem* r = ctx.rowFor(e.id);
+                if (r && r->property("tabId").toInt() == e.id && depthOf(r) != targetDepth)
+                    other = e.id;
+                break;
+            }
+        }
+        bool sameIndexCase = false;
+        bool snapped = false;
+        bool neverGlided = true;
+        int pillTab = -1;
+        int const otherDepth = other >= 0 ? depthOf(ctx.rowFor(other)) : -1;
+        if (other >= 0) {
+            tabs->activateTab(other);
+            settleFrames(ctx, 30);
+            frames(6);
+            tabs->switchWorkspace(ws);
+            tabs->activateTab(target);
+            // Before anything lays out: the case is real if the list still answers with the old row.
+            QQuickItem* raw = ctx.rowFor(target);
+            sameIndexCase = raw && raw->property("tabId").toInt() == other;
+            for (int i = 0; i < 12; ++i) {
+                pump();
+                renderFrame(w, ctx.driver);
+                QQuickItem* p = ctx.pill();
+                if (p && p->property("glideRunning").toBool())
+                    neverGlided = false;
+            }
+            QQuickItem* p = ctx.pill();
+            QQuickItem* r = ctx.rowFor(target);
+            QQuickItem* pt = p ? qvariant_cast<QQuickItem*>(p->property("target")) : nullptr;
+            pillTab = pt ? pt->property("tabId").toInt() : -1;
+            snapped = p && r && pt == r && p->opacity() > 0.99
+                && std::abs(p->y() - (r->y() + r->property("shiftY").toDouble())) < 0.5;
+        }
+        ctx.report(QStringLiteral("Space switch to a row at the same index: the pill snaps to the new row, not the old one"),
+            sameIndexCase && snapped && neverGlided && pillTab == target,
+            QStringLiteral("index %1 (depth %2 vs %3), old row still answered before layout %4, pill on tab %5 (want %6), snapped %7, no glide %8")
+                .arg(index).arg(targetDepth).arg(otherDepth)
+                .arg(sameIndexCase).arg(pillTab).arg(target).arg(snapped).arg(neverGlided));
+        tabs->switchWorkspace(homeWs);
+        pump();
+        frames(10);
+        tabs->deleteWorkspace(ws);
+        frames(30);
+    }
     home();
 }
 

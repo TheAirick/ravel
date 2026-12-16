@@ -880,8 +880,8 @@ reviewed by someone else.
   the same list. **Split rows keep their own active capsule** (as item 1 says), so a switch to or from
   a split row, an Essential, a folder tile or another list fades the pill out at the source and in at
   the target (`Motion.pillFade`, 120 ms emil), exactly as mockup 02 does for the Essential. A Space
-  switch or model reset starts fresh (no glide: the pill looks up the list's active row and
-  snaps to it); a row whose delegate scrolled away and came back
+  switch or model reset starts fresh (no glide: the pill lays the list out, looks up the active
+  tab's row, checks it really holds that tab, and snaps to it); a row whose delegate scrolled away and came back
   snaps.
 - **Reduced and Off:** the pill jumps and appears or goes at once (item 1: "jumps; no fade"; mockups
   01 and 02 in reduced mode do the same), so `pillFade` is a movement-class token (`ms(120)`), not
@@ -930,7 +930,8 @@ reviewed by someone else.
     Animator lands, release outside, a press that becomes a drag, Ctrl press on release, middle and
     right presses, the close button, inactive/active pinned and Essential stacks (picker on release,
     second click closes it), split panes on release, Space organizer rows on release, the pill
-    snapping on a Space switch, and the hover sidebar (a press keeps the card, a press-and-drag
+    snapping on a Space switch (also when both Spaces' active rows share a list index, one of them
+    in a folder), and the hover sidebar (a press keeps the card, a press-and-drag
     completes the reorder with the card up, a plain click dismisses it on the release);
   - the 2 ms budget with the default session and 200 tabs.
   The row scenarios use a fixture of real `data:` pages (the harness waits for their titles); the
