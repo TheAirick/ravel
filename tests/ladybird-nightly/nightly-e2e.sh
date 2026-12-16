@@ -13,7 +13,11 @@
 #   cloud-test exiting 2/3/137/255 with no table, a missing row, PASS -> SKIP, a baseline that
 #   didn't finish, a smoke that didn't run, --skip-tests/--skip-smoke/--no-baseline, a base that
 #   isn't main's tip, main moving during the run, a rerun of a regressed pin, a busy builder with
-#   --no-fallback, the own-VM daily cost cap, a --baseline-table of another commit, a failed build.
+#   --no-fallback, the own-VM daily cost cap, a --baseline-table of another commit, a failed build;
+#   and a damaged cached baseline (tested again), the shared spend ledger (reserved before a VM,
+#   settled after, worst case kept for a leftover, a damaged ledger refuses any VM), and a commit
+#   that fails (its branch is deleted). The own-VM path runs against the fake gcloud, which never
+#   creates anything.
 set -uo pipefail
 
 SRC_ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
@@ -28,6 +32,8 @@ export GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid GIT_COMMITTER_NA
 mkdir -p "$HOME" "$T/bin" "$T/src" "$T/active"
 export RUNIC_CLOUD_ACTIVE="$T/active" RUNIC_CLOUD_KEEP=1 RUNIC_GCLOUD="$T/bin/gcloud" RUNIC_CLOUD_CONFIG=/dev/null
 export RAVEL_CLOUD_LOCK="$T/cloud-build.lock" LBN_LOCK_WAIT=2
+export RAVEL_SPOT_PROJECT=fake-project RAVEL_SPOT_ZONES=fake-zone
+LEDGER="$HOME/.cache/ravel/spot-spend.tsv"
 export LBN_CLOUD_BUILD="$T/bin/cloud-build" LBN_CLOUD_TEST="$T/bin/cloud-test" LBN_SMOKE="$T/bin/smoke"
 export LBN_UPDATE_PIN="$T/bin/update-pin" FAKE_SRC="$T/src" FAKE="$T"
 unset RAVEL_CLOUD_LOCK_HELD LBN_DAILY_CAP
@@ -57,6 +63,10 @@ echo "two" > "$R/second.txt" && git -C "$R" add -A && git -C "$R" commit -q -m "
 cat > "$T/bin/gcloud" <<'EOF'
 #!/usr/bin/env bash
 echo "gcloud $*" >> "$FAKE/gcloud.log"
+# FAKE_LEFTOVER=1: an instance with the run's label is still listed after the run.
+if [ -n "${FAKE_LEFTOVER:-}" ] && [ "$1 $2 $3" = "compute instances list" ]; then
+  echo "ravel-nightly-left us-west1-b RUNNING"; exit 0
+fi
 exit 1
 EOF
 cat > "$T/bin/update-pin" <<'EOF'
@@ -142,7 +152,7 @@ nightly() {
   [ "${1:-}" = -- ] && shift
   n=$((n + 1))
   rm -f "$T/lock.log" "$T/cloud-test-calls.log"
-  OUT=$(env "${envs[@]}" "$R/scripts/ladybird-nightly.sh" --date "2030-01-$(printf %02d "$n")" \
+  OUT=$(env "${envs[@]}" "$R/scripts/ladybird-nightly.sh" --date "${RUN_DATE:-2030-01-$(printf %02d "$n")}" \
           --state-dir "$T/state-${STATE_NAME:-$name}" "$@" 2>&1)
   RC=$?
   LAST=$(printf '%s\n' "$OUT" | grep '^ladybird-nightly: verdict=' | tail -n1)
@@ -168,9 +178,21 @@ git -C "$R" show "ladybird-nightly/2030-01-01:pins/ladybird.json" | grep -q "$NE
   || { fail "the lock was not held for every cloud step"; sed 's/^/      /' "$T/lock.log"; }
 flock -n "$RAVEL_CLOUD_LOCK" true && pass "the lock is free again after the run" || fail "the lock is still held"
 [ -z "$(ls -A "$T/active")" ] && pass "the run no longer counts as a VM user" || fail "VM user files left: $(ls "$T/active")"
-ls "$T/state-full/baselines/"*-smoke.md >/dev/null 2>&1 && ls "$T"/state-full/baselines/ | grep -q -v smoke \
-  && pass "the baseline table and baseline smoke are cached" || fail "baselines not cached"
+[ -n "$(find "$T/state-full/baselines" -name '*-smoke.md.sha256')" ] \
+  && [ -n "$(find "$T/state-full/baselines" -name '*.md.sha256' ! -name '*-smoke*')" ] \
+  && pass "the baseline table and baseline smoke are cached, with checksums" || fail "baselines not cached"
 grep -q -P "^$NEW\t$MAIN\tpass\t" "$T/state-full/history.tsv" && pass "the run is in the history" || fail "no history line"
+
+# ---- 1b. a damaged cached baseline is tested again -------------------------------------------------
+cached=$(find "$T/state-full/baselines" -name '*.md' ! -name '*-smoke*')
+head -n 4 "$cached" > "$cached.cut" && mv "$cached.cut" "$cached"
+STATE_NAME=full nightly full-again
+expect "(setup) a second full run" pass 0 yes
+grep -qx base "$T/cloud-test-calls.log" && pass "a cut-short cached baseline is not used: the current pin is tested again" \
+  || fail "the damaged cached baseline was used"
+grep -q 'cached baseline was damaged' "$T"/state-full/runs/*/report.md && pass "the report says the cached baseline was damaged" \
+  || fail "no note about the damaged baseline"
+[ "$(grep -c '| PASS\|| FAIL' "$cached")" -ge 5 ] && pass "the baseline cache holds the full table again" || fail "the cache was not rewritten"
 
 # ---- 2. cloud-test exits without a table ---------------------------------------------------------
 for rc in 2 3 137 255; do
@@ -243,15 +265,47 @@ exec 7>"$RAVEL_CLOUD_LOCK"
 flock 7
 nightly busy -- --no-fallback
 expect "a busy builder with --no-fallback is infra-error" infra-error 12 no
-mkdir -p "$T/state-cap"
-printf '%s\trun-x\tt2d-standard-16\t60\t0.95\n' "$(date +%F)" > "$T/state-cap/spend.tsv"
+# The own-VM fallback, against the fake gcloud: the create fails, so nothing runs or costs.
+rm -f "$T/gcloud.log" "$LEDGER"
+nightly fallback
+expect "(setup) a fallback whose VM can't be created is infra-error" infra-error 12 no
+grep -q 'instances create' "$T/gcloud.log" && pass "(setup) the fallback tried to create a VM (fake gcloud)" || fail "no create attempt"
+[ "$(grep -c . "$LEDGER")" = 1 ] && grep -q -P "\tspent\t-\t0\t0\.00$" "$LEDGER" \
+  && pass "the reservation made before the create is replaced: no VM, no cost" || { fail "ledger after a failed create"; cat "$LEDGER"; }
+nightly leftover FAKE_LEFTOVER=1
+expect "(setup) a failed create that leaves an instance behind" infra-error 12 no
+grep -q -P "\tleftover\t.*\t0\.95$" "$LEDGER" && pass "a VM left behind keeps its worst case in the ledger" \
+  || { fail "the leftover's worst case is not recorded"; cat "$LEDGER"; }
 rm -f "$T/gcloud.log"
-nightly cap
+STATE_NAME=other-state nightly cap
 expect "falling back to an own VM over the daily cost cap is infra-error" infra-error 12 no
-printf '%s\n' "$OUT" | grep -q 'daily cap' && pass "the reason names the daily cap" || fail "no 'daily cap' reason"
+printf '%s\n' "$OUT" | grep -q 'daily cap' && pass "the reason names the daily cap (one ledger, whatever --state-dir)" || fail "no 'daily cap' reason"
 ! grep -q 'instances create' "$T/gcloud.log" 2>/dev/null && pass "no VM was created over the cap" || fail "a VM was created over the cap"
+# A reservation from a run that died before settling still counts.
+printf '%s\tdead-run\treserved\tt2d-standard-16\t135\t0.95\n' "$(date +%F)" > "$LEDGER"
+nightly dead
+expect "a dead run's reservation counts against the cap" infra-error 12 no
+printf '%s\n' "$OUT" | grep -q 'daily cap' && pass "(the reason names the cap)" || fail "a dead run's reservation was ignored"
+printf 'this is not a ledger line\n' > "$LEDGER"
+rm -f "$T/gcloud.log"
+nightly badledger
+expect "a damaged spend ledger refuses any VM (fail closed)" infra-error 12 no
+printf '%s\n' "$OUT" | grep -q "doesn't parse" && pass "the reason quotes the bad ledger line" || fail "no ledger reason"
+! grep -q 'instances create' "$T/gcloud.log" 2>/dev/null && pass "no VM was created with a damaged ledger" || fail "a VM was created with a damaged ledger"
 exec 7>&-
 flock -n "$RAVEL_CLOUD_LOCK" true && pass "(setup) the lock is free again" || fail "the lock is still held"
+
+# ---- 9b. a commit that fails leaves no branch behind --------------------------------------------------------
+# shellcheck disable=SC2016 # expanded by the hook
+printf '#!/bin/sh\n[ -z "$FAKE_COMMIT_FAIL" ]\n' > "$R/.git/hooks/pre-commit"
+chmod +x "$R/.git/hooks/pre-commit"
+RUN_DATE=2030-02-01 nightly commitfail FAKE_COMMIT_FAIL=1
+expect "a commit that fails is infra-error" infra-error 12 no
+! git -C "$R" show-ref --verify --quiet refs/heads/ladybird-nightly/2030-02-01 \
+  && pass "the branch of a failed commit is deleted" || fail "ladybird-nightly/2030-02-01 was left behind"
+RUN_DATE=2030-02-01 STATE_NAME=commitfail nightly commitfail-again -- --rerun
+expect "the same day's next run can commit" pass 0 yes
+rm -f "$R/.git/hooks/pre-commit"
 
 # ---- 10. a build that fails ----------------------------------------------------------------------------------
 nightly buildfail FAKE_BUILD_FAIL=ravel

@@ -301,6 +301,97 @@ class Tables(unittest.TestCase):
         self.assertEqual(ln.compare(base, new)["new_failures_no_baseline"], ["ravel-shell --verify-new"])
 
 
+class Retries(unittest.TestCase):
+    R = "ravel-shell: verify-motion OK (retried once: first run exit 1, budget x at load 3.1; first log logs/a)"
+
+    def rows(self, **st):
+        rows = ln.parse_table(TABLE_BASE)
+        for name, detail in st.items():
+            rows[name] = {"status": "PASS", "secs": 1, "detail": detail}
+        return rows
+
+    def test_retried_on_the_new_pin_only(self):
+        base = self.rows(**{"--verify-motion": "verify-motion: all checks passed"})
+        new = self.rows(**{"--verify-motion": self.R})
+        self.assertEqual(ln.retried_new_only(base, new), ["--verify-motion"])
+
+    def test_retried_on_both_or_failing_is_not_warned(self):
+        both = self.rows(**{"--verify-motion": self.R})
+        self.assertEqual(ln.retried_new_only(both, both), [])
+        self.assertEqual(ln.retried_new_only(None, both), [])
+
+    def test_two_nights_in_a_row(self):
+        hist = "2026-12-14\t--verify-motion\n2026-12-15\t--verify-motion\n2026-12-15\t--verify-crash\n"
+        self.assertEqual(ln.retried_last_night(hist, "2026-12-16", ["--verify-motion", "--verify-reader"]),
+                         ["--verify-motion"])
+        # Only the latest earlier night counts, and the same day doesn't.
+        self.assertEqual(ln.retried_last_night("2026-12-14\tx\n2026-12-15\ty\n", "2026-12-16", ["x"]), [])
+        self.assertEqual(ln.retried_last_night("2026-12-16\tx\n", "2026-12-16", ["x"]), [])
+
+
+class Ledger(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "spot-spend.tsv"
+
+    def reserve(self, run_id, worst=0.95, date="2026-12-16", cap=1.00):
+        return ln.spend_reserve(self.path, run_id, date, "t2d-standard-16", 135, worst, cap)
+
+    def test_reserve_then_settle(self):
+        self.assertEqual(self.reserve("run-1"), 0.0)
+        self.assertIn("\treserved\t", self.path.read_text())
+        ln.spend_settle(self.path, "run-1", "spent", "t2d-standard-8", 31, 0.11)
+        rows = ln.parse_ledger(self.path.read_text())
+        self.assertEqual([(r["status"], r["machine"], r["minutes"], r["cost"]) for r in rows],
+                         [("spent", "t2d-standard-8", 31, 0.11)])
+        self.assertEqual(self.reserve("run-2", worst=0.85), 0.11)
+
+    def test_reservation_counts_until_settled(self):
+        # A run that died (SIGKILL) before settling keeps its worst case counted.
+        self.reserve("run-1")
+        with self.assertRaises(ln.LedgerError) as e:
+            self.reserve("run-2", worst=0.10)
+        self.assertIn("daily cap", str(e.exception))
+        self.assertEqual(len(ln.parse_ledger(self.path.read_text())), 1)
+
+    def test_leftover_keeps_worst_case(self):
+        self.reserve("run-1")
+        ln.spend_settle(self.path, "run-1", "leftover", "t2d-standard-16", 40, 0.20)
+        rows = ln.parse_ledger(self.path.read_text())
+        self.assertEqual((rows[0]["status"], rows[0]["cost"]), ("leftover", 0.95))
+
+    def test_other_days_do_not_count(self):
+        self.reserve("run-1", date="2026-12-15")
+        self.assertEqual(self.reserve("run-2"), 0.0)
+
+    def test_damaged_ledger_fails_closed(self):
+        for bad in ("2026-12-16\trun\tspent\tt2d\t30\n",               # a field missing
+                    "2026-12-16\trun\tspent\tt2d\t30\tabc\n",          # not a number
+                    "2026-12-16\trun\tspent\tt2d\t30\tnan\n",
+                    "2026-12-16\trun\tspent\tt2d\t30\t-1.00\n",        # negative
+                    "yesterday\trun\tspent\tt2d\t30\t0.10\n",
+                    "2026-12-16\trun\tpaid\tt2d\t30\t0.10\n"):         # unknown status
+            self.path.write_text("2026-12-16\tok\tspent\tt2d\t30\t0.10\n" + bad)
+            with self.assertRaises(ln.LedgerError, msg=bad):
+                self.reserve("run-x", worst=0.10)
+            self.assertNotIn("run-x", self.path.read_text())
+
+    def test_settle_without_reservation(self):
+        with self.assertRaises(ln.LedgerError):
+            ln.spend_settle(self.path, "nope", "spent", "m", 1, 0.1)
+
+    def test_cli(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = ln.main(["spend-reserve", str(self.path), "--id", "r", "--date", "2026-12-16", "--machine", "m",
+                          "--minutes", "135", "--worst", "0.95", "--cap", "1.00"])
+            rc2 = ln.main(["spend-reserve", str(self.path), "--id", "r2", "--date", "2026-12-16", "--machine", "m",
+                           "--minutes", "135", "--worst", "0.95", "--cap", "1.00"])
+            rc3 = ln.main(["spend-settle", str(self.path), "--id", "r", "--status", "spent", "--machine", "m",
+                           "--minutes", "20", "--cost", "0.14"])
+        self.assertEqual((rc, rc2, rc3), (0, 1, 0))
+        self.assertTrue(out.getvalue().startswith("0.00\n"))
+        self.assertIn("over the daily cap", out.getvalue())
+
+
 class TableCheck(unittest.TestCase):
     def test_complete_run(self):
         self.assertEqual(ln.table_problem(TABLE_BASE, 1), "")
@@ -367,6 +458,25 @@ class Smoke(unittest.TestCase):
     def test_known_bug_never_blocks(self):
         self.assertEqual(self.blocking(self.BASE, base=dict(self.BASE, **{
             "known-upstream-innertext-60000": "PASS"})), [])
+
+    def test_sentinel_never_blocks_even_when_it_hangs(self):
+        # A half-fixed upstream bug may hang instead of crashing: the sentinel still only reports.
+        for st in ("HANG", "CRASH", "FAIL", "KNOWN-BUG"):
+            new = dict(self.BASE, **{"known-upstream-innertext-60000": st})
+            self.assertEqual(self.blocking(new), [], st)
+            self.assertEqual(self.blocking(new, base=None), [], st)
+        new = dict(self.BASE)
+        del new["known-upstream-innertext-60000"]
+        self.assertEqual(self.blocking(new), [])
+
+    def test_local_fail_without_baseline_blocks(self):
+        # A broken headless read fails every local case; with no smoke baseline that must block.
+        new = {"deep-dom-read-10000": "FAIL", "chaos fork-bomb": "PASS", "site-read-example": "FAIL"}
+        self.assertEqual(self.blocking(new, base=None), ["deep-dom-read-10000 (FAIL, no current-pin result)"])
+
+    def test_new_local_case_failing_blocks(self):
+        new = dict(self.BASE, **{"chaos new-case": "FAIL", "site-read-new": "FAIL", "chaos skipped": "SKIP"})
+        self.assertEqual(self.blocking(new), ["chaos new-case (FAIL, no current-pin result)"])
 
     def test_crash_that_crashed_before_does_not_block(self):
         both = dict(self.BASE, **{"chaos fork-bomb": "CRASH"})
@@ -578,6 +688,18 @@ class Assemble(unittest.TestCase):
         self.assertIn("dddddddddddd, which is not the tip of main", f["reason"])
         f = self.full(**{"main_moved.txt": "main moved from a to b during the run\n"})
         self.assertEqual((f["verdict"], f["exit_code"]), ("infra-error", 12))
+
+    def test_retry_warnings_in_report(self):
+        retried = TABLE_BASE.replace("| ravel-shell --verify-reader        | PASS  |    30s | ok |",
+                                     "| ravel-shell --verify-reader | PASS | 30s | ok (retried once: first run exit 1) |")
+        self.assertNotEqual(retried, TABLE_BASE)
+        f = self.full(**{"tests-new.md": retried, "retries-before.tsv": "2026-12-15\travel-shell --verify-reader\n"})
+        self.assertEqual(f["verdict"], "pass", f["reason"])
+        self.assertEqual(f["retried_new_only"], ["ravel-shell --verify-reader"])
+        self.assertEqual(f["retried_two_nights"], ["ravel-shell --verify-reader"])
+        md = ln.render_report(f)
+        self.assertIn("Warning: retried on the new pin only", md)
+        self.assertIn("two nights in a row; file a backlog issue", md)
 
     def test_already_regressed(self):
         f = self.full(**{"already_regressed.txt": "this pin regressed on this base in run x\n"})
