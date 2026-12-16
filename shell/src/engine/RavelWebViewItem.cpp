@@ -1,7 +1,6 @@
 #include "RavelWebViewItem.h"
 
 #include "EmbeddedMetadata.h"
-#include "EngineCompat.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
 #include "RoundedWebViewNode.h"
@@ -1782,8 +1781,6 @@ void RavelWebViewItem::fallbackFromQtDmaBuf(QString const& reason)
     if (!m_pageSurface || m_waylandSurfaceFailed || m_overlayCovered) {
         if (m_pageView)
             m_pageView->set_presents_from_cpu_memory(true);
-        if ((!m_pageSurface || m_waylandSurfaceFailed) && WebView::Application::is_initialized())
-            EngineCompat::notifyGpuPresentationUnavailable(RavelWebApplication::the());
     }
 
     presentCurrentFrame(true);
@@ -1825,8 +1822,6 @@ void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
     hideWaylandPageSurface();
     if (m_pageView)
         m_pageView->set_presents_from_cpu_memory(true);
-    if (WebView::Application::is_initialized())
-        EngineCompat::notifyGpuPresentationUnavailable(RavelWebApplication::the());
 
     // Defer destroying m_pageSurface so any active Wayland listener callback on the stack returns safely.
     QTimer::singleShot(0, this, [this]() {
@@ -3574,7 +3569,9 @@ void RavelWebViewItem::cutSelection()
 {
     if (!m_pageView)
         return;
-    EngineCompat::cutSelection(*m_pageView);
+    // The page runs the cut and writes the clipboard through Application::insert_clipboard_item(),
+    // which RavelWebApplication sends to the Qt clipboard.
+    m_pageView->cut_selection();
 }
 
 void RavelWebViewItem::pasteFromClipboard(bool plainTextOnly)

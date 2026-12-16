@@ -6,6 +6,8 @@ run assembly. No network, no Nix, no cloud.
     python3 tests/ladybird-nightly/test_ladybird_nightly.py
 """
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -38,20 +40,34 @@ def table(**overrides):
     return "\n".join(rows) + "\n"
 
 
+# Every piece of evidence a pass rests on: the build, a cloud-test table that agrees with its exit
+# code, the current pin's table, and the smoke.
+FULL = dict(build_rc=0, test_rc=0, tests_rows=6, tests_failing=0, baseline_rows=6, smoke_rc=0, smoke_rows=5)
+
+
 class Verdicts(unittest.TestCase):
     def v(self, **facts):
         return ln.verdict(facts)[0]
 
+    def full(self, **changes):
+        f = dict(FULL)
+        for k, val in changes.items():
+            if val is None:
+                f.pop(k, None)
+            else:
+                f[k] = val
+        return self.v(**f)
+
     def test_exit_codes(self):
         self.assertEqual(ln.EXIT_CODES, {"pass": 0, "up-to-date": 0, "build-broke": 10,
-                                         "tests-regressed": 11, "infra-error": 12})
+                                         "tests-regressed": 11, "infra-error": 12, "incomplete": 13})
 
     def test_pass(self):
-        self.assertEqual(self.v(build_rc=0, test_rc=0, regressions=[]), "pass")
+        self.assertEqual(self.full(regressions=[]), "pass")
 
     def test_failing_tests_that_failed_before_still_pass(self):
         # cloud-test exits 1 because --verify-lifecycle fails, but it failed on the current pin too.
-        self.assertEqual(self.v(build_rc=0, test_rc=1, regressions=[]), "pass")
+        self.assertEqual(self.full(test_rc=1, tests_failing=1, regressions=[]), "pass")
 
     def test_up_to_date(self):
         self.assertEqual(self.v(up_to_date=True), "up-to-date")
@@ -66,36 +82,99 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(self.v(build_rc=1, build_step="the cloud build of .#ravel"), "build-broke")
 
     def test_patch_stop_is_build_broke(self):
-        self.assertEqual(self.v(patch_stop="0001-x no longer applies", build_rc=0, test_rc=0), "build-broke")
+        self.assertEqual(self.full(patch_stop="0001-x no longer applies"), "build-broke")
+
+    def test_patch_header_problems_are_build_broke(self):
+        self.assertEqual(self.full(patch_header_problems=["0001-x.patch: missing Test:"]), "build-broke")
+
+    def test_patch_left_out_without_decision_is_never_pass(self):
+        self.assertEqual(self.full(patch_unresolved=["0001-x.patch (pending)"]), "infra-error")
 
     def test_lost_vm_during_tests_is_infra(self):
-        self.assertEqual(self.v(build_rc=0, test_rc=71), "infra-error")
+        self.assertEqual(self.full(test_rc=71), "infra-error")
 
     def test_cloud_test_build_failure_is_build_broke(self):
-        self.assertEqual(self.v(build_rc=0, test_rc=1, test_build_failed=True), "build-broke")
+        self.assertEqual(self.full(test_rc=1, tests_failing=1, test_build_failed=True), "build-broke")
 
     def test_regression(self):
-        self.assertEqual(self.v(build_rc=0, test_rc=1, regressions=["ravel-shell --verify-reader"]),
+        self.assertEqual(self.full(test_rc=1, tests_failing=1, regressions=["ravel-shell --verify-reader"]),
                          "tests-regressed")
 
     def test_no_baseline_failures(self):
-        self.assertEqual(self.v(build_rc=0, test_rc=1, new_failures_no_baseline=["x"]), "tests-regressed")
-
-    def test_smoke_regression(self):
-        self.assertEqual(self.v(build_rc=0, test_rc=0, smoke_regressions=["site-read-example"]),
+        self.assertEqual(self.full(test_rc=1, tests_failing=1, new_failures_no_baseline=["x"]),
                          "tests-regressed")
 
+    def test_smoke_regression(self):
+        self.assertEqual(self.full(smoke_regressions=["site-read-example"]), "tests-regressed")
+
     def test_kept_patch_test_failing(self):
-        self.assertEqual(self.v(build_rc=0, test_rc=0, patch_tests_failed=["0001-x.patch"]), "tests-regressed")
+        self.assertEqual(self.full(patch_tests_failed=["0001-x.patch"]), "tests-regressed")
+
+    def test_already_regressed_on_this_base(self):
+        self.assertEqual(self.full(already_regressed="regressed in run 1; pass --rerun"), "tests-regressed")
 
     def test_no_build_is_infra(self):
         self.assertEqual(self.v(), "infra-error")
 
     def test_tests_not_run_is_never_pass(self):
-        self.assertEqual(self.v(build_rc=0), "infra-error")
+        self.assertEqual(self.full(test_rc=None), "infra-error")
 
-    def test_tests_skipped_on_purpose(self):
-        self.assertEqual(self.v(build_rc=0, tests_skipped=True), "pass")
+    # ---- every way a pass could be faked ----
+
+    def test_cloud_test_crash_without_table_is_never_pass(self):
+        # A script error, a killed run, ssh dying: an exit code with no table to read.
+        for rc in (2, 3, 137, 255):
+            self.assertEqual(self.full(test_rc=rc, tests_rows=0), "infra-error", rc)
+
+    def test_unexpected_exit_with_a_table_is_never_pass(self):
+        for rc in (2, 3, 137, 255):
+            self.assertEqual(self.full(test_rc=rc), "infra-error", rc)
+
+    def test_exit_0_or_1_without_a_table_is_never_pass(self):
+        for rc in (0, 1):
+            self.assertEqual(self.full(test_rc=rc, tests_rows=0, tests_failing=0), "infra-error", rc)
+
+    def test_exit_and_table_must_agree(self):
+        self.assertEqual(self.full(test_rc=0, tests_failing=2), "infra-error")
+        self.assertEqual(self.full(test_rc=1, tests_failing=0), "infra-error")
+
+    def test_missing_row_is_a_regression(self):
+        self.assertEqual(self.full(regressions=["ravel-shell --verify-reader (missing)"]), "tests-regressed")
+
+    def test_no_baseline_is_never_pass(self):
+        self.assertEqual(self.full(baseline_rows=0), "infra-error")
+        self.assertEqual(self.full(baseline_rows=None), "infra-error")
+
+    def test_smoke_not_run_is_never_pass(self):
+        self.assertEqual(self.full(smoke_rc=None, smoke_rows=None), "infra-error")
+
+    def test_smoke_without_table_is_never_pass(self):
+        self.assertEqual(self.full(smoke_rc=0, smoke_rows=0), "infra-error")
+
+    def test_smoke_that_could_not_start_is_never_pass(self):
+        self.assertEqual(self.full(smoke_rc=2), "infra-error")
+
+    def test_skipping_anything_is_incomplete_not_pass(self):
+        for part, drop in (("tests", ("test_rc", "tests_rows", "tests_failing", "baseline_rows")),
+                           ("baseline", ("baseline_rows",)),
+                           ("smoke", ("smoke_rc", "smoke_rows")),
+                           ("sites", ())):
+            changes = {k: None for k in drop}
+            self.assertEqual(self.full(skipped=[part], **changes), "incomplete", part)
+        self.assertEqual(ln.EXIT_CODES["incomplete"], 13)
+
+    def test_base_not_main_tip_is_incomplete(self):
+        self.assertEqual(self.full(off_main="tested on x, not main's tip"), "incomplete")
+
+    def test_main_moved_is_never_pass(self):
+        self.assertEqual(self.full(main_moved="main moved from a to b"), "infra-error")
+
+    def test_main_moved_does_not_hide_a_regression(self):
+        self.assertEqual(self.full(main_moved="moved", regressions=["x"]), "tests-regressed")
+
+    def test_skipping_does_not_hide_a_regression(self):
+        self.assertEqual(self.full(skipped=["smoke"], smoke_rc=None, smoke_rows=None,
+                                   regressions=["ravel-shell --verify-reader"]), "tests-regressed")
 
 
 class PatchDecisions(unittest.TestCase):
@@ -194,10 +273,104 @@ class Tables(unittest.TestCase):
         self.assertEqual(c["regressions"], [])
         self.assertEqual(c["still_failing"], ["ravel-shell --verify-lifecycle"])
 
-    def test_skip_is_not_a_failure(self):
+    def test_pass_to_skip_is_a_regression(self):
         base = ln.parse_table(TABLE_BASE)
         new = ln.parse_table(table(**{"ravel-shell --verify-reader": ("SKIP", 0)}))
-        self.assertEqual(ln.compare(base, new)["regressions"], [])
+        self.assertEqual(ln.compare(base, new)["regressions"], ["ravel-shell --verify-reader (now skipped)"])
+
+    def test_skip_that_was_skipped_before_is_fine(self):
+        base = ln.parse_table(table(**{"ravel-shell --verify-reader": ("SKIP", 0)}))
+        self.assertEqual(ln.compare(base, base)["regressions"], [])
+
+    def test_missing_row_is_a_regression(self):
+        base = ln.parse_table(TABLE_BASE)
+        new = ln.parse_table("\n".join(l for l in TABLE_BASE.splitlines() if "--verify-reader" not in l))
+        c = ln.compare(base, new)
+        self.assertEqual(c["regressions"], ["ravel-shell --verify-reader (missing)"])
+        self.assertEqual(c["missing_steps"], ["ravel-shell --verify-reader"])
+
+    def test_missing_row_that_failed_before_is_still_a_regression(self):
+        # A failing gate that drops out of the table must not turn the run green.
+        base = ln.parse_table(TABLE_BASE)
+        new = ln.parse_table("\n".join(l for l in TABLE_BASE.splitlines() if "--verify-lifecycle" not in l))
+        self.assertEqual(ln.compare(base, new)["regressions"], ["ravel-shell --verify-lifecycle (missing)"])
+
+    def test_new_failing_step_blocks(self):
+        base = ln.parse_table(TABLE_BASE)
+        new = ln.parse_table(TABLE_BASE + "| ravel-shell --verify-new | FAIL | 3s | x |\n")
+        self.assertEqual(ln.compare(base, new)["new_failures_no_baseline"], ["ravel-shell --verify-new"])
+
+
+class TableCheck(unittest.TestCase):
+    def test_complete_run(self):
+        self.assertEqual(ln.table_problem(TABLE_BASE, 1), "")
+        self.assertEqual(ln.table_problem(table(**{"ravel-shell --verify-lifecycle": ("PASS", 90)}), 0), "")
+
+    def test_untrustworthy(self):
+        self.assertEqual(ln.table_problem("", 0), "no results table")
+        self.assertEqual(ln.table_problem(TABLE_BASE, 137), "exit 137")
+        self.assertIn("failing", ln.table_problem(TABLE_BASE, 0))
+        self.assertIn("truncated", ln.table_problem(table(**{"ravel-shell --verify-lifecycle": ("PASS", 90)}), 1))
+        self.assertEqual(ln.table_problem(table(**{"nix build .#ravel .#ravel-tests": ("FAIL", 9)}), 1),
+                         "its build failed")
+
+    def test_known_bug_rows_are_not_failures(self):
+        smoke = "| known-upstream-innertext-60000 | KNOWN-BUG | 3s | x |\n| deep-dom-read-10000 | PASS | 2s | ok |\n"
+        self.assertEqual(ln.table_problem(smoke, 0), "")
+
+    def test_cli(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "t.md").write_text(TABLE_BASE)
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(ln.main(["table-check", str(d / "t.md"), "--rc", "1"]), 0)
+            self.assertEqual(ln.main(["table-check", str(d / "missing.md"), "--rc", "0"]), 1)
+        self.assertEqual(stdout.getvalue(), "no results table\n")
+
+
+class Smoke(unittest.TestCase):
+    BASE = {"deep-dom-read-10000": "PASS", "chaos fork-bomb": "PASS", "site-read-example": "PASS",
+            "known-upstream-innertext-60000": "KNOWN-BUG"}
+
+    @staticmethod
+    def rows(d):
+        return {k: {"status": v, "secs": 1, "detail": ""} for k, v in d.items()}
+
+    def blocking(self, new, base=BASE, fresh=True):
+        return ln.smoke_regressions(self.rows(base) if base is not None else None, self.rows(new), fresh)
+
+    def test_same_results_do_not_block(self):
+        self.assertEqual(self.blocking(self.BASE), [])
+
+    def test_local_case_that_breaks_blocks(self):
+        self.assertEqual(self.blocking(dict(self.BASE, **{"chaos fork-bomb": "FAIL"})), ["chaos fork-bomb"])
+
+    def test_local_case_now_skipped_or_missing_blocks(self):
+        self.assertEqual(self.blocking(dict(self.BASE, **{"chaos fork-bomb": "SKIP"})),
+                         ["chaos fork-bomb (now skipped)"])
+        new = dict(self.BASE)
+        del new["deep-dom-read-10000"]
+        self.assertEqual(self.blocking(new), ["deep-dom-read-10000 (missing)"])
+
+    def test_site_failure_blocks_only_against_a_fresh_baseline(self):
+        new = dict(self.BASE, **{"site-read-example": "FAIL"})
+        self.assertEqual(self.blocking(new, fresh=True), ["site-read-example"])
+        self.assertEqual(self.blocking(new, fresh=False), [])
+
+    def test_crash_always_blocks_even_on_a_site(self):
+        new = dict(self.BASE, **{"site-read-example": "CRASH"})
+        self.assertEqual(self.blocking(new, fresh=False), ["site-read-example (CRASH)"])
+
+    def test_without_baseline_crash_and_hang_block(self):
+        new = {"deep-dom-read-10000": "HANG", "site-read-example": "FAIL", "chaos x": "PASS"}
+        self.assertEqual(self.blocking(new, base=None), ["deep-dom-read-10000 (HANG)"])
+
+    def test_known_bug_never_blocks(self):
+        self.assertEqual(self.blocking(self.BASE, base=dict(self.BASE, **{
+            "known-upstream-innertext-60000": "PASS"})), [])
+
+    def test_crash_that_crashed_before_does_not_block(self):
+        both = dict(self.BASE, **{"chaos fork-bomb": "CRASH"})
+        self.assertEqual(self.blocking(both, base=both), [])
 
 
 class CacheFiles(unittest.TestCase):
@@ -271,29 +444,78 @@ class Assemble(unittest.TestCase):
         return d
 
     BUILD = "ladybird-engine\t0\t1200\t/nix/store/e\nravel\t0\t300\t/nix/store/r\nravel-tests\t0\t60\t/nix/store/t\n"
+    SMOKE = "| deep-dom-read-10000 | PASS | 2s | ok |\n| site-read-example | PASS | 3s | ok |\n"
+
+    def full(self, **files):
+        """A complete run (exit 1: --verify-lifecycle fails on both pins); files override it."""
+        run = {"build.tsv": self.BUILD, "test_rc.txt": "1\n", "tests-new.md": TABLE_BASE,
+               "tests-base.md": TABLE_BASE, "smoke_rc.txt": "0\n", "smoke-new.md": self.SMOKE,
+               "smoke-base.md": self.SMOKE, "meta.env": "smoke_base_fresh=1\n"}
+        for k, v in files.items():
+            if v is None:
+                run.pop(k, None)
+            else:
+                run[k] = v
+        return ln.assemble(self.run_dir(run))
 
     def test_pass_and_report(self):
-        d = self.run_dir({"build.tsv": self.BUILD, "test_rc.txt": "1\n", "tests-new.md": TABLE_BASE,
-                          "tests-base.md": TABLE_BASE,
-                          "upstream.log": "b\t2026-12-16\tLibWeb: Fix a crash\n",
-                          "highlights.txt": "- Pages with very deep nesting no longer crash.\n",
-                          "queue.tsv": "0001-a.patch\tapplies\tpass\tkeep\tapplies cleanly\t\n"
-                                       "0002-b.patch\tupstream\tpass\tdrop\tupstream already contains it\t\n"})
-        f = ln.assemble(d)
+        f = self.full(**{"upstream.log": "b\t2026-12-16\tLibWeb: Fix a crash\n",
+                         "highlights.txt": "- Pages with very deep nesting no longer crash.\n",
+                         "meta.env": "smoke_base_fresh=1\nbase_sha=%s\nmain_ref=main\nattempt=2\n"
+                                     "earlier=tests-regressed (run x)\nbackend=runic-builder\n" % ("c" * 40),
+                         "queue.tsv": "0001-a.patch\tapplies\tpass\tkeep\tapplies cleanly\t\n"
+                                      "0002-b.patch\tupstream\tpass\tdrop\tupstream already contains it\t\n"})
         self.assertEqual(f["verdict"], "pass", f["reason"])
         self.assertEqual(f["exit_code"], 0)
         md = ln.render_report(f)
         self.assertIn("## Engine highlights", md)
         self.assertIn("Pages with very deep nesting no longer crash.", md)
         self.assertIn("| `0002-b.patch` | upstream | passes | **drop**", md)
+        self.assertIn("Tested on Ravel `cccccccccccc` (main's tip when the run started), on runic-builder. "
+                      "Attempt 2 for this pin and base; earlier: tests-regressed (run x).", md)
         self.assertEqual(ln.render_fragment(f["highlights"]),
                          "---\nkind: engine\n---\n- Pages with very deep nesting no longer crash.\n")
 
     def test_regressed(self):
-        d = self.run_dir({"build.tsv": self.BUILD, "test_rc.txt": "1\n", "tests-base.md": TABLE_BASE,
-                          "tests-new.md": table(**{"ravel-shell --verify-reader": ("FAIL", 30)})})
-        f = ln.assemble(d)
+        f = self.full(**{"tests-new.md": table(**{"ravel-shell --verify-reader": ("FAIL", 30)})})
         self.assertEqual((f["verdict"], f["exit_code"]), ("tests-regressed", 11))
+
+    def test_cloud_test_died_without_table(self):
+        for rc in ("2", "3", "137", "255"):
+            f = self.full(**{"test_rc.txt": rc + "\n", "tests-new.md": None})
+            self.assertEqual((f["verdict"], f["exit_code"]), ("infra-error", 12), rc)
+
+    def test_cloud_test_rc_missing(self):
+        self.assertEqual(self.full(**{"test_rc.txt": None})["verdict"], "infra-error")
+
+    def test_missing_row(self):
+        new = "\n".join(l for l in TABLE_BASE.splitlines() if "--verify-reader" not in l) + "\n"
+        f = self.full(**{"tests-new.md": new})
+        self.assertEqual(f["verdict"], "tests-regressed")
+        self.assertIn("--verify-reader (missing)", f["reason"])
+
+    def test_pass_to_skip(self):
+        f = self.full(**{"tests-new.md": table(**{"ravel-shell --verify-reader": ("SKIP", 0)})})
+        self.assertEqual(f["verdict"], "tests-regressed")
+        self.assertIn("(now skipped)", f["reason"])
+
+    def test_no_baseline(self):
+        all_pass = table(**{"ravel-shell --verify-lifecycle": ("PASS", 90)})
+        f = self.full(**{"tests-base.md": None, "test_rc.txt": "0\n", "tests-new.md": all_pass})
+        self.assertEqual(f["verdict"], "infra-error")
+        self.assertIn("no baseline", f["reason"])
+        # A failing step with a baseline that didn't run: it may have failed before too.
+        self.assertEqual(self.full(**{"tests-base.md": None})["verdict"], "infra-error")
+        # With the baseline left out on purpose, a failure counts (and it's never a pass).
+        f = self.full(**{"tests-base.md": None, "meta.env": "skipped=baseline\n"})
+        self.assertEqual(f["verdict"], "tests-regressed")
+
+    def test_skipped_parts_are_incomplete(self):
+        f = self.full(**{"meta.env": "skipped=tests,baseline\n", "test_rc.txt": None,
+                         "tests-new.md": None, "tests-base.md": None})
+        self.assertEqual((f["verdict"], f["exit_code"]), ("incomplete", 13))
+        f = self.full(**{"meta.env": "skipped=smoke\n", "smoke_rc.txt": None, "smoke-new.md": None})
+        self.assertEqual(f["verdict"], "incomplete")
 
     def test_build_broke(self):
         d = self.run_dir({"build.tsv": "ladybird-engine\t0\t1200\t/nix/store/e\nravel\t1\t200\t\n"})
@@ -314,23 +536,59 @@ class Assemble(unittest.TestCase):
         d = self.run_dir({"meta.env": "up_to_date=1\n"})
         self.assertEqual(ln.assemble(d)["verdict"], "up-to-date")
 
-    def test_smoke_without_baseline_does_not_block(self):
-        smoke = "| site-read-example | FAIL | 3s | offline |\n"
-        d = self.run_dir({"build.tsv": self.BUILD, "test_rc.txt": "0\n", "tests-new.md": TABLE_BASE,
-                          "tests-base.md": TABLE_BASE, "smoke-new.md": smoke})
-        self.assertEqual(ln.assemble(d)["verdict"], "pass")
+    def test_smoke_not_run(self):
+        self.assertEqual(self.full(**{"smoke_rc.txt": None, "smoke-new.md": None})["verdict"], "infra-error")
+
+    def test_smoke_without_table(self):
+        self.assertEqual(self.full(**{"smoke_rc.txt": "2\n", "smoke-new.md": None})["verdict"], "infra-error")
+
+    def test_smoke_site_failure_without_baseline_does_not_block(self):
+        smoke = "| deep-dom-read-10000 | PASS | 2s | ok |\n| site-read-example | FAIL | 3s | offline |\n"
+        f = self.full(**{"smoke_rc.txt": "1\n", "smoke-new.md": smoke, "smoke-base.md": None})
+        self.assertEqual(f["verdict"], "pass", f["reason"])
+
+    def test_smoke_crash_without_baseline_blocks(self):
+        smoke = "| deep-dom-read-10000 | CRASH | 2s | crashed |\n"
+        f = self.full(**{"smoke_rc.txt": "1\n", "smoke-new.md": smoke, "smoke-base.md": None})
+        self.assertEqual(f["verdict"], "tests-regressed")
 
     def test_smoke_regression_blocks(self):
-        d = self.run_dir({"build.tsv": self.BUILD, "test_rc.txt": "0\n", "tests-new.md": TABLE_BASE,
-                          "tests-base.md": TABLE_BASE,
-                          "smoke-new.md": "| deep-dom-read-10000 | CRASH | 2s | crashed |\n",
-                          "smoke-base.md": "| deep-dom-read-10000 | PASS | 2s | ok |\n"})
-        self.assertEqual(ln.assemble(d)["verdict"], "tests-regressed")
+        f = self.full(**{"smoke_rc.txt": "1\n",
+                         "smoke-new.md": "| deep-dom-read-10000 | FAIL | 2s | wrong text |\n"
+                                         "| site-read-example | PASS | 3s | ok |\n"})
+        self.assertEqual(f["verdict"], "tests-regressed")
+        self.assertIn("deep-dom-read-10000", ln.render_report(f))
+
+    def test_patch_header_problems(self):
+        f = self.full(**{"patch_headers.txt": "0001-a.patch: missing Test:\n"})
+        self.assertEqual(f["verdict"], "build-broke")
+
+    def test_patch_left_out_without_drop(self):
+        f = self.full(**{"queue.tsv": "0001-a.patch\tconflict\tnone\tpending\tnot tested\t\n"})
+        self.assertEqual(f["verdict"], "infra-error")
+
+    def test_patch_left_out_and_never_decided(self):
+        f = self.full(**{"queue-check.tsv": "0001-a.patch\tapplies\t\n0002-b.patch\tconflict\tx\n"})
+        self.assertEqual(f["verdict"], "infra-error")
+        self.assertIn("0002-b.patch (conflict, never tested)", f["reason"])
+
+    def test_off_main_and_main_moved(self):
+        f = self.full(**{"meta.env": "smoke_base_fresh=1\noff_main=1\nbase_sha=%s\nmain_ref_name=main\n" % ("d" * 40)})
+        self.assertEqual(f["verdict"], "incomplete")
+        self.assertIn("dddddddddddd, which is not the tip of main", f["reason"])
+        f = self.full(**{"main_moved.txt": "main moved from a to b during the run\n"})
+        self.assertEqual((f["verdict"], f["exit_code"]), ("infra-error", 12))
+
+    def test_already_regressed(self):
+        f = self.full(**{"already_regressed.txt": "this pin regressed on this base in run x\n"})
+        self.assertEqual(f["verdict"], "tests-regressed")
 
     def test_cli_assemble(self):
         d = self.run_dir({"infra.txt": "x\n"})
         out = d / "facts.json"
-        self.assertEqual(ln.main(["assemble", str(d), "--out", str(out)]), 0)
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(ln.main(["assemble", str(d), "--out", str(out)]), 0)
+        self.assertTrue(stdout.getvalue().startswith("infra-error\t12\t"))
         self.assertEqual(json.loads(out.read_text())["verdict"], "infra-error")
 
 

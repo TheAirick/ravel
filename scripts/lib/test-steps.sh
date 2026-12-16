@@ -7,7 +7,8 @@
 #
 # State: RESULTS (table lines), FAILED, SKIPPED and RETRIED (counts). With RESULTS_TSV set, every
 # result is also appended to that file as "name<TAB>status<TAB>seconds<TAB>detail".
-# Statuses: PASS, FAIL, SKIP and CRASH (the step died on a signal, e.g. SIGILL or SIGSEGV).
+# Statuses: PASS, FAIL, SKIP and CRASH (the step died on a signal, e.g. SIGILL or SIGSEGV), and in
+# the Ladybird smoke KNOWN-BUG (a case that tracks an open upstream bug: reported, never counted).
 
 RESULTS=()
 FAILED=0
@@ -19,7 +20,7 @@ record() { # name status seconds detail
   detail=$(printf '%s' "$4" | tr '|\t\n' '/  ')
   RESULTS+=("$(printf '| %-34s | %-5s | %5ss | %s |' "$1" "$2" "$3" "$detail")")
   case "$2" in
-    PASS) ;;
+    PASS|KNOWN-BUG) ;;
     SKIP*) SKIPPED=$((SKIPPED + 1)) ;;
     *) FAILED=$((FAILED + 1)) ;;
   esac
@@ -76,7 +77,9 @@ failed_checks() { # log
 # A timing check is one whose *name* says it measures time (a latency budget): other users' builds
 # on a shared VM can push it over its limit. Only the name counts, never the detail, because many
 # checks print timings in their detail (lifecycle 1.kernel-cgroup-freeze prints cpuTicksDelta320ms).
-TIMING_RE='latency|p95|median|[0-9]ms([^a-z]|$)'
+# `budget ...` is --verify-motion's frame-time budget per scenario (p95 and max frame time; its
+# animation-curve checks are named `curve ...` and are never retried).
+TIMING_RE='latency|p95|median|[0-9]ms([^a-z]|$)|^budget '
 
 # gate_failure_count LOG: how many checks the gate itself says failed ("ravel-shell: verify-x FAILED
 # (N check(s) failed)", or "(N step(s))" for sleep-ui); nothing if it prints no such line.
