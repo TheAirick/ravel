@@ -550,6 +550,15 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
     per tab, renderers moved in at sleep time or moved between tabs' scopes) left 70-260 MB of a
     frozen tab's renderer charged elsewhere in the cloud soak: the scope that was frozen and
     compressed held almost none of it.
+  - What is left: the memory a renderer touches between its spawn and systemd moving it into its
+    scope (one D-Bus round trip) stays in the shell's cgroup. That is 1-13 MB per renderer on a
+    desktop and up to about 26 MB on the busy cloud builder. The shell records each process's
+    RssAnon when its placement is confirmed (`CgroupFreezer::rssAnonAtPlacementKb`);
+    `--verify-lifecycle` 4b allows each renderer that much (capped at 48 MB) outside its scope, and
+    nothing more.
+  - `memory.reclaim` stops (EAGAIN) after a few passes that make little progress; on a busy machine
+    one compress can fall short. The periodic re-compress of a frozen tab that is still big catches
+    that; 4b compresses again (at most twice) for the same reason.
 - **Visible guard inputs (review fix):** Ladybird reports nothing when a visible page gains a frame
   after it finished loading, or when the Peek window's page is put in an existing renderer. So the
   process sets of what the user sees (visible tabs, and every web view that isn't a tab: Peek and any

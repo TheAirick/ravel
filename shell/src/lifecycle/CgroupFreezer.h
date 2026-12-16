@@ -143,6 +143,10 @@ public:
     // The scope a process was placed in (-1 = not placed, or placement still in flight).
     int scopeIdOfPid(pid_t pid) const;
     bool isPidPlaced(pid_t pid) const { return scopeIdOfPid(pid) >= 0; }
+    // RssAnon (KiB) of a process when its placement was confirmed, -1 when unknown. cgroup v2 leaves
+    // what a process touched before it reached its scope charged where it was (the shell's cgroup):
+    // this is that startup share; everything allocated later is charged to the scope.
+    qint64 rssAnonAtPlacementKb(pid_t pid) const { return m_rssAnonAtPlacementKb.value(pid, -1); }
     // The tab's processes that sit in their scopes now.
     QSet<pid_t> placedPidsForTab(int tabId) const;
     // The scope of the tab's main process (its top-level document), "" when it has none (yet).
@@ -345,6 +349,7 @@ private:
     int m_nextScopeId { 1 };
     // Helper process -> the renderer whose scope it shares (adoptHelperProcess).
     QHash<pid_t, pid_t> m_helperOwner;
+    QHash<pid_t, qint64> m_rssAnonAtPlacementKb;
     QHash<pid_t, int> m_pidfds;
 
     QHash<int, bool> m_lastTabFrozen;

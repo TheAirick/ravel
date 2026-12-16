@@ -7783,25 +7783,35 @@ int main(int argc, char* argv[])
                     qint64 beforeKb { -1 };
                     qint64 afterKb { -1 };
                     qint64 outsideKb { -1 }; // RssAnon not charged to the processes' own scopes
-                    QString detail;
+                    QString detail {};
                 };
                 QList<MemCase> memCases;
                 // Every process of `tabs`, charged where it should be? Returns RssAnon not charged
                 // to the process's own scope (summed), or -1 when a process has no scope.
-                auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes) -> qint64 {
+                // `startupKb` sums what each process may leave outside: what it had touched when it
+                // reached its scope (cgroup v2 keeps that charged to the shell's cgroup), capped at
+                // 48 MB so a late placement (the old 130-260 MB per renderer) still fails, + 4 MB.
+                auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes, qint64& startupKb) -> qint64 {
                     QSet<qint64> pids;
                     for (int tid : tabs) {
                         for (qint64 pid : lifecycle->tabProcessIds(tid))
                             pids.insert(pid);
                     }
                     qint64 outside = 0;
+                    startupKb = 0;
                     for (qint64 pid : pids) {
                         qint64 const rss = rssAnonKb({ pid });
                         qint64 const charged = scopeAnonKb(static_cast<pid_t>(pid));
-                        notes.append(QStringLiteral("pid %1 RssAnon %2 MB, in its scope %3 MB").arg(pid).arg(rss / 1024).arg(charged / 1024));
+                        qint64 const atPlacement = lifecycle->freezer().rssAnonAtPlacementKb(static_cast<pid_t>(pid));
+                        notes.append(QStringLiteral("pid %1 RssAnon %2 MB, in its scope %3 MB, %4 MB when placed")
+                                         .arg(pid)
+                                         .arg(rss / 1024)
+                                         .arg(charged / 1024)
+                                         .arg(atPlacement / 1024));
                         if (rss < 0 || charged < 0)
                             return -1;
                         outside += std::max<qint64>(0, rss - charged);
+                        startupKb += std::clamp<qint64>(atPlacement, 0, 48 * 1024) + 4 * 1024;
                     }
                     return pids.isEmpty() ? -1 : outside;
                 };
@@ -7828,7 +7838,8 @@ int main(int argc, char* argv[])
                     }
                     QList<qint64> const pids(pidSet.cbegin(), pidSet.cend());
                     QStringList notes;
-                    c.outsideKb = chargedOutsideKb(tabs, notes);
+                    qint64 startupKb = 0;
+                    c.outsideKb = chargedOutsideKb(tabs, notes, startupKb);
                     c.beforeKb = rssAnonKb(pids);
                     bool frozen = true;
                     for (int tid : tabs) {
@@ -7847,8 +7858,36 @@ int main(int argc, char* argv[])
                     }
                     pumpMs(300);
                     c.afterKb = rssAnonKb(pids);
-                    double const drop = c.beforeKb > 0 ? 100.0 * static_cast<double>(c.beforeKb - c.afterKb) / static_cast<double>(c.beforeKb) : 0.0;
-                    qint64 const allowedOutside = std::max<qint64>(16 * 1024, c.beforeKb / 10);
+                    auto dropPct = [&]() {
+                        return c.beforeKb > 0 ? 100.0 * static_cast<double>(c.beforeKb - c.afterKb) / static_cast<double>(c.beforeKb) : 0.0;
+                    };
+                    // memory.reclaim gives up (EAGAIN) after a few passes that make little progress, which
+                    // a busy machine (another run swapping its tabs back in, zram compressing on a loaded
+                    // CPU) can cause once. Ravel compresses a frozen tab again later when it is still big
+                    // (re-compress); do the same here, on the tab's own scopes, at most twice.
+                    int reclaimRetries = 0;
+                    while (frozen && compressed && dropPct() < 50.0 && reclaimRetries < 2) {
+                        ++reclaimRetries;
+                        pumpMs(2000);
+                        for (int tid : tabs)
+                            freezer.startReclaim(tid, static_cast<quint64>(std::max<qint64>(c.beforeKb, 0)) * 1024);
+                        pumpUntil([&]() { return freezer.reclaimsInFlight() == 0; }, 60000);
+                        pumpMs(300);
+                        c.afterKb = rssAnonKb(pids);
+                    }
+                    if (reclaimRetries > 0) {
+                        qint64 swapFreeKb = -1;
+                        QFile meminfo(QStringLiteral("/proc/meminfo"));
+                        if (meminfo.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : meminfo.readAll().split('\n')) {
+                                if (line.startsWith("SwapFree:"))
+                                    swapFreeKb = line.mid(9).trimmed().split(' ').value(0).toLongLong();
+                            }
+                        }
+                        notes.append(QStringLiteral("compressed again %1x after a short reclaim (SwapFree %2 MB)").arg(reclaimRetries).arg(swapFreeKb / 1024));
+                    }
+                    double const drop = dropPct();
+                    qint64 const allowedOutside = std::max<qint64>({ 16 * 1024, c.beforeKb / 10, startupKb });
                     c.ok = frozen && compressed && c.beforeKb > 0 && c.afterKb >= 0
                         && c.outsideKb >= 0 && c.outsideKb <= allowedOutside
                         && (!requireBig || c.beforeKb >= 150 * 1024) && drop >= 50.0;

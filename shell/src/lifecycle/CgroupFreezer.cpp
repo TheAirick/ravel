@@ -789,6 +789,7 @@ void CgroupFreezer::untrackPid(pid_t pid)
     m_pidOwner.remove(pid);
     m_lastPidFrozen.remove(pid);
     m_helperOwner.remove(pid);
+    m_rssAnonAtPlacementKb.remove(pid);
     for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
         it->members.remove(pid);
         it->attachInFlight.remove(pid);
@@ -1367,6 +1368,19 @@ void CgroupFreezer::confirmPlacement(int scopeId, QSet<pid_t> const& pids)
         target->members.insert(pid);
         target->attachInFlight.remove(pid);
         m_pidOwner.insert(pid, scopeId);
+        if (m_backendKind == Backend::Systemd && !m_rssAnonAtPlacementKb.contains(pid)) {
+            // Read just after the kernel moved it: an upper bound for what stays charged outside.
+            QByteArray const status = readSmallProcOrSysFile(QStringLiteral("/proc/%1/status").arg(pid));
+            for (QByteArray const& line : status.split('\n')) {
+                if (line.startsWith("RssAnon:")) {
+                    bool ok = false;
+                    qint64 const kb = line.mid(8).trimmed().split(' ').value(0).toLongLong(&ok);
+                    if (ok)
+                        m_rssAnonAtPlacementKb.insert(pid, kb);
+                    break;
+                }
+            }
+        }
     }
     // Scopes left empty are handed back by reconcileOnce().
     reconcile();
