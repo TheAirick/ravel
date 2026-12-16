@@ -6380,6 +6380,30 @@ void test_rav55_session_saves_off_gui_thread()
         Q_UNUSED(a);
     }
 
+    // 1b. Only the session fsyncs its directory. History, site preferences and the geometry
+    //     stores save through saveJsonToFile on the GUI thread and get no second fsync.
+    {
+        QString const dsPath = tempDir.filePath(QStringLiteral("dirsync/session.json"));
+        QString const otherPath = tempDir.filePath(QStringLiteral("dirsync/history.json"));
+        TabManager mgr;
+        mgr.setSessionPathForTesting(dsPath);
+        mgr.createTab(QStringLiteral("https://dirsync.example/"), true);
+        int const before = SessionStore::directorySyncCountForTesting();
+        QJsonObject other;
+        other.insert(QStringLiteral("version"), 1);
+        bool const otherOk = SessionStore::saveJsonToFile(otherPath, other);
+        check(otherOk && SessionStore::directorySyncCountForTesting() == before
+                && !read_file_bytes(otherPath).contains("\n  "),
+            "RAV-55: saveJsonToFile (history, site prefs, geometry) writes compact JSON without a directory fsync");
+        mgr.saveSessionInBackground();
+        mgr.waitForSessionWrites(10000);
+        int const afterBackground = SessionStore::directorySyncCountForTesting();
+        mgr.createTab(QStringLiteral("https://dirsync-quit.example/"), false);
+        bool const quitOk = mgr.saveSessionNow();
+        check(afterBackground == before + 1 && quitOk && SessionStore::directorySyncCountForTesting() == before + 2,
+            "RAV-55: background session saves and saveSessionNow fsync the state directory");
+    }
+
     // 2. Coalescing: while one write is in flight, newer saves replace each other in the queue
     //    and only the newest one is written afterwards.
     {

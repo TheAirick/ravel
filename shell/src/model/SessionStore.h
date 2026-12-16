@@ -27,10 +27,18 @@ public:
     // RAV-55: compact JSON (the reader accepts compact and indented files alike).
     static QByteArray encodeSession(QJsonObject const& root);
 
+    // Whether to fsync the directory after the rename, so the new name itself survives a power
+    // cut. Only the session (SessionWriter: background saves and saveSessionNow at quit) asks for
+    // it; history, site preferences and the geometry stores save on the GUI thread and don't.
+    enum class DirSync { No, Yes };
+
     static bool saveJsonToFile(QString const& filePath, QJsonObject const& root, QString* errorOut = nullptr);
     // Writes already-encoded bytes with the same atomic replace as saveJsonToFile. Safe on any
     // thread (it touches no Qt objects but its own QSaveFile).
-    static bool saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut = nullptr);
+    static bool saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut = nullptr,
+        DirSync dirSync = DirSync::No);
+    // How many directory fsyncs saveBytesToFile has done in this process (for tests).
+    static int directorySyncCountForTesting();
     static bool loadJsonFromFile(QString const& filePath, QJsonObject& outRoot, QString* errorOut = nullptr);
     static bool backupSessionFile(QString const& filePath, QString* backupPathOut = nullptr);
 

@@ -21,6 +21,12 @@ rename), then fsyncs the directory.
   Smart resume (scroll and media position of unloaded tabs), sleep levels, folders and the archive
   round-trip unchanged. Anything that searches the file's text rather than parsing it must allow
   for no space after the colon: `--verify-resume` check 17a did, and now accepts both spellings.
+- **Other JSON files are compact too.** History (`history.json`), site preferences
+  (`site-prefs.json`) and the PiP and Peek window geometry files share the same save helper, so
+  they are now written as compact JSON as well. Their readers parse JSON, so old and new files load
+  either way. They still save on the GUI thread, and only the session fsyncs its directory after
+  the rename: the other files don't get that second fsync, so a history save doesn't stall the GUI
+  thread any longer than it did before this branch.
 - **Favicons stay in the file.** Moving them into a separate cache would need clean-up of orphans,
   and a downgrade would lose them, so that idea from the audit was left out.
 

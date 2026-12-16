@@ -9,6 +9,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <iostream>
 
@@ -22,6 +23,7 @@ namespace {
 
 std::mutex g_midWriteHookMutex;
 std::function<void()> g_midWriteHook;
+std::atomic<int> g_directorySyncCount { 0 };
 
 // fsync the directory after the rename so the new name itself survives a power cut.
 void sync_directory(QString const& dirPath)
@@ -32,8 +34,14 @@ void sync_directory(QString const& dirPath)
         return;
     (void)::fsync(fd);
     ::close(fd);
+    g_directorySyncCount.fetch_add(1, std::memory_order_relaxed);
 }
 
+}
+
+int SessionStore::directorySyncCountForTesting()
+{
+    return g_directorySyncCount.load(std::memory_order_relaxed);
 }
 
 void SessionStore::setMidWriteHookForTesting(std::function<void()> hook)
@@ -70,7 +78,7 @@ bool SessionStore::saveJsonToFile(QString const& filePath, QJsonObject const& ro
     return saveBytesToFile(filePath, encodeSession(root), errorOut);
 }
 
-bool SessionStore::saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut)
+bool SessionStore::saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut, DirSync dirSync)
 {
     if (filePath.trimmed().isEmpty()) {
         if (errorOut)
@@ -128,7 +136,8 @@ bool SessionStore::saveBytesToFile(QString const& filePath, QByteArray const& pa
             *errorOut = QStringLiteral("failed to atomically commit session file: %1").arg(file.errorString());
         return false;
     }
-    sync_directory(dirPath);
+    if (dirSync == DirSync::Yes)
+        sync_directory(dirPath);
 
     // Restrict saved session file (which contains browsing URLs) to owner read/write (0600).
     QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
@@ -274,7 +283,7 @@ bool SessionWriter::writeLocked(QString const& path, QByteArray const& bytes, qu
         ++m_stats.skippedIdentical;
         return true;
     }
-    bool const ok = SessionStore::saveBytesToFile(path, bytes, errorOut);
+    bool const ok = SessionStore::saveBytesToFile(path, bytes, errorOut, SessionStore::DirSync::Yes);
     if (ok) {
         m_lastCommittedSeq = seq;
         m_lastPath = path;
