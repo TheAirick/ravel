@@ -15,8 +15,9 @@
 # at start. So this builds a small prefix: the real ladybird-hub binary next to the wrapped
 # helpers, which Ladybird finds relative to its own executable.
 #
-# Per page it prints: name, OK (the text came back) or NO-RESULT (timeout: the headless view
-# restarts a crashed renderer and waits for a load that never finishes), seconds, and how many
+# Per page it prints: name, OK (the text came back), EMPTY (it loaded and exited cleanly, but the
+# text is too deep for the engine to lay out, so it isn't in the dump) or NO-RESULT (timeout: the
+# headless view restarts a crashed renderer and waits for a load that never finishes), seconds, and how many
 # renderer core dumps systemd-coredump saw meanwhile (when coredumpctl is there).
 # Exit status: 0 if every page came back, 1 otherwise.
 set -uo pipefail
@@ -78,6 +79,10 @@ main() {
     cores_after=$([ -n "$cdc" ] && $cdc list --no-legend --no-pager 2>/dev/null | grep -c 'ladybird-render' || echo -)
     if [ "$rc" = 0 ] && grep -q deep "$work/out/$name.txt"; then
       result=OK
+    elif [ "$rc" = 0 ]; then
+      # Loaded and exited cleanly, but the text isn't in the dump: from Ladybird 2026-12-14 on,
+      # elements deeper than its layout cap (600 boxes) get no box, so their text isn't shown.
+      result=EMPTY
     else
       result=NO-RESULT
       fails=$((fails + 1))
