@@ -18,6 +18,7 @@ These rules apply to every human and AI contributor working in the **Ravel** rep
 ## 3. Workflow & Review Policy
 - Work on dedicated feature branches (`rav-<id>-<slug>`), never directly on `main`.
 - **Two-worker build + independent review:** Every feature branch should be built and verified cleanly, then reviewed by an independent reviewer before merging into `main`.
+- **Full test pass on another machine:** before a branch goes to review, run `scripts/cloud-test.sh` (see §5). A pass on a CPU other than the one that built the code is what shows the build is portable; post its results table in the review.
 - Keep commits atomic and keep `git status` clean — never commit `target/`, `build/`, `result`, or temporary scratch files.
 
 ## 4. Standard Build & Verification Commands
@@ -83,3 +84,56 @@ env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config
   /tmp/ravel-pkg-verify/bin/ravel-shell --verify-import
 rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 ```
+
+## 5. Full Test Pass on Another Machine (every branch)
+
+`scripts/cloud-test.sh` sends a commit (default `HEAD`; `--worktree` sends uncommitted changes too) to
+the shared cloud builder, builds `.#ravel` and `.#ravel-tests` there, and runs everything headless in
+a throwaway HOME: an engine check (no AVX-512 in any engine library or helper outside code chosen by
+a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel-known-bugs-tests`
+when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate listed in §4 (read
+from the commit under test, so a new gate needs no script change), `--verify-resume` on the tests-on
+shell, and `cargo test --workspace`. It prints one results table, naming the failing checks of any
+failed step, and exits non-zero if any step failed.
+
+```sh
+scripts/cloud-test.sh                      # test HEAD on the cloud builder
+scripts/cloud-test.sh --worktree           # include uncommitted changes
+scripts/cloud-test.sh --copy-back --out /tmp/cloud-test.md   # also fetch the built closure, save the table
+scripts/cloud-test.sh --host user@machine  # any other SSH machine with Nix
+```
+
+- It takes the shared lock `~/.cache/ravel/cloud-build.lock`, so only one Ravel build runs on the VM at
+  a time, and it counts itself as a VM user *before* queueing for that lock (see below).
+- Each run has its own directory on the VM (`~/ravel-cloud-test/runs/<commit>-<time>-<pid>`) and holds
+  `~/ravel-cloud-test/run.lock` there, so a run that outlived its local script (Ctrl-C, lost contact)
+  is waited for, never overlapped. The newest 5 run directories and their result GC roots are kept.
+- The builder is an AMD Zen 3 (no AVX-512), unlike the main development PC, so a clean pass proves the
+  engine and shell aren't tied to the build machine's CPU.
+- Precondition: the test machine needs a user D-Bus session bus (`/run/user/<uid>/bus`) for
+  `--verify-lifecycle`'s systemd freeze backend. On Debian/Ubuntu that is the `dbus-user-session`
+  package; the script fails at once with that fix if the bus is missing.
+- Precondition: swap or zram on the test machine, for `--verify-lifecycle` check 4b (a frozen tab gives
+  memory back): reclaimed anonymous memory has to go somewhere. The table's first row checks it and
+  gives the fix (Debian: `systemd-zram-generator`). The cloud builder has 8 GB of zram for this.
+
+### Building in the cloud: `scripts/cloud-build.sh`
+
+Every Ravel build on the shared cloud builder goes through `scripts/cloud-build.sh`, never a bare
+`runic-cloud-build` (which belongs to the RunicOS tools and stays unchanged):
+
+```sh
+scripts/cloud-build.sh . ravel                 # same arguments as runic-cloud-build
+scripts/cloud-build.sh . ladybird-engine --keep-failed
+```
+
+1. It writes its PID into `runic-cloud-build`'s active directory (`RUNIC_CLOUD_ACTIVE`, else
+   `runic-paths cache cloud/active`) *before* waiting for the lock, so the VM stays up while a queue
+   exists instead of stopping after every build. Cleanup only ever removes files of dead PIDs.
+2. It waits for `~/.cache/ravel/cloud-build.lock`: one Ravel build on the VM at a time.
+3. It runs `runic-cloud-build`. On exit code 69 (the VM couldn't start, e.g. it was still stopping) it
+   waits for the instance to leave `STOPPING` and retries up to 5 times (30 s, 60 s, 120 s, 240 s, 480 s).
+4. It removes its PID file at the end; the last user out stops the VM.
+
+`scripts/cloud-test.sh` uses the same helpers (`scripts/lib/cloud-vm.sh`). Both scripts run their whole
+body from a `main()` function, so editing them while a long build runs can't change what runs.
