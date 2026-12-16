@@ -290,12 +290,14 @@ def cmd_report(a) -> None:
     lines.clear()
 
     # ---- desktops
-    w("| Machine · desktop | " + " | ".join(DESKTOP_GATES) + " | GPU path the shell picked |")
-    w("| " + " | ".join(["---"] * (2 + len(DESKTOP_GATES))) + " |")
+    # Leave out checks no row ran (e.g. one added after these rows ran).
+    gates = [gname for gname in DESKTOP_GATES if any(gname in res for _, _, drs, _ in desktop_rows for res in drs.values())]
+    w("| Machine · desktop | " + " | ".join(gates) + " | GPU path the shell picked |")
+    w("| " + " | ".join(["---"] * (2 + len(gates))) + " |")
     for rid, title, drs, ctx in desktop_rows:
         for desk, res in drs.items():
             cells = []
-            for gname in DESKTOP_GATES:
+            for gname in gates:
                 r = res.get(gname)
                 if not r:
                     cells.append(cell("SKIP(not run)"))
