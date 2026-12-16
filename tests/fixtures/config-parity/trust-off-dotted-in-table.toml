@@ -1,0 +1,7 @@
+[automation]
+enabled = true
+default_trust = "full-control"
+
+[automation.spaces]
+offspace.trust = "off"
+offspace.allowed_domains = ["127.0.0.1"]

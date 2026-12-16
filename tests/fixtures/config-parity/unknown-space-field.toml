@@ -1,0 +1,6 @@
+[automation.spaces.x]
+trust = "off"
+future = 1
+
+[automation]
+enabled = true

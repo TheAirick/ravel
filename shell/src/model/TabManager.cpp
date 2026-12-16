@@ -6324,6 +6324,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         archived.faviconSource = tab.faviconSource;
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;
+        archived.sandboxed = isWorkspaceSandboxed(tab.workspaceId);
         archived.archivedAtMs = now;
         archived.originalTodayOrder = orderInWorkspace;
         newEntries.append(archived);
@@ -6553,6 +6554,7 @@ QVariantList TabManager::archivedTabs(QString const& filterQuery) const
         item.insert(QStringLiteral("faviconSource"), entry->faviconSource);
         item.insert(QStringLiteral("workspaceId"), entry->workspaceId);
         item.insert(QStringLiteral("archivedAtMs"), entry->archivedAtMs);
+        item.insert(QStringLiteral("sandboxed"), entry->sandboxed);
         item.insert(QStringLiteral("dayGroup"), dayGroup);
         item.insert(QStringLiteral("timeLabel"), dt.toString(QStringLiteral("HH:mm")));
         result.append(item);
@@ -6931,6 +6933,7 @@ int TabManager::clearTodayTabs()
         archived.faviconSource = tab.faviconSource;
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;
+        archived.sandboxed = isWorkspaceSandboxed(tab.workspaceId);
         archived.archivedAtMs = now;
         archived.originalTodayOrder = curOrder;
         rowsToArchive.append(i);
@@ -8776,6 +8779,8 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("workspaceId"), arch.workspaceId);
         obj.insert(QStringLiteral("groupId"), arch.groupId);
         obj.insert(QStringLiteral("archivedAtMs"), arch.archivedAtMs);
+        if (arch.sandboxed)
+            obj.insert(QStringLiteral("sandboxed"), true);
         archivedArr.append(obj);
     }
     root.insert(QStringLiteral("archivedTabs"), archivedArr);
@@ -9186,6 +9191,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         arch.groupId = seenGroupIds.contains(grpId) ? grpId : QString();
         qint64 const savedArchMs = static_cast<qint64>(obj.value(QStringLiteral("archivedAtMs")).toDouble(0.0));
         arch.archivedAtMs = savedArchMs > 0 ? savedArchMs : nowMs;
+        arch.sandboxed = obj.value(QStringLiteral("sandboxed")).toBool(false);
         nextArchived.append(arch);
     }
 

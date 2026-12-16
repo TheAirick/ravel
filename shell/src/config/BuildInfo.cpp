@@ -148,6 +148,7 @@ QString BuildInfo::licenseText(QString const& key)
         QStringLiteral("qt"),
         QStringLiteral("inter"),
         QStringLiteral("lucide"),
+        QStringLiteral("tomlplusplus"),
     };
     if (!known.contains(key))
         return {};

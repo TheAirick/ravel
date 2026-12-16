@@ -17,12 +17,15 @@ namespace Ravel {
 // Actions: `open` (URL into the main window), `peek` (URL into Peek) and `raise` (no URL: a
 // second plain launch such as the dock icon brings the running window forward and exits).
 // Enforces 0700 parent dir, 0600 socket perms, stale-socket connect-test safety, bounded
-// <= 8 KiB single-line JSON, and strict HTTP(S)/normalized-search URL validation.
+// <= 160 KiB single-line JSON (room for any URL that fits in one command-line argument), and
+// strict HTTP(S)/normalized-search URL validation.
 class ShellHandoff final : public QObject {
     Q_OBJECT
 
 public:
-    static constexpr size_t kMaxPayloadBytes = 8192;
+    // RAV-57 M3: bigger than Linux's 128 KiB limit on one argument, so any link another app can
+    // pass on a command line also fits through the handoff to a running Ravel.
+    static constexpr size_t kMaxPayloadBytes = 160 * 1024;
     static constexpr int kDefaultClientTimeoutMs = 1000;
     static constexpr int kDefaultServerClientReadTimeoutMs = 500;
 

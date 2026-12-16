@@ -6,6 +6,7 @@
 #include "palette/PaletteServer.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -357,6 +358,8 @@ void testAutoDisableExternalLauncherLogic()
     expect(provider.builtinPaletteActive(), QStringLiteral("builtin active by default"));
 
     cfg.setPaletteProvider(QStringLiteral("auto"));
+    // RAV-57 M5: palette.sock doesn't depend on automation (off here), so the launcher takes over.
+    expect(!cfg.automationEnabled(), QStringLiteral("automation is off"));
     expect(provider.effectivePaletteProvider() == QStringLiteral("walker"),
         QStringLiteral("auto resolves to walker"));
     expect(!provider.builtinPaletteActive(),
@@ -378,6 +381,7 @@ void testPaletteServerSecurityPermissionsAndSub10msLatency()
     expect(tmp.isValid(), QStringLiteral("temp dir valid"));
 
     RavelConfig cfg(false);
+    // palette.sock follows only the launcher switch (RAV-57 M5): automation stays off here.
     TabManager mgr;
     mgr.setConfigForTesting(&cfg);
 
@@ -586,7 +590,247 @@ void testPaletteServerSecurityPermissionsAndSub10msLatency()
     cfg.setPaletteEnabled(true);
     expect(server.isListening() && QFileInfo::exists(dynSock),
         QStringLiteral("dynamic config restarts listening when paletteEnabled=true"));
+    // RAV-57 M5: the automation switch doesn't touch palette.sock.
+    cfg.setAutomationEnabled(true);
+    cfg.setAutomationEnabled(false);
+    expect(server.isListening() && QFileInfo::exists(dynSock),
+        QStringLiteral("palette.sock stays up when automation is switched off"));
     server.stop();
+}
+
+QJsonObject socketRequest(QString const& sockPath, QByteArray const& req)
+{
+    // The server runs on this thread's event loop, so the client goes on a worker thread.
+    QByteArray resp;
+    std::atomic<bool> done { false };
+    std::thread client([&]() {
+        PaletteServer::sendRawRequest(sockPath, req, resp, nullptr, 2000);
+        done.store(true);
+    });
+    QElapsedTimer deadline;
+    deadline.start();
+    while (!done.load() && deadline.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(1);
+    }
+    client.join();
+    return QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
+}
+
+// RAV-57 M5/L2: palette.sock follows only the launcher switch ([palette] enabled), never shows or
+// targets Sandboxed Spaces, and cleans page titles before handing them to a launcher.
+void testPaletteSocketTrustAndTitles()
+{
+    QTemporaryDir tmp;
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const bankId = mgr.createWorkspace(QStringLiteral("Bank"));
+    QString const privateId = mgr.createWorkspace(QStringLiteral("Private"));
+    QString const workId = mgr.createWorkspace(QStringLiteral("Work"));
+    cfg.setSpaceLoginsMode(bankId, QStringLiteral("sandboxed"));
+    cfg.setSpaceAutomationTrust(privateId, QStringLiteral("off"));
+    int const bankTab = mgr.createTabInWorkspace(bankId, QStringLiteral("https://bank.example/secret57"), false);
+    int const privateTab = mgr.createTabInWorkspace(privateId, QStringLiteral("https://private.example/secret57"), false);
+    int const workTab = mgr.createTabInWorkspace(workId, QStringLiteral("https://work.example/secret57"), false);
+    expect(mgr.isWorkspaceSandboxed(bankId), QStringLiteral("Bank Space is Sandboxed"));
+    expect(!cfg.automationEnabled() && cfg.paletteEnabled(),
+        QStringLiteral("defaults: automation off, desktop launcher search on"));
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+    int fallbackRequests = 0;
+    QObject::connect(&provider, &PaletteProvider::openFallbackRequested, [&]() { ++fallbackRequests; });
+
+    auto listedUrls = [&](QJsonArray const& items) {
+        QString all;
+        for (QJsonValue const& v : items)
+            all += QString::fromUtf8(QJsonDocument(v.toObject()).toJson(QJsonDocument::Compact));
+        return all;
+    };
+
+    // Automation off, launcher switch on: the launcher works; agent trust doesn't matter.
+    QString const listed = listedUrls(provider.searchJson(QStringLiteral("example"), QStringLiteral("all"), 50));
+    expect(listed.contains(QStringLiteral("work.example")),
+        QStringLiteral("socket lists tabs with automation off: %1").arg(listed));
+    expect(listed.contains(QStringLiteral("private.example")),
+        QStringLiteral("socket lists a Space whose agent trust is off (a launcher isn't an agent): %1").arg(listed));
+    expect(!listed.contains(QStringLiteral("bank.example")) && !listed.contains(QStringLiteral("Bank")),
+        QStringLiteral("socket never lists the Sandboxed Space or its tabs: %1").arg(listed));
+    QString const spaces = listedUrls(provider.searchJson(QString(), QStringLiteral("space"), 50));
+    expect(spaces.contains(QStringLiteral("Work")) && spaces.contains(QStringLiteral("Private"))
+            && !spaces.contains(QStringLiteral("Bank")),
+        QStringLiteral("socket Space list holds Work and Private, not Bank: %1").arg(spaces));
+    // The built-in palette (in-process, the user's own UI) still sees every Space.
+    expect(provider.search(QStringLiteral(".example"), QStringLiteral("tab"), 20).size() == 3,
+        QStringLiteral("built-in palette still lists all three tabs"));
+
+    int const before = mgr.activeTabId();
+    for (QString const& id : { QStringLiteral("tab:%1").arg(bankTab), QStringLiteral("space:%1").arg(bankId) }) {
+        QVariantMap const res = provider.executeFromSocket(id);
+        expect(!res.value(QStringLiteral("ok")).toBool(), QStringLiteral("executeFromSocket refuses %1").arg(id));
+    }
+    expect(mgr.activeTabId() == before, QStringLiteral("refused socket execs changed nothing"));
+    QVariantMap const missing = provider.executeFromSocket(QStringLiteral("tab:999999"));
+    QVariantMap const hidden = provider.executeFromSocket(QStringLiteral("tab:%1").arg(bankTab));
+    expect(missing.value(QStringLiteral("message")) == hidden.value(QStringLiteral("message")),
+        QStringLiteral("a hidden tab answers like a missing one (%1 vs %2)")
+            .arg(hidden.value(QStringLiteral("message")).toString(), missing.value(QStringLiteral("message")).toString()));
+    QVariantMap const privExec = provider.executeFromSocket(QStringLiteral("tab:%1").arg(privateTab));
+    expect(privExec.value(QStringLiteral("ok")).toBool() && mgr.activeTabId() == privateTab,
+        QStringLiteral("executeFromSocket switches to a tab in a trust-off Space"));
+    QVariantMap const okExec = provider.executeFromSocket(QStringLiteral("tab:%1").arg(workTab));
+    expect(okExec.value(QStringLiteral("ok")).toBool() && mgr.activeTabId() == workTab,
+        QStringLiteral("executeFromSocket switches to a tab in a visible Space"));
+
+    // A Sandboxed tab's address never leaves through "Open Current Page in Fallback Browser".
+    mgr.switchWorkspace(bankId);
+    mgr.activateTab(bankTab);
+    expect(mgr.activeTabId() == bankTab, QStringLiteral("the Sandboxed tab is active (set by the user)"));
+    QVariantMap const fbHidden = provider.executeFromSocket(QStringLiteral("action:open-fallback"));
+    expect(!fbHidden.value(QStringLiteral("ok")).toBool() && fallbackRequests == 0,
+        QStringLiteral("socket open-fallback refused while a Sandboxed tab is active"));
+    mgr.switchWorkspace(workId);
+    mgr.activateTab(workTab);
+    QVariantMap const fbOk = provider.executeFromSocket(QStringLiteral("action:open-fallback"));
+    expect(fbOk.value(QStringLiteral("ok")).toBool() && fallbackRequests == 1,
+        QStringLiteral("socket open-fallback works for an ordinary tab"));
+
+    // history: opens in the active Space: never into a Sandboxed one from the socket.
+    Ravel::HistoryStore history(/*standaloneForTesting=*/true);
+    history.recordVisit(QStringLiteral("https://shared.example/visited"), QStringLiteral("Shared visit"), {}, workId, 1700000001000LL);
+    provider.setHistoryStoreForTesting(&history);
+    QString const histId = QStringLiteral("history:%1")
+        .arg(Ravel::HistoryStore::stableIdForUrl(QStringLiteral("https://shared.example/visited")));
+    mgr.switchWorkspace(bankId);
+    mgr.activateTab(bankTab);
+    int const tabsBeforeHist = mgr.rowCount();
+    QVariantMap const histHidden = provider.executeFromSocket(histId);
+    expect(!histHidden.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == tabsBeforeHist
+            && mgr.activeTabId() == bankTab
+            && histHidden.value(QStringLiteral("message")).toString() == QStringLiteral("History entry not found"),
+        QStringLiteral("socket history: is refused while a Sandboxed Space is active, and opens no tab"));
+    mgr.switchWorkspace(workId);
+    mgr.activateTab(workTab);
+    QVariantMap const histOk = provider.executeFromSocket(histId);
+    expect(histOk.value(QStringLiteral("ok")).toBool() && mgr.activeUrl() == QStringLiteral("https://shared.example/visited")
+            && !mgr.isWorkspaceSandboxed(mgr.activeWorkspaceId()),
+        QStringLiteral("socket history: opens in an ordinary active Space"));
+    provider.setHistoryStoreForTesting(nullptr);
+
+    // Archived Sandboxed tabs remember it: hidden from the socket even once the Space isn't Sandboxed.
+    int const bankOld = mgr.createTabInWorkspace(bankId, QStringLiteral("https://bank.example/archived57"), false);
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    QVector<int> allIds;
+    for (Ravel::TabEntry const& t : mgr.tabs())
+        allIds.append(t.id);
+    for (int id : allIds)
+        mgr.setTabLastActiveMsForTesting(id, id == bankOld ? 1 : nowMs);
+    expect(mgr.runAutoArchivePass(nowMs) == 1 && mgr.tabById(bankOld) == nullptr,
+        QStringLiteral("the old Sandboxed tab is archived"));
+    QString bankArchiveId;
+    for (QVariant const& v : mgr.archivedTabs()) {
+        QVariantMap const m = v.toMap();
+        if (m.value(QStringLiteral("url")).toString().contains(QStringLiteral("archived57"))) {
+            bankArchiveId = m.value(QStringLiteral("archiveId")).toString();
+            expect(m.value(QStringLiteral("sandboxed")).toBool(), QStringLiteral("the archive entry remembers it was Sandboxed"));
+        }
+    }
+    cfg.setSpaceLoginsMode(bankId, QStringLiteral("shared"));
+    QString const archListed = listedUrls(provider.searchJson(QString(), QStringLiteral("archive"), 50));
+    expect(!bankArchiveId.isEmpty() && !archListed.contains(QStringLiteral("archived57")) && !archListed.contains(bankArchiveId),
+        QStringLiteral("socket never lists an archived Sandboxed tab, even after its Space is shared: %1").arg(archListed));
+    int const tabsBeforeArch = mgr.rowCount();
+    QVariantMap const archHidden = provider.executeFromSocket(QStringLiteral("archive:%1").arg(bankArchiveId));
+    expect(!archHidden.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == tabsBeforeArch
+            && archHidden.value(QStringLiteral("message")).toString() == QStringLiteral("Archived tab not found"),
+        QStringLiteral("socket archive: refuses an archived Sandboxed tab"));
+    expect(provider.search(QStringLiteral("bank"), QStringLiteral("archive"), 20).size() == 1,
+        QStringLiteral("the built-in palette still finds the archived Sandboxed tab"));
+    cfg.setSpaceLoginsMode(bankId, QStringLiteral("sandboxed"));
+
+    // Launcher switch off: nothing over the socket path, every exec refused.
+    cfg.setPaletteEnabled(false);
+    expect(provider.searchJson(QString(), QStringLiteral("all"), 50).isEmpty(),
+        QStringLiteral("searchJson lists nothing while desktop launcher search is off"));
+    QVariantMap const offExec = provider.executeFromSocket(QStringLiteral("tab:%1").arg(workTab));
+    expect(!offExec.value(QStringLiteral("ok")).toBool(),
+        QStringLiteral("executeFromSocket refuses everything while desktop launcher search is off"));
+    cfg.setPaletteEnabled(true);
+
+    // L2: hostile titles are cleaned and capped.
+    QString hostile = QStringLiteral("Pay");
+    hostile += QChar(0x07);
+    hostile += QStringLiteral("pal");
+    hostile += QChar(0x202E); // right-to-left override
+    hostile += QStringLiteral("gnp.exe");
+    hostile += QChar(0x2066); // left-to-right isolate
+    hostile += QChar(0x1B);
+    hostile += QStringLiteral("[31m");
+    hostile += QChar(0x200B); // zero-width space
+    hostile += QChar('\n');
+    hostile += QStringLiteral("Login");
+    hostile += QChar(0x0085); // C1 next line
+    hostile += QChar(0x00AD); // soft hyphen
+    hostile += QChar(0xFFF9); // interlinear annotation anchor
+    hostile += QStringLiteral("!");
+    QString const clean = PaletteProvider::sanitizeSocketText(hostile);
+    expect(clean == QStringLiteral("Paypalgnp.exe[31m Login!"),
+        QStringLiteral("sanitizeSocketText strips C0/C1, bidi and zero-width characters: '%1'").arg(clean));
+    QString const emoji = QString::fromUtf8("caf\xc3\xa9 \xf0\x9f\x98\x80");
+    expect(PaletteProvider::sanitizeSocketText(emoji) == emoji, QStringLiteral("sanitizeSocketText keeps normal text and emoji"));
+    // Family emoji: man ZWJ woman ZWJ girl stays one emoji.
+    QString const family = QString::fromUtf8("\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7 photos");
+    expect(PaletteProvider::sanitizeSocketText(family) == family,
+        QStringLiteral("sanitizeSocketText keeps the zero-width joiner in emoji sequences"));
+    QString const longTitle(5000, QLatin1Char('a'));
+    expect(PaletteProvider::sanitizeSocketText(longTitle).size() == PaletteProvider::kMaxSocketTextChars,
+        QStringLiteral("sanitizeSocketText caps length"));
+    QString lone;
+    lone.append(QChar(0xD800));
+    lone.append(QStringLiteral("x"));
+    expect(PaletteProvider::sanitizeSocketText(lone) == QStringLiteral("x"), QStringLiteral("sanitizeSocketText drops lone surrogates"));
+
+    // Over the real socket: bound with automation off; titles arrive clean; Sandboxed hidden.
+    PaletteServer server;
+    server.setProvider(&provider);
+    server.setConfig(&cfg);
+    QString const sockPath = tmp.filePath(QStringLiteral("run/palette.sock"));
+    server.bindDynamicConfig(sockPath, &cfg);
+    expect(server.isListening() && QFileInfo::exists(sockPath),
+        QStringLiteral("palette.sock is bound with automation off"));
+    QJsonObject const listRes = socketRequest(sockPath,
+        R"({"version":1,"id":1,"command":{"type":"palette_list","query":".example","kind":"tab","limit":50}})");
+    QJsonArray const items = listRes.value(QStringLiteral("payload")).toObject().value(QStringLiteral("items")).toArray();
+    QString const socketListed = listedUrls(items);
+    expect(listRes.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+            && socketListed.contains(QStringLiteral("work.example")) && socketListed.contains(QStringLiteral("private.example"))
+            && !socketListed.contains(QStringLiteral("bank.example")),
+        QStringLiteral("palette_list over the socket returns the Work and Private tabs, not Bank: %1").arg(socketListed));
+    QJsonObject const execRes = socketRequest(sockPath,
+        QStringLiteral(R"({"version":1,"id":2,"command":{"type":"palette_exec","item_id":"space:%1"}})").arg(bankId).toUtf8());
+    expect(execRes.value(QStringLiteral("status")).toString() == QStringLiteral("error"),
+        QStringLiteral("palette_exec space:<sandboxed> over the socket is refused"));
+    cfg.setPaletteEnabled(false);
+    expect(!server.isListening() && !QFileInfo::exists(sockPath),
+        QStringLiteral("palette.sock is unbound when desktop launcher search is switched off"));
+    server.stop();
+
+    // A request that races the switch (a socket still bound) is refused too.
+    PaletteServer fixed;
+    fixed.setProvider(&provider);
+    fixed.setConfig(&cfg);
+    QString const fixedSock = tmp.filePath(QStringLiteral("fixed/palette.sock"));
+    expect(fixed.startListening(fixedSock), QStringLiteral("fixed palette.sock listens"));
+    QJsonObject const refused = socketRequest(fixedSock,
+        R"({"version":1,"id":3,"command":{"type":"palette_list","query":"","kind":"all","limit":50}})");
+    expect(refused.value(QStringLiteral("status")).toString() == QStringLiteral("error")
+            && refused.value(QStringLiteral("code")).toString() == QStringLiteral("palette_disabled"),
+        QStringLiteral("palette.sock refuses requests while desktop launcher search is off: %1")
+            .arg(QString::fromUtf8(QJsonDocument(refused).toJson(QJsonDocument::Compact))));
+    fixed.stop();
+    cfg.setPaletteEnabled(true);
 }
 
 void testOrganizeSpacesAndMoveTabActions()
@@ -668,6 +912,7 @@ int main(int argc, char** argv)
     testAutoDisableExternalLauncherLogic();
     testPaletteServerSecurityPermissionsAndSub10msLatency();
     testOrganizeSpacesAndMoveTabActions();
+    testPaletteSocketTrustAndTitles();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

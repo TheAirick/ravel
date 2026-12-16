@@ -1,0 +1,4 @@
+[theme]
+accent = "#123456" # x
+[automation]
+enabled = true

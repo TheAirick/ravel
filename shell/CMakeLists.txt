@@ -59,6 +59,13 @@ find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
 
+# RAV-57: config.toml is read with toml++ (TOML 1.0, the same language as Rust's `toml` crate that
+# raveld and the CLI use). Header-only: only src/config/TomlReader.cpp includes it, with
+# TOML_HEADER_ONLY=1, so nothing is linked and no extra library ships. Nix provides it
+# (pkgs.tomlplusplus); distros package it as tomlplusplus / toml++.
+find_path(RAVEL_TOMLPP_INCLUDE_DIR toml++/toml.hpp REQUIRED)
+include_directories(SYSTEM "${RAVEL_TOMLPP_INCLUDE_DIR}")
+
 set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
 set(RAVEL_HAS_EGL_DMABUF FALSE)
 set(RAVEL_HAS_WAYLAND_CLIENT FALSE)
@@ -356,7 +363,7 @@ foreach(_comp
     )
 endforeach()
 
-foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt)
+foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt tomlplusplus.txt)
     set_source_files_properties("qml/licenses/${_license_txt}"
         PROPERTIES
             QT_RESOURCE_ALIAS "licenses/${_license_txt}"
@@ -479,6 +486,8 @@ qt_add_qml_module(ravel-shell
         src/config/SystemThemeBridge.h
         src/config/SystemThemeBridge.cpp
         src/config/TomlLite.h
+        src/config/TomlReader.h
+        src/config/TomlReader.cpp
         src/config/UpdateWatcher.h
         src/config/UpdateWatcher.cpp
         src/config/BuildInfo.h
@@ -709,6 +718,7 @@ qt_add_qml_module(ravel-shell
         qml/licenses/qt.txt
         qml/licenses/inter.txt
         qml/licenses/lucide.txt
+        qml/licenses/tomlplusplus.txt
 )
 
 # RAV-48 step 5: the commented starter rules.toml ("Create rules.toml" in Settings → Rules).
@@ -929,6 +939,8 @@ add_executable(ravel-presentation-tests
     src/config/SystemThemeBridge.h
     src/config/SystemThemeBridge.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/config/UpdateWatcher.h
     src/config/BuildInfo.h
     src/config/BuildInfo.cpp
@@ -1162,6 +1174,8 @@ add_executable(ravel-tabmodel-tests
     src/config/SystemThemeBridge.h
     src/config/SystemThemeBridge.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/config/UpdateWatcher.h
     src/config/UpdateWatcher.cpp
     src/credentials/CredentialBackends.h
@@ -1346,6 +1360,8 @@ add_executable(ravel-config-writer-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/EmbeddedMetadata.h
@@ -1396,6 +1412,68 @@ endif()
 
 add_test(NAME ravel-config-writer-tests COMMAND ravel-config-writer-tests)
 
+# RAV-57 M2: shell vs Rust config.toml parity on tests/fixtures/config-parity (+ fuzz corpus).
+add_executable(ravel-config-parity-tests
+    tests/test_config_parity.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+)
+
+set_target_properties(ravel-config-parity-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-config-parity-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_definitions(ravel-config-parity-tests PRIVATE
+    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
+)
+
+target_compile_options(ravel-config-parity-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-config-parity-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-config-parity-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-config-parity-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-config-parity-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-config-parity-tests COMMAND ravel-config-parity-tests)
+
 add_executable(ravel-browser-discovery-tests
     tests/test_browser_discovery.cpp
     src/config/BrowserDiscovery.h
@@ -1409,6 +1487,8 @@ add_executable(ravel-browser-discovery-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/EmbeddedMetadata.h
@@ -1468,6 +1548,8 @@ add_executable(ravel-lifecycle-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/credentials/CredentialBackends.h
     src/credentials/CredentialBackends.cpp
     src/credentials/CredentialManager.h
@@ -1661,6 +1743,8 @@ add_executable(ravel-palette-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/credentials/CredentialBackends.h
     src/credentials/CredentialBackends.cpp
     src/credentials/CredentialManager.h
@@ -1815,6 +1899,8 @@ add_executable(ravel-actions-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/EmbeddedMetadata.h
@@ -1890,6 +1976,8 @@ add_executable(ravel-credentials-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/credentials/CredentialBackends.h
     src/credentials/CredentialBackends.cpp
     src/credentials/CredentialManager.h
@@ -1964,6 +2052,8 @@ add_executable(ravel-essentials-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/credentials/CredentialBackends.h
     src/credentials/CredentialBackends.cpp
     src/credentials/CredentialManager.h
@@ -2103,6 +2193,8 @@ add_executable(ravel-auth-read-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/EmbeddedMetadata.h
@@ -2171,6 +2263,8 @@ add_executable(ravel-boosts-vim-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/credentials/CredentialBackends.h
     src/credentials/CredentialBackends.cpp
     src/credentials/CredentialManager.h
@@ -2395,6 +2489,8 @@ add_executable(ravel-update-watcher-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
     src/config/UpdateWatcher.h
     src/config/UpdateWatcher.cpp
     src/engine/GlassBridge.h
