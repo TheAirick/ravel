@@ -433,7 +433,7 @@ SAMPLE_FIELDS = [
 ]
 TAB_FIELDS = [
     "run_s", "tab", "title", "site", "space", "kind", "level", "state", "badges", "cg_frozen", "cpu_weight", "procs",
-    "private_mb", "pss_mb", "swap_mb", "rss_mb", "cg_mem_mb", "cg_swap_mb", "cpu_pct",
+    "private_mb", "pss_mb", "swap_mb", "rss_mb", "cg_mem_mb", "cg_swap_mb", "cpu_pct", "kept_loaded",
 ]
 
 
@@ -684,6 +684,7 @@ class Soak:
                 "procs": len(pids), "private_mb": mb(priv), "pss_mb": mb(pss), "swap_mb": mb(swp), "rss_mb": mb(rss),
                 "cg_mem_mb": mb(sc.mem_current) if sc else 0, "cg_swap_mb": mb(sc.swap_current) if sc else 0,
                 "cpu_pct": cpu(pids),
+                "kept_loaded": it.get("kept_loaded", ""),
             }
             tab_rows[tid] = r
             self.tabs_w.writerow(r)
