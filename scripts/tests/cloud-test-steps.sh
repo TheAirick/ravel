@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the cloud-test step bookkeeping (scripts/lib/cloud-test-steps.sh) with fake gates: which
-# failures get the one timing retry, and what the table row then says. Runs anywhere, in seconds:
+# failures get the one timing retry, and what the table row then says. With cargo on PATH it also
+# replays the stale-cargo race against a real cargo. Runs anywhere, in seconds:
 #   scripts/tests/cloud-test-steps.sh
 set -uo pipefail
 
@@ -67,13 +68,18 @@ main() {
     # The other log format names its checks, and a timing check there is retried too.
     [bracket-format]="1|ravel-shell: verify-x [7.hover-latency] FAIL (p95=3ms);;0|ravel-shell: verify-x OK (7/7 checks passed)"
     [bracket-real]="1|ravel-shell: verify-x [2.sandbox] FAIL (cookie gone)"
+    # The gate's own failure count must match the FAIL lines found: a second failure printed in a
+    # form fail_names can't read (here an indented line) is never hidden behind a timing one.
+    [count-mismatch]="1|$lat\n  FAIL 2.theme (indented)\nravel-shell: verify-palette FAILED (2 check(s) failed);;0|$ok"
+    [count-match]="1|$lat\nravel-shell: verify-palette FAILED (1 check(s) failed);;0|$ok"
+    [count-match-steps]="1|ravel-shell: verify-sleep-ui [8.hover-latency-under-2ms] FAIL (p95=3ms)\nravel-shell: verify-sleep-ui FAILED (1 step(s));;0|ravel-shell: verify-sleep-ui OK (all steps passed)"
     # Without RETRY_TIMING (test binaries, smoke test): never retried.
     [no-retry-env]="1|$lat;;0|$ok"
   )
 
   local c
   for c in flaky-latency slow-twice real-failure mixed timing-in-detail old-compound crash timeout sigill \
-           no-fail-lines bracket-format bracket-real; do
+           no-fail-lines bracket-format bracket-real count-mismatch count-match count-match-steps; do
     RETRY_TIMING=1 step "--verify-$c" "$dir/verify-$c.log" fake_gate "$dir/verify-$c.log" "$c" > /dev/null
   done
   step "--verify-no-retry-env" "$dir/verify-no-retry-env.log" fake_gate "$dir/verify-no-retry-env.log" no-retry-env > /dev/null
@@ -91,15 +97,76 @@ main() {
   expect bracket-format   PASS 2 'retried once: first run exit 1, 1 failed: 7\.hover-latency'
   expect bracket-real     FAIL 1 '1 failed: 2\.sandbox; log'
   expect no-retry-env     FAIL 1 '1 failed: 3b\.socket-latency; log'
+  expect count-mismatch   FAIL 1 '1 failed: 3b\.socket-latency; log'
+  expect count-match      PASS 2 'retried once: first run exit 1, 1 failed: 3b\.socket-latency'
+  expect count-match-steps PASS 2 'retried once: first run exit 1, 1 failed: 8\.hover-latency-under-2ms'
   if [ -f "$dir/verify-flaky-latency.first.log" ] && grep -q '^FAIL 3b' "$dir/verify-flaky-latency.first.log"; then
     echo "PASS: the first run's log is kept as .first.log"
   else
     echo "FAIL: the first run's log was not kept"; failures=$((failures + 1))
   fi
-  if [ "$RETRIED" = 3 ]; then
-    echo "PASS: 3 steps counted as retried"
+  if [ "$RETRIED" = 5 ]; then
+    echo "PASS: 5 steps counted as retried"
   else
-    echo "FAIL: RETRIED=$RETRIED, want 3"; failures=$((failures + 1))
+    echo "FAIL: RETRIED=$RETRIED, want 5"; failures=$((failures + 1))
+  fi
+
+  # newer_than: the runner's check for a clock that went back.
+  mkdir -p "$dir/target"
+  touch -d '1 hour ago' "$dir/target/old"
+  touch "$dir/sources" # after the target directory last changed, as fresh_mtimes runs after builds
+  if ! newer_than "$dir/target" "$dir/sources"; then
+    echo "PASS: newer_than: a target older than the sources is kept"
+  else
+    echo "FAIL: newer_than: an older target was reported as newer"; failures=$((failures + 1))
+  fi
+  touch -d '1 hour' "$dir/target/future"
+  if newer_than "$dir/target" "$dir/sources"; then
+    echo "PASS: newer_than: a target file newer than the sources is found"
+  else
+    echo "FAIL: newer_than: a newer target file was missed"; failures=$((failures + 1))
+  fi
+
+  # The stale cargo build: run A outlived its local script and is still building in the shared
+  # cargo target when run B sends its source. A's build then ends after B's files were written,
+  # so B's sources look older than A's build and cargo reuses A's test binary. fresh_mtimes, which
+  # the runner calls once it holds run.lock (after A ended), makes cargo rebuild. Needs cargo: the
+  # cloud runner runs this script inside nix develop.
+  if command -v cargo > /dev/null; then
+    race_tree() { # DIR VALUE: a crate whose one test asserts VALUE == 2
+      mkdir -p "$1/src"
+      printf '[package]\nname = "ct_race_probe"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n' > "$1/Cargo.toml"
+      printf '#[test]\nfn probe() { assert_eq!(%s, 2); }\n' "$2" > "$1/src/lib.rs"
+    }
+    race_test() { # DIR LOG: cargo test in DIR against the shared target
+      (cd "$1" && CARGO_TARGET_DIR="$dir/race-target" cargo test --offline) > "$2" 2>&1
+    }
+    race_tree "$dir/race-a" 2
+    race_tree "$dir/race-b-plain" 3
+    race_tree "$dir/race-b-fresh" 3
+    # Run B's source arrived before run A's build finished.
+    find "$dir/race-b-plain" "$dir/race-b-fresh" -exec touch -h -d '1 minute ago' {} +
+    if race_test "$dir/race-a" "$dir/race-a.log"; then
+      echo "PASS: race: run A builds and passes"
+    else
+      echo "FAIL: race: run A did not pass (log below)"; sed 's/^/  /' "$dir/race-a.log"; failures=$((failures + 1))
+    fi
+    # Control: without fresh_mtimes, B's failing test is never compiled, so the race is real.
+    if race_test "$dir/race-b-plain" "$dir/race-b-plain.log" && ! grep -q 'Compiling ct_race_probe' "$dir/race-b-plain.log"; then
+      echo "PASS: race control: without fresh_mtimes cargo reuses run A's build (the bug)"
+    else
+      echo "FAIL: race control: cargo rebuilt run B without fresh_mtimes, so this test no longer shows the race"
+      sed 's/^/  /' "$dir/race-b-plain.log"; failures=$((failures + 1))
+    fi
+    fresh_mtimes "$dir/race-b-fresh"
+    if ! race_test "$dir/race-b-fresh" "$dir/race-b-fresh.log" && grep -q 'Compiling ct_race_probe' "$dir/race-b-fresh.log" \
+       && grep -q 'assertion' "$dir/race-b-fresh.log"; then
+      echo "PASS: race: with fresh_mtimes cargo rebuilds run B and its failing test fails"
+    else
+      echo "FAIL: race: with fresh_mtimes cargo still reused run A's build"; sed 's/^/  /' "$dir/race-b-fresh.log"; failures=$((failures + 1))
+    fi
+  else
+    echo "SKIP: race: no cargo on PATH (the cloud runner runs this inside nix develop)"
   fi
 
   if [ "$failures" = 0 ]; then

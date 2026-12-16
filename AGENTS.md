@@ -98,8 +98,10 @@ shell, and `cargo test --workspace`. It prints one results table, naming the fai
 failed step, and exits non-zero if any step failed. A gate that exits 1 with only timing checks
 failing (checks whose *name* says latency, p95, median or `<n>ms`: budgets that other users' builds on
 the shared VM can push over) is run once more, and its row says so with the first run's checks, load
-and log. A crash, SIGILL or timeout is never retried. `scripts/tests/cloud-test-steps.sh` checks these
-rules with fake gates; give a new timing check such a name, and keep it separate from correctness checks.
+and log. A crash, SIGILL or timeout is never retried, nor is a gate whose own failure count differs from
+the FAIL lines found. `scripts/tests/cloud-test-steps.sh` checks these rules with fake gates, and the
+stale-cargo race (sources get fresh mtimes under the run lock) with a real cargo; every cloud-test runs
+it as a step. Give a new timing check such a name, and keep it separate from correctness checks.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder

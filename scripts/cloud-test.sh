@@ -101,9 +101,10 @@ echo "cloud-test: testing $LABEL on $HOST" >&2
 
 # ---- send the source ----------------------------------------------------------------------------
 # Every run has its own directory, so nothing here touches files a previous run may still use.
-# Files are extracted with tar -m (mtime = now). git archive stamps every file with the commit time,
-# which is older than the shared cargo target directory's last build, so cargo would otherwise take
-# a different tree's sources as unchanged and test the previous run's code.
+# The runner gives every source file a fresh mtime once it holds run.lock (fresh_mtimes): git archive
+# stamps files with the commit time, and even "now" at send time can be older than the shared cargo
+# target's last build when an earlier run is still going, so cargo would take this tree as unchanged
+# and test the previous run's code. tar -m here only keeps the commit time out of the extracted tree.
 REMOTE_DIR=ravel-cloud-test
 RUN_DIR=$REMOTE_DIR/runs/$LABEL-$(date +%Y%m%d-%H%M%S)-$$
 "${SSH[@]}" "mkdir -p $RUN_DIR/src" || { echo "cloud-test: remote setup failed" >&2; exit 70; }
@@ -138,6 +139,8 @@ SRC=$RUN_DIR/src
 LOGS=$RUN_DIR/logs
 mkdir -p "$LOGS"
 cd "$SRC" || return 70
+# Under run.lock: newer than anything an earlier run built in the shared cargo target (see above).
+fresh_mtimes . || return 70
 
 # Keep the newest 5 run directories (each holds its build's result GC roots); drop the layout
 # from before runs had their own directories.
@@ -281,8 +284,24 @@ done
 EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$LOGS/verify-resume.log" \
   sandbox_run "$LOGS/verify-resume.log" "$TESTS/bin/ravel-shell" --verify-resume
 
+# The runner's own rules: timing retries, and the stale-cargo race with a real cargo (inside nix develop).
+cloud_test_self_test() {
+  if [ "${SKIP_CARGO:-0}" != 1 ]; then
+    nix develop --command bash scripts/tests/cloud-test-steps.sh
+  else
+    bash scripts/tests/cloud-test-steps.sh
+  fi > "$LOGS/cloud-test-steps.log" 2>&1
+}
+step "cloud-test rules (scripts/tests)" "$LOGS/cloud-test-steps.log" cloud_test_self_test
+
 if [ "${SKIP_CARGO:-0}" != 1 ]; then
   export CARGO_TARGET_DIR=$BASE/cargo-target
+  if [ -d "$CARGO_TARGET_DIR" ] && newer_than "$CARGO_TARGET_DIR" "$SRC/Cargo.toml"; then
+    # Something there is newer than sources touched at the start of this run: the clock went back.
+    # Cargo could take this tree as unchanged, so build from scratch.
+    echo "[cloud-test] the shared cargo target has files newer than this run's sources (clock stepped back?); removing it"
+    rm -rf "$CARGO_TARGET_DIR"
+  fi
   start=$SECONDS
   if nix develop --command cargo test --workspace > "$LOGS/cargo-test.log" 2>&1; then
     record "cargo test --workspace" PASS $((SECONDS - start)) "$(grep -E '^test result' "$LOGS/cargo-test.log" | awk '{p+=$4; f+=$6} END {print p" passed, "f" failed"}')"

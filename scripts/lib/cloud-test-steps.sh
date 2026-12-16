@@ -43,12 +43,35 @@ failed_checks() {
 # checks print timings in their detail (lifecycle 1.kernel-cgroup-freeze prints cpuTicksDelta320ms).
 TIMING_RE='latency|p95|median|[0-9]ms([^a-z]|$)'
 
-# timing_only LOG: true if at least one check failed and every failing check is a timing check.
+# gate_failure_count LOG: how many checks the gate itself says failed ("ravel-shell: verify-x FAILED
+# (N check(s) failed)", or "(N step(s))" for sleep-ui); nothing if it prints no such line.
+gate_failure_count() {
+  sed -n -E 's/^ravel-shell: verify-[a-z0-9-]+ FAILED \(([0-9]+) (check|step).*/\1/p' "$1" 2>/dev/null | tail -n 1
+}
+
+# timing_only LOG: true if at least one check failed and every failing check is a timing check. When
+# the gate prints its own failure count, it must equal the number of FAIL lines found, so a failure
+# printed in a form fail_names can't read never hides behind a timing one.
 timing_only() {
-  local names
+  local names count
   names=$(fail_names "$1")
   [ -n "$names" ] || return 1
+  count=$(gate_failure_count "$1")
+  [ -z "$count" ] || [ "$count" = "$(printf '%s\n' "$names" | grep -c '')" ] || return 1
   ! printf '%s\n' "$names" | grep -q -v -E "$TIMING_RE"
+}
+
+# fresh_mtimes DIR: set the mtime of everything under DIR (symlinks themselves, not their targets)
+# to now. The runner calls it under run.lock, so its sources are newer than every earlier run's
+# build in the shared cargo target, even one that kept building after this run sent its source.
+fresh_mtimes() {
+  find "$1" -exec touch -h {} +
+}
+
+# newer_than DIR FILE: true if anything under DIR is newer than FILE. Right after fresh_mtimes,
+# a file in the shared cargo target newer than the sources means the clock went back (an NTP step).
+newer_than() {
+  [ -n "$(find "$1" -newer "$2" -print -quit 2>/dev/null)" ]
 }
 
 # step NAME LOG COMMAND...: run one step and record it. With RETRY_TIMING=1, a step that exits 1 (a
