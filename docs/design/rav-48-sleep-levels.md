@@ -1175,6 +1175,10 @@ error, the tester, and the "never applies" hint).
     named `rules.toml` is reported as "this isn't a regular file" in the shell and the CLI alike.
     `rules.d` is listed case-sensitively in both (`*.TOML` is not read). The debounce waits at
     most 1 s for a file that is rewritten non-stop.
+  - After merging Step 4: `TabLifecycleManager::tabSleepInfo` (Sleep menus, hover meter,
+    Performance table) asks the same rule provider as the engine, and a second provider names the
+    rule (`rule "Chat apps" (rules.toml:12)`) as the source and in "Use default". A `run` rule
+    also needs its folder (and the real file's folder) not writable by others unless sticky.
   - Known gap, left for RAV-56: `rules = { enabled = false }` and `rules.enabled = false` are read
     by the CLI (real TOML) but not by the browser's config reader.
 

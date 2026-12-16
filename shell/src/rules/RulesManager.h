@@ -101,6 +101,8 @@ public:
     SleepSetting sleepRuleForTab(int tabId);
     // The label and line of the rule that decides a tab's sleep level, for the hover meter.
     QVariantMap sleepRuleInfoForTab(int tabId);
+    // The same rule in words: rule "Chat apps" (rules.toml:12), or rule 3 (rules.d/x.toml:9).
+    QString sleepRuleLabelForTab(int tabId);
     Rules::Target targetForTab(TabEntry const& tab) const;
 
     // Settings → Rules "Test a link": one row per action key.

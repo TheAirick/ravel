@@ -1710,6 +1710,9 @@ int main(int argc, char* argv[])
         lifecycle->setSleepRuleProvider([](int tabId) {
             return Ravel::RulesManager::instance()->sleepRuleForTab(tabId);
         });
+        lifecycle->setSleepRuleLabelProvider([](int tabId) {
+            return Ravel::RulesManager::instance()->sleepRuleLabelForTab(tabId);
+        });
         QObject::connect(rules, &Ravel::RulesManager::rulesChanged, lifecycle, &Ravel::TabLifecycleManager::rulesChanged);
     }
     QGuiApplication::setWindowIcon(Ravel::AppIconManager::iconFor(config->appIcon()));

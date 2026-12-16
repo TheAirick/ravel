@@ -174,6 +174,10 @@ public:
     // wires RulesManager here; tests pass a lambda.
     using SleepRuleProvider = std::function<SleepSetting(int tabId)>;
     void setSleepRuleProvider(SleepRuleProvider provider);
+    // Names the rule that decides a tab's level, for menus, the hover meter and Settings →
+    // Performance: rule "Chat apps" (rules.toml:12). "" when no rule decides.
+    using SleepRuleLabelProvider = std::function<QString(int tabId)>;
+    void setSleepRuleLabelProvider(SleepRuleLabelProvider provider);
     // The rules changed: a looser level applies at once (a frozen tab whose rule now says Always
     // awake wakes); a stricter one waits for the normal timers, so a save never unloads tabs.
     void rulesChanged();
@@ -293,6 +297,7 @@ private:
     QHash<int, SleepRuntime> m_sleepRuntime;
     std::optional<SleepDefaults> m_sleepDefaultsForTesting;
     SleepRuleProvider m_sleepRuleProvider;
+    SleepRuleLabelProvider m_sleepRuleLabelProvider;
     int m_discardedTabCount { 0 };
     qint64 m_lastPsiDiscardMs { 0 };
     std::function<qint64()> m_clockForTesting;

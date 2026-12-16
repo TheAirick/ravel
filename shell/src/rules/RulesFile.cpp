@@ -165,7 +165,10 @@ QString fromU32(U32 const& s, size_t from, size_t to)
 }
 
 // Per-character lower case with no context (no Greek final-sigma rule), the same as Rust's
-// chars().flat_map(char::to_lowercase).
+// chars().flat_map(char::to_lowercase): both apply Unicode's full lower-case mapping one
+// character at a time. The review's differential harness checked Σ/ς, Turkish İ, ß/ẞ and the
+// Kelvin sign over thousands of files; keep the shared case-folding fixture passing if this
+// changes.
 bool equalsIgnoreCase(QString const& a, QString const& b)
 {
     return a.toLower() == b.toLower();

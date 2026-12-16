@@ -543,6 +543,8 @@ void testTabLevels()
     QVariantMap const info = rm.sleepRuleInfoForTab(slack);
     expect(info.value(QStringLiteral("label")).toString() == QStringLiteral("Chat") && info.value(QStringLiteral("line")).toInt() == 2,
         QStringLiteral("tabs: the deciding rule's name and line are known"));
+    expect(rm.sleepRuleLabelForTab(slack) == QStringLiteral("rule \"Chat\" (rules.toml:2)") && rm.sleepRuleLabelForTab(plain).isEmpty(),
+        QStringLiteral("tabs: the deciding rule in words (%1)").arg(rm.sleepRuleLabelForTab(slack)));
 
     rm.refreshTabCounts();
     QVariantList const rows = rm.ruleRows();
@@ -608,6 +610,12 @@ void testRunApprovals()
     expect(Rules::RuleApprovals::fileIsSafeForRun(safe), QStringLiteral("run: a private rules file may hold run rules"));
     ::chmod(QFile::encodeName(safe).constData(), 0666);
     expect(!Rules::RuleApprovals::fileIsSafeForRun(safe), QStringLiteral("run: a world-writable rules file may not"));
+    ::chmod(QFile::encodeName(safe).constData(), 0600);
+    ::chmod(QFile::encodeName(tmp.path()).constData(), 0777);
+    expect(!Rules::RuleApprovals::fileIsSafeForRun(safe), QStringLiteral("run: nor may a private file in a folder others can write to"));
+    ::chmod(QFile::encodeName(tmp.path()).constData(), 01777);
+    expect(Rules::RuleApprovals::fileIsSafeForRun(safe), QStringLiteral("run: a sticky folder (like /nix/store) is fine"));
+    ::chmod(QFile::encodeName(tmp.path()).constData(), 0700);
 }
 
 }

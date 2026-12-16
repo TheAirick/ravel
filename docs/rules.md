@@ -126,6 +126,10 @@ A level you set on a tab itself (from the tab's menu) beats any rule. A rule bea
 else: the folder's level, the notifications default, the tab kind's default and the global
 default in **Settings → Performance**.
 
+The tab's **Sleep** menu, its hover card and the table in Settings → Performance show the level a
+rule gives and name the rule, like `Always awake · rule "Chat apps" (rules.toml:12)`. On a tab with
+its own level, **Use default** names the rule the tab goes back to.
+
 When you save a change that makes a tab's level looser (a frozen tab is now Always awake), it
 applies at once. A stricter level waits for the tab's normal timers: saving the file never unloads
 a batch of tabs at once.

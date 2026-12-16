@@ -4,11 +4,14 @@
 #include "lifecycle/TabLifecycleManager.h"
 #include "lifecycle/TabMemorySampler.h"
 #include "model/TabManager.h"
+#include "rules/RulesManager.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QPointer>
 #include <QQmlApplicationEngine>
@@ -625,6 +628,47 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         c.step(QStringLiteral("10d.sampling-stops-when-page-hidden"), stopped,
             QStringLiteral("viewers [%1], page visible %2").arg(sampler->viewers().join(QLatin1Char(',')))
                 .arg(perf ? perf->isVisible() : false));
+    }
+
+    // ---- 11. A rules.toml sleep rule reaches tabSleepInfo (menus, Performance) and the hover meter ----
+    {
+        auto* rules = RulesManager::instance();
+        QString const path = rules->mainFilePath();
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QByteArray const text = "version = 1\n\n[[rule]]\nname = \"Verify notes stay awake\"\n"
+                                "url = \"data:*RulesVerifyNotes*\"\nsleep = \"always-awake\"\n";
+        {
+            QFile f(path + QStringLiteral(".tmp~"));
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(text);
+        }
+        QFile::remove(path);
+        QFile::rename(path + QStringLiteral(".tmp~"), path);
+        int const tabRule = tabs->createTab(dataUrl(QStringLiteral("RulesVerifyNotes")), false, -1, true);
+        tabs->activateTab(tabActive);
+        rules->reloadNow();
+        bool const loaded = pumpUntil([&]() { return rules->ruleCount() == 1 && !rules->parsePending(); }, 3000);
+        QString const want = QStringLiteral("rule \"Verify notes stay awake\" (rules.toml:3)");
+        QVariantMap const info = lifecycle->tabSleepInfo(tabRule);
+        bool const infoOk = info.value(QStringLiteral("level")).toString() == QStringLiteral("always-awake")
+            && info.value(QStringLiteral("sourceLabel")).toString() == want
+            && info.value(QStringLiteral("defaultSourceLabel")).toString() == want;
+        c.step(QStringLiteral("11.rules-toml-in-tab-sleep-info"), loaded && infoOk,
+            QStringLiteral("rules=%1 level=%2 source='%3' default='%4'")
+                .arg(rules->ruleCount())
+                .arg(info.value(QStringLiteral("level")).toString(), info.value(QStringLiteral("sourceLabel")).toString(),
+                    info.value(QStringLiteral("defaultSourceLabel")).toString()));
+        bool const open = openHover(tabRule);
+        pumpUntil([&]() { return meterRight() == QStringLiteral("Never sleeps"); }, 2000);
+        c.step(QStringLiteral("11b.rules-toml-in-hover-meter"), open && meterRight() == QStringLiteral("Never sleeps"),
+            QStringLiteral("'%1' | '%2'").arg(meterLeft(), meterRight()));
+        shooter.shot(QStringLiteral("hover-meter-rule"), meterItem(), 18);
+        QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+        QFile::remove(path);
+        rules->reloadNow();
+        pumpUntil([&]() { return rules->ruleCount() == 0 && !rules->parsePending(); }, 3000);
+        tabs->closeTab(tabRule);
+        pumpMs(100);
     }
 
     // Leave the scripted states the way the engine expects them before shutdown.

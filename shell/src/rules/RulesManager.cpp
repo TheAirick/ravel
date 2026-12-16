@@ -806,12 +806,25 @@ QVariantMap RulesManager::sleepRuleInfoForTab(int tabId)
     for (Rules::Rule const& r : m_set.rules) {
         if (!r.sleep.isEmpty() && Rules::ruleMatches(r, t)) {
             out.insert(QStringLiteral("label"), r.label());
+            out.insert(QStringLiteral("name"), r.name.value_or(QString()));
+            out.insert(QStringLiteral("index"), r.index);
             out.insert(QStringLiteral("file"), r.file);
             out.insert(QStringLiteral("line"), r.line);
             break;
         }
     }
     return out;
+}
+
+QString RulesManager::sleepRuleLabelForTab(int tabId)
+{
+    QVariantMap const info = sleepRuleInfoForTab(tabId);
+    if (info.isEmpty())
+        return {};
+    QString const where = QStringLiteral("%1:%2").arg(info.value(QStringLiteral("file")).toString()).arg(info.value(QStringLiteral("line")).toInt());
+    QString const name = info.value(QStringLiteral("name")).toString();
+    return name.isEmpty() ? QStringLiteral("rule %1 (%2)").arg(info.value(QStringLiteral("index")).toInt()).arg(where)
+                          : QStringLiteral("rule \"%1\" (%2)").arg(name, where);
 }
 
 void RulesManager::refreshTabCounts()

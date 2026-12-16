@@ -115,7 +115,22 @@ bool RuleApprovals::fileIsSafeForRun(QString const& path)
         return false;
     if (st.st_mode & (S_IWGRP | S_IWOTH))
         return false;
-    return st.st_uid == ::getuid() || st.st_uid == 0;
+    if (st.st_uid != ::getuid() && st.st_uid != 0)
+        return false;
+    // The folders matter too: in a folder others can write to, the file (or a symlink to it) can
+    // be swapped. Both the folder of the path as given and the folder of the real file are
+    // checked; a sticky folder (like /nix/store) is fine.
+    auto folderIsSafe = [](QString const& file) {
+        struct stat dir {};
+        QString const folder = QFileInfo(file).absolutePath();
+        if (::stat(QFile::encodeName(folder).constData(), &dir) != 0)
+            return false;
+        if ((dir.st_mode & (S_IWGRP | S_IWOTH)) && !(dir.st_mode & S_ISVTX))
+            return false;
+        return dir.st_uid == ::getuid() || dir.st_uid == 0;
+    };
+    QString const real = QFileInfo(path).canonicalFilePath();
+    return folderIsSafe(path) && (real.isEmpty() || folderIsSafe(real));
 }
 
 QString RuleApprovals::defaultPath()
