@@ -45,9 +45,9 @@ The measurement scripts and raw results are in [`rav-54/measure/`](rav-54/measur
    away, **stay frozen 2 minutes** (so follow-up commands are instant), then **unload**. Reads keep
    their per-read, nothing-left design. Every agent command on a sleeping tab **wakes it first** and
    reports it (`"woke": "reloaded"`), so Rune never sees a failure, only a slower answer. Ravel
-   **holds the Sandboxed login session open itself**, because today Ladybird drops it, cookies
-   included, when the last page that uses it closes. Fully unloading a Sandboxed Automation Space
-   would otherwise sign the assistant out.
+   **holds the Sandboxed login session open itself**, because Ladybird only owns it through the
+   pages and helpers that use it. On the current pin a helper happens to keep it alive (§1), but a pin
+   bump that stops that would make fully unloading a Sandboxed Automation Space sign the assistant out.
 4. **Design for people:** every Space gets a **sleep level** ("Tabs in this Space"), one step below
    folders in the precedence chain. A **Sleep Space now** / **Wake Space** pair sits on a new small
    right-click menu on the Space dots (**decided: D4 (a)**). A sleeping Space's dot is **dimmed, nothing more**. A
@@ -55,8 +55,8 @@ The measurement scripts and raw results are in [`rav-54/measure/`](rav-54/measur
    config key and a rules-file key). All of it is also in Settings → Performance. **Essentials belong to
    no Space**, so a Space level never touches them.
 5. **Erik decided all five questions** (§11): D1 (a), D2 adjustable with a 1 hour default, D3 (a),
-   D4 (a), D5 (a). **The Sandboxed-login fix (§10, Step A) ships first**, on its own, because the logout it
-   prevents can happen today.
+   D4 (a), D5 (a). **The Sandboxed-login fix (§10, Step A) ships first**, on its own, so the logout it
+   prevents can never happen once Steps B and C unload more Sandboxed tabs.
 
 ---
 
@@ -70,7 +70,7 @@ The measurement scripts and raw results are in [`rav-54/measure/`](rav-54/measur
 | Lifecycle exemption | `shell/src/lifecycle/TabLifecycleManager.cpp:621` | `agentActive` and `agentBusy` tabs never sleep (RAV-48's "an assistant is working in it" reason). |
 | Automation Space | `shell/src/model/TabManager.cpp:206-273, 5836-5870` | Fixed id `automation`. Created when `automation_space_enabled` turns on, with `trust = "read-only"` and `allow_agent_auth = true` written to `config.toml`. When the Space is turned off, its tabs are unloaded. |
 | Space dot right-click | `shell/qml/components/SpaceSwitcher.qml:385-402` → `BottomStrip.qml` editor popup | Opens the **Edit Space** popup (name, icon, color, Delete Space). There is no Space menu yet. Inactive dots are ink α0.35 (`:330-341`). |
-| Sandboxed login session | upstream `LibWebView/Application.cpp:1572-1585` (`session_for_new_view`), `Application.h:836` | All Sandboxed Spaces share one private `BrowsingSession` (cookie jar, storage, HSTS). Upstream holds it only as a **`WeakPtr`**. When the last view using it closes, the session is destroyed, and with it every cookie. |
+| Sandboxed login session | upstream `LibWebView/Application.cpp:1572-1585` (`session_for_new_view`), `Application.h:836` | All Sandboxed Spaces share one private `BrowsingSession` (cookie jar, storage, HSTS). `Application` holds it only as a **`WeakPtr`**; its views and helper processes own it. **On pin 518646bc it does not die with its last view:** every private renderer connects through a no-site `RequestServerInstance` (`RequestServerManager.h:70`, a strong `NonnullRefPtr<BrowsingSession>`) that is only retired when its process is lost, so once a Sandboxed view has existed the jar lives until Ravel quits. Nothing in the API promises that; a pin that retires that helper would destroy the session, and every cookie, when the last user goes (measured in Step A: 3 references while every Sandboxed tab was unloaded, the keeper's plus 2 upstream). |
 
 ---
 
@@ -318,14 +318,18 @@ or hours. So: **freeze at once, stay frozen for `keep_frozen_for` (2 min), then 
 - **Shared Spaces** (the default, `logins = "shared"`): cookies live in the default session's
   persistent cookie jar in the browser process. Unloading pages never touches it. Nothing to do.
 - **Sandboxed Spaces** (`logins = "sandboxed"`): the shared private session is a `WeakPtr` upstream
-  (§1). If every Sandboxed tab is unloaded and no read is running, **the session and its cookies are
-  destroyed**, and the next read is signed out. RAV-54 adds a small **`PrivateSessionKeeper`**: while
+  (§1). On pin 518646bc a private RequestServer happens to keep it alive after every Sandboxed tab is
+  unloaded, so the logout doesn't reproduce today. That is an upstream implementation detail (and a
+  leak), not a promise: a pin that stops it would make unloading every Sandboxed tab, with no read
+  running, **destroy the session and its cookies**, and the next read would be signed out. RAV-54 adds a small **`PrivateSessionKeeper`**: while
   any Sandboxed Space exists and automation or a Sandboxed tab could use it, Ravel holds a strong
   `RefPtr` from the public `WebView::Application::session_for_new_view(IsPrivate::Yes)`. Holding it
   costs only the in-memory jars (kilobytes to a few MB, no process). It is released when no Sandboxed
   Space remains, or when automation is turned off and no Sandboxed tab is open. That matches today's
   "private jar lives until its views close or Ravel quits" promise, minus the accidental logouts.
-  **It uses public LibWebView API only and needs no fork.**
+  **It uses public LibWebView API only and needs no fork.** It is a guarantee for pin bumps, not a fix
+  for a logout seen on 518646bc; `--verify-private-session` reports whether its cookie check is live
+  (upstream holds no reference of its own) and then also proves the login is lost without the keeper.
 - Unloaded agent tabs keep `sessionStorage` through upstream's `keep_state_for_discarding()`
   (RAV-48 §5), which already works for unloads.
 - Restart: Sandboxed sessions don't persist across restarts today (they are temporary jars), and
@@ -629,15 +633,17 @@ this order:
 | 4 | D. UI | `rav-54-space-sleep-ui` | with B | B |
 | 5 | E. Rules keys and measurement script | `rav-54-rules-keys` | after `rav-48-rules-file` (RAV-48 Step 5) is merged | B |
 
-**Step A ships first.** It is a fix for a logout that can already happen, it is small and it touches
+**Step A ships first.** It guarantees a login that today survives only by an upstream accident, it is small and it touches
 none of the other steps' files, so it isn't held back by them. Nothing that makes Ravel unload more
 Sandboxed tabs (Steps B and C) merges before it.
 
 ### Step A: Sandboxed logins survive full unload (ships first)
 
 **Ships first, on its own branch (`rav-54-private-session-keeper`), before any other RAV-54 step.**
-It fixes a logout that can happen **today**: with a Sandboxed Space, closing or unloading the last
-Sandboxed tab while no read is running destroys the private cookie jar (§4.4). It doesn't depend on
+It guards against a logout that upstream's ownership rules allow: with a Sandboxed Space, closing or
+unloading the last Sandboxed tab while no read is running may destroy the private cookie jar (§4.4).
+On pin 518646bc a private RequestServer keeps the jar alive anyway (§1, measured in Step A), so the
+logout does not reproduce today; the keeper makes the login survive on purpose, not by that accident. It doesn't depend on
 the RAV-48 Step 4/5 branches or on anything else here, so it can start now. Steps B–E don't merge
 until it is on `main`.
 
@@ -780,7 +786,7 @@ level, so "Work: Freeze" with Gmail set to Doze keeps Gmail dozing.
 
 | Risk | Mitigation |
 |---|---|
-| **Signed-out Sandboxed reads** if every Sandboxed view closes (upstream `WeakPtr`). Real today, not only after this design. | Step A ships **first**, on its own branch, before Steps B and C (decided by Erik, §10). Its self-test is a merge gate. |
+| **Signed-out Sandboxed reads** if every Sandboxed view closes (upstream `WeakPtr`). Not reproducible on pin 518646bc, where a private RequestServer keeps the session alive (§1), but nothing upstream promises that, so a pin bump could make it real. | Step A ships **first**, on its own branch, before Steps B and C (decided by Erik, §10). Its self-test is a merge gate. |
 | Upstream changes `session_for_new_view` or private-session lifetime on a pin bump. | Kept in one file (`PrivateSessionKeeper`); the self-test catches it; it's public API. |
 | A command on an unloaded tab exceeds an agent's own timeout (slow site). | `wake_ms` is reported; the 10 s wake budget is separate from the command timeout; the D3 default keeps follow-ups warm for 2 min. |
 | Users don't notice that Sleep Space paused Discord (D1 (a)). | Tooltip and meter say "Messages paused while Work sleeps"; entering the Space wakes it; a tab or folder set to Doze is paused too, so the copy names the Space, not the tab. |
