@@ -1552,6 +1552,10 @@ void testEverySpawnPathUsesHostEnvironment()
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
                 { QStringLiteral("src/motion/MotionHarness.cpp"), 1 }, // motion harness: a test helper
             } },
+        { QStringLiteral("a QProcess on the heap"),
+            QRegularExpression(QStringLiteral(R"((\bnew\s+QProcess\b|make_(unique|shared)\s*<\s*QProcess\s*>))")), {} },
+        { QStringLiteral("QProcess::execute / startCommand"),
+            QRegularExpression(QStringLiteral(R"((QProcess::execute\s*\(|\bstartCommand\s*\())")), {} },
         { QStringLiteral("fork()"), QRegularExpression(QStringLiteral(R"(\bfork\s*\(\s*\))")),
             { { QStringLiteral("src/main.cpp"), 2 } } }, // --verify-lifecycle: fake helpers, no exec
     };
