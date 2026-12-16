@@ -565,9 +565,11 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         int const backTab = tabs->createTab(otherBase + QStringLiteral("/crash-page"), true, -1, true);
         RavelWebViewItem* backView = waitForPage(tabs, backTab, QStringLiteral("crash-page"), 15000);
         bool const answered = backView && Harness::pumpUntil([&]() { return backView->hangProbeHeardFromPageForTesting(); }, 5000);
-        // Hang a moment later, once another tab is in front.
-        if (backView)
-            backView->evaluateJavaScript(QStringLiteral("setTimeout(function () { while (true) {} }, 1500); 'armed'"), [](QString const&) { });
+        // Hang a moment later, once another tab is in front (one expression: evaluateJavaScript
+        // wraps it in `const __rv = (...)`).
+        bool const armed = answered
+            && Harness::evalJs(backView, QStringLiteral("(setTimeout(function () { while (true) {} }, 1500), 'armed')"), 3000)
+                == QStringLiteral("armed");
         int const frontTab = tabs->createTab(base + QStringLiteral("/crash-page"), true, -1, true);
         RavelWebViewItem* frontView = waitForPage(tabs, frontTab, QStringLiteral("crash-page"), 15000);
         bool const otherRenderer = frontView && backView && frontView->webContentPid() != backView->webContentPid();
@@ -584,14 +586,15 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         }, budget + 3000);
         qint64 const backAfterMs = backClock.elapsed();
         h.step(QStringLiteral("9d.hung-in-background-notice-on-return"),
-            answered && otherRenderer && quietWhileHidden && shownAfterBack && backAfterMs <= budget,
-            QStringLiteral("answered=%1 otherRenderer=%2 quietWhileHidden=%3 shown=%4 after %5 ms (budget %6 ms)")
+            answered && armed && otherRenderer && quietWhileHidden && shownAfterBack && backAfterMs <= budget,
+            QStringLiteral("answered=%1 armed=%7 otherRenderer=%2 quietWhileHidden=%3 shown=%4 after %5 ms (budget %6 ms)")
                 .arg(answered)
                 .arg(otherRenderer)
                 .arg(quietWhileHidden)
                 .arg(shownAfterBack)
                 .arg(backAfterMs)
-                .arg(budget));
+                .arg(budget)
+                .arg(armed));
         // Clean up: Reload ends the stuck renderer, then both tabs close.
         if (QQuickItem* c = shownCard(window, backTab))
             pressButton(c, QStringLiteral("pageProblemReloadButton"));
