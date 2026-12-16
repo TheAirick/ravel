@@ -62,7 +62,7 @@ image = "self/ravel-matrix-arch"
 ssh_user = "arch"
 distro = "arch"
 desktops = ["weston", "sway", "kde", "gnome", "hyprland"]
-render_node = "vgem vkms"
+render_node = "vkms"
 usd_per_hour = 0.089
 
 [[row]]
