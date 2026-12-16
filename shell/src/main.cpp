@@ -1685,7 +1685,7 @@ int main(int argc, char* argv[])
             QDir().mkpath(QFileInfo(verifySandboxConfigPath).absolutePath());
             QFile seed(verifySandboxConfigPath);
             if (seed.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                seed.write("[automation]\nenabled = true\ndefault_trust = \"read-only\"\n");
+                seed.write("[automation]\nenabled = true\nautomation_space_enabled = false\ndefault_trust = \"read-only\"\n");
         }
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
