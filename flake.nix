@@ -535,8 +535,29 @@ EOF
           # The shell built with RAVEL_BUILD_TESTS=ON: the C++ test binaries in libexec/ravel-tests and
           # a ravel-shell that can run the test-only gates (e.g. --verify-resume's fixture video).
           # scripts/cloud-test.sh builds and runs it on another machine; it is not part of `ravel`.
+          #
+          # Some tests read QML sources and shared fixtures through compile-time paths
+          # (RAVEL_SHELL_SOURCE_DIR, RAVEL_REPO_ROOT_DIR), which normally point into the build
+          # sandbox. Here they point at a store copy of exactly those files, so the installed test
+          # binaries also work on the machine that runs them.
+          ravelTestSource = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./shell
+              ./tests/fixtures
+              ./crates/ravel-ipc/tests/fixtures
+            ];
+          };
+
           ravelTests = ravelShell.overrideAttrs (prev: {
             pname = "ravel-tests";
+            postPatch = (prev.postPatch or "") + ''
+              substituteInPlace CMakeLists.txt \
+                --replace-fail 'RAVEL_SHELL_SOURCE_DIR=\"''${CMAKE_CURRENT_SOURCE_DIR}\"' \
+                               'RAVEL_SHELL_SOURCE_DIR=\"${ravelTestSource}/shell\"' \
+                --replace-fail 'RAVEL_REPO_ROOT_DIR=\"''${CMAKE_CURRENT_SOURCE_DIR}/..\"' \
+                               'RAVEL_REPO_ROOT_DIR=\"${ravelTestSource}\"'
+            '';
             cmakeFlags = map (
               flag:
               if flag == pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" false then

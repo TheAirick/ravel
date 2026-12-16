@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Full Ravel test pass on another machine: builds .#ravel and .#ravel-tests there from a commit of
 # this repository and runs, headless and in a throwaway HOME:
-#   - an engine portability check (no AVX-512 in liblagom-web.so, the CPU the tests ran on);
+#   - an engine portability check (no AVX-512 in liblagom-web.so outside code picked by a runtime
+#     CPUID check), and which CPU the tests ran on;
 #   - every C++ test binary (ravel-*-tests, including ravel-known-bugs-tests when present);
 #   - the packaged --smoke-test and every offscreen --verify-* gate from AGENTS.md;
 #   - --verify-resume, which needs the tests-on shell;
@@ -183,17 +184,27 @@ echo "[cloud-test] tests: $TESTS"
 echo "RAVEL_OUT=$RAVEL"
 
 # Engine portability: liblagom-web.so must not use AVX-512, whatever CPU built it.
+# The only zmm code allowed is in functions that are picked at run time after a CPUID check,
+# listed here by symbol: crc32fast 1.5 uses calculate_avx512 only when
+# is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("vpclmulqdq").
+DISPATCHED_AVX512='crc32fast11specialized9pclmulqdq16calculate_avx512'
 start=$SECONDS
 ENGINE=$(nix eval --raw .#ladybird-engine.outPath 2>/dev/null)
 LIB=$(readlink -f "$ENGINE/lib/liblagom-web.so" 2>/dev/null)
 if [ -n "$LIB" ] && nix shell --inputs-from . nixpkgs#binutils -c objdump -d --no-show-raw-insn "$LIB" > "$LOGS/objdump.txt" 2>/dev/null; then
   ZMM=$(grep -c zmm "$LOGS/objdump.txt")
   YMM=$(grep -c ymm "$LOGS/objdump.txt")
+  # Functions with zmm code, with their count, minus the runtime-dispatched ones.
+  awk '/^[0-9a-f]+ <.*>:$/ { fn = $2 } /zmm/ { n[fn]++ } END { for (f in n) print n[f], f }' \
+    "$LOGS/objdump.txt" | sort -rn > "$LOGS/zmm-functions.txt"
   rm -f "$LOGS/objdump.txt"
-  if [ "$ZMM" = 0 ]; then
-    record "engine has no AVX-512 (zmm)" PASS $((SECONDS - start)) "liblagom-web.so: 0 zmm, $YMM ymm"
+  STATIC_ZMM=$(grep -v -E "$DISPATCHED_AVX512" "$LOGS/zmm-functions.txt" | awk '{ s += $1 } END { print s + 0 }')
+  if [ "$STATIC_ZMM" = 0 ]; then
+    record "engine has no AVX-512 (zmm)" PASS $((SECONDS - start)) \
+      "liblagom-web.so: $ZMM zmm, all in CPUID-dispatched code; $YMM ymm"
   else
-    record "engine has no AVX-512 (zmm)" FAIL $((SECONDS - start)) "liblagom-web.so: $ZMM zmm instructions"
+    record "engine has no AVX-512 (zmm)" FAIL $((SECONDS - start)) \
+      "liblagom-web.so: $STATIC_ZMM zmm outside CPUID-dispatched code (see zmm-functions.txt)"
   fi
 else
   record "engine has no AVX-512 (zmm)" FAIL $((SECONDS - start)) "could not disassemble ${LIB:-liblagom-web.so}"

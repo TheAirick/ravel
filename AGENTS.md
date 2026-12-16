@@ -88,10 +88,10 @@ rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 
 `scripts/cloud-test.sh` sends a commit (default `HEAD`; `--worktree` sends uncommitted changes too) to
 the shared cloud builder, builds `.#ravel` and `.#ravel-tests` there, and runs everything headless in
-a throwaway HOME: an engine check (no AVX-512 in `liblagom-web.so`), every C++ test binary
-(`ravel-*-tests`, including `ravel-known-bugs-tests` when present), the packaged `--smoke-test`, every
-offscreen `--verify-*` gate from §4, `--verify-resume` on the tests-on shell, and
-`cargo test --workspace`. It prints one results table and exits non-zero if any step failed.
+a throwaway HOME: an engine check (no AVX-512 in `liblagom-web.so` outside code chosen by a runtime
+CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel-known-bugs-tests` when
+present), the packaged `--smoke-test`, every offscreen `--verify-*` gate from §4, `--verify-resume`
+on the tests-on shell, and `cargo test --workspace`. It prints one results table and exits non-zero if any step failed.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder
