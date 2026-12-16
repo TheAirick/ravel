@@ -881,6 +881,9 @@ void test_guard_notices_and_neutral_prompt()
             && guard->sitePermission(QStringLiteral("cdn.elsewhere.test")) == QStringLiteral("ask"),
         "neutral prompt: Allow saves the files but remembers nothing for any site");
 }
+
+}
+
 int main(int argc, char** argv)
 {
     qputenv("RAVEL_NO_SESSION", "1");
