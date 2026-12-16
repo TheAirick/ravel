@@ -19,6 +19,7 @@ These rules apply to every human and AI contributor working in the **Ravel** rep
 - Work on dedicated feature branches (`rav-<id>-<slug>`), never directly on `main`.
 - **Two-worker build + independent review:** Every feature branch should be built and verified cleanly, then reviewed by an independent reviewer before merging into `main`.
 - **Full test pass on another machine:** before a branch goes to review, run `scripts/cloud-test.sh` (see §5). A pass on a CPU other than the one that built the code is what shows the build is portable; post its results table in the review.
+- **Release notes:** every branch that changes something users can notice adds exactly one change fragment, `changes/unreleased/RAV-<n>-<slug>.md` (see §6). Engine bumps (RAV-59 nightly) add a `smaller` fragment naming the new Ladybird date. Pure test, tooling or docs branches add none.
 - Keep commits atomic and keep `git status` clean — never commit `target/`, `build/`, `result`, or temporary scratch files.
 
 ## 4. Standard Build & Verification Commands
@@ -28,6 +29,10 @@ All builds and checks must pass inside `nix develop`:
 ```sh
 # 1. Flake integrity
 nix flake check --no-build
+
+# 1b. Release notes: change fragments and CHANGELOG.md are well formed (Python only, no build)
+nix develop --command python3 scripts/changelog.py --check
+nix develop --command python3 scripts/test_changelog.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check
@@ -147,3 +152,33 @@ body from a `main()` function, so editing them while a long build runs can't cha
 builder. It builds through `scripts/cloud-build.sh`, runs at nice 10, keeps 10 GB of the VM's memory
 free for other workers, and fits the soak inside the VM's 4-hour run time. Ctrl-C ends the soak.
 Results and the method are in `docs/investigations/rav-48-cloud-soak.md`.
+
+## 6. Release Notes (`CHANGELOG.md`)
+
+`CHANGELOG.md` is Ravel's running list of builds, newest first, written for everyone: one bold
+sentence about what changed for the user, then one or two sentences of detail, grouped under
+**New**, **Fixed** and **Smaller**. Each build's header names the Ladybird engine date it was built
+with. The website (ravelbrowser.com) will render this file later; the browser itself doesn't.
+
+To avoid merge conflicts, branches never edit `CHANGELOG.md`. Each one adds a single fragment instead:
+
+```markdown
+---
+kind: fixed
+---
+Opening Ravel a second time brings up the window you already have.
+
+It used to start a second copy on the same profile, which could overwrite your saved tabs.
+```
+
+- File: `changes/unreleased/RAV-<n>-<slug>.md`, one per branch. `kind` is `new`, `fixed` or `smaller`.
+- The first paragraph is the headline: one sentence, at most 100 characters. The rest is the detail:
+  one or two sentences, at most 320 characters. No file names, paths, commit hashes, issue keys,
+  links or backticks, and no "Thanks" lines for now. Write what changed for the user, not how.
+- Engine bumps (RAV-59 nightly) add a `smaller` fragment such as "Ravel now uses the Ladybird engine
+  from December 20, 2026."
+- `python3 scripts/changelog.py --check` validates the fragments and `CHANGELOG.md` (a §4 gate).
+- Cutting a build: `python3 scripts/changelog.py --release nightly` (or `--release <version>`) folds
+  the fragments into a new dated section at the top of `CHANGELOG.md` and deletes them. `nightly`
+  means `<Cargo workspace version>-nightly.<YYYYMMDD>`; the engine date comes from
+  `pins/ladybird.json`. Add `--dry-run` to preview, `--date` / `--engine-date` to override.
