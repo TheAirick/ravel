@@ -25,8 +25,18 @@ Private MB of the tab's processes while frozen, steady window. "Before" is Run A
 
 What is left in a frozen tab (about 15 MB) is what its renderer touched before systemd moved it
 into its scope. Direct placement (f8d4af0) moves it microseconds after the spawn instead.
-`--verify-lifecycle` 4b measures this: 8–65 MB charged outside the scopes in total before, 5–9 MB
-after direct placement (locally).
+`--verify-lifecycle` 4b measures this. Total charged outside the scopes across its four cases:
+
+| | Through systemd (14af9d0) | Direct placement (c1a2478) |
+| --- | ---: | ---: |
+| Desktop (Linux 6.18; dev build and packaged build) | 8 MB (1–13 MB per renderer) | 5–9 MB (0.4–2.2 MB per renderer) |
+| runic-builder (Linux 6.1, packaged build) | 65 MB | 71–79 MB (16–21 MB per renderer) |
+
+On runic-builder direct placement does not help: a renderer already holds 16–21 MB of RssAnon when
+Ladybird reports it (`on_process_added`), whichever path then places it, even when the pid is written
+before anything else runs. Ladybird spawns with `CLONE_VFORK` and reports the process right after
+`exec`, so why the renderer runs that far first on that machine is not explained yet. 4b fails there,
+as it should: it allows a directly placed renderer at most 16 MB + 2 MB.
 
 ## Stack Overflow
 
