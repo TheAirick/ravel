@@ -6,8 +6,9 @@ of 1024, as in the run that hit EMFILE. Another worker's C++ build shared the VM
 so CPU timings are noisy; memory figures are not affected.
 
 This build has per-process scopes, media helpers in their renderer's scope, the Loading fix,
-re-compress and the kept-loaded reason. It does **not** yet have direct placement (f8d4af0) or the
-video decoder fix (2456e9b); see "What is still charged to the shell" below.
+re-compress and the kept-loaded reason. It does **not** yet have direct placement (f8d4af0), the
+video decoder fix (2456e9b) or the helper launcher (65b6c25); see "What is still charged to the
+shell" below.
 
 ## Frozen tabs, before and after
 
@@ -24,19 +25,21 @@ Private MB of the tab's processes while frozen, steady window. "Before" is Run A
 | Stack Overflow | 1934, never unloaded | 189.8, still loaded: **form result** |
 
 What is left in a frozen tab (about 15 MB) is what its renderer touched before systemd moved it
-into its scope. Direct placement (f8d4af0) moves it microseconds after the spawn instead.
-`--verify-lifecycle` 4b measures this. Total charged outside the scopes across its four cases:
+into its scope. `--verify-lifecycle` 4b measures this: the total charged outside the renderers' own
+scopes across its four cases (five renderers), with the kernel each run reported.
 
-| | Through systemd (14af9d0) | Direct placement (c1a2478) |
-| --- | ---: | ---: |
-| Desktop (Linux 6.18; dev build and packaged build) | 8 MB (1–13 MB per renderer) | 5–9 MB (0.4–2.2 MB per renderer) |
-| runic-builder (Linux 6.1, packaged build) | 65 MB | 71–79 MB (16–21 MB per renderer) |
+| | Through systemd (14af9d0) | Direct placement (c1a2478) | Helper launcher (b2959c7) |
+| --- | ---: | ---: | ---: |
+| Desktop, Linux 6.18.56 (dev and packaged build) | 8 MB (1–13 MB per renderer) | 5–9 MB (0.4–2.2 MB per renderer) | 0 KB (232 KB per renderer at placement) |
+| runic-builder, Linux 6.1.0-58-cloud-amd64 (packaged build) | 65 MB | 71–79 MB (16–21 MB per renderer) | 0 KB (192–200 KB per renderer at placement) |
 
-On runic-builder direct placement does not help: a renderer already holds 16–21 MB of RssAnon when
-Ladybird reports it (`on_process_added`), whichever path then places it, even when the pid is written
-before anything else runs. Ladybird spawns with `CLONE_VFORK` and reports the process right after
-`exec`, so why the renderer runs that far first on that machine is not explained yet. 4b fails there,
-as it should: it allows a directly placed renderer at most 16 MB + 2 MB.
+Direct placement alone did not help on runic-builder: a renderer already held 16–21 MB of RssAnon
+when Ladybird reported it (`on_process_added`), even with the pid written before anything else ran.
+So the renderer, media and video helpers now start as `ravel-helper-launcher`, which waits until the
+shell has put it into its scope and only then runs the real helper (rav-48-sleep-levels.md, "The
+helper launcher"). The same build with the launcher off (`RAVEL_NO_HELPER_LAUNCHER=1`) left 7.4–8.7 MB
+outside on the desktop. 4b now allows a directly placed renderer at most 1 MB at placement + 2 MB, so
+it fails on either machine if the launcher stops working.
 
 ## Stack Overflow
 
@@ -62,7 +65,7 @@ decision; waking such a tab loads it by address and never resends the form.
 Median 1950 MB of anonymous memory in the shell's cgroup against 377 MB of shell private memory.
 Renderers outside any scope: 0. That gap is (1) each renderer's pre-placement memory, about 15 MB
 on this VM times the live renderers (223 renderer scopes were created by the time all tabs were
-open), which direct placement removes, and (2) a median of 6.5 helper processes the harness counts
+open), which the helper launcher removes, and (2) a median of 6.5 helper processes the harness counts
 as media but that were outside every scope: the hardware video decoders, which join their renderer's
 scope since 2456e9b, and the per-renderer audio processes, which stay in the shell's cgroup on
 purpose (the shell calls them synchronously at any time).
