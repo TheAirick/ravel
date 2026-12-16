@@ -1,6 +1,7 @@
 #include "RavelWebViewItem.h"
 
 #include "EmbeddedMetadata.h"
+#include "EngineCompat.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
 #include "RoundedWebViewNode.h"
@@ -1785,7 +1786,7 @@ void RavelWebViewItem::fallbackFromQtDmaBuf(QString const& reason)
         if (m_pageView)
             m_pageView->set_presents_from_cpu_memory(true);
         if ((!m_pageSurface || m_waylandSurfaceFailed) && WebView::Application::is_initialized())
-            RavelWebApplication::the().notify_compositor_gpu_presentation_unavailable();
+            EngineCompat::notifyGpuPresentationUnavailable(RavelWebApplication::the());
     }
 
     presentCurrentFrame(true);
@@ -1828,7 +1829,7 @@ void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
     if (m_pageView)
         m_pageView->set_presents_from_cpu_memory(true);
     if (WebView::Application::is_initialized())
-        RavelWebApplication::the().notify_compositor_gpu_presentation_unavailable();
+        EngineCompat::notifyGpuPresentationUnavailable(RavelWebApplication::the());
 
     // Defer destroying m_pageSurface so any active Wayland listener callback on the stack returns safely.
     QTimer::singleShot(0, this, [this]() {
@@ -3576,13 +3577,7 @@ void RavelWebViewItem::cutSelection()
 {
     if (!m_pageView)
         return;
-    auto promise = m_pageView->cut_selected_text();
-    promise->when_resolved([](ByteString const& text) {
-        if (text.is_empty())
-            return;
-        if (auto* clipboard = QGuiApplication::clipboard())
-            clipboard->setText(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())), QClipboard::Clipboard);
-    });
+    EngineCompat::cutSelection(*m_pageView);
 }
 
 void RavelWebViewItem::pasteFromClipboard(bool plainTextOnly)

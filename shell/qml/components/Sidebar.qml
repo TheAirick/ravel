@@ -26,6 +26,9 @@ Item {
     readonly property bool resizing: resizeMouse.resizeDragging
     readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
     readonly property bool dragActive: dragState.active
+    // RAV-53: a row or tile is held down (rows and tiles open their tab on the press, and the press
+    // may still become a drag); ChromeHost keeps the hover sidebar up under it.
+    readonly property bool pointerHeld: sidebarList.pressHeld || essentialsGrid.pressHeld
     readonly property QtObject dragModel: dragState
     readonly property bool siteControlsOpen: siteControls.visible
     readonly property bool hasOpenOverlay: utilityRow.hasOpenOverlay
