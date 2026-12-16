@@ -19,7 +19,8 @@ rename), then fsyncs the directory.
 - **Shutdown drain.** A save still queued when `TabManager` goes away is written first.
 - **Old sessions still load.** The reader takes the old indented files and the new compact ones.
   Smart resume (scroll and media position of unloaded tabs), sleep levels, folders and the archive
-  round-trip unchanged.
+  round-trip unchanged. Anything that searches the file's text rather than parsing it must allow
+  for no space after the colon: `--verify-resume` check 17a did, and now accepts both spellings.
 - **Favicons stay in the file.** Moving them into a separate cache would need clean-up of orphans,
   and a downgrade would lose them, so that idea from the audit was left out.
 
