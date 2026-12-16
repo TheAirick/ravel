@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 3,
+        "line": 2,
+        "message": "table names can only use letters, digits, _ and -"
+      },
+      "file": "feff-in-header.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

@@ -1061,7 +1061,25 @@ ResolvedSleep TabLifecycleManager::resolvedSleepForTab(int tabId) const
         return {};
     SleepFacts facts = m_tabManager->sleepFactsForTab(tabId);
     facts.mayShowNotifications = tabMayShowNotifications(tabId);
+    if (m_sleepRuleProvider && !facts.tab.isSet())
+        facts.rule = m_sleepRuleProvider(tabId);
     return SleepPolicy::resolve(facts, sleepDefaults());
+}
+
+void TabLifecycleManager::setSleepRuleProvider(SleepRuleProvider provider)
+{
+    m_sleepRuleProvider = std::move(provider);
+}
+
+void TabLifecycleManager::setSleepRuleLabelProvider(SleepRuleLabelProvider provider)
+{
+    m_sleepRuleLabelProvider = std::move(provider);
+}
+
+void TabLifecycleManager::rulesChanged()
+{
+    enforceLevelsNow();
+    recomputeStats();
 }
 
 QString TabLifecycleManager::tabSleepLevel(int tabId) const
@@ -1577,10 +1595,21 @@ QVariantMap TabLifecycleManager::tabSleepInfo(int tabId) const
     SleepDefaults const defaults = sleepDefaults();
     SleepFacts facts = m_tabManager->sleepFactsForTab(tabId);
     facts.mayShowNotifications = tab->isLoaded && tabMayShowNotifications(tabId);
-    ResolvedSleep const eff = SleepPolicy::resolve(facts, defaults);
+    // rules.toml, the same as the engine (resolvedSleepForTab). Asked even when the tab has its
+    // own level: "Use default" shows what the rule would give.
+    if (m_sleepRuleProvider)
+        facts.rule = m_sleepRuleProvider(tabId);
+    ResolvedSleep eff = SleepPolicy::resolve(facts, defaults);
     SleepFacts noOverride = facts;
     noOverride.tab = {};
-    ResolvedSleep const def = SleepPolicy::resolve(noOverride, defaults);
+    ResolvedSleep def = SleepPolicy::resolve(noOverride, defaults);
+    if (m_sleepRuleLabelProvider && (eff.source == SleepSource::Rule || def.source == SleepSource::Rule)) {
+        QString const rule = m_sleepRuleLabelProvider(tabId);
+        if (eff.source == SleepSource::Rule)
+            eff.sourceDetail = rule;
+        if (def.source == SleepSource::Rule)
+            def.sourceDetail = rule;
+    }
 
     putResolved(out, QString(), eff);
     putResolved(out, QStringLiteral("default"), def);

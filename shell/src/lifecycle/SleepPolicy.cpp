@@ -230,7 +230,8 @@ QString SleepPolicy::sourceLabel(SleepSource source, QString const& detail)
     case SleepSource::Tab:
         return QStringLiteral("this tab");
     case SleepSource::Rule:
-        return detail.isEmpty() ? QStringLiteral("rules.toml") : QStringLiteral("rules.toml %1").arg(detail);
+        // The detail names the winning rule and where it is: rule "Chat apps" (rules.toml:12).
+        return detail.isEmpty() ? QStringLiteral("rules.toml") : detail;
     case SleepSource::Folder:
         return detail.trimmed().isEmpty() ? QStringLiteral("folder") : QStringLiteral("%1 folder").arg(detail.trimmed());
     case SleepSource::Notifications:

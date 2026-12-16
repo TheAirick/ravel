@@ -34,6 +34,7 @@
 #include "lifecycle/SleepUiVerify.h"
 #include "lifecycle/SmartResumeVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "rules/RulesManager.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
@@ -1299,6 +1300,10 @@ int main(int argc, char* argv[])
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
+    const QCommandLineOption rulesFileOption(
+        QStringLiteral("rules"),
+        QStringLiteral("Read site rules only from this file (instead of ~/.config/ravel/rules.toml and rules.d)."),
+        QStringLiteral("file"));
     const QCommandLineOption handoffSocketOption(
         QStringLiteral("handoff-socket"),
         QStringLiteral("Override the local single-instance handoff Unix socket path (primarily for isolated testing)."),
@@ -1362,6 +1367,7 @@ int main(int argc, char* argv[])
     parser.addOption(showOnboardingOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
+    parser.addOption(rulesFileOption);
     parser.addOption(paletteSocketOption);
     parser.addOption(automationSocketOption);
     parser.addOption(temporaryProfileOption);
@@ -1440,6 +1446,7 @@ int main(int argc, char* argv[])
     const bool showOnboarding = parser.isSet(showOnboardingOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
+    const QString explicitRulesFile = parser.value(rulesFileOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
     const QString explicitAutomationSocket = parser.value(automationSocketOption).trimmed();
     const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
@@ -1718,6 +1725,28 @@ int main(int argc, char* argv[])
     config->refreshPlatformCapabilities();
     bool const appIconDesktopWritesAllowed = sessionPersistenceEnabled
         || verifyConfigSandboxDir.has_value();
+    // RAV-48 step 5: the rules files. Runs without a profile (temporary, smoke test,
+    // RAVEL_NO_SESSION=1) read no user rules unless --rules names a file; --verify-* runs read
+    // the sandbox config dir only.
+    {
+        Ravel::RulesManager::Options rulesOptions;
+        rulesOptions.readUserFiles = sessionPersistenceEnabled || verifyConfigSandboxDir.has_value();
+        rulesOptions.explicitFile = explicitRulesFile.isEmpty()
+            ? QString()
+            : QFileInfo(explicitRulesFile).absoluteFilePath();
+        auto* rules = Ravel::RulesManager::instance();
+        if (verifyConfigSandboxDir.has_value())
+            rules->setDesktopOpenSuppressedForTesting(true);
+        rules->configure(rulesOptions);
+        auto* lifecycle = Ravel::TabLifecycleManager::instance();
+        lifecycle->setSleepRuleProvider([](int tabId) {
+            return Ravel::RulesManager::instance()->sleepRuleForTab(tabId);
+        });
+        lifecycle->setSleepRuleLabelProvider([](int tabId) {
+            return Ravel::RulesManager::instance()->sleepRuleLabelForTab(tabId);
+        });
+        QObject::connect(rules, &Ravel::RulesManager::rulesChanged, lifecycle, &Ravel::TabLifecycleManager::rulesChanged);
+    }
     QGuiApplication::setWindowIcon(Ravel::AppIconManager::iconFor(config->appIcon()));
     Ravel::AppIconManager::instance()->bind(config, appIconDesktopWritesAllowed);
     Ravel::SystemThemeBridge::instance()->bindAndStart(config);
@@ -2152,6 +2181,9 @@ int main(int argc, char* argv[])
         } else if (sessionPersistenceEnabled) {
             activeAutomationSocketPath = Ravel::AutomationServer::defaultSocketPath();
         }
+
+        if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager")))
+            Ravel::RulesManager::instance()->bind(tabMgr, config);
 
         Ravel::AuthReadService authReadService;
         authReadService.setConfig(config);
@@ -5955,7 +5987,7 @@ int main(int argc, char* argv[])
                         QVector<GroupExpect> const groupsExpected {
                             { QStringLiteral("browsing"), QStringLiteral("Browsing"), QStringLiteral("performance"), QStringLiteral("passwords") },
                             { QStringLiteral("advanced"), QStringLiteral("Advanced"), QStringLiteral("fallback"), QStringLiteral("shortcuts") },
-                            { QStringLiteral("ravel"), QStringLiteral("Ravel"), QStringLiteral("automation"), QStringLiteral("about") },
+                            { QStringLiteral("ravel"), QStringLiteral("Ravel"), QStringLiteral("rules"), QStringLiteral("about") },
                         };
                         for (auto const& g : groupsExpected) {
                             auto* group = findQuickItem(page, QStringLiteral("settingsRailGroup_") + g.id);
@@ -6911,12 +6943,222 @@ int main(int argc, char* argv[])
                             .arg(newWarnings.isEmpty() ? QString() : QStringLiteral(": ") + newWarnings.mid(0, 5).join(QStringLiteral(" | "))));
                 }
 
+                // ---- Step 22: RAV-48 Settings → Rules (read-only page over the sandbox rules.toml) ----
+                {
+                    QStringList step22Fail;
+                    auto fail22 = [&](QString const& why) { step22Fail.append(why); };
+                    qsizetype const warnBefore = qmlWarnings.size();
+                    auto* rules = Ravel::RulesManager::instance();
+                    QString const rulesPath = QFileInfo(verifySandboxConfigPath).dir().filePath(QStringLiteral("rules.toml"));
+                    QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                    QFile::remove(rulesPath);
+                    rules->reloadNow();
+                    auto saveRules = [&](QByteArray const& bytes) {
+                        QDir().mkpath(QFileInfo(rulesPath).absolutePath());
+                        QString const tmp = rulesPath + QStringLiteral(".tmp~");
+                        QFile f(tmp);
+                        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                            f.write(bytes);
+                            f.close();
+                        }
+                        ::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(rulesPath).constData());
+                    };
+                    auto clickItem = [&](QQuickItem* it) {
+                        if (!it)
+                            return;
+                        QPointF const c = it->mapToScene(QPointF(it->width() * 0.5, it->height() * 0.5));
+                        QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &press);
+                        QCoreApplication::sendEvent(rootWindow, &release);
+                        pumpMs(30);
+                    };
+                    auto textOf = [&](QQuickItem* root, QString const& name) {
+                        auto* it = root ? findQuickItem(root, name) : nullptr;
+                        return it ? it->property("text").toString() : QStringLiteral("<missing %1>").arg(name);
+                    };
+                    auto visibleItem = [&](QQuickItem* root, QString const& name) {
+                        auto* it = root ? findQuickItem(root, name) : nullptr;
+                        return it && it->isVisible();
+                    };
+
+                    QSize const origSize = rootWindow->size();
+                    rootWindow->resize(1600, 1000);
+                    int const rulesTab = tabMgr->createTab(QStringLiteral("ravel://settings/rules"), true);
+                    QQuickItem* cat = nullptr;
+                    pumpUntil([&]() {
+                        QQuickItem* page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(rulesTab));
+                        cat = page ? findQuickItem(page, QStringLiteral("settingsCategory_rules")) : nullptr;
+                        return cat && cat->isVisible();
+                    }, 1500);
+                    pumpMs(120);
+                    if (!cat) {
+                        fail22(QStringLiteral("Rules page didn't load"));
+                    } else {
+                        // (a) No file: the empty state with Create rules.toml.
+                        if (!visibleItem(cat, QStringLiteral("settingsRulesEmpty")) || !visibleItem(cat, QStringLiteral("settingsRulesCreateButton")))
+                            fail22(QStringLiteral("empty state missing"));
+
+                        // (b) A saved file shows up within 300 ms: files, problems, rules, Later tags.
+                        QByteArray const sample =
+                            "# Settings → Rules review sample\n"
+                            "version = 1\n"
+                            "\n"
+                            "# Chat and mail keep running.\n"
+                            "[[rule]]\n"
+                            "name = \"Chat stays reachable\"\n"
+                            "host = [\"slack.com\", \"discord.com\", \"app.element.io\"]\n"
+                            "sleep = \"doze\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"YouTube watch pages\"\n"
+                            "url = \"https://www.youtube.com/watch*\"\n"
+                            "sleep = \"freeze\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Chat apps\"\n"
+                            "host = \"*.slack.com\"\n"
+                            "sleeep = \"freeze\"\n"
+                            "sleep = \"freeze\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Shopping goes quickly\"\n"
+                            "folder = \"Shopping\"\n"
+                            "sleep = \"unload\"\n"
+                            "unload_after = \"15m\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Wall dashboard\"\n"
+                            "space = \"Work\"\n"
+                            "host = \"grafana.example.internal\"\n"
+                            "sleep = \"always-awake\"\n"
+                            "unload_after = \"90\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Slack links open in Work\"\n"
+                            "host = \"*.slack.com\"\n"
+                            "open_in_space = \"Work\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Old Reddit\"\n"
+                            "url = [\"https://reddit.com/*\", \"https://www.reddit.com/*\"]\n"
+                            "rewrite = \"https://old.reddit.com{path}{query}\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Papers\"\n"
+                            "host = \"*\"\n"
+                            "download = [\"pdf\"]\n"
+                            "download_to = \"~/Documents/Papers\"\n"
+                            "\n"
+                            "[[rule]]\n"
+                            "name = \"Paper notification\"\n"
+                            "host = \"*\"\n"
+                            "download = [\"pdf\"]\n"
+                            "on = \"download-finished\"\n"
+                            "run = [\"notify-send\", \"Saved paper\", \"{file}\"]\n";
+                        QElapsedTimer liveTimer;
+                        liveTimer.start();
+                        saveRules(sample);
+                        bool const live = pumpUntil([&]() { return rules->ruleCount() == 9; }, 2000);
+                        qint64 const liveMs = liveTimer.elapsed();
+                        if (!live)
+                            fail22(QStringLiteral("rules.toml not loaded (rules=%1)").arg(rules->ruleCount()));
+                        else if (liveMs >= 300)
+                            fail22(QStringLiteral("save took %1 ms to go live").arg(liveMs));
+                        pumpMs(150);
+                        QString const fileDetail = textOf(cat, QStringLiteral("settingsRulesFileDetail_0"));
+                        if (!fileDetail.startsWith(QStringLiteral("9 rules · 2 problems")))
+                            fail22(QStringLiteral("file detail '%1'").arg(fileDetail));
+                        if (visibleItem(cat, QStringLiteral("settingsRulesEmpty")))
+                            fail22(QStringLiteral("empty state still shown"));
+                        if (!visibleItem(cat, QStringLiteral("settingsRulesProblems"))
+                            || !textOf(cat, QStringLiteral("settingsRulesProblem_0")).contains(QStringLiteral("\"sleeep\""))
+                            || !textOf(cat, QStringLiteral("settingsRulesProblem_1")).contains(QStringLiteral("unload_after")))
+                            fail22(QStringLiteral("problems box wrong: '%1' / '%2'")
+                                       .arg(textOf(cat, QStringLiteral("settingsRulesProblem_0")), textOf(cat, QStringLiteral("settingsRulesProblem_1"))));
+                        if (findAllQuickItems(cat, QStringLiteral("settingsRulesRule_")).size() != 9)
+                            fail22(QStringLiteral("expected 9 rule rows"));
+                        if (textOf(cat, QStringLiteral("settingsRulesRuleLine_0")) != QStringLiteral("L5")
+                            || textOf(cat, QStringLiteral("settingsRulesRuleAction_0")) != QStringLiteral("Sleep: Doze"))
+                            fail22(QStringLiteral("first rule row '%1' '%2'")
+                                       .arg(textOf(cat, QStringLiteral("settingsRulesRuleLine_0")), textOf(cat, QStringLiteral("settingsRulesRuleAction_0"))));
+                        if (!textOf(cat, QStringLiteral("settingsRulesRuleDetail_2")).startsWith(QStringLiteral("Never applies: rule “Chat stays reachable” wins")))
+                            fail22(QStringLiteral("never-applies '%1'").arg(textOf(cat, QStringLiteral("settingsRulesRuleDetail_2"))));
+                        if (textOf(cat, QStringLiteral("settingsRulesRuleAction_3")) != QStringLiteral("Sleep: Unload after 15 min"))
+                            fail22(QStringLiteral("unload action '%1'").arg(textOf(cat, QStringLiteral("settingsRulesRuleAction_3"))));
+                        for (int i = 5; i < 9; ++i) {
+                            if (!visibleItem(cat, QStringLiteral("settingsRulesRuleLater_%1").arg(i)))
+                                fail22(QStringLiteral("rule %1 has no Later tag").arg(i));
+                        }
+                        if (visibleItem(cat, QStringLiteral("settingsRulesRuleLater_0")))
+                            fail22(QStringLiteral("a sleep rule is tagged Later"));
+                        if (textOf(cat, QStringLiteral("settingsRulesRuleDetail_8")) != QStringLiteral("needs [automation] enabled"))
+                            fail22(QStringLiteral("run hint '%1'").arg(textOf(cat, QStringLiteral("settingsRulesRuleDetail_8"))));
+
+                        // (c) Test a link names the winner and its line.
+                        cat->setProperty("testText", QStringLiteral("https://app.slack.com/client/T01/C02"));
+                        QMetaObject::invokeMethod(cat, "runTest");
+                        pumpMs(80);
+                        if (textOf(cat, QStringLiteral("settingsRulesTestDetail_sleep")) != QStringLiteral("rule “Chat stays reachable” · rules.toml:5")
+                            || textOf(cat, QStringLiteral("settingsRulesTestDetail_open_in_space")) != QStringLiteral("rule “Slack links open in Work” · rules.toml:34")
+                            || textOf(cat, QStringLiteral("settingsRulesTestDetail_rewrite")) != QStringLiteral("no rule matches"))
+                            fail22(QStringLiteral("test a link: '%1' / '%2' / '%3'")
+                                       .arg(textOf(cat, QStringLiteral("settingsRulesTestDetail_sleep")),
+                                           textOf(cat, QStringLiteral("settingsRulesTestDetail_open_in_space")),
+                                           textOf(cat, QStringLiteral("settingsRulesTestDetail_rewrite"))));
+
+                        // (d) Clicking a rule opens the editor at its line (suppressed here).
+                        int const opensBefore = rules->desktopOpenRequests();
+                        clickItem(findQuickItem(cat, QStringLiteral("settingsRulesRule_0")));
+                        if (rules->desktopOpenRequests() != opensBefore + 1 || rules->lastOpenTarget() != rulesPath)
+                            fail22(QStringLiteral("clicking a rule didn't open rules.toml (%1 -> %2, %3)")
+                                       .arg(opensBefore).arg(rules->desktopOpenRequests()).arg(rules->lastOpenTarget()));
+                        if (!shotDir.isEmpty()) {
+                            QDir().mkpath(shotDir);
+                            cat->setProperty("testText", QStringLiteral("https://app.slack.com/client/T01/C02"));
+                            QMetaObject::invokeMethod(cat, "runTest");
+                            pumpMs(200);
+                            rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-rules-full.png")));
+                        }
+
+                        // (e) A syntax error keeps the last good rules and shows the danger banner.
+                        saveRules(sample + "\n[[rule]]\nhost \"broken.example\"\n");
+                        pumpUntil([&]() { return !rules->syntaxErrors().isEmpty(); }, 2000);
+                        pumpMs(120);
+                        QString const errText = textOf(cat, QStringLiteral("settingsRulesSyntaxError"));
+                        if (rules->ruleCount() != 9 || !visibleItem(cat, QStringLiteral("settingsRulesSyntaxError")))
+                            fail22(QStringLiteral("syntax error: rules=%1").arg(rules->ruleCount()));
+                        if (!shotDir.isEmpty())
+                            rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-rules-error.png")));
+
+                        // (f) Deleting the file brings back the empty state; Create writes the starter.
+                        QFile::remove(rulesPath);
+                        pumpUntil([&]() { return rules->ruleCount() == 0 && !rules->mainFileExists(); }, 2000);
+                        pumpMs(120);
+                        clickItem(findQuickItem(cat, QStringLiteral("settingsRulesCreateButton")));
+                        pumpMs(120);
+                        QFile created(rulesPath);
+                        bool const createdOk = created.open(QIODevice::ReadOnly)
+                            && created.readAll() == Ravel::RulesManager::starterTemplate().toUtf8();
+                        if (!createdOk || rules->ruleCount() != 0 || rules->problemCount() != 0)
+                            fail22(QStringLiteral("Create rules.toml didn't write the starter (rules=%1 problems=%2)")
+                                       .arg(rules->ruleCount()).arg(rules->problemCount()));
+                        QFile::remove(rulesPath);
+                        rules->reloadNow();
+                    }
+                    tabMgr->closeTab(rulesTab);
+                    rootWindow->resize(origSize);
+                    pumpMs(60);
+                    for (qsizetype i = warnBefore; i < qmlWarnings.size(); ++i)
+                        fail22(QStringLiteral("QML warning: %1").arg(qmlWarnings.at(i).toString()));
+                    reportStep(QStringLiteral("22.rav48-rules-page"), step22Fail.isEmpty(), step22Fail.join(QStringLiteral("; ")));
+                }
 
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (21/21 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (22/22 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

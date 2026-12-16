@@ -309,6 +309,7 @@ foreach(_comp
     SettingsPerformance.qml
     SettingsRail.qml
     SettingsRow.qml
+    SettingsRules.qml
     SettingsSaveStatus.qml
     SettingsResetFooter.qml
     SettingsSearchResults.qml
@@ -564,6 +565,12 @@ qt_add_qml_module(ravel-shell
         src/reader/ReaderExtractor.cpp
         src/reader/ReaderText.h
         src/reader/ReaderText.cpp
+        src/rules/RuleApprovals.h
+        src/rules/RuleApprovals.cpp
+        src/rules/RulesFile.h
+        src/rules/RulesFile.cpp
+        src/rules/RulesManager.h
+        src/rules/RulesManager.cpp
         src/vim/VimHintController.h
         src/vim/VimHintController.cpp
     QML_FILES
@@ -641,6 +648,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsPerformance.qml
         qml/components/SettingsRail.qml
         qml/components/SettingsRow.qml
+        qml/components/SettingsRules.qml
         qml/components/SettingsSaveStatus.qml
         qml/components/SettingsResetFooter.qml
         qml/components/SettingsSearchResults.qml
@@ -699,6 +707,14 @@ qt_add_qml_module(ravel-shell
         qml/licenses/lucide.txt
 )
 
+# RAV-48 step 5: the commented starter rules.toml ("Create rules.toml" in Settings → Rules).
+qt_add_resources(ravel-shell "ravel_rules_starter"
+    PREFIX "/ravel/rules"
+    BASE src/rules
+    FILES
+        src/rules/rules-starter.toml
+)
+
 target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
@@ -714,6 +730,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/rules"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
@@ -1017,6 +1034,12 @@ add_executable(ravel-presentation-tests
     src/reader/ReaderExtractor.cpp
     src/reader/ReaderText.h
     src/reader/ReaderText.cpp
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+    src/rules/RulesManager.h
+    src/rules/RulesManager.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
@@ -1571,6 +1594,55 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
+
+# RAV-48 step 5: the rules file. Same sources as the lifecycle tests (RulesManager reads tabs from
+# TabManager), plus the rules parser, manager and the starter template.
+get_target_property(_ravel_rules_test_sources ravel-lifecycle-tests SOURCES)
+list(REMOVE_ITEM _ravel_rules_test_sources tests/test_lifecycle.cpp)
+add_executable(ravel-rules-tests
+    tests/test_rules.cpp
+    ${_ravel_rules_test_sources}
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+    src/rules/RulesManager.h
+    src/rules/RulesManager.cpp
+)
+
+qt_add_resources(ravel-rules-tests "ravel_rules_test_starter"
+    PREFIX "/ravel/rules"
+    BASE src/rules
+    FILES
+        src/rules/rules-starter.toml
+)
+
+set_target_properties(ravel-rules-tests PROPERTIES
+    AUTOMOC ON
+)
+
+get_target_property(_ravel_rules_test_includes ravel-lifecycle-tests INCLUDE_DIRECTORIES)
+target_include_directories(ravel-rules-tests PRIVATE ${_ravel_rules_test_includes})
+
+get_target_property(_ravel_rules_test_defs ravel-lifecycle-tests COMPILE_DEFINITIONS)
+if(_ravel_rules_test_defs)
+    target_compile_definitions(ravel-rules-tests PRIVATE ${_ravel_rules_test_defs})
+endif()
+# Written like the tabmodel and config-writer tests, so the flake's .#ravel-tests points it at a
+# store copy of tests/fixtures (the shared Rust/C++ rules fixtures live in tests/fixtures/rules).
+target_compile_definitions(ravel-rules-tests PRIVATE
+    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
+)
+
+target_compile_options(ravel-rules-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+get_target_property(_ravel_rules_test_libs ravel-lifecycle-tests LINK_LIBRARIES)
+target_link_libraries(ravel-rules-tests PRIVATE ${_ravel_rules_test_libs})
+
+add_test(NAME ravel-rules-tests COMMAND ravel-rules-tests)
 
 add_executable(ravel-palette-tests
     tests/test_palette.cpp

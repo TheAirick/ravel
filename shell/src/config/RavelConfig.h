@@ -148,6 +148,10 @@ class RavelConfig : public QObject {
 
     // Opt-in local automation & per-Space access policy (RAV-37)
     Q_PROPERTY(bool automationEnabled READ automationEnabled WRITE setAutomationEnabled NOTIFY configChanged)
+    // RAV-48 step 5: [rules] (read-only here; edited by hand in config.toml).
+    Q_PROPERTY(bool rulesEnabled READ rulesEnabled NOTIFY configChanged)
+    Q_PROPERTY(bool rulesAllowRun READ rulesAllowRun NOTIFY configChanged)
+    Q_PROPERTY(QStringList rulesEditor READ rulesEditor NOTIFY configChanged)
     Q_PROPERTY(bool automationSpaceEnabled READ automationSpaceEnabled WRITE setAutomationSpaceEnabled NOTIFY configChanged)
     Q_PROPERTY(bool automationSpaceEffectiveEnabled READ automationSpaceEffectiveEnabled NOTIFY configChanged)
     Q_PROPERTY(QString automationDefaultTrust READ automationDefaultTrust WRITE setAutomationDefaultTrust NOTIFY configChanged)
@@ -462,6 +466,9 @@ public:
     Q_INVOKABLE void setReaderLineHeight(qreal lineHeight);
 
     bool automationEnabled() const { return m_state.automationEnabled; }
+    bool rulesEnabled() const { return m_state.rulesEnabled; }
+    bool rulesAllowRun() const { return m_state.rulesAllowRun; }
+    QStringList rulesEditor() const { return m_state.rulesEditor; }
     Q_INVOKABLE void setAutomationEnabled(bool enabled);
     bool automationSpaceEnabled() const { return m_state.automationSpaceEnabled; }
     Q_INVOKABLE void setAutomationSpaceEnabled(bool enabled);
@@ -671,6 +678,9 @@ private:
         double readerLineHeight { 1.65 };
 
         bool automationEnabled { false };
+        bool rulesEnabled { true };
+        bool rulesAllowRun { false };
+        QStringList rulesEditor;
         bool automationSpaceEnabled { true };
         QString automationDefaultTrust { QStringLiteral("off") };
         bool automationAllowAgentAuth { false };

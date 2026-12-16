@@ -6,6 +6,7 @@ pub mod launchers;
 pub mod paths;
 pub mod protocol;
 pub mod public_web;
+pub mod rules;
 
 pub use config::{
     format_config_warnings, host_matches_automation_allowlist, normalize_automation_domain,
@@ -15,8 +16,8 @@ pub use config::{
     AutomationWeb, BoostsConfig, ChromeConfig, ChromeMode, ConfigError, ConfigSource,
     EffectiveSpaceAutomation, EssentialGlowMode, FallbackConfig, LinkOpenPosition, LoadedConfig,
     PaletteConfig, PaletteProviderMode, RavelConfig, ReaderConfig, ReaderFont, ReaderTheme,
-    SidebarPosition, SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig, WorkspacesConfig,
-    DEFAULT_VIM_HINT_CHARS,
+    RulesConfig, SidebarPosition, SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig,
+    WorkspacesConfig, DEFAULT_VIM_HINT_CHARS,
 };
 pub use launchers::{
     discover_launchers, discover_launchers_in_dirs, launcher_adapter_snippet,

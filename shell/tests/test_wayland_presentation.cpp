@@ -22,6 +22,7 @@
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "lifecycle/TabMemorySampler.h"
+#include "rules/RulesManager.h"
 #include "palette/PaletteProvider.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
@@ -841,6 +842,9 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "VimHintController", Ravel::VimHintController::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BrowserImportService", Ravel::BrowserImportService::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ReaderText", Ravel::ReaderText::instance());
+        // RAV-48 step 5: no rules files are read in this test (no profile).
+        Ravel::RulesManager::instance()->configure({ false, QString(), QString() });
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RulesManager", Ravel::RulesManager::instance());
         QTemporaryDir cleanImportSandbox;
         Ravel::ImportEnv cleanImportEnv;
         cleanImportEnv.home = cleanImportSandbox.filePath(QStringLiteral("home"));
@@ -954,6 +958,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsResetFooter",
                  "SettingsSearchResults",
                  "SettingsRow",
+                 "SettingsRules",
                  "SettingsSaveStatus",
                  "SettingsSegmented",
                  "SettingsShortcuts",

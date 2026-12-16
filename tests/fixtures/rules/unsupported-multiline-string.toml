@@ -1,0 +1,4 @@
+[[rule]]
+name = """Many
+lines"""
+host = "example.com"

@@ -1,0 +1,80 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "bad-match-values.toml",
+      "ok": true,
+      "rules": 1,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "bad-match-values.toml",
+      "line": 3,
+      "message": "url \"https://[bad\" isn't a valid pattern. Rule \"Docs\" skipped.",
+      "severity": "error"
+    },
+    {
+      "file": "bad-match-values.toml",
+      "line": 8,
+      "message": "host \"https://slack.com/client\" isn't a host name. Use url for full addresses, or write just the host, like \"slack.com\". Rule \"Full address in host\" skipped.",
+      "severity": "error"
+    },
+    {
+      "file": "bad-match-values.toml",
+      "line": 13,
+      "message": "kind \"essentials\" isn't a tab kind. Use essential, pinned or today. Rule \"Kinds\" skipped. Did you mean \"essential\"?",
+      "severity": "error"
+    },
+    {
+      "file": "bad-match-values.toml",
+      "line": 18,
+      "message": "host must be text or a list of text. Rule \"Numbers\" skipped.",
+      "severity": "error"
+    },
+    {
+      "file": "bad-match-values.toml",
+      "line": 23,
+      "message": "folder is an empty list. Rule \"Empty\" skipped.",
+      "severity": "error"
+    },
+    {
+      "file": "bad-match-values.toml",
+      "line": 28,
+      "message": "space can't be empty. Rule \"Space with blank\" skipped.",
+      "severity": "error"
+    },
+    {
+      "file": "bad-match-values.toml",
+      "line": 34,
+      "message": "download \"p d f\" isn't a file extension or type, like \"pdf\" or \"application/epub+zip\". Rule \"Bad download\" skipped.",
+      "severity": "error"
+    },
+    {
+      "file": "bad-match-values.toml",
+      "line": 37,
+      "message": "Rule \"Matches everything\" matches every tab; add host, url, folder, space or kind, or write host = \"*\" if you mean everything. Skipped.",
+      "severity": "error"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "bad-match-values.toml",
+      "index": 9,
+      "label": "Rule 9",
+      "later": [],
+      "line": 41,
+      "match": {
+        "host": [
+          "ok.example"
+        ]
+      },
+      "name": null,
+      "never_applies": []
+    }
+  ]
+}

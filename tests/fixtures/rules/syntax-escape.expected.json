@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 13,
+        "line": 2,
+        "message": "\"\\q\" isn't a valid escape"
+      },
+      "file": "syntax-escape.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

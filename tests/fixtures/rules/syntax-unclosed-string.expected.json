@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 8,
+        "line": 2,
+        "message": "this text isn't closed; add a \" before the end of the line"
+      },
+      "file": "syntax-unclosed-string.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

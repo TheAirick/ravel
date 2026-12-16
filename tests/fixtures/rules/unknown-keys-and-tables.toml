@@ -1,0 +1,22 @@
+verison = 1
+sleep = "doze"
+
+[rules]
+enabled = false
+
+[rule]
+host = "ignored.example"
+
+[[rules]]
+host = "ignored.example"
+
+[[rule]]
+name = "Chat apps"
+hots = "chat.example"
+host = "chat.example"
+Sleep = "doze"
+sleep = "doze"
+colour = "red"
+
+[general]
+anything = "goes here"

@@ -1,0 +1,1238 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "problem-cap.toml",
+      "ok": true,
+      "rules": 1,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "problem-cap.toml",
+      "line": 5,
+      "message": "unknown key \"extra_0\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 6,
+      "message": "unknown key \"extra_1\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 7,
+      "message": "unknown key \"extra_2\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 8,
+      "message": "unknown key \"extra_3\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 9,
+      "message": "unknown key \"extra_4\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 10,
+      "message": "unknown key \"extra_5\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 11,
+      "message": "unknown key \"extra_6\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 12,
+      "message": "unknown key \"extra_7\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 13,
+      "message": "unknown key \"extra_8\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 14,
+      "message": "unknown key \"extra_9\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 15,
+      "message": "unknown key \"extra_10\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 16,
+      "message": "unknown key \"extra_11\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 17,
+      "message": "unknown key \"extra_12\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 18,
+      "message": "unknown key \"extra_13\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 19,
+      "message": "unknown key \"extra_14\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 20,
+      "message": "unknown key \"extra_15\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 21,
+      "message": "unknown key \"extra_16\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 22,
+      "message": "unknown key \"extra_17\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 23,
+      "message": "unknown key \"extra_18\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 24,
+      "message": "unknown key \"extra_19\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 25,
+      "message": "unknown key \"extra_20\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 26,
+      "message": "unknown key \"extra_21\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 27,
+      "message": "unknown key \"extra_22\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 28,
+      "message": "unknown key \"extra_23\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 29,
+      "message": "unknown key \"extra_24\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 30,
+      "message": "unknown key \"extra_25\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 31,
+      "message": "unknown key \"extra_26\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 32,
+      "message": "unknown key \"extra_27\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 33,
+      "message": "unknown key \"extra_28\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 34,
+      "message": "unknown key \"extra_29\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 35,
+      "message": "unknown key \"extra_30\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 36,
+      "message": "unknown key \"extra_31\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 37,
+      "message": "unknown key \"extra_32\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 38,
+      "message": "unknown key \"extra_33\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 39,
+      "message": "unknown key \"extra_34\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 40,
+      "message": "unknown key \"extra_35\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 41,
+      "message": "unknown key \"extra_36\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 42,
+      "message": "unknown key \"extra_37\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 43,
+      "message": "unknown key \"extra_38\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 44,
+      "message": "unknown key \"extra_39\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 45,
+      "message": "unknown key \"extra_40\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 46,
+      "message": "unknown key \"extra_41\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 47,
+      "message": "unknown key \"extra_42\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 48,
+      "message": "unknown key \"extra_43\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 49,
+      "message": "unknown key \"extra_44\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 50,
+      "message": "unknown key \"extra_45\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 51,
+      "message": "unknown key \"extra_46\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 52,
+      "message": "unknown key \"extra_47\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 53,
+      "message": "unknown key \"extra_48\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 54,
+      "message": "unknown key \"extra_49\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 55,
+      "message": "unknown key \"extra_50\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 56,
+      "message": "unknown key \"extra_51\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 57,
+      "message": "unknown key \"extra_52\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 58,
+      "message": "unknown key \"extra_53\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 59,
+      "message": "unknown key \"extra_54\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 60,
+      "message": "unknown key \"extra_55\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 61,
+      "message": "unknown key \"extra_56\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 62,
+      "message": "unknown key \"extra_57\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 63,
+      "message": "unknown key \"extra_58\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 64,
+      "message": "unknown key \"extra_59\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 65,
+      "message": "unknown key \"extra_60\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 66,
+      "message": "unknown key \"extra_61\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 67,
+      "message": "unknown key \"extra_62\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 68,
+      "message": "unknown key \"extra_63\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 69,
+      "message": "unknown key \"extra_64\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 70,
+      "message": "unknown key \"extra_65\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 71,
+      "message": "unknown key \"extra_66\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 72,
+      "message": "unknown key \"extra_67\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 73,
+      "message": "unknown key \"extra_68\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 74,
+      "message": "unknown key \"extra_69\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 75,
+      "message": "unknown key \"extra_70\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 76,
+      "message": "unknown key \"extra_71\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 77,
+      "message": "unknown key \"extra_72\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 78,
+      "message": "unknown key \"extra_73\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 79,
+      "message": "unknown key \"extra_74\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 80,
+      "message": "unknown key \"extra_75\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 81,
+      "message": "unknown key \"extra_76\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 82,
+      "message": "unknown key \"extra_77\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 83,
+      "message": "unknown key \"extra_78\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 84,
+      "message": "unknown key \"extra_79\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 85,
+      "message": "unknown key \"extra_80\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 86,
+      "message": "unknown key \"extra_81\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 87,
+      "message": "unknown key \"extra_82\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 88,
+      "message": "unknown key \"extra_83\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 89,
+      "message": "unknown key \"extra_84\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 90,
+      "message": "unknown key \"extra_85\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 91,
+      "message": "unknown key \"extra_86\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 92,
+      "message": "unknown key \"extra_87\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 93,
+      "message": "unknown key \"extra_88\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 94,
+      "message": "unknown key \"extra_89\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 95,
+      "message": "unknown key \"extra_90\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 96,
+      "message": "unknown key \"extra_91\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 97,
+      "message": "unknown key \"extra_92\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 98,
+      "message": "unknown key \"extra_93\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 99,
+      "message": "unknown key \"extra_94\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 100,
+      "message": "unknown key \"extra_95\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 101,
+      "message": "unknown key \"extra_96\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 102,
+      "message": "unknown key \"extra_97\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 103,
+      "message": "unknown key \"extra_98\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 104,
+      "message": "unknown key \"extra_99\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 105,
+      "message": "unknown key \"extra_100\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 106,
+      "message": "unknown key \"extra_101\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 107,
+      "message": "unknown key \"extra_102\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 108,
+      "message": "unknown key \"extra_103\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 109,
+      "message": "unknown key \"extra_104\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 110,
+      "message": "unknown key \"extra_105\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 111,
+      "message": "unknown key \"extra_106\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 112,
+      "message": "unknown key \"extra_107\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 113,
+      "message": "unknown key \"extra_108\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 114,
+      "message": "unknown key \"extra_109\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 115,
+      "message": "unknown key \"extra_110\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 116,
+      "message": "unknown key \"extra_111\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 117,
+      "message": "unknown key \"extra_112\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 118,
+      "message": "unknown key \"extra_113\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 119,
+      "message": "unknown key \"extra_114\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 120,
+      "message": "unknown key \"extra_115\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 121,
+      "message": "unknown key \"extra_116\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 122,
+      "message": "unknown key \"extra_117\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 123,
+      "message": "unknown key \"extra_118\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 124,
+      "message": "unknown key \"extra_119\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 125,
+      "message": "unknown key \"extra_120\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 126,
+      "message": "unknown key \"extra_121\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 127,
+      "message": "unknown key \"extra_122\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 128,
+      "message": "unknown key \"extra_123\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 129,
+      "message": "unknown key \"extra_124\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 130,
+      "message": "unknown key \"extra_125\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 131,
+      "message": "unknown key \"extra_126\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 132,
+      "message": "unknown key \"extra_127\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 133,
+      "message": "unknown key \"extra_128\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 134,
+      "message": "unknown key \"extra_129\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 135,
+      "message": "unknown key \"extra_130\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 136,
+      "message": "unknown key \"extra_131\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 137,
+      "message": "unknown key \"extra_132\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 138,
+      "message": "unknown key \"extra_133\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 139,
+      "message": "unknown key \"extra_134\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 140,
+      "message": "unknown key \"extra_135\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 141,
+      "message": "unknown key \"extra_136\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 142,
+      "message": "unknown key \"extra_137\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 143,
+      "message": "unknown key \"extra_138\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 144,
+      "message": "unknown key \"extra_139\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 145,
+      "message": "unknown key \"extra_140\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 146,
+      "message": "unknown key \"extra_141\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 147,
+      "message": "unknown key \"extra_142\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 148,
+      "message": "unknown key \"extra_143\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 149,
+      "message": "unknown key \"extra_144\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 150,
+      "message": "unknown key \"extra_145\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 151,
+      "message": "unknown key \"extra_146\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 152,
+      "message": "unknown key \"extra_147\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 153,
+      "message": "unknown key \"extra_148\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 154,
+      "message": "unknown key \"extra_149\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 155,
+      "message": "unknown key \"extra_150\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 156,
+      "message": "unknown key \"extra_151\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 157,
+      "message": "unknown key \"extra_152\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 158,
+      "message": "unknown key \"extra_153\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 159,
+      "message": "unknown key \"extra_154\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 160,
+      "message": "unknown key \"extra_155\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 161,
+      "message": "unknown key \"extra_156\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 162,
+      "message": "unknown key \"extra_157\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 163,
+      "message": "unknown key \"extra_158\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 164,
+      "message": "unknown key \"extra_159\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 165,
+      "message": "unknown key \"extra_160\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 166,
+      "message": "unknown key \"extra_161\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 167,
+      "message": "unknown key \"extra_162\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 168,
+      "message": "unknown key \"extra_163\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 169,
+      "message": "unknown key \"extra_164\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 170,
+      "message": "unknown key \"extra_165\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 171,
+      "message": "unknown key \"extra_166\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 172,
+      "message": "unknown key \"extra_167\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 173,
+      "message": "unknown key \"extra_168\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 174,
+      "message": "unknown key \"extra_169\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 175,
+      "message": "unknown key \"extra_170\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 176,
+      "message": "unknown key \"extra_171\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 177,
+      "message": "unknown key \"extra_172\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 178,
+      "message": "unknown key \"extra_173\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 179,
+      "message": "unknown key \"extra_174\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 180,
+      "message": "unknown key \"extra_175\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 181,
+      "message": "unknown key \"extra_176\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 182,
+      "message": "unknown key \"extra_177\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 183,
+      "message": "unknown key \"extra_178\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 184,
+      "message": "unknown key \"extra_179\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 185,
+      "message": "unknown key \"extra_180\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 186,
+      "message": "unknown key \"extra_181\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 187,
+      "message": "unknown key \"extra_182\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 188,
+      "message": "unknown key \"extra_183\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 189,
+      "message": "unknown key \"extra_184\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 190,
+      "message": "unknown key \"extra_185\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 191,
+      "message": "unknown key \"extra_186\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 192,
+      "message": "unknown key \"extra_187\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 193,
+      "message": "unknown key \"extra_188\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 194,
+      "message": "unknown key \"extra_189\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 195,
+      "message": "unknown key \"extra_190\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 196,
+      "message": "unknown key \"extra_191\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 197,
+      "message": "unknown key \"extra_192\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 198,
+      "message": "unknown key \"extra_193\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 199,
+      "message": "unknown key \"extra_194\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 200,
+      "message": "unknown key \"extra_195\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 201,
+      "message": "unknown key \"extra_196\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 202,
+      "message": "unknown key \"extra_197\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 203,
+      "message": "unknown key \"extra_198\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 204,
+      "message": "unknown key \"extra_199\" in rule 1, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "problem-cap.toml",
+      "line": 205,
+      "message": "...and 50 more problems in this file.",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "problem-cap.toml",
+      "index": 1,
+      "label": "Rule 1",
+      "later": [],
+      "line": 2,
+      "match": {
+        "host": [
+          "noisy.example"
+        ]
+      },
+      "name": null,
+      "never_applies": []
+    }
+  ]
+}

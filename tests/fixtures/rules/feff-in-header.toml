@@ -1,0 +1,4 @@
+# The table name below starts with an invisible U+FEFF.
+[[﻿rule]]
+host = "x.example"
+sleep = "doze"

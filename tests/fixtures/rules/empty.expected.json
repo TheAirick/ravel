@@ -1,0 +1,13 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "empty.toml",
+      "ok": true,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}
