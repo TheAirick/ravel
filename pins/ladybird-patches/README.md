@@ -5,8 +5,10 @@ non-maintainers (its `CONTRIBUTING.md`), so when an engine bug hurts Ravel users
 fixes it, the fix can live here **for a while**, as a small patch applied on top of the pinned
 source. Each patch drops away by itself once upstream fixes the bug.
 
-Today the queue is empty: the engine is plain upstream Ladybird (plus the NixOS packaging patch in
-`pins/patches/`, which is a distro packaging change, not an engine fix).
+Today the queue holds one patch, `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel
+before it writes a download a page started, naming the view, so a flood of files can be held behind
+one prompt). Besides it there is the NixOS packaging patch in `pins/patches/`, which is a distro
+packaging change, not an engine fix.
 
 ## Rules
 
