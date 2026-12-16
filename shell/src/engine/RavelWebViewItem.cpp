@@ -2078,6 +2078,8 @@ void RavelWebViewItem::ensurePageView()
             syncSystemFocus();
         }
         emit loadFinished(serialized);
+        if (m_pageView && m_pageView->crash_overlay_active())
+            scheduleCrashRecoveryRepresent();
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
@@ -2620,6 +2622,31 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
                   << "; showing the crash card\n";
     }
     emit crashStateChanged();
+}
+
+void RavelWebViewItem::scheduleCrashRecoveryRepresent()
+{
+    // Upstream keeps its crash state (and so the card) until the recovering page presents a
+    // frame. After a crash the reload runs in a new renderer that only displays the tab once its
+    // document commits; a frame it painted just before that is dropped, and a page that never
+    // repaints would keep the card up for good. Ask the compositor to present the page's current
+    // frame again (a change to scales-frames-to-fit does that), a few times while the state
+    // lasts. The first present after the reload clears it, as upstream intends.
+    quint64 const serial = ++m_crashRepresentSerial;
+    QPointer<RavelWebViewItem> safeThis(this);
+    for (int const delayMs : { 100, 400, 1200, 3000 }) {
+        QTimer::singleShot(delayMs, this, [safeThis, serial, delayMs]() {
+            if (!safeThis || safeThis->m_crashRepresentSerial != serial || !safeThis->m_pageView
+                || !safeThis->m_pageView->crash_overlay_active() || safeThis->m_isLoading)
+                return;
+            if (debug_graphics_enabled())
+                std::cerr << "ravel-shell: tab " << safeThis->m_tabId << ": crash state still up " << delayMs
+                          << " ms after the reload finished; asking for the current frame again\n";
+            bool const scales = safeThis->m_pageView->scales_frames_to_fit();
+            safeThis->m_pageView->set_scales_frames_to_fit(!scales);
+            safeThis->m_pageView->set_scales_frames_to_fit(scales);
+        });
+    }
 }
 
 void RavelWebViewItem::clearCrashAndHangState()

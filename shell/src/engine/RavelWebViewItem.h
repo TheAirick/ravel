@@ -650,6 +650,7 @@ private:
     QTimer m_jsEvalTimeoutTimer;
     void syncCrashStateFromPageView(bool active);
     void clearCrashAndHangState();
+    void scheduleCrashRecoveryRepresent();
     bool shouldProbeForHang() const;
     void hangProbeTick();
     void resetHangProbe();
@@ -661,6 +662,7 @@ private:
     bool m_unresponsive { false };
     bool m_reloadWhenCrashStateShows { false };
     quint64 m_reloadKillSerial = 0;
+    quint64 m_crashRepresentSerial = 0;
     QTimer m_hangProbeTimer;
     QElapsedTimer m_hangClock;
     quint64 m_nextHangPingId { 1 };

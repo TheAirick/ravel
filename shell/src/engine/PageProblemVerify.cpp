@@ -400,21 +400,58 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     Harness::pumpMs(150);
 
     // ---- 2. Reload on the card brings the page back in a new renderer ----
-    card = shownCard(window, tab);
-    bool const pressed = card && pressButton(card, QStringLiteral("pageProblemReloadButton"));
-    RavelWebViewItem* back = pressed ? waitForPage(tabs, tab, QStringLiteral("crash-page"), 15000) : nullptr;
-    bool const cardGone = back && Harness::pumpUntil([&]() { return !shownCard(window, tab) && !back->crashed(); }, 3000);
-    RavelWebViewItem* const nowView = tabs->webViewForTab(tab);
-    h.step(QStringLiteral("4.reload-brings-page-back"), pressed && back && cardGone && back->webContentPid() > 1 && back->webContentPid() != pid1,
-        QStringLiteral("pressed=%1 loaded=%2 cardGone=%3 new pid %4 (view: pid %5 crashed=%6 loading=%7 url=%8)")
-            .arg(pressed)
-            .arg(back != nullptr)
-            .arg(cardGone)
-            .arg(back ? back->webContentPid() : 0)
-            .arg(nowView ? nowView->webContentPid() : -1)
-            .arg(nowView && nowView->crashed())
-            .arg(nowView && nowView->isLoading())
-            .arg(nowView ? nowView->url() : QString()));
+    // Repeated kReloadRounds times (crash, card, Reload, page back): a race between the reload and
+    // the replacement renderer showed up only in some runs, mostly on the GPU path.
+    constexpr int kReloadRounds = 20;
+    int reloadPasses = 0;
+    QString firstReloadFailure;
+    pid_t lastPid = pid1;
+    for (int round = 0; round < kReloadRounds; ++round) {
+        QElapsedTimer roundClock;
+        roundClock.start();
+        bool crashedAgain = true;
+        if (round > 0) {
+            // Crash the page again; round 0 reuses the crash from step 2.
+            RavelWebViewItem* live = tabs->webViewForTab(tab);
+            pid_t const livePid = live ? static_cast<pid_t>(live->webContentPid()) : 0;
+            crashedAgain = livePid > 1 && ::kill(livePid, SIGKILL) == 0
+                && Harness::pumpUntil([&]() {
+                       RavelWebViewItem* v = tabs->webViewForTab(tab);
+                       return v && v->crashed() && shownCard(window, tab) != nullptr;
+                   }, 10000);
+            lastPid = livePid;
+        }
+        card = shownCard(window, tab);
+        bool const pressed = crashedAgain && card && pressButton(card, QStringLiteral("pageProblemReloadButton"));
+        RavelWebViewItem* back = pressed ? waitForPage(tabs, tab, QStringLiteral("crash-page"), 15000) : nullptr;
+        bool const cardGone = back && Harness::pumpUntil([&]() { return !shownCard(window, tab) && !back->crashed(); }, 3000);
+        bool const ok = pressed && back && cardGone && back->webContentPid() > 1 && back->webContentPid() != lastPid;
+        if (ok) {
+            ++reloadPasses;
+            continue;
+        }
+        if (firstReloadFailure.isEmpty()) {
+            RavelWebViewItem* const nowView = tabs->webViewForTab(tab);
+            firstReloadFailure = QStringLiteral("round %1 after %2 ms: crashed=%3 pressed=%4 loaded=%5 cardGone=%6 "
+                                                "(view: pid %7 crashed=%8 loading=%9 url=%10)")
+                                     .arg(round)
+                                     .arg(roundClock.elapsed())
+                                     .arg(crashedAgain)
+                                     .arg(pressed)
+                                     .arg(back != nullptr)
+                                     .arg(cardGone)
+                                     .arg(nowView ? nowView->webContentPid() : -1)
+                                     .arg(nowView && nowView->crashed())
+                                     .arg(nowView && nowView->isLoading())
+                                     .arg(nowView ? nowView->url() : QString());
+        }
+        // Leave the tab usable for the next round and the steps after this one.
+        if (RavelWebViewItem* v = tabs->webViewForTab(tab))
+            v->reload();
+        waitForPage(tabs, tab, QStringLiteral("crash-page"), 15000);
+    }
+    h.step(QStringLiteral("4.reload-brings-page-back"), reloadPasses == kReloadRounds,
+        QStringLiteral("%1/%2 rounds%3").arg(reloadPasses).arg(kReloadRounds).arg(firstReloadFailure.isEmpty() ? QString() : QStringLiteral("; first failure: ") + firstReloadFailure));
 
     // ---- 3. A page stuck in while (true) {} shows the notice within the threshold ----
     int const hangTab = tabs->createTab(base + QStringLiteral("/hang-page"), true, -1, true);
