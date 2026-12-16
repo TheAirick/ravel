@@ -1,7 +1,9 @@
 # Upstream draft: deeply nested elements crash the renderer (RAV-57 C2)
 
-**Do not post this.** Bird decides whether and when to post it. The issue below follows Ladybird's
-`bug_report.yml` fields (`.github/ISSUE_TEMPLATE/bug_report.yml`).
+**Posted as [#18751](https://github.com/LadybirdBrowser/ladybird/issues/18751) on 2026-12-16.** The
+issue below follows Ladybird's `bug_report.yml` fields (`.github/ISSUE_TEMPLATE/bug_report.yml`). The
+nightly's smoke tracks it with the `known-upstream-innertext-60000` sentinel, which reports the crash
+as `KNOWN-BUG` and turns `PASS` once upstream fixes it.
 
 ## Status (2026-12-16)
 
@@ -9,7 +11,7 @@
   `4cf925a8d40b` (master of 2026-12-16, the pin the RAV-59 nightly moves to) every deep page that
   crashed on `518646bc0c14` loads. See "The layout crash" below for the record.
 - **Checking the fix turned up a second crash that is still on master: `innerText` on a deep DOM.**
-  That is the issue below, ready to post. Rechecked against master at 15 commits past `4cf925a8d40b`
+  That is the issue below, posted as #18751. Rechecked against master at 15 commits past `4cf925a8d40b`
   (`git log` of 2026-12-16): no commit touches `inner_text.rs` or nesting depth.
 - No Ravel patch (`pins/ladybird-patches/0001`): the layout crash goes away with the bump itself,
   and the `innerText` crash needs a page script to build more than 50,000 levels, which no real

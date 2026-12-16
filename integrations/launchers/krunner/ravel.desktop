@@ -1,0 +1,17 @@
+# Ravel launcher recipe (krunner). Installed by: ravel launchers connect krunner
+[Desktop Entry]
+Type=Service
+Name=Ravel
+Comment=Search and switch Ravel tabs, Spaces and actions
+Icon=ravel
+X-KDE-ServiceTypes=Plasma/Runner
+X-KDE-PluginInfo-Name=ravel
+X-KDE-PluginInfo-Author=Ravel
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-License=BSD-2-Clause
+X-KDE-PluginInfo-EnabledByDefault=true
+X-Plasma-API=DBus
+X-Plasma-API-Minimum-Version=2.0
+X-Plasma-DBusRunner-Service=org.ravelbrowser.krunner
+X-Plasma-DBusRunner-Path=/ravel
+X-Plasma-Runner-Min-Letter-Count=2

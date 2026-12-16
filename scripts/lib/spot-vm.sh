@@ -12,6 +12,9 @@
 #   spot_vm_provision                                    Nix (flakes, on PATH), user D-Bus session,
 #                                                        8 GB zram swap
 #   spot_vm_down                                         delete, check leftovers, set SPOT_MINUTES
+#                                                        (empty when no VM was ever created)
+#   spot_vm_cost MACHINE MINUTES DISK_GB                 estimated cost in dollars, e.g. 0.42
+#   spot_duration_minutes DURATION                       135m / 2h / 2h15m -> minutes
 #
 # Project: RAVEL_SPOT_PROJECT, else the cloud builder's (scripts/lib/cloud-vm.sh). Zones tried in
 # order: RAVEL_SPOT_ZONES (default "us-west1-b us-west1-a us-west1-c").
@@ -34,7 +37,7 @@ spot_g() {
 
 # shellcheck disable=SC2034 # SPOT_MACHINE is for the caller
 spot_vm_up() {
-  local label=$1 machines=$2 duration=$3 disk=$4 user=builder machine zone ip ok
+  local label=$1 machines=$2 duration=$3 disk=$4 user=builder machine zone ip ok started
   SPOT_LABEL=$label
   SPOT_NAME="$label-$(date +%Y%m%d-%H%M%S)-$$"
   ssh-keygen -q -t ed25519 -N '' -C "$user" -f "$SPOT_KEYDIR/id" || return 70
@@ -44,18 +47,21 @@ spot_vm_up() {
   for zone in $SPOT_ZONES; do
     echo "spot-vm: creating $SPOT_NAME ($machine, Spot, max $duration, deleted on stop) in $zone" >&2
     SPOT_ZONE=$zone
-    SPOT_CREATED=$(date +%s)
+    started=$(date +%s)
     if spot_g compute instances create "$SPOT_NAME" --zone="$zone" --machine-type="$machine" \
         --provisioning-model=SPOT --instance-termination-action=DELETE --max-run-duration="$duration" \
         --labels="$label=1" --image-family=debian-12 --image-project=debian-cloud \
         --boot-disk-size="${disk}GB" --boot-disk-type=pd-balanced \
         --metadata="enable-oslogin=FALSE,ssh-keys=$user:$(cat "$SPOT_KEY.pub")" >/dev/null 2>"$SPOT_KEYDIR/create.err"; then
       SPOT_MACHINE=$machine
+      # Only a VM that exists has run time (and a cost); a failed create has neither.
+      SPOT_CREATED=$started
       break 2
     fi
     # The cause (a quota, no Spot capacity) is the first error line, not the last.
     grep -m2 -i -E "quota|exceeded|error|unavailable" "$SPOT_KEYDIR/create.err" | sed 's/^/spot-vm:   /' >&2
-    # A failed create may still have left an instance behind; spot_vm_down deletes by label.
+    # A failed create may still have left an instance behind: delete it by name here (spot_vm_down
+    # only deletes the VM that was created, and then lists anything left with the label).
     spot_g compute instances delete "$SPOT_NAME" --zone="$zone" >/dev/null 2>&1
     SPOT_ZONE=""
   done
@@ -112,6 +118,7 @@ spot_copy_to() {
 # shellcheck disable=SC2034 # SPOT_MINUTES and SPOT_LEFTOVERS are for the caller
 spot_vm_down() {
   local left
+  SPOT_MINUTES=""
   if [ -n "${SPOT_CREATED:-}" ]; then
     SPOT_MINUTES=$(( ($(date +%s) - SPOT_CREATED + 59) / 60 ))
     if [ -n "${SPOT_ZONE:-}" ]; then
@@ -119,6 +126,10 @@ spot_vm_down() {
       spot_g compute instances delete "$SPOT_NAME" --zone="$SPOT_ZONE" >/dev/null 2>&1 \
         || spot_g compute instances delete "$SPOT_NAME" --zone="$SPOT_ZONE" >/dev/null 2>&1
     fi
+    SPOT_CREATED=""
+  fi
+  # Even when no create succeeded: a failed one can leave an instance behind.
+  if [ -n "${SPOT_LABEL:-}" ]; then
     left=$(spot_g compute instances list --filter="labels.$SPOT_LABEL=1" --format='value(name,zone.basename(),status)' 2>/dev/null)
     if [ -n "$left" ]; then
       echo "spot-vm: WARNING: instances labelled $SPOT_LABEL=1 still exist:" >&2
@@ -128,9 +139,36 @@ spot_vm_down() {
       echo "spot-vm: no instance labelled $SPOT_LABEL=1 is left" >&2
       SPOT_LEFTOVERS=""
     fi
-    SPOT_CREATED=""
+    SPOT_LABEL=""
   fi
   [ -n "${SPOT_KEYDIR:-}" ] && rm -rf "$SPOT_KEYDIR"
   SPOT_KEYDIR=""
   return 0
+}
+
+# spot_duration_minutes DURATION: GCP --max-run-duration style (135m, 2h, 2h15m, 90s) -> whole minutes.
+spot_duration_minutes() {
+  python3 - "$1" <<'PY'
+import re, sys
+m = re.fullmatch(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", sys.argv[1])
+if not m or not any(m.groups()):
+    sys.exit(2)
+d, h, mi, s = (int(x or 0) for x in m.groups())
+print((d * 86400 + h * 3600 + mi * 60 + s + 59) // 60)
+PY
+}
+
+# spot_vm_cost MACHINE MINUTES DISK_GB: estimated cost of a Spot VM, from list prices.
+spot_vm_cost() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+# GCP list Spot prices, us-west1, December 2026 (per vCPU-hour, per GiB-hour); balanced PD per GB-month.
+rates = {"t2d": (0.0165, 0.002212), "n2d": (0.01452, 0.001946)}
+shapes = {"standard": 4, "highcpu": 1, "highmem": 8}
+machine, minutes, disk = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+family, shape, cpus = machine.split("-")
+cpu, ram = rates.get(family, rates["t2d"])
+per_hour = int(cpus) * cpu + int(cpus) * shapes.get(shape, 4) * ram + disk * 0.10 / 730
+print(f"{per_hour * minutes / 60:.2f}")
+PY
 }

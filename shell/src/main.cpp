@@ -22,7 +22,6 @@
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
-#include "engine/EngineCompat.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/EmbeddedMetadata.h"
 #include "engine/GlassBridge.h"
@@ -2208,10 +2207,8 @@ int main(int argc, char* argv[])
                 }, Qt::QueuedConnection);
             }
         };
-        if (!qtDmaBufEnabled && !waylandDmaBufSupported) {
-            // Off Wayland / offscreen / missing protocols: ask Compositor for CPU-shared backing stores.
-            Ravel::EngineCompat::notifyGpuPresentationUnavailable(*webApp);
-        }
+        // Off Wayland / offscreen / missing protocols, each view asks the Compositor for CPU-shared
+        // backing stores itself (RavelWebViewItem: set_presents_from_cpu_memory).
 
         // Ensure SIGTERM / SIGINT unwind cleanly through Qt and Ladybird ProcessManager
         // so zero WebContent/RequestServer/Compositor helper processes are orphaned.
