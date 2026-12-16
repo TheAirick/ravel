@@ -903,19 +903,40 @@ reviewed by someone else.
   row springs back at once; the drag then carries that tab. Dropping it (reorder, stack, split, into
   a folder, to Essentials, to another Space) works as before, and the active tab is the dragged one,
   never a stale one.
-- **Releasing outside** a row or tile only cancels the visual press; a tab already opened on the
-  press stays open, and a release-time action (active stack's picker, modifier click) is cancelled.
+- **Releasing outside** a row, tile or split pane only cancels the visual press; a tab already
+  opened on the press stays open, and a release-time action (active stack's picker, modifier click,
+  a split pane) is cancelled.
+- **The page's focus waits for the release.** Opening a tab from the sidebar also focuses the page,
+  and in the hover sidebar that dismisses the card. Doing that on the press would hide the card
+  under the pointer and cancel any drag, so a tab opened on the press asks for the page's focus on
+  a release that didn't become a drag (`focusPageRequested`). `ChromeHost.dismissSidebarPeek` also refuses
+  while a left press is held on the sidebar (a passive `PointHandler`, `sidebarPointerHeld`) or a
+  drag is running; a dismissal asked for under a held press runs on its release (not if it became a
+  drag). After a drag ends, the card leaves only if the pointer is no longer over it.
 - **Popover anchors.** `StackPopover` anchors to the unscaled geometry of the row or tile it opens
   from, so a press never moves it.
 - **Checks.** `--verify-motion` adds `pill-glide` (mockup 01's timeline), `pill-glide-move` and
-  `row-press` (mockup 02's timeline) with curve checks (pill y and offset on emil 165 ms, pill
-  opacity on 120 ms, row/tile/pill scale on the press and release springs at all three Bounce
-  levels), "opens on press", "lands on the row", pressed fill, Reduced/Off behaviour, the pointer
-  rules above, and the 2 ms budget with the default session and 200 tabs. The row scenarios use a
-  fixture of real `data:` pages; the sidebar and toast scenarios switch back to the session's own
-  tab first, so their budgets measure what batch 1a measured. (With a fixture page left active, the
-  dock budget at 200 tabs showed a single ~5 ms frame: the docked canvas resizes the live page on
-  every frame. That is web view cost, not motion, and worth a look when batch 3 touches the canvas.)
+  `row-press` (mockup 02's timeline):
+  - curve checks: pill y on emil 165 ms, pill opacity on 120 ms, and row/tile/pill scale on the
+    press and release springs at all three Bounce levels. Scale is measured in % of the press
+    travel (2 % limit), not px: a row moves ~2 px, too little to tell the levels apart, while their
+    release shapes differ by 7–17 %. To prove it, every level's traced release is also held to the
+    other two levels' curves and must be rejected (e.g. Bounce Subtle expected, None's spring played);
+  - `pill-glide-move` has no curve check of its own (the pill's offset is `glideK × ΔY` by
+    construction); it proves the relative glide with "rows move during the glide" plus "pill lands
+    on the active row";
+  - "opens on press", "lands on the row", pressed fill, Reduced/Off, and the pointer rules: the real
+    Animator lands, release outside, a press that becomes a drag, Ctrl press on release, middle and
+    right presses, the close button, inactive/active pinned and Essential stacks (picker on release,
+    second click closes it), split panes on release, Space organizer rows on release, the pill
+    snapping on a Space switch, and the hover sidebar (a press keeps the card, a press-and-drag
+    completes the reorder with the card up, a plain click dismisses it on the release);
+  - the 2 ms budget with the default session and 200 tabs.
+  The row scenarios use a fixture of real `data:` pages (the harness waits for their titles); the
+  sidebar and toast scenarios switch back to the session's own tab first, so their budgets measure
+  what batch 1a measured. (With a fixture page left active, the dock budget at 200 tabs showed a
+  single ~5 ms frame: the docked canvas resizes the live page on every frame. That is web view cost,
+  not motion, and worth a look when batch 3 touches the canvas.)
   Clips: `rav-53/built/01-*` and `02-*`, side by side with mockups 01 and 02.
 
 ### Batch 2: lists that move (items 5, 6, 8, 12, 14)

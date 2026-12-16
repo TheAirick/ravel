@@ -19,10 +19,11 @@ run gives the same frames. Bounce = Subtle, motion = Full, window 1280 × 800.
 
 There is no toast mockup in `../clips`, so the toast clip has nothing to sit beside.
 
-The built row clips use the harness's row fixture: mockup 01's six tab titles as `data:` pages
-plus one Essential ("Mail"), under the session's own first tab ("Ravel — Start"), so the rows sit
-one row lower than in the mockups and the pages are plain titles. Mockup 02 has four rows; the
-built clip presses the third and second fixture rows on its timeline.
+The built row clips use the harness's row fixture: six `data:` pages titled with mockup 01's tab
+names, plus one Essential ("Mail"), under the session's own tab (its start page, "Ravel — Start"),
+so the rows sit one row lower than in the mockups. The harness waits for the pages to load before
+it records, so the rows show those titles from the first frame. Mockup 02 has four rows; the built
+clip presses the third and second fixture rows on its timeline.
 
 Re-record (frames and `trace.json` stay in the output directory; the curve checks run too):
 
