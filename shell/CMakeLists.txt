@@ -1869,6 +1869,15 @@ endif()
 target_compile_definitions(ravel-actions-tests PRIVATE
     "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
 )
+# RAV-58: HostEnvironment::openUrl's portal step is tested against a stub portal on a private bus.
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-actions-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+    find_program(RAVEL_TEST_DBUS_DAEMON dbus-daemon)
+    if(RAVEL_TEST_DBUS_DAEMON)
+        target_compile_definitions(ravel-actions-tests PRIVATE "RAVEL_TEST_DBUS_DAEMON=\"${RAVEL_TEST_DBUS_DAEMON}\"")
+    endif()
+endif()
 
 add_test(NAME ravel-actions-tests COMMAND ravel-actions-tests)
 

@@ -551,6 +551,8 @@ EOF
 
           ravelTests = ravelShell.overrideAttrs (prev: {
             pname = "ravel-tests";
+            # RAV-58: ravel-actions-tests runs a private dbus-daemon for its stub desktop portal.
+            nativeBuildInputs = prev.nativeBuildInputs ++ [ pkgs.dbus ];
             postPatch = (prev.postPatch or "") + ''
               substituteInPlace CMakeLists.txt \
                 --replace-fail 'RAVEL_SHELL_SOURCE_DIR=\"''${CMAKE_CURRENT_SOURCE_DIR}\"' \

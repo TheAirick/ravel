@@ -21,6 +21,15 @@
 #include <QString>
 #include <QUrl>
 
+#if defined(RAVEL_HAS_QT_DBUS)
+#    include <QDBusConnection>
+#    include <QDBusMessage>
+#    include <QDBusUnixFileDescriptor>
+#    include <QFile>
+#    include <QVariantMap>
+#    include <fcntl.h>
+#endif
+
 #include <unistd.h>
 #include <vector>
 
@@ -137,16 +146,72 @@ inline bool startDetached(QString const& program, QStringList const& args, QStri
     return proc.startDetached();
 }
 
-// QDesktopServices::openUrl, except that when Ravel changed its environment the URL goes through
-// xdg-open with the host environment (Qt's own launcher would pass Ravel's on).
+// Ravel's environment is the user's own: Qt's launcher (the portal inside Flatpak/Snap, else
+// xdg-open, else a browser it starts itself). Only openUrl() calls this, and only then.
+// Counts its calls so the tests can check openUrl() never reaches it while Ravel's variables are
+// set (headless, Qt's offscreen platform has no launcher, so a browser stub can't show it).
+inline int& qtLauncherCallsForTesting()
+{
+    static int calls = 0;
+    return calls;
+}
+
+inline bool openUrlUnchanged(QUrl const& url)
+{
+    ++qtLauncherCallsForTesting();
+    return QDesktopServices::openUrl(url);
+}
+
+// xdg-desktop-portal's OpenURI over D-Bus: the portal service opens the URL or file, so nothing
+// Ravel starts inherits its environment. Local files go through OpenFile with a file descriptor
+// (OpenURI refuses file: URLs). False when there is no session bus, no portal, or it refused.
+inline bool openUrlThroughPortal(QUrl const& url, int timeoutMs = 3000)
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    QString const service = QStringLiteral("org.freedesktop.portal.Desktop");
+    QString const path = QStringLiteral("/org/freedesktop/portal/desktop");
+    QString const iface = QStringLiteral("org.freedesktop.portal.OpenURI");
+    QDBusMessage call;
+    if (url.isLocalFile()) {
+        int const fd = ::open(QFile::encodeName(url.toLocalFile()).constData(), O_PATH | O_CLOEXEC);
+        if (fd < 0)
+            return false;
+        QDBusUnixFileDescriptor const handle(fd); // dup()s it
+        ::close(fd);
+        call = QDBusMessage::createMethodCall(service, path, iface, QStringLiteral("OpenFile"));
+        call << QString() << QVariant::fromValue(handle) << QVariantMap();
+    } else {
+        call = QDBusMessage::createMethodCall(service, path, iface, QStringLiteral("OpenURI"));
+        call << QString() << url.toString(QUrl::FullyEncoded) << QVariantMap();
+    }
+    QDBusMessage const reply = bus.call(call, QDBus::Block, timeoutMs);
+    return reply.type() == QDBusMessage::ReplyMessage;
+#else
+    Q_UNUSED(url);
+    Q_UNUSED(timeoutMs);
+    return false;
+#endif
+}
+
+// QDesktopServices::openUrl, except when Ravel changed its environment. Qt's launcher would then
+// pass Ravel's variables on, and with no xdg-open it starts firefox or google-chrome itself. So:
+// xdg-open, else `gio open`, both with the host environment; else the desktop portal; else false
+// (the caller says it couldn't open it). Never Qt's launcher.
 inline bool openUrl(QUrl const& url)
 {
-    if (changed()) {
-        QString const xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
-        if (!xdgOpen.isEmpty())
-            return startDetached(xdgOpen, { url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded) });
-    }
-    return QDesktopServices::openUrl(url);
+    if (!changed())
+        return openUrlUnchanged(url);
+    QString const target = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
+    QString const xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
+    if (!xdgOpen.isEmpty() && startDetached(xdgOpen, { target }))
+        return true;
+    QString const gio = QStandardPaths::findExecutable(QStringLiteral("gio"));
+    if (!gio.isEmpty() && startDetached(gio, { QStringLiteral("open"), target }))
+        return true;
+    return openUrlThroughPortal(url);
 }
 
 }

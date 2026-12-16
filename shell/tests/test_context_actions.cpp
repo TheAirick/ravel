@@ -15,6 +15,17 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QRegularExpression>
+#include <QThread>
+#if defined(RAVEL_HAS_QT_DBUS)
+#    include <QDBusConnection>
+#    include <QDBusMessage>
+#    include <QDBusObjectPath>
+#    include <QDBusUnixFileDescriptor>
+#    include <QDBusVirtualObject>
+#    include <QMutex>
+#    include <QProcess>
+#endif
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include <atomic>
@@ -26,6 +37,7 @@
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 using Ravel::ContextAction;
 using Ravel::ContextActionParser;
@@ -1317,6 +1329,191 @@ void testHostProgramsGetHostEnvironment()
         qputenv(it.key().toLatin1().constData(), it.value());
 }
 
+#if defined(RAVEL_HAS_QT_DBUS)
+// A stand-in for xdg-desktop-portal's OpenURI, served from its own thread on a private bus.
+class StubPortal : public QDBusVirtualObject {
+public:
+    QString introspect(QString const&) const override { return {}; }
+    bool handleMessage(QDBusMessage const& message, QDBusConnection const& connection) override
+    {
+        QString what = message.member();
+        QList<QVariant> const args = message.arguments();
+        if (message.member() == QStringLiteral("OpenURI") && args.size() == 3)
+            what += QLatin1Char(' ') + args.at(1).toString();
+        if (message.member() == QStringLiteral("OpenFile") && args.size() == 3) {
+            QDBusUnixFileDescriptor const fd = qvariant_cast<QDBusUnixFileDescriptor>(args.at(1));
+            what += QLatin1Char(' ') + QFile::symLinkTarget(QStringLiteral("/proc/self/fd/%1").arg(fd.fileDescriptor()));
+        }
+        {
+            QMutexLocker lock(&mutex);
+            calls.append(message.interface() + QLatin1Char('.') + what);
+        }
+        connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(QStringLiteral("/org/freedesktop/portal/desktop/request/1/ravel")))));
+        return true;
+    }
+    QStringList takeCalls()
+    {
+        QMutexLocker lock(&mutex);
+        return std::exchange(calls, {});
+    }
+
+private:
+    QMutex mutex;
+    QStringList calls;
+};
+#endif
+
+// RAV-58 review: with Ravel's GL variables set, HostEnvironment::openUrl must never use Qt's own
+// launcher (which, with no xdg-open, starts firefox or google-chrome with Ravel's environment).
+// Each step is tried with a stub: xdg-open, then `gio open`, then the desktop portal, then false.
+void testOpenUrlFallsBackWithoutQtsLauncher()
+{
+    QTemporaryDir tmp;
+    QString const dumps = tmp.filePath(QStringLiteral("dumps"));
+    QDir().mkpath(dumps);
+    QString const envBin = QStandardPaths::findExecutable(QStringLiteral("env"));
+    QString const mvBin = QStandardPaths::findExecutable(QStringLiteral("mv"));
+    expect(!envBin.isEmpty() && !mvBin.isEmpty(), QStringLiteral("openUrl stubs: env and mv found"));
+    // stub(dir, name): a program that writes its arguments, then its environment, to dumps/<name>.
+    auto stub = [&](QString const& dir, QString const& name) {
+        QDir().mkpath(dir);
+        QByteArray const out = QFile::encodeName(dumps + QLatin1Char('/') + name);
+        QByteArray const script = "#!/bin/sh\n{ printf '%s\\0' \"$@\"; printf 'ENV\\0'; '" + QFile::encodeName(envBin) + "' -0; } > '"
+            + out + ".tmp' && '" + QFile::encodeName(mvBin) + "' '" + out + ".tmp' '" + out + "'\n";
+        expect(writeTextFile(dir + QLatin1Char('/') + name, script, true), QStringLiteral("wrote %1 stub").arg(name));
+    };
+    // Qt's generic launcher would start one of these; none may ever run.
+    QStringList const browsers = { QStringLiteral("firefox"), QStringLiteral("google-chrome"), QStringLiteral("mozilla"), QStringLiteral("netscape"), QStringLiteral("opera") };
+    QString const xdgDir = tmp.filePath(QStringLiteral("with-xdg-open"));
+    QString const gioDir = tmp.filePath(QStringLiteral("with-gio"));
+    QString const noneDir = tmp.filePath(QStringLiteral("browsers-only"));
+    stub(xdgDir, QStringLiteral("xdg-open"));
+    stub(gioDir, QStringLiteral("gio"));
+    for (QString const& dir : { xdgDir, gioDir, noneDir })
+        for (QString const& b : browsers)
+            stub(dir, b);
+    auto argsAndEnv = [&](QString const& name, QStringList& args, QMap<QString, QString>& env) {
+        args.clear();
+        env.clear();
+        bool inEnv = false;
+        for (QByteArray const& item : readRawFile(dumps + QLatin1Char('/') + name).split('\0')) {
+            if (!inEnv && item == "ENV") {
+                inEnv = true;
+                continue;
+            }
+            if (!inEnv) {
+                args.append(QString::fromLocal8Bit(item));
+            } else if (qsizetype const eq = item.indexOf('='); eq > 0) {
+                env.insert(QString::fromLocal8Bit(item.left(eq)), QString::fromLocal8Bit(item.mid(eq + 1)));
+            }
+        }
+    };
+    auto noBrowserRan = [&](QString const& how) {
+        expect(HostEnvironment::qtLauncherCallsForTesting() == 0, QStringLiteral("%1: Qt's own launcher (QDesktopServices) was never used").arg(how));
+        ::usleep(300 * 1000);
+        for (QString const& b : browsers)
+            expect(!QFileInfo::exists(dumps + QLatin1Char('/') + b), QStringLiteral("%1: Qt's fallback browser %2 never ran").arg(how, b));
+    };
+
+    QByteArray const oldPath = qgetenv("PATH");
+    bool const hadBus = qEnvironmentVariableIsSet("DBUS_SESSION_BUS_ADDRESS");
+    QByteArray const oldBus = qgetenv("DBUS_SESSION_BUS_ADDRESS");
+    for (QString const& name : kRavelOnlyGlVariables)
+        HostEnvironment::setForRavelOnly(name.toLatin1().constData(), "/nix/store/fake-mesa/" + name.toLatin1());
+    QUrl const web(QStringLiteral("https://example.com/a?b=1"));
+    HostEnvironment::qtLauncherCallsForTesting() = 0;
+    QString const localFile = tmp.filePath(QStringLiteral("open me.txt"));
+    writeTextFile(localFile, "x");
+
+    // 1. xdg-open.
+    qputenv("PATH", QFile::encodeName(xdgDir));
+    expect(HostEnvironment::openUrl(web), QStringLiteral("openUrl step 1: xdg-open started"));
+    expect(waitUntil([&]() { return QFileInfo::exists(dumps + QStringLiteral("/xdg-open")); }), QStringLiteral("openUrl step 1: xdg-open ran"));
+    QStringList args;
+    QMap<QString, QString> env;
+    argsAndEnv(QStringLiteral("xdg-open"), args, env);
+    expect(args == QStringList { web.toString(QUrl::FullyEncoded) }, QStringLiteral("openUrl step 1: xdg-open got the URL (%1)").arg(args.join(QLatin1Char(' '))));
+    expect(!env.contains(QStringLiteral("LIBGL_DRIVERS_PATH")) && !env.contains(QStringLiteral("VK_DRIVER_FILES")),
+        QStringLiteral("openUrl step 1: xdg-open gets the host environment"));
+    noBrowserRan(QStringLiteral("openUrl step 1"));
+
+    // 2. No xdg-open: gio open.
+    qputenv("PATH", QFile::encodeName(gioDir));
+    expect(HostEnvironment::openUrl(QUrl::fromLocalFile(localFile)), QStringLiteral("openUrl step 2: gio started"));
+    expect(waitUntil([&]() { return QFileInfo::exists(dumps + QStringLiteral("/gio")); }), QStringLiteral("openUrl step 2: gio ran"));
+    argsAndEnv(QStringLiteral("gio"), args, env);
+    expect(args == QStringList { QStringLiteral("open"), localFile }, QStringLiteral("openUrl step 2: `gio open <file>` (%1)").arg(args.join(QLatin1Char(' '))));
+    expect(!env.contains(QStringLiteral("LIBGL_DRIVERS_PATH")) && !env.contains(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS")),
+        QStringLiteral("openUrl step 2: gio gets the host environment"));
+    noBrowserRan(QStringLiteral("openUrl step 2"));
+
+    // 3. Neither: the desktop portal over D-Bus (a stub on a private bus).
+    qputenv("PATH", QFile::encodeName(noneDir));
+#if defined(RAVEL_HAS_QT_DBUS)
+    QString daemon = QStandardPaths::findExecutable(QStringLiteral("dbus-daemon"), { QString::fromLocal8Bit(oldPath).split(QLatin1Char(':')) });
+#    if defined(RAVEL_TEST_DBUS_DAEMON)
+    if (daemon.isEmpty())
+        daemon = QString::fromUtf8(RAVEL_TEST_DBUS_DAEMON);
+#    endif
+    expect(!daemon.isEmpty(), QStringLiteral("openUrl step 3: dbus-daemon found for the stub portal"));
+    QString const busSocket = tmp.filePath(QStringLiteral("bus"));
+    QString const config = tmp.filePath(QStringLiteral("bus.conf"));
+    writeTextFile(config, QStringLiteral(
+        "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+        "<busconfig><type>session</type><listen>unix:path=%1</listen><auth>EXTERNAL</auth>"
+        "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n")
+                              .arg(busSocket).toUtf8());
+    QProcess bus;
+    bus.setProgram(daemon);
+    bus.setArguments({ QStringLiteral("--config-file=") + config, QStringLiteral("--nofork"), QStringLiteral("--nopidfile") });
+    bus.start();
+    expect(waitUntil([&]() { return QFileInfo::exists(busSocket); }, 5000), QStringLiteral("openUrl step 3: private bus started"));
+    QByteArray const address = "unix:path=" + QFile::encodeName(busSocket);
+    qputenv("DBUS_SESSION_BUS_ADDRESS", address);
+
+    QThread portalThread;
+    portalThread.start();
+    StubPortal portal;
+    portal.moveToThread(&portalThread);
+    QDBusConnection portalBus = QDBusConnection::connectToBus(QString::fromLatin1(address), QStringLiteral("ravel-stub-portal"));
+    expect(portalBus.isConnected()
+            && portalBus.registerVirtualObject(QStringLiteral("/org/freedesktop/portal/desktop"), &portal)
+            && portalBus.registerService(QStringLiteral("org.freedesktop.portal.Desktop")),
+        QStringLiteral("openUrl step 3: stub portal is on the bus"));
+    expect(QDBusConnection::sessionBus().isConnected(), QStringLiteral("openUrl step 3: Ravel's session bus is the private bus"));
+
+    expect(HostEnvironment::openUrl(web), QStringLiteral("openUrl step 3: the portal opened the web URL"));
+    expect(HostEnvironment::openUrl(QUrl::fromLocalFile(localFile)), QStringLiteral("openUrl step 3: the portal opened the local file"));
+    QStringList const calls = portal.takeCalls();
+    expect(calls == QStringList { QStringLiteral("org.freedesktop.portal.OpenURI.OpenURI ") + web.toString(QUrl::FullyEncoded),
+                         QStringLiteral("org.freedesktop.portal.OpenURI.OpenFile ") + localFile },
+        QStringLiteral("openUrl step 3: OpenURI for the URL, OpenFile with a descriptor of the file (%1)").arg(calls.join(QStringLiteral(" | "))));
+    noBrowserRan(QStringLiteral("openUrl step 3"));
+
+    // 4. No portal either: false, and still no browser.
+    portalBus.unregisterService(QStringLiteral("org.freedesktop.portal.Desktop"));
+    portalBus.unregisterObject(QStringLiteral("/org/freedesktop/portal/desktop"));
+    expect(!HostEnvironment::openUrl(web), QStringLiteral("openUrl step 4: with no xdg-open, gio or portal it returns false"));
+    noBrowserRan(QStringLiteral("openUrl step 4"));
+
+    QDBusConnection::disconnectFromBus(QStringLiteral("ravel-stub-portal"));
+    portalThread.quit();
+    portalThread.wait();
+    bus.kill();
+    bus.waitForFinished(3000);
+#else
+    expect(!HostEnvironment::openUrl(web), QStringLiteral("openUrl step 4 (no Qt D-Bus): with no xdg-open or gio it returns false"));
+    noBrowserRan(QStringLiteral("openUrl step 4"));
+#endif
+
+    HostEnvironment::resetForTesting();
+    qputenv("PATH", oldPath);
+    if (hadBus)
+        qputenv("DBUS_SESSION_BUS_ADDRESS", oldBus);
+    else
+        qunsetenv("DBUS_SESSION_BUS_ADDRESS");
+}
+
 // RAV-58: every way shell/src starts a host program must go through config/HostEnvironment.h, so a new
 // launcher can't quietly pass Ravel's own GL variables on. This lists every process launch in the
 // source; a new one fails here until it uses HostEnvironment (or is a test gate starting ravel-shell
@@ -1419,6 +1616,7 @@ int main(int argc, char** argv)
     testUnixSocketPayloadDelivery();
     testEmbeddedMetadataSanitizationAndTruncation();
     testHostProgramsGetHostEnvironment();
+    testOpenUrlFallsBackWithoutQtsLauncher();
     testEverySpawnPathUsesHostEnvironment();
 
     if (g_failures > 0) {
