@@ -1106,10 +1106,29 @@ error, the tester, and the "never applies" hint).
   after each reload. Internal pages (`ravel://…`) are never matched.
 - The Q8 `run` model is `shell/src/rules/RuleApprovals.{h,cpp}`: the gate (automation, allow_run,
   file ownership, Space trust, one-time approval, in that order), the approval id
-  (SHA-256 of the event and argv) and the 0600 `rule-approvals.json` store. Nothing calls a runner;
+  (SHA-256 of the file's display name, the event and argv, so a drop-in that copies an approved
+  command is asked again) and the 0600 `rule-approvals.json` store. Nothing calls a runner;
   `run` stays Later.
 - `ravel rules check` exits 1 only when a file can't be read; warnings exit 0. `ravel rules test`
   also takes `--folder` (repeatable), `--download` and `--file`; both honor `[rules] enabled`.
+- After the independent review (differential run of both parsers on 148 hand cases and 20,000
+  mutated files):
+  - Only a BOM at the very start is dropped. The C++ side decodes with `ConvertInitialBom` and
+    builds strings from UTF-32 by hand, because `QString::fromUtf8`/`fromUcs4` silently drop a
+    leading U+FEFF that Rust keeps.
+  - Case-insensitive matches (`folder`, `space`, the never-applies check) fold one character at a
+    time in both: Rust uses `chars().flat_map(char::to_lowercase)` to match Qt's `toLower`, which
+    has no Greek final-sigma rule.
+  - Comments may not contain control characters other than tab (a lone CR included), as in TOML.
+  - One file keeps 200 problems, then one "...and N more problems in this file" line; Settings →
+    Rules lists the first 50. Messages escape control characters (`\u001b`).
+  - The shell parses on a worker thread when the files total more than 8 KiB, so a pathological
+    256 KiB drop-in costs the GUI thread a few ms; reads use `O_NONBLOCK` and `fstat`, so a FIFO
+    named `rules.toml` is reported as "this isn't a regular file" in the shell and the CLI alike.
+    `rules.d` is listed case-sensitively in both (`*.TOML` is not read). The debounce waits at
+    most 1 s for a file that is rewritten non-stop.
+  - Known gap, left for RAV-56: `rules = { enabled = false }` and `rules.enabled = false` are read
+    by the CLI (real TOML) but not by the browser's config reader.
 
 ---
 

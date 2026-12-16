@@ -146,7 +146,12 @@ keeps working.
 | `version = 2` | Ravel reads what it understands and warns once. |
 
 Limits: files over 256 KiB, more than 1000 rules in all, more than 64 patterns in one key, or
-patterns longer than 2048 characters: the extra parts are skipped with a warning.
+patterns longer than 2048 characters: the extra parts are skipped with a warning. One file reports
+at most 200 problems, then "...and N more problems in this file"; Settings → Rules lists the first
+50 and `ravel rules check` lists them all.
+
+Messages quote what you wrote. Control characters in it (an escape sequence typed as `\u001b`, for
+example) are shown as `\u001b`, so a message can't change how your terminal looks.
 
 You see the same messages in three places: Settings → Rules (click a problem to open the file at
 that line), `ravel rules check`, and the system journal (`journalctl --user -g ravel.rules`). When a
@@ -160,6 +165,18 @@ escapes in double quotes), whole numbers, `true`/`false`, lists in `[ ]` (over s
 comments and a trailing comma if you like), and `#` comments. Multi-line text (`"""`), inline tables
 (`{ ... }`), dotted keys (`a.b = 1`), dates and decimal numbers aren't supported, and are reported
 as an error on their line.
+
+Two places differ from TOML on purpose or follow it strictly:
+
+- **A key set twice is a warning, not an error.** TOML calls `sleep` set twice in one rule (or
+  `version` set twice, or `[rule]` next to `[[rule]]`) an error. Ravel uses the first one and warns,
+  so one slip doesn't switch off the whole file.
+- **Comments are plain text.** As in TOML, a comment can't contain control characters other than
+  tab (a stray carriage return included); that is reported as an error on its line.
+
+A byte order mark at the very start of the file is ignored. Anywhere else, including a second one
+at the start, `U+FEFF` is an ordinary character, so a table header with that invisible mark typed
+inside it is an error, as in TOML.
 
 ## Settings → Rules
 
@@ -198,6 +215,11 @@ editor = []         # the command Settings uses to open the file (see above)
 ```
 
 These live in `config.toml`, never in the rules file, so a rules file can't turn on its own powers.
+
+Write them as a `[rules]` table, as above. The browser's `config.toml` reader doesn't yet understand
+the other TOML spellings (`rules = { enabled = false }` or a top-level `rules.enabled = false`),
+while `ravel rules` does, so with those spellings the command line says rules are off while the
+browser still applies them. The new config reader (RAV-56) fixes this for every section.
 
 ## The command line
 
@@ -243,7 +265,8 @@ command will only run when all of these hold:
 5. you said yes once to that exact command. The first time a new or changed command would run,
    Ravel asks: “rules.toml wants to run `notify-send` when downloads finish. Allow?” Your answer is
    stored in `~/.local/state/ravel/rule-approvals.json`, never in the rules file, so a file dropped
-   into `rules.d/` can't approve itself. Changing even one character of the command asks again.
+   into `rules.d/` can't approve itself. Changing even one character of the command asks again,
+   and so does the same command in another file.
 
 Settings → Rules shows what is still missing for each `run` rule (for example “needs [rules]
 allow_run”).
