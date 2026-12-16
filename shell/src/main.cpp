@@ -88,7 +88,9 @@
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
+#include <QOffscreenSurface>
 #include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QRegularExpression>
@@ -1082,7 +1084,8 @@ QString g_glDriverRoot;
 // (config/HostEnvironment.h gives host programs their own values back). The Vulkan loader gets
 // exactly the bundled ICDs and no implicit layers: the host's ICDs and layers (radv in
 // /usr/lib, MangoHud, OBS, Steam's overlay) are built against the host's C library and must not be
-// loaded into a Nix process.
+// loaded into a Nix process. A variable added here must also go into kRavelOnlyGlVariables in
+// shell/tests/test_context_actions.cpp, which checks that no host program gets it.
 void use_gl_driver_tree(QString const& root, bool forRavelOnly)
 {
     auto put = [forRavelOnly](char const* name, QByteArray const& value) {
@@ -1976,24 +1979,41 @@ int main(int argc, char* argv[])
     QString const qpaPlatform = QGuiApplication::platformName();
     bool const onScreen = !qpaPlatform.startsWith(QStringLiteral("offscreen")) && qpaPlatform != QStringLiteral("minimal");
     bool const offNixOsDrivers = g_glDriverSource != QStringLiteral("system");
-    bool const nvidiaUnusable = offNixOsDrivers && onScreen && nvidia_proprietary_driver_loaded()
-        && !g_glDriverSource.startsWith(QStringLiteral("user"));
-    if (nvidiaUnusable) {
-        std::cerr << "ravel-shell: NVIDIA's own driver can't be loaded by the Nix package; Ravel draws with "
-                     "the CPU. Use nixGL or a distro package for GPU drawing.\n";
-    }
     bool const glProbeApplies = offNixOsDrivers && onScreen
         && QQuickWindow::graphicsApi() == QSGRendererInterface::OpenGL
         && !Ravel::is_software_scene_graph_requested();
+    // NVIDIA's own driver can't be used by the Nix package, but on a laptop with an Intel or AMD
+    // GPU beside it (Optimus) the bundled Mesa drives that one. So the NVIDIA note is only shown
+    // when drawing really falls to the CPU: no context at all, or one from a software renderer.
+    bool nvidiaUnusable = false;
     if (glProbeApplies) {
+        bool const nvidiaLoaded = nvidia_proprietary_driver_loaded() && !g_glDriverSource.startsWith(QStringLiteral("user"));
         QOpenGLContext glProbe;
-        if (!glProbe.create()) {
+        bool const haveContext = glProbe.create();
+        QString renderer;
+        if (haveContext) {
+            QOffscreenSurface surface;
+            surface.setFormat(glProbe.format());
+            surface.create();
+            if (surface.isValid() && glProbe.makeCurrent(&surface)) {
+                renderer = QString::fromLatin1(reinterpret_cast<char const*>(glProbe.functions()->glGetString(GL_RENDERER)));
+                glProbe.doneCurrent();
+            }
+        }
+        static QRegularExpression const cpuRenderer(QStringLiteral("llvmpipe|softpipe|lavapipe|software rasterizer|swrast"),
+            QRegularExpression::CaseInsensitiveOption);
+        nvidiaUnusable = nvidiaLoaded && (!haveContext || renderer.contains(cpuRenderer));
+        if (nvidiaUnusable) {
+            std::cerr << "ravel-shell: NVIDIA's own driver can't be loaded by the Nix package; Ravel draws with "
+                         "the CPU. Use nixGL or a distro package for GPU drawing.\n";
+        }
+        if (!haveContext) {
             QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
             std::cerr << "ravel-shell: no OpenGL driver could be loaded (graphics drivers: "
                       << g_glDriverSource.toStdString()
                       << (g_glDriverRoot.isEmpty() ? std::string() : " " + g_glDriverRoot.toStdString())
                       << "), so Ravel draws in software: pages work, but scrolling and effects are slower.";
-            if (g_glDriverSource == QStringLiteral("none") && !nvidiaUnusable) {
+            if (g_glDriverSource == QStringLiteral("none")) {
                 std::cerr << " This package uses the system's graphics drivers only on NixOS; on other "
                              "distros install ravel-portable (from the same flake) or start Ravel through "
                              "nixGL for GPU drawing.";
