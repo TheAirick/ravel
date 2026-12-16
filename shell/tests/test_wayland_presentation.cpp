@@ -4183,6 +4183,20 @@ void test_hover_overlay_and_qml_policy()
                                                     && pillCol.alphaF() >= 0.08 && pillCol.alphaF() <= 0.25
                                                     && !hasDarkShadowRect,
                                                 "RAV-32 Polish: active TabRow uses lighter translucent frosted fill with zero dark shadow bleed");
+                                            // ...and the shared pill sits under the active row, fully shown, once any
+                                            // glide or fade has finished.
+                                            if (sharedPill) {
+                                                QElapsedTimer settle;
+                                                settle.start();
+                                                while (settle.elapsed() < 800
+                                                    && (sharedPill->property("glideRunning").toBool() || sharedPill->property("fadeRunning").toBool()))
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                            }
+                                            qreal const rowY = outsideRow->y() + outsideRow->property("shiftY").toReal();
+                                            check(outsideRow->property("isActive").toBool() && sharedPill
+                                                    && sharedPill->property("target").value<QObject*>() == outsideRow
+                                                    && sharedPill->opacity() > 0.99 && std::abs(sharedPill->y() - rowY) < 0.5,
+                                                "RAV-53 item 1: the shared active pill sits under the active row (target, y, fully shown)");
                                         }
 
                                         QMetaObject::invokeMethod(curSidebar, "finishDrag",
