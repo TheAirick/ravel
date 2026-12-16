@@ -34,9 +34,12 @@ case $ROFI_RETV in
       127) printf "\000message\037The ravel command wasn't found. Install Ravel or set RAVEL_BIN.\n"; exit 0 ;;
       *) printf "\000message\037Ravel couldn't list tabs: %s\n" "$err"; exit 0 ;;
     esac
+    # Every Space and action after the most relevant items (with many tabs those are all tabs).
+    more=$("$RAVEL" palette list --dmenu --kind spaces --limit 200 2>/dev/null
+      "$RAVEL" palette list --dmenu --kind actions --limit 200 2>/dev/null)
     # Each row shows the text; its id rides along as ROFI_INFO (never shown, never run).
     tab=$(printf '\t')
-    printf '%s\n' "$list" | while IFS=$tab read -r id text; do
+    printf '%s\n%s\n' "$list" "$more" | awk -F '\t' '!seen[$1]++' | while IFS=$tab read -r id text; do
       [ -n "$id" ] && [ -n "$text" ] && printf '%s\000info\037%s\n' "$text" "$id"
     done
     ;;

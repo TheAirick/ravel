@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -177,7 +178,7 @@ class Shell:
         return json.loads(out)["items"]
 
     def active_tab(self):
-        for it in self.items(kind="tab"):
+        for it in self.items(kind="tabs"):
             if "Active" in it.get("badges", []):
                 return it
         return None
@@ -236,13 +237,23 @@ class Row:
             "GDK_BACKEND": "wayland", "QT_QPA_PLATFORM": "wayland",
             "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "WLR_LIBINPUT_NO_DEVICES": "1",
             "NO_AT_BRIDGE": "1",
+            # Qt Quick launchers (Vicinae): headless Sway has no OpenGL.
+            "QT_QUICK_BACKEND": "software",
         }
+        if not self.container:
+            # dbus-daemon looks for ~/.local/share/dbus-1/services through the passwd entry, not
+            # $HOME; on a real desktop the two are the same, here the row's home is elsewhere.
+            self.env["XDG_DATA_HOME"] = self.home + "/.local/share"
+            self.env["XDG_CONFIG_HOME"] = self.home + "/.config"
 
     def start(self):
         if self.container:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
             cmd = ["docker", "run", "-d", "--name", self.container, "--user", "%d:%d" % (UID, GID),
                    "--network", "host", "--shm-size", "512m",
+                   # Arch's and Fedora's sway binary carries cap_sys_nice, which Docker's default
+                   # capability set lacks: without it exec fails with EPERM.
+                   "--cap-add", "SYS_NICE",
                    "-v", "/nix:/nix:ro", "-v", "%s:%s/ravel" % (os.path.join(ROOT, "rt", "ravel"), self.rt),
                    "-v", "%s:/home/ravel/.config/ravel:ro" % os.path.join(ROOT, "config", "ravel"),
                    "-v", "%s:/out" % self.host_out, "rav60-%s" % self.name, "sleep", "infinity"]
@@ -267,7 +278,8 @@ class Row:
         # The headless desktop: Sway (Wayland), Xvfb (X11) and a session bus.
         self.sh("mkdir -p ~/.config/sway && printf 'output HEADLESS-1 resolution 1600x1000\\n"
                 "default_border none\\n' > ~/.config/sway/config")
-        self.bg("dbus-daemon --session --nofork --nopidfile --address=unix:path=$XDG_RUNTIME_DIR/bus", "dbus")
+        conf = "--session" if self.container else "--config-file=%s/share/dbus-1/session.conf" % ARGS.env
+        self.bg("dbus-daemon %s --nofork --nopidfile --address=unix:path=$XDG_RUNTIME_DIR/bus" % conf, "dbus")
         self.bg("WAYLAND_DISPLAY= sway -c ~/.config/sway/config --unsupported-gpu 2>&1 | head -c 200000; "
                 "true", "sway", wayland_name=True)
         if self.sh("command -v Xvfb")[0] == 0:
@@ -281,15 +293,43 @@ class Row:
         self.wayland = ok
         if not ok:
             log(self.name, "sway did not come up:", self.sh("tail -c 1500 %s/sway.log" % self.out)[1])
+        else:
+            # A desktop always has a keyboard. Headless Sway has none, and each wtype's virtual
+            # keyboard goes away when it exits, which closes launchers that exit on focus loss
+            # (Fuzzel) and stops bemenu from starting at all. One long wtype is the keyboard.
+            self.bg("exec wtype -s 86400000", "keyboard")
 
     def stop(self):
         if self.container:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
         else:
-            subprocess.run(["pkill", "-u", str(UID), "-f", "rav60-nixpkgs-marker"], capture_output=True)
-            for pat in ("sway -c %s" % self.home, "Xvfb :42", "dbus-daemon --session --nofork --nopidfile --address=unix:path=%s" % self.rt,
-                        "elephant", "vicinae server"):
-                subprocess.run(["pkill", "-f", pat], capture_output=True)
+            self.kill()
+
+    def kill(self, names=None):
+        """Kills processes by name: in the container with pkill -x; on the VM only the ones whose
+        environment has this row's XDG_RUNTIME_DIR (never Ravel's own processes: `pkill -f rofi`
+        matches "profile" in their command lines). names=None: every process of the row."""
+        if self.container:
+            for n in names or ():
+                self.sh("pkill -x %s; pkill -x .%s-wrapped; true" % (n, n[:7]))
+            return
+        tag = ("XDG_RUNTIME_DIR=%s" % self.rt).encode()
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            try:
+                with open("/proc/%s/environ" % pid, "rb") as f:
+                    if tag not in f.read().split(b"\0"):
+                        continue
+                with open("/proc/%s/comm" % pid) as f:
+                    comm = f.read().strip()
+            except OSError:
+                continue
+            if names is None or any(comm in (n, n[:15], (".%s-wrapped" % n)[:15]) for n in names):
+                try:
+                    os.kill(int(pid), signal.SIGTERM)
+                except OSError:
+                    pass
 
     def _argv(self, cmd, extra=None, interactive=False):
         env = dict(self.env)
@@ -401,7 +441,7 @@ class Case:
     def type_and_enter(self, query):
         if self.x11:
             return self.row.sh("xdotool type --delay 40 %s && sleep 0.5 && xdotool key Return" % query)
-        return self.row.sh("wtype -d 40 %s && sleep 0.6 && wtype -k Return" % query)
+        return self.row.sh("wtype -d 40 %s -s 700 -k Return" % query)
 
     def escape(self):
         if self.x11:
@@ -441,7 +481,7 @@ class Case:
             self.escape()
             time.sleep(1)
             if not os.path.exists(hc(".rc")):
-                self.row.sh("pkill -f '%s' || true" % self.binary)
+                self.row.kill([self.binary])
                 note = (note + " launcher did not close").strip()
         rc = self.row.read(c + ".rc")
         log_tail = (self.row.read(c + ".log") or b"")[-300:].decode("utf-8", "replace")
@@ -643,7 +683,8 @@ class KRunnerCase(Case):
     @staticmethod
     def parse(out):
         # GVariant text: ([('tab:3', 'Title', 'ravel', 30, 0.9, {...}), ...],)
-        return re.findall(r"\('((?:[^'\\]|\\.)*)', '((?:[^'\\]|\\.)*)', '[^']*', (\d+), ", out)
+        s = r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+        return [(a[1:-1], b[1:-1], n) for a, b, n in re.findall(r"\(%s, %s, '[^']*', (\d+), " % (s, s), out)]
 
     def run_on(self, shell, res, animal, timing_runs):
         R = lambda check, st, ms=None, d="": res.add(self.row.name, self.launcher, check, st, ms, d)
@@ -705,7 +746,7 @@ if mode == "query":
     out = []
     for it in items:
         data = None
-        enter = it.on_enter if hasattr(it, "on_enter") else it._on_enter
+        enter = getattr(it, "_on_enter", None)  # the action; on_enter() is a method
         if hasattr(enter, "_data"):
             data = pickle.loads(enter._data)
         out.append({"name": it.get_name() if hasattr(it, "get_name") else it._name, "data": data})
@@ -722,11 +763,18 @@ class UlauncherCase(Case):
     def __init__(self, row):
         Case.__init__(self, row, "ulauncher", "ulauncher")
 
-    def py(self):
-        if self.row.container:
-            return "python3"
-        # nixpkgs: Ulauncher's own interpreter and modules.
-        return "%s/ulauncher-pkg/bin/.ulauncher-wrapped" % ARGS.env
+    @staticmethod
+    def nix_runner():
+        """nixpkgs' Ulauncher is a wrapped Python app: its interpreter, the line of its script that
+        adds its modules, and the GI_TYPELIB_PATH its binary wrapper sets."""
+        pkg = os.path.join(ARGS.env, "ulauncher-pkg", "bin")
+        with open(os.path.join(pkg, ".ulauncher-wrapped")) as f:
+            script = f.read().splitlines()
+        py = script[0][2:].split()[0]
+        sites = next(l for l in script if l.startswith("import sys;import site"))
+        with open(os.path.join(pkg, "ulauncher"), "rb") as f:
+            m = re.search(rb"--prefix 'GI_TYPELIB_PATH' ':' '([^']*)'", f.read())
+        return py, sites, (m.group(1).decode() if m else "")
 
     def call(self, mode, arg):
         ext = "%s/.local/share/ulauncher/extensions/com.ravelbrowser.tabs" % self.row.home
@@ -734,7 +782,9 @@ class UlauncherCase(Case):
         if self.row.container:
             rc, out, err = self.row.sh("cd %s && python3 -" % ext, stdin=code, timeout=30)
         else:
-            rc, out, err = self.row.sh("cd %s && %s" % (ext, ULAUNCHER_NIX_PY % {"env": ARGS.env}), stdin=code, timeout=30)
+            py, sites, typelibs = self.nix_runner()
+            rc, out, err = self.row.sh("cd %s && GI_TYPELIB_PATH=%s %s -" % (ext, shlex.quote(typelibs), py),
+                                       stdin=sites + "\n" + code, timeout=30)
         try:
             return json.loads(out.strip().splitlines()[-1]), err
         except (ValueError, IndexError):
@@ -782,13 +832,6 @@ class UlauncherCase(Case):
         names = [i["name"] for i in (r or {}).get("items", [])]
         st = "PASS" if any(expect in n for n in names) else "FAIL"
         res.add(self.row.name, self.launcher, phase, st, None, "result: %r" % (names[:1] or err[:150]))
-
-
-# nixpkgs' Ulauncher is a wrapped Python app: run our probe with its interpreter and module path.
-ULAUNCHER_NIX_PY = r"""py=$(sed -n '1s/^#!//p' %(env)s/ulauncher-pkg/bin/.ulauncher-wrapped | awk '{print $1}');
-pp=$(grep -o "NIX_PYTHONPATH'*[^;]*" %(env)s/ulauncher-pkg/bin/ulauncher | head -n1 | sed "s/.*'\(.*\)'.*/\1/");
-site=$(ls -d %(env)s/ulauncher-pkg/lib/python3*/site-packages | head -n1);
-PYTHONPATH="$site:$(echo "$pp" | tr -d "'")" GI_TYPELIB_PATH=$(grep -o "GI_TYPELIB_PATH'*[^;]*" %(env)s/ulauncher-pkg/bin/ulauncher | head -n1 | sed "s/.*'\(.*\)'.*/\1/") "$py" -"""
 
 
 class VicinaeCase(Case):

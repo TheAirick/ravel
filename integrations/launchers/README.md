@@ -53,7 +53,8 @@ The recipes show a plain message in the launcher instead of an empty list:
 "Ravel isn't running. Open Ravel, then search again." or "Launcher search is off in Ravel. …".
 `ravel palette list` exits 3 when Ravel isn't running and 4 when the switch is off.
 
-Dmenu-style launchers list the 200 most relevant items (Ravel's cap per request); launchers that
-pass what you type to Ravel (Walker, KRunner, Ulauncher) search all tabs.
+Dmenu-style launchers and Rofi list the 200 most relevant items (Ravel's cap per request), then
+every Space and action; launchers that pass what you type to Ravel (Walker, KRunner, Ulauncher)
+search all tabs.
 
 Test results on real launchers: [docs/investigations/rav-60-launchers.md](../../docs/investigations/rav-60-launchers.md).

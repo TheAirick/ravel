@@ -31,16 +31,22 @@ if [ "$rc" -ne 0 ]; then
   exit 0
 fi
 
-# "<id>\t<text>" lines. Number repeated texts so every line the launcher shows is unique, then
-# map the chosen text back to its id (exact match; nothing the launcher prints is ever run).
-awk -F '\t' 'NF >= 2 { t = $2; n[t]++; if (n[t] > 1) t = t " (" n[t] ")"; print $1 "\t" t }' \
-  "$tmp/list" >"$tmp/map"
+# With many tabs the most relevant items are all tabs; add every Space and action after them, so
+# they can still be found.
+"$RAVEL" palette list --dmenu --kind spaces --limit 200 >"$tmp/more" 2>/dev/null
+"$RAVEL" palette list --dmenu --kind actions --limit 200 >>"$tmp/more" 2>/dev/null
+
+# "<id>\t<text>" lines, each id once. Number repeated texts so every line the launcher shows is
+# unique, then map the chosen text back to its id (exact match; nothing the launcher prints is run).
+awk -F '\t' 'NF >= 2 && !seen[$1]++ { t = $2; n[t]++; if (n[t] > 1) t = t " (" n[t] ")"; print $1 "\t" t }' \
+  "$tmp/list" "$tmp/more" >"$tmp/map"
 [ -s "$tmp/map" ] || { printf 'Nothing to show yet.\n' | "$@" >/dev/null 2>&1; exit 0; }
 
 cut -f2- "$tmp/map" | "$@" >"$tmp/choice" 2>/dev/null
 choice=$(head -n 1 "$tmp/choice")
 [ -n "$choice" ] || exit 0
-id=$(RAVEL_CHOICE=$choice awk -F '\t' 'BEGIN { c = ENVIRON["RAVEL_CHOICE"] } $2 == c { print $1; exit }' "$tmp/map")
+# Anyrun 26.10 prints the chosen line twice with no newline; that is still an exact match.
+id=$(RAVEL_CHOICE=$choice awk -F '\t' 'BEGIN { c = ENVIRON["RAVEL_CHOICE"] } $2 == c || $2 $2 == c { print $1; exit }' "$tmp/map")
 [ -n "$id" ] || exit 0
 if ! out=$("$RAVEL" palette exec -- "$id" 2>&1); then
   printf 'ravel-dmenu: %s\n' "$out" >&2
