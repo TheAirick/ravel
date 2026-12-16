@@ -187,8 +187,11 @@ us-west1, t2d-standard-8 when the project's 32-CPU quota can't fit 16 more besid
 ephemeral SSH key in a temp directory, `--instance-termination-action=DELETE`,
 `--max-run-duration` 135m and never more than 180m, label `ravel-nightly=1`, deleted when the run
 ends, then a check that no labelled instance is left). An own VM is refused (`infra-error`) when its
-worst case would take the day's own-VM spend over **$1.00** (`--daily-cap`; spend is recorded in
-`~/.cache/ravel/ladybird-nightly/spend.tsv`), and the report gives its minutes and estimated cost.
+worst case would take the day's own-VM spend over **$1.00** (`--daily-cap`). Spending is in one
+ledger for every nightly, `~/.cache/ravel/spot-spend.tsv`, changed only under its flock: each VM's
+worst case is reserved there before it is created and replaced by its estimated cost once it is
+deleted (a VM whose delete failed keeps its worst case), and a ledger line that doesn't parse
+stops any VM being created. The report gives the VM's minutes and estimated cost.
 After a pass there, the new engine is copied to the shared builder if that is up. Tests there use
 `scripts/cloud-test.sh --host U@H --key FILE --no-lock` (`--no-lock` is refused without `--host`
 and `--key`, or with the shared builder's key).
@@ -214,7 +217,14 @@ Only then does it commit the bump on `ladybird-nightly/<date>` (message `RAV-59:
 on top of that `main` commit. A pin that regressed on a base isn't tried again without `--rerun`
 (running it until a flaky check passes would hide the regression); the report counts attempts.
 `--skip-tests`, `--no-baseline`, `--skip-smoke` and `--no-sites` are for trying things out: they
-give `incomplete` and commit nothing.
+give `incomplete` and commit nothing. A cached baseline that no longer reads as a complete table is
+deleted and the current pin tested again. In the smoke, a crash or hang always blocks, a local case
+(not a real site) that fails with no current-pin result to compare blocks too, and the
+`known-upstream-*` sentinels never block.
+
+The report warns (it doesn't fail) about a step that passed on the new pin only after
+cloud-test's one timing retry but first time on the current pin, and says to file a backlog
+issue when the same step needed that two nights in a row.
 
 The last line of output is the verdict, for automation:
 `ladybird-nightly: verdict=<v> exit=<n> branch=<b> base=<main commit tested> report=<path>`
@@ -240,7 +250,8 @@ crashes, security problems or bugs that break real sites badly, each small, each
 issue (Bird files it; Ladybird takes bug reports but not pull requests from non-maintainers), a
 regression test and a drop condition. `flake.nix` applies them in name order, after the packaging
 patch in `pins/patches/`. On every bump a patch that no longer applies, or that upstream already
-contains, is left out and its regression test is run (offscreen, throwaway HOME) on the engine
+contains, is left out and its regression test is run (locally, offscreen, throwaway HOME; never in
+the cloud, since the shared lock is held meanwhile) on the engine
 built without it: if it passes the patch is dropped automatically; if it still fails, or can't run
 (exit 77), the run stops with `build-broke`. A patch header without `Why:`, `Test:` or `Drop-when:`
 stops it too.

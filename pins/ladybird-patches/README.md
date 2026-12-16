@@ -41,6 +41,10 @@ diff --git a/Libraries/LibWeb/... b/Libraries/LibWeb/...
   (`QT_QPA_PLATFORM=offscreen`) in a throwaway `HOME` and XDG tree, with only `PATH`,
   `$LADYBIRD_OUT` (the built `.#ladybird-engine`) and `$RAVEL_OUT` (the built `.#ravel`) passed in.
   Exit 0 means the bug is not there.
+- **`Test:` runs here, locally only: it must not build or test in the cloud** (no
+  `scripts/cloud-build.sh`, `scripts/cloud-test.sh` or ssh to a builder). The nightly holds the
+  shared builder's lock while patch tests run, so a test that queued for it would wait on its own
+  run, up to the test timeout (900 s), while every other Ravel build waits too.
 - **A test that can't run must not pass.** If the engine is missing, a page server doesn't start or
   anything else stops the test from showing the bug, exit 77 (or any non-zero code), never 0: a 0
   drops the patch. Exit 77 stops the run with `build-broke` ("its test could not run") instead of
