@@ -29,6 +29,9 @@ use std::time::Duration;
 use thiserror::Error;
 
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(35);
+/// `palette list` / `palette exec` run from a launcher's key binding: a stuck browser must not leave
+/// the launcher hanging, so these give up after 3 s (exit code 5, "Ravel didn't answer").
+const PALETTE_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Command-line interface for the `ravel` client.
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
@@ -550,6 +553,11 @@ pub enum CliError {
         "Ravel isn't running (no palette socket at '{socket_path}'). Open Ravel, then try again."
     )]
     PaletteNotRunning { socket_path: PathBuf },
+    #[error(
+        "Ravel didn't answer within {} seconds (palette socket '{socket_path}'). It may be busy; try again in a moment, or restart Ravel.",
+        PALETTE_IO_TIMEOUT.as_secs()
+    )]
+    PaletteNoAnswer { socket_path: PathBuf },
     #[error(transparent)]
     Launchers(#[from] launchers::LaunchersError),
     #[error("unknown launcher '{launcher}' (supported: {supported})")]
@@ -1900,12 +1908,20 @@ pub(crate) fn send_request_raw(
     socket_path: &Path,
     envelope: &RequestEnvelope,
 ) -> Result<ResponseEnvelope, CliError> {
+    send_request_with_timeout(socket_path, envelope, CLIENT_IO_TIMEOUT)
+}
+
+fn send_request_with_timeout(
+    socket_path: &Path,
+    envelope: &RequestEnvelope,
+    timeout: Duration,
+) -> Result<ResponseEnvelope, CliError> {
     let stream = UnixStream::connect(socket_path).map_err(|source| CliError::SocketConnect {
         socket_path: socket_path.to_path_buf(),
         source,
     })?;
-    let _ = stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     let write_stream = stream
         .try_clone()
@@ -2253,6 +2269,23 @@ fn run_palette(
     }
 }
 
+/// One palette request with the short launcher timeout; a timeout becomes `PaletteNoAnswer`.
+fn send_palette_once(
+    socket_path: &Path,
+    envelope: &RequestEnvelope,
+) -> Result<ResponseEnvelope, CliError> {
+    match send_request_with_timeout(socket_path, envelope, PALETTE_IO_TIMEOUT) {
+        Err(CliError::Frame(FrameError::Io(err)))
+            if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+        {
+            Err(CliError::PaletteNoAnswer {
+                socket_path: socket_path.to_path_buf(),
+            })
+        }
+        other => other,
+    }
+}
+
 fn send_palette_request(
     explicit_palette_socket: Option<&Path>,
     daemon_socket_path: Option<&Path>,
@@ -2264,7 +2297,7 @@ fn send_palette_request(
     };
 
     if let Ok(ref palette_path) = palette_path_res {
-        match send_request_raw(palette_path, envelope) {
+        match send_palette_once(palette_path, envelope) {
             Ok(resp) => return Ok(resp),
             Err(CliError::SocketConnect { source, .. })
                 if matches!(
@@ -2275,7 +2308,7 @@ fn send_palette_request(
                 // Fall back to raveld socket when live palette.sock is unavailable.
                 if explicit_palette_socket.is_none() {
                     if let Some(daemon_path) = daemon_socket_path {
-                        if let Ok(resp) = send_request_raw(daemon_path, envelope) {
+                        if let Ok(resp) = send_palette_once(daemon_path, envelope) {
                             return Ok(resp);
                         }
                     }
@@ -2289,7 +2322,7 @@ fn send_palette_request(
     }
 
     if let Some(daemon_path) = daemon_socket_path {
-        match send_request_raw(daemon_path, envelope) {
+        match send_palette_once(daemon_path, envelope) {
             Ok(resp) => return Ok(resp),
             Err(CliError::SocketConnect { source, .. })
                 if matches!(
@@ -3048,6 +3081,45 @@ mod tests {
         assert!(err
             .to_string()
             .contains("Let your desktop launcher search Ravel"));
+    }
+
+    #[test]
+    fn a_ravel_that_never_answers_gives_up_after_three_seconds() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("palette.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        // Accepts and reads the request, then says nothing (a stuck browser).
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let _ = read_bounded_line(&mut reader, MAX_FRAME_BYTES);
+            let _ = done_rx.recv();
+        });
+        let started = Instant::now();
+        let err = run(CliArgs {
+            config: Some(dir.path().join("config.toml")),
+            socket: Some(dir.path().join("no-daemon.sock")),
+            json: false,
+            command: CliCommand::Palette {
+                command: PaletteCommand::Exec {
+                    item_id: "tab:1".to_owned(),
+                    palette_socket: Some(sock_path),
+                },
+            },
+        })
+        .expect_err("no answer");
+        let waited = started.elapsed();
+        let _ = done_tx.send(());
+        server.join().expect("join");
+        assert!(matches!(err, CliError::PaletteNoAnswer { .. }), "{err:?}");
+        assert!(err.to_string().contains("Ravel didn't answer"), "{err}");
+        assert!(waited >= PALETTE_IO_TIMEOUT, "{waited:?}");
+        assert!(waited < Duration::from_secs(20), "{waited:?}");
     }
 
     #[test]

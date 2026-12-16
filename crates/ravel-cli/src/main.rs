@@ -21,6 +21,7 @@ fn main() -> ExitCode {
             match err {
                 CliError::PaletteNotRunning { .. } => ExitCode::from(3),
                 CliError::PaletteDisabled { .. } => ExitCode::from(4),
+                CliError::PaletteNoAnswer { .. } => ExitCode::from(5),
                 _ => ExitCode::FAILURE,
             }
         }
