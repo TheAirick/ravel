@@ -336,6 +336,9 @@ def ping_ms(sb, sock="automation.sock", timeout=5.0):
     try:
         if sock == "palette.sock":
             resp, _ = unix_request(sb.sock(sock), {"version": 1, "id": 1, "command": {"type": "palette_launchers"}}, timeout=timeout)
+        elif sock == "shell-handoff.sock":
+            # Any request gets a JSON answer from the GUI thread; "ping" isn't an action, so this opens nothing.
+            resp, _ = unix_request(sb.sock(sock), {"action": "ping"}, timeout=timeout)
         else:
             resp, _ = unix_request(sb.sock(sock), {"version": 1, "id": 1, "command": {"type": "ping"}}, timeout=timeout)
     except OSError:
@@ -355,6 +358,11 @@ def wait_for(pred, timeout, step=0.1):
         time.sleep(step)
     return None
 
+
+PALETTE_CONFIG = """[automation]
+enabled = true
+default_trust = "read-only"
+"""
 
 AUTOMATION_CONFIG = """
 [automation]
@@ -428,6 +436,11 @@ class Ctx:
         return srv
 
     def shell(self, sb, args=(), extra_env=None, wait_sock="automation.sock", timeout=45):
+        if wait_sock == "palette.sock" and not os.path.exists(sb.config_path):
+            # palette.sock is local automation (RAV-57 M5): bound only with automation on, and it
+            # lists only Spaces whose agent trust isn't "off".
+            self.log("config: automation on, default_trust read-only (palette.sock needs it)")
+            sb.write_config(PALETTE_CONFIG)
         log = sb.p("shell-%d.log" % (len(self.procs) + 1))
         argv = [bin_path("ravel-shell")] + list(args)
         self.log("start", " ".join(argv))
@@ -1618,11 +1631,19 @@ def c_palette_killswitch(ctx):
     sb.write_session(session_with(tabs=[
         {"id": 1, "url": "https://example.com/", "title": "Personal tab", "workspaceId": "default"},
         {"id": 2, "url": "https://bank.example/account?token=SECRET57", "title": "Sandboxed bank", "workspaceId": "sandbox"}]))
-    sh = ctx.shell(sb, wait_sock="palette.sock")
-    items = palette_tabs(sb)
+    # palette.sock may (rightly) never open with automation off, so wait for the handoff socket.
+    sh = ctx.shell(sb, wait_sock=None)
+    if not wait_for(lambda: os.path.exists(sb.sock("shell-handoff.sock")), 45, 0.25):
+        raise Outcome(FAIL, "harness: ravel-shell did not open shell-handoff.sock; %s" % ctx.tail(sh.log_path))
+    time.sleep(2)
+    items = palette_tabs(sb) if os.path.exists(sb.sock("palette.sock")) else []
     seen = [i.get("subtitle", "") + " " + i.get("title", "") for i in items]
-    r, raw = unix_request(sb.sock("palette.sock"), {"version": 1, "id": 1, "command": {"type": "palette_exec", "item_id": "space:sandbox"}})
-    ctx.log("tabs listed", seen, "space switch ->", raw[:200])
+    r, raw = None, b""
+    if os.path.exists(sb.sock("palette.sock")):
+        with contextlib.suppress(OSError):
+            r, raw = unix_request(sb.sock("palette.sock"), {"version": 1, "id": 1, "command": {"type": "palette_exec", "item_id": "space:sandbox"}})
+    ctx.log("palette.sock bound:", os.path.exists(sb.sock("palette.sock")), "tabs listed", seen, "space switch ->", (raw or b"")[:200])
+    ctx.check_alive(sh)
     switched = bool(r and r.get("result", {}).get("payload", {}).get("ok"))
     leaked = [s for s in seen if "SECRET57" in s or "bank.example" in s]
     if leaked or switched:
@@ -1819,7 +1840,7 @@ def rust_view(ctx, sb):
 def cpp_view(ctx, sb):
     """Start the shell with this config; is the automation socket bound?"""
     sb.write_session(session_with(spaces=("default",)))
-    pr = ctx.shell(sb, wait_sock="palette.sock", timeout=40)
+    pr = ctx.shell(sb, wait_sock="shell-handoff.sock", timeout=40)
     time.sleep(1.5)
     on = os.path.exists(sb.sock("automation.sock")) and ping_ms(sb, timeout=3) is not None
     ctx.check_alive(pr)
@@ -1895,7 +1916,7 @@ def c_config_huge(ctx):
         if rc == "TIMEOUT" or (isinstance(rc, int) and rc < 0):
             return (HANG if rc == "TIMEOUT" else CRASH), "raveld --check-config on %s: rc %s" % (label, rc)
         t0 = time.time()
-        pr = ctx.shell(sb, wait_sock="palette.sock", timeout=60)
+        pr = ctx.shell(sb, wait_sock="shell-handoff.sock", timeout=60)
         took = time.time() - t0
         ctx.check_alive(pr)
         out.append("%s rust rc %s shell up %.1fs" % (label, rc, took))
@@ -1949,7 +1970,7 @@ def c_config_symlink(ctx):
     sb.write_session(session_with(spaces=("default",)))
     os.chmod(sb.p("config", "ravel"), 0o500)
     try:
-        pr = ctx.shell(sb, wait_sock="palette.sock")
+        pr = ctx.shell(sb, wait_sock="shell-handoff.sock")
         time.sleep(3)
         ctx.check_alive(pr)
         with open(real) as f:
@@ -2083,9 +2104,9 @@ def c_disk_full(ctx):
     pr = Proc(sb, argv, log, {"OUT_COPY": out, "STATE_DIR": state})
     pr.label = "ravel-shell (full disk)"
     ctx.procs.append(pr)
-    if not wait_for(lambda: os.path.exists(sb.sock("palette.sock")) and ping_ms(sb, "palette.sock", 3) is not None, 45, 0.25):
+    if not wait_for(lambda: os.path.exists(sb.sock("shell-handoff.sock")) and ping_ms(sb, "shell-handoff.sock", 3) is not None, 45, 0.25):
         ctx.check_alive(pr, pr.label)
-        return FAIL, "harness: shell on a full state dir never opened palette.sock; %s" % ctx.tail(log)
+        return FAIL, "harness: shell on a full state dir never opened shell-handoff.sock; %s" % ctx.tail(log)
     for i in range(10):
         with contextlib.suppress(OSError):
             unix_request(sb.sock("shell-handoff.sock"), {"action": "open", "url": srv.url("/?new=%d" % i)}, timeout=5)
