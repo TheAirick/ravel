@@ -143,7 +143,11 @@ Popup {
         var cardH = Math.max(headerH + rowPitch + 5, headerH + Math.min(maxVisibleRows, members.length) * rowPitch + 5)
         var margin = stackPopover.margins
 
-        var anchorTopLeft = anchorItem.mapToItem(targetParent, 0, 0)
+        // Anchor to the unscaled geometry (RAV-53 item 2): rows and tiles scale while pressed, and a
+        // press must never move a popover's anchor.
+        var anchorTopLeft = anchorItem.parent
+            ? anchorItem.parent.mapToItem(targetParent, anchorItem.x, anchorItem.y)
+            : anchorItem.mapToItem(targetParent, 0, 0)
         var xRef = anchorTopLeft.x
         if (sidebarContentRef) {
             var contentTopLeft = sidebarContentRef.mapToItem(targetParent, 0, 0)

@@ -4164,10 +4164,12 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-32 Polish: sweeping dragged tab across full expanded folder span + gaps + bottom slot has ZERO dead-zone drops or flicker");
                                         }
 
-                                        // Verify active TabRow pill uses lighter frosted glass fill with ZERO dark grounding shadow bleed
+                                        // Verify active TabRow pill uses lighter frosted glass fill with ZERO dark grounding shadow bleed.
+                                        // RAV-53 item 1: the active fill is SidebarList's shared pill, drawn under the active row.
                                         {
-                                            auto* activePillSurface = outsideRow->findChild<QQuickItem*>(QStringLiteral("tabRowPillSurface"));
-                                            auto* activeGlow = outsideRow->findChild<QQuickItem*>(QStringLiteral("tabRowActiveGlow"));
+                                            auto* sharedPill = curSidebarList->findChild<QQuickItem*>(QStringLiteral("sidebarActivePill"));
+                                            auto* activePillSurface = sharedPill ? sharedPill->findChild<QQuickItem*>(QStringLiteral("sidebarActivePillFill")) : nullptr;
+                                            auto* activeGlow = sharedPill ? sharedPill->findChild<QQuickItem*>(QStringLiteral("tabRowActiveGlow")) : nullptr;
                                             bool hasDarkShadowRect = false;
                                             if (activeGlow) {
                                                 for (auto* ch : activeGlow->childItems()) {
@@ -4181,6 +4183,27 @@ void test_hover_overlay_and_qml_policy()
                                                     && pillCol.alphaF() >= 0.08 && pillCol.alphaF() <= 0.25
                                                     && !hasDarkShadowRect,
                                                 "RAV-32 Polish: active TabRow uses lighter translucent frosted fill with zero dark shadow bleed");
+                                            // ...and the shared pill sits under the active row, fully shown, once any
+                                            // glide or fade has finished.
+                                            if (sharedPill) {
+                                                QElapsedTimer settle;
+                                                settle.start();
+                                                while (settle.elapsed() < 800
+                                                    && (sharedPill->property("glideRunning").toBool() || sharedPill->property("fadeRunning").toBool()))
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                            }
+                                            // Matched by tab id: the ListView may have rebuilt the delegate since
+                                            // outsideRow was fetched.
+                                            auto* pillRow = sharedPill ? qobject_cast<QQuickItem*>(sharedPill->property("target").value<QObject*>()) : nullptr;
+                                            int const pillTab = pillRow ? pillRow->property("tabId").toInt() : -1;
+                                            qreal const rowY = pillRow ? pillRow->y() + pillRow->property("shiftY").toReal() : -1.0;
+                                            bool const pillOk = pillRow && pillTab == tabMgr->activeTabId()
+                                                && sharedPill->opacity() > 0.99 && std::abs(sharedPill->y() - rowY) < 0.5;
+                                            if (!pillOk)
+                                                std::cerr << "  shared pill: target tab " << pillTab << ", active tab " << tabMgr->activeTabId()
+                                                          << ", opacity " << (sharedPill ? sharedPill->opacity() : -1.0)
+                                                          << ", y " << (sharedPill ? sharedPill->y() : -1.0) << ", row y " << rowY << "\n";
+                                            check(pillOk, "RAV-53 item 1: the shared active pill sits under the active row (target, y, fully shown)");
                                         }
 
                                         QMetaObject::invokeMethod(curSidebar, "finishDrag",

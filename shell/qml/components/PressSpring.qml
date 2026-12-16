@@ -1,0 +1,77 @@
+import QtQuick
+import Ravel.Shell
+
+// RAV-53 item 2: rows and tiles press on a spring. Drives `target.scale`: down to `pressedScale`
+// on Motion.springPress (critically damped, never bounces, at every Bounce level) while `pressed`,
+// and back to 1 on Motion.springRelease with Motion.springReleaseCurve (follows Bounce: None lands
+// exactly, Subtle and Playful swing a little past 1). Reduced and Off never scale; the component's
+// own pressed fill is what shows the press there.
+//
+// It runs on a ScaleAnimator (render thread), so a busy GUI thread right after the press (the tab
+// switches on the press) can't stall the spring. Animators write the item's scale back only when
+// they stop or finish, so --verify-motion and --record-motion set Motion.traceAnimators, which
+// plays the same move (same duration, same curve) on a NumberAnimation twin that updates the item
+// every frame and can be traced against the spring.
+//
+// Popovers that anchor to a pressed item use its unscaled geometry (see StackPopover), so a press
+// never moves an anchor.
+Item {
+    id: spring
+
+    property Item target: null
+    property bool pressed: false
+    property real pressedScale: Motion.pressScaleRow
+    readonly property bool running: animator.running || twin.running
+
+    visible: false
+    width: 0
+    height: 0
+
+    onPressedChanged: spring.sync()
+
+    // Back to rest at once (no animation).
+    function rest() {
+        animator.stop()
+        twin.stop()
+        if (spring.target)
+            spring.target.scale = 1.0
+    }
+
+    function sync() {
+        if (!spring.target)
+            return
+        // Stopping an Animator writes its current value back, so the next move starts from where
+        // the item is on screen.
+        animator.stop()
+        twin.stop()
+        if (Motion.reducedMotion) {
+            spring.target.scale = 1.0
+            return
+        }
+        var to = spring.pressed ? spring.pressedScale : 1.0
+        var duration = spring.pressed ? Motion.springPress : Motion.springRelease
+        var curve = spring.pressed ? Motion.criticalCurve : Motion.springReleaseCurve
+        if (duration <= 0) {
+            spring.target.scale = to
+            return
+        }
+        var anim = Motion.traceAnimators ? twin : animator
+        anim.to = to
+        anim.duration = duration
+        anim.easing.bezierCurve = curve
+        anim.start()
+    }
+
+    ScaleAnimator {
+        id: animator
+        target: spring.target
+        easing.type: Easing.BezierSpline
+    }
+
+    NumberAnimation {
+        id: twin
+        target: spring.target
+        property: "scale"
+        easing.type: Easing.BezierSpline
+    }
+}

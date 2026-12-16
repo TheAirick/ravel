@@ -33,9 +33,14 @@ Item {
     property string gridReorderRowKey: ""
     property string gridReorderEdge: ""
     property string openStackId: ""
+    // RAV-53 item 2: tiles open their tab on the press (off in the Space organizer).
+    property bool openOnPress: true
 
-    signal activateTabRequested(int tabId)
-    signal activateStackRequested(string stackId)
+    // focusPage false: opened on the press; tileFocusPageRequested follows on the release.
+    signal activateTabRequested(int tabId, bool focusPage)
+    signal activateStackRequested(string stackId, bool focusPage)
+    signal tileFocusPageRequested()
+    signal tilePressHeldChanged(bool held)
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorTile)
     signal closeStackPopoverRequested()
     signal closeTabRequested(int tabId)
@@ -286,6 +291,7 @@ Item {
             required archiveMinutesRemaining
 
             slotIndex: index
+            openOnPress: grid.openOnPress
             folderName: grid.folderName
             groupColor: grid.groupColor
             tileLineKey: grid.groupId + ":" + Math.floor(index / Math.max(1, grid.cols))
@@ -334,8 +340,10 @@ Item {
                 grid.tileHoverStateChanged(tileDelegate, isNowHovered)
             }
             onPressedForHoverCard: grid.tilePressedForHoverCard()
-            onActivateRequested: function(id) { grid.activateTabRequested(id) }
-            onActivateStackRequested: function(sid) { grid.activateStackRequested(sid) }
+            onActivateRequested: function(id, focusPage) { grid.activateTabRequested(id, focusPage) }
+            onActivateStackRequested: function(sid, focusPage) { grid.activateStackRequested(sid, focusPage) }
+            onFocusPageRequested: grid.tileFocusPageRequested()
+            onPressHeldChanged: function(held) { grid.tilePressHeldChanged(held) }
             onOpenStackRequested: function(sid, sname, anchor) { grid.openStackPopoverRequested(sid, sname, anchor) }
             onCloseStackRequested: grid.closeStackPopoverRequested()
             onCloseTabRequested: function(id) { grid.closeTabRequested(id) }
