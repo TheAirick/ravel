@@ -1009,6 +1009,11 @@ def scenario_media(a) -> dict:
         sw1 = thread_switches(pid)
         tree1 = tree_switches(pid)
         probes = sum(1 for t, l in r.snapshot() if "media poll probe" in l) - probes0
+        all_lines = r.snapshot()
+        audible_on = sorted({int(m.group(1)) for t, l in all_lines
+                             if (m := re.search(r"media audible tab=(\d+) audible=1", l))})
+        probes_total = sum(1 for t, l in all_lines if "media poll probe" in l)
+        last_probe = max((t for t, l in all_lines if "media poll probe" in l), default=None)
         per_min = 60.0 / dt
         threads = {k: round((v - sw0.get(k, 0)) * per_min, 1) for k, v in sw1.items() if v - sw0.get(k, 0)}
         gui_key = next((k for k in threads if k.endswith(f"#{pid}")), None)
@@ -1017,6 +1022,9 @@ def scenario_media(a) -> dict:
             "seconds": round(dt, 1), "media_tabs": n, "silent_control": a.silent,
             "private_audio": a.private_audio, "tab_states": states,
             "media_poll_probes_per_min": round(probes * per_min, 1),
+            # Only builds with RAVEL_DEBUG_MEDIA_POLL logging (RAV-55 and later) fill these in.
+            "tabs_reported_audible": audible_on, "media_poll_probes_whole_run": probes_total,
+            "last_poll_probe_s_before_window_end": round(r.now() - last_probe, 1) if last_probe is not None else None,
             "shell_gui_thread_wakeups_per_min": threads.get(gui_key, 0.0) if gui_key else None,
             "shell_wakeups_per_min_total": round(sum(threads.values()), 1),
             "wakeups_per_min_by_process": dict(sorted(procs.items(), key=lambda x: -x[1])),
