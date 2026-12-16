@@ -46,7 +46,8 @@ spot_vm_up() {
         --metadata="enable-oslogin=FALSE,ssh-keys=$user:$(cat "$SPOT_KEY.pub")" >/dev/null 2>"$SPOT_KEYDIR/create.err"; then
       break
     fi
-    sed 's/^/spot-vm:   /' "$SPOT_KEYDIR/create.err" | tail -n 3 >&2
+    # The cause (a quota, no Spot capacity) is the first error line, not the last.
+    grep -m2 -i -E "quota|exceeded|error|unavailable" "$SPOT_KEYDIR/create.err" | sed 's/^/spot-vm:   /' >&2
     # A failed create may still have left an instance behind; spot_vm_down deletes by label.
     spot_g compute instances delete "$SPOT_NAME" --zone="$zone" >/dev/null 2>&1
     SPOT_ZONE=""
