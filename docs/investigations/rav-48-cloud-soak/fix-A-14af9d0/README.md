@@ -38,8 +38,23 @@ when Ladybird reported it (`on_process_added`), even with the pid written before
 So the renderer, media and video helpers now start as `ravel-helper-launcher`, which waits until the
 shell has put it into its scope and only then runs the real helper (rav-48-sleep-levels.md, "The
 helper launcher"). The same build with the launcher off (`RAVEL_NO_HELPER_LAUNCHER=1`) left 7.4–8.7 MB
-outside on the desktop. 4b now allows a directly placed renderer at most 1 MB at placement + 2 MB, so
-it fails on either machine if the launcher stops working.
+outside on the desktop. 4b now checks each renderer scope: a directly placed process may leave at
+most 1 MB outside its scope and must have held at most 1 MB when it was placed, so it fails on any
+kernel if the launcher stops working. With `RAVEL_NO_HELPER_LAUNCHER=1` on the desktop (Linux
+6.18.56) it fails: renderers held 1148–1460 KB when placed, 5204 KB in all outside their scopes.
+
+### 4b on runic-builder, build d4b955b (review fixes and the form-result rule)
+
+From `scripts/cloud-test.sh` of d4b955b (0 failed steps), `logs/verify-lifecycle.log` on the VM,
+line 37, split at its `|` separators:
+
+```
+PASS 4b.frozen-tab-gives-memory-back (Linux 6.1.0-58-cloud-amd64: total charged outside the renderers' own scopes: 0 KB across 5 processes (5 placed directly, helper launcher on)
+heavy: RssAnon 229 MB -> 0 MB (-100%), 0 KB charged outside the renderers' own scopes (allowed 1024 KB); frozen=true compressed=true; pid 48206 RssAnon 229 MB, 196 KB when placed (directly); scope ravel-tab-process-48016-10.scope: RssAnon 229 MB, charged to it 230 MB
+shared: RssAnon 489 MB -> 0 MB (-100%), 0 KB charged outside the renderers' own scopes (allowed 1024 KB); frozen=true compressed=true; pid 48224 RssAnon 489 MB, 196 KB when placed (directly); scope ravel-tab-process-48016-11.scope: RssAnon 489 MB, charged to it 490 MB; one renderer for both tabs=true
+cross-site: RssAnon 227 MB -> 0 MB (-100%), 0 KB charged outside the renderers' own scopes (allowed 1024 KB); frozen=true compressed=true; pid 48295 RssAnon 227 MB, 192 KB when placed (directly); scope ravel-tab-process-48016-15.scope: RssAnon 227 MB, charged to it 228 MB; new renderer=true (48262 -> 48295)
+popup: RssAnon 297 MB -> 69 MB (-77%), 0 KB charged outside the renderers' own scopes (allowed 2048 KB); frozen=true compressed=true; pid 48278 RssAnon 69 MB, 192 KB when placed (directly); scope ravel-tab-process-48016-14.scope: RssAnon 69 MB, charged to it 70 MB; pid 48339 RssAnon 227 MB, 196 KB when placed (directly); scope ravel-tab-process-48016-17.scope: RssAnon 227 MB, charged to it 228 MB)
+```
 
 ## Stack Overflow
 
