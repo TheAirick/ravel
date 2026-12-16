@@ -30,6 +30,10 @@ const MAX_CONCURRENT_CLIENTS: usize = 32;
 /// go over this, the oldest waiting one is closed, so idle or slow clients can never lock
 /// others out.
 const MAX_PENDING_CLIENTS: usize = 16;
+/// RAV-57 L1: connection threads in total. A thread blocked writing a large answer to a client
+/// that never reads is neither pending nor busy; this caps those too. New connections over it
+/// are closed at once.
+const MAX_CLIENT_THREADS: usize = 64;
 /// How long a connection may sit idle before sending its next request.
 const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// RAV-57 L1: once a request's first byte arrives, the whole line must arrive within this time,
@@ -2099,12 +2103,17 @@ impl DaemonServer {
                 loop {
                     match bound.listener.accept() {
                         Ok((stream, _addr)) => {
+                            if !try_reserve_client_thread(&active_clients) {
+                                // Over the thread cap: refuse (closes the connection).
+                                drop(stream);
+                                continue;
+                            }
                             // Registered as pending here, on the accept thread, so the oldest
                             // waiting connection is closed before a new one is let in.
                             let Some(id) = slots.enter_pending(&stream) else {
+                                active_clients.fetch_sub(1, Ordering::AcqRel);
                                 continue;
                             };
-                            active_clients.fetch_add(1, Ordering::AcqRel);
                             let state = Arc::clone(&state);
                             let counter = Arc::clone(&active_clients);
                             let slots = Arc::clone(&slots);
@@ -2147,6 +2156,15 @@ impl DaemonServer {
         drop(bound);
         Ok(())
     }
+}
+
+/// Takes one of the [`MAX_CLIENT_THREADS`] connection-thread slots; `false` when all are in use.
+fn try_reserve_client_thread(active_clients: &AtomicUsize) -> bool {
+    active_clients
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_CLIENT_THREADS).then_some(n + 1)
+        })
+        .is_ok()
 }
 
 /// RAV-57 L1: who is waiting for a request (pending) and how many requests are being handled
@@ -2636,5 +2654,17 @@ mod slow_client_tests {
         assert!(!slots.try_enter_busy());
         slots.leave_busy();
         assert!(slots.try_enter_busy());
+    }
+
+    #[test]
+    fn connection_threads_are_capped() {
+        let active = AtomicUsize::new(0);
+        for _ in 0..MAX_CLIENT_THREADS {
+            assert!(try_reserve_client_thread(&active));
+        }
+        assert!(!try_reserve_client_thread(&active));
+        assert_eq!(active.load(Ordering::Acquire), MAX_CLIENT_THREADS);
+        active.fetch_sub(1, Ordering::AcqRel);
+        assert!(try_reserve_client_thread(&active));
     }
 }
