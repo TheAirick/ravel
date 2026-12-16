@@ -109,7 +109,11 @@ ssh "${SSHO[@]}" "$HOST" 'set -e
   echo "trusted-users = root $USER" | sudo tee -a /etc/nix/nix.conf >/dev/null
   echo "experimental-features = nix-command flakes" | sudo tee -a /etc/nix/nix.conf >/dev/null
   sudo systemctl restart nix-daemon
+  # The user manager started before dbus-user-session was installed: restart it to get the bus.
+  sudo systemctl restart "user@$(id -u).service" || true
   for i in $(seq 1 20); do [ -S /run/user/$(id -u)/bus ] && break; sleep 1; done
+  [ -S /run/user/$(id -u)/bus ] || XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start dbus.socket || true
+  for i in $(seq 1 10); do [ -S /run/user/$(id -u)/bus ] && break; sleep 1; done
   ls /run/user/$(id -u)/bus >/dev/null' || { echo "spot-run: provisioning failed" >&2; return 70; }
 
 echo "spot-run: copying $RAVEL (nixpkgs parts substituted on the VM)" >&2
