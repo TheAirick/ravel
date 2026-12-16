@@ -25,7 +25,9 @@
 #   --own-vm               build and run both cloud tests on a throwaway GCP Spot VM of its own
 #                          (scripts/lib/spot-vm.sh) instead of the shared cloud builder: no lock, no
 #                          queue; ephemeral SSH key, deleted when the run ends or at --vm-duration
-#   --vm-machine TYPE      machine type for --own-vm (default t2d-standard-16)
+#   --vm-machine TYPES     machine types for --own-vm, tried in order (default
+#                          t2d-standard-16,t2d-standard-8: the 8-CPU one when the project's
+#                          32-CPU quota can't fit 16 more)
 #   --vm-duration D        hard limit for --own-vm, GCP --max-run-duration (default 135m)
 #   --vm-disk GB           boot disk for --own-vm (default 120)
 #
@@ -67,7 +69,7 @@ ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 local REV="" DATE="" BASE=HEAD HIGHLIGHTS="" BASELINE_TABLE="" NO_BASELINE=0 SKIP_TESTS=0 SKIP_SMOKE=0
 local NO_SITES=0 CHAOS_DIR="" STATE="$HOME/.cache/ravel/ladybird-nightly" KEEP_WT=0 DRY_RUN=0
 local CHECK_ONLY=0 SOURCE="" PATCH_DIR="" RAVEL_ARG="" ENGINE_ARG="" APPLY_DROPS=0
-OWN_VM=0 VM_MACHINE=t2d-standard-16 VM_DURATION=135m VM_DISK=120
+OWN_VM=0 VM_MACHINE=t2d-standard-16,t2d-standard-8 VM_DURATION=135m VM_DISK=120
 while [ $# -gt 0 ]; do
   case "$1" in
     --rev) REV=${2:-}; shift 2 ;;
@@ -93,7 +95,7 @@ while [ $# -gt 0 ]; do
     --ravel) RAVEL_ARG=${2:-}; shift 2 ;;
     --engine) ENGINE_ARG=${2:-}; shift 2 ;;
     --apply-drops) APPLY_DROPS=1; shift ;;
-    -h|--help) sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "ladybird-nightly: unknown argument: $1 (see --help)" >&2; return 2 ;;
   esac
 done
@@ -390,7 +392,7 @@ own_vm_up() {
   log "creating the run's own Spot VM ($VM_MACHINE, at most $VM_DURATION)"
   spot_vm_up ravel-nightly "$VM_MACHINE" "$VM_DURATION" "$VM_DISK" 2>"$RUN/vm.log" \
     || { cat "$RUN/vm.log" >&2; echo "the Spot VM could not be created (see $RUN/vm.log)" > "$RUN/infra.txt"; return 12; }
-  note "Ran on its own Spot VM: $VM_MACHINE in $SPOT_ZONE (max $VM_DURATION, deleted at the end)."
+  note "Ran on its own Spot VM: $SPOT_MACHINE in $SPOT_ZONE (max $VM_DURATION, deleted at the end)."
   log "provisioning the VM (Nix, D-Bus user session, zram)"
   spot_vm_provision >>"$RUN/vm.log" 2>&1 \
     || { echo "provisioning the Spot VM failed (see $RUN/vm.log)" > "$RUN/infra.txt"; return 12; }
@@ -464,7 +466,7 @@ own_vm_down() {
   [ -n "${VM_SEED_PID:-}" ] && kill "$VM_SEED_PID" 2>/dev/null
   spot_vm_down 2>>"$RUN/vm.log"
   local cost
-  cost=$(python3 - "$VM_MACHINE" "$SPOT_MINUTES" "$VM_DISK" <<'PY'
+  cost=$(python3 - "${SPOT_MACHINE:-${VM_MACHINE%%,*}}" "$SPOT_MINUTES" "$VM_DISK" <<'PY'
 import sys
 # GCP list Spot prices, us-west1, December 2026 (per vCPU-hour, per GiB-hour); balanced PD per GB-month.
 rates = {"t2d": (0.0165, 0.002212), "n2d": (0.01452, 0.001946)}

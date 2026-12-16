@@ -4,8 +4,11 @@
 # committed), --provisioning-model=SPOT, --instance-termination-action=DELETE, --max-run-duration, a
 # label, delete on exit, and a check for leftovers at the end. Sourced.
 #
-#   spot_vm_up LABEL MACHINE HOURS-OR-DURATION DISK_GB   create + wait for SSH; sets SPOT_HOST,
-#                                                        SPOT_KEY (the private key), SPOT_NAME
+#   spot_vm_up LABEL MACHINES HOURS-OR-DURATION DISK_GB  create + wait for SSH; sets SPOT_HOST,
+#                                                        SPOT_KEY (the private key), SPOT_NAME,
+#                                                        SPOT_MACHINE. MACHINES is a comma list
+#                                                        tried in order, each in every zone (a
+#                                                        smaller one when a CPU quota is full)
 #   spot_vm_provision                                    Nix (flakes, on PATH), user D-Bus session,
 #                                                        8 GB zram swap
 #   spot_vm_down                                         delete, check leftovers, set SPOT_MINUTES
@@ -29,12 +32,15 @@ spot_g() {
   "$GCLOUD" "$@" --project="$SPOT_PROJECT" --quiet
 }
 
+# shellcheck disable=SC2034 # SPOT_MACHINE is for the caller
 spot_vm_up() {
-  local label=$1 machine=$2 duration=$3 disk=$4 user=builder zone ip ok
+  local label=$1 machines=$2 duration=$3 disk=$4 user=builder machine zone ip ok
   SPOT_LABEL=$label
   SPOT_NAME="$label-$(date +%Y%m%d-%H%M%S)-$$"
   ssh-keygen -q -t ed25519 -N '' -C "$user" -f "$SPOT_KEYDIR/id" || return 70
   SPOT_KEY="$SPOT_KEYDIR/id"
+  SPOT_ZONE="" SPOT_MACHINE=""
+  for machine in ${machines//,/ }; do
   for zone in $SPOT_ZONES; do
     echo "spot-vm: creating $SPOT_NAME ($machine, Spot, max $duration, deleted on stop) in $zone" >&2
     SPOT_ZONE=$zone
@@ -44,13 +50,15 @@ spot_vm_up() {
         --labels="$label=1" --image-family=debian-12 --image-project=debian-cloud \
         --boot-disk-size="${disk}GB" --boot-disk-type=pd-balanced \
         --metadata="enable-oslogin=FALSE,ssh-keys=$user:$(cat "$SPOT_KEY.pub")" >/dev/null 2>"$SPOT_KEYDIR/create.err"; then
-      break
+      SPOT_MACHINE=$machine
+      break 2
     fi
     # The cause (a quota, no Spot capacity) is the first error line, not the last.
     grep -m2 -i -E "quota|exceeded|error|unavailable" "$SPOT_KEYDIR/create.err" | sed 's/^/spot-vm:   /' >&2
     # A failed create may still have left an instance behind; spot_vm_down deletes by label.
     spot_g compute instances delete "$SPOT_NAME" --zone="$zone" >/dev/null 2>&1
     SPOT_ZONE=""
+  done
   done
   [ -n "$SPOT_ZONE" ] || { echo "spot-vm: no zone could create the VM" >&2; return 69; }
   ip=$(spot_g compute instances describe "$SPOT_NAME" --zone="$SPOT_ZONE" \
