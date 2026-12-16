@@ -19,7 +19,7 @@ These rules apply to every human and AI contributor working in the **Ravel** rep
 - Work on dedicated feature branches (`rav-<id>-<slug>`), never directly on `main`.
 - **Two-worker build + independent review:** Every feature branch should be built and verified cleanly, then reviewed by an independent reviewer before merging into `main`.
 - **Full test pass on another machine:** before a branch goes to review, run `scripts/cloud-test.sh` (see §5). A pass on a CPU other than the one that built the code is what shows the build is portable; post its results table in the review.
-- **Release notes:** every branch that changes something users can notice adds exactly one change fragment, `changes/unreleased/RAV-<n>-<slug>.md` (see §6). Engine bumps (RAV-59 nightly) add a `smaller` fragment naming the new Ladybird date. Pure test, tooling or docs branches add none.
+- **Release notes:** a branch that changes something users can notice adds one change fragment per user-visible change, usually one per branch: `changes/unreleased/RAV-<n>-<slug>.md` (see §6). Engine bumps (RAV-59 nightly) add `changes/unreleased/ladybird-<YYYY-MM-DD>.md` with `kind: engine`. Pure test, tooling or docs branches add none.
 - Keep commits atomic and keep `git status` clean — never commit `target/`, `build/`, `result`, or temporary scratch files.
 
 ## 4. Standard Build & Verification Commands
@@ -158,9 +158,11 @@ Results and the method are in `docs/investigations/rav-48-cloud-soak.md`.
 `CHANGELOG.md` is Ravel's running list of builds, newest first, written for everyone: one bold
 sentence about what changed for the user, then one or two sentences of detail, grouped under
 **New**, **Fixed** and **Smaller**. Each build's header names the Ladybird engine date it was built
-with. The website (ravelbrowser.com) will render this file later; the browser itself doesn't.
+with, and a build that moves to a newer engine opens with an **Engine** part: plain-English highlights
+from that Ladybird update, credited to the Ladybird team. The website (ravelbrowser.com) will render this file later; the browser itself doesn't.
 
-To avoid merge conflicts, branches never edit `CHANGELOG.md`. Each one adds a single fragment instead:
+To avoid merge conflicts, branches never edit `CHANGELOG.md`. They add fragments instead, one per
+user-visible change (usually one per branch):
 
 ```markdown
 ---
@@ -171,14 +173,33 @@ Opening Ravel a second time brings up the window you already have.
 It used to start a second copy on the same profile, which could overwrite your saved tabs.
 ```
 
-- File: `changes/unreleased/RAV-<n>-<slug>.md`, one per branch. `kind` is `new`, `fixed` or `smaller`.
+- File: `changes/unreleased/RAV-<n>-<slug>.md`. A branch with two separate user-visible changes may add
+  `RAV-<n>-<other-slug>.md` too. `kind` is `new`, `fixed` or `smaller`.
 - The first paragraph is the headline: one sentence, at most 100 characters. The rest is the detail:
   one or two sentences, at most 320 characters. No file names, paths, commit hashes, issue keys,
-  links or backticks, and no "Thanks" lines for now. Write what changed for the user, not how.
-- Engine bumps (RAV-59 nightly) add a `smaller` fragment such as "Ravel now uses the Ladybird engine
-  from December 20, 2026."
+  links or backticks, and no "Thanks" lines for now. Write what changed for the user, not how, and
+  don't promise more than the code does (a frozen tab still uses memory; an unloaded one doesn't).
+- **Engine updates.** The nightly Ladybird bump (RAV-59) adds `changes/unreleased/ladybird-<YYYY-MM-DD>.md`,
+  where the date is the new pin's commit date, with `kind: engine` and one to six `- ` highlights:
+  plain-English things the Ladybird team changed that a user could notice since the last pin (faster
+  pages, sites that now work, fixed crashes). Same plain-words rules, at most 200 characters each.
+
+  ```markdown
+  ---
+  kind: engine
+  ---
+  - Pages with large tables scroll more smoothly.
+  - More sites that use web fonts show the right letters.
+  ```
+
+  In the build they render first, as `### Engine: Ladybird of <date>` with the line "Highlights from
+  the Ladybird team's work on the engine:" above the bullets. A release refuses engine notes whose
+  date doesn't match `pins/ladybird.json` (or `--engine-date`).
 - `python3 scripts/changelog.py --check` validates the fragments and `CHANGELOG.md` (a §4 gate).
 - Cutting a build: `python3 scripts/changelog.py --release nightly` (or `--release <version>`) folds
   the fragments into a new dated section at the top of `CHANGELOG.md` and deletes them. `nightly`
-  means `<Cargo workspace version>-nightly.<YYYYMMDD>`; the engine date comes from
-  `pins/ladybird.json`. Add `--dry-run` to preview, `--date` / `--engine-date` to override.
+  means `<Cargo workspace version>-nightly.<YYYYMMDD>`, with `.2`, `.3`, ... added for another build
+  the same day; the engine date comes from `pins/ladybird.json`. It writes nothing if the result
+  wouldn't pass `--check` (for example, a `--date` older than the newest build), and deletes fragments
+  only after `CHANGELOG.md` is written. Add `--dry-run` to preview, `--date` / `--engine-date` to
+  override.
