@@ -482,7 +482,8 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   any state ── shown / activated / kept-awake reason ──▶ Awake (Unloaded → reload + resume)
 ```
 
-- **Always awake:** never leaves Awake. Not even PSI touches it.
+- **Always awake:** never leaves Awake. Not even PSI touches it, nor automation: `ravel sleep-tab`
+  on such a tab answers `denied: always_awake`.
 - **Doze** (fix #4's tools, used on a running tab):
   - When the tab has been hidden for `freeze_after`, Ravel sets `cpu.weight = 25` (the default is
     100) on the scopes of its renderers (each renderer has its own scope from the moment it starts;

@@ -12495,15 +12495,31 @@ Window {
                     && (sleptState == QStringLiteral("frozen") || sleptState == QStringLiteral("discarded")
                         || !sleepRes.value(QStringLiteral("is_loaded")).toBool(true));
 
-                bool const check5Ok = switchedOk && splitOk && sleepOk;
+                // RAV-48 soak bug 8: an Always-awake tab is refused (denied: always_awake) and
+                // stays awake, instead of a "frozen" answer for a tab that never sleeps.
+                int const awakeTab = tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl + QStringLiteral("?always-awake"), false);
+                waitTabReady(awakeTab, QStringLiteral("/agent-app"));
+                tabMgr->setTabSleepLevel(awakeTab, QStringLiteral("always-awake"));
+                QJsonObject const awakeRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                    { QStringLiteral("tab_id"), awakeTab },
+                });
+                auto const* awakeAfter = tabMgr->tabById(awakeTab);
+                bool const awakeOk = awakeRes.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && awakeRes.value(QStringLiteral("reason")).toString() == QStringLiteral("always_awake")
+                    && awakeAfter && awakeAfter->isLoaded && tabMgr->tabLifecycleState(awakeTab) != QStringLiteral("frozen");
+
+                bool const check5Ok = switchedOk && splitOk && sleepOk && awakeOk;
                 reportStep(
                     QStringLiteral("5.split-switch-space-and-sleep-tab"),
                     check5Ok,
-                    QStringLiteral("attentionNotSwitched=%1 splitTab=%2 stayedInSpace=%3 sleepState=%4")
+                    QStringLiteral("attentionNotSwitched=%1 splitTab=%2 stayedInSpace=%3 sleepState=%4 alwaysAwake=%5/%6 state=%7")
                         .arg(switchedOk ? "true" : "false")
                         .arg(splitNewTabId)
                         .arg(tabMgr->activeWorkspaceId() == roSpaceId ? "true" : "false")
-                        .arg(sleptState));
+                        .arg(sleptState)
+                        .arg(awakeRes.value(QStringLiteral("status")).toString(), awakeRes.value(QStringLiteral("reason")).toString(),
+                            tabMgr->tabLifecycleState(awakeTab)));
 
                 // Check 6 (Opus 5.5 security hardening regressions: M1-M4, S1-S3, Quick Nits)
                 QString const sensitiveUrl = baseUrl + QStringLiteral("/agent-sensitive");
