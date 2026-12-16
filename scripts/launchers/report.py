@@ -8,7 +8,7 @@ import sys
 
 CHECKS = ["connect", "list", "switch", "space", "hidden", "clean", "speed", "switch-off", "not-running", "disconnect"]
 PACKAGE = {"rofi-script": ("rofi-wayland", "rofi"), "rofi-dmenu": ("rofi-wayland", "rofi"),
-           "bemenu": ("bemenu",), "krunner": ("python3-dbus", "python-dbus"), "walker": ("walker",)}
+           "bemenu": ("bemenu",), "walker": ("walker",)}
 
 
 def main(run_dir):
@@ -42,6 +42,12 @@ def main(run_dir):
 
     def version(launcher, row):
         pk = meta.get(row, {}).get("packages", {})
+        if launcher == "krunner":
+            # KRunner itself (Plasma) isn't installed: the runner is called over its D-Bus API,
+            # org.kde.krunner1, exactly as KRunner calls it.
+            return "org.kde.krunner1 over D-Bus (no Plasma)"
+        if launcher == "walker" and pk.get("elephant", "-") != "-":
+            return "walker %s, elephant %s" % (pk.get("walker", "?"), pk["elephant"])
         names = PACKAGE.get(launcher, (launcher.split("-")[0],))
         for n in names:
             v = pk.get(n)
