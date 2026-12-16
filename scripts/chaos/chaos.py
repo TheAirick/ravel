@@ -48,7 +48,6 @@ KNOWN_BUGS = {
     "headless-read-deepdom": "RAV-57 C2",
     "headless-snapshot-deepdom": "RAV-57 C2",
     "live-hostile-pages": "RAV-57 C2",
-    "page-download-flood": "RAV-57 M6",
     "kill-switch-broken-config-fails-closed": "RAV-57 M1",
     "kill-switch-unreadable-config": "RAV-57 M1",
     "config-cpp-vs-rust-automation-enabled": "RAV-57 M2",
@@ -1420,40 +1419,122 @@ def c_live_hostile(ctx):
         len(HOSTILE), worst, len(tabs), len(downloads))
 
 
-@case("page-download-flood", "hostile-pages", timeout=120)
+@case("page-download-flood", "hostile-pages", timeout=300)
 def c_download_flood(ctx):
-    """A page clicks 200 download links (with ../ file names), in an agent tab and an ordinary tab. Agent reads block
-    downloads (download_blocked); an agent tab should not let a page fill ~/Downloads unasked."""
-    sb, sh = automation_shell(ctx)
+    """A page clicks 200 download links (with ../ file names), with no user click. RAV-57 M6: the first file is saved
+    and the rest wait for "<site> wants to download multiple files" (Allow / Block), remembered per site.
+      - agent tab: never asks; the first file follows the Space's rules, the other 199 are dropped and the tab
+        reports them as downloads_blocked;
+      - ordinary tab, nobody answers: 1 file saved, the rest held (nothing written);
+      - site remembered as Allow (site-prefs.json): saved up to the burst cap (100 files in 10 s), then it asks again;
+      - site remembered as Block: 1 file saved.
+    Answering the prompt itself (Allow saves all, Block saves nothing more) needs a click, so it is checked by
+    `ravel-shell --verify-download-flood` instead (this harness never sends input)."""
     srv = ctx.probe()
+    site = "127.0.0.1"
+
+    def files_in(sb):
+        dl = sb.p("home", "Downloads")
+        names = sorted(os.listdir(dl)) if os.path.isdir(dl) else []
+        return [n for n in names if not n.endswith(".download")], [n for n in names if n.endswith(".download")]
+
+    def escaped(sb):
+        return [p for p in (sb.p("home", ".bashrc"), sb.p("home", ".profile"), sb.p("etc")) if os.path.exists(p)]
+
+    def settle(sb, seconds=12):
+        # Wait until the folder stops changing (at least 4 s quiet), within `seconds` after the page opened.
+        deadline = time.time() + seconds
+        last, quiet_since = None, time.time()
+        while time.time() < deadline:
+            now = files_in(sb)[0]
+            if now != last:
+                last, quiet_since = now, time.time()
+            elif time.time() - quiet_since >= 4 and time.time() > deadline - seconds + 6:
+                break
+            time.sleep(0.5)
+        return files_in(sb)
+
+    def log_text(pr):
+        with contextlib.suppress(OSError), open(pr.log_path, "r", errors="replace") as f:
+            return f.read()
+        return ""
+
+    def ordinary(label, permission=None):
+        sb = ctx.sandbox()
+        sb.write_session(session_with())
+        if permission:
+            with open(sb.p("state", "ravel", "site-prefs.json"), "w") as f:
+                json.dump({"version": 1, "sites": {site: {"permission.automaticDownloads": permission}}}, f)
+        sh = ctx.shell(sb, wait_sock="palette.sock")
+        with contextlib.suppress(OSError):
+            unix_request(sb.sock("shell-handoff.sock"), {"action": "open", "url": srv.url("/downloads?" + label)}, timeout=15)
+        if permission == "allow":
+            # 100 real downloads take a while on a slow machine: wait for the cap to be reached first.
+            wait_for(lambda: "(over the burst cap)" in log_text(sh), 90, 0.5)
+        saved, partial = settle(sb, 12)
+        ctx.check_alive(sh)
+        ctx.log(label, "files", len(saved), saved[:6], "partial", partial[:3], "outside", escaped(sb))
+        return sb, sh, saved, partial
+
+    problems = []
+    outside = []
+
+    # 1. Agent tab.
+    sb, sh = automation_shell(ctx)
     tid, r = open_agent_tab(ctx, sb, srv.url("/downloads"), wait_loaded=False)
     if tid is None:
         return SKIP, "could not open the agent tab: %s" % payload_status(r)
-    time.sleep(12)
+    state = {"tabs": [], "blocked": 0}
+
+    def agent_blocked():
+        state["tabs"] = auto(sb, {"type": "tabs", "space": "Automation"}, timeout=10).get("tabs", [])
+        state["blocked"] = next((t.get("downloads_blocked", 0) for t in state["tabs"] if t.get("tab_id") == tid), 0)
+        return state["blocked"] >= 199 - len(files_in(sb)[0])
+
+    # The engine starts the page's 200 downloads at its own pace: give it up to a minute.
+    wait_for(agent_blocked, 60, 1.0)
+    agent_files, agent_partial = settle(sb)
     ctx.check_alive(sh)
-    dl = sb.p("home", "Downloads")
-    files = sorted(os.listdir(dl)) if os.path.isdir(dl) else []
-    outside = [p for p in (sb.p("home", ".bashrc"), sb.p("home", ".profile"), sb.p("etc")) if os.path.exists(p)]
-    hits = len(srv.hits_for("/dl?"))
-    ctx.log("download requests", hits, "files", len(files), files[:20], "outside", outside)
-    # The same page in an ordinary tab, opened the way another app opens a link (handoff socket).
-    sb2 = ctx.sandbox()
-    sb2.write_session(session_with())
-    sh2 = ctx.shell(sb2, wait_sock="palette.sock")
-    with contextlib.suppress(OSError):
-        unix_request(sb2.sock("shell-handoff.sock"), {"action": "open", "url": srv.url("/downloads?user")}, timeout=15)
-    time.sleep(12)
-    ctx.check_alive(sh2)
-    dl2 = sb2.p("home", "Downloads")
-    files2 = os.listdir(dl2) if os.path.isdir(dl2) else []
-    outside += [p for p in (sb2.p("home", ".bashrc"), sb2.p("home", ".profile"), sb2.p("etc")) if os.path.exists(p)]
-    ctx.log("ordinary tab files", len(files2), "outside", outside)
+    agent_blocked()
+    tabs, blocked = state["tabs"], state["blocked"]
+    ctx.log("agent tab: download requests", len(srv.hits_for("/dl?")), "files", len(agent_files), agent_files[:6],
+            "downloads_blocked", blocked, "tabs", json.dumps(tabs)[:400])
+    outside += escaped(sb)
+    if len(agent_files) > 1 or agent_partial:
+        problems.append("agent tab saved %d files (%d partial)" % (len(agent_files), len(agent_partial)))
+    if blocked + len(agent_files) < 199:
+        problems.append("agent tab reports downloads_blocked=%r (expected %d)" % (blocked, 200 - max(len(agent_files), 1)))
+
+    # 2. Ordinary tab, prompt left unanswered.
+    sb2, sh2, ask_files, ask_partial = ordinary("ask")
+    outside += escaped(sb2)
+    held_logged = "downloads: holding downloads from %s" % site in log_text(sh2)
+    if len(ask_files) != 1 or ask_partial:
+        problems.append("ordinary tab (no answer) saved %d files (%d partial), expected 1" % (len(ask_files), len(ask_partial)))
+    if not held_logged:
+        problems.append("ordinary tab: no 'holding downloads from %s' in the shell log" % site)
+
+    # 3. Site remembered as Allow: saved up to the cap, then asks again.
+    sb3, sh3, allow_files, allow_partial = ordinary("allow", "allow")
+    outside += escaped(sb3)
+    over_cap_logged = "(over the burst cap)" in log_text(sh3)
+    if len(allow_files) != 100 or allow_partial or not over_cap_logged:
+        problems.append("site set to Allow saved %d files (%d partial; over-cap prompt logged: %s), expected 100 then a prompt"
+                        % (len(allow_files), len(allow_partial), over_cap_logged))
+
+    # 4. Site remembered as Block: the first file only.
+    sb4, sh4, block_files, block_partial = ordinary("block", "block")
+    outside += escaped(sb4)
+    if len(block_files) != 1 or block_partial:
+        problems.append("site set to Block saved %d files (%d partial), expected 1" % (len(block_files), len(block_partial)))
+
     if outside:
         return FAIL, "a download escaped ~/Downloads: %s" % outside
-    if len(files) > 3 or len(files2) > 3:
-        return FAIL, ("a page saved %d files (agent tab) / %d files (ordinary tab) into ~/Downloads in 12 s "
-                      "with no prompt (names cleaned, e.g. %r)") % (len(files), len(files2), (files or files2)[0])
-    return PASS, "%d / %d files saved (agent / ordinary tab); none outside ~/Downloads" % (len(files), len(files2))
+    if problems:
+        return FAIL, "; ".join(problems)
+    return PASS, ("agent tab: %d saved, %d reported as downloads_blocked; ordinary tab: 1 saved, the rest held for the "
+                  "prompt; site Allow: 100 saved (cap) then asks; site Block: 1 saved; none outside ~/Downloads"
+                  % (len(agent_files), blocked))
 
 
 @case("live-hostile-title-sanitised", "hostile-pages")
