@@ -1,0 +1,59 @@
+# Launcher recipes
+
+Use your own Linux launcher to search and switch Ravel's tabs, Spaces and actions. Each recipe is
+a few plain-text files (shell, Lua, Python, desktop entries); together they are about 20 KB, with
+no compiled code. Ravel doesn't bundle or depend on any launcher. Nothing is installed until you
+ask:
+
+```sh
+ravel launchers status              # which launchers are installed / connected
+ravel launchers connect fuzzel      # write that one recipe into Fuzzel's place
+ravel launchers disconnect fuzzel   # remove exactly what connect wrote
+```
+
+What a launcher can do: list tabs, Spaces, archived tabs, history and actions (titles and
+addresses only), and switch to or open them. It never reads pages. Sandboxed Spaces never show
+up. The switch is Settings > General > Command Palette > "Let your desktop launcher search
+Ravel" (`[palette] enabled`, on by default). It is separate from local automation (agents).
+
+| Launcher | How it plugs in | What `connect` writes |
+|---|---|---|
+| [Walker](walker/) (Omarchy) | Elephant Lua menu (Walker's provider system) | `~/.config/elephant/menus/ravel.lua` |
+| [Rofi](rofi/) (X11 and Wayland) | script mode (`rofi -show ravel`), or dmenu mode | `ravel-rofi` + desktop entry |
+| [Fuzzel](fuzzel/) | dmenu mode | `ravel-fuzzel` + desktop entry |
+| [Wofi](wofi/) | dmenu mode | `ravel-wofi` + desktop entry |
+| [Vicinae](vicinae/) | script command + dmenu mode | `ravel-vicinae`, `~/.local/share/vicinae/scripts/ravel-tabs.sh` |
+| [KRunner](krunner/) | D-Bus runner `org.kde.krunner1` | `ravel-krunner`, `krunner/dbusplugins/ravel.desktop`, D-Bus service file |
+| [Ulauncher](ulauncher/) | Python extension (API 2) | `~/.local/share/ulauncher/extensions/com.ravelbrowser.tabs/` |
+| [Tofi](tofi/) | dmenu mode | `ravel-tofi` + desktop entry |
+| [bemenu](bemenu/) | dmenu mode | `ravel-bemenu` + desktop entry |
+| [Anyrun](anyrun/) | its bundled stdin plugin (`libstdin.so`) | `ravel-anyrun` + desktop entry |
+| [Runic Palette](runic/) | reads `palette.sock` itself | nothing |
+
+Scripts go to `~/.local/share/ravel/launchers/` (`$XDG_DATA_HOME`). The dmenu-style launchers all
+share [`dmenu/ravel-dmenu`](dmenu/ravel-dmenu); each has a one-line wrapper. A desktop entry
+"Ravel Tabs" lets you open it from the launcher's own app list without setting up a key.
+
+## Safe to connect and disconnect
+
+- Every file `connect` writes has a header line, `… Installed by: ravel launchers connect <name>
+  [ravel:<hash>]`; the hash covers the rest of the file.
+- `connect` is idempotent. If a file is already there and isn't Ravel's untouched file (your own
+  file, a symlink, or Ravel's file you edited), it is first moved aside to
+  `<file>.before-ravel-<time>` (or `<file>.ravel-edited-<time>`). Nothing is overwritten unsaved.
+- `disconnect` removes only Ravel's own untouched files, keeps a file you edited as
+  `<file>.ravel-edited-<time>`, never touches anything else, and puts back a file `connect` moved
+  aside. The shared `ravel-dmenu` stays while another connected launcher uses it.
+- Without the `ravel` command: copy the files by hand (fill in `@LAUNCHERS_DIR@`), or set
+  `RAVEL_BIN` for a `ravel` that isn't on `PATH`.
+
+## When Ravel isn't there
+
+The recipes show a plain message in the launcher instead of an empty list:
+"Ravel isn't running. Open Ravel, then search again." or "Launcher search is off in Ravel. …".
+`ravel palette list` exits 3 when Ravel isn't running and 4 when the switch is off.
+
+Dmenu-style launchers list the 200 most relevant items (Ravel's cap per request); launchers that
+pass what you type to Ravel (Walker, KRunner, Ulauncher) search all tabs.
+
+Test results on real launchers: [docs/investigations/rav-60-launchers.md](../../docs/investigations/rav-60-launchers.md).

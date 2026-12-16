@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ravel launcher recipe (tofi). Installed by: ravel launchers connect tofi
+# Search and switch Ravel tabs, Spaces and actions with Tofi (dmenu mode), through the shared
+# ravel-dmenu script next to this file. Bind this file to a key in your compositor.
+exec "$(dirname "$0")/ravel-dmenu" tofi --prompt-text 'Ravel: ' "$@"

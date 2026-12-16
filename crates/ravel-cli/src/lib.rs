@@ -1,3 +1,4 @@
+pub mod launchers;
 pub mod mcp;
 pub mod memory;
 mod public_read;
@@ -365,6 +366,33 @@ pub enum CliCommand {
         #[command(subcommand)]
         command: RulesCommand,
     },
+
+    /// Hook your own desktop launcher (Walker, Rofi, Fuzzel, KRunner, ...) up to Ravel's tabs.
+    /// Nothing is written until you run `connect`.
+    Launchers {
+        #[command(subcommand)]
+        command: LaunchersCommand,
+    },
+}
+
+/// Subcommands under `ravel launchers` (RAV-60). They read and write only that launcher's files
+/// under ~/.config and ~/.local/share; nothing needs Ravel running.
+#[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
+pub enum LaunchersCommand {
+    /// Which launchers are installed and which are connected to Ravel.
+    Status,
+
+    /// Add Ravel's recipe to one launcher's user config (backs up anything it would replace).
+    Connect {
+        /// walker, rofi, fuzzel, wofi, vicinae, krunner, ulauncher, tofi, bemenu or anyrun.
+        launcher: String,
+    },
+
+    /// Remove exactly what `connect` added (and put back a file it had moved aside).
+    Disconnect {
+        /// The launcher to disconnect.
+        launcher: String,
+    },
 }
 
 /// Subcommands under `ravel rules`. Both read the files directly; nothing needs Ravel running.
@@ -515,11 +543,15 @@ pub enum CliError {
     )]
     AutomationDisabled { config_path: PathBuf },
     #[error(
-        "palette provider is disabled in {config_path} ([palette] enabled = false).\nEnable `Allow Desktop Launcher Search` in Settings -> Shortcuts or set `enabled = true` under `[palette]`."
+        "desktop launcher search is off ([palette] enabled = false in {config_path}).\nTurn on Settings > General > Command Palette > \"Let your desktop launcher search Ravel\", or set `enabled = true` under `[palette]`."
     )]
     PaletteDisabled { config_path: PathBuf },
-    #[error("could not connect to Ravel palette socket at '{socket_path}': Ravel is not running.")]
+    #[error(
+        "Ravel isn't running (no palette socket at '{socket_path}'). Open Ravel, then try again."
+    )]
     PaletteNotRunning { socket_path: PathBuf },
+    #[error(transparent)]
+    Launchers(#[from] launchers::LaunchersError),
     #[error("unknown launcher '{launcher}' (supported: {supported})")]
     UnknownLauncher { launcher: String, supported: String },
     #[error(
@@ -805,6 +837,12 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 "`ravel rules` reads files directly and sends nothing to Ravel".to_owned(),
             ))
         }
+        CliCommand::Launchers { .. } => {
+            return Err(CliError::InvalidArgument(
+                "`ravel launchers` writes launcher files directly and sends nothing to Ravel"
+                    .to_owned(),
+            ))
+        }
         CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
             tab_id: tab_id.clone(),
             space: None,
@@ -855,6 +893,10 @@ pub(crate) fn run_with_socket_overrides(
     daemon_socket_override: Option<PathBuf>,
     automation_socket_override: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    // Needs no config (a broken config.toml must not stop someone disconnecting a launcher).
+    if let CliCommand::Launchers { command } = &args.command {
+        return run_launchers(command, args.json);
+    }
     let config_path = match args.config {
         Some(custom) => custom,
         None => resolve_config_path()?,
@@ -2058,6 +2100,57 @@ struct AdapterReport {
     adapter: String,
 }
 
+fn run_launchers(command: &LaunchersCommand, json: bool) -> Result<String, CliError> {
+    let dirs = launchers::LauncherDirs::from_env()?;
+    match command {
+        LaunchersCommand::Status => {
+            let reports = launchers::status(&dirs)?;
+            if json {
+                return Ok(serde_json::to_string_pretty(&reports)?);
+            }
+            Ok(launchers::format_status(&reports, &dirs))
+        }
+        LaunchersCommand::Connect { launcher } | LaunchersCommand::Disconnect { launcher } => {
+            let connecting = matches!(command, LaunchersCommand::Connect { .. });
+            let report = if connecting {
+                launchers::connect(launcher, &dirs)?
+            } else {
+                launchers::disconnect(launcher, &dirs)?
+            };
+            if json {
+                return Ok(serde_json::to_string_pretty(&report)?);
+            }
+            Ok(launchers::format_change(&report, &dirs, connecting))
+        }
+    }
+}
+
+/// Ravel's own refusals (launcher switch off, no browser running) as the CLI's friendly errors.
+fn palette_response(
+    response: ResponseEnvelope,
+    config_path: &Path,
+    socket_hint: Option<&Path>,
+) -> Result<ResponsePayload, CliError> {
+    match unwrap_response(response) {
+        Err(CliError::DaemonError {
+            code: ErrorCode::PaletteDisabled,
+            ..
+        }) => Err(CliError::PaletteDisabled {
+            config_path: config_path.to_path_buf(),
+        }),
+        Err(CliError::DaemonError {
+            code: ErrorCode::ShellNotRunning,
+            ..
+        }) => Err(CliError::PaletteNotRunning {
+            socket_path: socket_hint
+                .map(Path::to_path_buf)
+                .or_else(|| resolve_palette_socket_path().ok())
+                .unwrap_or_default(),
+        }),
+        other => other,
+    }
+}
+
 fn run_palette(
     command: PaletteCommand,
     config: &RavelConfig,
@@ -2123,7 +2216,7 @@ fn run_palette(
                 daemon_socket_path.as_deref(),
                 &envelope,
             )?;
-            let payload = unwrap_response(response)?;
+            let payload = palette_response(response, config_path, palette_socket.as_deref())?;
             if json {
                 return Ok(serde_json::to_string_pretty(&payload)?);
             }
@@ -2151,7 +2244,7 @@ fn run_palette(
                 daemon_socket_path.as_deref(),
                 &envelope,
             )?;
-            let payload = unwrap_response(response)?;
+            let payload = palette_response(response, config_path, palette_socket.as_deref())?;
             if json {
                 return Ok(serde_json::to_string_pretty(&payload)?);
             }

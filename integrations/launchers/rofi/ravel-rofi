@@ -1,0 +1,49 @@
+#!/bin/sh
+# Ravel launcher recipe (rofi). Installed by: ravel launchers connect rofi
+#
+# Search and switch Ravel tabs, Spaces and actions in Rofi (X11, and Rofi 2.x / the Wayland fork).
+#   ravel-rofi            opens Rofi with a "ravel" script-mode tab (bind this to a key)
+#   ravel-rofi --dmenu    the same list through Rofi's dmenu mode (shared ravel-dmenu script)
+# In your own Rofi setup: rofi -show ravel -modi "ravel:/path/to/ravel-rofi"
+# Titles and addresses only; Sandboxed Spaces never show up. RAVEL_BIN: the ravel command.
+set -u
+RAVEL=${RAVEL_BIN:-ravel}
+LIMIT=${RAVEL_LAUNCHER_LIMIT:-200}
+
+if [ -z "${ROFI_RETV:-}" ]; then
+  if [ "${1:-}" = --dmenu ]; then
+    shift
+    exec "$(dirname "$0")/ravel-dmenu" rofi -dmenu -i -p Ravel "$@"
+  fi
+  exec rofi -show ravel -modi "ravel:$0" "$@"
+fi
+
+case $ROFI_RETV in
+  0)
+    printf '\000prompt\037Ravel\n'
+    printf '\000no-custom\037true\n'
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ravel-rofi.XXXXXX") || exit 0
+    list=$("$RAVEL" palette list --dmenu --limit "$LIMIT" 2>"$tmp")
+    rc=$?
+    err=$(sed -n '1s/^ravel error: //p' "$tmp" | cut -c1-160)
+    rm -f "$tmp"
+    case $rc in
+      0) ;;
+      3) printf "\000message\037Ravel isn't running. Open Ravel, then search again.\n"; exit 0 ;;
+      4) printf '\000message\037Launcher search is off in Ravel. Turn on Settings > General > Let your desktop launcher search Ravel.\n'; exit 0 ;;
+      127) printf "\000message\037The ravel command wasn't found. Install Ravel or set RAVEL_BIN.\n"; exit 0 ;;
+      *) printf "\000message\037Ravel couldn't list tabs: %s\n" "$err"; exit 0 ;;
+    esac
+    # Each row shows the text; its id rides along as ROFI_INFO (never shown, never run).
+    tab=$(printf '\t')
+    printf '%s\n' "$list" | while IFS=$tab read -r id text; do
+      [ -n "$id" ] && [ -n "$text" ] && printf '%s\000info\037%s\n' "$text" "$id"
+    done
+    ;;
+  1)
+    [ -n "${ROFI_INFO:-}" ] || exit 0
+    # Run detached and print nothing, so Rofi closes right away.
+    "$RAVEL" palette exec -- "$ROFI_INFO" >/dev/null 2>&1 &
+    ;;
+esac
+exit 0
