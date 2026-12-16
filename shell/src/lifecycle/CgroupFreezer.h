@@ -92,6 +92,14 @@ public:
     // scope now, before it hosts any page, so even its start-up memory is charged there. A spare
     // renderer that later hosts a tab's page is already in place. Untrusted PIDs are ignored.
     void adoptProcess(pid_t pid);
+    // A helper the shell just started for one renderer only (a media decoding process: its
+    // owner_child_id names that renderer). It joins the renderer's own scope, so it is frozen,
+    // dozed and compressed exactly when the renderer is, and serves the renderer's tabs. In the
+    // same cgroup it can never be frozen while its renderer runs (the shell asks it things
+    // synchronously on the renderer's behalf). The helper is in those tabs' process sets
+    // through RavelWebViewItem::collectHostingPids.
+    void adoptHelperProcess(pid_t helper, pid_t ownerRenderer);
+    pid_t helperOwner(pid_t helper) const { return m_helperOwner.value(helper, 0); }
     QSet<pid_t> pidsForTab(int tabId) const { return m_tabPids.value(tabId); }
     // Every tab's and non-tab view's process set (RAV-48 step 4: the memory meter's fair split).
     QHash<int, QSet<pid_t>> allViewPids() const { return m_tabPids; }
@@ -335,6 +343,8 @@ private:
     QHash<pid_t, int> m_pidOwner;
     QHash<int, ScopeRecord> m_scopes; // by scope id
     int m_nextScopeId { 1 };
+    // Helper process -> the renderer whose scope it shares (adoptHelperProcess).
+    QHash<pid_t, pid_t> m_helperOwner;
     QHash<pid_t, int> m_pidfds;
 
     QHash<int, bool> m_lastTabFrozen;

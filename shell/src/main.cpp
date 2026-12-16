@@ -1917,16 +1917,40 @@ int main(int argc, char* argv[])
         // spare one too, before any tab uses it), so all the memory it ever allocates is charged
         // where freezing and memory.reclaim reach it. ProcessManager::on_process_added runs right
         // after the spawn, on the thread that started the process.
+        // A renderer's media decoding process (MediaServer, 80-100 MB, one per renderer) joins
+        // its renderer's scope the same way (owner_child_id is set before this runs).
         WebView::Application::process_manager().on_process_added = [](WebView::Process& process) {
-            if (process.type() != WebView::ProcessType::WebContent || process.pid() <= 1)
+            if (process.pid() <= 1)
                 return;
             pid_t const pid = process.pid();
+            pid_t owner = 0;
+            if (process.type() == WebView::ProcessType::MediaServer) {
+                auto const ownerChild = process.owner_child_id();
+                if (!ownerChild.has_value())
+                    return;
+                auto ownerProcess = WebView::Application::process_manager().find_child(*ownerChild);
+                if (!ownerProcess.has_value() || ownerProcess->type() != WebView::ProcessType::WebContent || ownerProcess->pid() <= 1)
+                    return;
+                owner = ownerProcess->pid();
+            } else if (process.type() != WebView::ProcessType::WebContent) {
+                return;
+            }
             auto* lifecycle = Ravel::TabLifecycleManager::instance();
-            if (QThread::currentThread() == lifecycle->thread()) {
-                lifecycle->freezer().adoptProcess(pid);
-            } else {
-                QMetaObject::invokeMethod(lifecycle, [lifecycle, pid]() {
+            auto adopt = [lifecycle, pid, owner]() {
+                if (owner > 1)
+                    lifecycle->freezer().adoptHelperProcess(pid, owner);
+                else
                     lifecycle->freezer().adoptProcess(pid);
+            };
+            if (QThread::currentThread() == lifecycle->thread())
+                adopt();
+            else
+                QMetaObject::invokeMethod(lifecycle, adopt, Qt::QueuedConnection);
+            // The helper joins its renderer's tabs' process sets once ProcessManager lists it
+            // (right after this callback returns).
+            if (owner > 1) {
+                QMetaObject::invokeMethod(lifecycle, [lifecycle, owner]() {
+                    lifecycle->resyncTabsHostedBy(owner);
                 }, Qt::QueuedConnection);
             }
         };
@@ -8107,6 +8131,68 @@ int main(int argc, char* argv[])
                 } else {
                     reportStep(QStringLiteral("4e.crashed-shell-scopes-cleaned"), true,
                         QStringLiteral("skipped: no systemd cgroup v2 backend (%1)").arg(lifecycle->freezeBackend()));
+                }
+
+                // ---- Step 4i (RAV-48 soak bug 3): a tab's media helper sleeps with it ----
+                // The soak's media decoding processes (80-100 MB each) stayed in the shell's cgroup,
+                // never frozen or compressed. A page that loads a short generated WAV gets a
+                // MediaServer; it must be in the tab's process set, share its renderer's scope, and
+                // freeze with the tab.
+                {
+                    int const mediaTab = tabMgr->createTab(lifecyclePlainUrlD + QStringLiteral("?media"), true, -1, true);
+                    Ravel::RavelWebViewItem* mediaView = nullptr;
+                    pumpUntil([&]() {
+                        mediaView = tabMgr->webViewForTab(mediaTab);
+                        return mediaView && mediaView->webContentPid() > 1 && !mediaView->isLoading();
+                    }, 8000);
+                    pid_t const rendererPid = mediaView ? static_cast<pid_t>(mediaView->webContentPid()) : 0;
+                    if (mediaView) {
+                        evalJsSync(mediaView, QStringLiteral(
+                            "(() => { const rate = 8000, n = rate * 2; const b = new ArrayBuffer(44 + n * 2); const v = new DataView(b);"
+                            " const w = (o, s) => { for (let i = 0; i < s.length; ++i) v.setUint8(o + i, s.charCodeAt(i)); };"
+                            " w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);"
+                            " v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);"
+                            " v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);"
+                            " for (let i = 0; i < n; ++i) v.setInt16(44 + i * 2, Math.round(Math.sin(i / 8) * 8000), true);"
+                            " const a = document.createElement('audio'); a.preload = 'auto'; a.muted = true;"
+                            " a.src = URL.createObjectURL(new Blob([b], { type: 'audio/wav' })); document.body.appendChild(a); a.load();"
+                            " window.__mediaAudio = a; return 'ok'; })()"));
+                    }
+                    auto mediaHelperOf = [&]() -> pid_t {
+                        for (qint64 pid : lifecycle->tabProcessIds(mediaTab)) {
+                            if (pid != rendererPid && lifecycle->freezer().helperOwner(static_cast<pid_t>(pid)) == rendererPid)
+                                return static_cast<pid_t>(pid);
+                        }
+                        return 0;
+                    };
+                    pid_t helperPid = 0;
+                    pumpUntil([&]() {
+                        helperPid = mediaHelperOf();
+                        return helperPid > 1 && lifecycle->freezer().isPidPlaced(helperPid);
+                    }, 15000);
+                    QString const rendererDir = lifecycle->freezer().cgroupDirForPid(rendererPid);
+                    bool const sameScope = helperPid > 1 && !rendererDir.isEmpty() && lifecycle->freezer().cgroupDirForPid(helperPid) == rendererDir;
+                    QByteArray comm;
+                    {
+                        QFile f(QStringLiteral("/proc/%1/comm").arg(helperPid));
+                        if (helperPid > 1 && f.open(QIODevice::ReadOnly))
+                            comm = f.readAll().trimmed();
+                    }
+                    tabMgr->activateTab(tabB);
+                    pumpMs(150);
+                    tabMgr->setTabSleepLevel(mediaTab, QStringLiteral("freeze"));
+                    bool const frozenTogether = sameScope && lifecycle->freezeTabNow(mediaTab) && pumpUntil([&]() {
+                        return lifecycle->freezer().isPidFrozen(rendererPid) && lifecycle->freezer().isPidFrozen(helperPid);
+                    }, 4000);
+                    bool const step4iOk = helperPid > 1 && sameScope && frozenTogether;
+                    reportStep(QStringLiteral("4i.media-helper-sleeps-with-its-tab"), step4iOk,
+                        QStringLiteral("renderer=%1 mediaHelper=%2 (%3) inTabSet=%4 sameScope=%5 frozenTogether=%6")
+                            .arg(rendererPid)
+                            .arg(helperPid)
+                            .arg(QString::fromUtf8(comm))
+                            .arg(helperPid > 1 ? "true" : "false", sameScope ? "true" : "false", frozenTogether ? "true" : "false"));
+                    tabMgr->closeTab(mediaTab);
+                    pumpMs(150);
                 }
 
                 // ---- Step 4h (RAV-56): open files at 100 tabs ----

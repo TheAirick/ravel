@@ -1376,6 +1376,54 @@ void testEarlyPlacementAndNoMoves()
         QStringLiteral("an exited process's emptied scope is forgotten, not left behind"));
 }
 
+// RAV-48 soak bug 3: a renderer's media decoding process (80-100 MB) stayed in the shell's cgroup,
+// never frozen or compressed with its tab. It now shares its renderer's scope from its start.
+void testMediaHelperSharesItsRenderersScope()
+{
+    QTemporaryDir root;
+    CgroupFreezer freezer;
+    freezer.setFakeCgroupRootForTesting(root.path());
+    QSet<pid_t> dead;
+    freezer.setPidAliveForTesting([&](pid_t pid) { return !dead.contains(pid); });
+    auto dirOf = [&](pid_t pid) { return fakeScopeDir(root, freezer, pid); };
+    auto procsIn = [&](pid_t pid) { return readProcsFile(dirOf(pid) + QStringLiteral("/cgroup.procs")); };
+
+    freezer.adoptProcess(95001);
+    freezer.adoptHelperProcess(95002, 95001);
+    QString const dir = dirOf(95001);
+    expect(!dir.isEmpty() && dirOf(95002) == dir && procsIn(95001) == QSet<pid_t>({ 95001, 95002 }),
+        QStringLiteral("the media helper joins its renderer's scope at its start"));
+    expect(freezer.helperOwner(95002) == 95001, QStringLiteral("and is known as that renderer's helper"));
+
+    freezer.adoptHelperProcess(95003, 95999);
+    expect(!freezer.isPidPlaced(95003), QStringLiteral("a helper whose renderer has no scope waits, without a scope of its own"));
+
+    // The tab's process set (RavelWebViewItem::collectHostingPids) has both.
+    freezer.setTabPids(5, { 95001, 95002 }, 95001);
+    expect(readTabsXattr(dir) == "5" || readTabsXattr(dir) == "?", QStringLiteral("the scope serves tab 5"));
+    freezer.setTabFreezeEligible(5, true);
+    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "1" && freezer.isPidFreezeRequested(95002),
+        QStringLiteral("the tab's freeze freezes the renderer and its helper together"));
+    expect(freezer.sleepingScopeIdsForTab(5).size() == 1, QStringLiteral("one scope to compress, holding both"));
+
+    // A process set that lags behind (helper missing for a moment) changes nothing.
+    freezer.setTabPids(5, { 95001 }, 95001);
+    expect(freezer.isPidPlaced(95002) && dirOf(95002) == dir && freezer.isPidFreezeRequested(95002),
+        QStringLiteral("the helper stays with its renderer, frozen with it, while the tab's set catches up"));
+
+    freezer.setVisibleTabs({ 5 });
+    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) != "1" && !freezer.isPidFreezeRequested(95002),
+        QStringLiteral("shown again: both thaw (the helper is never frozen while its renderer runs)"));
+
+    // The renderer exits first: the scope stays for the helper; then the helper exits too.
+    dead.insert(95001);
+    freezer.setTabPids(5, { 95002 }, 95002);
+    expect(freezer.isPidPlaced(95002) && dirOf(95002) == dir, QStringLiteral("the helper keeps the scope after its renderer exits"));
+    dead.insert(95002);
+    freezer.setTabPids(5, {}, 0);
+    expect(!freezer.isPidPlaced(95002) && freezer.helperOwner(95002) == 0, QStringLiteral("and the scope is forgotten once it exits"));
+}
+
 // ---------------------------------------------------------------------------------------------
 // RAV-48 step 2: sleep levels, Doze, compression and calmer memory pressure
 // ---------------------------------------------------------------------------------------------
@@ -3043,6 +3091,7 @@ int main(int argc, char** argv)
     testNonTabViewsKeepTheirProcessesAwake();
     testRavelSideBlockersKeepTabsLoaded();
     testEarlyPlacementAndNoMoves();
+    testMediaHelperSharesItsRenderersScope();
     testSleepPolicyResolverTable();
     testSleepLevelsOnSimulatedClock();
     testRuleLevelsFromTheRulesFile();

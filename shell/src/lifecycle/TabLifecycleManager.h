@@ -192,6 +192,9 @@ public:
     SleepRuntime sleepRuntime(int tabId) const { return m_sleepRuntime.value(tabId); }
     // Every process hosting the tab's pages (for the memory/CPU meter, step 4).
     QList<qint64> tabProcessIds(int tabId) const;
+    // Re-collects the process sets of the tabs `renderer` hosts pages of (a helper of it started:
+    // RAV-48 soak bug 3, the helper belongs to those tabs too).
+    void resyncTabsHostedBy(pid_t renderer);
 
     // RAV-48 step 1: upstream discard signals. Only the blockers that mean "the page would lose
     // something" count (DiscardBlocker::relevant); visibility/pinning are Ravel's own policy.

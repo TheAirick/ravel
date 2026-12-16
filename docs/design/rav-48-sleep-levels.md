@@ -518,6 +518,12 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   - A tab's sleep acts on the scopes of its processes. A scope freezes only when every tab with
     pages in it is due to freeze; it dozes (`cpu.weight` 25) only when every such tab dozes;
     `memory.reclaim` for a tab goes to the scopes of its sleeping processes, split by their size.
+  - A renderer's media decoding process (`.ladybird-media`, one per renderer, 80-100 MB; its
+    `owner_child_id` names the renderer) joins the renderer's own scope when it starts, and is in
+    the renderer's tabs' process sets. So it is frozen, dozed and compressed exactly when the
+    renderer is, counts in the tab's memory, and can never be frozen while its renderer runs (the
+    shell asks it things synchronously on the renderer's behalf). Shared helpers (network, image,
+    GPU, audio) stay in the shell's cgroup.
   - Each scope carries the tabs it serves (comma-separated tab ids) in the extended attribute
     `user.ravel.tabs` on its cgroup directory, for tools such as `scripts/soak/`. It is updated as
     tabs come and go; `?` while unknown.

@@ -788,6 +788,7 @@ void CgroupFreezer::untrackPid(pid_t pid)
     m_pidTabs.remove(pid);
     m_pidOwner.remove(pid);
     m_lastPidFrozen.remove(pid);
+    m_helperOwner.remove(pid);
     for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
         it->members.remove(pid);
         it->attachInFlight.remove(pid);
@@ -927,6 +928,18 @@ void CgroupFreezer::adoptProcess(pid_t pid)
     trackPid(pid);
     if (!m_pidTabs.contains(pid))
         m_pidTabs.insert(pid, {}); // tracked; hosts no page yet
+    reconcile();
+}
+
+void CgroupFreezer::adoptHelperProcess(pid_t helper, pid_t ownerRenderer)
+{
+    if (!m_available || helper <= 1 || helper == m_shellPid || ownerRenderer <= 1 || ownerRenderer == helper)
+        return;
+    if (!trackPidIfTrusted(helper))
+        return;
+    trackPid(helper);
+    m_helperOwner.insert(helper, ownerRenderer);
+    m_pidTabs.insert(helper, m_pidTabs.value(ownerRenderer));
     reconcile();
 }
 
@@ -2023,6 +2036,13 @@ void CgroupFreezer::reconcileOnce()
 {
     pruneDeadPids();
 
+    // A helper serves exactly its renderer's tabs (whatever the tabs' own process sets say, which
+    // may lag a moment behind), so its scope's decisions are the renderer's.
+    for (auto it = m_helperOwner.constBegin(); it != m_helperOwner.constEnd(); ++it) {
+        if (m_pidTabs.contains(it.key()))
+            m_pidTabs.insert(it.key(), m_pidTabs.value(it.value()));
+    }
+
     // Scopes whose process exited (or never arrived) hold nothing any more: hand them back to
     // systemd now, so they don't pile up until exit.
     for (auto it = m_scopes.begin(); it != m_scopes.end();) {
@@ -2056,6 +2076,7 @@ void CgroupFreezer::reconcileOnce()
     // never moved again: cgroup v2 leaves what it allocated charged where it was.
     if (m_available) {
         QList<pid_t> unplaced;
+        QList<pid_t> helpers;
         for (auto it = m_pidTabs.constBegin(); it != m_pidTabs.constEnd(); ++it) {
             pid_t const pid = it.key();
             int const owner = m_pidOwner.value(pid, -1);
@@ -2063,6 +2084,10 @@ void CgroupFreezer::reconcileOnce()
                 continue; // placed, or its placement is in flight
             if (owner <= -2 && -owner - 1 >= kMaxPlacementFailuresPerPid)
                 continue; // gave up on this process
+            if (m_helperOwner.contains(pid)) {
+                helpers.append(pid); // joins its renderer's scope, below
+                continue;
+            }
             // Early placement: a process goes into its scope as soon as it is known, so what it
             // allocates is charged there and can be reclaimed when its tabs sleep. Otherwise only
             // once every tab it hosts sleeps.
@@ -2073,6 +2098,14 @@ void CgroupFreezer::reconcileOnce()
         std::sort(unplaced.begin(), unplaced.end());
         for (pid_t pid : unplaced)
             requestPlacement(m_nextScopeId++, { pid });
+        // Helpers go where their renderer is (or is going); one whose renderer has no scope (yet,
+        // or ever) waits in the shell's cgroup rather than get a scope of its own.
+        std::sort(helpers.begin(), helpers.end());
+        for (pid_t pid : helpers) {
+            int const rendererScope = m_pidOwner.value(m_helperOwner.value(pid), -1);
+            if (rendererScope >= 0 && m_scopes.contains(rendererScope))
+                requestPlacement(rendererScope, { pid });
+        }
     }
 
     // Pass C: freeze scopes whose every process hosts only hidden, freeze-eligible tabs.

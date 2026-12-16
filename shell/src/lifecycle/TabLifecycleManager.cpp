@@ -475,6 +475,18 @@ void TabLifecycleManager::refreshVisibleProcessSets()
     m_refreshingVisible = false;
 }
 
+void TabLifecycleManager::resyncTabsHostedBy(pid_t renderer)
+{
+    if (!m_tabManager || renderer <= 1)
+        return;
+    for (int tabId : m_freezer.tabsForPid(renderer)) {
+        if (tabId >= CgroupFreezer::kFirstNonTabViewId)
+            continue;
+        if (auto const* tab = m_tabManager->tabById(tabId); tab && tab->webView)
+            syncTabProcesses(tabId, tab->webView);
+    }
+}
+
 void TabLifecycleManager::runVisibleGuardPollNow()
 {
     refreshVisibleProcessSets();
