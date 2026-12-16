@@ -399,8 +399,18 @@ own_vm_up() {
   # The same files scripts/cloud-test.sh --worktree sends, so its builds are the ones made here.
   git -C "$WT" ls-files -z -co --exclude-standard | tar -C "$WT" --null -T - -cf - | "${VMSSH[@]}" 'tar -C nightly/src -xf -' \
     || { echo "sending the checkout to the Spot VM failed" > "$RUN/infra.txt"; return 12; }
-  local seeds=() p
-  local a
+  local seeds=() p a
+  # A rerun (say, after a shell fix) has the new engine here already: send it first, so the VM
+  # doesn't compile it again.
+  p=$(nix eval --raw "path:$WT#ladybird-engine.outPath" 2>/dev/null)
+  if [ -n "$p" ] && [ -e "$p" ]; then
+    log "the new engine is in the local store; sending it to the VM"
+    if spot_copy_to "$p" >"$RUN/vm-seed-new.log" 2>&1; then
+      note "The new engine came from the local store (built by an earlier run), not compiled on the VM."
+    else
+      note "Sending the new engine to the VM failed; it was compiled there."
+    fi
+  fi
   for a in ladybird-engine ladybird-sdk ravel ravel-tests; do
     p=$(nix eval --raw "git+file://$ROOT?rev=$BASE_SHA#$a.outPath" 2>/dev/null)
     [ -n "$p" ] && [ -e "$p" ] && seeds+=("$p")
