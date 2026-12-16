@@ -10,6 +10,7 @@
 #include "config/BrowserDiscovery.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
+#include "config/HostEnvironment.h"
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
@@ -83,7 +84,9 @@
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
+#include <QOpenGLContext>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QRegularExpression>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -1062,6 +1065,78 @@ QByteArray filter_existing_colon_paths(char const* raw)
     return kept.join(QLatin1Char(':')).toUtf8();
 }
 
+// Where Ravel's GL/EGL, Vulkan and VA-API drivers come from (RAV-58 bug 1), for
+// --print-graphics-info: "system", "bundled" or "none".
+QString g_glDriverSource = QStringLiteral("none");
+QString g_glDriverRoot;
+
+// Point libglvnd (EGL), the Vulkan loader, VA-API and Mesa at one driver tree.
+// root/share/vulkan/icd.d joins XDG_DATA_DIRS (keeping the standard /usr/local/share:/usr/share
+// fallback when it was unset); everything else is only set when the user hasn't set it.
+// forRavelOnly: the shipped Mesa, which programs Ravel starts on the host must not inherit
+// (config/HostEnvironment.h); the system tree on NixOS is set exactly as before RAV-58.
+void use_gl_driver_tree(QString const& root, bool forRavelOnly)
+{
+    auto put = [forRavelOnly](char const* name, QByteArray const& value) {
+        if (forRavelOnly)
+            Ravel::HostEnvironment::setForRavelOnly(name, value);
+        else
+            qputenv(name, value);
+    };
+    if (QDir(root + QStringLiteral("/share/vulkan/icd.d")).exists()) {
+        QString xdg = qEnvironmentVariable("XDG_DATA_DIRS");
+        if (xdg.trimmed().isEmpty())
+            xdg = QStringLiteral("/usr/local/share:/usr/share");
+        QStringList parts = xdg.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+        if (!parts.contains(root + QStringLiteral("/share"))) {
+            parts.append(root + QStringLiteral("/share"));
+            put("XDG_DATA_DIRS", parts.join(QLatin1Char(':')).toUtf8());
+        }
+    }
+    auto setIfUnset = [&put](char const* name, QString const& dir) {
+        if (QDir(dir).exists() && qEnvironmentVariableIsEmpty(name))
+            put(name, dir.toUtf8());
+    };
+    setIfUnset("LIBVA_DRIVERS_PATH", root + QStringLiteral("/lib/dri"));
+    setIfUnset("__EGL_VENDOR_LIBRARY_DIRS", root + QStringLiteral("/share/glvnd/egl_vendor.d"));
+    setIfUnset("__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS", root + QStringLiteral("/share/egl/egl_external_platform.d"));
+    if (forRavelOnly) {
+        // Nix's Mesa and libgbm look for their DRI drivers and GBM backend under /run/opengl-driver
+        // by default; on a machine without it, point them at the same tree.
+        setIfUnset("LIBGL_DRIVERS_PATH", root + QStringLiteral("/lib/dri"));
+        setIfUnset("GBM_BACKENDS_PATH", root + QStringLiteral("/lib/gbm"));
+    }
+}
+
+// NixOS links its drivers at /run/opengl-driver: use them exactly as before. Every other distro has
+// nothing there, and a Nix-built libglvnd/Vulkan loader can't load the host's own drivers (they need
+// the host's glibc and libstdc++), so Qt got no OpenGL context and aborted. There, use the Mesa the
+// package ships (RAVEL_FALLBACK_GL_DRIVER_DIR): software rendering (llvmpipe/lavapipe) everywhere, and
+// the Mesa GPU drivers (Intel, AMD, nouveau, virtio) talk to the kernel directly. If the user has
+// already pointed libglvnd somewhere, leave it alone.
+void apply_gl_driver_env()
+{
+    QString const system = QStringLiteral("/run/opengl-driver");
+    if (QDir(system).exists()) {
+        use_gl_driver_tree(system, false);
+        g_glDriverSource = QStringLiteral("system");
+        g_glDriverRoot = system;
+        return;
+    }
+#if defined(RAVEL_FALLBACK_GL_DRIVER_DIR)
+    QString const bundled = QString::fromUtf8(RAVEL_FALLBACK_GL_DRIVER_DIR);
+    if (!QDir(bundled + QStringLiteral("/share/glvnd/egl_vendor.d")).exists())
+        return;
+    if (!qEnvironmentVariableIsEmpty("__EGL_VENDOR_LIBRARY_DIRS") || !qEnvironmentVariableIsEmpty("__EGL_VENDOR_LIBRARY_FILENAMES")) {
+        g_glDriverSource = QStringLiteral("user (__EGL_VENDOR_LIBRARY_DIRS/FILENAMES)");
+        return;
+    }
+    use_gl_driver_tree(bundled, true);
+    g_glDriverSource = QStringLiteral("bundled");
+    g_glDriverRoot = bundled;
+#endif
+}
+
 // When launched directly outside `nix develop` (e.g. `./build/shell/ravel-shell --peek`),
 // Nix splits Qt6 QML modules and plugins across separate store paths. Seed the build-time
 // search paths ONLY when the corresponding runtime env vars are unset so packaged/distro
@@ -1084,27 +1159,7 @@ void apply_standalone_qt_env_fallbacks()
         }
     }
 #endif
-    // Preserve host NixOS Vulkan ICD / VA-API / EGL discovery outside `nix develop`.
-    if (QDir(QStringLiteral("/run/opengl-driver/share/vulkan/icd.d")).exists()) {
-        QString xdg = qEnvironmentVariable("XDG_DATA_DIRS");
-        if (xdg.trimmed().isEmpty())
-            xdg = QStringLiteral("/usr/local/share:/usr/share");
-        QStringList parts = xdg.split(QLatin1Char(':'), Qt::SkipEmptyParts);
-        if (!parts.contains(QStringLiteral("/run/opengl-driver/share"))) {
-            parts.append(QStringLiteral("/run/opengl-driver/share"));
-            qputenv("XDG_DATA_DIRS", parts.join(QLatin1Char(':')).toUtf8());
-        }
-    }
-    if (QDir(QStringLiteral("/run/opengl-driver/lib/dri")).exists() && qEnvironmentVariableIsEmpty("LIBVA_DRIVERS_PATH"))
-        qputenv("LIBVA_DRIVERS_PATH", QByteArrayLiteral("/run/opengl-driver/lib/dri"));
-    if (QDir(QStringLiteral("/run/opengl-driver/share/glvnd/egl_vendor.d")).exists()
-        && qEnvironmentVariableIsEmpty("__EGL_VENDOR_LIBRARY_DIRS")) {
-        qputenv("__EGL_VENDOR_LIBRARY_DIRS", QByteArrayLiteral("/run/opengl-driver/share/glvnd/egl_vendor.d"));
-    }
-    if (QDir(QStringLiteral("/run/opengl-driver/share/egl/egl_external_platform.d")).exists()
-        && qEnvironmentVariableIsEmpty("__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS")) {
-        qputenv("__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS", QByteArrayLiteral("/run/opengl-driver/share/egl/egl_external_platform.d"));
-    }
+    apply_gl_driver_env();
 }
 
 }
@@ -1744,6 +1799,27 @@ int main(int argc, char* argv[])
     defaultFont.setHintingPreference(QFont::PreferNoHinting);
     app.setFont(defaultFont);
 
+    // RAV-58 bug 1: with no usable OpenGL driver Qt Quick used to abort ("Failed to create RHI").
+    // Off NixOS (where the drivers are Ravel's own Mesa, or none), try one OpenGL context first; if
+    // there is none, say so in one line and draw with Qt Quick's software renderer, which every
+    // QML component already supports (the offscreen gates run on it). NixOS's /run/opengl-driver
+    // path skips the probe, so it starts exactly as before.
+    QString const qpaPlatform = QGuiApplication::platformName();
+    bool const glProbeApplies = g_glDriverSource != QStringLiteral("system")
+        && !qpaPlatform.startsWith(QStringLiteral("offscreen")) && qpaPlatform != QStringLiteral("minimal")
+        && QQuickWindow::graphicsApi() == QSGRendererInterface::OpenGL
+        && !Ravel::is_software_scene_graph_requested();
+    if (glProbeApplies) {
+        QOpenGLContext glProbe;
+        if (!glProbe.create()) {
+            QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+            std::cerr << "ravel-shell: no OpenGL driver could be loaded (graphics drivers: "
+                      << g_glDriverSource.toStdString()
+                      << (g_glDriverRoot.isEmpty() ? std::string() : " " + g_glDriverRoot.toStdString())
+                      << "), so Ravel draws in software: pages work, but scrolling and effects are slower.\n";
+        }
+    }
+
     bool const qtDmaBufEnabled = Ravel::is_qt_dmabuf_enabled_for_platform();
     bool const waylandDmaBufSupported = Ravel::WaylandPageSurface::is_supported();
     auto const& presentationGpu = Ravel::presentation_gpu_info();
@@ -1849,6 +1925,13 @@ int main(int argc, char* argv[])
                 auto const eglCaps = Ravel::probe_egl_dmabuf_capabilities();
                 bool const willUseQtDmaBuf = qtDmaBufEnabled && eglCaps.available;
                 std::cout << "Qt platform: " << QGuiApplication::platformName().toStdString() << '\n';
+                std::cout << "Graphics drivers: " << g_glDriverSource.toStdString();
+                if (!g_glDriverRoot.isEmpty())
+                    std::cout << " (" << g_glDriverRoot.toStdString() << ")";
+                std::cout << '\n';
+                std::cout << "Qt Quick renderer: "
+                          << (Ravel::is_software_scene_graph_requested() ? "software" : "OpenGL")
+                          << '\n';
                 std::cout << "Qt EGL dma-buf import: " << (eglCaps.available ? "supported" : "unavailable");
                 if (!eglCaps.available && !eglCaps.unavailable_reason.isEmpty())
                     std::cout << " (" << eglCaps.unavailable_reason.toStdString() << ")";
@@ -2026,6 +2109,19 @@ int main(int argc, char* argv[])
         if (engine.rootObjects().isEmpty()) {
             std::cerr << "ravel-shell: failed to instantiate Main.qml\n";
             return 1;
+        }
+
+        // RAV-58 bug 1: if the window still can't get a renderer, Qt would abort (qFatal). Say why
+        // and how to start anyway, and exit normally instead.
+        if (auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+            QObject::connect(mainWindow, &QQuickWindow::sceneGraphError, &app,
+                [](QQuickWindow::SceneGraphError, QString const& message) {
+                    std::cerr << "ravel-shell: the window could not start its renderer: "
+                              << message.simplified().toStdString()
+                              << " (graphics drivers: " << g_glDriverSource.toStdString()
+                              << "). Starting Ravel with QT_QUICK_BACKEND=software draws without the GPU.\n";
+                    QCoreApplication::exit(1);
+                });
         }
 
         // RAV-48: tabs left frozen by a Ravel shell that crashed can never be woken again. Thaw
@@ -2323,9 +2419,6 @@ int main(int argc, char* argv[])
             finishRenderCheck = [&, rootObj, rootWindow, webView]() {
                 if (completed)
                     return;
-                completed = true;
-                renderTimeout.stop();
-                htmlFsPollTimer.stop();
 
                 QImage const frame = webView->captureDisplayedFrameImage();
                 QRgb const corner = frame.isNull() ? 0 : frame.pixel(0, 0);

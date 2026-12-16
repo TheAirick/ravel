@@ -752,6 +752,14 @@ target_compile_definitions(ravel-shell PRIVATE
     "RAVEL_BUILT_WITH=\"${RAVEL_BUILT_WITH}\""
     "RAVEL_PIN_FILE_FOR_VERIFY=\"${RAVEL_PIN_FILE_FOR_VERIFY}\""
 )
+# RAV-58 bug 1: GL/EGL/Vulkan/VA-API drivers to use when the machine has no /run/opengl-driver
+# (every distro but NixOS). The Nix package passes the Mesa of its own nixpkgs; empty means none.
+set(RAVEL_FALLBACK_GL_DRIVER_DIR "" CACHE PATH "Driver tree (lib/, share/) used when /run/opengl-driver is missing")
+if(NOT RAVEL_FALLBACK_GL_DRIVER_DIR STREQUAL "")
+    target_compile_definitions(ravel-shell PRIVATE
+        "RAVEL_FALLBACK_GL_DRIVER_DIR=\"${RAVEL_FALLBACK_GL_DRIVER_DIR}\""
+    )
+endif()
 if(RAVEL_EMBED_DEV_QT_PATHS)
     if(NOT RAVEL_DEV_QML_IMPORT_PATH STREQUAL "")
         target_compile_definitions(ravel-shell PRIVATE

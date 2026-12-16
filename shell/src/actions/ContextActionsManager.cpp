@@ -1,4 +1,5 @@
 #include "actions/ContextActionsManager.h"
+#include "config/HostEnvironment.h"
 
 #include "config/RavelConfig.h"
 #include "config/SafeFileRead.h"
@@ -869,7 +870,7 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
         QString const workDir = (!action.workingDirectory.isEmpty() && QDir(action.workingDirectory).exists())
             ? action.workingDirectory
             : QString();
-        if (!QProcess::startDetached(program, args, workDir)) {
+        if (!HostEnvironment::startDetached(program, args, workDir)) {
             emit actionFailed(action.id, action.label, QStringLiteral("Failed to launch %1.").arg(action.label));
             return false;
         }
@@ -1001,7 +1002,7 @@ bool ContextActionsManager::openActionsFolder()
 
     if (m_openFolderHook)
         return m_openFolderHook(dirPath);
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(dirPath));
 }
 
 void ContextActionsManager::setActionsDirForTesting(QString const& dirPath, bool watchDir)

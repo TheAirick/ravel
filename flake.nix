@@ -412,6 +412,16 @@ EOF
             ];
           };
 
+          # RAV-58 bug 1: Mesa from this nixpkgs, which ravel-shell uses when the machine has no
+          # /run/opengl-driver. NixOS links its own drivers there and keeps using them; on Ubuntu,
+          # Fedora, Arch, ... a Nix-built libglvnd can't load the host's Mesa or NVIDIA libraries
+          # (they need the host's glibc), so without this Qt found no OpenGL driver and aborted.
+          # It is the same package NixOS puts at /run/opengl-driver by default (llvmpipe and
+          # lavapipe, plus the Intel, AMD, nouveau and virtio GPU drivers, which only need the
+          # kernel), so it renders everywhere, and on Intel/AMD GPUs with acceleration. It is
+          # cached by cache.nixos.org, so it adds download size but no build time.
+          glFallbackDrivers = pkgs.mesa;
+
           ravelShell = pkgs.stdenv.mkDerivation {
             pname = "ravel-shell";
             version = ravelVersion;
@@ -453,7 +463,19 @@ EOF
               (pkgs.lib.cmakeFeature "RAVEL_BUILT_WITH" "Nix")
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_REV" ladybirdPin.rev)
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_DATE" ladybirdPin.commit_date)
+              # RAV-58 bug 1: the drivers to use where there is no /run/opengl-driver (every distro
+              # but NixOS). See glFallbackDrivers.
+              (pkgs.lib.cmakeFeature "RAVEL_FALLBACK_GL_DRIVER_DIR" "${glFallbackDrivers}")
             ];
+
+            # The shell names the fallback Mesa in a plain C string, so Nix keeps it in the closure.
+            # Fail here rather than ship a package that aborts on Ubuntu/Fedora/Arch again.
+            postInstall = ''
+              if ! grep -qaF "${glFallbackDrivers}" "$out/bin/ravel-shell"; then
+                echo "error: ravel-shell does not reference ${glFallbackDrivers}" >&2
+                exit 1
+              fi
+            '';
 
             preConfigure = ''
               export PKG_CONFIG_PATH="${pkgs.angle}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
