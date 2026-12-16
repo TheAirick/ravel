@@ -284,12 +284,13 @@ done
 EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$LOGS/verify-resume.log" \
   sandbox_run "$LOGS/verify-resume.log" "$TESTS/bin/ravel-shell" --verify-resume
 
-# The runner's own rules: timing retries, and the stale-cargo race with a real cargo (inside nix develop).
+# The runner's own rules (the copy sent with this runner, not the commit's): timing retries, and the
+# stale-cargo race with a real cargo from the commit's dev shell.
 cloud_test_self_test() {
   if [ "${SKIP_CARGO:-0}" != 1 ]; then
-    nix develop --command bash scripts/tests/cloud-test-steps.sh
+    nix develop --command bash "$RUN_DIR/rules/tests/cloud-test-steps.sh"
   else
-    bash scripts/tests/cloud-test-steps.sh
+    bash "$RUN_DIR/rules/tests/cloud-test-steps.sh"
   fi > "$LOGS/cloud-test-steps.log" 2>&1
 }
 step "cloud-test rules (scripts/tests)" "$LOGS/cloud-test-steps.log" cloud_test_self_test
@@ -328,6 +329,10 @@ echo "[cloud-test] $FAILED step(s) failed, $SKIPPED skipped, $RETRIED retried on
 main "$@"; exit $?
 REMOTE
 "${SSH[@]}" "cat > $RUN_DIR/run.sh" < "$RUNNER" || { echo "cloud-test: sending the runner failed" >&2; exit 70; }
+# The runner's rules and their tests, from this checkout (the commit under test may predate them).
+tar -C "$ROOT/scripts" -cf - lib/cloud-test-steps.sh tests/cloud-test-steps.sh \
+  | "${SSH[@]}" "mkdir -p $RUN_DIR/rules && tar -m -C $RUN_DIR/rules -xf -" \
+  || { echo "cloud-test: sending the runner's tests failed" >&2; exit 70; }
 # A run from an earlier cloud-test can outlive its local script (Ctrl-C, lost contact); it holds
 # run.lock on the remote side until it ends. Wait for it rather than run alongside it. flock -o: the
 # run's own processes don't inherit the lock, so a helper left running can't hold it forever. The

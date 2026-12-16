@@ -132,7 +132,9 @@ main() {
   # so B's sources look older than A's build and cargo reuses A's test binary. fresh_mtimes, which
   # the runner calls once it holds run.lock (after A ended), makes cargo rebuild. Needs cargo: the
   # cloud runner runs this script inside nix develop.
+  local race="race skipped: no cargo"
   if command -v cargo > /dev/null; then
+    race="race reproduced and fixed, cargo $(cargo --version 2>/dev/null | cut -d' ' -f2)"
     race_tree() { # DIR VALUE: a crate whose one test asserts VALUE == 2
       mkdir -p "$1/src"
       printf '[package]\nname = "ct_race_probe"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n' > "$1/Cargo.toml"
@@ -156,6 +158,7 @@ main() {
       echo "PASS: race control: without fresh_mtimes cargo reuses run A's build (the bug)"
     else
       echo "FAIL: race control: cargo rebuilt run B without fresh_mtimes, so this test no longer shows the race"
+      race="race control did not reproduce"
       sed 's/^/  /' "$dir/race-b-plain.log"; failures=$((failures + 1))
     fi
     fresh_mtimes "$dir/race-b-fresh"
@@ -163,6 +166,7 @@ main() {
        && grep -q 'assertion' "$dir/race-b-fresh.log"; then
       echo "PASS: race: with fresh_mtimes cargo rebuilds run B and its failing test fails"
     else
+      race="race NOT fixed"
       echo "FAIL: race: with fresh_mtimes cargo still reused run A's build"; sed 's/^/  /' "$dir/race-b-fresh.log"; failures=$((failures + 1))
     fi
   else
@@ -170,9 +174,9 @@ main() {
   fi
 
   if [ "$failures" = 0 ]; then
-    echo "cloud-test-steps: all checks passed"
+    echo "cloud-test-steps: all checks passed ($race)"
   else
-    echo "cloud-test-steps: $failures check(s) failed"
+    echo "cloud-test-steps: $failures check(s) failed ($race)"
     return 1
   fi
 }
