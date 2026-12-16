@@ -374,10 +374,8 @@ void testGoldenFixtureParity()
 
     derived.setPaletteProvider(QStringLiteral("runic"));
     expect(derived.effectivePaletteProvider() == QStringLiteral("runic"), QStringLiteral("explicit runic effective provider"));
-    // RAV-57 M5: an external launcher reaches Ravel over palette.sock, which needs automation on;
-    // until then the built-in palette stays active.
-    expect(derived.builtinPaletteActive(), QStringLiteral("builtin stays active for an external launcher while automation is off"));
-    derived.setAutomationEnabled(true);
+    // RAV-57 M5: palette.sock doesn't depend on automation, so this holds with automation off.
+    expect(!derived.automationEnabled(), QStringLiteral("automation is off by default"));
     expect(!derived.builtinPaletteActive(), QStringLiteral("builtin auto-disables when external + disable_builtin_when_external=true"));
 
     derived.setPaletteDisableBuiltinWhenExternal(false);
@@ -849,7 +847,8 @@ void testBrokenConfigFailsClosedForAutomation()
     expect(!cfg.automationEnabled(), QStringLiteral("M1: config.toml's off still applies while theme.toml is broken"));
 
     // An external-launcher user (palette.sock replaces the built-in palette) whose config breaks:
-    // palette.sock goes away with automation, so the built-in palette has to come back at once.
+    // automation turns off, but palette.sock follows only the launcher switch (RAV-57 M5), which
+    // keeps its last good value, so the launcher keeps working.
     ::chmod(QFile::encodeName(themePath).constData(), 0600);
     QFile::remove(themePath);
     expect(writeTextFile(cfgPath, "[palette]\nprovider = \"walker\"\ndisable_builtin_when_external = true\n"
@@ -860,8 +859,8 @@ void testBrokenConfigFailsClosedForAutomation()
         QStringLiteral("M1: with palette.sock up, the external launcher replaces the built-in palette"));
     expect(writeTextFile(cfgPath, "[palette\nprovider = \"walker\"\n"), QStringLiteral("M1: break the launcher config"));
     cfg.reload();
-    expect(!cfg.automationEnabled() && cfg.builtinPaletteActive(),
-        QStringLiteral("M1: a broken config never leaves you with no palette at all"));
+    expect(!cfg.automationEnabled() && cfg.paletteEnabled() && !cfg.builtinPaletteActive(),
+        QStringLiteral("M1: a broken config turns automation off but leaves the desktop launcher working"));
 }
 
 void testPersistenceDefaultOffAndThemeFilePrecedence()

@@ -518,7 +518,7 @@ pub enum CliError {
         "palette provider is disabled in {config_path} ([palette] enabled = false).\nEnable `Allow Desktop Launcher Search` in Settings -> Shortcuts or set `enabled = true` under `[palette]`."
     )]
     PaletteDisabled { config_path: PathBuf },
-    #[error("could not connect to Ravel palette socket at '{socket_path}': Ravel is not running, or local automation is off (automation.enabled = false).")]
+    #[error("could not connect to Ravel palette socket at '{socket_path}': Ravel is not running.")]
     PaletteNotRunning { socket_path: PathBuf },
     #[error("unknown launcher '{launcher}' (supported: {supported})")]
     UnknownLauncher { launcher: String, supported: String },

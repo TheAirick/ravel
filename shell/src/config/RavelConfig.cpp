@@ -1368,9 +1368,6 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
                 m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
                 m_state.automationSpaces = candidate.automationSpaces;
             }
-            // Derived state depends on automation (builtinPaletteActive: palette.sock is gone while
-            // automation is off, so the built-in palette must come back).
-            recomputeDerivedState(m_state);
             ++m_automationRevision;
             std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
                       << " (" << err.toStdString() << "); keeping previous settings"
@@ -5501,12 +5498,8 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
     } else {
         target.effectivePaletteProvider = target.paletteProvider;
     }
-    // RAV-57 M5: external launchers talk to Ravel over palette.sock, which is local automation and
-    // only exists while automation.enabled is on. With automation off the built-in palette stays
-    // active, so choosing an external launcher never leaves you with no palette at all.
     target.builtinPaletteActive = (target.effectivePaletteProvider == QStringLiteral("builtin"))
-        || (target.effectivePaletteProvider != QStringLiteral("none")
-            && (!target.paletteDisableBuiltinWhenExternal || !target.automationEnabled));
+        || (target.effectivePaletteProvider != QStringLiteral("none") && !target.paletteDisableBuiltinWhenExternal);
 }
 
 void RavelConfig::updateFileWatchers()

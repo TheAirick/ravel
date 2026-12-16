@@ -282,9 +282,9 @@ void PaletteServer::syncListeningToConfig()
     if (!m_dynamicBound || !m_config)
         return;
 
-    // RAV-57 M5: palette.sock is a local automation socket like automation.sock, so it is only
-    // bound while the kill switch (automation.enabled) is on, as well as palette.enabled.
-    if (m_config->paletteEnabled() && m_config->automationEnabled()) {
+    // RAV-57 M5: palette.sock follows only the launcher switch ([palette] enabled, "Allow Desktop
+    // Launcher Search"), not automation.enabled: a launcher lists and switches, it never reads pages.
+    if (m_config->paletteEnabled()) {
         if (!isListening()) {
             QString err;
             if (!startListening(m_dynamicSocketPath, &err)) {
@@ -544,9 +544,9 @@ QByteArray PaletteServer::handleRequestLine(QByteArray const& line)
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
 
     // Checked per request too, so a request racing a config change can't slip through.
-    if (!cfg || !cfg->automationEnabled()) {
+    if (!cfg || !cfg->paletteEnabled()) {
         return encodeErrorEnvelope(
-            reqId, QStringLiteral("automation_disabled"), QStringLiteral("local automation is off (automation.enabled = false)"));
+            reqId, QStringLiteral("palette_disabled"), QStringLiteral("desktop launcher search is off ([palette] enabled = false)"));
     }
 
     if (cmdType == QStringLiteral("palette_list")) {

@@ -668,7 +668,7 @@ QVariantList PaletteProvider::search(QString const& query, QString const& kind, 
 QJsonArray PaletteProvider::searchJson(QString const& query, QString const& kind, int limit) const
 {
     QJsonArray out;
-    if (RavelConfig const* cfg = effectiveConfig(); !cfg || !cfg->automationEnabled())
+    if (RavelConfig const* cfg = effectiveConfig(); !cfg || !cfg->paletteEnabled())
         return out;
     QVector<PaletteItemResult> items = searchItems(query, kind, limit, /*forSocket=*/true);
     for (PaletteItemResult& item : items) {
@@ -685,15 +685,14 @@ QJsonArray PaletteProvider::searchJson(QString const& query, QString const& kind
 bool PaletteProvider::isWorkspaceHiddenFromSocket(QString const& workspaceId) const
 {
     RavelConfig const* cfg = effectiveConfig();
-    // palette.sock is local automation: nothing at all while the kill switch is off.
-    if (!cfg || !cfg->automationEnabled())
+    if (!cfg || !cfg->paletteEnabled())
         return true;
     if (workspaceId.isEmpty() || !m_tabManager)
         return false;
-    if (m_tabManager->isWorkspaceSandboxed(workspaceId))
-        return true;
-    WorkspaceEntry const* ws = m_tabManager->workspaceById(workspaceId);
-    return cfg->spaceAutomationTrust(workspaceId, ws ? ws->name : QString()) == QStringLiteral("off");
+    // Sandboxed Spaces run in Ravel's private session (their tabs' views use it), the only private
+    // browsing Ravel has; they never reach a launcher. Agent trust doesn't matter here: a launcher
+    // isn't an agent and can't read pages.
+    return m_tabManager->isWorkspaceSandboxed(workspaceId);
 }
 
 QString PaletteProvider::sanitizeSocketText(QString const& text, int maxChars)
@@ -741,8 +740,8 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
     QString const prefix = colonIdx > 0 ? trimmed.left(colonIdx) : QString();
     QString const target = colonIdx > 0 ? trimmed.mid(colonIdx + 1) : QString();
     RavelConfig const* cfg = effectiveConfig();
-    if (!cfg || !cfg->automationEnabled())
-        return makeExecResult(false, itemId, {}, QStringLiteral("Automation is off"));
+    if (!cfg || !cfg->paletteEnabled())
+        return makeExecResult(false, itemId, {}, QStringLiteral("Desktop launcher search is off"));
 
     // Same answer as for an id that doesn't exist, so the socket can't probe hidden Spaces.
     if (prefix == QStringLiteral("tab") && m_tabManager) {
@@ -769,6 +768,12 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
                 && isWorkspaceHiddenFromSocket(m.value(QStringLiteral("workspaceId")).toString()))
                 return makeExecResult(false, itemId, {}, QStringLiteral("Archived tab not found"));
         }
+    } else if (prefix == QStringLiteral("action") && target == QStringLiteral("open-fallback") && m_tabManager) {
+        // Hands the active page's address to another browser: never for a Sandboxed tab. Same
+        // answer as when there is no page, so the socket can't tell a Sandboxed tab is active.
+        if (TabEntry const* active = m_tabManager->tabById(m_tabManager->activeTabId());
+            active && isWorkspaceHiddenFromSocket(active->workspaceId))
+            return makeExecResult(false, trimmed, target, QStringLiteral("No active web page to launch"));
     }
     QVariantMap result = execute(itemId);
     result.insert(QStringLiteral("message"), sanitizeSocketText(result.value(QStringLiteral("message")).toString()));

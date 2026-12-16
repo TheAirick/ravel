@@ -7120,15 +7120,11 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     check(!paletteObj->property("isOpen").toBool(), "RAV-8: Escape closes CommandPalette");
 
-                    // 4. External OS launcher auto-disables built-in CommandPalette. The launcher talks
-                    // to Ravel over palette.sock, which needs automation on (RAV-57 M5); with it off
-                    // the built-in palette stays.
+                    // 4. External OS launcher auto-disables built-in CommandPalette. palette.sock
+                    // follows only the launcher switch, not automation (RAV-57 M5), so this holds
+                    // with automation off (the default).
                     cfg->setPaletteProvider(QStringLiteral("runic"));
                     cfg->setPaletteDisableBuiltinWhenExternal(true);
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    check(pp->builtinPaletteActive(),
-                        "RAV-57: builtin palette stays active for an external launcher while automation is off");
-                    cfg->setAutomationEnabled(true);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     check(!pp->builtinPaletteActive(),
                         "RAV-8: builtinPaletteActive becomes false for runic + disable_builtin_when_external=true");
@@ -7140,7 +7136,6 @@ void test_hover_overlay_and_qml_policy()
                     // Restore default config state cleanly
                     cfg->setPaletteProvider(QStringLiteral("builtin"));
                     cfg->setPaletteDisableBuiltinWhenExternal(true);
-                    cfg->setAutomationEnabled(false);
                 }
                 check(warnings.size() == warningsBeforePalette,
                     "RAV-8: CommandPalette interactions emit 0 QML warnings");

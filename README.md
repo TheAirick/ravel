@@ -220,14 +220,15 @@ web = "public"                   # allowed-only (default) | public
 ### Desktop launchers (`palette.sock`)
 
 External launchers (Walker, Rofi, Fuzzel, Runic Palette, …) search Ravel over
-`$XDG_RUNTIME_DIR/ravel/palette.sock` (`ravel palette list` / `ravel palette exec`). It is local
-automation like the main socket, so:
+`$XDG_RUNTIME_DIR/ravel/palette.sock` (`ravel palette list` / `ravel palette exec`). A palette
+isn't AI, so this is not local automation:
 
-- it only exists while `automation.enabled = true` (and `[palette] enabled = true`); while
-  automation is off, the built-in palette stays active even if an external launcher is chosen;
-- it never lists or opens anything from a Sandboxed Space (`logins = "sandboxed"`) or a Space whose
-  agent trust is `off` — and `default_trust` is `off`, so give a Space `trust = "read-only"` (or set
-  `default_trust`) for its tabs to show up in your launcher;
+- it follows only the launcher switch, `[palette] enabled` (Settings: *Let your desktop launcher
+  search Ravel*), which is on by default; `automation.enabled` and agent trust don't affect it;
+- a launcher can list open tabs, Spaces, archived tabs, recent history and actions, and switch to
+  or open them; it gets titles and addresses only and can never read page content;
+- it never lists or opens anything from a Sandboxed Space (`logins = "sandboxed"`, Ravel's private
+  session), and *Open Current Page in Fallback Browser* is refused while a Sandboxed tab is active;
 - page titles reach the launcher without control or text-direction characters and capped at 300
   characters, so a page can't fake another entry.
 

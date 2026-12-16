@@ -103,15 +103,17 @@ public:
         QString const& query = QString(),
         QString const& kind = QStringLiteral("all"),
         int limit = kDefaultSearchLimit) const;
-    // palette.sock results (RAV-57 M5/L2): nothing from Sandboxed Spaces or Spaces with agent
-    // trust "off" (nor anything at all with automation off), and every text field cleaned of
-    // control and bidi-override characters and capped, so a page title can't spoof a launcher.
+    // palette.sock results (RAV-57 M5/L2): nothing from Sandboxed Spaces (nor anything at all with
+    // the launcher switch off), and every text field cleaned of control and bidi-override
+    // characters and capped, so a page title can't spoof a launcher. Titles and addresses only:
+    // palette.sock never returns page content.
     QJsonArray searchJson(
         QString const& query = QString(),
         QString const& kind = QStringLiteral("all"),
         int limit = kDefaultSearchLimit) const;
 
-    // palette_exec from palette.sock: execute() plus the same Space rules as searchJson().
+    // palette_exec from palette.sock: execute() plus the same Space rules as searchJson(); also
+    // refuses action:open-fallback while a Sandboxed tab is active.
     QVariantMap executeFromSocket(QString const& itemId);
 
     // True when palette.sock must not show or act on this Space.

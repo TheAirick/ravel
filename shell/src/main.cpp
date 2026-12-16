@@ -1723,15 +1723,6 @@ int main(int argc, char* argv[])
 
     auto* config = Ravel::RavelConfig::instance();
     if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) {
-        if (verifyPalette) {
-            // palette.sock is local automation (RAV-57 M5): it only exists with automation on, and
-            // lists only Spaces whose agent trust isn't "off". The automation socket itself is not
-            // bound in --verify-palette, so this only turns palette.sock on inside the sandbox.
-            QDir().mkpath(QFileInfo(verifySandboxConfigPath).absolutePath());
-            QFile seed(verifySandboxConfigPath);
-            if (seed.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                seed.write("[automation]\nenabled = true\nautomation_space_enabled = false\ndefault_trust = \"read-only\"\n");
-        }
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {

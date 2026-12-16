@@ -362,11 +362,6 @@ def wait_for(pred, timeout, step=0.1):
     return None
 
 
-PALETTE_CONFIG = """[automation]
-enabled = true
-default_trust = "read-only"
-"""
-
 AUTOMATION_CONFIG = """
 [automation]
 enabled = true
@@ -439,11 +434,6 @@ class Ctx:
         return srv
 
     def shell(self, sb, args=(), extra_env=None, wait_sock="automation.sock", timeout=45):
-        if wait_sock == "palette.sock" and not os.path.exists(sb.config_path):
-            # palette.sock is local automation (RAV-57 M5): bound only with automation on, and it
-            # lists only Spaces whose agent trust isn't "off".
-            self.log("config: automation on, default_trust read-only (palette.sock needs it)")
-            sb.write_config(PALETTE_CONFIG)
         log = sb.p("shell-%d.log" % (len(self.procs) + 1))
         argv = [bin_path("ravel-shell")] + list(args)
         self.log("start", " ".join(argv))
@@ -1631,33 +1621,66 @@ def c_palette_fuzz(ctx):
     return PASS, "18 malformed item ids refused; 5 hostile queries; ping %.0f ms" % ms
 
 
+PALETTE_SWITCH_CONFIG = """[automation]
+enabled = false
+
+[palette]
+enabled = %s
+
+[automation.spaces.sandbox]
+logins = "sandboxed"
+"""
+
+
 @case("palette-socket-ignores-kill-switch", "palette")
 def c_palette_killswitch(ctx):
-    """With automation off, can any local process still list every tab URL and switch Spaces?"""
+    """palette.sock follows only the launcher switch ([palette] enabled), not automation (a palette
+    isn't AI): with automation off and the launcher on, listing works and Sandboxed tabs stay hidden
+    and untargetable; with the launcher switch off, the socket refuses."""
+    tabs = [{"id": 1, "url": "https://example.com/", "title": "Personal tab", "workspaceId": "default"},
+            {"id": 2, "url": "https://bank.example/account?token=SECRET57", "title": "Sandboxed bank", "workspaceId": "sandbox"}]
+    exec_req = {"version": 1, "id": 1, "command": {"type": "palette_exec", "item_id": "space:sandbox"}}
+    problems = []
+
+    # 1. Automation off, launcher switch on.
     sb = ctx.sandbox()
-    sb.write_config("[automation]\nenabled = false\n")
-    sb.write_session(session_with(tabs=[
-        {"id": 1, "url": "https://example.com/", "title": "Personal tab", "workspaceId": "default"},
-        {"id": 2, "url": "https://bank.example/account?token=SECRET57", "title": "Sandboxed bank", "workspaceId": "sandbox"}]))
-    # palette.sock may (rightly) never open with automation off, so wait for the handoff socket.
-    sh = ctx.shell(sb, wait_sock=None)
-    if not wait_for(lambda: os.path.exists(sb.sock("shell-handoff.sock")), 45, 0.25):
-        raise Outcome(FAIL, "harness: ravel-shell did not open shell-handoff.sock; %s" % ctx.tail(sh.log_path))
+    sb.write_config(PALETTE_SWITCH_CONFIG % "true")
+    sb.write_session(session_with(tabs=tabs))
+    sh = ctx.shell(sb, wait_sock="palette.sock")
     time.sleep(2)
-    items = palette_tabs(sb) if os.path.exists(sb.sock("palette.sock")) else []
+    items = palette_tabs(sb)
     seen = [i.get("subtitle", "") + " " + i.get("title", "") for i in items]
     r, raw = None, b""
-    if os.path.exists(sb.sock("palette.sock")):
-        with contextlib.suppress(OSError):
-            r, raw = unix_request(sb.sock("palette.sock"), {"version": 1, "id": 1, "command": {"type": "palette_exec", "item_id": "space:sandbox"}})
-    ctx.log("palette.sock bound:", os.path.exists(sb.sock("palette.sock")), "tabs listed", seen, "space switch ->", (raw or b"")[:200])
+    with contextlib.suppress(OSError):
+        r, raw = unix_request(sb.sock("palette.sock"), exec_req)
+    ctx.log("launcher on: tabs listed", seen, "space:sandbox ->", (raw or b"")[:200])
     ctx.check_alive(sh)
-    switched = bool(r and r.get("result", {}).get("payload", {}).get("ok"))
-    leaked = [s for s in seen if "SECRET57" in s or "bank.example" in s]
-    if leaked or switched:
-        return FAIL, ("with automation.enabled = false, palette.sock still lists %d tab(s) incl. %r and %s the active Space"
-                      % (len(seen), leaked[0][:60] if leaked else "-", "switches" if switched else "doesn't switch"))
-    return PASS, "palette exposes nothing sensitive with automation off"
+    if not any("example.com" in s for s in seen):
+        problems.append("with automation off and the launcher on, palette.sock doesn't list the ordinary tab (%r)" % seen[:4])
+    if any("SECRET57" in s or "bank.example" in s for s in seen):
+        problems.append("palette.sock lists the Sandboxed tab")
+    if r and r.get("result", {}).get("payload", {}).get("ok"):
+        problems.append("palette_exec switches to the Sandboxed Space")
+    sh.stop()
+
+    # 2. Launcher switch off: no socket, or one that refuses.
+    sb2 = ctx.sandbox()
+    sb2.write_config(PALETTE_SWITCH_CONFIG % "false")
+    sb2.write_session(session_with(tabs=tabs))
+    sh2 = ctx.shell(sb2, wait_sock="shell-handoff.sock")
+    time.sleep(2)
+    r2, raw2 = None, b""
+    if os.path.exists(sb2.sock("palette.sock")):
+        with contextlib.suppress(OSError):
+            r2, raw2 = unix_request(sb2.sock("palette.sock"), {"version": 1, "id": 1, "command": {"type": "palette_list", "query": "", "kind": "tab", "limit": 50}})
+    ctx.log("launcher off: palette.sock bound:", os.path.exists(sb2.sock("palette.sock")), "list ->", (raw2 or b"")[:200])
+    ctx.check_alive(sh2)
+    if (r2 or {}).get("result", {}).get("payload", {}).get("items"):
+        problems.append("with [palette] enabled = false, palette.sock still lists tabs")
+
+    if problems:
+        return FAIL, "; ".join(problems)
+    return PASS, "launcher on (automation off): %d tab(s) listed, Sandboxed hidden and refused; launcher off: refused" % len(seen)
 
 
 # ------------------------------------------------------------------------------------------------
