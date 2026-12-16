@@ -556,6 +556,50 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             .arg(PageProblemFixtureServer::kSlowPageDelayMs));
     tabs->closeTab(slowTab);
 
+    // ---- 3c. A page that hangs while its tab is in the background shows the notice once the
+    // user comes back (being hidden must not make it look like a page that never answered) ----
+    {
+        // On its own site (localhost, not 127.0.0.1), so its renderer is its own and ending it
+        // below touches no other tab.
+        QString const otherBase = QString(base).replace(QStringLiteral("127.0.0.1"), QStringLiteral("localhost"));
+        int const backTab = tabs->createTab(otherBase + QStringLiteral("/crash-page"), true, -1, true);
+        RavelWebViewItem* backView = waitForPage(tabs, backTab, QStringLiteral("crash-page"), 15000);
+        bool const answered = backView && Harness::pumpUntil([&]() { return backView->hangProbeHeardFromPageForTesting(); }, 5000);
+        // Hang a moment later, once another tab is in front.
+        if (backView)
+            backView->evaluateJavaScript(QStringLiteral("setTimeout(function () { while (true) {} }, 1500); 'armed'"), [](QString const&) { });
+        int const frontTab = tabs->createTab(base + QStringLiteral("/crash-page"), true, -1, true);
+        RavelWebViewItem* frontView = waitForPage(tabs, frontTab, QStringLiteral("crash-page"), 15000);
+        bool const otherRenderer = frontView && backView && frontView->webContentPid() != backView->webContentPid();
+        // Hung in the background for a while, well past the hang start.
+        Harness::pumpMs(4000);
+        bool const quietWhileHidden = backView && !backView->unresponsive();
+        tabs->activateTab(backTab);
+        QElapsedTimer backClock;
+        backClock.start();
+        int const budget = RavelWebViewItem::kHangThresholdMs + 2 * RavelWebViewItem::kHangProbeTickMs + 1000;
+        bool const shownAfterBack = backView && Harness::pumpUntil([&]() {
+            QQuickItem* c = shownCard(window, backTab);
+            return backView->unresponsive() && c && c->property("kind").toString() == QStringLiteral("hang");
+        }, budget + 3000);
+        qint64 const backAfterMs = backClock.elapsed();
+        h.step(QStringLiteral("9d.hung-in-background-notice-on-return"),
+            answered && otherRenderer && quietWhileHidden && shownAfterBack && backAfterMs <= budget,
+            QStringLiteral("answered=%1 otherRenderer=%2 quietWhileHidden=%3 shown=%4 after %5 ms (budget %6 ms)")
+                .arg(answered)
+                .arg(otherRenderer)
+                .arg(quietWhileHidden)
+                .arg(shownAfterBack)
+                .arg(backAfterMs)
+                .arg(budget));
+        // Clean up: Reload ends the stuck renderer, then both tabs close.
+        if (QQuickItem* c = shownCard(window, backTab))
+            pressButton(c, QStringLiteral("pageProblemReloadButton"));
+        waitForPage(tabs, backTab, QStringLiteral("crash-page"), 15000);
+        tabs->closeTab(frontTab);
+        tabs->closeTab(backTab);
+    }
+
     // ---- 4. A page crashing in Picture-in-Picture leaves PiP and shows its card ----
     // PiP opens the way people use it: a playing video tab is left for another tab (Auto-PiP),
     // like --verify-media-mpris does.

@@ -2158,6 +2158,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_hangPingsOutstanding = 0;
         safeThis->m_hangUnansweredSinceMs = -1;
         safeThis->m_hangLastReplyMs = safeThis->m_hangClock.elapsed();
+        safeThis->m_hangHeardSinceRendererStart = true;
         safeThis->setUnresponsive(false);
         if (value.type != WebView::DebuggerValueType::String)
             return;
@@ -2675,12 +2676,17 @@ void RavelWebViewItem::syncHangProbeTimer()
             m_hangProbeTimer.start();
     } else {
         m_hangProbeTimer.stop();
-        resetHangProbe();
+        // Hidden only: the page and its renderer are the same when the tab comes back.
+        resetHangProbe(/*rendererChanged=*/false);
     }
 }
 
-void RavelWebViewItem::resetHangProbe()
+void RavelWebViewItem::resetHangProbe(bool rendererChanged)
 {
+    // A page that has answered once since its renderer started can hang later, even while hidden.
+    // Only a new renderer (crash, cross-site process change, unload) forgets that it answered.
+    if (rendererChanged)
+        m_hangHeardSinceRendererStart = false;
     m_hangPingsOutstanding = 0;
     m_hangUnansweredSinceMs = -1;
     m_hangLastPingSentMs = -1;
@@ -2703,16 +2709,18 @@ void RavelWebViewItem::hangProbeTick()
 {
     if (!shouldProbeForHang()) {
         if (m_hangPingsOutstanding > 0 || m_hangUnansweredSinceMs >= 0 || m_unresponsive)
-            resetHangProbe();
+            resetHangProbe(/*rendererChanged=*/m_webContentPid <= 1 || m_deferredLoad);
         return;
     }
     qint64 const now = m_hangClock.elapsed();
-    // Not responding: a question has waited at least one tick, and the page's last answer is
+    // Not responding: a question has waited at least one tick, and the page's last sign of life
+    // (its last answer, or, for a tab just shown again, the first question since) is
     // kHangThresholdMs old. A healthy page answers in milliseconds, so only a page whose event
     // loop is blocked gets here. A page that has never answered since its renderer started (a
     // slow or failing first load has no document to answer yet) is never "not responding".
-    if (m_hangPingsOutstanding > 0 && m_hangLastReplyMs >= 0 && m_hangUnansweredSinceMs >= 0
-        && now - m_hangUnansweredSinceMs >= kHangProbeTickMs && now - m_hangLastReplyMs >= kHangThresholdMs
+    qint64 const lastAliveMs = m_hangLastReplyMs >= 0 ? m_hangLastReplyMs : m_hangUnansweredSinceMs;
+    if (m_hangPingsOutstanding > 0 && m_hangHeardSinceRendererStart && m_hangUnansweredSinceMs >= 0
+        && now - m_hangUnansweredSinceMs >= kHangProbeTickMs && now - lastAliveMs >= kHangThresholdMs
         && (m_hangWaitUntilMs < 0 || now >= m_hangWaitUntilMs))
         setUnresponsive(true);
     // A healthy page is asked every 1.5 s; while a question is unanswered, ask again every 2 s (a

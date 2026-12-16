@@ -281,7 +281,7 @@ public:
     // --verify-crash: show the memory-limit card, which can't be triggered on demand.
     void setCrashStateForTesting(bool crashed, bool forMemory);
     // Tests: the page answered at least one hang probe since its renderer started.
-    bool hangProbeHeardFromPageForTesting() const { return m_hangLastReplyMs >= 0; }
+    bool hangProbeHeardFromPageForTesting() const { return m_hangHeardSinceRendererStart; }
     Q_INVOKABLE void findInPage(QString const& query, bool caseSensitive = false);
     Q_INVOKABLE void findNext();
     Q_INVOKABLE void findPrevious();
@@ -653,7 +653,7 @@ private:
     void scheduleCrashRecoveryRepresent();
     bool shouldProbeForHang() const;
     void hangProbeTick();
-    void resetHangProbe();
+    void resetHangProbe(bool rendererChanged = true);
     void syncHangProbeTimer();
     void setUnresponsive(bool unresponsive);
     bool m_crashed { false };
@@ -670,6 +670,7 @@ private:
     qint64 m_hangUnansweredSinceMs { -1 };
     qint64 m_hangLastPingSentMs { -1 };
     qint64 m_hangLastReplyMs { -1 };
+    bool m_hangHeardSinceRendererStart { false };
     qint64 m_hangWaitUntilMs { -1 };
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };
