@@ -669,6 +669,7 @@ EOF
 
               # Verification utilities
               pkgs.jq
+              pkgs.python3 # scripts/changelog.py --check (AGENTS.md §4)
             ];
 
             buildInputs = qtPackages ++ [
