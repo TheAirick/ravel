@@ -612,3 +612,89 @@ Not done (for Backlog):
 - an NVIDIA pass-through (nix-gl-host style, probed in a child process first);
 - the wrapper variables from wrapQtApps (`QT_PLUGIN_PATH`, `QML(2)_IMPORT_PATH`, `FONTCONFIG_FILE`,
   `LADYBIRD_*`), which still reach host programs; this predates this branch.
+
+## Fixes from the re-check of 593a4a7
+
+The re-check left one must-fix and asked for the umask 002 problem and three cheap nice-to-haves.
+
+1. **`openUrl` never uses Qt's launcher while Ravel's GL variables are set** (`c78daf2`).
+   - **The problem:** `HostEnvironment::openUrl` fell back to `QDesktopServices::openUrl` when
+     `xdg-open` was missing. Qt's generic launcher then started firefox or google-chrome itself,
+     with Ravel's GL and Vulkan variables.
+   - **The fix:** while `changed()` is true it tries `xdg-open`, then `gio open` (both with the host
+     environment), then the desktop portal over D-Bus (`OpenURI` for URLs, `OpenFile` with an
+     `O_PATH` descriptor for local files and folders), and otherwise returns false. The callers
+     already pass a false on.
+   - **New test (ravel-actions-tests):** one stub per step: an `xdg-open` stub, a `gio` stub, a
+     stand-in portal on a private `dbus-daemon` (it records the OpenURI URL and the file behind the
+     OpenFile descriptor), and no portal (false). Every step checks that no `firefox`,
+     `google-chrome`, `mozilla`, `netscape` or `opera` stub ran.
+   - Headless, Qt's offscreen platform has no launcher at all, so a browser stub can't show the
+     old fallback. The test therefore also counts calls to the one function that reaches
+     `QDesktopServices`, and it must stay at 0.
+   - **Negative controls:** with the `QDesktopServices` fallback put back, step 4 fails; with the
+     portal step taken out, the three step-3 checks fail.
+2. **A umask 002 rules file is accepted in the user's private group** (`1ce5496`).
+   - **The problem:** Ubuntu's umask 002 makes `rules.toml` 0664. `fileIsSafeForRun` refused any
+     group-writable file, so Settings showed an extra "run hooks in this file will be ignored"
+     problem, and `--verify-settings` check 22 failed on the Ubuntu row.
+   - **The fix, as OpenSSH decides for `~/.ssh`:** group write is fine when the group is the
+     user's private group: named like the user, the user's primary group, with no members but the
+     user. This applies to the file and to the folders around it.
+   - **Still refused:** shared groups (NixOS's `users`, which is everyone's primary group, or any
+     group with another member), unknown groups, and world write.
+   - **Tests (ravel-rules-tests):**
+     - a umask 022 file is safe;
+     - a real umask 002 file is safe exactly when its group is the user's private group;
+     - the same holds for a group-writable folder;
+     - pure checks of a private group (no members, or only the user), a shared group, NixOS's
+       `users`, a group that isn't the primary one, and an unknown group.
+3. **Nice-to-haves:**
+   - **Optimus** (`7dd2a17`): the GL probe reads `GL_RENDERER`. The NVIDIA note is shown only when
+     drawing really falls to the CPU: no context, or llvmpipe, softpipe or swrast. On an Optimus
+     laptop the bundled Mesa drives the Intel or AMD GPU, so the note no longer shows there. The
+     ravel-portable hint is shown whenever the lean package finds no driver.
+   - **Scan rules** (`a22070b`): the launch scan also refuses `new QProcess`,
+     `make_unique`/`make_shared<QProcess>`, `QProcess::execute` and `startCommand(`.
+   - **Comment:** `use_gl_driver_tree` says that a new variable must also go into the test's
+     `kRavelOnlyGlVariables`.
+
+Checks:
+
+- **Local:** ctest 21/21, `--smoke-test`, `--verify-settings` and `--verify-context-actions` pass,
+  and so does `nix flake check --no-build`. The new actions and rules tests passed 5 and 3 runs on
+  one core.
+- **Non-NixOS simulation on Erik's PC** (bwrap, no `/run/opengl-driver`, no `/dev/dri`, private
+  Weston):
+
+  | Package | NVIDIA module | Renderer | NVIDIA note | Smoke test |
+  | --- | --- | --- | --- | --- |
+  | `.#ravel-portable` | visible | llvmpipe | shown | exit 0 |
+  | `.#ravel-portable` | hidden | llvmpipe | not shown | exit 0 |
+  | lean `.#ravel` | visible | none (software renderer) | shown, plus the ravel-portable hint | exit 0 |
+
+- **`scripts/cloud-test.sh` on `7dd2a17`:** 0 steps failed, 0 skipped.
+  - Every C++ test passed, including the new D-Bus portal test, which ran with the packaged
+    `dbus-daemon`.
+  - `--verify-settings` passed 22/22, and every other gate passed too, including
+    `--verify-palette` (p95 6.7 ms), `--verify-crash` and `--verify-motion`.
+  - `cargo test --workspace` passed 159 tests.
+- **Matrix, n2-icelake-ubuntu with `.#ravel-portable`** (`--no-gl-shim`, `--max-usd 0.25`):
+  - **Guard:** run.sh's `--max-usd` checks the 2 h worst case ($0.25 for this row). A local guard
+    sent TERM 40 min after the VM appeared, which bounds the spend at $0.083.
+  - **First try, `1216-0452-edc3`:** ERROR before any test ran, $0.007. The cloud builder went down
+    (`TERMINATED`) while it was copying the closure to the VM, so its ssh timed out.
+  - **Second try, `1216-0651-047a`:** $0.030, so this round's Spot spend is **$0.037**. Both runs'
+    leftovers checks were empty, and `gcloud` instances and disks labelled `ravel-matrix=1` list
+    nothing.
+  - **Passed:**
+    - `--verify-settings` **22/22** (check 22 failed on this row before the umask fix);
+    - the offscreen gates 20/20, `--verify-resume`, the smoke test, and the new actions tests;
+    - ravel-rules-tests took the real private-group path: "a umask 002 file is safe exactly when
+      its group (1002) is the user's private group (it is)";
+    - the smoke test as shipped, render check, pixel check and startup on Weston, Sway, KDE and
+      GNOME, all with `.#ravel-portable`'s Mesa (llvmpipe, qt-dmabuf). Weston didn't crash this
+      time.
+  - **One C++ failure, a timing check:** ravel-rules-tests "reload: a renamed-over save is live
+    in 314 ms (< 300)" (RAV-48's hot-reload test, on the 4-vCPU VM). That save holds no run rule,
+    so the changed `fileIsSafeForRun` isn't on its path. The same row passed it in `1216-0245-d7f3`.
