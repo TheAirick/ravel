@@ -178,24 +178,43 @@ failed_checks() { # log
   [ "${n:-0}" -gt 0 ] || return 0
   printf '%s failed: %s' "$n" "$(grep -E '^FAIL' "$1" | head -n 3 | sed -E 's/^FAIL:? *//; s/ \(.*//' | cut -c1-60 | paste -sd ';' | sed 's/;/; /g')"
 }
+# True if the log failed and every failing check reports a timing (a latency budget), the kind of
+# check other users' builds on a shared VM can push over its limit.
+TIMING_RE='[0-9][0-9.]* ?ms([^A-Za-z]|$)|latency|p95|median'
+timing_only() { # log
+  local n
+  n=$(grep -c -E '^FAIL' "$1" 2>/dev/null)
+  [ "${n:-0}" -gt 0 ] && [ "$(grep -E '^FAIL' "$1" | grep -c -E "$TIMING_RE")" = "$n" ]
+}
+# step NAME LOG COMMAND...: run one step and record it. With RETRY_TIMING=1, a failure whose failing
+# checks are all timings is run once more; the row then says so, with the first run's checks and load.
 step() { # name log command...
   local name=$1 log=$2; shift 2
   local start=$SECONDS
   "$@"
   local rc=$?
+  local retried=""
+  if [ $rc != 0 ] && [ "${RETRY_TIMING:-0}" = 1 ] && timing_only "$log"; then
+    retried="retried once: first run $(failed_checks "$log") at load $(cut -d' ' -f1 /proc/loadavg)"
+    mv "$log" "${log%.log}.first.log"
+    echo "[cloud-test] $name: timing check failed ($retried), running it again"
+    "$@"
+    rc=$?
+  fi
   local secs=$((SECONDS - start))
   if [ $rc = 0 ]; then
     local summary
     summary=$(grep -E '(^|[^A-Za-z])OK([^A-Za-z]|$)|passed' "$log" 2>/dev/null | tail -n 1)
     [ -n "$summary" ] || summary=$(tail -n 1 "$log" 2>/dev/null)
-    record "$name" PASS "$secs" "$(printf '%s' "${summary:-exit 0}" | cut -c1-90)"
+    summary=$(printf '%s' "${summary:-exit 0}" | cut -c1-90)
+    record "$name" PASS "$secs" "$summary${retried:+ ($retried)}"
   else
     local why="exit $rc"
     [ $rc = 132 ] && why="exit 132 (SIGILL: illegal instruction)"
     [ $rc = 124 ] && why="timed out"
     local checks
     checks=$(failed_checks "$log")
-    record "$name" FAIL "$secs" "$why${checks:+; $checks}; log logs/$(basename "$log")"
+    record "$name" FAIL "$secs" "$why${checks:+; $checks}; log logs/$(basename "$log")${retried:+ ($retried)}"
   fi
 }
 
@@ -295,13 +314,15 @@ for t in "$TESTS"/libexec/ravel-tests/ravel-*-tests; do
 done
 
 # The packaged smoke test and the offscreen gates: every `ravel-shell --verify-*` line in AGENTS.md
-# section 4 of the commit under test, so a new gate is picked up without editing this script.
+# section 4 of the commit under test, so a new gate is picked up without editing this script. A gate
+# that fails only on timing checks gets one retry (other users share the VM; see step()).
 STEP_TIMEOUT=300 EXTRA_ENV="$SHELL_ENV RAVEL_NO_SESSION=1" step "ravel-shell --smoke-test" "$LOGS/smoke-test.log" \
   sandbox_run "$LOGS/smoke-test.log" "$RAVEL/bin/ravel-shell" --smoke-test
-mapfile -t GATES < <(grep -oE 'ravel-shell --verify-[a-z0-9-]+' AGENTS.md | sed 's/.*--verify-//' | awk '!seen[$0]++' | grep -vx resume)
+mapfile -t GATES < <(sed -n '/^## 4\./,/^## 5\./p' AGENTS.md | grep -oE 'ravel-shell --verify-[a-z0-9-]+' \
+  | sed 's/.*--verify-//' | awk '!seen[$0]++' | grep -vx resume)
 [ "${#GATES[@]}" -gt 0 ] || record "--verify-* gates from AGENTS.md" FAIL 0 "no gates found in AGENTS.md"
 for g in "${GATES[@]}"; do
-  EXTRA_ENV="$SHELL_ENV RAVEL_CLI_BIN=$RAVEL/bin/ravel" STEP_TIMEOUT=600 step "--verify-$g" "$LOGS/verify-$g.log" \
+  RETRY_TIMING=1 EXTRA_ENV="$SHELL_ENV RAVEL_CLI_BIN=$RAVEL/bin/ravel" STEP_TIMEOUT=600 step "--verify-$g" "$LOGS/verify-$g.log" \
     sandbox_run "$LOGS/verify-$g.log" "$RAVEL/bin/ravel-shell" "--verify-$g"
 done
 # --verify-resume plays a fixture video that only the tests-on shell embeds.
@@ -337,7 +358,8 @@ main "$@"; exit $?
 REMOTE
 "${SSH[@]}" "cat > $RUN_DIR/run.sh" < "$RUNNER" || { echo "cloud-test: sending the runner failed" >&2; exit 70; }
 # A run from an earlier cloud-test can outlive its local script (Ctrl-C, lost contact); it holds
-# run.lock on the remote side until it ends. Wait for it rather than run alongside it.
+# run.lock on the remote side until it ends. Wait for it rather than run alongside it. flock -o: the
+# run's own processes don't inherit the lock, so a helper left running can't hold it forever.
 waited=0
 until "${SSH[@]}" "flock -n $REMOTE_DIR/run.lock true"; do
   [ "$waited" = 0 ] && echo "cloud-test: a previous cloud-test is still running on $HOST; waiting for it..." >&2
@@ -345,7 +367,7 @@ until "${SSH[@]}" "flock -n $REMOTE_DIR/run.lock true"; do
   [ "$waited" -ge 5400 ] && { echo "cloud-test: the previous run on $HOST did not end within 90 minutes" >&2; exit 75; }
   sleep 30
 done
-"${SSH[@]}" "cd $RUN_DIR && : > run.log && { LABEL='$LABEL' RUN_DIR=\$HOME/$RUN_DIR SKIP_CARGO=$SKIP_CARGO setsid flock \$HOME/$REMOTE_DIR/run.lock bash -c 'bash run.sh > run.log 2>&1; echo \$? > run.rc' < /dev/null > /dev/null 2>&1 & }" \
+"${SSH[@]}" "cd $RUN_DIR && : > run.log && { LABEL='$LABEL' RUN_DIR=\$HOME/$RUN_DIR SKIP_CARGO=$SKIP_CARGO setsid flock -o \$HOME/$REMOTE_DIR/run.lock bash -c 'bash run.sh > run.log 2>&1; echo \$? > run.rc' < /dev/null > /dev/null 2>&1 & }" \
   || { echo "cloud-test: starting the run failed" >&2; exit 70; }
 shown=0
 rc=""

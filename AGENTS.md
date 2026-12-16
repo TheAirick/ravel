@@ -61,6 +61,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-import
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-reader
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-space-organizer
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
 nix develop --command cargo run -p raveld -- --enable-automation
@@ -94,7 +95,9 @@ a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel
 when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate listed in §4 (read
 from the commit under test, so a new gate needs no script change), `--verify-resume` on the tests-on
 shell, and `cargo test --workspace`. It prints one results table, naming the failing checks of any
-failed step, and exits non-zero if any step failed.
+failed step, and exits non-zero if any step failed. A gate whose failing checks are all timings
+(latency budgets that other users' builds on the shared VM can push over) is run once more, and its
+row says so.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder
