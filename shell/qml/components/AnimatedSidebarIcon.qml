@@ -3,7 +3,8 @@ import QtQuick.Shapes
 import Ravel.Shell
 
 // Sidebar toggle icon matching Lucide panel-left / panel-right (24x24 viewBox) with a
-// render-thread sliding divider bar synced to Motion.sidebarCollapse / Motion.sidebarExpand (RAV-34 §6.2).
+// render-thread sliding divider bar synced to the docked sidebar (Motion.sidebarDock on
+// Motion.slideCurve, RAV-53 item 3; RAV-34 §6.2).
 Item {
     id: root
 
@@ -84,9 +85,7 @@ Item {
 
     onOpticalSizeChanged: snapToRest()
     onSideChanged: snapToRest()
-    onCollapsedChanged: _animateBar(
-        collapsed ? Motion.sidebarCollapse : Motion.sidebarExpand,
-        collapsed ? Motion.easeInOutCurve : Motion.emilEaseOut)
+    onCollapsedChanged: _animateBar(Motion.sidebarDock, Motion.slideCurve)
     onHoveredChanged: {
         if (Motion.reducedMotion)
             return
@@ -190,8 +189,8 @@ Item {
         target: bar
         from: 0
         to: 0
-        duration: Motion.sidebarCollapse
+        duration: Motion.sidebarDock
         easing.type: Easing.BezierSpline
-        easing.bezierCurve: Motion.easeInOutCurve
+        easing.bezierCurve: Motion.slideCurve
     }
 }

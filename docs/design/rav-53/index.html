@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RAV-53 motion mockups</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 40px 48px; background: #111318; color: #E6E6EA;
+         font: 14px/1.5 Inter, system-ui, sans-serif; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  p.sub { color: #9A9AA3; margin: 0 0 28px; }
+  ol { list-style: none; padding: 0; margin: 0; display: grid;
+       grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 20px; }
+  li { background: #1E1D22; border-radius: 10px; overflow: hidden; }
+  li img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: #0c0d11; }
+  li div { padding: 12px 14px 14px; }
+  li b { font-weight: 600; }
+  li span { display: block; color: #9A9AA3; font-size: 13px; margin-top: 2px; }
+  a { color: #7AA2F7; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .links { margin-top: 8px; font-size: 13px; }
+  .links a + a { margin-left: 12px; }
+  kbd { background: #2B2A30; border-radius: 4px; padding: 0 5px; font: 12px Inter, sans-serif; }
+</style>
+</head>
+<body>
+<h1>RAV-53 motion mockups</h1>
+<p class="sub">The top 10 changes from <a href="../rav-53-motion-audit.md">rav-53-motion-audit.md</a>, shown at real timings inside the Ravel frame.
+In a mockup, <kbd>Space</kbd> pauses, <kbd>R</kbd> switches to reduced motion, and <kbd>←</kbd>/<kbd>→</kbd> step one frame.</p>
+<h1 style="margin-top:4px">Q7 · Space switch <span style="color:#9ece6a;font-size:14px;font-weight:500">decided: B, Arc's full-width pager</span></h1>
+<p class="sub">Sidebar-wide pages on Arc's spring, with the clipping artifact fixed (pages sit exactly on the content column; soft edge only while moving; no slivers).
+<a href="clips/04b-space-full-pager.mp4">B MP4</a> · <a href="clips/04b-space-full-pager-slow.mp4">B ¼ speed MP4</a> · <a href="clips/04b-space-full-pager-slow.gif">B ¼ speed GIF</a> · <a href="04b-space-full-pager.html">B live</a> ·
+compared with A: <a href="clips/04ab-space-compare.gif">GIF</a> · <a href="clips/04ab-space-compare.mp4">MP4</a> · <a href="clips/04ab-space-compare-slow.mp4">¼ speed MP4</a> · <a href="clips/04ab-space-compare-slow.gif">¼ speed GIF</a></p>
+<img src="clips/04b-space-full-pager.gif" alt="B: Arc-style full-width pager" style="display:block;width:100%;max-width:880px;border-radius:10px;margin:0 0 36px">
+<h1>Top 10</h1>
+<ol id="list"></ol>
+<script>
+const items = [
+  ["01-active-pill-glide", "Active tab pill glides", "165 ms emil glide to the tab you picked."],
+  ["02-press-spring", "Rows and tiles press on a spring", "0.985 / 0.97 press springs; the tab opens on press."],
+  ["03-sidebar-hide-show", "Sidebar hides and comes back quickly", "160 ms docked; spring reveal, 110 ms hide when floating."],
+  ["04b-space-full-pager", "Spaces page like Arc's (Q7: B)", "Sidebar-wide pages, Arc's 0.205 s critically damped spring, tint follows."],
+  ["05-folder-open", "Folders open with a cascade", "Rows glide 220 ms snappy; children drop in 14 ms apart."],
+  ["06-row-grow-fold", "Tabs grow in and fold away", "Room opens 180 ms, fade from +50; close folds from +60."],
+  ["07-command-palette", "Command palette arrives, selection glides", "140 ms entrance, 120 ms glide, 0.97 scope dip."],
+  ["08-travel-home", "Tabs travel to their new home", "220 ms snappy flight from row to tile and back."],
+  ["09-loading", "Loading you can feel", "Waiting breath, glowing head, centre collapse; Stop after 500 ms."],
+  ["10-peek-grow", "Peek grows out of the link", "Arc timings: 205 / 210 ms grow, 160 ms back into the link."],
+];
+const ol = document.getElementById("list");
+for (const [id, title, line] of items) {
+  const li = document.createElement("li");
+  li.innerHTML = `<a href="${id}.html"><img src="clips/${id}.gif" alt="${title}" loading="lazy"></a>
+    <div><b>${id.slice(0, 2)}. ${title}</b><span>${line}</span>
+    <div class="links"><a href="${id}.html">Live mockup</a><a href="${id}.html?reduced=1">Reduced</a>
+    <a href="clips/${id}.mp4">MP4</a><a href="clips/${id}-slow.mp4">¼ speed</a></div></div>`;
+  ol.appendChild(li);
+}
+</script>
+</body>
+</html>

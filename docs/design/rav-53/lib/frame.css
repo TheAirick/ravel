@@ -1,0 +1,134 @@
+/* RAV-53 mockups: the Ravel window in the default dark ("Carbon") look.
+   Tokens follow shell/qml/Theme.qml and the RAV-4 spec at the default density.
+   The window is frameless with its buttons hidden (tiling-WM default). */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --ink: 255, 255, 255;
+  --glass: rgba(30, 29, 34, 0.78);
+  --popover: rgba(38, 38, 39, 0.94);
+  --popStroke: rgba(255, 255, 255, 0.12);
+  --canvas: #111318;
+  --canvasRim: rgba(255, 255, 255, 0.07);
+  --fillRowHover: rgba(255, 255, 255, 0.088);
+  --fillMuted: rgba(255, 255, 255, 0.09);
+  --fillStrong: rgba(255, 255, 255, 0.14);
+  --fillBtnHover: rgba(255, 255, 255, 0.08);
+  --stroke: rgba(255, 255, 255, 0.13);
+  --tabActiveFill: rgba(255, 255, 255, 0.12);
+  --tabActiveBorder: rgba(169, 192, 245, 0.42);
+  --t1: rgba(255, 255, 255, 0.92);
+  --tActive: rgba(255, 255, 255, 0.95);
+  --tRow: rgba(255, 255, 255, 0.86);
+  --t2: rgba(255, 255, 255, 0.62);
+  --t3: rgba(255, 255, 255, 0.42);
+  --icon1: rgba(255, 255, 255, 0.78);
+  --icon2: rgba(255, 255, 255, 0.58);
+  --accent: #7aa2f7;
+  --frost: #7dcfff;
+}
+html, body { width: 1280px; height: 800px; overflow: hidden; background: #0b0c10; }
+body {
+  font-family: "Inter Variable", "Inter", sans-serif;
+  font-feature-settings: "cv11" 1;
+  -webkit-font-smoothing: antialiased;
+  color: var(--t1);
+  font-size: 13px;
+}
+.win {
+  position: absolute; inset: 0; overflow: hidden;
+  background: radial-gradient(120% 90% at 10% 0%, #2c3240 0%, #1a1c23 55%, #121318 100%);
+}
+.win::before { content: ""; position: absolute; inset: 0; background: var(--glass); }
+.tint { position: absolute; inset: 0; pointer-events: none; opacity: 0.08; }
+
+/* ---- sidebar ---- */
+.sb { position: absolute; left: 8px; top: 8px; width: 292px; height: 784px; }
+.ic { width: 16px; height: 16px; stroke: var(--icon1); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.btn { position: absolute; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; }
+.btn.dim .ic { stroke: rgba(255, 255, 255, 0.26); }
+.url {
+  position: absolute; left: 0; top: 38px; width: 292px; height: 34px; border-radius: 10px;
+  background: var(--fillMuted); box-shadow: inset 0 0 0 1px var(--stroke);
+  display: flex; align-items: center; padding-left: 12px; font-weight: 600; letter-spacing: -0.05px; overflow: hidden;
+}
+.url .path { color: var(--t3); font-weight: 500; }
+.url .more { position: absolute; right: 8px; top: 9px; }
+.ess { position: absolute; left: 0; top: 78px; width: 292px; height: 40px; }
+.tile {
+  position: absolute; top: 0; width: 93.33px; height: 40px; border-radius: 10px;
+  background: var(--fillMuted); box-shadow: inset 0 0 0 1px var(--stroke); display: grid; place-items: center;
+}
+.tile.active { background: rgba(122, 162, 247, 0.22); box-shadow: inset 0 0 0 1.5px rgba(122, 162, 247, 0.75); }
+.fav {
+  width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center;
+  font-size: 9.5px; font-weight: 700; color: #fff; line-height: 1;
+}
+.list { position: absolute; left: 0; top: 124px; width: 292px; height: 610px; }
+.row {
+  position: absolute; left: 0; width: 292px; height: 34px; border-radius: 8px;
+  display: flex; align-items: center; transform-origin: 50% 50%; will-change: transform, opacity;
+}
+.row .fav { position: absolute; left: 9px; top: 9px; }
+.row .title {
+  position: absolute; left: 32px; right: 10px; top: 0; height: 34px; line-height: 34px; white-space: nowrap; overflow: hidden;
+  color: var(--tRow); font-weight: 500;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+}
+.row.folder .title { font-weight: 600; color: var(--t1); -webkit-mask-image: none; }
+.row.folder .chev { position: absolute; top: 9px; width: 16px; height: 16px; transform-origin: 50% 50%; }
+.row.folder .chev .ic { stroke: rgba(255, 255, 255, 0.45); width: 14px; height: 14px; margin: 1px; }
+.row .ficon { position: absolute; left: 9px; top: 9px; }
+.row .ficon .ic { stroke: var(--icon1); }
+.row.child .slash { position: absolute; color: var(--t3); }
+.row.newtab .title { color: rgba(255, 255, 255, 0.5); }
+.row.newtab .plus { position: absolute; left: 11px; top: 11px; }
+.row.newtab .plus .ic { width: 12px; height: 12px; stroke: rgba(255, 255, 255, 0.55); }
+.hover { position: absolute; inset: 0; border-radius: 8px; background: var(--fillRowHover); opacity: 0; }
+.dash { position: absolute; left: 9px; right: 9px; top: 8px; border-top: 1px dashed rgba(255, 255, 255, 0.16); }
+.pill {
+  position: absolute; left: 0; width: 292px; height: 34px; border-radius: 8px; pointer-events: none;
+  background: var(--tabActiveFill); box-shadow: inset 0 0 0 1px var(--tabActiveBorder), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.pill::after { content: ""; position: absolute; left: 1px; right: 1px; top: 1px; height: 1px; border-radius: 1px; background: rgba(255, 255, 255, 0.12); }
+.strip { position: absolute; left: 0; bottom: 0; width: 292px; height: 28px; }
+.dots { position: absolute; left: 50%; top: 11px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; height: 6px; }
+.dot { width: 6px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.32); }
+.dot.on { width: 16px; background: var(--accent); }
+
+/* ---- canvas ---- */
+.canvas {
+  position: absolute; left: 308px; top: 6px; right: 6px; bottom: 6px; border-radius: 10px;
+  background: var(--canvas); overflow: hidden;
+}
+.canvas::after { content: ""; position: absolute; inset: 0; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--canvasRim); pointer-events: none; }
+.page { position: absolute; inset: 0; padding: 34px 150px 0 150px; }
+.page .nav { display: flex; align-items: center; gap: 10px; height: 26px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); padding-bottom: 14px; margin-bottom: 40px; font-weight: 600; font-size: 13.5px; }
+.page .nav .dotc { width: 8px; height: 8px; border-radius: 4px; }
+.page .nav .links { margin-left: auto; display: flex; gap: 22px; color: var(--t2); font-weight: 500; }
+.page .chip { display: inline-block; font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; padding: 7px 14px; border-radius: 999px; margin-bottom: 22px; }
+.page h1 { font-size: 40px; line-height: 1.12; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 18px; color: rgba(255, 255, 255, 0.94); }
+.page .meta { color: var(--t3); margin-bottom: 30px; font-size: 13.5px; }
+.page p { color: rgba(255, 255, 255, 0.72); font-size: 15.5px; line-height: 1.7; margin-bottom: 18px; max-width: 640px; }
+.page a.link { color: #9ab8ff; text-decoration: none; border-bottom: 1px solid rgba(154, 184, 255, 0.4); }
+.page .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 8px 0 26px; }
+.page .card { height: 120px; border-radius: 12px; background: rgba(255, 255, 255, 0.035); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); padding: 16px; }
+.page .card b { display: block; font-size: 10.5px; letter-spacing: 0.08em; margin-bottom: 10px; }
+.page .card i { display: block; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.10); margin-bottom: 9px; }
+
+/* ---- pointer, caption ---- */
+.pointer { position: absolute; width: 14px; height: 20px; z-index: 50; pointer-events: none; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.5)); }
+.clickring { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 11px; border: 1.5px solid rgba(255, 255, 255, 0.55); z-index: 49; opacity: 0; pointer-events: none; }
+.caption {
+  position: absolute; right: 22px; bottom: 22px; width: 430px; z-index: 60; border-radius: 12px; padding: 14px 16px 13px;
+  background: rgba(24, 24, 28, 0.9); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10), 0 10px 30px rgba(0, 0, 0, 0.5);
+  font-size: 12px; line-height: 1.5; color: var(--t2);
+}
+.caption .hd { display: flex; align-items: baseline; gap: 8px; color: var(--t1); font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.caption .hd .num { color: var(--accent); font-variant-numeric: tabular-nums; }
+.caption .hd .speed { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--t3); }
+.caption .hd .speed.slow { color: #e0af68; }
+.caption .ln { white-space: normal; }
+.caption .ln b { color: var(--t1); font-weight: 600; }
+.caption .bar { position: relative; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); margin-top: 10px; }
+.caption .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: rgba(122, 162, 247, 0.8); }
+.caption .reduced { color: #e0af68; font-weight: 600; }

@@ -13,6 +13,7 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
+#include "motion/MotionHarness.h"
 #include "config/UpdateWatcher.h"
 #include "importer/BrowserImportService.h"
 #include "importer/ImportSafety.h"
@@ -71,6 +72,7 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJSValue>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1131,6 +1133,16 @@ int main(int argc, char* argv[])
         break;
     }
 
+    // RAV-53 §5.2/§5.3: the motion harness drives the animation clock itself, which needs the
+    // basic (GUI-thread) render loop. Must be set before the application starts.
+    for (int i = 1; i < argc; ++i) {
+        std::string_view const arg(argv[i] ? argv[i] : "");
+        if (arg == "--verify-motion" || arg == "--record-motion" || arg.starts_with("--record-motion=")) {
+            qputenv("QSG_RENDER_LOOP", "basic");
+            break;
+        }
+    }
+
     QApplication app(argc, argv);
     QString const rawLaunchArg0 = (argc > 0 && argv[0]) ? QFile::decodeName(argv[0]) : QString();
     QString const initialLaunchArg0 = (!rawLaunchArg0.isEmpty() && rawLaunchArg0.contains(QLatin1Char('/')))
@@ -1274,6 +1286,17 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
+    const QCommandLineOption verifyMotionOption(
+        QStringLiteral("verify-motion"),
+        QStringLiteral("Verify RAV-53 motion: tokens and Bounce sets, live switching, Reduced/Off/System, curve checks at every Bounce level, and the 2 ms GUI-thread budget (p95 <= 2 ms, max <= 4 ms) for every scenario, with the default session and a 200-tab Space."));
+    const QCommandLineOption recordMotionOption(
+        QStringLiteral("record-motion"),
+        QStringLiteral("Record a RAV-53 motion scenario (sidebar, sidebar-dock, sidebar-reveal, toast) frame by frame at a fixed 120 fps clock into --out <dir> (PNG frames, trace.json, curve checks, mp4/gif when ffmpeg is on PATH)."),
+        QStringLiteral("scenario"));
+    const QCommandLineOption recordMotionOutOption(
+        QStringLiteral("out"),
+        QStringLiteral("Output directory for --record-motion."),
+        QStringLiteral("dir"));
     const QCommandLineOption showOnboardingOption(
         QStringLiteral("show-onboarding"),
         QStringLiteral("Open the First-Run Onboarding Wizard on launch."));
@@ -1338,6 +1361,9 @@ int main(int argc, char* argv[])
     parser.addOption(verifyReaderOption);
     parser.addOption(verifySpaceOrganizerOption);
     parser.addOption(verifyCrashOption);
+    parser.addOption(verifyMotionOption);
+    parser.addOption(recordMotionOption);
+    parser.addOption(recordMotionOutOption);
     parser.addOption(showOnboardingOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
@@ -1412,6 +1438,11 @@ int main(int argc, char* argv[])
     const bool verifyReader = parser.isSet(verifyReaderOption);
     const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
     const bool verifyCrash = parser.isSet(verifyCrashOption);
+    const bool verifyMotion = parser.isSet(verifyMotionOption);
+    const bool recordMotion = parser.isSet(recordMotionOption);
+    const QString recordMotionScenario = parser.value(recordMotionOption).trimmed();
+    const QString recordMotionOut = parser.value(recordMotionOutOption).trimmed();
+    const bool motionHarness = verifyMotion || recordMotion;
     const bool showOnboarding = parser.isSet(showOnboardingOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
@@ -1427,7 +1458,8 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash;
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash
+        || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -1641,7 +1673,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1683,7 +1715,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1817,7 +1849,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -4743,6 +4775,8 @@ int main(int argc, char* argv[])
                             QStringLiteral("left"), QStringLiteral("controls = \"left\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
                         { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_mode"), QStringLiteral("motion"), QStringLiteral("mode"),
                             QStringLiteral("reduced"), QStringLiteral("mode = \"reduced\""), QStringLiteral("\"full\""), QStringLiteral("full") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_bounce"), QStringLiteral("motion"), QStringLiteral("bounce"),
+                            QStringLiteral("playful"), QStringLiteral("bounce = \"playful\""), QStringLiteral("\"none\""), QStringLiteral("none") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_essential_glow"), QStringLiteral("tabs"), QStringLiteral("essential_glow"),
                             QStringLiteral("workspace"), QStringLiteral("essential_glow = \"workspace\""), QStringLiteral("\"os-theme\""), QStringLiteral("os-theme") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_close_button_behavior"), QStringLiteral("tabs"), QStringLiteral("close_button_behavior"),
@@ -4865,6 +4899,99 @@ int main(int argc, char* argv[])
                         QStringLiteral("2.two-way-sync"),
                         allSyncOk,
                         allSyncOk ? QStringLiteral("%1 controls verified both ways").arg(checks.size()) : firstSyncFailure);
+
+                    // ---- Step 2b (RAV-53 §4.1): Bounce row, live tokens, Reduced, System, invalid value ----
+                    {
+                        QObject* motion = qmlEngine(settingsPage)
+                            ? qmlEngine(settingsPage)->singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("Motion"))
+                            : nullptr;
+                        auto mval = [&](char const* name) -> QVariant {
+                            QVariant v = motion ? motion->property(name) : QVariant();
+                            if (v.metaType() == QMetaType::fromType<QJSValue>())
+                                v = v.value<QJSValue>().toVariant();
+                            return v;
+                        };
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                        QQuickItem* bounceCtrl = nullptr;
+                        QQuickItem* bounceRow = nullptr;
+                        QQuickItem* modeRow = nullptr;
+                        pumpUntil([&]() {
+                            bounceCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_motion_bounce"));
+                            bounceRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_motion_bounce"));
+                            modeRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_motion_mode"));
+                            return bounceCtrl && bounceRow && modeRow;
+                        }, 800);
+                        QString bounceFailure;
+                        auto failB = [&](QString const& why) {
+                            if (bounceFailure.isEmpty())
+                                bounceFailure = why;
+                        };
+                        if (!motion || !bounceCtrl || !bounceRow || !modeRow) {
+                            failB(QStringLiteral("Motion singleton or Bounce row missing"));
+                        } else {
+                            config->setMotionMode(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            pumpUntil([&]() { return bounceRow->property("rowEnabled").toBool(); }, 400);
+                            struct BounceLevel {
+                                QString level;
+                                int springPop;
+                                double popCurveY1;
+                            };
+                            QVariantList prevPopShape;
+                            for (BounceLevel const& b : { BounceLevel { QStringLiteral("none"), 378, 1.0 },
+                                     BounceLevel { QStringLiteral("playful"), 666, 1.75 },
+                                     BounceLevel { QStringLiteral("subtle"), 477, 1.56 } }) {
+                                QMetaObject::invokeMethod(bounceCtrl, "activate", Q_ARG(QVariant, b.level));
+                                config->flushPendingWrites();
+                                QString const disk = readTempFile(verifySandboxConfigPath);
+                                if (!disk.contains(QStringLiteral("bounce = \"%1\"").arg(b.level)))
+                                    failB(QStringLiteral("picking %1 did not write motion.bounce").arg(b.level));
+                                QVariantList const popShape = mval("springPopCurve").toList();
+                                if (mval("springPop").toInt() != b.springPop
+                                    || std::abs(mval("popCurve").toList().value(1).toDouble() - b.popCurveY1) > 1e-9
+                                    || popShape.size() != 48 || popShape == prevPopShape
+                                    || mval("bounce").toString() != b.level
+                                    || bounceCtrl->property("currentValue").toString() != b.level)
+                                    failB(QStringLiteral("Motion tokens did not switch live to %1 (springPop %2)").arg(b.level).arg(mval("springPop").toInt()));
+                                prevPopShape = popShape;
+                            }
+                            // Reduced (picked): row disabled, keeps showing the saved level.
+                            config->setMotionMode(QStringLiteral("reduced"));
+                            pumpUntil([&]() { return !bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (bounceRow->property("rowEnabled").toBool()
+                                || bounceRow->property("subtitle").toString() != QStringLiteral("Off while motion is reduced.")
+                                || bounceCtrl->property("currentValue").toString() != QStringLiteral("subtle"))
+                                failB(QStringLiteral("Bounce row not disabled under Reduced (subtitle '%1')").arg(bounceRow->property("subtitle").toString()));
+                            // Reduced from the desktop, under System.
+                            std::optional<bool> const desktopBefore = config->osAnimationsEnabled();
+                            config->setMotionMode(QStringLiteral("system"));
+                            config->setOsAnimationsEnabled(false);
+                            pumpUntil([&]() { return !bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (bounceRow->property("rowEnabled").toBool()
+                                || modeRow->property("subtitle").toString() != QStringLiteral("Following your desktop: Reduced."))
+                                failB(QStringLiteral("System + reducing desktop not shown (mode subtitle '%1')").arg(modeRow->property("subtitle").toString()));
+                            config->setOsAnimationsEnabled(true);
+                            pumpUntil([&]() { return bounceRow->property("rowEnabled").toBool(); }, 400);
+                            if (!bounceRow->property("rowEnabled").toBool()
+                                || modeRow->property("subtitle").toString() != QStringLiteral("Following your desktop: Full."))
+                                failB(QStringLiteral("System + full desktop not shown (mode subtitle '%1')").arg(modeRow->property("subtitle").toString()));
+                            config->setOsAnimationsEnabled(desktopBefore);
+                            config->setMotionMode(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            // An invalid file value keeps Subtle and reports the error.
+                            writeTempFile(verifySandboxConfigPath, QByteArrayLiteral("[motion]\nbounce = \"boing\"\n"));
+                            bool const rejected = pumpUntil([&]() { return !config->lastConfigValid(); }, 800);
+                            if (!rejected || !config->lastConfigError().contains(QStringLiteral("invalid motion.bounce 'boing'"))
+                                || config->motionBounce() != QStringLiteral("subtle") || mval("springPop").toInt() != 477)
+                                failB(QStringLiteral("invalid motion.bounce not reported or not kept at subtle (error '%1')").arg(config->lastConfigError()));
+                            writeTempFile(verifySandboxConfigPath, QByteArrayLiteral("[motion]\nmode = \"full\"\n"));
+                            pumpUntil([&]() { return config->lastConfigValid(); }, 800);
+                        }
+                        reportStep(QStringLiteral("2b.motion-bounce"), bounceFailure.isEmpty(),
+                            bounceFailure.isEmpty()
+                                ? QStringLiteral("None/Playful/Subtle write motion.bounce and switch springPop live; disabled under Reduced and a reducing desktop; invalid value keeps Subtle")
+                                : bounceFailure);
+                    }
                 }
 
                 // ---- Step 3: Dark & Light PNG grabs + token color verification ----
@@ -7665,6 +7792,22 @@ int main(int argc, char* argv[])
         if (verifyCrash) {
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runPageProblemVerify(engine, pageProblemServer, qmlWarnings);
+            });
+        }
+
+        // RAV-53 §5.2 / §5.3: --record-motion and --verify-motion.
+        if (motionHarness && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(0, &app, [&]() {
+                auto* motionWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+                if (!motionWindow) {
+                    std::cerr << "ravel-shell: motion harness needs the main window\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                int const rc = verifyMotion
+                    ? Ravel::MotionHarness::verifyMotion(motionWindow)
+                    : Ravel::MotionHarness::recordMotion(motionWindow, recordMotionScenario, recordMotionOut);
+                QCoreApplication::exit(rc);
             });
         }
 
@@ -17868,7 +18011,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

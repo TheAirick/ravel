@@ -67,6 +67,7 @@ inline_popup = false
 provider = "1password"
 
 [motion]
+bounce = "playful"
 mode = "reduced"
 
 [media]

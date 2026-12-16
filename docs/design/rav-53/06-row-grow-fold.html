@@ -1,0 +1,74 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 06 · Tabs grow in and fold away</title>
+<link rel="stylesheet" href="lib/frame.css">
+<style>.xbtn { position: absolute; right: 6px; top: 7px; width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; opacity: 0; }
+.xbtn .ic { width: 12px; height: 12px; stroke: rgba(255,255,255,0.75); stroke-width: 2; }</style>
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials,
+  list: [
+    { key: "f1", kind: "folder", title: "Linux Stack" },
+    { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel },
+    { key: "t2", title: "Ladybird Release Notes", fav: D.ladybird },
+    { key: "new", title: "New Tab", fav: { c: "#3a3d46", l: "" } },
+    { key: "t3", title: "Wayland Protocols", fav: D.wayland },
+    { key: "t4", title: "Linux cgroup v2", fav: D.cgroup },
+    { key: "t5", title: "Hacker News", fav: D.hn },
+    { key: "nt", kind: "newtab" },
+  ],
+});
+for (const k of ["t3", "t4"]) { const x = document.createElement("div"); x.className = "xbtn"; x.innerHTML = RF.icon("x"); F.items[k].appendChild(x); F.items[k]._x = x; }
+const ORDER = ["f1", "div", "t1", "t2", "new", "t3", "t4", "t5", "nt"];
+const T = { add: 500, close1: 1650, close2: 2550 };
+const GROW = 180, FADE_IN = 140, FADE_DELAY = 50;      // Motion.rowGrow / rowFadeIn / rowFadeDelay (Wren ROW_IN)
+const OUT = 120, FOLD = 200, FOLD_DELAY = 60;           // Motion.rowFadeOut / rowFold / rowFoldDelay (Wren ROW_OUT)
+const SPEC = {
+  num: "06", title: "Tabs grow in and fold away", period: 3700,
+  lines: [
+    "<b>New:</b> height 0 → 34 in 180 ms, fades in 140 ms from +50 ms",
+    "<b>Close:</b> fades + slides 8 px left in 120 ms, room folds 200 ms from +60 ms",
+    "<b>Curve:</b> emilEaseOut · pill glides 165 ms · <b>Today:</b> 90 ms fade, rows jump",
+  ],
+  reduced: "rows appear and go at once; 120 ms fade",
+};
+function rowState(t, k) {
+  if (k === "new") {
+    if (t < T.add) return { h: 0, o: 0 };
+    if (RM.reduced) return { h: 34, o: RM.p(t, T.add, 120) };
+    return { h: 34 * RM.p(t, T.add, GROW, RM.ease.emil), o: RM.p(t, T.add + FADE_DELAY, FADE_IN, RM.ease.emil) };
+  }
+  const at = k === "t3" ? T.close1 : k === "t4" ? T.close2 : null;
+  if (at == null || t < at) return { h: 34, o: 1 };
+  if (RM.reduced) return { h: t < at + 120 ? 34 : 0, o: 1 - RM.p(t, at, 120) };
+  const fo = RM.p(t, at, OUT, RM.ease.leave);
+  return { h: 34 * (1 - RM.p(t, at + FOLD_DELAY, FOLD, RM.ease.emil)), o: 1 - fo, dx: -8 * RM.p(t, at, OUT, RM.ease.emil), keepTop: true };
+}
+RF.run(F, SPEC, (t) => {
+  const st = {}, heights = {};
+  for (const k of ORDER) { st[k] = rowState(t, k); heights[k] = st[k].h; }
+  const tops = RF.tops(F, ORDER, heights);
+  for (const k of ORDER) RF.place(F, k, tops[k], { o: st[k].o, dx: st[k].dx || 0, h: Math.max(st[k].h, st[k].o > 0.01 ? 1 : 0) });
+  // Active tab: t1, then the new tab, then t3 (closing t3 hands it on to t4), then t5.
+  const act = RM.step(t, [[0, "t1"], [T.add, "new"], [T.close1 - 500, "t3"], [T.close1, "t4"], [T.close2, "t5"]]);
+  const prev = RM.step(t, [[0, "t1"], [T.add, "t1"], [T.close1 - 500, "new"], [T.close1, "t3"], [T.close2, "t4"]]);
+  const changed = RM.step(t, [[0, -1e9], [T.add, T.add], [T.close1 - 500, T.close1 - 500], [T.close1, T.close1], [T.close2, T.close2]]);
+  const u = RM.reduced ? 1 : RM.p(t, changed, 165, RM.ease.emil);
+  const fromY = (prev === "t3" || prev === "t4") && t >= changed ? tops[prev] : tops[prev];
+  RF.placePill(F, RM.lerp(fromY, tops[act], u), 34);
+  for (const k of ORDER) { const ti = F.items[k].querySelector(".title"); if (ti && k !== "nt") ti.style.color = k === act ? "var(--tActive)" : "var(--tRow)"; }
+  F.setPage(act === "new" ? "blank" : ({ t1: "ravel", t3: "wayland", t4: "cgroup", t5: "nix" })[act] || "ravel");
+  // Close buttons show on the hovered row; the × presses on 0.92 (existing pressScaleIcon).
+  const xs = (k, at) => { const x = F.items[k]._x; const on = t > at - 380 && t < at + 40; x.style.opacity = on ? 1 : 0; x.style.background = t > at - 120 && t < at ? "rgba(255,255,255,0.10)" : ""; x.style.transform = `scale(${t > at - 90 && t < at ? 0.92 : 1})`; };
+  xs("t3", T.close1); xs("t4", T.close2);
+  const keys = [[0, 700, 300], [T.add - 200, 700, 300], [T.close1 - 420, LIST_X + 200, LIST_Y + tops.t3 + 17], [T.close1 - 100, LIST_X + 292 - 16, LIST_Y + tops.t3 + 17],
+    [T.close2 - 100, LIST_X + 292 - 16, LIST_Y + RF.tops(F, ORDER, Object.assign({}, heights, { t3: 0 })).t4 + 17]];
+  const p = RF.pointerAt(F, t, keys, 300);
+  RF.click(F, t, t >= T.close2 - 100 ? T.close2 - 100 : t >= T.close1 - 100 ? T.close1 - 100 : -1e9, p.x, p.y);
+  for (const k of ORDER) { const top = LIST_Y + tops[k]; RF.hover(F, k, p.y >= top && p.y < top + 34 && p.x < 300 && k !== act ? 1 : 0); }
+  // Ctrl+T hint.
+  F.canvas.querySelector(".page").style.opacity = act === "new" ? 0 : 1;
+});
+</script></body></html>

@@ -1739,6 +1739,15 @@ void RavelConfig::setOsThemeState(std::optional<bool> osDarkMode, QColor const& 
         emit darkModeChanged();
 }
 
+void RavelConfig::setOsAnimationsEnabled(std::optional<bool> enabled)
+{
+    if (m_osAnimationsEnabled == enabled)
+        return;
+    m_osAnimationsEnabled = enabled;
+    recomputeDerivedState(m_state);
+    emit configChanged();
+}
+
 bool RavelConfig::isExternalPaletteProvider(QString const& provider)
 {
     return provider == QStringLiteral("runic")
@@ -2618,13 +2627,25 @@ void RavelConfig::setWindowRadius(int radius)
         [radius](ConfigState& s) { s.windowRadius = radius; });
 }
 
+bool RavelConfig::isValidMotionMode(QString const& mode)
+{
+    return mode == QStringLiteral("system")
+        || mode == QStringLiteral("full")
+        || mode == QStringLiteral("reduced")
+        || mode == QStringLiteral("off");
+}
+
+bool RavelConfig::isValidMotionBounce(QString const& bounce)
+{
+    return bounce == QStringLiteral("none")
+        || bounce == QStringLiteral("subtle")
+        || bounce == QStringLiteral("playful");
+}
+
 void RavelConfig::setMotionMode(QString const& mode)
 {
-    if (mode != QStringLiteral("full")
-        && mode != QStringLiteral("reduced")
-        && mode != QStringLiteral("off")) {
+    if (!isValidMotionMode(mode))
         return;
-    }
     if (m_state.motionMode == mode)
         return;
     commitSetting(
@@ -2632,6 +2653,19 @@ void RavelConfig::setMotionMode(QString const& mode)
         QStringLiteral("mode"),
         ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
         [mode](ConfigState& s) { s.motionMode = mode; });
+}
+
+void RavelConfig::setMotionBounce(QString const& bounce)
+{
+    if (!isValidMotionBounce(bounce))
+        return;
+    if (m_state.motionBounce == bounce)
+        return;
+    commitSetting(
+        QStringLiteral("motion"),
+        QStringLiteral("bounce"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(bounce)),
+        [bounce](ConfigState& s) { s.motionBounce = bounce; });
 }
 
 bool RavelConfig::isValidAppIcon(QString const& variant)
@@ -3915,7 +3949,11 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         return false;
     }
     if (section == QStringLiteral("motion") && key == QStringLiteral("mode")) {
-        s.motionMode = QStringLiteral("full");
+        s.motionMode = QStringLiteral("system");
+        return true;
+    }
+    if (section == QStringLiteral("motion") && key == QStringLiteral("bounce")) {
+        s.motionBounce = QStringLiteral("subtle");
         return true;
     }
     if (section == QStringLiteral("media")) {
@@ -4084,6 +4122,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("sidebar"), QStringLiteral("side") },
             { QStringLiteral("sidebar"), QStringLiteral("density") },
             { QStringLiteral("motion"), QStringLiteral("mode") },
+            { QStringLiteral("motion"), QStringLiteral("bounce") },
             { QStringLiteral("appearance"), QStringLiteral("app_icon") },
             { QStringLiteral("appearance"), QStringLiteral("app_icon_desktop") },
         };
@@ -4801,10 +4840,16 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
             if (section == QStringLiteral("motion")) {
                 if (key == QStringLiteral("mode")) {
                     QString const v = unquote_toml_string(rawValue);
-                    if (v == QStringLiteral("full") || v == QStringLiteral("reduced") || v == QStringLiteral("off"))
+                    if (isValidMotionMode(v))
                         target.motionMode = v;
                     else
                         fail(QStringLiteral("invalid motion.mode '%1'").arg(v));
+                } else if (key == QStringLiteral("bounce")) {
+                    QString const v = unquote_toml_string(rawValue);
+                    if (isValidMotionBounce(v))
+                        target.motionBounce = v;
+                    else
+                        fail(QStringLiteral("invalid motion.bounce '%1'").arg(v));
                 } else {
                     unknown(QStringLiteral("motion.") + key);
                 }
@@ -5317,6 +5362,12 @@ bool RavelConfig::applyThemeToml(
 
 void RavelConfig::recomputeDerivedState(ConfigState& target) const
 {
+    // RAV-53 Q1: "system" follows the desktop; unknown desktop state means Full.
+    if (target.motionMode == QStringLiteral("system"))
+        target.effectiveMotionMode = m_osAnimationsEnabled.value_or(true) ? QStringLiteral("full") : QStringLiteral("reduced");
+    else
+        target.effectiveMotionMode = target.motionMode;
+
     QString effectiveMode = target.themeMode;
     if (!target.themeModeExplicitInConfig && target.hasThemeFileMode)
         effectiveMode = target.themeFileMode;

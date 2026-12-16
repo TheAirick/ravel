@@ -20,6 +20,16 @@ Item {
         activated(val)
     }
 
+    // RAV-53 §4.1: one pop on the selected thumb after it slides (1 -> 1.04 -> 1 on Motion.popCurve),
+    // so picking a Bounce level shows that level right away. Nothing under Reduced/Off or Bounce None.
+    function pop() {
+        thumbPop.stop()
+        thumb.scale = 1.0
+        if (Motion.reducedMotion || !Motion.bounceOvershoots)
+            return
+        thumbPop.start()
+    }
+
     readonly property int selectedIndex: {
         if (!model)
             return -1
@@ -135,6 +145,28 @@ Item {
                     duration: Motion.quick
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            SequentialAnimation {
+                id: thumbPop
+                objectName: "settingsSegmentedThumbPop"
+                PauseAnimation { duration: Motion.quick }
+                ScaleAnimator {
+                    target: thumb
+                    from: 1.0
+                    to: 1.04
+                    duration: Motion.fast
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+                ScaleAnimator {
+                    target: thumb
+                    from: 1.04
+                    to: 1.0
+                    duration: Motion.iconPop
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.popCurve
                 }
             }
         }

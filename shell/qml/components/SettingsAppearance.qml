@@ -427,21 +427,57 @@ Column {
         SettingsRow {
             objectName: "settingsRow_motion_mode"
             title: qsTr("Motion")
-            subtitle: qsTr("Turn animations down.")
+            // RAV-53 §4.1: under System, say what the desktop is asking for.
+            subtitle: RavelConfig.motionMode === "system"
+                ? (RavelConfig.desktopReducesMotion
+                    ? qsTr("Following your desktop: Reduced.")
+                    : qsTr("Following your desktop: Full."))
+                : qsTr("Turn animations down.")
             stacked: appearanceRoot.stacked
-            showDivider: false
             rowEnabled: appearanceRoot.controlsEnabled
 
             SettingsSegmented {
                 objectName: "settingsControl_motion_mode"
                 clampContainer: appearanceRoot.clampContainer
                 // File value "off" displays as "reduced" and is never overwritten unless clicked (§1, §2.6 A).
-                currentValue: RavelConfig.motionMode === "full" ? "full" : "reduced"
+                currentValue: (RavelConfig.motionMode === "system" || RavelConfig.motionMode === "full")
+                    ? RavelConfig.motionMode
+                    : "reduced"
                 model: [
+                    { value: "system", label: qsTr("System") },
                     { value: "full", label: qsTr("Full") },
                     { value: "reduced", label: qsTr("Reduced") }
                 ]
                 onActivated: function(v) { RavelConfig.setMotionMode(String(v)) }
+            }
+        }
+
+        // RAV-53 Q4: how much springs overshoot. Off (but still showing the saved level) while
+        // motion is reduced, picked or from the desktop.
+        SettingsRow {
+            objectName: "settingsRow_motion_bounce"
+            title: qsTr("Bounce")
+            subtitle: RavelConfig.effectiveMotionMode !== "full"
+                ? qsTr("Off while motion is reduced.")
+                : qsTr("How much things spring as they settle.")
+            stacked: appearanceRoot.stacked
+            showDivider: false
+            rowEnabled: appearanceRoot.controlsEnabled && RavelConfig.effectiveMotionMode === "full"
+
+            SettingsSegmented {
+                id: bounceSegmented
+                objectName: "settingsControl_motion_bounce"
+                clampContainer: appearanceRoot.clampContainer
+                currentValue: RavelConfig.motionBounce
+                model: [
+                    { value: "none", label: qsTr("None") },
+                    { value: "subtle", label: qsTr("Subtle") },
+                    { value: "playful", label: qsTr("Playful") }
+                ]
+                onActivated: function(v) {
+                    RavelConfig.setMotionBounce(String(v))
+                    bounceSegmented.pop()
+                }
             }
         }
     }
