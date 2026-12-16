@@ -411,11 +411,20 @@ own_vm_up() {
       note "Sending the new engine to the VM failed; it was compiled there."
     fi
   fi
+  # The current pin's builds only matter when this run tests it again.
+  local base_tested=1
+  if [ -n "$BASELINE_TABLE" ] || [ "$NO_BASELINE" = 1 ] || [ "$SKIP_TESTS" = 1 ] \
+     || [ -s "$STATE/baselines/${META_old_rev:0:12}-${BASE_SHA:0:12}.md" ]; then
+    base_tested=0
+  fi
   for a in ladybird-engine ladybird-sdk ravel ravel-tests; do
+    [ "$base_tested" = 1 ] || break
     p=$(nix eval --raw "git+file://$ROOT?rev=$BASE_SHA#$a.outPath" 2>/dev/null)
     [ -n "$p" ] && [ -e "$p" ] && seeds+=("$p")
   done
-  if [ "${#seeds[@]}" -gt 0 ]; then
+  if [ "$base_tested" = 0 ]; then
+    :
+  elif [ "${#seeds[@]}" -gt 0 ]; then
     log "seeding the VM with the current pin's builds (${#seeds[@]} closures, in the background)"
     spot_copy_to "${seeds[@]}" >"$RUN/vm-seed.log" 2>&1 &
     VM_SEED_PID=$!
