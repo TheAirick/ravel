@@ -183,7 +183,15 @@ def bin_path(name):
 
 
 CRASH_MARKERS = re.compile(r"ASSERTION FAILED|VERIFY\(|Segmentation fault|SIGSEGV|SIGABRT|terminate called|"
-                           r"AddressSanitizer|runtime error:|panicked at|Aborted \(core|stack overflow", re.I)
+                           r"AddressSanitizer|runtime error:|panicked at|Aborted \(core|stack overflow|process crashed", re.I)
+
+
+def scan_crash_markers_all(path):
+    try:
+        with open(path, "r", errors="replace") as f:
+            return [line.strip() for line in f if CRASH_MARKERS.search(line)]
+    except OSError:
+        return []
 
 
 def scan_crash_markers(path):
@@ -1189,6 +1197,7 @@ def c_sleep_wake(ctx):
 
 @case("agent-kill-renderer", "crash-recovery")
 def c_kill_renderer(ctx):
+    ctx.expected_crashes = True  # this case kills engine processes on purpose
     sb, sh = automation_shell(ctx)
     srv = ctx.probe()
     tid, _ = open_agent_tab(ctx, sb, srv.url("/"))
@@ -1222,6 +1231,7 @@ def c_kill_renderer(ctx):
 
 @case("agent-kill-helpers", "crash-recovery")
 def c_kill_helpers(ctx):
+    ctx.expected_crashes = True  # this case kills engine processes on purpose
     sb, sh = automation_shell(ctx)
     srv = ctx.probe()
     tid, _ = open_agent_tab(ctx, sb, srv.url("/bigimg"))
@@ -1250,6 +1260,7 @@ def c_kill_helpers(ctx):
 
 @case("agent-kill-renderer-while-frozen", "sleep-freeze")
 def c_kill_frozen(ctx):
+    ctx.expected_crashes = True  # this case kills engine processes on purpose
     if not ARGS.bus:
         return SKIP, "no user D-Bus session bus here, so tabs can't be frozen (only unloaded)"
     sb, sh = automation_shell(ctx)
@@ -1294,7 +1305,7 @@ def _headless_case(path, mode):
         if isinstance(rc, int) and rc < 0:
             return CRASH, "--%s %s killed by %s; %s" % (mode, path, signal.Signals(-rc).name, " / ".join(markers[:2]))
         if markers:
-            return CRASH, "--%s %s rc %s with crash output: %s" % (mode, path, rc, markers[0][:160])
+            return CRASH, "--%s %s rc %s with crash output: %s" % (mode, path, rc, re.sub(r"\x1b\[[0-9;]*m", "", markers[0])[:160])
         js = None
         for line in out.splitlines():
             line = line.strip()
@@ -1341,9 +1352,13 @@ def c_live_hostile(ctx):
     report = []
     worst = 0
     base_rss = rss_kb(sh.pid)
+    renderer_crashes = []
     for path in HOSTILE:
+        crashed_before = len([l for l in scan_crash_markers_all(sh.log_path) if "process crashed" in l])
         tid, r = open_agent_tab(ctx, sb, srv.url(path), wait_loaded=False)
         time.sleep(3)
+        if len([l for l in scan_crash_markers_all(sh.log_path) if "process crashed" in l]) > crashed_before:
+            renderer_crashes.append(path)
         why = sh.died_badly()
         if why or not sh.alive():
             return CRASH, "ravel-shell %s after opening %s; %s" % (why or "exited", path, ctx.tail(sh.log_path))
@@ -1361,12 +1376,17 @@ def c_live_hostile(ctx):
     ctx.log("final tabs", len(tabs), "downloads", len(downloads), downloads[:10], "outside", outside)
     ctx.log("rss MiB before/after", base_rss // 1024, rss_kb(sh.pid) // 1024, "fds", fd_count(sh.pid))
     problems = []
+    if renderer_crashes:
+        problems.append("renderer crashed on: %s" % ", ".join(renderer_crashes))
+    ctx.expected_crashes = True  # renderer crashes are reported in the detail, by page
     if outside:
         problems.append("download wrote outside ~/Downloads: %s" % outside)
     if len(tabs) > len(HOSTILE) + 20:
         problems.append("popup storm created %d tabs" % len(tabs))
     if worst > 3000:
         problems.append("GUI thread blocked up to %.0f ms by a page" % worst)
+    if renderer_crashes:
+        return CRASH, "; ".join(problems)
     if problems:
         return FAIL, "; ".join(problems)
     return PASS, "%d hostile pages; worst ping %.0f ms; %d tabs; %d downloads" % (len(HOSTILE), worst, len(tabs), len(downloads))
@@ -2297,7 +2317,7 @@ def run_case(c):
     ctx.finish()
     for pr in ctx.procs:
         marks = scan_crash_markers(pr.log_path) if os.path.exists(pr.log_path) else []
-        if marks and status == PASS:
+        if marks and status == PASS and not getattr(ctx, "expected_crashes", False):
             status, detail = CRASH, "crash output in %s log: %s" % (pr.label, marks[0][:150])
     return status, detail, time.time() - ctx.t0
 
