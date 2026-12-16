@@ -2016,6 +2016,8 @@ int main(int argc, char* argv[])
         // after the spawn, on the thread that started the process.
         // A renderer's media decoding process (MediaServer, 80-100 MB, one per renderer) joins
         // its renderer's scope the same way (owner_child_id is set before this runs).
+        // Scopes ready in advance, so a renderer is moved into one microseconds after its spawn.
+        Ravel::TabLifecycleManager::instance()->freezer().prepareDirectPlacement();
         WebView::Application::process_manager().on_process_added = [](WebView::Process& process) {
             if (process.pid() <= 1)
                 return;
@@ -7788,9 +7790,14 @@ int main(int argc, char* argv[])
                 QList<MemCase> memCases;
                 // Every process of `tabs`, charged where it should be? Returns RssAnon not charged
                 // to the process's own scope (summed), or -1 when a process has no scope.
-                // `startupKb` sums what each process may leave outside: what it had touched when it
-                // reached its scope (cgroup v2 keeps that charged to the shell's cgroup), capped at
-                // 48 MB so a late placement (the old 130-260 MB per renderer) still fails, + 4 MB.
+                // `startupKb` sums what each process may leave outside its scope. A renderer is moved
+                // into a ready scope by writing its pid to cgroup.procs right after the spawn (direct
+                // placement); what it touched before that write stays charged to the shell's cgroup
+                // (cgroup v2 never moves charges). Allowed: that, capped at 16 MB, + 2 MB. A process
+                // placed the slow way (through systemd, 15-26 MB on a busy machine) gets nothing, so
+                // 4b fails if direct placement stops working.
+                int directPids = 0;
+                int scopedPids = 0;
                 auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes, qint64& startupKb) -> qint64 {
                     QSet<qint64> pids;
                     for (int tid : tabs) {
@@ -7803,15 +7810,21 @@ int main(int argc, char* argv[])
                         qint64 const rss = rssAnonKb({ pid });
                         qint64 const charged = scopeAnonKb(static_cast<pid_t>(pid));
                         qint64 const atPlacement = lifecycle->freezer().rssAnonAtPlacementKb(static_cast<pid_t>(pid));
-                        notes.append(QStringLiteral("pid %1 RssAnon %2 MB, in its scope %3 MB, %4 MB when placed")
+                        bool const direct = lifecycle->freezer().placedDirectly(static_cast<pid_t>(pid));
+                        notes.append(QStringLiteral("pid %1 RssAnon %2 MB, in its scope %3 MB, %4 KB when placed%5")
                                          .arg(pid)
                                          .arg(rss / 1024)
                                          .arg(charged / 1024)
-                                         .arg(atPlacement / 1024));
+                                         .arg(atPlacement)
+                                         .arg(direct ? QStringLiteral(" (directly)") : QStringLiteral(" (through systemd)")));
                         if (rss < 0 || charged < 0)
                             return -1;
                         outside += std::max<qint64>(0, rss - charged);
-                        startupKb += std::clamp<qint64>(atPlacement, 0, 48 * 1024) + 4 * 1024;
+                        ++scopedPids;
+                        if (direct) {
+                            ++directPids;
+                            startupKb += std::clamp<qint64>(atPlacement, 0, 16 * 1024) + 2 * 1024;
+                        }
                     }
                     return pids.isEmpty() ? -1 : outside;
                 };
@@ -7887,17 +7900,17 @@ int main(int argc, char* argv[])
                         notes.append(QStringLiteral("compressed again %1x after a short reclaim (SwapFree %2 MB)").arg(reclaimRetries).arg(swapFreeKb / 1024));
                     }
                     double const drop = dropPct();
-                    qint64 const allowedOutside = std::max<qint64>({ 16 * 1024, c.beforeKb / 10, startupKb });
+                    qint64 const allowedOutside = startupKb;
                     c.ok = frozen && compressed && c.beforeKb > 0 && c.afterKb >= 0
                         && c.outsideKb >= 0 && c.outsideKb <= allowedOutside
                         && (!requireBig || c.beforeKb >= 150 * 1024) && drop >= 50.0;
-                    c.detail = QStringLiteral("%1: RssAnon %2 MB -> %3 MB (-%4%), %5 MB charged outside the renderers' own scopes (allowed %6); frozen=%7 compressed=%8; %9")
+                    c.detail = QStringLiteral("%1: RssAnon %2 MB -> %3 MB (-%4%), %5 KB charged outside the renderers' own scopes (allowed %6 KB); frozen=%7 compressed=%8; %9")
                                    .arg(c.name)
                                    .arg(c.beforeKb / 1024)
                                    .arg(c.afterKb / 1024)
                                    .arg(QString::number(drop, 'f', 0))
-                                   .arg(c.outsideKb / 1024)
-                                   .arg(allowedOutside / 1024)
+                                   .arg(c.outsideKb)
+                                   .arg(allowedOutside)
                                    .arg(frozen ? "true" : "false", compressed ? "true" : "false", notes.join(QStringLiteral("; ")));
                 };
                 QString const plainUrlD = lifecyclePlainUrlD;
@@ -8015,10 +8028,17 @@ int main(int argc, char* argv[])
                 }
                 bool step4bOk = memCases.size() == 4;
                 QStringList memDetails;
+                qint64 totalOutsideKb = 0;
                 for (MemCase const& c : memCases) {
                     step4bOk = step4bOk && c.ok;
-                    memDetails.append(c.detail);
+                    totalOutsideKb += std::max<qint64>(0, c.outsideKb);
                 }
+                memDetails.append(QStringLiteral("total charged outside the renderers' own scopes: %1 KB across %2 renderers (%3 placed directly)")
+                                      .arg(totalOutsideKb)
+                                      .arg(scopedPids)
+                                      .arg(directPids));
+                for (MemCase const& c : memCases)
+                    memDetails.append(c.detail);
                 reportStep(QStringLiteral("4b.frozen-tab-gives-memory-back"), step4bOk, memDetails.join(QStringLiteral(" | ")));
 
                 // ---- Step 4g (RAV-48 soak): a big tab frozen half-loaded still unloads on schedule ----

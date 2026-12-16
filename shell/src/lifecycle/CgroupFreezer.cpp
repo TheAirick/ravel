@@ -25,8 +25,12 @@
 #include <iostream>
 #include <limits>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -583,8 +587,14 @@ void CgroupFreezer::releaseScopeUnit(ScopeRecord& rec, bool blocking)
 
 void CgroupFreezer::releaseAllScopes()
 {
-    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it)
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        killPlaceholder(it->placeholder, it->placeholderStack);
+        it->placeholder = 0;
+        it->placeholderStack = nullptr;
         releaseScopeUnit(it.value(), /*blocking=*/true);
+    }
+    while (!m_readyScopes.isEmpty())
+        dropReadyScope(m_readyScopes.first().id);
 }
 
 pid_t CgroupFreezer::parsePpidFromProcStat(QByteArray const& procStatContent)
@@ -790,6 +800,7 @@ void CgroupFreezer::untrackPid(pid_t pid)
     m_lastPidFrozen.remove(pid);
     m_helperOwner.remove(pid);
     m_rssAnonAtPlacementKb.remove(pid);
+    m_placedDirectly.remove(pid);
     for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
         it->members.remove(pid);
         it->attachInFlight.remove(pid);
@@ -1338,6 +1349,18 @@ void CgroupFreezer::requestPlacement(int scopeId, QSet<pid_t> const& pids)
     case Backend::Systemd:
         if (rec.creationInFlight)
             return; // picked up once the scope exists
+        if (rec.created && !rec.dir.isEmpty() && directPlacementActive()) {
+            QSet<pid_t> placed;
+            QSet<pid_t> rest;
+            for (pid_t pid : pids)
+                (placeDirectly(rec, pid) ? placed : rest).insert(pid);
+            m_placedDirectly.unite(placed);
+            if (!placed.isEmpty())
+                confirmPlacement(scopeId, placed);
+            if (!rest.isEmpty())
+                attachProcessesAsync(scopeId, rest);
+            return;
+        }
         if (!rec.created)
             startTransientScopeAsync(scopeId, pids);
         else
@@ -1381,6 +1404,11 @@ void CgroupFreezer::confirmPlacement(int scopeId, QSet<pid_t> const& pids)
                 }
             }
         }
+    }
+    if (target->placeholder > 0 && !target->members.isEmpty()) {
+        killPlaceholder(target->placeholder, target->placeholderStack);
+        target->placeholder = 0;
+        target->placeholderStack = nullptr;
     }
     // Scopes left empty are handed back by reconcileOnce().
     reconcile();
@@ -2063,6 +2091,7 @@ void CgroupFreezer::reconcileOnce()
         if (it->members.isEmpty() && it->attachInFlight.isEmpty() && !it->creationInFlight) {
             if (it->frozen || it->wantFrozen)
                 syncThawScope(it.value());
+            killPlaceholder(it->placeholder, it->placeholderStack); // a ready scope whose process died first
             releaseScopeUnit(it.value(), /*blocking=*/false);
             it = m_scopes.erase(it);
         } else {
@@ -2110,8 +2139,10 @@ void CgroupFreezer::reconcileOnce()
             unplaced.append(pid);
         }
         std::sort(unplaced.begin(), unplaced.end());
-        for (pid_t pid : unplaced)
-            requestPlacement(m_nextScopeId++, { pid });
+        for (pid_t pid : unplaced) {
+            int const ready = takeReadyScope();
+            requestPlacement(ready >= 0 ? ready : m_nextScopeId++, { pid });
+        }
         // Helpers go where their renderer is (or is going); one whose renderer has no scope (yet,
         // or ever) waits in the shell's cgroup rather than get a scope of its own.
         std::sort(helpers.begin(), helpers.end());
@@ -2226,6 +2257,250 @@ void CgroupFreezer::emitFrozenDiffs()
         emit pidFrozenChanged(static_cast<qint64>(change.first), change.second);
     for (auto const& change : tabChanges)
         emit tabFrozenChanged(change.first, change.second);
+}
+
+
+// ---- Direct placement ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr size_t kPlaceholderStackBytes = 64 * 1024;
+
+// The placeholder runs in the shell's address space (CLONE_VM) on its own small stack, so it costs
+// no memory and no copy-on-write: raw system calls only, no libc state. It blocks every signal it
+// can, dies with the shell's main thread (PR_SET_PDEATHSIG), and sleeps until it is killed.
+int placeholderMain(void* arg)
+{
+    pid_t const parent = static_cast<pid_t>(reinterpret_cast<intptr_t>(arg));
+    unsigned long allSignals = ~0UL;
+    ::syscall(SYS_rt_sigprocmask, SIG_BLOCK, &allSignals, nullptr, sizeof(allSignals));
+    ::syscall(SYS_prctl, PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+    if (::syscall(SYS_getppid) != parent)
+        ::syscall(SYS_exit, 0);
+    for (;;)
+        ::syscall(SYS_ppoll, nullptr, 0, nullptr, nullptr, 0);
+    return 0;
+}
+
+} // namespace
+
+pid_t CgroupFreezer::spawnPlaceholder(void** stackOut)
+{
+    *stackOut = nullptr;
+    void* stack = ::mmap(nullptr, kPlaceholderStackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+    if (stack == MAP_FAILED)
+        return -1;
+    // CLONE_FILES: shares the fd table, so the placeholder never holds a copy of an IPC socket.
+    pid_t const pid = ::clone(placeholderMain, static_cast<char*>(stack) + kPlaceholderStackBytes,
+        CLONE_VM | CLONE_FILES | SIGCHLD, reinterpret_cast<void*>(static_cast<intptr_t>(::getpid())));
+    if (pid <= 0) {
+        ::munmap(stack, kPlaceholderStackBytes);
+        return -1;
+    }
+    *stackOut = stack;
+    return pid;
+}
+
+void CgroupFreezer::killPlaceholder(pid_t pid, void* stack)
+{
+    if (pid <= 1)
+        return;
+    ::kill(pid, SIGKILL);
+    // Reap it (Ladybird's SIGCHLD handler may get there first: ECHILD). Its stack is ours to free
+    // only once it is gone.
+    int status = 0;
+    pid_t r;
+    do {
+        r = ::waitpid(pid, &status, __WALL);
+    } while (r < 0 && errno == EINTR);
+    bool const gone = r == pid || (r < 0 && errno == ECHILD);
+    if (gone && stack)
+        ::munmap(stack, kPlaceholderStackBytes);
+}
+
+bool CgroupFreezer::moveShellUnderUserManager()
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    QString const userManager = QStringLiteral("/user@%1.service/").arg(::getuid());
+    auto inUserTree = []() {
+        return parseCgroupV2RelativePath(readSmallProcOrSysFile(QStringLiteral("/proc/self/cgroup")));
+    };
+    if (inUserTree().contains(userManager))
+        return true;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    registerSystemdDbusTypesOnce();
+    QList<SystemdUnitProperty> props;
+    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(QList<quint32> { static_cast<quint32>(::getpid()) })) });
+    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
+    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel")) });
+    QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
+        QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StartTransientUnit"));
+    msg << QStringLiteral("ravel-shell-%1.scope").arg(::getpid()) << QStringLiteral("fail")
+        << QVariant::fromValue(props) << QVariant::fromValue(QList<SystemdAuxUnit> {});
+    QDBusMessage const reply = bus.call(msg, QDBus::Block, 2000);
+    if (reply.type() == QDBusMessage::ErrorMessage)
+        return false;
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 1000) {
+        if (inUserTree().contains(userManager)) {
+            std::cerr << "ravel-shell: moved into ravel-shell-" << ::getpid() << ".scope so tab processes can be placed directly\n";
+            return true;
+        }
+        ::usleep(10 * 1000);
+    }
+#endif
+    return false;
+}
+
+void CgroupFreezer::prepareDirectPlacement()
+{
+    if (m_backendKind != Backend::Systemd || !m_available || m_directPlacement || m_loggedDirectOff)
+        return;
+    if (!moveShellUnderUserManager()) {
+        disableDirectPlacement(QStringLiteral("the shell is outside the user manager's cgroup tree"));
+        return;
+    }
+    m_directPlacement = true;
+    while (m_readyScopes.size() < kReadyScopes && m_directPlacement)
+        startReadyScope();
+}
+
+int CgroupFreezer::readyScopeCount() const
+{
+    int n = 0;
+    for (auto const& r : m_readyScopes)
+        n += r.dir.isEmpty() ? 0 : 1;
+    return n;
+}
+
+void CgroupFreezer::disableDirectPlacement(QString const& reason)
+{
+    m_directPlacement = false;
+    if (!m_loggedDirectOff) {
+        m_loggedDirectOff = true;
+        std::cerr << "ravel-shell: placing tab processes through systemd (" << reason.toStdString() << ")\n";
+    }
+    QList<int> ids;
+    for (auto const& r : std::as_const(m_readyScopes))
+        ids.append(r.id);
+    for (int id : ids)
+        dropReadyScope(id);
+}
+
+void CgroupFreezer::dropReadyScope(int scopeId)
+{
+    for (qsizetype i = 0; i < m_readyScopes.size(); ++i) {
+        if (m_readyScopes[i].id != scopeId)
+            continue;
+        ReadyScope const r = m_readyScopes.takeAt(i);
+        killPlaceholder(r.placeholder, r.placeholderStack); // the scope empties; systemd collects it
+        return;
+    }
+}
+
+void CgroupFreezer::startReadyScope()
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        disableDirectPlacement(QStringLiteral("session D-Bus disconnected"));
+        return;
+    }
+    registerSystemdDbusTypesOnce();
+    cleanUpCrashedShellScopesOnce();
+    ReadyScope ready;
+    ready.id = m_nextScopeId++;
+    ready.placeholder = spawnPlaceholder(&ready.placeholderStack);
+    if (ready.placeholder <= 0) {
+        disableDirectPlacement(QStringLiteral("could not start a placeholder process"));
+        return;
+    }
+    m_readyScopes.append(ready);
+    QList<SystemdUnitProperty> props;
+    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(QList<quint32> { static_cast<quint32>(ready.placeholder) })) });
+    props.append(SystemdUnitProperty { QStringLiteral("Delegate"), QDBusVariant(true) });
+    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
+    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel tab process")) });
+    QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
+        QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StartTransientUnit"));
+    msg << expectedScopeName(m_shellPid, ready.id) << QStringLiteral("fail")
+        << QVariant::fromValue(props) << QVariant::fromValue(QList<SystemdAuxUnit> {});
+    int const id = ready.id;
+    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 2000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, id, watcher]() {
+        watcher->deleteLater();
+        if (watcher->isError()) {
+            disableDirectPlacement(QStringLiteral("StartTransientUnit: ") + watcher->error().message());
+            return;
+        }
+        pollReadyScope(id, 0);
+    });
+#else
+    disableDirectPlacement(QStringLiteral("built without Qt6::DBus"));
+#endif
+}
+
+void CgroupFreezer::pollReadyScope(int scopeId, int retries)
+{
+    for (auto& r : m_readyScopes) {
+        if (r.id != scopeId)
+            continue;
+        ScopeRecord probe;
+        probe.id = scopeId;
+        probe.name = expectedScopeName(m_shellPid, scopeId);
+        probe.attachInFlight.insert(r.placeholder);
+        if (resolveScopeDir(probe)) {
+            r.dir = probe.dir;
+            return;
+        }
+        if (retries >= kMaxScopePollRetries) {
+            disableDirectPlacement(QStringLiteral("a ready scope never appeared"));
+            return;
+        }
+        QTimer::singleShot(kScopePollIntervalMs, this, [this, scopeId, retries]() { pollReadyScope(scopeId, retries + 1); });
+        return;
+    }
+}
+
+int CgroupFreezer::takeReadyScope()
+{
+    if (!directPlacementActive())
+        return -1;
+    for (qsizetype i = 0; i < m_readyScopes.size(); ++i) {
+        if (m_readyScopes[i].dir.isEmpty())
+            continue;
+        ReadyScope const r = m_readyScopes.takeAt(i);
+        ScopeRecord& rec = ensureScopeRecord(r.id);
+        rec.created = true;
+        rec.dir = r.dir;
+        rec.placeholder = r.placeholder;
+        rec.placeholderStack = r.placeholderStack;
+        // Top the pool up once this placement is done.
+        QTimer::singleShot(0, this, [this]() {
+            while (directPlacementActive() && m_readyScopes.size() < kReadyScopes)
+                startReadyScope();
+        });
+        return r.id;
+    }
+    return -1;
+}
+
+bool CgroupFreezer::placeDirectly(ScopeRecord const& rec, pid_t pid)
+{
+    if (!directPlacementActive())
+        return false;
+    QString const procs = scopeFilePath(rec, QStringLiteral("cgroup.procs"));
+    if (procs.isEmpty())
+        return false;
+    if (writeBytesSysfs(procs, QByteArray::number(static_cast<qint64>(pid))))
+        return true;
+    int const err = errno;
+    if (err == EACCES || err == EPERM || err == EOPNOTSUPP || err == EINVAL)
+        disableDirectPlacement(QStringLiteral("writing cgroup.procs: ") + QString::fromLocal8Bit(::strerror(err)));
+    return false;
 }
 
 }

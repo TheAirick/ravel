@@ -550,12 +550,27 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
     per tab, renderers moved in at sleep time or moved between tabs' scopes) left 70-260 MB of a
     frozen tab's renderer charged elsewhere in the cloud soak: the scope that was frozen and
     compressed held almost none of it.
-  - What is left: the memory a renderer touches between its spawn and systemd moving it into its
-    scope (one D-Bus round trip) stays in the shell's cgroup. That is 1-13 MB per renderer on a
-    desktop and up to about 26 MB on the busy cloud builder. The shell records each process's
-    RssAnon when its placement is confirmed (`CgroupFreezer::rssAnonAtPlacementKb`);
-    `--verify-lifecycle` 4b allows each renderer that much (capped at 48 MB) outside its scope, and
-    nothing more.
+  - Direct placement closes the gap between a renderer's spawn and its scope. Placing through
+    systemd (StartTransientUnit) takes a D-Bus round trip, and what the renderer touched meanwhile
+    stayed in the shell's cgroup: 1-13 MB per renderer on a desktop, 15-26 MB on the busy cloud
+    builder. Now the shell keeps two scopes ready, each held by a placeholder process, and moves a new
+    renderer into one by writing its pid to the scope's `cgroup.procs` inside `on_process_added`,
+    microseconds after the spawn: 0.3-1 MB is left outside (up to about 6 MB when the shell is
+    descheduled right after the spawn). A media helper joins its renderer's scope the same way.
+    - The placeholder shares the shell's memory and file table (`clone(CLONE_VM | CLONE_FILES)`), so
+      it costs no memory, holds no socket open and causes no copy-on-write. It blocks every signal,
+      dies with the shell (`PR_SET_PDEATHSIG`) and is killed once its renderer is inside.
+    - The kernel lets us move a process between two cgroups only if we may write `cgroup.procs` of
+      their common parent. A shell in a login session's scope (an SSH or TTY login, Hyprland started
+      without a session manager) shares only root-owned `user-<uid>.slice` with its tab scopes, so it
+      first moves itself into `ravel-shell-<pid>.scope` under the user manager, as
+      `systemd-run --user --scope` does. If any step is refused, the shell says so once and places
+      through systemd as before.
+    - The shell records each process's RssAnon when its placement is confirmed
+      (`CgroupFreezer::rssAnonAtPlacementKb`). `--verify-lifecycle` 4b reports the total charged
+      outside the renderers' scopes and allows a directly placed renderer only that (capped at
+      16 MB) + 2 MB, and a renderer placed through systemd nothing, so 4b fails if direct placement
+      stops working.
   - `memory.reclaim` stops (EAGAIN) after a few passes that make little progress; on a busy machine
     one compress can fall short. The periodic re-compress of a frozen tab that is still big catches
     that; 4b compresses again (at most twice) for the same reason.

@@ -147,6 +147,16 @@ public:
     // what a process touched before it reached its scope charged where it was (the shell's cgroup):
     // this is that startup share; everything allocated later is charged to the scope.
     qint64 rssAnonAtPlacementKb(pid_t pid) const { return m_rssAnonAtPlacementKb.value(pid, -1); }
+    // Direct placement (systemd backend): keeps kReadyScopes scopes ready, each held by a placeholder
+    // process, and moves a new renderer into one by writing its pid to the scope's cgroup.procs
+    // right in on_process_added, microseconds after the spawn instead of a D-Bus round trip later.
+    // A shell outside the user manager's tree (a login session scope) first moves itself into
+    // ravel-shell-<pid>.scope there, since the kernel only lets us move a process between cgroups
+    // whose common parent we own. Falls back to placing through systemd when any of this is refused.
+    void prepareDirectPlacement();
+    bool directPlacementActive() const { return m_directPlacement && m_available && m_backendKind == Backend::Systemd; }
+    bool placedDirectly(pid_t pid) const { return m_placedDirectly.contains(pid); }
+    int readyScopeCount() const;
     // The tab's processes that sit in their scopes now.
     QSet<pid_t> placedPidsForTab(int tabId) const;
     // The scope of the tab's main process (its top-level document), "" when it has none (yet).
@@ -291,7 +301,25 @@ private:
         int cpuWeightFailures { 0 }; // SetUnitProperties failures for cpuWeightTarget
         bool released { false }; // handed back to systemd (stopped or abandoned)
         QByteArray tabsLabel; // last user.ravel.tabs written
+        pid_t placeholder { 0 }; // keeps a ready scope alive until its renderer is inside
+        void* placeholderStack { nullptr };
     };
+    static constexpr int kReadyScopes = 2;
+    struct ReadyScope {
+        int id { -1 };
+        QString dir; // set once ready
+        pid_t placeholder { 0 };
+        void* placeholderStack { nullptr };
+    };
+    void startReadyScope();
+    void pollReadyScope(int scopeId, int retries);
+    int takeReadyScope(); // -1 when none is ready; else its id, now in m_scopes
+    void dropReadyScope(int scopeId);
+    bool placeDirectly(ScopeRecord const& rec, pid_t pid);
+    void disableDirectPlacement(QString const& reason);
+    bool moveShellUnderUserManager();
+    static pid_t spawnPlaceholder(void** stackOut);
+    static void killPlaceholder(pid_t pid, void* stack);
 
     void releaseScopeUnit(ScopeRecord& rec, bool blocking);
 
@@ -350,6 +378,10 @@ private:
     // Helper process -> the renderer whose scope it shares (adoptHelperProcess).
     QHash<pid_t, pid_t> m_helperOwner;
     QHash<pid_t, qint64> m_rssAnonAtPlacementKb;
+    QList<ReadyScope> m_readyScopes; // ready, or being created (dir empty)
+    bool m_directPlacement { false };
+    bool m_loggedDirectOff { false };
+    QSet<pid_t> m_placedDirectly;
     QHash<pid_t, int> m_pidfds;
 
     QHash<int, bool> m_lastTabFrozen;
