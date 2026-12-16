@@ -277,6 +277,7 @@ foreach(_comp
     MiniMediaPlayer.qml
     NewTabRow.qml
     OnboardingWizard.qml
+    PageProblemCard.qml
     PeekWindow.qml
     PipWindow.qml
     PopoverCard.qml
@@ -519,6 +520,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/SleepUiVerify.cpp
         src/lifecycle/SmartResumeVerify.h
         src/lifecycle/SmartResumeVerify.cpp
+        src/engine/PageProblemVerify.h
+        src/engine/PageProblemVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
@@ -664,6 +667,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SiteControlPopover.qml
         qml/components/SiteControlRow.qml
         qml/components/SoftShadow.qml
+        qml/components/PageProblemCard.qml
         qml/components/SpaceMoveConfirmCard.qml
         qml/components/SpaceOrganizerColumn.qml
         qml/components/SpaceSwitcher.qml
@@ -2424,4 +2428,28 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
+
+# RAV-56: known-bug repros (expected-fail). The binary exits 0 while every listed bug still
+# reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.
+# `--fuzz N` runs the seeded TabManager structure fuzzer; ravel-tabmodel-fuzz runs 3000 sessions
+# of 200 steps and fails on any model invariant break.
+# Same sources and settings as ravel-tabmodel-tests, so the two never drift apart.
+get_target_property(_ravel_known_bugs_sources ravel-tabmodel-tests SOURCES)
+list(REMOVE_ITEM _ravel_known_bugs_sources tests/test_tab_model.cpp)
+add_executable(ravel-known-bugs-tests tests/test_known_bugs.cpp ${_ravel_known_bugs_sources})
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-known-bugs-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
+add_test(NAME ravel-tabmodel-fuzz COMMAND ravel-known-bugs-tests --fuzz 3000 --steps 200)
+set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
+
+# RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
+# throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
+add_test(NAME ravel-second-launch-test
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
+set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
 endif()

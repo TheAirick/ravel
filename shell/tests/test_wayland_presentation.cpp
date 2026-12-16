@@ -926,6 +926,7 @@ void test_hover_overlay_and_qml_policy()
                  "MiniMediaPlayer",
                  "NewTabRow",
                  "OnboardingWizard",
+                 "PageProblemCard",
                  "PeekWindow",
                  "PipWindow",
                  "PopoverCard",
@@ -10351,6 +10352,11 @@ void test_shell_handoff_and_peek_geometry_store()
             "RAV-31: ShellHandoff rejects unknown action");
         check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("not json"), parsed, &parseErr),
             "RAV-31: ShellHandoff rejects malformed JSON");
+        check(Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"raise\",\"url\":\"\"}"), parsed, &parseErr)
+                && parsed.action == QStringLiteral("raise") && parsed.normalizedUrl.isEmpty(),
+            "RAV-56: ShellHandoff accepts `raise` with no URL (a second plain launch)");
+        check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"raise\",\"url\":\"https://example.com\"}"), parsed, &parseErr),
+            "RAV-56: ShellHandoff rejects `raise` with a URL");
     }
 
     // 2. Live Unix socket round-trip, 0700/0600 perms, live-peer protection, stale-socket recovery, and non-socket safety
