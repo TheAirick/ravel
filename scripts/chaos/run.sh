@@ -16,7 +16,10 @@
 #   scripts/chaos/run.sh --local --ravel /nix/store/...-ravel-0.1.0 [--only RE] [--skip RE] [--out FILE]
 #
 #     --rev REV       commit to test (default HEAD); --worktree sends uncommitted changes too
-#     --host U@H      any SSH machine with Nix instead of the cloud VM (no start/stop)
+#     --host U@H      any SSH machine with Nix instead of the cloud VM (no start/stop, no shared lock
+#                     or soak wait: it is yours); --key FILE is its SSH key
+#     --ravel-path P  use the .#ravel store path P already on the host instead of building
+#                     (scripts/chaos/spot-run.sh copies it to a throwaway Spot VM this way)
 #     --local         run here instead, against --ravel (never touches your real ~/.config/ravel or
 #                     running Ravel: every case has its own sandbox; no session bus unless --bus)
 #     --only/--skip   regular expressions on case names (see: python3 scripts/chaos/chaos.py --list)
@@ -39,11 +42,15 @@ OUT=""
 LOGS=""
 SOAK_WAIT=1
 BUS=""
+HOST_KEY=""
+RAVEL_PATH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --rev) REV=$2; shift 2 ;;
     --worktree) WORKTREE=1; shift ;;
     --host) HOST=$2; shift 2 ;;
+    --key) HOST_KEY=$2; shift 2 ;;
+    --ravel-path) RAVEL_PATH=$2; shift 2 ;;
     --local) LOCAL=1; shift ;;
     --ravel) RAVEL=$2; shift 2 ;;
     --only) ONLY=$2; shift 2 ;;
@@ -85,7 +92,9 @@ fi
 # shellcheck source=scripts/lib/cloud-vm.sh
 . "$ROOT/scripts/lib/cloud-vm.sh"
 cloud_vm_config
-KEY=$CLOUD_KEY
+KEY=${HOST_KEY:-$CLOUD_KEY}
+OWN_HOST=0
+[ -n "$HOST" ] && OWN_HOST=1
 cleanup() { cloud_vm_release; }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -93,6 +102,8 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
 [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
+# A throwaway host's key goes next to its SSH key, not into ~/.ssh/known_hosts.
+[ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
 
 if [ -z "$HOST" ]; then
   cloud_vm_configured || { echo "chaos: no cloud VM configured (set RUNIC_CLOUD_* or use --host)" >&2; exit 69; }
@@ -112,6 +123,11 @@ done
 soak_active() {
   # (A run directory nothing has written to for 2 hours is a dead run, not an active one.)
   "${SSH[@]}" 'for d in "$HOME"/ravel-soak/runs/*/; do [ -d "$d" ] && [ ! -e "$d/run.rc" ] && [ -n "$(find "$d" -newermt "-120 min" -print -quit 2>/dev/null)" ] && { echo "$d"; exit 0; }; done; pgrep -af "[c]loud-soak" | head -n1 | grep . && exit 0; exit 1' 2>/dev/null
+  local rc=$?
+  # Exit 1 means "no soak"; anything else (SSH trouble) counts as "maybe", so we wait.
+  [ "$rc" = 1 ] && return 1
+  [ "$rc" = 0 ] || echo "(could not check: ssh exit $rc)"
+  return 0
 }
 wait_soak() {
   [ "$SOAK_WAIT" = 1 ] || return 0
@@ -124,7 +140,8 @@ wait_soak() {
   done
 }
 # Wait for the soak, take the Ravel VM lock, and make sure no soak started meanwhile.
-while :; do
+# (Only on the shared cloud builder: a --host machine is the caller's own, e.g. a throwaway VM.)
+while [ "$OWN_HOST" = 0 ]; do
   wait_soak
   cloud_vm_lock
   if [ "$SOAK_WAIT" = 1 ] && soak_active >/dev/null; then
@@ -157,13 +174,24 @@ find "$BASE/runs" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null
   | awk -v me="$RUN_DIR" '$2 != me { n++; if (n > 4) print $2 }' | while IFS= read -r old; do rm -rf "$old"; done
 echo "[chaos] host: $(hostname), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'), $(nproc) CPUs, $(free -g | awk '/Mem:/ {print $2}') GB RAM"
 start=$SECONDS
-if ! nix build -L --out-link "$RUN_DIR/result" .#ravel > "$RUN_DIR/build.log" 2>&1; then
-  echo "[chaos] FAIL nix build .#ravel ($((SECONDS - start)) s)"; tail -n 30 "$RUN_DIR/build.log"; return 1
+if [ -n "${RAVEL_PATH:-}" ]; then
+  # A prebuilt .#ravel already copied to this machine (never rebuild the engine on a throwaway VM).
+  [ -x "$RAVEL_PATH/bin/ravel-shell" ] || { echo "[chaos] FAIL: $RAVEL_PATH/bin/ravel-shell not on this machine"; return 1; }
+  RAVEL=$RAVEL_PATH
+  echo "[chaos] using prebuilt $RAVEL"
+else
+  if ! nix build -L --out-link "$RUN_DIR/result" .#ravel > "$RUN_DIR/build.log" 2>&1; then
+    echo "[chaos] FAIL nix build .#ravel ($((SECONDS - start)) s)"; tail -n 30 "$RUN_DIR/build.log"; return 1
+  fi
+  RAVEL=$(readlink -f "$RUN_DIR/result")
+  echo "[chaos] built $RAVEL in $((SECONDS - start)) s"
 fi
-RAVEL=$(readlink -f "$RUN_DIR/result")
-echo "[chaos] built $RAVEL in $((SECONDS - start)) s"
-PY=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#python3 2>/dev/null | head -n1)
-[ -x "$PY/bin/python3" ] || { echo "[chaos] FAIL: no python3 from the flake's nixpkgs"; return 1; }
+if command -v python3 >/dev/null; then
+  PY=$(dirname "$(dirname "$(command -v python3)")")
+else
+  PY=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#python3 2>/dev/null | head -n1)
+fi
+[ -x "$PY/bin/python3" ] || { echo "[chaos] FAIL: no python3"; return 1; }
 BUS=/run/user/$(id -u)/bus
 if [ ! -S "$BUS" ] && systemctl --user cat dbus.socket >/dev/null 2>&1; then systemctl --user start dbus.socket >/dev/null 2>&1 || true; fi
 BUSARG=()
@@ -186,7 +214,7 @@ until "${SSH[@]}" "flock -n $REMOTE_DIR/run.lock true"; do
   [ "$waited" -ge 3600 ] && { echo "chaos: the previous run did not end within an hour" >&2; exit 75; }
   sleep 30
 done
-"${SSH[@]}" "cd $RUN_DIR && : > run.log && { RUN_DIR=\$HOME/$RUN_DIR CHAOS_ARGS_Q=$(printf '%q' "$CHAOS_ARGS_Q") setsid flock \$HOME/$REMOTE_DIR/run.lock bash -c 'bash run.sh > run.log 2>&1; echo \$? > run.rc' < /dev/null > /dev/null 2>&1 & }" \
+"${SSH[@]}" "cd $RUN_DIR && : > run.log && { RUN_DIR=\$HOME/$RUN_DIR RAVEL_PATH=$(printf '%q' "$RAVEL_PATH") CHAOS_ARGS_Q=$(printf '%q' "$CHAOS_ARGS_Q") setsid flock \$HOME/$REMOTE_DIR/run.lock bash -c 'bash run.sh > run.log 2>&1; echo \$? > run.rc' < /dev/null > /dev/null 2>&1 & }" \
   || { echo "chaos: starting the run failed" >&2; exit 70; }
 shown=0
 rc=""
