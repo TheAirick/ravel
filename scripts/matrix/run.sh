@@ -15,6 +15,8 @@
 #   --max-usd N       refuse to start if the estimate is above N dollars (default 25)
 #   --desktops-only   leave out the offscreen pass (C++ tests and --verify-* gates); for debugging
 #   --no-gl-shim      don't link /run/opengl-driver on non-NixOS distros (desktop checks run as shipped)
+#   --repeat-flaky N  also run the checks that used to be flaky N times each (lifecycle and presentation
+#                     C++ tests; render check and pixel check under the row's first desktop)
 #   --matrix FILE     another matrix file
 #
 # What happens:
@@ -43,6 +45,7 @@ MAX_USD=25
 MODE=run
 SKIP_OFFSCREEN=0
 NO_GL_SHIM=0
+REPEAT_FLAKY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --rows|--row) SEL=$2; shift 2 ;;
@@ -52,14 +55,16 @@ while [ $# -gt 0 ]; do
     --matrix) MATRIX=$2; shift 2 ;;
     --desktops-only) SKIP_OFFSCREEN=1; shift ;;
     --no-gl-shim) NO_GL_SHIM=1; shift ;;
+    --repeat-flaky) REPEAT_FLAKY=$2; shift 2 ;;
     --estimate) MODE=estimate; shift ;;
     --clean) MODE=clean; shift ;;
     --list) MODE=list; shift ;;
-    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "matrix: unknown argument: $1" >&2; return 2 ;;
   esac
 done
 case "$PARALLEL" in 1|2|3) ;; *) echo "matrix: --parallel must be 1, 2 or 3" >&2; return 2 ;; esac
+case "$REPEAT_FLAKY" in ''|*[!0-9]*) echo "matrix: --repeat-flaky needs a number" >&2; return 2 ;; esac
 MPY=(python3 "$HERE/lib/matrix.py")
 "${MPY[@]}" rows "$MATRIX" --select "$SEL" > /dev/null || return 2
 
@@ -191,6 +196,8 @@ FIXTURES=$("${BSSH[@]}" "python3 - $TESTS" < "$HERE/lib/utf16-store-refs.py" 2>/
   echo "RAVEL=$RAVEL"
   echo "TESTS=$TESTS"
   echo "GL_DRIVERS=$GL_DRIVERS"
+  echo "NO_GL_SHIM=$NO_GL_SHIM"
+  echo "REPEAT_FLAKY=$REPEAT_FLAKY"
   echo "FIXTURES_NOT_IN_CLOSURE=$FIXTURES"
   echo "STARTED=$(date -u +%Y-%m-%dT%H:%MZ)"
   echo "ESTIMATE_USD=$EST"
@@ -371,7 +378,7 @@ run_row() {
   meta SHIP_SECONDS $((SECONDS - s))
 
   say "running the tests"
-  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS FIXTURES_NOT_IN_CLOSURE='$FIXTURES' DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
+  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS FIXTURES_NOT_IN_CLOSURE='$FIXTURES' DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN REPEAT_FLAKY=$REPEAT_FLAKY setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
     || { meta STATUS error; meta REASON "could not start the tests"; return 0; }
   local shown=0 rcv="" misses=0 chunk body
   while [ -z "$rcv" ]; do

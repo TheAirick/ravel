@@ -312,14 +312,27 @@ def cmd_report(a) -> None:
             path = gp.get("PATH_LONG", "unknown")
             w(f"| {rid} · {DESKTOP_NAMES[desk]} | " + " | ".join(cells) + f" | {path} |")
     desk_table = "\n".join(lines)
+    lines.clear()
+
+    # ---- repeated runs (--repeat-flaky N)
+    for _, d, meta in rows:
+        for r in read_tsv(d / "results-repeat.tsv"):
+            if not lines:
+                w("| Machine | Check | Result | Runs | Time |")
+                w("| --- | --- | --- | --- | --- |")
+            w(f"| {meta.get('ROW_ID', d.name)} | {r['name']} | {cell(r['status'])} | {r['detail']} | {r['secs']} s |")
+    repeat_table = "\n".join(lines)
 
     res = {
-        "combined": table, "full": full_table, "desktops": desk_table, "total_usd": f"{total_usd:.2f}",
+        "combined": table, "full": full_table, "desktops": desk_table, "repeat": repeat_table,
+        "total_usd": f"{total_usd:.2f}",
         "run": run,
     }
     text = json.dumps(res, indent=1) if a.json else (
         "## Combined results\n\n" + table + "\n\n## Every offscreen gate\n\n" + full_table
-        + "\n\n## Desktops\n\n" + desk_table + f"\n\nVM cost of this run: ${total_usd:.2f}\n")
+        + "\n\n## Desktops\n\n" + desk_table
+        + (f"\n\n## Repeated runs of the checks that were flaky\n\n{repeat_table}" if repeat_table else "")
+        + f"\n\nVM cost of this run: ${total_usd:.2f}\n")
     if a.out:
         Path(a.out).write_text(text)
     print(text)
