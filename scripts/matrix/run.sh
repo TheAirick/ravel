@@ -179,12 +179,18 @@ BUILDER=$CLOUD_HOST
 BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
 "${BSSH[@]}" "mkdir -p ravel-matrix/roots && for p in $RAVEL $TESTS $GL_DRIVERS; do nix-store --add-root ravel-matrix/roots/$RUN_ID-\$(basename \$p) --indirect -r \$p >/dev/null || exit 1; done" \
   || { echo "matrix: could not GC-root the build on $CLOUD_VM" >&2; return 70; }
+# The tests build names its fixture sources only in UTF-16 strings (QStringLiteral), so they are not in
+# its Nix closure (a packaging bug the matrix reports per row as "ravel-tests closure has its
+# fixtures"). Ship them anyway, so the C++ tests measure the machine, not the missing files.
+FIXTURES=$("${BSSH[@]}" "python3 - $TESTS" < "$HERE/lib/utf16-store-refs.py" 2>/dev/null | tr '\n' ' ')
+[ -n "$FIXTURES" ] && echo "matrix: shipping test fixtures missing from the ravel-tests closure: $FIXTURES" >&2
 {
   echo "RUN_ID=$RUN_ID"
   echo "COMMIT=$SHA$DIRTY"
   echo "RAVEL=$RAVEL"
   echo "TESTS=$TESTS"
   echo "GL_DRIVERS=$GL_DRIVERS"
+  echo "FIXTURES_NOT_IN_CLOSURE=$FIXTURES"
   echo "STARTED=$(date -u +%Y-%m-%dT%H:%MZ)"
   echo "ESTIMATE_USD=$EST"
 } > "$OUT/run.env"
@@ -218,6 +224,15 @@ total=$(awk -F= '$1 == "USD" { s += $2 } END { printf "%.2f", s }' "$OUT"/rows/*
 echo "ACTUAL_USD=$total" >> "$OUT/run.env"
 echo "matrix: report $OUT/report.md; VM cost \$$total (estimate \$$EST)" >&2
 return 0
+}
+
+# create_error LOG: the short reason a create failed ("ZONE_RESOURCE_POOL_EXHAUSTED", a message, ...).
+create_error() {
+  local code msg
+  code=$(sed -n 's/^ *code: *//p' "$1" | head -n1)
+  msg=$(sed -n "s/^ *message: *//p; s/^ - //p" "$1" | grep -v '^Could not fetch' | head -n1 | tr -d "'\"")
+  [ -n "$code$msg" ] || msg=$(grep -m1 -i error "$1")
+  printf '%s' "${code:+$code: }$msg" | cut -c1-180
 }
 
 # run_row ID ORDER: one row on its own VM (runs in a background subshell).
@@ -276,8 +291,8 @@ run_row() {
     gce_create "$name" "$z" "$rid" "$MACHINE" "$MIN_CPU" "$GPU" "$IMAGE_PROJECT" "$IMAGE_FAMILY" "$DISK_GB" "$SSH_USER" "$rdir/create-$z.log"
     case $? in
       0) zone=$z; break ;;
-      75) lasterr=$(grep -m1 -i -E 'error|exhausted|quota|not' "$rdir/create-$z.log" | cut -c1-160); say "no capacity in $z: $lasterr" ;;
-      *) capacity_only=0; lasterr=$(grep -m1 -i -E 'error' "$rdir/create-$z.log" | cut -c1-200); say "create failed in $z: $lasterr" ;;
+      75) lasterr=$(create_error "$rdir/create-$z.log"); say "no capacity in $z: $lasterr" ;;
+      *) capacity_only=0; lasterr=$(create_error "$rdir/create-$z.log"); say "create failed in $z: $lasterr" ;;
     esac
   done
   if [ -z "$zone" ]; then
@@ -325,7 +340,7 @@ run_row() {
   say "copying the Ravel closure from the builder"
   s=$SECONDS
   SSH_AUTH_SOCK="$MATRIX_TMP/agent.sock" cloud_nolock ssh -A "${BSSH_OPTS[@]}" "$BUILDER" \
-    "nix-store -qR $RAVEL $TESTS $GL_DRIVERS | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $SSH_USER@$iip 'sudo bash ravel-matrix/receive-closure.sh'" \
+    "nix-store -qR $RAVEL $TESTS $GL_DRIVERS $FIXTURES | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $SSH_USER@$iip 'sudo bash ravel-matrix/receive-closure.sh'" \
     > "$rdir/ship.log" 2>&1
   rc=$?
   if [ $rc != 0 ] || ! "${VS[@]}" "test -x $RAVEL/bin/ravel-shell && test -x $TESTS/bin/ravel-shell"; then
@@ -335,7 +350,7 @@ run_row() {
   meta SHIP_SECONDS $((SECONDS - s))
 
   say "running the tests"
-  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
+  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS FIXTURES_NOT_IN_CLOSURE='$FIXTURES' DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
     || { meta STATUS error; meta REASON "could not start the tests"; return 0; }
   local shown=0 rcv="" misses=0 chunk body
   while [ -z "$rcv" ]; do

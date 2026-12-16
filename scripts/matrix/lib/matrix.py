@@ -203,9 +203,9 @@ def cmd_report(a) -> None:
     total_usd = sum(float(m.get("USD", "0") or 0) for _, _, m in rows)
 
     # ---- combined table
-    w("| Machine | CPU | Distro | GPU | C++ tests | smoke | offscreen --verify-* gates | --verify-resume | "
+    w("| Machine | CPU | Distro | GPU | host and test setup | C++ tests | smoke | offscreen --verify-* gates | --verify-resume | "
       + " | ".join(DESKTOP_NAMES[d] for d in DESKTOPS) + " | Cost |")
-    w("| " + " | ".join(["---"] * (9 + len(DESKTOPS))) + " |")
+    w("| " + " | ".join(["---"] * (10 + len(DESKTOPS))) + " |")
     per_gate_cols: list[str] = []
     per_gate: dict[str, dict[str, dict]] = {}
     desktop_rows: list[tuple[str, str, dict[str, dict], dict]] = []
@@ -233,12 +233,12 @@ def cmd_report(a) -> None:
             off = read_tsv(d / "results-offscreen.tsv")
             if not off:
                 w(f"| {title} | {cpu_cell if sysinfo else meta.get('MACHINE', '')} | {distro} | {gpu} | "
-                  + " | ".join([cell(label)] * (4 + len(DESKTOPS))) + f" | {cost} |")
+                  + " | ".join([cell(label)] * (5 + len(DESKTOPS))) + f" | {cost} |")
                 continue
         off = read_tsv(d / "results-offscreen.tsv")
         g = gate_groups(off)
         cells = []
-        for key in ("cxx", "smoke", "verify", "resume"):
+        for key in ("pre", "cxx", "smoke", "verify", "resume"):
             st, note = aggregate(g[key]) if off else ("SKIP(not run)", "")
             cells.append(cell(st, note))
         wanted = meta.get("DESKTOPS", "").split()

@@ -57,6 +57,13 @@ check_swap
 for p in "$RAVEL/bin/ravel-shell" "$TESTS/bin/ravel-shell"; do
   [ -x "$p" ] || { record "Ravel closure on this machine" FAIL 0 "$p missing"; return 1; }
 done
+FIXTURES_NOT_IN_CLOSURE=${FIXTURES_NOT_IN_CLOSURE:-}
+if [ -n "${FIXTURES_NOT_IN_CLOSURE// /}" ]; then
+  record "ravel-tests closure has its fixtures" FAIL 0 \
+    "test sources named only in UTF-16 (QStringLiteral) are not Nix references: ${FIXTURES_NOT_IN_CLOSURE}; the matrix shipped them separately"
+else
+  record "ravel-tests closure has its fixtures" PASS 0 "no UTF-16-only store paths"
+fi
 if [ "${SKIP_OFFSCREEN:-0}" != 1 ]; then
   run_cxx_tests "$TESTS" "$LOGS/offscreen"
   run_shell_gates "$RAVEL" "$TESTS" "$HERE/AGENTS.md" "$LOGS/offscreen"
