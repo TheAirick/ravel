@@ -1,0 +1,6 @@
+[[rule]]
+name = "Long list"
+host = [
+  "a.example",   # first
+  "b.example",
+sleep = "doze"

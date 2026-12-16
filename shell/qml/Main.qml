@@ -1345,6 +1345,10 @@ Window {
                 var boostDomain = pendingPrimaryAction.slice("open-boost:".length)
                 pendingPrimaryAction = ""
                 BoostsManager.openBoostFile(boostDomain)
+            } else if (pendingPrimaryAction === "open-rules") {
+                pendingPrimaryAction = ""
+                root.openSettings("rules")
+                actionToast.dismiss()
             } else if (pendingPrimaryAction === "undo-space-move") {
                 pendingPrimaryAction = ""
                 pendingSecondaryAction = ""
@@ -1368,6 +1372,16 @@ Window {
                 }
                 actionToast.dismiss()
             }
+        }
+    }
+
+    // RAV-48 step 5: one toast when a saved rules file has a new problem, one when it's fixed.
+    Connections {
+        target: RulesManager
+        function onToastRequested(message, problem) {
+            actionToast.pendingSecondaryAction = ""
+            actionToast.pendingPrimaryAction = problem ? "open-rules" : ""
+            actionToast.showToast(message, !problem, problem ? qsTr("Show") : "", "", problem ? "" : "check")
         }
     }
 

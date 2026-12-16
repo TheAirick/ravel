@@ -1,0 +1,88 @@
+[[rule]]
+name = "Levels"
+host = "a.example"
+sleep = "hibernate"
+
+[[rule]]
+name = "Typo level"
+host = "b.example"
+sleep = "freze"
+
+[[rule]]
+name = "Number time"
+host = "c.example"
+sleep = "unload"
+unload_after = 90
+
+[[rule]]
+name = "Too long"
+host = "d.example"
+sleep = "unload"
+unload_after = "8d"
+
+[[rule]]
+name = "Not a time"
+host = "e.example"
+sleep = "unload"
+unload_after = "soon"
+
+[[rule]]
+name = "Wrong level for time"
+host = "f.example"
+sleep = "doze"
+unload_after = "1h"
+
+[[rule]]
+name = "Time alone"
+host = "g.example"
+unload_after = "1h"
+
+[[rule]]
+name = "Rewrite to file"
+host = "h.example"
+rewrite = "file:///etc/passwd"
+
+[[rule]]
+name = "Rewrite placeholder"
+host = "i.example"
+rewrite = "https://i.example{pathname}"
+
+[[rule]]
+name = "Rewrite brace"
+host = "j.example"
+rewrite = "https://j.example{path"
+
+[[rule]]
+name = "Hidden download folder"
+host = "k.example"
+download_to = "~/.config/ravel"
+
+[[rule]]
+name = "Shell string"
+host = "l.example"
+on = "page-loaded"
+run = "notify-send hi"
+
+[[rule]]
+name = "Run without event"
+host = "m.example"
+run = ["notify-send", "hi"]
+
+[[rule]]
+name = "Event without run"
+host = "n.example"
+on = "tab-woke"
+
+[[rule]]
+name = "Bad event"
+host = "o.example"
+on = "downloaded"
+run = ["true"]
+
+[[rule]]
+name = "Empty space"
+host = "p.example"
+open_in_space = ""
+
+[[rule]]
+host = "q.example"

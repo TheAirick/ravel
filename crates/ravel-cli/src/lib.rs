@@ -7,7 +7,7 @@ use ravel_ipc::{
     discover_launchers, host_matches_automation_allowlist, is_allowed_automation_key,
     launcher_adapter_snippet, launcher_command_snippet, launcher_display_name, read_bounded_line,
     resolve_automation_socket_path, resolve_config_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, resolve_socket_path, supported_launcher_ids,
+    resolve_palette_socket_path, resolve_socket_path, rules, supported_launcher_ids,
     validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
     AutomationLogins, AutomationTrust, ClickRequest, CloseTabRequest, Command, ConfigError,
     ConsoleRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LiveTabsRequest,
@@ -359,6 +359,49 @@ pub enum CliCommand {
         #[command(subcommand)]
         command: PaletteCommand,
     },
+
+    /// Check your site rules (rules.toml and rules.d/) or see which rule decides a link.
+    Rules {
+        #[command(subcommand)]
+        command: RulesCommand,
+    },
+}
+
+/// Subcommands under `ravel rules`. Both read the files directly; nothing needs Ravel running.
+#[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
+pub enum RulesCommand {
+    /// List problems with line numbers. Exit 0 = fine or warnings only, 1 = a file can't be read.
+    Check {
+        /// Check only this file (instead of ~/.config/ravel/rules.toml and rules.d/).
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
+
+    /// Show which rule decides each setting for a link, with its file and line.
+    Test {
+        /// The link to test (https:// is added when there's no scheme).
+        url: String,
+
+        /// The Space the tab is in (name or ID).
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// A folder the tab is in; repeat for parent folders (nearest first).
+        #[arg(long, value_name = "FOLDER")]
+        folder: Vec<String>,
+
+        /// The kind of tab: essential, pinned or today (default: today, or pinned with --folder).
+        #[arg(long, value_name = "KIND")]
+        kind: Option<String>,
+
+        /// A download's file extension or MIME type (for download rules), e.g. pdf.
+        #[arg(long, value_name = "EXT_OR_MIME")]
+        download: Option<String>,
+
+        /// Test against only this file (instead of ~/.config/ravel/rules.toml and rules.d/).
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
 }
 
 /// Subcommands under `ravel palette`.
@@ -517,6 +560,10 @@ pub enum CliError {
     InvalidArgument(String),
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
+    /// `ravel rules check` found a file it can't read. `main` prints the report as normal output
+    /// and exits 1.
+    #[error("{report}")]
+    RulesUnreadable { report: String },
 }
 
 /// Builds a versioned [`RequestEnvelope`] for any [`CliCommand`].
@@ -753,6 +800,11 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             space: space.clone(),
         }),
         CliCommand::Mcp => Command::Status,
+        CliCommand::Rules { .. } => {
+            return Err(CliError::InvalidArgument(
+                "`ravel rules` reads files directly and sends nothing to Ravel".to_owned(),
+            ))
+        }
         CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
             tab_id: tab_id.clone(),
             space: None,
@@ -825,6 +877,10 @@ pub(crate) fn run_with_socket_overrides(
             args.json,
             verbose,
         );
+    }
+
+    if let CliCommand::Rules { command } = args.command {
+        return run_rules(command, &loaded.config, &loaded.path, args.json);
     }
 
     if let CliCommand::Palette { command } = args.command {
@@ -1399,6 +1455,274 @@ pub(crate) fn send_live_read_via_automation_socket(
     let mut resp = send_request_raw(auto_sock, &forward_env)?;
     apply_max_chars_to_auth_read(&mut resp, req.max_chars);
     Ok(resp)
+}
+
+/// The rules files `ravel rules` reads: `--file`, or rules.toml and rules.d/ next to config.toml.
+fn rules_sources_for(file: Option<&Path>, config_path: &Path) -> Vec<rules::RulesSource> {
+    if let Some(file) = file {
+        let display = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.display().to_string());
+        return vec![rules::RulesSource {
+            path: file.to_path_buf(),
+            display,
+        }];
+    }
+    let dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+    rules::rules_sources(dir)
+}
+
+fn rules_off_notice(config_path: &Path) -> String {
+    format!(
+        "Rules are off ([rules] enabled = false in {}): Ravel ignores every rules file.",
+        config_path.display()
+    )
+}
+
+fn run_rules(
+    command: RulesCommand,
+    config: &RavelConfig,
+    config_path: &Path,
+    json: bool,
+) -> Result<String, CliError> {
+    let enabled = config.rules.enabled;
+    match command {
+        RulesCommand::Check { file } => {
+            let sources = rules_sources_for(file.as_deref(), config_path);
+            let explicit = file.is_some();
+            let results: Vec<rules::FileResult> = sources.iter().map(rules::load_source).collect();
+            let unreadable = results.iter().any(|r| !r.ok);
+            let set = rules::combine(results);
+            let report = if json {
+                let mut value = rules::rule_set_to_json(&set);
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("enabled".to_owned(), serde_json::Value::Bool(enabled));
+                }
+                serde_json::to_string_pretty(&value)?
+            } else {
+                // Rule values and file names are echoed: no raw control characters on a terminal.
+                rules::escape_for_terminal(&format_rules_check(
+                    &set,
+                    &sources,
+                    explicit,
+                    enabled,
+                    config_path,
+                ))
+            };
+            if unreadable {
+                return Err(CliError::RulesUnreadable { report });
+            }
+            Ok(report)
+        }
+        RulesCommand::Test {
+            url,
+            space,
+            folder,
+            kind,
+            download,
+            file,
+        } => {
+            let kind = match kind.as_deref().map(str::to_ascii_lowercase) {
+                Some(k) if ["essential", "pinned", "today"].contains(&k.as_str()) => k,
+                Some(other) => {
+                    return Err(CliError::InvalidArgument(format!(
+                        "--kind must be essential, pinned or today (got \"{other}\")"
+                    )))
+                }
+                None if !folder.is_empty() => "pinned".to_owned(),
+                None => "today".to_owned(),
+            };
+            let mut url = url.trim().to_owned();
+            if url.is_empty() {
+                return Err(CliError::InvalidArgument("give a link to test".to_owned()));
+            }
+            if !url.contains("://") && !url.contains(':') {
+                url.insert_str(0, "https://");
+            }
+            let (download_ext, download_mime) = match download {
+                Some(d) if d.contains('/') => (String::new(), d.to_ascii_lowercase()),
+                Some(d) => (
+                    d.trim_start_matches('.').to_ascii_lowercase(),
+                    String::new(),
+                ),
+                None => (String::new(), String::new()),
+            };
+            let space = space.unwrap_or_default();
+            let target = rules::Target {
+                url: url.clone(),
+                space_name: space.clone(),
+                space_id: space,
+                folders: folder,
+                kind,
+                download_ext,
+                download_mime,
+            };
+            let set = if enabled {
+                let sources = rules_sources_for(file.as_deref(), config_path);
+                rules::combine(sources.iter().map(rules::load_source).collect())
+            } else {
+                rules::RuleSet::default()
+            };
+            let decisions = rules::evaluate(&set.rules, &target);
+            if json {
+                let mut value = rules::evaluation_to_json(&decisions);
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert(
+                        "url".to_owned(),
+                        serde_json::Value::String(rules::normalize_url(&url).0),
+                    );
+                    obj.insert("enabled".to_owned(), serde_json::Value::Bool(enabled));
+                }
+                return Ok(serde_json::to_string_pretty(&value)?);
+            }
+            Ok(rules::escape_for_terminal(&format_rules_test(
+                &decisions,
+                &set,
+                enabled,
+                config_path,
+            )))
+        }
+    }
+}
+
+fn format_rules_check(
+    set: &rules::RuleSet,
+    sources: &[rules::RulesSource],
+    explicit: bool,
+    enabled: bool,
+    config_path: &Path,
+) -> String {
+    let mut out = Vec::new();
+    if !enabled {
+        out.push(rules_off_notice(config_path));
+    }
+    if sources.is_empty() {
+        let dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+        out.push(format!(
+            "No rules file yet ({}). Create one from Settings → Rules.",
+            dir.join("rules.toml").display()
+        ));
+        return out.join("\n");
+    }
+    for (file, source) in set.files.iter().zip(sources) {
+        let path = if explicit {
+            source.path.display().to_string()
+        } else {
+            file.file.clone()
+        };
+        if !file.ok {
+            let at = if file.error.line > 0 {
+                format!(
+                    "line {}, column {}: {}",
+                    file.error.line, file.error.column, file.error.message
+                )
+            } else {
+                file.error.message.clone()
+            };
+            out.push(format!(
+                "{path}: can't be read ({at}). None of its rules are used."
+            ));
+            continue;
+        }
+        let rules = set.rules.iter().filter(|r| r.file == file.file).count();
+        let problems: Vec<&rules::Problem> = set
+            .problems
+            .iter()
+            .filter(|p| p.file == file.file)
+            .collect();
+        out.push(format!(
+            "{path}: {} · {}",
+            plural(rules, "rule", "rules"),
+            if problems.is_empty() {
+                "no problems".to_owned()
+            } else {
+                plural(problems.len(), "problem", "problems")
+            }
+        ));
+        for p in problems {
+            if p.line > 0 {
+                out.push(format!("  line {}: {}", p.line, p.message));
+            } else {
+                out.push(format!("  {}", p.message));
+            }
+        }
+        // Rules that can never win because an earlier rule always matches first.
+        for r in set.rules.iter().filter(|r| r.file == file.file) {
+            for n in &r.never_applies {
+                let what = if n.key == "run" && !n.event.is_empty() {
+                    format!("run ({})", n.event)
+                } else {
+                    n.key.clone()
+                };
+                out.push(format!(
+                    "  line {}: rule \"{}\" never applies for {what}: rule \"{}\" ({}:{}) always matches first.",
+                    r.line,
+                    r.label(),
+                    n.winner_label,
+                    n.winner_file,
+                    n.winner_line
+                ));
+            }
+        }
+    }
+    // Problems that span files (a rule in rules.d that never applies because of rules.toml).
+    for p in set
+        .problems
+        .iter()
+        .filter(|p| !set.files.iter().any(|f| f.file == p.file))
+    {
+        out.push(format!("{}:{}: {}", p.file, p.line, p.message));
+    }
+    out.join("\n")
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+fn format_rules_test(
+    decisions: &[rules::Decision],
+    set: &rules::RuleSet,
+    enabled: bool,
+    config_path: &Path,
+) -> String {
+    let mut out = Vec::new();
+    if !enabled {
+        out.push(rules_off_notice(config_path));
+    }
+    for f in set.files.iter().filter(|f| !f.ok) {
+        out.push(format!(
+            "{} can't be read (line {}): none of its rules are used.",
+            f.file, f.error.line
+        ));
+    }
+    for d in decisions {
+        let key = if d.key == "run" && !d.event.is_empty() && d.matched {
+            format!("run ({})", d.event)
+        } else {
+            d.key.clone()
+        };
+        if !d.matched {
+            out.push(format!("{key:<15}{:<13}no rule matches", "—"));
+            continue;
+        }
+        let value = if d.key == "sleep" && d.unload_after_ms > 0 {
+            format!("{} {}", d.value, d.unload_after)
+        } else {
+            d.value.clone()
+        };
+        let later = if d.later { "  [later]" } else { "" };
+        out.push(format!(
+            "{key:<15}{value:<13}rule \"{}\" ({}:{}){later}",
+            d.rule_label, d.rule_file, d.rule_line
+        ));
+    }
+    out.join("\n")
 }
 
 fn run_status(

@@ -1,0 +1,380 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "bad-action-values.toml",
+      "ok": true,
+      "rules": 17,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "bad-action-values.toml",
+      "line": 4,
+      "message": "sleep = \"hibernate\" isn't a level. Use always-awake, doze, freeze or unload. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 9,
+      "message": "sleep = \"freze\" isn't a level. Use always-awake, doze, freeze or unload. That setting was skipped; the rule still applies. Did you mean \"freeze\"?",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 15,
+      "message": "unload_after = 90 needs a unit, like \"90m\". That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 21,
+      "message": "unload_after = \"8d\" is out of range. Use 1 minute to 7 days. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 27,
+      "message": "unload_after = \"soon\" isn't a time. Use a number and m, h or d, like \"15m\", \"2h\" or \"1d\". That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 33,
+      "message": "unload_after only works with sleep = \"unload\"; ignored.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 38,
+      "message": "unload_after only works with sleep = \"unload\" in the same rule; ignored.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 43,
+      "message": "rewrite must be an address that starts with https://, http:// or {scheme}://. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 48,
+      "message": "rewrite uses \"{pathname}\", which isn't a placeholder. Use {scheme}, {host}, {path}, {query}, {fragment} or {url}. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 53,
+      "message": "rewrite has a \"{\" that isn't closed. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 58,
+      "message": "download_to must be a folder in your home, like \"~/Documents/Papers\". That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 64,
+      "message": "run must be a list of words, like [\"notify-send\", \"Saved\", \"{file}\"]. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 69,
+      "message": "run needs on = \"...\" in the same rule: page-loaded, tab-opened, tab-slept, tab-woke or download-finished. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 74,
+      "message": "on only works with run in the same rule; ignored.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 79,
+      "message": "on = \"downloaded\" isn't an event. Use page-loaded, tab-opened, tab-slept, tab-woke or download-finished. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 85,
+      "message": "open_in_space must be a Space name in quotes. That setting was skipped; the rule still applies.",
+      "severity": "warning"
+    },
+    {
+      "file": "bad-action-values.toml",
+      "line": 87,
+      "message": "Rule 17 doesn't do anything: add sleep, open_in_space, rewrite, download_to or run.",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 1,
+      "label": "Levels",
+      "later": [],
+      "line": 1,
+      "match": {
+        "host": [
+          "a.example"
+        ]
+      },
+      "name": "Levels",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 2,
+      "label": "Typo level",
+      "later": [],
+      "line": 6,
+      "match": {
+        "host": [
+          "b.example"
+        ]
+      },
+      "name": "Typo level",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "unload"
+      },
+      "file": "bad-action-values.toml",
+      "index": 3,
+      "label": "Number time",
+      "later": [],
+      "line": 11,
+      "match": {
+        "host": [
+          "c.example"
+        ]
+      },
+      "name": "Number time",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "unload"
+      },
+      "file": "bad-action-values.toml",
+      "index": 4,
+      "label": "Too long",
+      "later": [],
+      "line": 17,
+      "match": {
+        "host": [
+          "d.example"
+        ]
+      },
+      "name": "Too long",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "unload"
+      },
+      "file": "bad-action-values.toml",
+      "index": 5,
+      "label": "Not a time",
+      "later": [],
+      "line": 23,
+      "match": {
+        "host": [
+          "e.example"
+        ]
+      },
+      "name": "Not a time",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "bad-action-values.toml",
+      "index": 6,
+      "label": "Wrong level for time",
+      "later": [],
+      "line": 29,
+      "match": {
+        "host": [
+          "f.example"
+        ]
+      },
+      "name": "Wrong level for time",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 7,
+      "label": "Time alone",
+      "later": [],
+      "line": 35,
+      "match": {
+        "host": [
+          "g.example"
+        ]
+      },
+      "name": "Time alone",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 8,
+      "label": "Rewrite to file",
+      "later": [],
+      "line": 40,
+      "match": {
+        "host": [
+          "h.example"
+        ]
+      },
+      "name": "Rewrite to file",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 9,
+      "label": "Rewrite placeholder",
+      "later": [],
+      "line": 45,
+      "match": {
+        "host": [
+          "i.example"
+        ]
+      },
+      "name": "Rewrite placeholder",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 10,
+      "label": "Rewrite brace",
+      "later": [],
+      "line": 50,
+      "match": {
+        "host": [
+          "j.example"
+        ]
+      },
+      "name": "Rewrite brace",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 11,
+      "label": "Hidden download folder",
+      "later": [],
+      "line": 55,
+      "match": {
+        "host": [
+          "k.example"
+        ]
+      },
+      "name": "Hidden download folder",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 12,
+      "label": "Shell string",
+      "later": [],
+      "line": 60,
+      "match": {
+        "host": [
+          "l.example"
+        ]
+      },
+      "name": "Shell string",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 13,
+      "label": "Run without event",
+      "later": [],
+      "line": 66,
+      "match": {
+        "host": [
+          "m.example"
+        ]
+      },
+      "name": "Run without event",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 14,
+      "label": "Event without run",
+      "later": [],
+      "line": 71,
+      "match": {
+        "host": [
+          "n.example"
+        ]
+      },
+      "name": "Event without run",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 15,
+      "label": "Bad event",
+      "later": [],
+      "line": 76,
+      "match": {
+        "host": [
+          "o.example"
+        ]
+      },
+      "name": "Bad event",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 16,
+      "label": "Empty space",
+      "later": [],
+      "line": 82,
+      "match": {
+        "host": [
+          "p.example"
+        ]
+      },
+      "name": "Empty space",
+      "never_applies": []
+    },
+    {
+      "actions": {},
+      "file": "bad-action-values.toml",
+      "index": 17,
+      "label": "Rule 17",
+      "later": [],
+      "line": 87,
+      "match": {
+        "host": [
+          "q.example"
+        ]
+      },
+      "name": null,
+      "never_applies": []
+    }
+  ]
+}

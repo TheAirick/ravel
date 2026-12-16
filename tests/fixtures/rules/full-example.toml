@@ -1,0 +1,60 @@
+# ~/.config/ravel/rules.toml
+# One rule = which tabs (host, url, folder, space, kind) + what to do (sleep, …).
+# For each setting, the FIRST rule that matches wins, so put specific rules first.
+# Save the file and Ravel reloads it. Check it any time with:  ravel rules check
+version = 1
+
+# Chat and mail keep running so messages and notifications arrive.
+[[rule]]
+name = "Chat stays reachable"
+host = ["slack.com", "discord.com", "app.element.io", "mail.proton.me"]
+sleep = "doze"
+
+# A video page should never lose its place, and should wake instantly.
+[[rule]]
+name = "YouTube watch pages"
+url = "https://www.youtube.com/watch*"
+sleep = "freeze"
+
+# Shopping tabs are cheap to reload.
+[[rule]]
+name = "Shopping goes quickly"
+folder = "Shopping"
+sleep = "unload"
+unload_after = "15m"
+
+# The Grafana board on my second monitor must stay live.
+[[rule]]
+name = "Wall dashboard"
+space = "Work"
+host = "grafana.example.internal"
+sleep = "always-awake"
+
+# ---------- Later: checked now, applied when each feature ships ----------
+
+# Slack links from other apps open in the Work Space.
+[[rule]]
+name = "Slack links open in Work"
+host = "*.slack.com"
+open_in_space = "Work"
+
+# Prefer old Reddit.
+[[rule]]
+name = "Old Reddit"
+url = ["https://reddit.com/*", "https://www.reddit.com/*"]
+rewrite = "https://old.reddit.com{path}{query}"
+
+# Papers go to one folder.
+[[rule]]
+name = "Papers"
+host = "*"
+download = ["pdf"]
+download_to = "~/Documents/Papers"
+
+# Tell me when a paper lands (needs [rules] allow_run = true; see Security).
+[[rule]]
+name = "Paper notification"
+host = "*"
+download = ["pdf"]
+on = "download-finished"
+run = ["notify-send", "Saved paper", "{file}"]

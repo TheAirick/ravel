@@ -1,0 +1,89 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "case-folding.toml",
+      "ok": true,
+      "rules": 4,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "case-folding.toml",
+      "index": 1,
+      "label": "Greek road folder",
+      "later": [],
+      "line": 3,
+      "match": {
+        "folder": [
+          "ΟΔΟΣ"
+        ]
+      },
+      "name": "Greek road folder",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "case-folding.toml",
+      "index": 2,
+      "label": "Same folder in lower case",
+      "later": [],
+      "line": 8,
+      "match": {
+        "folder": [
+          "οδοσ"
+        ]
+      },
+      "name": "Same folder in lower case",
+      "never_applies": [
+        {
+          "key": "sleep",
+          "winner": "Greek road folder",
+          "winner_file": "case-folding.toml",
+          "winner_line": 3
+        }
+      ]
+    },
+    {
+      "actions": {
+        "sleep": "unload"
+      },
+      "file": "case-folding.toml",
+      "index": 3,
+      "label": "Final sigma spelling",
+      "later": [],
+      "line": 13,
+      "match": {
+        "folder": [
+          "οδος"
+        ]
+      },
+      "name": "Final sigma spelling",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "always-awake"
+      },
+      "file": "case-folding.toml",
+      "index": 4,
+      "label": "Dotted capital I",
+      "later": [],
+      "line": 18,
+      "match": {
+        "space": [
+          "İSTANBUL"
+        ]
+      },
+      "name": "Dotted capital I",
+      "never_applies": []
+    }
+  ]
+}

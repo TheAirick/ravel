@@ -1,0 +1,82 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 07 · Command palette arrives, selection glides</title>
+<link rel="stylesheet" href="lib/frame.css">
+<style>
+.scrim { position: absolute; inset: 0; background: rgba(0,0,0,0.18); z-index: 20; }
+.pal { position: absolute; left: 50%; top: 118px; width: 620px; margin-left: -310px; border-radius: 12px; z-index: 21; transform-origin: 50% 0;
+  background: rgba(38,38,39,0.96); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12), 0 18px 48px rgba(0,0,0,0.55); overflow: hidden; }
+.pal .field { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 15px; }
+.pal .field .ic { stroke: rgba(255,255,255,0.5); }
+.pal .field .caret { width: 1.5px; height: 18px; background: var(--accent); }
+.pal .scope { font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: rgba(122,162,247,0.18); color: #a9c0f5; box-shadow: inset 0 0 0 1px rgba(122,162,247,0.45); transform-origin: 0 50%; }
+.pal .rows { position: relative; padding: 6px; }
+.pal .sel { position: absolute; left: 6px; right: 6px; height: 44px; border-radius: 7px; background: rgba(255,255,255,0.09); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.10); }
+.pal .r { position: relative; height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 12px; }
+.pal .r .t { color: var(--t1); font-weight: 500; }
+.pal .r .s { color: var(--t3); margin-left: auto; font-size: 12px; }
+</style>
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials,
+  list: [
+    { key: "f1", kind: "folder", title: "Linux Stack" }, { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel }, { key: "t2", title: "Ladybird Release Notes", fav: D.ladybird },
+    { key: "t3", title: "Wayland Protocols", fav: D.wayland }, { key: "nt", kind: "newtab" },
+  ],
+});
+const ORDER = ["f1", "div", "t1", "t2", "t3", "nt"];
+RF.layout(F, ORDER); RF.placePill(F, RF.tops(F, ORDER).t1, 34);
+const scrim = document.createElement("div"); scrim.className = "scrim"; F.win.appendChild(scrim);
+const pal = document.createElement("div"); pal.className = "pal"; F.win.appendChild(pal);
+const ROWS = [
+  [D.wayland, "Wayland Protocols", "Switch to tab"], [D.nix, "NixOS Manual · Flakes", "nixos.org"],
+  [D.gh, "GitHub · ravel pull requests", "History"], [D.mdn, "MDN · View Transitions", "History"],
+  [D.cgroup, "Linux cgroup v2", "Pinned"], [D.docs, "Ravel Documentation", "Bookmark"],
+];
+pal.innerHTML = `<div class="field">${RF.icon("search")}<span class="scope" style="display:none">Tabs</span><span class="typed"></span><span class="caret"></span></div>
+  <div class="rows"><div class="sel"></div>${ROWS.map(([f, t, s]) => `<div class="r"><div class="fav" style="background:${f.c}">${f.l}</div><span class="t">${t}</span><span class="s">${s}</span></div>`).join("")}</div>`;
+const sel = pal.querySelector(".sel"), rows = [...pal.querySelectorAll(".r")], typed = pal.querySelector(".typed"), scope = pal.querySelector(".scope"), caret = pal.querySelector(".caret");
+const T = { open: 350, type: 650, down1: 1250, down2: 1500, up1: 1900, tab: 2350, close: 3150 };
+const SPEC = {
+  num: "07", title: "Command palette arrives, selection glides", period: 3700,
+  lines: [
+    "<b>Open:</b> fade + scale 0.98 → 1 + y −4 → 0, 140 ms emil; rows 12 ms apart",
+    "<b>Selection:</b> one highlight glides 120 ms snappyCurve (today it jumps)",
+    "<b>Tab into a scope:</b> card dips to 0.97 and back, 120 ms · close 90 ms",
+  ],
+  reduced: "card and rows fade only (120 ms); highlight jumps",
+};
+RF.run(F, SPEC, (t) => {
+  const shown = t >= T.open && t < T.close + 100;
+  pal.style.display = scrim.style.display = shown ? "" : "none";
+  if (!shown) { RF.pointerAt(F, t, [[0, 760, 520]]); RF.click(F, t, -1e9, 0, 0); return; }
+  let o, s, y;
+  if (t < T.close) { const u = RM.p(t, T.open, RM.reduced ? 120 : 140, RM.ease.emil); o = u; s = RM.reduced ? 1 : RM.lerp(0.98, 1, u); y = RM.reduced ? 0 : RM.lerp(-4, 0, u); }
+  else { const u = RM.p(t, T.close, 90, RM.ease.easeIn); o = 1 - u; s = RM.reduced ? 1 : RM.lerp(1, 0.98, u); y = 0; }
+  // Scope bounce (Arc's commandBarBounce: 0.95 over 0.1 s; Ravel: 0.97 over 120 ms).
+  if (!RM.reduced && t >= T.tab && t < T.tab + 120) { const b = RM.p(t, T.tab, 120); s *= b < 0.4 ? RM.lerp(1, 0.97, RM.ease.emil(b / 0.4)) : RM.lerp(0.97, 1, RM.ease.emil((b - 0.4) / 0.6)); }
+  pal.style.opacity = o; pal.style.transform = `translateY(${y}px) scale(${s})`;
+  scrim.style.opacity = o;
+  const text = "wayl".slice(0, Math.max(0, Math.min(4, Math.floor((t - T.type) / 70) + 1)));
+  const inScope = t >= T.tab;
+  scope.style.display = inScope ? "" : "none";
+  if (inScope && !RM.reduced) { const u = RM.p(t, T.tab, 140, RM.ease.emil); scope.style.opacity = u; scope.style.transform = `translateX(${-6 * (1 - u)}px)`; }
+  typed.textContent = inScope ? "" : (t >= T.type ? text : "");
+  caret.style.opacity = Math.floor(t / 530) % 2 ? 0.2 : 1;
+  rows.forEach((r, i) => {
+    const d = Math.min(i * 12, 72);
+    const u = RM.p(t, T.open + 40 + d, RM.reduced ? 120 : 140, RM.ease.emil);
+    r.style.opacity = t < T.close ? u : 1;
+    r.style.transform = `translateY(${RM.reduced ? 0 : 4 * (1 - u)}px)`;
+  });
+  const idx = RM.step(t, [[0, 0], [T.down1, 1], [T.down2, 2], [T.up1, 1], [T.tab, 0]]);
+  const prevIdx = RM.step(t, [[0, 0], [T.down1, 0], [T.down2, 1], [T.up1, 2], [T.tab, 1]]);
+  const at = RM.step(t, [[0, -1e9], [T.down1, T.down1], [T.down2, T.down2], [T.up1, T.up1], [T.tab, T.tab]]);
+  const u = RM.reduced ? 1 : RM.p(t, at, 120, RM.ease.snappy);
+  sel.style.transform = `translateY(${RM.lerp(prevIdx, idx, u) * 44}px)`;
+  RF.pointerAt(F, t, [[0, 760, 520]]);
+  RF.click(F, t, -1e9, 0, 0);
+});
+</script></body></html>

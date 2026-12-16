@@ -267,6 +267,7 @@ void testGoldenFixtureParity()
     cfg.setCredentialsInlinePopup(false);
     cfg.setCredentialsFillTotp(false);
     cfg.setMotionMode(QStringLiteral("reduced"));
+    cfg.setMotionBounce(QStringLiteral("playful"));
     cfg.setMediaAutoPip(false);
     cfg.setMediaMiniPlayer(false);
     cfg.setMediaMpris(false);
@@ -320,6 +321,8 @@ void testGoldenFixtureParity()
     expect(parsed.searchCustomUrl() == QStringLiteral("https://kagi.com/search?q=%s"), QStringLiteral("golden searchCustomUrl"));
     expect(parsed.searchEngineDisplayName() == QStringLiteral("Kagi"), QStringLiteral("golden searchEngineDisplayName"));
     expect(parsed.fallbackBrowser() == QStringLiteral("ardia-nightly.desktop"), QStringLiteral("golden fallbackBrowser"));
+    expect(parsed.motionMode() == QStringLiteral("reduced"), QStringLiteral("golden motionMode"));
+    expect(parsed.motionBounce() == QStringLiteral("playful"), QStringLiteral("golden motionBounce"));
     expect(!parsed.lifecycleEnabled(), QStringLiteral("golden lifecycleEnabled"));
     expect(parsed.lifecycleFreezeAfter() == QStringLiteral("5m"), QStringLiteral("golden lifecycleFreezeAfter"));
     expect(parsed.lifecycleDiscardAfter() == QStringLiteral("1h"), QStringLiteral("golden lifecycleDiscardAfter"));
@@ -1457,6 +1460,83 @@ void testLifecycleKindTablesAndMigration()
 }
 }
 
+// RAV-53: motion.mode "system" + motion.bounce, the desktop's reduce-animations switch, and
+// round-trip through the writer and the parser.
+void testMotionConfig()
+{
+    RavelConfig def(false);
+    expect(def.motionMode() == QStringLiteral("system"), QStringLiteral("RAV-53: default motion.mode is system"));
+    expect(def.motionBounce() == QStringLiteral("subtle"), QStringLiteral("RAV-53: default motion.bounce is subtle"));
+    expect(def.effectiveMotionMode() == QStringLiteral("full"), QStringLiteral("RAV-53: system with an unknown desktop resolves to full"));
+    def.setOsAnimationsEnabled(false);
+    expect(def.effectiveMotionMode() == QStringLiteral("reduced") && def.desktopReducesMotion(),
+        QStringLiteral("RAV-53: system follows a desktop that turns animations off (live)"));
+    def.setOsAnimationsEnabled(true);
+    expect(def.effectiveMotionMode() == QStringLiteral("full") && !def.desktopReducesMotion(),
+        QStringLiteral("RAV-53: system follows the desktop back to full"));
+    def.setOsAnimationsEnabled(false);
+    def.setMotionMode(QStringLiteral("full"));
+    expect(def.effectiveMotionMode() == QStringLiteral("full"), QStringLiteral("RAV-53: explicit full beats a reducing desktop"));
+    def.setMotionMode(QStringLiteral("off"));
+    expect(def.effectiveMotionMode() == QStringLiteral("off"), QStringLiteral("RAV-53: explicit off stays off"));
+    def.setMotionMode(QStringLiteral("system"));
+    expect(def.effectiveMotionMode() == QStringLiteral("reduced"), QStringLiteral("RAV-53: back to system follows the desktop again"));
+    def.setMotionBounce(QStringLiteral("wobbly"));
+    expect(def.motionBounce() == QStringLiteral("subtle"), QStringLiteral("RAV-53: setMotionBounce ignores an unknown level"));
+    for (QString const& level : { QStringLiteral("none"), QStringLiteral("playful"), QStringLiteral("subtle") }) {
+        def.setMotionBounce(level);
+        expect(def.motionBounce() == level, QStringLiteral("RAV-53: setMotionBounce(%1) switches live").arg(level));
+    }
+
+    RavelConfig parsed(false);
+    expect(parsed.loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"))
+            && parsed.motionMode() == QStringLiteral("full") && parsed.motionBounce() == QStringLiteral("subtle"),
+        QStringLiteral("RAV-53: an existing mode = \"full\" keeps Full"));
+    expect(parsed.loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"system\"\nbounce = \"none\"\n"))
+            && parsed.motionMode() == QStringLiteral("system") && parsed.motionBounce() == QStringLiteral("none"),
+        QStringLiteral("RAV-53: parses mode = system and bounce = none"));
+    expect(parsed.loadFromTomlStrings(QStringLiteral("[sidebar]\nwidth = 300\n"))
+            && parsed.motionMode() == QStringLiteral("system") && parsed.motionBounce() == QStringLiteral("subtle"),
+        QStringLiteral("RAV-53: a missing [motion] means system + subtle"));
+    expect(parsed.loadFromTomlStrings(QStringLiteral("[motion]\nbounce = \"playful\"\n")),
+        QStringLiteral("RAV-53: bounce = playful parses"));
+    expect(!parsed.loadFromTomlStrings(QStringLiteral("[motion]\nbounce = \"boing\"\n"))
+            && parsed.lastConfigError().contains(QStringLiteral("invalid motion.bounce 'boing'"))
+            && parsed.motionBounce() == QStringLiteral("subtle"),
+        QStringLiteral("RAV-53: an invalid motion.bounce fails validation, reports it, and keeps subtle"));
+
+    // Writer round-trip: setters -> file -> a fresh parser.
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("RAV-53: temp dir for motion round-trip"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    for (QString const& mode : { QStringLiteral("system"), QStringLiteral("reduced") }) {
+        for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+            QFile::remove(cfgPath);
+            RavelConfig writer(false);
+            writer.loadFromPaths(cfgPath, themePath, false);
+            writer.setPersistenceEnabled(true);
+            writer.setMotionMode(mode == QStringLiteral("system") ? QStringLiteral("full") : mode);
+            writer.setMotionMode(mode);
+            writer.setMotionBounce(level == QStringLiteral("subtle") ? QStringLiteral("none") : level);
+            writer.setMotionBounce(level);
+            writer.flushPendingWrites();
+            RavelConfig reader(false);
+            reader.loadFromPaths(cfgPath, themePath, false);
+            expect(reader.lastConfigValid() && reader.motionMode() == mode && reader.motionBounce() == level,
+                QStringLiteral("RAV-53: motion %1 / bounce %2 round-trips through config.toml (got %3 / %4)")
+                    .arg(mode, level, reader.motionMode(), reader.motionBounce()));
+        }
+    }
+    RavelConfig resetter(false);
+    resetter.loadFromPaths(cfgPath, themePath, false);
+    resetter.setPersistenceEnabled(true);
+    resetter.resetCategory(QStringLiteral("appearance"));
+    resetter.flushPendingWrites();
+    expect(resetter.motionMode() == QStringLiteral("system") && resetter.motionBounce() == QStringLiteral("subtle"),
+        QStringLiteral("RAV-53: resetCategory(appearance) restores system + subtle"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1476,6 +1556,7 @@ int main(int argc, char** argv)
     testReaderConfig();
     testAppearanceStrictness();
     testAutomationSpaceEnabledConfig();
+    testMotionConfig();
     testLifecycleKindTablesAndMigration();
     testUseDefaultKeepsMigratedLegacyMeaning();
 

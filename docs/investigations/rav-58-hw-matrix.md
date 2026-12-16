@@ -1,0 +1,419 @@
+# RAV-58: hardware test matrix on throwaway cloud machines
+
+NullBee: RAV-58 (a sub-feature of RAV-55). Date: 2026-12-15/16. Branch `TheAirick/rav-55-hw-matrix`.
+The results below are from the final matrix pass, kept in `~/.cache/ravel/matrix-runs/final-8f368d3/`.
+It ran in two invocations into one run directory with the same scripts. Run `1215-2335-10a9` at
+`8f368d3` covered every row except the NixOS ones. Run `1216-0015-3ca6` at `17fdade` covered the two
+NixOS rows, once their image was baked; between those two commits only this doc and the NixOS image
+definition changed. The Ravel build under test is the same in both: `.#ravel` and `.#ravel-tests` of
+`main` at `1a2fe34`, because this branch changes scripts only.
+
+## Summary in plain words
+
+- **One real problem for users: the Nix package doesn't start on any non-NixOS desktop.** On
+  Ubuntu, Fedora and Arch, under every compositor, the shell from `nix build .#ravel` aborts at
+  startup. Qt can't get an OpenGL context because the package looks for its GL driver only where
+  NixOS puts it (bug 1). On NixOS everything passes, from the as-shipped smoke test through startup.
+  On the other distros the matrix supplies the missing GL driver after the as-shipped check, and then
+  the shell runs.
+- **With that worked around, Ravel works on every CPU and almost every desktop tried.** The C++
+  tests, `--smoke-test`, the `--verify-*` gates and `--verify-resume` pass on Intel Ice Lake
+  (AVX-512), Intel Sapphire Rapids (AVX-512 + AMX), AMD Zen 2 and a 2-vCPU/4 GB E2. The exceptions
+  are the two timing-sensitive checks below. So the portable engine build from RAV-55 holds up. On
+  Weston, Sway, GNOME (Mutter) and Hyprland the shell starts, renders and loads pages. In software
+  rendering, cold start to the first sidebar frame takes 0.73–0.81 s on the 4-vCPU machines under
+  Weston, Sway and GNOME (warm 0.53–0.59 s). It takes 1.08 s under Hyprland, 1.6 s under KWin 5.27,
+  and 1.5 s on the 2-vCPU machine (warm 1.1 s).
+- **KDE Plasma 6 (KWin 6.8) without a GPU shows no page** (bug 5). The sidebar draws, but the page
+  never reaches the screen, on Fedora and Arch alike. KWin 5.27 on Ubuntu is fine, and so is KWin 6.8
+  once any DRM device is present.
+- **Two `--verify-*`/C++ checks are flaky on 4-vCPU machines.** `--verify-palette`'s 10 ms p95
+  socket-latency limit failed in 5 of the 9 passes on 4-vCPU machines (bug 6), and a presentation test failed in 3 of 9
+  (bug 4). Neither fails on the 16-vCPU builder.
+- **Test packaging:** `ravel-tests` doesn't carry its own fixture files, so it fails on any machine
+  other than the one that built it (bug 2). The matrix works around it and reports it.
+- **Not covered tonight:** all GPU rows. The project's billing account is free tier, and GCP refuses
+  GPUs on free tier. The command to run just those rows is in
+  [What was skipped](#what-was-skipped-and-why). The GPU-probe cache can't be checked until
+  rav-55-speed-1 is merged.
+- **Cost:** the final pass cost **$0.05** in VM time (estimate $3.74). Everything for this task,
+  including every development and debugging run, cost about **$0.27**. No VM was left behind: every
+  run ended with "nothing labelled ravel-matrix=1 remains", and the list is empty now.
+
+## How to run it
+
+```sh
+scripts/matrix/run.sh --list                         # the rows
+scripts/matrix/run.sh --estimate                     # cost estimate and the 2 h worst case (stops if the worst case is above --max-usd, default $25)
+scripts/matrix/run.sh                                # the whole matrix, 2 VMs at a time
+scripts/matrix/run.sh --rows n2d-zen2-arch           # one row
+scripts/matrix/run.sh --rows t4-nixos,l4-ubuntu,p4-ubuntu,v100-ubuntu2204 --parallel 3   # the GPU rows
+scripts/matrix/run.sh --clean                        # delete every VM and disk of the matrix (any run): only when none is running
+scripts/matrix/bake-images.sh arch nixos             # (re)make the two images GCP doesn't provide
+scripts/matrix/bake-images.sh --list                 # the baked images
+scripts/matrix/bake-images.sh --delete [arch] [nixos]   # delete them (default both); exits 1 if a delete fails
+```
+
+- `run.sh` exits 0 when every row passed or only skipped, 1 when any row of this run had a FAIL,
+  CRASH or ERROR, 2 on bad arguments, 3 when the worst case is over `--max-usd`, and 4 on a `LEAK`.
+- To stop a run, Ctrl-C it, or `kill <pid>` (TERM). A run started in the background from a script
+  (`run.sh &`) ignores SIGINT, as bash makes background jobs do, so only TERM stops that one.
+
+- The matrix is `scripts/matrix/matrix.toml`: one row is one throwaway VM. Its header explains every field.
+- Ravel is built once, on `runic-builder`, through `scripts/cloud-build.sh` (shared lock). If this
+  commit's `.#ravel` and `.#ravel-tests` are already there, nothing is built. No test VM builds anything.
+- The builder sends the closure straight to each VM over Google's internal network (`nix-store -qR |
+  tar`, through SSH agent forwarding of the run's throwaway key). The VMs don't need Nix.
+- Each VM runs the same steps as `scripts/cloud-test.sh`. Those steps now live in
+  `scripts/lib/test-steps.sh`, which both scripts use. That covers every C++ test binary, the
+  packaged `--smoke-test`, every `--verify-*` gate in AGENTS.md §4 and `--verify-resume` on the
+  tests-on shell. Then, for each desktop in the row, the VM starts that compositor headless and runs
+  these checks:
+  - **smoke test (as shipped)**: the package exactly as built, under the compositor, before any help
+    from the matrix.
+  - **compositor starts**
+  - **graphics info**: `--print-graphics-info`, and with it the GPU path the shell picked.
+  - **smoke test (Wayland)**, **render check** (loads a `data:` page) and **pixel check**
+    (`--verify-rounded-corners`).
+  - **startup cold** and **startup warm**: `scripts/bench/shell_audit.py`, 20 tabs, median of 3, time
+    to the first sidebar frame and to the first page on screen.
+  - **GPU-probe cache**.
+- Results: `~/.cache/ravel/matrix-runs/<run id>/report.md` (the tables below). Each row keeps its
+  logs in `rows/<row>/` there: `run.log`, `setup.log`, `row.log`, `sysinfo.env`, `logs/offscreen/*`,
+  `logs/<desktop>/*` and the startup JSON.
+- Cells read **PASS**, **FAIL**, **CRASH** (the process died on a signal, e.g. SIGABRT),
+  **ERROR(reason)** (a fault of the matrix, not of Ravel: the VM couldn't be set up, or the test
+  script on the VM died part-way) or **SKIP(reason)**. A group cell such as "C++ tests" shows the
+  worst of its steps (ERROR > CRASH > FAIL > SKIP > PASS) and names the steps that didn't pass. A
+  SKIP is never shown as PASS.
+- If the test script on a VM stops part-way (it exited non-zero, or `row.log` has no end line), the
+  row gets **ERROR(test script exited N part-way)** in "host and test setup", and every step it
+  never reached shows **SKIP(not run: …)**. The expected offscreen steps come from
+  `expected-offscreen.txt`, which the VM writes before it runs any test.
+- The report starts with **Build and workarounds**: every invocation into the run directory (run
+  id, commit, rows, estimate, actual cost; `invocations.log`), the Ravel store paths, whether test
+  fixtures had to be shipped separately (or the scan for them failed, then "ravel-tests closure has
+  its fixtures" is SKIP), and whether the GL driver workaround was on. Every desktop cell that ran
+  with the matrix's GL driver says "GL driver supplied by the matrix", in both tables.
+
+### Cost and safety rules the scripts enforce
+
+- Every VM is Spot, with `--max-run-duration=2h`, `--instance-termination-action=DELETE`, and labels
+  `ravel-matrix=1`, `ravel-matrix-run=<run id>` and `ravel-matrix-row=<row>`. No service account,
+  OS Login off, and the run's own throwaway SSH key only (project keys blocked).
+- At most 3 VMs at a time (default 2). The estimate (1.25 h per row, plus each VM's external IPv4
+  address) and the worst case (every VM running its full 2 h) are printed first, and the run
+  refuses to start if the worst case is over `--max-usd` (default 25). Full matrix: $3.76, at most $6.02.
+- On any exit, including Ctrl-C and TERM, the cleanup stops the row jobs and deletes every VM of
+  this run, including ones still being created, and this run's unattached disks (by label or by the
+  `ravel-matrix-<run id>-` name prefix, since boot disks carry no labels). It gives up after 10
+  minutes rather than hang. Then the leftovers check lists this run's VMs and disks: it must say
+  "nothing of run <id> remains", otherwise it prints `LEAK` and exits 4. A second line counts any
+  other VM or disk of the matrix (another run, or a leak for `--clean`), or says "nothing labelled
+  ravel-matrix=1 remains". A run never deletes another run's VMs; only `--clean` deletes them all.
+- One matrix run or image bake at a time on this machine (`~/.cache/ravel/matrix.lock`). Runs from
+  other machines can go on at the same time, since each run cleans up only its own.
+- The SSH key and the ssh-agent live in a `mktemp -d` directory (mode 700) that is deleted on exit.
+  No key, token or IP is written to the repo or the report.
+- No firewall, network or IAM changes: the default network's existing SSH and internal rules are enough.
+- Two images GCP doesn't provide are baked by `bake-images.sh`: Arch, from the official Arch cloud
+  image with its SHA-256 checked, and NixOS, built from `scripts/matrix/images` with the same nixpkgs
+  as Ravel. They are labelled `ravel-matrix-image=1`. They are **kept** (about 2.3 GB of image archive, roughly $0.12 a month), because the GPU
+  rerun and any later matrix run need them. `scripts/matrix/bake-images.sh --delete` removes both.
+  A bake's cleanup, like a run's, deletes only its own helper VM and disks.
+
+**Ctrl-C proof** (run `1215-2143-093e`, rows n2 and c3): SIGINT went to the run's process group at
+21:43:47. At that moment the c3 VM was still `STAGING` (its create call was in flight) and the n2 VM
+was waiting for SSH. The run deleted the n2 VM ("deleting VM …-n2-icelake-ubuntu"), swept the c3 VM
+as soon as its create returned, printed "leftovers check: nothing labelled ravel-matrix=1 remains"
+and exited at 21:46:19. `gcloud compute instances list --filter='labels.ravel-matrix=1'` was empty
+afterwards. Every other run since (dev runs, the A/B runs and the full pass) ended with the same
+leftovers line.
+
+## The covering set (why these rows)
+
+Erik approved CPUs, NVIDIA GPUs and desktops/distros (no ARM). Each distro, desktop and GPU appears
+at least once. Each row pairs one of them with one CPU, so that seven VMs cover everything instead
+of the full cross product.
+
+| Row | CPU | GPU | Distro | Desktops | Why this pairing |
+| --- | --- | --- | --- | --- | --- |
+| `n2-icelake-ubuntu` | Intel Ice Lake (N2), AVX-512 | none | Ubuntu 24.04 LTS | Weston, Sway, KDE, GNOME | The most common distro on an AVX-512 Intel, with all four desktops Ubuntu packages (it has no Hyprland). |
+| `c3-sapphire-fedora` | Intel Sapphire Rapids (C3), AVX-512 + AMX | none | Fedora 45 | Weston, Sway, KDE, GNOME, (Hyprland) | The newest Intel CPU, with Fedora's newest KWin and Mutter. Fedora 45 doesn't package Hyprland (SKIP). |
+| `n2d-zen2-arch` | AMD Zen 2 (N2D Rome) | none (vkms for Hyprland) | Arch | Weston, Sway, KDE, GNOME, Hyprland | AMD, the rolling distro, and the only place every desktop is packaged, including Hyprland. |
+| `e2-lowend-nixos` | E2, 2 vCPU, 4 GB | none | NixOS | Weston, Sway | Stands in for a low-end laptop. NixOS is the one distro where the package's GL path is native. |
+| `t4-nixos` | N1 (Skylake-era) | NVIDIA T4 | NixOS | Hyprland, Weston, Sway | Hyprland on a real GPU, and the NVIDIA open kernel module on NixOS. |
+| `l4-ubuntu` | G2 (Cascade Lake) | NVIDIA L4 | Ubuntu 24.04 | GNOME, KDE, Weston | The newest NVIDIA GPU, with the big two desktops on a GPU. |
+| `p4-ubuntu` | N1 | NVIDIA P4 | Ubuntu 24.04 | Weston, Sway | Pascal, the oldest generation GCP still offers. |
+| `v100-ubuntu2204` | N1 | NVIDIA V100 | Ubuntu 22.04 | Weston, GNOME | Volta, and the older Ubuntu LTS (older Mesa and Mutter). |
+| `p100` | | NVIDIA P100 | | | Always SKIP: GCP no longer offers the P100 in any zone. |
+
+AMD Zen 3 is covered by `scripts/cloud-test.sh` itself, because `runic-builder` is an AMD EPYC
+7B13 (Milan, Zen 3). The full pass on this branch passed there (see
+[Other checks](#other-checks)). Cascade Lake is the L4 row's host CPU (G2).
+
+Why some desktops need help to run headless:
+
+- **Hyprland** won't start without a KMS device. Its backend (Aquamarine) gets its buffer allocator
+  from a DRM device, even for headless outputs. On a GPU-less VM the matrix loads `vkms`, the kernel's
+  virtual display, and runs `seatd` so the test user can open it. It does this only while Hyprland
+  runs: wlroots (Sway) picks up any DRM device it finds, vkms or vgem, then fails to allocate buffers
+  on it ("gbm_bo_create failed: Permission denied"), and Ravel's render check times out. Two earlier
+  runs failed Sway's render check on Arch for this reason. That was a matrix fault, not Ravel's, and
+  it's why the GPU-less rows have no DRM device at all, like a real machine without a GPU.
+- With the vgem render node loaded, KWin 6.8 behaves differently (bug 5 below).
+- Non-NixOS distros have no `/run/opengl-driver`, which is where the Nix-built shell looks for its GL
+  driver (bug 1). After the "as shipped" smoke test, the matrix links Mesa from Ravel's own nixpkgs
+  there (`remote/link-gl-drivers.sh`, plus the host's NVIDIA libraries on GPU rows) so the rest of the
+  desktop checks can run. Running with `--no-gl-shim` turns this off.
+
+## Results
+
+### Combined table
+
+Rows are machines, columns are gate groups. "host and test setup" shows swap/zram (needed by
+`--verify-lifecycle` 4b) and the fixtures check from bug 2. Each desktop cell shows the worst of
+that desktop's 10 checks, plus the GPU path the shell picked.
+
+| Machine | CPU | Distro | GPU | host and test setup | C++ tests | smoke | offscreen --verify-* gates | --verify-resume | Weston | Sway | KDE (KWin) | GNOME (Mutter) | Hyprland | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Intel Ice Lake (N2, AVX-512), Ubuntu 24.04 LTS | Intel Ice Lake (AVX-512), 4 vCPU, 15.6 GB | Ubuntu 24.04.5 LTS | none (Mesa software) | **FAIL** 1/2: ravel-tests closure has its fixtures | PASS 17/17 | PASS 1/1 | PASS 18/18 | PASS 1/1 | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **SKIP(not in covering set)** | $0.02 |
+| Intel Sapphire Rapids (C3, AVX-512 + AMX), Fedora 45 | Intel Sapphire Rapids (AVX-512, AMX), 4 vCPU, 15.6 GB | Fedora Linux 45 (Cloud Edition) | none (Mesa software) | **FAIL** 1/2: ravel-tests closure has its fixtures | **FAIL** 1/17: presentation | PASS 1/1 | **FAIL** 1/18: palette | PASS 1/1 | **CRASH** 2/10: smoke test (as shipped), pixel check (rounded corners); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 5/10: smoke test (as shipped), render check, pixel check (rounded corners), startup cold, …; qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **SKIP(10/10: not packaged for Fedora 45)** | $0.01 |
+| AMD Zen 2 (N2D Rome), Arch Linux | AMD Rome, 4 vCPU, 15.6 GB | Arch Linux | none (Mesa software) | **FAIL** 1/2: ravel-tests closure has its fixtures | PASS 17/17 | PASS 1/1 | **FAIL** 1/18: palette | PASS 1/1 | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 5/10: smoke test (as shipped), render check, pixel check (rounded corners), startup cold, …; qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **CRASH** 1/10: smoke test (as shipped); qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | $0.01 |
+| Low-end laptop stand-in (E2, 2 vCPU, 4 GB), NixOS | AMD Rome, 2 vCPU, 3.8 GB | NixOS 27.05 (Axolotl) | none (Mesa software) | **FAIL** 1/2: ravel-tests closure has its fixtures | PASS 17/17 | PASS 1/1 | PASS 18/18 | PASS 1/1 | **SKIP(1/10: not in this build: rav-55-speed-1 not merged)** qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **SKIP(1/10: not in this build: rav-55-speed-1 not merged)** qt-dmabuf, llvmpipe (LLVM 21.1.8, 256 bits) | **SKIP(not in covering set)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | $0.01 |
+| NVIDIA T4 (Turing) on N1, NixOS | n1-standard-4 | nixos | nvidia-tesla-t4 | **SKIP(GPUs unavailable to this project: its billing account is free tier ("non-TPU accelerators are not available"); upgrading the billing account lifts it)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | **SKIP(row skipped)** | $0.00 |
+| NVIDIA L4 (Ada) on G2, Ubuntu 24.04 LTS | g2-standard-4 | ubuntu | nvidia-l4 (built into G2) | **SKIP(GPUs unavailable to this project: its billing account is free tier ("non-TPU accelerators are not available"); upgrading the billing account lifts it)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(not in covering set)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(not in covering set)** | $0.00 |
+| NVIDIA P4 (Pascal) on N1, Ubuntu 24.04 LTS | n1-standard-4 | ubuntu | nvidia-tesla-p4 | **SKIP(GPUs unavailable to this project: its billing account is free tier ("non-TPU accelerators are not available"); upgrading the billing account lifts it)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | $0.00 |
+| NVIDIA V100 (Volta) on N1, Ubuntu 22.04 LTS | n1-standard-4 | ubuntu | nvidia-tesla-v100 | **SKIP(GPUs unavailable to this project: its billing account is free tier ("non-TPU accelerators are not available"); upgrading the billing account lifts it)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | **SKIP(row skipped)** | **SKIP(not in covering set)** | $0.00 |
+| NVIDIA P100 (Pascal) | n1-standard-4 | ubuntu | nvidia-tesla-p100 | **SKIP(no capacity: GCP no longer offers the P100 in any zone (gcloud compute accelerator-types list has none))** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(row skipped)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | **SKIP(not in covering set)** | $0.00 |
+
+### Every offscreen gate
+
+| Machine | host has swap or zram (lifecycle 4b) | ravel-tests closure has its fixtures | actions | app-icon | auth-read | boosts-vim | browser-discovery | config-writer | credentials | essentials | importer | lifecycle | palette | presentation | reader | tabmodel | update-watcher | url | wonder-icons | --smoke-test | settings | lifecycle | sleep-ui | palette | icons | context-actions | autofill | essentials | clipboard | auth-read | private-session | agent-bridge | ricing-onboarding | popouts | tile-folders | import | reader | space-organizer | resume (tests-on shell) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| n2-icelake-ubuntu | PASS | **FAIL** | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS |
+| c3-sapphire-fedora | PASS | **FAIL** | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | **FAIL** | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | **FAIL** | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS |
+| n2d-zen2-arch | PASS | **FAIL** | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | **FAIL** | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS |
+| e2-lowend-nixos | PASS | **FAIL** | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS |
+
+### Desktops
+
+The first column, "smoke test (as shipped)", is the package exactly as built (bug 1). The other
+columns ran with the GL shim on non-NixOS rows. Startup numbers are medians of 3 runs with a 20-tab
+session, from exec to the first sidebar frame and to the first page on screen. Every row renders
+in software (Mesa llvmpipe), since no GPU row could run.
+
+| Machine · desktop | smoke test (as shipped) | compositor starts | graphics info | smoke test (Wayland) | render check | pixel check (rounded corners) | startup cold | startup warm | GPU-probe cache | compositor stayed up | GPU path the shell picked |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| n2-icelake-ubuntu · Weston | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/weston/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 778 ms, page 922 ms (median of 3) | PASS sidebar 546 ms, page 639 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| n2-icelake-ubuntu · Sway | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/sway/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 769 ms, page 962 ms (median of 3) | PASS sidebar 545 ms, page 685 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| n2-icelake-ubuntu · KDE (KWin) | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/kde/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 1620 ms, page 1794 ms (median of 3) | PASS sidebar 1401 ms, page 1520 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| n2-icelake-ubuntu · GNOME (Mutter) | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/gnome/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 773 ms, page 1058 ms (median of 3) | PASS sidebar 555 ms, page 729 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| c3-sapphire-fedora · Weston | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/weston/smoke-as-shipped.log | PASS | PASS | PASS | PASS | **FAIL** exit 1; log logs/weston/rounded-corners.log | PASS sidebar 742 ms, page 882 ms (median of 3) | PASS sidebar 540 ms, page 602 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| c3-sapphire-fedora · Sway | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/sway/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 730 ms, page 926 ms (median of 3) | PASS sidebar 533 ms, page 622 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| c3-sapphire-fedora · KDE (KWin) | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/kde/smoke-as-shipped.log | PASS | PASS | PASS | **FAIL** exit 1; log logs/kde/render-check.log | **FAIL** exit 1; log logs/kde/rounded-corners.log | **FAIL** no first page frame in 30 s; log logs/kde/startup-cold.log | **FAIL** no first page frame in 30 s; log logs/kde/startup-warm.log | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| c3-sapphire-fedora · GNOME (Mutter) | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/gnome/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 767 ms, page 1292 ms (median of 3) | PASS sidebar 584 ms, page 928 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| c3-sapphire-fedora · Hyprland | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | **SKIP(not packaged for Fedora 45)** | unknown |
+| n2d-zen2-arch · Weston | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/weston/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 810 ms, page 953 ms (median of 3) | PASS sidebar 572 ms, page 645 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| n2d-zen2-arch · Sway | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/sway/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 806 ms, page 1023 ms (median of 3) | PASS sidebar 570 ms, page 716 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| n2d-zen2-arch · KDE (KWin) | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/kde/smoke-as-shipped.log | PASS | PASS | PASS | **FAIL** exit 1; log logs/kde/render-check.log | **FAIL** exit 1; log logs/kde/rounded-corners.log | **FAIL** no first page frame in 30 s; log logs/kde/startup-cold.log | **FAIL** no first page frame in 30 s; log logs/kde/startup-warm.log | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| n2d-zen2-arch · GNOME (Mutter) | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/gnome/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 796 ms, page 1347 ms (median of 3) | PASS sidebar 587 ms, page 1038 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| n2d-zen2-arch · Hyprland | **CRASH** exit 134 (SIGABRT): Failed to create RHI (backend 2); log logs/hyprland/smoke-as-shipped.log | PASS | PASS | PASS | PASS | PASS | PASS sidebar 1079 ms, page 1780 ms (median of 3) | PASS sidebar 838 ms, page 1343 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| e2-lowend-nixos · Weston | PASS | PASS | PASS | PASS | PASS | PASS | PASS sidebar 1526 ms, page 2118 ms (median of 3) | PASS sidebar 1099 ms, page 1299 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+| e2-lowend-nixos · Sway | PASS | PASS | PASS | PASS | PASS | PASS | PASS sidebar 1503 ms, page 2081 ms (median of 3) | PASS sidebar 1067 ms, page 1523 ms (median of 3) | **SKIP(not in this build: rav-55-speed-1 not merged)** | PASS | Qt wayland; presentationMode qt-dmabuf; GL llvmpipe (LLVM 21.1.8, 256 bits) (EGL Mesa Project); EGL dma-buf import supported; presentation GPU <none> |
+
+Earlier passes, kept for comparison: `1215-2225-f480` (first full pass of the CPU rows, where Sway
+on Arch failed because of the vkms/vgem harness fault) and `1215-2313-109a` (where Weston on Ubuntu
+died once, bug 8). Both are under `~/.cache/ravel/matrix-runs/`.
+
+## Bugs found
+
+The NullBee `report_bug` tool isn't available in this worker's session, so these are listed here
+and in the hand-off for Bird to file (project `ravel`, feature `RAV-58`).
+
+1. **The Nix package aborts at startup on every non-NixOS desktop (high).** On Ubuntu 24.04,
+   Fedora 45 and Arch, under every compositor tried (Weston, Sway, KWin, Mutter, Hyprland),
+   `ravel-shell --smoke-test` from the package dies with SIGABRT before showing anything. Qt prints
+   `Failed to create RHI (backend 2)` (the backtrace ends in
+   `QSGRenderLoop::handleContextCreationFailure` → `qFatal`). The reason: the Nix-built shell finds
+   its GL driver only in `/run/opengl-driver`, which exists on NixOS alone, so it gets no OpenGL
+   context. It should fall back to software rendering, or at least say what's missing, instead of
+   aborting. `--print-graphics-info` in the same state reports "failed to create temporary
+   OpenGL/EGL probe context" and still says `presentationMode wayland-dmabuf`. Once Mesa from Ravel's
+   nixpkgs is linked into `/run/opengl-driver` (what the matrix does after the as-shipped check),
+   every desktop starts. Anyone installing the flake package on a non-NixOS distro hits this today.
+   It's the "smoke test (as shipped)" column.
+2. **ravel-tests can't run on any machine except the one that built it (medium, test packaging).**
+   Some tests find their fixture files through a source path stored as `QStringLiteral`, which is
+   UTF-16 in the binary. Nix's reference scanner only sees ASCII store paths, so that source tree
+   (`…-source`, the shell's test data) is not part of the `ravel-tests` closure. Copied to another
+   machine, `ravel-config-writer-tests` (44 checks), `ravel-presentation-tests` (25),
+   `ravel-tabmodel-tests` (23) and `ravel-wonder-icons-tests` (2) fail. `scripts/cloud-test.sh`
+   can't see this, because it builds and tests on the same machine. The matrix finds such paths
+   (`lib/utf16-store-refs.py`), ships them as well, and reports the gap as the
+   "ravel-tests closure has its fixtures" FAIL in "host and test setup". The real C++ test results
+   are then the ones in the table.
+3. **A lifecycle test fails whenever a timestamp contains "312" (low, flaky test).**
+   `ravel-lifecycle-tests` › `testSandboxedSpaceSavesNoResumePoint` checks
+   `!bytes.contains("312")` against the whole saved-session JSON, so it fails whenever any timestamp
+   in that JSON happens to contain the digits 312. Seen once on the Fedora/C3 row (epoch ≈
+   1797399312). It passed 30 of 30 runs on rerun.
+4. **A presentation test is flaky on 4-vCPU machines (low, timing).**
+   `ravel-presentation-tests` › "RAV-47 §6.2 #4: qt-dmabuf organizer steady-state keeps
+   overlayCovered=false; wayland-dmabuf picker toggles overlayCovered cleanly" failed in 3 of the 9
+   offscreen passes on matrix VMs (twice on C3/Fedora, once on N2D/Arch). It hasn't failed on the
+   builder. The check switches the presentation mode and opens or closes the Space picker, then
+   asserts after a single `processEvents()`, so a slower machine can still see the old state.
+5. **Under KWin 6.8 with no DRM device, the page never appears (medium).** In a KWin 6.8.4
+   session (headless `--virtual`) on a machine with no GPU and no DRM device at all, the shell starts
+   and draws the sidebar, and the page loads. But the page never reaches the screen: startup reports
+   no "first page on screen" in 30 s, and `--render-check` times out with `pageLoaded=true,
+   sceneGraphRendered=false`, meaning the window stopped rendering frames. This happens every time on
+   Fedora 45 and on Arch. An A/B test on the same Arch image (run `1215-2244-d27e`) shows the
+   device is what matters: with the vgem render node loaded it passes, without it it fails. KWin 5.27 (Ubuntu 24.04), Mutter, Sway
+   and Weston are fine in the same no-device setup. Real users get this setup in VMs without
+   3D acceleration. KWin's own log (kept as `logs/kde/compositor.log`) says "Attempting to load the
+   OpenGL scene" → "Found no render device!" at start, then keeps running, and the "compositor
+   stayed up" check passes. So KWin composites without GL in this setup, and something in that path
+   never lets Ravel's page frames through. The cause could be on KWin's side, but Ravel draws its
+   own sidebar fine there, so it should be able to show the page too.
+6. **`--verify-palette` (an AGENTS.md gate) fails on 4-vCPU machines (medium: a gate that depends on
+   machine size).** Check `3.socket-latency-and-exec` requires the Palette socket's p95 latency
+   under 10 ms. On the 4-vCPU matrix VMs it measured 12.6–15.8 ms (median 0.4–1.4 ms) and failed in
+   5 of their 9 offscreen passes, across all three CPUs (the 2-vCPU E2 passed its one pass). On the 16-vCPU builder it passes. One slow
+   request in twenty is enough to fail it. Either the limit or the way it is measured (p95 of a short
+   burst, with the event loop polled every 5 ms) needs loosening for ordinary laptops.
+7. **The render check sometimes captures a blank page frame (low, probably a race in the check).**
+   On Fedora 45 + Weston 15, `--render-check` failed with `hasVariance=false, corner=#1c1c1e` (the
+   page frame was all one colour) in 2 of 3 passes: once in the render check, once in the pixel
+   check, never both in one pass. The same page renders correctly in the other step and at startup,
+   so the check probably takes the first frame after "loaded" before the content is painted.
+8. **Weston 13 died once under the render check (unknown cause; not proven to be Ravel's).** On
+   Ubuntu 24.04, Weston 13.0.0 exited without a word in its log while `--render-check` ran (1 of 3
+   passes), so every later check on that desktop failed with "Connection refused". The matrix now
+   detects this: the check during which the compositor died keeps its result, later checks are
+   SKIP(compositor exited during …), and "compositor stayed up" FAILs with the exit status and the
+   kernel log tail. If a client can crash Weston, that's Weston's bug. It's still worth a look,
+   since it happened while Ravel was the only client.
+
+## What was skipped, and why
+
+- **All four GPU rows (T4, L4, P4, V100): SKIP, because the billing account is free tier.** GCP
+  refuses to create any VM with a GPU on this project ("non-TPU accelerators are not available"
+  while the billing account is in the free tier). The matrix recognises that refusal and records the
+  row as SKIP with the reason instead of trying every zone. Erik will decide about upgrading the
+  billing account. Afterwards, the GPU rows run on their own with:
+
+  ```sh
+  scripts/matrix/run.sh --rows t4-nixos,l4-ubuntu,p4-ubuntu,v100-ubuntu2204 --parallel 3
+  ```
+
+  The estimate for that is **$3.32** (1.25 h per row at Spot prices; the real rows here took about
+  10 minutes each, so the real cost should be well under $1). The NVIDIA side (host libraries linked
+  next to Mesa, `nvidia-drm` modesetting, Hyprland on the GPU's KMS device through seatd) is written
+  but has never run on a GPU. Expect some fixing on the first GPU run.
+- **P100: SKIP.** GCP no longer offers the P100 in any zone (`gcloud compute accelerator-types list`
+  has none), so it's in the matrix only as a SKIP row. K80 was left out as agreed.
+- **Hyprland on Fedora 45 and Ubuntu: SKIP / not in the set.** Neither distro packages Hyprland
+  (Fedora 45's repositories and Ubuntu 24.04's have no `hyprland`). It runs on Arch (with vkms) and
+  is in the T4/NixOS row for the GPU case.
+- **GPU-probe cache: SKIP everywhere.** rav-55-speed-1 (the GPU-probe cache, `gpu.json`) isn't
+  merged into `main`, so this build has no cache to check. The check is written: two
+  `--print-graphics-info` runs in one profile, and the second must say its presentation GPU came
+  from the cache. It turns itself on once a build mentions the cache.
+- **AMD Zen 3 and Intel Cascade Lake have no CPU row of their own.** Zen 3 is the builder's CPU
+  (`scripts/cloud-test.sh` passes there), and Cascade Lake is the G2 (L4) host, which is skipped with
+  the GPU rows.
+
+## Cost
+
+| What | Estimate | Actual |
+| --- | --- | --- |
+| Final pass, all 9 rows (5 skipped before creating anything) | $3.74 (1.25 h per row) | **$0.05** (4 VMs, 7–9.5 min each) |
+| Everything for RAV-58: 37 row runs (development, Ctrl-C proof, A/B tests, three passes) | — | $0.22 |
+| Image bakes (3 helper VMs, about 10 min each) and one NixOS debug VM | — | about $0.05 |
+| Image storage (Arch 0.5 GB + NixOS 1.8 GB archive), kept | — | about $0.12 a month |
+| **Total spent** | | **about $0.27** |
+
+VM cost is Spot price × seconds the VM existed (`rows/<row>/meta.env`: `VM_SECONDS`, `USD`), with
+2026-12-15 Cloud Billing catalog prices (Americas) in `matrix.toml`, plus disk at $0.10/GB-month.
+The builder's time isn't included. It's the shared, already-running `runic-builder`; this task
+built only the NixOS image (three times) and Mesa there, through the shared lock, and reused the
+existing Ravel build. A rough figure for the GPU rows: estimated $3.32 for all four. At the roughly
+10 minutes per row seen here, they'd cost under $0.60.
+
+## Other checks
+
+- **`scripts/cloud-test.sh` still passes on this branch.** Commit `d00738b`, 41 of 41 steps
+  PASS, 0 failed, 0 skipped, on `runic-builder` (AMD EPYC 7B13, Zen 3, no AVX-512). The only change
+  cloud-test sees is that its steps now live in `scripts/lib/test-steps.sh`, which the matrix shares.
+  Its table is the same, except that a step killed by a signal now reads CRASH. Nothing it uses
+  changed after `d00738b`.
+- **shellcheck** (`-S warning`) is clean on every script in `scripts/matrix/`,
+  `scripts/lib/test-steps.sh` and `scripts/cloud-test.sh`.
+- **Matrix faults found and fixed along the way** (none of these are Ravel bugs): Sway failing on a
+  vkms or vgem card; Hyprland needing a KMS device and a seat; Hyprland's IPC socket path being too
+  long; the NixOS image refusing SSH because OS Login's PAM module denies non-OS-Login users; KWin
+  logging to the journal instead of its log file; the project's 32-vCPU quota (shared with other
+  VMs) being mistaken for "no capacity" (the run now waits for room); and the report repeating a
+  skipped row's reason in every cell.
+
+## Fixes from the review of 01c5eef
+
+The independent review found the cloud safety sound and asked for four fixes. Each is proven:
+
+1. **`bake-images.sh --delete` deleted nothing but exited 0.** It passed the whole tab-separated
+   `gcloud` line as the image name. Now it reads the name, family and date separately, deletes only
+   the families asked for, and exits 1 if any delete fails. Proof: a throwaway image
+   `ravel-matrix-throwaway-proof` (family `ravel-matrix-throwaway`, from a 10 GB disk, both deleted
+   since). With a stub `gcloud` whose delete fails, `--delete throwaway` printed "could not delete
+   image …" and exited 1. For real, it deleted the image and exited 0. `--list` then showed only the
+   Arch and NixOS images, untouched.
+2. **The fixtures check showed PASS when its scan failed.** The scan script now exits 1 on a
+   missing tests build or a failing `nix-store -qR`, and `run.sh` checks its status. A failed scan
+   makes "ravel-tests closure has its fixtures" SKIP(could not scan the tests build) and the report
+   header says so. Proof: run `1216-0054-55b3` (row e2-lowend-nixos) with `RAVEL_MATRIX_FAULT=scan`,
+   a test hook that points the scan at a path that doesn't exist. The cell read SKIP(could not scan
+   the tests build), and the four C++ tests that need the fixtures FAILed, as expected without them.
+3. **A row whose test script died part-way showed PASS k/k.** `run.sh` now records the script's
+   exit status (`ROW_RC` in `meta.env`), and the report treats a non-zero status, or a `row.log`
+   with no end line, as described in [How to run it](#how-to-run-it). Proof: in the same run, the
+   test script was killed with TERM during the C++ tests (`ROW_RC=143`). The report shows
+   ERROR(test script exited 143 part-way) in "host and test setup", 15 PASS and 4 FAIL for the steps
+   that ran, and SKIP(not run: test script exited 143 part-way) for the 19 offscreen steps and every
+   desktop check it never reached. No cell claims PASS for a step that didn't run, and the run
+   printed "some rows did not pass", the exit-1 path. Its VM cost $0.001 and was deleted; the
+   leftovers check said "nothing of run 1216-0054-55b3 remains" and "nothing labelled
+   ravel-matrix=1 remains".
+4. **report.md never marked the GL driver workaround.** It now does, in the header and in every
+   desktop cell that used it. Rebuilt from the kept `final-8f368d3` results: 18 cells marked,
+   none on the NixOS rows (which have a native GL driver), and the result columns otherwise
+   unchanged.
+
+Also done from the review's list: the cleanup sweep stops after 10 minutes; a run cleans up only
+its own VMs and disks (only `--clean` sweeps all); the leftovers check also finds unlabelled boot
+disks by name; `--max-usd` checks the 2 h worst case, and the estimate counts IPv4 addresses;
+a setup failure shows as ERROR, not SKIP; `run.sh` exits 1 when a row didn't pass; costs show 3
+decimals; each invocation is appended to `invocations.log` instead of overwriting `run.env`'s
+history; `GL_DRIVERS=linked by the matrix` is written only when linking worked; the doc counts and
+the SIGINT note above.
+
+The re-check of d94132c found one new bug from fix 3: the trailing newline of
+`expected-offscreen.txt` became an empty step, so every row got a blank SKIP(not run) column and
+"host and test setup" counted one step too many (the proof above first said 20 offscreen steps; it
+is 19). Blank lines are now ignored. Proof: re-rendering the killed-row run gives 19 SKIP(not run)
+cells, no blank column and setup "1/3"; a normal e2-lowend-nixos run (`1216-0107-e4fa`, $0.004)
+gives setup "1/2" (the fixtures FAIL of bug 2), no blank column and no "not run" cell anywhere, and
+its leftovers check said "nothing of run 1216-0107-e4fa remains". That run's presentation test also
+failed once on the 2-vCPU machine (bug 4, the first time below 4 vCPUs). Also from the re-check:
+`bake-images.sh --delete` now says "no image in family ravel-matrix-NAME" for a family with no
+image and exits 1 if listing the images fails, and a bake's run id has a random part like a run's.
+
+Not done:
+
+- Checking the Arch image's `.sig` (today its SHA-256 comes from the same mirror, which proves the
+  download is intact but not where it came from).
+- Creating the bake helper VM through `gce_create` instead of repeating its Spot, label and
+  metadata flags.
+- Renaming the branch to carry `rav-58`: a fix builder is building on `rav-55-hw-matrix`, so it
+  keeps its name. The commits carry RAV-58.

@@ -1,0 +1,90 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "duplicates-and-names.toml",
+      "ok": true,
+      "rules": 3,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "duplicates-and-names.toml",
+      "line": 5,
+      "message": "\"sleep\" is set twice in rule \"Twice\"; the first one (line 4) is used.",
+      "severity": "warning"
+    },
+    {
+      "file": "duplicates-and-names.toml",
+      "line": 6,
+      "message": "\"host\" is set twice in rule \"Twice\"; the first one (line 3) is used.",
+      "severity": "warning"
+    },
+    {
+      "file": "duplicates-and-names.toml",
+      "line": 9,
+      "message": "name must be plain text in quotes; ignored.",
+      "severity": "warning"
+    },
+    {
+      "file": "duplicates-and-names.toml",
+      "line": 14,
+      "message": "name must be plain text in quotes; ignored.",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "duplicates-and-names.toml",
+      "index": 1,
+      "label": "Twice",
+      "later": [],
+      "line": 1,
+      "match": {
+        "host": [
+          "a.example"
+        ]
+      },
+      "name": "Twice",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "duplicates-and-names.toml",
+      "index": 2,
+      "label": "Rule 2",
+      "later": [],
+      "line": 8,
+      "match": {
+        "host": [
+          "c.example"
+        ]
+      },
+      "name": null,
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "duplicates-and-names.toml",
+      "index": 3,
+      "label": "Rule 3",
+      "later": [],
+      "line": 13,
+      "match": {
+        "host": [
+          "d.example"
+        ]
+      },
+      "name": null,
+      "never_applies": []
+    }
+  ]
+}

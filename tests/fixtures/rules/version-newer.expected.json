@@ -1,0 +1,50 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "version-newer.toml",
+      "ok": true,
+      "rules": 1,
+      "version": 2
+    }
+  ],
+  "problems": [
+    {
+      "file": "version-newer.toml",
+      "line": 1,
+      "message": "this file says version 2; this Ravel knows version 1. Unknown parts are skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "version-newer.toml",
+      "line": 2,
+      "message": "\"version\" is set twice; the first one (line 1) is used.",
+      "severity": "warning"
+    },
+    {
+      "file": "version-newer.toml",
+      "line": 7,
+      "message": "unknown key \"future_key\" in rule 1, skipped.",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "version-newer.toml",
+      "index": 1,
+      "label": "Rule 1",
+      "later": [],
+      "line": 4,
+      "match": {
+        "host": [
+          "example.com"
+        ]
+      },
+      "name": null,
+      "never_applies": []
+    }
+  ]
+}

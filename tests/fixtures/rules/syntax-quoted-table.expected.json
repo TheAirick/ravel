@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 3,
+        "line": 1,
+        "message": "quoted or dotted table names aren't supported in rules.toml"
+      },
+      "file": "syntax-quoted-table.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

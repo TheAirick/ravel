@@ -1,0 +1,6 @@
+[[rule]]
+host = [
+  "a.example", # escape [31m in a list
+  "b.example",
+]
+sleep = "doze"

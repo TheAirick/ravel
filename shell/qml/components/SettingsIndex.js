@@ -31,6 +31,8 @@ var pages = [
     { slug: "shortcuts", title: "Shortcuts", glyph: "keyboard-shortcuts", group: "advanced" },
     { slug: "automation", title: "Automation", glyph: "sparkle", group: "advanced",
       intro: "Choose whether local scripts and assistants can read pages from specific Spaces. Off unless you turn it on." },
+    { slug: "rules", title: "Rules", glyph: "file-code", group: "advanced", isNew: true,
+      intro: "Site rules live in one file you edit yourself. Ravel reloads it every time you save." },
     { slug: "about", title: "About", glyph: "info", group: "ravel" }
 ]
 
@@ -219,6 +221,9 @@ var entries = [
     { id: "motion_mode", page: "appearance", card: "Motion", title: "Motion",
       desc: "Turn animations down.", keywords: ["animation", "reduced motion", "accessibility"],
       key: "motion.mode", kind: "segmented" },
+    { id: "motion_bounce", page: "appearance", card: "Motion", title: "Bounce",
+      desc: "How much things spring as they settle.", keywords: ["spring", "overshoot", "wobble", "playful", "animation"],
+      key: "motion.bounce", kind: "segmented" },
 
     // Tabs
     { id: "tabs_essential_glow", page: "tabs", card: "Essentials", title: "Essential tab glow",
@@ -358,6 +363,17 @@ var entries = [
     { id: "automation_space_enabled", page: "automation", card: "Local Access", title: "Dedicated Automation Space",
       desc: "A separate background Space for scripts and assistants.", keywords: ["agent", "sandbox"],
       key: "automation.space_enabled", kind: "toggle" },
+
+    // Rules (RAV-48 step 5): read-only views of rules.toml
+    { id: "rules_files", page: "rules", card: "Files", title: "Rules file",
+      desc: "Open rules.toml in your editor, or create it from commented examples.", keywords: ["rules.toml", "site rules", "per-site", "sleep", "editor"],
+      key: "", kind: "block" },
+    { id: "rules_list", page: "rules", card: "Rules", title: "Your rules",
+      desc: "Every rule, top to bottom. The first match wins.", keywords: ["site rules", "per-site", "sleep", "doze", "freeze", "unload"],
+      key: "", kind: "block" },
+    { id: "rules_test", page: "rules", card: "Test a link", title: "Test a link",
+      desc: "See which rule decides a link.", keywords: ["site rules", "url", "match"],
+      key: "", kind: "block" },
 
     // About
     { id: "about_update", page: "about", card: "Ravel", title: "Updates",
@@ -711,6 +727,7 @@ function valueText(entry, cfg) {
     case "window_radius": return String(cfg.windowRadius) + " px"
     case "window_controls": return labelFor(cfg.windowControls, [])
     case "motion_mode": return labelFor(cfg.motionMode, [])
+    case "motion_bounce": return labelFor(cfg.motionBounce, [])
     case "tabs_essential_glow": return labelFor(cfg.essentialGlow, ["favicon", "Site colors", "workspace", "Space accent", "os-theme", "Desktop accent", "none", "None"])
     case "tabs_link_open_position": return labelFor(cfg.linkOpenPosition, ["below-active", "Below active tab", "bottom", "Bottom", "top", "Top"])
     case "tabs_inherit_folder": return onOff(cfg.inheritFolder)

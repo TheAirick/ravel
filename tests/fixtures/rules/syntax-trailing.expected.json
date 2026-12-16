@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 20,
+        "line": 2,
+        "message": "expected the end of the line after the value"
+      },
+      "file": "syntax-trailing.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

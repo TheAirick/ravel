@@ -1,0 +1,6 @@
+# U+FEFF after the start of the file is an ordinary character, as in TOML.
+[[rule]]
+name = "\uFEFFHidden mark"
+host = "feff.example"
+space = '﻿Work'
+sleep = "\uFEFFdoze"

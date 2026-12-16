@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 8,
+        "line": 2,
+        "message": "multi-line text (\"\"\") isn't supported in rules.toml"
+      },
+      "file": "unsupported-multiline-string.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

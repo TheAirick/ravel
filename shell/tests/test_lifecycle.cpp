@@ -1479,6 +1479,103 @@ void testSleepLevelsOnSimulatedClock()
     expect(tabs.isTabUnloaded(awake), QStringLiteral("the next sweep applies the stricter level"));
 }
 
+// RAV-48 step 5: a rules-file level sits between the tab's own level and its folder's. A looser
+// rule wakes a sleeping tab when the rules change; a stricter one never unloads a tab at once.
+void testRuleLevelsFromTheRulesFile()
+{
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "psi_discard = true\n"));
+    auto& tabs = fx.tabs;
+    int const active = tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const chat = tabs.createTab(QStringLiteral("https://chat.example"), false);
+    QString const folder = tabs.createGroup(QStringLiteral("Reading"), false);
+    expect(tabs.setGroupSleepLevel(folder, QStringLiteral("freeze")), QStringLiteral("rules: set a folder to Freeze"));
+    int const inFolder = tabs.createTabInGroup(folder, QStringLiteral("https://chat.example/room"), false);
+    tabs.activateTab(active);
+    fx.mgr.setDiscardSignalsForTesting([](int, DiscardReason) -> quint32 { return quint32(DiscardBlocker::None); }, [](int) { return true; });
+    fx.mgr.freezer().associateTabWithPid(active, 81001);
+    fx.mgr.freezer().associateTabWithPid(chat, 81002);
+    fx.mgr.freezer().associateTabWithPid(inFolder, 81003);
+    qint64 const t0 = fx.now;
+    tabs.setTabLastActivatedMsForTesting(chat, t0);
+    tabs.setTabLastActivatedMsForTesting(inFolder, t0);
+    auto state = [&](int t) { return tabs.tabLifecycleState(t); };
+    auto sweepAt = [&](qint64 offset) {
+        fx.now = t0 + offset;
+        fx.mgr.runLifecycleSweepNow(fx.now);
+    };
+
+    sweepAt(3 * kMin);
+    expect(state(chat) == QStringLiteral("frozen") && state(inFolder) == QStringLiteral("frozen"),
+        QStringLiteral("rules: both tabs freeze before any rule exists"));
+
+    // A rule says "always awake" for chat.example (the provider stands in for RulesManager).
+    Ravel::SleepSetting ruleLevel = Ravel::SleepSetting::of(Ravel::SleepLevel::AlwaysAwake);
+    fx.mgr.setSleepRuleProvider([&](int tabId) -> Ravel::SleepSetting {
+        auto const* tab = tabs.tabById(tabId);
+        if (tab && tab->url.startsWith(QStringLiteral("https://chat.example")))
+            return ruleLevel;
+        return {};
+    });
+    fx.mgr.rulesChanged();
+    expect(state(chat) == QStringLiteral("awake") && !fx.frozenPids.contains(81002),
+        QStringLiteral("rules: a looser rule wakes a frozen tab as soon as the rules change"));
+    expect(fx.mgr.tabSleepSource(chat) == QStringLiteral("rule"), QStringLiteral("rules: the level comes from the rule"));
+    expect(fx.mgr.tabSleepSource(inFolder) == QStringLiteral("rule") && state(inFolder) == QStringLiteral("awake"),
+        QStringLiteral("rules: a rule beats the tab's folder"));
+
+    // The Sleep menus, the hover meter and Settings → Performance show the rule (tabSleepInfo).
+    QString const ruleLabel = QStringLiteral("rule \"Chat\" (rules.toml:3)");
+    fx.mgr.setSleepRuleLabelProvider([&](int tabId) {
+        auto const* tab = tabs.tabById(tabId);
+        return tab && tab->url.startsWith(QStringLiteral("https://chat.example")) ? ruleLabel : QString();
+    });
+    QVariantMap const chatInfo = fx.mgr.tabSleepInfo(chat);
+    expect(chatInfo.value(QStringLiteral("level")).toString() == QStringLiteral("always-awake")
+            && chatInfo.value(QStringLiteral("source")).toString() == QStringLiteral("rule")
+            && chatInfo.value(QStringLiteral("sourceLabel")).toString() == ruleLabel
+            && chatInfo.value(QStringLiteral("defaultSourceLabel")).toString() == ruleLabel,
+        QStringLiteral("rules: tabSleepInfo shows the rule's level and names it: %1 / %2")
+            .arg(chatInfo.value(QStringLiteral("level")).toString(), chatInfo.value(QStringLiteral("sourceLabel")).toString()));
+    expect(chatInfo.value(QStringLiteral("nextStep")).toString() == QStringLiteral("Never sleeps"),
+        QStringLiteral("rules: the hover meter follows the rule (%1)").arg(chatInfo.value(QStringLiteral("nextStep")).toString()));
+    bool perfRowShowsRule = false;
+    for (QVariant const& v : fx.mgr.performanceRows()) {
+        QVariantMap const row = v.toMap();
+        if (row.value(QStringLiteral("tabId")).toInt() == chat)
+            perfRowShowsRule = row.value(QStringLiteral("short")).toString() == QStringLiteral("Always awake")
+                && row.value(QStringLiteral("sourceLabel")).toString() == ruleLabel;
+    }
+    expect(perfRowShowsRule, QStringLiteral("rules: the Performance table shows the rule's level and name"));
+
+    // The tab's own level beats the rule.
+    expect(tabs.setTabSleepLevel(inFolder, QStringLiteral("freeze")), QStringLiteral("rules: set the folder tab's own level"));
+    expect(fx.mgr.tabSleepSource(inFolder) == QStringLiteral("tab"), QStringLiteral("rules: the tab's own level beats a rule"));
+    QVariantMap const ownInfo = fx.mgr.tabSleepInfo(inFolder);
+    expect(ownInfo.value(QStringLiteral("sourceLabel")).toString() == QStringLiteral("this tab")
+            && ownInfo.value(QStringLiteral("defaultLevel")).toString() == QStringLiteral("always-awake")
+            && ownInfo.value(QStringLiteral("defaultSourceLabel")).toString() == ruleLabel,
+        QStringLiteral("rules: \"Use default\" names the rule a tab with its own level would fall back to (%1)")
+            .arg(ownInfo.value(QStringLiteral("defaultSourceLabel")).toString()));
+
+    // A stricter rule waits for the timers.
+    ruleLevel = Ravel::SleepSetting::of(Ravel::SleepLevel::Unload, 1 * kMin);
+    fx.mgr.rulesChanged();
+    expect(!tabs.isTabUnloaded(chat), QStringLiteral("rules: a stricter rule never unloads a tab at once"));
+    expect(fx.mgr.tabUnloadAfterMs(chat) == 1 * kMin, QStringLiteral("rules: the rule's unload_after is used"));
+    sweepAt(10 * kMin);
+    expect(tabs.isTabUnloaded(chat), QStringLiteral("rules: the next sweep applies the stricter rule"));
+
+    // No rule: back to the defaults.
+    fx.mgr.setSleepRuleProvider({});
+    fx.mgr.setSleepRuleLabelProvider({});
+    fx.mgr.rulesChanged();
+    expect(fx.mgr.tabSleepSource(active) == QStringLiteral("today"), QStringLiteral("rules: without rules the defaults apply"));
+}
+
 void testLegacyDiscardAfterStillApplies()
 {
     LifecycleFixture fx(QStringLiteral(
@@ -2818,6 +2915,7 @@ int main(int argc, char** argv)
     testEarlyPlacementAndRehoming();
     testSleepPolicyResolverTable();
     testSleepLevelsOnSimulatedClock();
+    testRuleLevelsFromTheRulesFile();
     testLegacyDiscardAfterStillApplies();
     testConfigSleepTablesAndMigration();
     testFrozenTabsCompressAfterAMinute();
