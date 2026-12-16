@@ -567,6 +567,11 @@ class Assemble(unittest.TestCase):
         f = self.full(**{"queue.tsv": "0001-a.patch\tconflict\tnone\tpending\tnot tested\t\n"})
         self.assertEqual(f["verdict"], "infra-error")
 
+    def test_patch_left_out_and_never_decided(self):
+        f = self.full(**{"queue-check.tsv": "0001-a.patch\tapplies\t\n0002-b.patch\tconflict\tx\n"})
+        self.assertEqual(f["verdict"], "infra-error")
+        self.assertIn("0002-b.patch (conflict, never tested)", f["reason"])
+
     def test_off_main_and_main_moved(self):
         f = self.full(**{"meta.env": "smoke_base_fresh=1\noff_main=1\nbase_sha=%s\nmain_ref_name=main\n" % ("d" * 40)})
         self.assertEqual(f["verdict"], "incomplete")

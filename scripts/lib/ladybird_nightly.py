@@ -598,7 +598,8 @@ def assemble(run: Path) -> dict:
       test_rc.txt        exit code of cloud-test.sh on the new pin
       smoke_rc.txt       exit code of scripts/ladybird-smoke.sh on the new pin
       tests-new.md, tests-base.md, smoke-new.md, smoke-base.md   results tables
-      queue.tsv          name, state, test (pass/fail/none), decision, why, upstream
+      queue-check.tsv    name, state, detail: the queue check before the build
+      queue.tsv          name, state, test (pass/fail/error/none), decision, why, upstream
       upstream.log       git log --format='%H%x09%cs%x09%s' old..new
       highlights.txt     engine highlights, one per line
       notes.txt          notes for the report, one per line
@@ -688,6 +689,13 @@ def assemble(run: Path) -> dict:
             failed_kept.append(p[0])
         if p[1] != "applies" and p[3] not in ("drop", "stop"):
             unresolved.append("%s (%s)" % (p[0], p[3] or "no decision"))
+    # Every patch the queue check left out of the build must have a decision, even if the step
+    # that decides never ran.
+    decided = {p["name"] for p in patches}
+    for line in _read(run / "queue-check.tsv").splitlines():
+        p = (line.split("\t") + ["", ""])[:2]
+        if p[0] and p[1] != "applies" and p[0] not in decided:
+            unresolved.append("%s (%s, never tested)" % (p[0], p[1]))
     f["patches"] = patches
     facts["patch_tests_failed"] = failed_kept
     if unresolved:
