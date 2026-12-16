@@ -76,7 +76,9 @@ failed_checks() { # log
 # A timing check is one whose *name* says it measures time (a latency budget): other users' builds
 # on a shared VM can push it over its limit. Only the name counts, never the detail, because many
 # checks print timings in their detail (lifecycle 1.kernel-cgroup-freeze prints cpuTicksDelta320ms).
-TIMING_RE='latency|p95|median|[0-9]ms([^a-z]|$)'
+# `budget ...` is --verify-motion's frame-time budget per scenario (p95 and max frame time; its
+# animation-curve checks are named `curve ...` and are never retried).
+TIMING_RE='latency|p95|median|[0-9]ms([^a-z]|$)|^budget '
 
 # gate_failure_count LOG: how many checks the gate itself says failed ("ravel-shell: verify-x FAILED
 # (N check(s) failed)", or "(N step(s))" for sleep-ui); nothing if it prints no such line.
