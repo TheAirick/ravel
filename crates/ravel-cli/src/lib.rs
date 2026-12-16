@@ -2995,6 +2995,62 @@ mod tests {
     }
 
     #[test]
+    fn palette_refusals_become_the_friendly_launcher_errors() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let sock_path = dir.path().join("palette.sock");
+        let list = |sock: &Path| {
+            run(CliArgs {
+                config: Some(cfg_path.clone()),
+                socket: Some(dir.path().join("no-daemon.sock")),
+                json: false,
+                command: CliCommand::Palette {
+                    command: PaletteCommand::List {
+                        query: String::new(),
+                        kind: "all".to_owned(),
+                        limit: 40,
+                        dmenu: true,
+                        palette_socket: Some(sock.to_path_buf()),
+                    },
+                },
+            })
+        };
+
+        // No socket: Ravel isn't running (exit 3 in main).
+        let err = list(&sock_path).expect_err("nothing listens");
+        assert!(matches!(err, CliError::PaletteNotRunning { .. }), "{err:?}");
+        assert!(err.to_string().contains("Ravel isn't running"));
+
+        // Ravel answers palette_disabled (the switch was turned off while it runs): exit 4.
+        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut writer = BufWriter::new(stream);
+            let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+                .expect("read")
+                .expect("line");
+            let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+            let resp = ResponseEnvelope::error(req.id, ErrorCode::PaletteDisabled, "off");
+            write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write");
+        });
+        let err = list(&sock_path).expect_err("switch is off");
+        assert!(matches!(err, CliError::PaletteDisabled { .. }), "{err:?}");
+        server.join().expect("join");
+
+        // The switch off in config.toml: refused before any socket is tried.
+        fs::write(&cfg_path, "[palette]\nenabled = false\n").expect("write config");
+        let err = list(&sock_path).expect_err("switch is off in config");
+        assert!(matches!(err, CliError::PaletteDisabled { .. }), "{err:?}");
+        assert!(err
+            .to_string()
+            .contains("Let your desktop launcher search Ravel"));
+    }
+
+    #[test]
     fn palette_list_and_exec_work_directly_over_palette_socket() {
         use ravel_ipc::PaletteItemKind;
         use std::os::unix::net::UnixListener;
