@@ -441,9 +441,9 @@ tab memory = Σ over the tab's processes P of  (Private_Clean + Private_Dirty)(P
   non-tab rows on the Performance page, never in a tab's number.
 - Unloaded tabs are 0 MB, because their processes are gone.
 
-**Why not `memory.current` of the tab's cgroup?** Only dozing and frozen tabs have their own scope,
-and a process that hosts pages of two tabs can live in only one cgroup, so it can't be the number for
-every tab. It also includes page cache and kernel memory charged on first touch, so it jumps around
+**Why not `memory.current` of the tab's cgroup?** Scopes belong to renderer processes, not tabs
+(§3.1, "Where a tab's memory is charged"), and a process that hosts pages of two tabs can live in only
+one cgroup, so it can't be the number for every tab. It also includes page cache and kernel memory charged on first touch, so it jumps around
 in ways that don't match what the tab owns. It stays useful as a cross-check: `ravel status
 --verbose` prints it next to the private number for scoped tabs.
 
@@ -484,9 +484,9 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
 
 - **Always awake:** never leaves Awake. Not even PSI touches it.
 - **Doze** (fix #4's tools, used on a running tab):
-  - When the tab has been hidden for `freeze_after`, Ravel moves all of its processes into its own
-    `ravel-tab-<shell>-<tab>.scope` (the fix #2 machinery) **without freezing**, and sets
-    `cpu.weight = 25` (the default is 100). That's a priority, not a cap: the tab still gets all the
+  - When the tab has been hidden for `freeze_after`, Ravel sets `cpu.weight = 25` (the default is
+    100) on the scopes of its renderers (each renderer has its own scope from the moment it starts;
+    see "Where a tab's memory is charged" below), **without freezing** them. That's a priority, not a cap: the tab still gets all the
     CPU it wants when nothing else needs it, so calls and sockets keep working.
   - **Memory squeeze:** 2 minutes after dozing starts, and then every 10 minutes, Ravel writes to the
     scope's `memory.reclaim` half of the scope's anonymous memory. It then watches
@@ -506,23 +506,49 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   still frozen and wasn't woken in the last 5 minutes, write the scope's `memory.current` to
   `memory.reclaim` (fix #4). Frozen tasks don't need to run for this. Expected wake cost: under 5 ms
   to thaw, plus 50–300 ms of page-ins spread over the first seconds for a 100–250 MB tab.
-- **Where a tab's memory is charged (review fix):** cgroup v2 charges a page to the cgroup its process
-  was in when the page was allocated, and never moves the charge when the process moves. So Ravel
-  puts each renderer into its tab's scope as soon as it knows the process, even while the tab is
-  awake (the scope just isn't frozen then). `memory.reclaim` on the scope then reaches the tab's
-  memory; placed only at sleep time, the scope would hold almost nothing and compression would do
-  nothing. (`process_madvise(MADV_PAGEOUT)` works wherever memory is charged, but needs
-  `CAP_SYS_NICE`, so Ravel can't use it.) A process whose tab closes moves to another tab that still
-  uses it. Every `memory.reclaim` write runs on one worker thread, never the GUI thread, and a sweep
-  starts at most one compress or squeeze.
+- **Where a tab's memory is charged (cloud soak fix):** one scope per renderer process, from the
+  moment it starts, never moved. See "What cgroup v2 allows" below for why.
+  - Ladybird tells the shell about every process it starts (`ProcessManager::on_process_added`,
+    public LibWebView API, called right after the spawn). The shell puts each renderer (WebContent)
+    straight into its own transient systemd scope, `ravel-tab-process-<shell>-<n>.scope`, before it
+    loads anything, spare renderers included. All the memory the renderer ever allocates is charged
+    there.
+  - A process is never moved to another scope afterwards. Tabs come and go around it: a renderer
+    shared by two same-site tabs stays in its one scope while either tab sleeps or wakes.
+  - A tab's sleep acts on the scopes of its processes. A scope freezes only when every tab with
+    pages in it is due to freeze; it dozes (`cpu.weight` 25) only when every such tab dozes;
+    `memory.reclaim` for a tab goes to the scopes of its sleeping processes, split by their size.
+  - Each scope carries the tabs it serves (comma-separated tab ids) in the extended attribute
+    `user.ravel.tabs` on its cgroup directory, for tools such as `scripts/soak/`. It is updated as
+    tabs come and go; `?` while unknown.
+  - An empty scope (its process exited) is stopped by the next reconcile pass.
+  - Every `memory.reclaim` write runs on one worker thread, never the GUI thread, and a sweep starts
+    at most one compress or squeeze.
+- **What cgroup v2 allows (and why scopes belong to processes):**
+  - A page is charged to the memory cgroup of the process that first touched it. Moving the process
+    later does not move the charge: cgroup v1 had `memory.move_charge_at_immigrate`, cgroup v2 has
+    no equivalent. Charges stay with the old cgroup until the page is freed.
+  - `memory.reclaim` (Linux 5.19+) and `memory.current` only reach the pages charged to that cgroup
+    (and its children). Pages a process left behind in another cgroup are out of reach.
+  - Swapped-out pages that come back in are charged to the cgroup that owned them when they were
+    swapped out, if it still exists, not to the process's current one.
+  - `cgroup.freeze` freezes whatever processes are in the cgroup now, wherever their memory is
+    charged.
+  - `process_madvise(MADV_PAGEOUT)` works wherever memory is charged, but needs `CAP_SYS_NICE` over
+    the target, so Ravel can't use it.
+  - So the only way to have all of a renderer's memory where freezing and compressing reach it is to
+    put the renderer in its scope before it allocates, and never move it. The old design (one scope
+    per tab, renderers moved in at sleep time or moved between tabs' scopes) left 70-260 MB of a
+    frozen tab's renderer charged elsewhere in the cloud soak: the scope that was frozen and
+    compressed held almost none of it.
 - **Visible guard inputs (review fix):** Ladybird reports nothing when a visible page gains a frame
   after it finished loading, or when the Peek window's page is put in an existing renderer. So the
   process sets of what the user sees (visible tabs, and every web view that isn't a tab: Peek and any
   later one) are collected fresh from upstream right before anything freezes, at every wake, and
   every 1 s while anything is frozen. A process one of them uses is thawed within that poll.
 - **After a crash (review #8):** a tab frozen by a shell that crashed (or was killed) can never be
-  woken again. At start-up Ravel looks in this user's `app.slice` for `ravel-tab-<shell>-<tab>.scope`
-  units whose shell process is gone. It thaws each one first, then stops the unit, so the renderers
+  woken again. At start-up Ravel looks in this user's `app.slice` for `ravel-tab-process-<shell>-<n>.scope`
+  (and the older `ravel-tab-<shell>-<tab>.scope`) units whose shell process is gone. It thaws each one first, then stops the unit, so the renderers
   and helpers left inside exit. **Stopping kills what is inside, so the unit name is never enough
   proof:**
   - Nothing runs at all from a nested PID namespace (`/proc/self/status` `NSpid` with more than one
@@ -545,6 +571,15 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
 - **Unload after X:** behaves like Freeze, then at X hidden (measured from when it was hidden, not from
   when it froze) it asks Ladybird to discard it (§5). If a discard blocker says no, it stays frozen
   and the meter says why. The sweep retries every 15 s.
+  - **"Loading" alone never keeps a due tab loaded (cloud soak fix):** a tab frozen while its page
+    was still loading would otherwise never unload (a frozen page never finishes loading; the soak's
+    1.9 GB Stack Overflow tab stayed frozen for the whole hour). Ravel stops the load, then unloads
+    it, and logs that it did. Any other blocker is logged once each time the reasons change
+    (`tab N is due to unload but stays loaded (...)`).
+  - **Under memory pressure (PSI) the biggest tab goes first:** within each PSI tier (frozen tabs due
+    to unload, then other unload-level tabs, then freeze-level tabs; in each, tabs whose unload lets
+    a renderer exit before the rest), the tab whose renderers hold the most memory (RssAnon + swap)
+    goes first, then the one hidden longest.
 
 ### 3.2 Config keys (`config.toml`)
 
