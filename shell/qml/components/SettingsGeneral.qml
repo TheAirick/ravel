@@ -263,7 +263,10 @@ Column {
         SettingsRow {
             objectName: "settingsRow_palette_enabled"
             title: qsTr("Let your desktop launcher search Ravel")
-            subtitle: qsTr("Open tabs, Spaces and actions show up in your launcher.")
+            // RAV-57 M5: the launcher talks to Ravel over local automation (palette.sock).
+            subtitle: RavelConfig.automationEnabled
+                ? qsTr("Open tabs, Spaces and actions show up in your launcher, except from Sandboxed Spaces and Spaces with agent access off.")
+                : qsTr("Needs local automation (Automation settings). Sandboxed Spaces and Spaces with agent access off never show up.")
             stacked: generalRoot.stacked
             showDivider: true
             clickableRow: true
