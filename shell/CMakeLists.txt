@@ -545,6 +545,8 @@ qt_add_qml_module(ravel-shell
         src/model/PeekGeometryStore.cpp
         src/model/SessionStore.h
         src/model/SessionStore.cpp
+        src/model/OpenFileLimit.h
+        src/model/OpenFileLimit.cpp
         src/model/SidebarListModel.h
         src/model/SidebarListModel.cpp
         src/model/SitePrefsStore.h
@@ -1014,6 +1016,8 @@ add_executable(ravel-presentation-tests
     src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
@@ -1243,6 +1247,8 @@ add_executable(ravel-tabmodel-tests
     src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
@@ -1520,6 +1526,8 @@ add_executable(ravel-lifecycle-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/importer/ImportSafety.h
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
@@ -1711,6 +1719,8 @@ add_executable(ravel-palette-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/importer/ImportSafety.h
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
@@ -1994,6 +2004,8 @@ add_executable(ravel-essentials-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/model/SitePrefsStore.h
     src/model/SitePrefsStore.cpp
     src/importer/ImportSafety.h
@@ -2195,6 +2207,8 @@ add_executable(ravel-boosts-vim-tests
     src/lifecycle/SleepPolicy.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
     src/importer/ImportSafety.h
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h

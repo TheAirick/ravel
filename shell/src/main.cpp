@@ -43,6 +43,7 @@
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SessionStore.h"
+#include "model/OpenFileLimit.h"
 #include "model/SettingsRoutes.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
@@ -119,6 +120,7 @@
 #include <poll.h>
 #include <string_view>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -1136,6 +1138,17 @@ int main(int argc, char* argv[])
 {
     // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
     ::signal(SIGPIPE, SIG_IGN);
+    // RAV-56: raise the soft open-file limit to the hard limit before anything opens files or
+    // starts helpers (they inherit it): under systemd the soft limit is 1024, which ran out at
+    // about 25 tabs. Then hold back a few descriptors for saving the session.
+    {
+        auto const fdLimit = Ravel::OpenFileLimit::raiseSoftToHard();
+        if (fdLimit.changed)
+            std::cerr << "ravel-shell: open file limit raised from " << fdLimit.softBefore << " to " << fdLimit.softAfter << "\n";
+        else if (fdLimit.error != 0)
+            std::cerr << "ravel-shell: could not raise the open file limit (" << std::strerror(fdLimit.error) << "); it stays at " << fdLimit.softAfter << "\n";
+        Ravel::OpenFileLimit::armReserve();
+    }
     apply_standalone_qt_env_fallbacks();
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
@@ -8094,6 +8107,77 @@ int main(int argc, char* argv[])
                 } else {
                     reportStep(QStringLiteral("4e.crashed-shell-scopes-cleaned"), true,
                         QStringLiteral("skipped: no systemd cgroup v2 backend (%1)").arg(lifecycle->freezeBackend()));
+                }
+
+                // ---- Step 4h (RAV-56): open files at 100 tabs ----
+                // Under systemd the soft open-file limit is 1024; the cloud soak ran out at ~25 tabs
+                // and crashed at ~32. The shell raises it to the hard limit at startup. Here 100 tabs
+                // over five sites are opened (each shown once, as a user would), then closed: the
+                // shell's open files per tab are measured, must fit well inside the limit, and must
+                // be given back when the tabs close.
+                {
+                    struct rlimit lim {};
+                    ::getrlimit(RLIMIT_NOFILE, &lim);
+                    quint64 nrOpen = 1048576;
+                    {
+                        QFile f(QStringLiteral("/proc/sys/fs/nr_open"));
+                        if (f.open(QIODevice::ReadOnly))
+                            nrOpen = f.readAll().trimmed().toULongLong();
+                    }
+                    quint64 const soft = Ravel::OpenFileLimit::softLimit();
+                    quint64 const wantSoft = lim.rlim_max == RLIM_INFINITY ? nrOpen : static_cast<quint64>(lim.rlim_max);
+                    bool const limitRaised = soft == 0 || soft >= wantSoft;
+                    QStringList const sites { lifecyclePlainUrl, lifecyclePlainUrlC, lifecyclePlainUrlD, lifecycleSameSiteUrlF, peekPage1Url };
+                    int const fdsBefore = Ravel::OpenFileLimit::openCount();
+                    QList<int> many;
+                    for (int i = 0; i < 100; ++i) {
+                        QString const url = sites.at(i % sites.size()) + QStringLiteral("?tab=%1").arg(i);
+                        many.append(tabMgr->createTab(url, true, -1, true));
+                        pumpMs(60);
+                    }
+                    auto loadedCount = [&]() {
+                        int n = 0;
+                        for (int tid : many) {
+                            auto* v = tabMgr->webViewForTab(tid);
+                            n += (v && v->webContentPid() > 1 && !v->isLoading()) || tabMgr->tabLifecycleState(tid) == QStringLiteral("frozen") ? 1 : 0;
+                        }
+                        return n;
+                    };
+                    pumpUntil([&]() { return loadedCount() == static_cast<int>(many.size()); }, 60000);
+                    int const loaded = loadedCount();
+                    tabMgr->activateTab(tabB);
+                    pumpMs(500);
+                    QSet<qint64> renderers;
+                    for (int tid : many) {
+                        for (qint64 pid : lifecycle->tabProcessIds(tid))
+                            renderers.insert(pid);
+                    }
+                    int const fdsAt100 = Ravel::OpenFileLimit::openCount();
+                    double const perTab = (fdsAt100 - fdsBefore) / 100.0;
+                    for (int tid : many)
+                        tabMgr->closeTab(tid);
+                    int fdsAfter = -1;
+                    // Closed tabs' processes exit and their connections close over the next moments.
+                    pumpUntil([&]() {
+                        fdsAfter = Ravel::OpenFileLimit::openCount();
+                        return fdsAfter <= fdsBefore + 32;
+                    }, 15000);
+                    // Well inside the limit (a quarter of it at most), at most 64 per tab (the
+                    // soak's worst was ~59), and given back once the tabs close.
+                    bool const step4hOk = limitRaised && loaded == 100 && fdsBefore > 0 && fdsAt100 > 0
+                        && (soft == 0 || static_cast<quint64>(fdsAt100) <= soft / 4)
+                        && perTab <= 64.0 && fdsAfter >= 0 && fdsAfter <= fdsBefore + 32;
+                    reportStep(QStringLiteral("4h.open-files-at-100-tabs"), step4hOk,
+                        QStringLiteral("softLimit=%1 hard=%2 raised=%3 tabsLoaded=%4 renderers=%5 shellFds %6 -> %7 at 100 tabs (%8 per tab) -> %9 after closing")
+                            .arg(soft)
+                            .arg(lim.rlim_max == RLIM_INFINITY ? QStringLiteral("unlimited") : QString::number(static_cast<quint64>(lim.rlim_max)))
+                            .arg(limitRaised ? "true" : "false")
+                            .arg(loaded)
+                            .arg(renderers.size())
+                            .arg(fdsBefore)
+                            .arg(fdsAt100)
+                            .arg(QString::number(perTab, 'f', 1))
+                            .arg(fdsAfter));
                 }
 
                 // ---- Step 5: Re-freeze Tab A right before exit + zero QML warnings + ~/.config/ravel untouched ----
