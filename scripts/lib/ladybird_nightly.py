@@ -426,31 +426,163 @@ SITE_CASE = re.compile(r"^site-")
 HARD_FAIL = ("CRASH", "HANG")
 
 
+# Cases that track an open upstream bug (scripts/ladybird-smoke.sh): reported, never blocking.
+SENTINEL_CASE = re.compile(r"^known-upstream-")
+
+
 def smoke_regressions(base: dict | None, new: dict, base_fresh: bool) -> list[str]:
     """Smoke cases that block a bump.
 
     - Any case that CRASHes or HANGs now and didn't do the same on the current pin (with no
-      baseline at all: any CRASH or HANG). KNOWN-BUG rows (an upstream bug the case tracks) never
-      block.
-    - With a baseline: a local case (deep DOM, hostile pages) that passed and doesn't now (SKIP and
-      a missing row included); a real site only when the baseline smoke ran in this same run, so
-      both saw the same network.
+      baseline at all: any CRASH or HANG).
+    - A local case (deep DOM, hostile pages) that fails now: with a baseline, when it passed there
+      (SKIP and a missing row included); with no baseline row for it, any FAIL (a broken headless
+      read fails every local case).
+    - A real site (site-*) that passed and doesn't now, only when the baseline smoke ran in this
+      same run, so both saw the same network.
+    - Never: KNOWN-BUG rows, and known-upstream-* sentinels whatever they do (a half-fixed
+      upstream bug may hang instead of crashing; the sentinel only reports it).
     """
     out = []
     for name, row in new.items():
+        if SENTINEL_CASE.match(name):
+            continue
         st = row["status"]
         b = base.get(name) if base else None
         if st in HARD_FAIL and (b is None or b["status"] != st):
             out.append("%s (%s)" % (name, st))
             continue
-        if b is None or not _ok(b["status"]) or _ok(st) or st == "KNOWN-BUG":
+        if _ok(st) or st == "KNOWN-BUG" or st.startswith("SKIP") and b is None:
+            continue
+        if b is None:
+            if not SITE_CASE.match(name):
+                out.append("%s (%s, no current-pin result)" % (name, st))
+            continue
+        if not _ok(b["status"]):
             continue
         if SITE_CASE.match(name) and not base_fresh:
             continue
         out.append(name if not st.startswith("SKIP") else name + " (now skipped)")
     if base:
-        out += [n + " (missing)" for n in base if n not in new and not SITE_CASE.match(n)]
+        out += [n + " (missing)" for n in base
+                if n not in new and not SITE_CASE.match(n) and not SENTINEL_CASE.match(n)]
     return out
+
+
+def retried_new_only(base: dict | None, new: dict) -> list[str]:
+    """Steps that passed on the new pin only after cloud-test's one timing retry, but passed the
+    first time on the current pin: not a regression, but a slowdown that fails about half the
+    time would pass most nights this way, so the report warns about them."""
+    out = []
+    for name, row in new.items():
+        if not _ok(row["status"]) or "retried once" not in row["detail"]:
+            continue
+        b = (base or {}).get(name)
+        if b is not None and _ok(b["status"]) and "retried once" not in b["detail"]:
+            out.append(name)
+    return out
+
+
+def retried_last_night(history: str, date: str, steps: list[str]) -> list[str]:
+    """Of STEPS, those the retry history ('date<TAB>step' lines) has on the latest date before
+    DATE: a step that needed a retry on the new pin only, two nights in a row, should be filed."""
+    rows = [(d, st) for d, st in (l.split("\t", 1) for l in history.splitlines() if "\t" in l)]
+    earlier = sorted({d for d, _ in rows if d < date})
+    if not earlier:
+        return []
+    last = {st for d, st in rows if d == earlier[-1]}
+    return [st for st in steps if st in last]
+
+
+# ---- own-VM spend ledger ----------------------------------------------------------------------
+
+# One ledger for every nightly, whatever its --state-dir: ~/.cache/ravel/spot-spend.tsv, changed
+# only under an exclusive flock on <ledger>.lock. Lines: date, id, status, machine, minutes, dollars.
+#   reserved  written before a VM is created, at the worst case (largest machine, whole duration):
+#             if the run dies, the worst case stays counted
+#   spent     the estimated real cost, replacing the reservation when the VM is gone
+#   leftover  the VM may still be running (its delete failed): the worst case stays counted
+SPEND_STATUSES = ("reserved", "spent", "leftover")
+_SPEND_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class LedgerError(Exception):
+    pass
+
+
+def parse_ledger(text: str) -> list[dict]:
+    """Every line of the ledger, strictly: any line that doesn't parse raises LedgerError, so a
+    damaged ledger stops VMs being created instead of counting as no spending (fail closed)."""
+    rows = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        p = line.split("\t")
+        try:
+            if len(p) != 6 or not _SPEND_DATE.match(p[0]) or p[2] not in SPEND_STATUSES or not p[1]:
+                raise ValueError
+            minutes, cost = int(p[4]), float(p[5])
+            if minutes < 0 or not cost >= 0 or cost == float("inf"):
+                raise ValueError
+        except ValueError:
+            raise LedgerError("line %d doesn't parse: %r" % (n, line[:120])) from None
+        rows.append({"date": p[0], "id": p[1], "status": p[2], "machine": p[3], "minutes": minutes, "cost": cost})
+    return rows
+
+
+def _ledger_line(r: dict) -> str:
+    return "%s\t%s\t%s\t%s\t%d\t%.2f\n" % (r["date"], r["id"], r["status"], r["machine"], r["minutes"], r["cost"])
+
+
+def _with_ledger(path: Path, fn):
+    """Run fn(rows) -> (new rows or None, result) with the ledger locked; write new rows atomically."""
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = parse_ledger(path.read_text() if path.exists() else "")
+        new_rows, result = fn(rows)
+        if new_rows is not None:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text("".join(_ledger_line(r) for r in new_rows))
+            tmp.replace(path)
+        return result
+
+
+def spend_reserve(path: Path, run_id: str, date: str, machine: str, minutes: int, worst: float,
+                  cap: float) -> float:
+    """Reserve WORST dollars for a VM today, or raise LedgerError when that would take the day's
+    spending (reservations and leftovers at their worst case) over CAP. Returns the day's spend
+    before this reservation."""
+    def fn(rows):
+        today = round(sum(r["cost"] for r in rows if r["date"] == date), 2)
+        if today + worst > cap + 1e-9:
+            raise LedgerError("an own Spot VM could cost up to $%.2f, and $%.2f went on own VMs today: "
+                              "over the daily cap of $%.2f" % (worst, today, cap))
+        return rows + [{"date": date, "id": run_id, "status": "reserved", "machine": machine,
+                        "minutes": minutes, "cost": worst}], today
+    return _with_ledger(path, fn)
+
+
+def spend_settle(path: Path, run_id: str, status: str, machine: str, minutes: int, cost: float | None) -> None:
+    """Replace RUN_ID's reservation: status spent with the real cost, or leftover keeping the
+    reserved worst case (cost None)."""
+    if status not in ("spent", "leftover"):
+        raise ValueError(status)
+
+    def fn(rows):
+        out, found = [], False
+        for r in rows:
+            if r["id"] == run_id and r["status"] == "reserved" and not found:
+                found = True
+                r = dict(r, status=status, machine=machine or r["machine"],
+                         minutes=minutes if status == "spent" else r["minutes"],
+                         cost=r["cost"] if cost is None or status == "leftover" else cost)
+            out.append(r)
+        if not found:
+            raise LedgerError("no reservation for %s" % run_id)
+        return out, None
+    _with_ledger(path, fn)
 
 
 # ---- report -------------------------------------------------------------------------------------
@@ -511,6 +643,12 @@ def render_report(f: dict) -> str:
     L.append("- **Still failing on both**: %s" % items("still_failing"))
     L.append("- **Faster** (at least 1.5x): %s" % items("faster"))
     L.append("- **Slower** (at least 1.5x): %s" % items("slower"))
+    if f.get("retried_new_only"):
+        L.append("- **Warning: retried on the new pin only** (passed only after the one timing retry, "
+                 "first time on the current pin): %s" % ", ".join("`%s`" % x for x in f["retried_new_only"]))
+    if f.get("retried_two_nights"):
+        L.append("- **Warning: needed that retry two nights in a row; file a backlog issue**: %s"
+                 % ", ".join("`%s`" % x for x in f["retried_two_nights"]))
     sm = f.get("smoke_compare") or {}
     if f.get("smoke"):
         L.append("- **Smoke** (real sites, deep DOM, hostile pages): broke: %s; fixed: %s; faster: %s; slower: %s" % (
@@ -598,6 +736,7 @@ def assemble(run: Path) -> dict:
       test_rc.txt        exit code of cloud-test.sh on the new pin
       smoke_rc.txt       exit code of scripts/ladybird-smoke.sh on the new pin
       tests-new.md, tests-base.md, smoke-new.md, smoke-base.md   results tables
+      retries-before.tsv date<TAB>step of earlier runs' retried-on-the-new-pin-only steps
       queue-check.tsv    name, state, detail: the queue check before the build
       queue.tsv          name, state, test (pass/fail/error/none), decision, why, upstream
       upstream.log       git log --format='%H%x09%cs%x09%s' old..new
@@ -660,6 +799,9 @@ def assemble(run: Path) -> dict:
     if new_t:
         f["tests_new"] = new_t
         f["compare"] = compare(base_t, new_t)
+        f["retried_new_only"] = retried_new_only(base_t, new_t)
+        f["retried_two_nights"] = retried_last_night(_read(run / "retries-before.tsv"), f["date"],
+                                                     f["retried_new_only"])
         facts["regressions"] = f["compare"]["regressions"]
         facts["new_failures_no_baseline"] = f["compare"]["new_failures_no_baseline"]
         facts["test_build_failed"] = any(k.startswith("nix build") and v["status"] == "FAIL" for k, v in new_t.items())
@@ -729,11 +871,30 @@ def main(argv: list[str]) -> int:
     s.add_argument("--json", required=True); s.add_argument("--fragment")
     s = sub.add_parser("assemble"); s.add_argument("run_dir"); s.add_argument("--out", required=True)
     s = sub.add_parser("cache-files"); s.add_argument("source")
+    s = sub.add_parser("spend-reserve"); s.add_argument("ledger"); s.add_argument("--id", required=True)
+    s.add_argument("--date", required=True); s.add_argument("--machine", required=True)
+    s.add_argument("--minutes", type=int, required=True); s.add_argument("--worst", type=float, required=True)
+    s.add_argument("--cap", type=float, required=True)
+    s = sub.add_parser("spend-settle"); s.add_argument("ledger"); s.add_argument("--id", required=True)
+    s.add_argument("--status", choices=["spent", "leftover"], required=True); s.add_argument("--machine", default="")
+    s.add_argument("--minutes", type=int, default=0); s.add_argument("--cost", type=float)
     a = ap.parse_args(argv)
 
     if a.cmd == "cache-files":
         files = {p.name: p.read_text(errors="replace") for p in sorted(Path(a.source, "Meta", "CMake").glob("*.cmake"))}
         print(json.dumps(cache_files(files)))
+        return 0
+
+    if a.cmd in ("spend-reserve", "spend-settle"):
+        try:
+            if a.cmd == "spend-reserve":
+                today = spend_reserve(Path(a.ledger), a.id, a.date, a.machine, a.minutes, a.worst, a.cap)
+                print("%.2f" % today)
+            else:
+                spend_settle(Path(a.ledger), a.id, a.status, a.machine, a.minutes, a.cost)
+        except LedgerError as e:
+            print(str(e))
+            return 1
         return 0
 
     if a.cmd == "table-check":

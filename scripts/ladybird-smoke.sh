@@ -13,8 +13,8 @@
 #   --chaos-dir D   the RAV-57 chaos harness (default scripts/chaos); its headless hostile-page
 #                   cases run when D/run.sh exists, and are skipped otherwise
 #   --logs DIR      keep every case's output there (default: a temporary directory)
-# Cases named known-upstream-* track an open upstream engine bug: their crash is recorded as
-# KNOWN-BUG (it never fails the smoke), and a PASS says the bug looks fixed upstream.
+# Cases named known-upstream-* track an open upstream engine bug: a crash or a hang is recorded as
+# KNOWN-BUG (it never fails the smoke or blocks a bump), and a PASS says the bug looks fixed upstream.
 # Exit status: 0 when every case passed or was skipped, 1 otherwise, 2 when it could not run at all.
 set -uo pipefail
 
@@ -64,8 +64,12 @@ s.serve_forever()' "$pages" > "$logs/server.port" 2>/dev/null &
     start=$SECONDS
     STEP_TIMEOUT=120 sandbox_run "$log" env RAVEL_NO_SESSION=1 "$shell" "--$mode" "$url"
     rc=$?
+    # A sentinel counts any crash as its known bug, even a different new one, and a hang too (a
+    # half-fixed upstream bug may hang instead): it reports, it never gates.
     if [ -n "${KNOWN_BUG:-}" ] && grep -q -i -E 'process crashed|Segmentation fault|SIGSEGV|Aborted' "$log"; then
       record "$name" KNOWN-BUG $((SECONDS - start)) "crashes as reported upstream ($KNOWN_BUG); not counted"
+    elif [ -n "${KNOWN_BUG:-}" ] && [ "$rc" = 124 ]; then
+      record "$name" KNOWN-BUG $((SECONDS - start)) "hangs (over 120 s) instead of crashing: check $KNOWN_BUG; not counted"
     elif grep -q -i -E 'process crashed|Segmentation fault|SIGSEGV|Aborted|VERIFICATION FAILED' "$log"; then
       record "$name" CRASH $((SECONDS - start)) "$(grep -m1 -i -E 'process crashed|Segmentation|SIGSEGV|Aborted|VERIFICATION' "$log" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-140)"
     elif [ "$rc" = 124 ]; then
@@ -98,10 +102,9 @@ sys.exit(1)' "$log" "$want"; then
   smoke_case deep-dom-snapshot-100000 headless-snapshot "$base/div-100000.html"
   smoke_case deep-table-read-3000 headless-read "$base/table-3000.html" deep
   smoke_case deep-span-read-100000 headless-read "$base/span-100000.html" deep
-  # innerText on a script-built DOM 60,000 deep: an open upstream crash (docs/upstream/
-  # ladybird-deep-nesting-crash.md, not posted yet). A sentinel,
-  # not a gate: it says when upstream fixes it.
-  KNOWN_BUG="upstream deep innerText crash" smoke_case known-upstream-innertext-60000 headless-read "$base/script-innertext-60000.html" "innerText length"
+  # innerText on a script-built DOM 60,000 deep: an open upstream crash, LadybirdBrowser/ladybird#18751
+  # (docs/upstream/ladybird-deep-nesting-crash.md). A sentinel, not a gate: it says when upstream fixes it.
+  KNOWN_BUG="Ladybird #18751" smoke_case known-upstream-innertext-60000 headless-read "$base/script-innertext-60000.html" "innerText length"
 
   if [ "$sites" = 1 ]; then
     smoke_case site-read-example headless-read "https://example.com/" "Example Domain"

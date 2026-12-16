@@ -24,7 +24,8 @@
 #                          the smoke's real sites: for trying things out. The verdict is then at best
 #                          "incomplete" (exit 13), never "pass", and nothing is committed
 #   --chaos-dir DIR        the RAV-57 chaos harness for the smoke (default: the base's scripts/chaos)
-#   --state-dir DIR        work, runs, baselines, history and spend (default: ~/.cache/ravel/ladybird-nightly)
+#   --state-dir DIR        work, runs, baselines and history (default: ~/.cache/ravel/ladybird-nightly);
+#                          own-VM spending is always in ~/.cache/ravel/spot-spend.tsv
 #   --keep-worktree        keep the scratch checkout of the run
 #   --dry-run              resolve, update the pin and check the patch queue; build nothing
 #
@@ -37,7 +38,10 @@
 #   --own-vm               use an own Spot VM straight away (scripts/lib/spot-vm.sh): no lock, no
 #                          queue; ephemeral SSH key, deleted when the run ends or at --vm-duration
 #   --daily-cap DOLLARS    own-VM spending per day (default 1.00, or LBN_DAILY_CAP): a run whose VM
-#                          could take today's estimated spend over it doesn't start one (infra-error)
+#                          could take today's estimated spend over it doesn't start one (infra-error).
+#                          Each VM's worst case is reserved in ~/.cache/ravel/spot-spend.tsv before it
+#                          is created and replaced by its cost after; a ledger line that doesn't
+#                          parse stops any VM being created
 #   --vm-machine TYPES     machine types for the own VM, tried in order (default
 #                          t2d-standard-16,t2d-standard-8: the 8-CPU one when the project's
 #                          32-CPU quota can't fit 16 more)
@@ -94,7 +98,7 @@ local REV="" DATE="" BASE="" MAIN_REF=main HIGHLIGHTS="" BASELINE_TABLE="" NO_BA
 local SKIP_SMOKE=0 NO_SITES=0 CHAOS_DIR="" KEEP_WT=0 DRY_RUN=0 RERUN=0 LOCK_WAIT_MIN=45 NO_FALLBACK=0
 local CHECK_ONLY=0 SOURCE="" PATCH_DIR="" RAVEL_ARG="" ENGINE_ARG="" APPLY_DROPS=0 FIRST_PATCHES=()
 # Read by finish() and the EXIT trap, after main's locals are gone: global.
-STATE="$HOME/.cache/ravel/ladybird-nightly" OWN_VM=0 SHARED=0 RUN="" WT="" BASE_SHA=""
+STATE="$HOME/.cache/ravel/ladybird-nightly" SPEND_LEDGER="$HOME/.cache/ravel/spot-spend.tsv" SPEND_RESERVED="" OWN_VM=0 SHARED=0 RUN="" WT="" BASE_SHA=""
 VM_MACHINE=t2d-standard-16,t2d-standard-8 VM_DURATION=135m VM_DISK=120 DAILY_CAP=${LBN_DAILY_CAP:-1.00}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -127,7 +131,7 @@ while [ $# -gt 0 ]; do
     --ravel) RAVEL_ARG=${2:-}; shift 2 ;;
     --engine) ENGINE_ARG=${2:-}; shift 2 ;;
     --apply-drops) APPLY_DROPS=1; shift ;;
-    -h|--help) sed -n '2,81p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "ladybird-nightly: unknown argument: $1 (see --help)" >&2; return 2 ;;
   esac
 done
@@ -374,7 +378,14 @@ else
   (cd "$WT" && "$CLOUD_TEST" --worktree "${TEST_HOST[@]}" --out "$RUN/tests-new.md") \
     > "$RUN/cloud-test-new.log" 2>&1 8>&-
   echo $? > "$RUN/test_rc.txt"
-  local cached="$STATE/baselines/$base_key.md"
+  local cached="$STATE/baselines/$base_key.md" why
+  # A cached baseline is used only if it is still the complete table that was cached (a cut-short
+  # copy or a hand edit would quietly shrink the rows a missing step is checked against); otherwise
+  # test it again.
+  if [ -s "$cached" ] && ! why=$(cache_problem "$cached"); then
+    note "The cached baseline was damaged ($why), so the current pin was tested again."
+    rm -f "$cached" "$cached.sha256"
+  fi
   if [ -n "$BASELINE_TABLE" ]; then
     cp "$BASELINE_TABLE" "$RUN/tests-base.md"
     META_baseline_label="the current pin's table from $(basename "$BASELINE_TABLE")"
@@ -391,11 +402,11 @@ else
     fi
     (cd "$WT" && "$CLOUD_TEST" --rev "$BASE_SHA" "${TEST_HOST[@]}" --copy-back --out "$RUN/tests-base.md") \
       > "$RUN/cloud-test-base.log" 2>&1 8>&-
-    local brc=$? why
+    local brc=$?
     # Kept (and cached for later runs) only when it is a complete run: a table that agrees with
     # cloud-test's exit code, and a build that worked.
     if why=$(lbn_py table-check "$RUN/tests-base.md" --rc "$brc"); then
-      cp "$RUN/tests-base.md" "$cached"
+      cache_put "$RUN/tests-base.md" "$cached"
       # shellcheck disable=SC2034 # read by finish() as ${!name}
       META_baseline_label="the current pin (${META_old_rev:0:12}) on Ravel ${BASE_SHA:0:12}, tested in this run"
     else
@@ -432,17 +443,21 @@ if [ "$SKIP_SMOKE" = 0 ]; then
     if why=$(lbn_py table-check "$RUN/smoke-base.md" --rc "$sbrc"); then
       # shellcheck disable=SC2034 # read by finish() as ${!name}
       META_smoke_base_fresh=1
-      cp "$RUN/smoke-base.md" "$smoke_cached"
+      cache_put "$RUN/smoke-base.md" "$smoke_cached"
     else
       rm -f "$RUN/smoke-base.md"
       note "The smoke of the current pin gave no usable results (exit $sbrc: $why)."
     fi
   fi
+  if [ ! -s "$RUN/smoke-base.md" ] && [ -s "$smoke_cached" ] && ! why=$(cache_problem "$smoke_cached"); then
+    note "The cached smoke of the current pin was damaged ($why) and was not used."
+    rm -f "$smoke_cached" "$smoke_cached.sha256"
+  fi
   if [ ! -s "$RUN/smoke-base.md" ] && [ -s "$smoke_cached" ]; then
     cp "$smoke_cached" "$RUN/smoke-base.md"
     note "The smoke is compared with the current pin's smoke from an earlier run (real sites then block only on a crash or a hang)."
   elif [ ! -s "$RUN/smoke-base.md" ]; then
-    note "No smoke results of the current pin: only a crash or a hang blocks."
+    note "No smoke results of the current pin: a crash, a hang or a failing local case blocks; real sites don't."
   fi
 else
   note "The smoke was skipped (--skip-smoke), so this run can't pass."
@@ -450,6 +465,21 @@ fi
 
 finish
 return $?
+}
+
+# cache_put FILE CACHE: cache a complete results table, with its checksum next to it.
+cache_put() {
+  cp "$1" "$2" && (cd "$(dirname "$2")" && sha256sum "$(basename "$2")" > "$(basename "$2").sha256")
+}
+
+# cache_problem CACHE: why a cached table can't be used (prints it, returns 1): it changed since
+# it was cached (no checksum, or a different one), or it isn't a complete table.
+cache_problem() {
+  if ! (cd "$(dirname "$1")" && sha256sum --quiet --status -c "$(basename "$1").sha256" 2>/dev/null); then
+    echo "it changed since it was cached"
+    return 1
+  fi
+  lbn_py table-check "$1" || return 1
 }
 
 # baseline_table_problem FILE: why FILE can't stand for the current pin on BASE_SHA (prints it,
@@ -536,7 +566,13 @@ finish() {
       [ -n "${!v:-}" ] && printf '%s=%s\n' "$k" "${!v}"
     done
   } > "$RUN/meta.env"
+  [ -s "$STATE/retries.tsv" ] && cp "$STATE/retries.tsv" "$RUN/retries-before.tsv"
   IFS=$'\t' read -r verdict code reason < <(lbn_py assemble "$RUN" --out "$facts")
+  # Steps retried on the new pin only, for the two-nights-in-a-row warning of later runs.
+  python3 -c 'import json, sys
+f = json.load(open(sys.argv[1]))
+for st in f.get("retried_new_only") or []:
+    print("%s\t%s" % (f["date"], st))' "$facts" >> "$STATE/retries.tsv" 2>/dev/null
   [ -n "$verdict" ] || { verdict=infra-error; code=12; reason="the report could not be assembled"; }
   report_md="$RUN/report.md"
   lbn_py report "$facts" --md "$report_md" --json "$RUN/report.json" --fragment "$RUN/fragment.md" \
@@ -575,6 +611,16 @@ finish() {
       report_out="docs/investigations/ladybird-nightly/$META_date.md on $META_branch (copy: $RUN/report.md)"
     else
       verdict=infra-error; code=12
+      reason="committing the bump failed"
+      # A branch left at the base would make every later run of the day "branch already exists".
+      if git -C "$WT" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
+        git -C "$WT" switch --quiet --detach "$META_base_sha" 2>/dev/null
+      fi
+      if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$META_branch" \
+         && [ "$(git -C "$ROOT" rev-parse "$META_branch")" = "$META_base_sha" ]; then
+        git -C "$ROOT" branch -D "$META_branch" >/dev/null 2>&1 \
+          || echo "ladybird-nightly: could not delete $META_branch; delete it before the next run" >&2
+      fi
       echo "ladybird-nightly: committing the bump failed" >&2
     fi
   fi
@@ -592,25 +638,40 @@ finish() {
 }
 
 # ---- own VM -------------------------------------------------------------------------------------
-# own_vm_budget: refuse a VM whose worst case (the largest --vm-machine for the whole
-# --vm-duration) would take today's own-VM spend ($STATE/spend.tsv) over --daily-cap.
+# own_vm_budget: reserve the VM's worst case (the largest --vm-machine for the whole --vm-duration)
+# in the one spend ledger every nightly shares (~/.cache/ravel/spot-spend.tsv, under its flock),
+# or refuse the VM: when that would take today's own-VM spend over --daily-cap, or when the
+# ledger can't be read (it fails closed). own_vm_down replaces the reservation with the real cost.
 own_vm_budget() {
-  local mins worst=0 m c today=0.00
+  local mins worst=0 m c today
   mins=$(spot_duration_minutes "$VM_DURATION")
   for m in ${VM_MACHINE//,/ }; do
     c=$(spot_vm_cost "$m" "$mins" "$VM_DISK")
     worst=$(python3 -c 'import sys; print("%.2f" % max(map(float, sys.argv[1:])))' "$worst" "$c")
   done
-  [ -s "$STATE/spend.tsv" ] \
-    && today=$(awk -F'\t' -v d="$(date +%F)" '$1 == d { s += $5 } END { printf "%.2f", s + 0 }' "$STATE/spend.tsv")
-  if ! python3 -c 'import sys; a, b, c = map(float, sys.argv[1:]); sys.exit(0 if a + b <= c + 1e-9 else 1)' \
-       "$today" "$worst" "$DAILY_CAP"; then
-    echo "an own Spot VM could cost up to \$$worst ($mins minutes), and \$$today went on own VMs today: over the daily cap of \$$DAILY_CAP; run again when the shared builder is free" \
+  if ! today=$(lbn_py spend-reserve "$SPEND_LEDGER" --id "$(basename "$RUN")" --date "$(date +%F)" \
+       --machine "${VM_MACHINE%%,*}" --minutes "$mins" --worst "$worst" --cap "$DAILY_CAP"); then
+    echo "no own VM: ${today:-the spend ledger $SPEND_LEDGER could not be read}; run again when the shared builder is free" \
       > "$RUN/infra.txt"
     return 12
   fi
-  note "Own-VM budget: at most \$$worst for this run (\$$today already spent today; cap \$$DAILY_CAP a day)."
+  SPEND_RESERVED=$(basename "$RUN")
+  note "Own-VM budget: \$$worst reserved for this run (\$$today already counted today; cap \$$DAILY_CAP a day)."
   return 0
+}
+
+# spend_settle: replace this run's reservation. A VM that may still be running (a delete that
+# failed) keeps its worst case; one that never got created costs nothing.
+spend_settle() {
+  [ -n "${SPEND_RESERVED:-}" ] || return 0
+  local out
+  if [ -n "${SPOT_LEFTOVERS:-}" ]; then
+    out=$(lbn_py spend-settle "$SPEND_LEDGER" --id "$SPEND_RESERVED" --status leftover --machine "${SPOT_MACHINE:-}")
+  else
+    out=$(lbn_py spend-settle "$SPEND_LEDGER" --id "$SPEND_RESERVED" --status spent --machine "${SPOT_MACHINE:--}" \
+            --minutes "${SPOT_MINUTES:-0}" --cost "${1:-0}")
+  fi || note "WARNING: the spend ledger could not be updated ($out); this run's worst case stays counted."
+  SPEND_RESERVED=""
 }
 
 # own_vm_up: create and provision the VM, send the scratch checkout, and seed the current pin's
@@ -693,17 +754,20 @@ vm_copy_back() {
 }
 
 # own_vm_down: delete the VM (once), check for leftovers, and record its minutes and estimated
-# cost (in the report and in $STATE/spend.tsv), only when a VM was actually created.
+# cost in the report and the spend ledger (spend_settle).
 own_vm_down() {
-  [ -n "${SPOT_CREATED:-}${SPOT_KEYDIR:-}${SPOT_LABEL:-}" ] || return 0
+  [ -n "${SPOT_CREATED:-}${SPOT_KEYDIR:-}${SPOT_LABEL:-}" ] || { spend_settle 0; return 0; }
   [ -n "${VM_SEED_PID:-}" ] && kill "$VM_SEED_PID" 2>/dev/null
   VM_SEED_PID=""
   spot_vm_down 2>>"$RUN/vm.log"
   [ -n "${SPOT_LEFTOVERS:-}" ] && note "WARNING: instances labelled ravel-nightly=1 were still there after the run: $SPOT_LEFTOVERS"
-  [ -n "${SPOT_MINUTES:-}" ] || return 0
+  if [ -z "${SPOT_MINUTES:-}" ]; then
+    spend_settle 0
+    return 0
+  fi
   local cost
   cost=$(spot_vm_cost "$SPOT_MACHINE" "$SPOT_MINUTES" "$VM_DISK")
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$(basename "$RUN")" "$SPOT_MACHINE" "$SPOT_MINUTES" "$cost" >> "$STATE/spend.tsv"
+  spend_settle "$cost"
   note "The VM ran $SPOT_MINUTES minutes; estimated cost \$$cost, from list Spot prices."
   log "VM deleted after $SPOT_MINUTES minutes (about \$$cost)"
   return 0
