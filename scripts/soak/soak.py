@@ -127,6 +127,24 @@ def all_procs() -> dict[int, tuple]:
     return out
 
 
+# The shell's direct-placement placeholders (CgroupFreezer::kPlaceholderComm) share its address space,
+# so /proc shows each with the shell's whole private memory. They are never counted.
+PLACEHOLDER_COMM = "ravel-scopehold"
+_KCMP_SYSCALL = {"x86_64": 312, "aarch64": 272}.get(os.uname().machine)
+_libc = None
+
+
+def shares_memory(a: int, b: int) -> bool:
+    """kcmp(KCMP_VM): whether two processes share one address space (False if the kernel can't say)."""
+    global _libc
+    if _KCMP_SYSCALL is None:
+        return False
+    if _libc is None:
+        import ctypes
+        _libc = ctypes.CDLL(None, use_errno=True)
+    return _libc.syscall(_KCMP_SYSCALL, a, b, 1, 0, 0) == 0
+
+
 def descendants(root: int, procs: dict[int, tuple]) -> list[int]:
     children: dict[int, list[int]] = {}
     for pid, st in procs.items():
@@ -135,6 +153,8 @@ def descendants(root: int, procs: dict[int, tuple]) -> list[int]:
     while stack:
         p = stack.pop()
         for c in children.get(p, []):
+            if procs[c][1] == PLACEHOLDER_COMM or shares_memory(root, c):
+                continue
             out.append(c)
             stack.append(c)
     return out

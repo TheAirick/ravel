@@ -86,6 +86,28 @@ pub fn is_page_process(comm: &str) -> bool {
 }
 
 /// The shell's process name (plain, or as the Nix wrapper renames it; comm is cut at 15 bytes).
+/// The shell's direct-placement placeholders (`CgroupFreezer::kPlaceholderComm`). They share the
+/// shell's address space, so `/proc` shows each with the shell's whole private memory: they are
+/// never counted.
+pub const PLACEHOLDER_COMM: &str = "ravel-scopehold";
+
+/// Whether two processes share one address space (`kcmp(KCMP_VM)`): the shell and a placeholder,
+/// including those of a shell older than the placeholder name. `false` when the kernel can't say.
+fn shares_memory(a: u32, b: u32) -> bool {
+    const KCMP_VM: libc::c_long = 1;
+    // SAFETY: kcmp only reads the two pids' task state; no memory is passed in.
+    unsafe {
+        libc::syscall(
+            libc::SYS_kcmp,
+            a as libc::c_long,
+            b as libc::c_long,
+            KCMP_VM,
+            0 as libc::c_long,
+            0 as libc::c_long,
+        ) == 0
+    }
+}
+
 pub fn is_shell_process(comm: &str) -> bool {
     let c = comm.trim();
     c == "ravel-shell" || c.starts_with(".ravel-shell-wr") || c == ".ravel-shell"
@@ -191,8 +213,18 @@ pub fn sample(proc_root: &Path, sys_root: &Path, with_scopes: bool) -> MemoryRep
         let mut queue = vec![shell];
         let mut order = vec![shell];
         seen.insert(shell);
+        let real_proc = proc_root == Path::new("/proc");
+        let is_placeholder = |pid: u32| {
+            stats
+                .get(&pid)
+                .is_some_and(|s| s.1.trim() == PLACEHOLDER_COMM)
+                || (real_proc && shares_memory(shell, pid))
+        };
         while let Some(p) = queue.pop() {
             for c in children.get(&p).into_iter().flatten() {
+                if is_placeholder(*c) {
+                    continue;
+                }
                 if seen.len() < 4096 && seen.insert(*c) {
                     queue.push(*c);
                     order.push(*c);
@@ -456,6 +488,10 @@ mod tests {
         add(&proc, 103, "RequestServer", 100, 500, 7500, 100);
         add(&proc, 104, "ImageDecoder", 103, 100, 900, 0);
         add(&proc, 200, "unrelated", 1, 900000, 900000, 0);
+        // Four direct-placement placeholders: /proc shows each with the shell's memory again.
+        for pid in 300..304 {
+            add(&proc, pid, PLACEHOLDER_COMM, 100, 10000, 50000, 0);
+        }
         write(
             &sys.join("block/zram0/mm_stat"),
             "4000000 1000000 1200000 0 0\n",
@@ -475,6 +511,7 @@ mod tests {
         assert_eq!(s.page_processes, 2);
         assert_eq!(s.helpers_bytes, (8000 + 1000) * 1024);
         assert_eq!(s.shell_bytes, 60000 * 1024);
+        assert!(s.processes.iter().all(|p| p.name != PLACEHOLDER_COMM));
         assert_eq!(
             s.total_bytes,
             s.pages_bytes + s.helpers_bytes + s.shell_bytes

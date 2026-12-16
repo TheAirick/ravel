@@ -2287,6 +2287,9 @@ int placeholderMain(void* arg)
     unsigned long allSignals = ~0UL;
     ::syscall(SYS_rt_sigprocmask, SIG_BLOCK, &allSignals, nullptr, sizeof(allSignals));
     ::syscall(SYS_prctl, PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+    // Its own name (comm is per task, so the shell keeps its own): `pgrep -x ravel-shell` finds
+    // only the shell, and anyone reading /proc can tell what it is.
+    ::syscall(SYS_prctl, PR_SET_NAME, reinterpret_cast<unsigned long>(CgroupFreezer::kPlaceholderComm), 0, 0, 0);
     if (::syscall(SYS_getppid) != parent)
         ::syscall(SYS_exit, 0);
     for (;;)
@@ -2295,6 +2298,20 @@ int placeholderMain(void* arg)
 }
 
 } // namespace
+
+QSet<pid_t> CgroupFreezer::placeholderPids() const
+{
+    QSet<pid_t> out;
+    for (auto const& r : m_readyScopes) {
+        if (r.placeholder > 1)
+            out.insert(r.placeholder);
+    }
+    for (auto it = m_scopes.cbegin(); it != m_scopes.cend(); ++it) {
+        if (it->placeholder > 1)
+            out.insert(it->placeholder);
+    }
+    return out;
+}
 
 pid_t CgroupFreezer::spawnPlaceholder(void** stackOut)
 {

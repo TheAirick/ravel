@@ -159,6 +159,19 @@ public:
     void setDirectPlacementListener(std::function<void(bool)> listener) { m_directPlacementListener = std::move(listener); }
     bool directPlacementActive() const { return m_directPlacement && m_available && m_backendKind == Backend::Systemd; }
     bool placedDirectly(pid_t pid) const { return m_placedDirectly.contains(pid); }
+    // Whether the process has been given a scope (placed, or its placement under way).
+    bool placementRequested(pid_t pid) const { return m_pidOwner.value(pid, -1) >= 0; }
+    // The placeholders alive now. They share the shell's memory (CLONE_VM), so /proc shows each with
+    // the shell's whole private memory: anything that sums memory over the shell's descendants must
+    // leave these out (TabMemorySampler, `ravel status`, the soak harness).
+    QSet<pid_t> placeholderPids() const;
+    // Their name in /proc/<pid>/comm (15 characters, the kernel's limit).
+    static constexpr char kPlaceholderComm[] = "ravel-scopehold";
+    // A placeholder: a CLONE_VM | CLONE_FILES child that blocks every signal, dies with the shell
+    // and sleeps until killPlaceholder. Public for the tests.
+    static pid_t spawnPlaceholder(void** stackOut);
+    static void killPlaceholder(pid_t pid, void* stack);
+
     int readyScopeCount() const;
     // The tab's processes that sit in their scopes now.
     QSet<pid_t> placedPidsForTab(int tabId) const;
@@ -322,8 +335,6 @@ private:
     bool placeDirectly(ScopeRecord const& rec, pid_t pid);
     void disableDirectPlacement(QString const& reason);
     bool moveShellUnderUserManager();
-    static pid_t spawnPlaceholder(void** stackOut);
-    static void killPlaceholder(pid_t pid, void* stack);
 
     void releaseScopeUnit(ScopeRecord& rec, bool blocking);
 

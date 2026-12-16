@@ -85,6 +85,9 @@ public:
         QString sysBlockRoot { QStringLiteral("/sys/block") };
         QString swapsPath { QStringLiteral("/proc/swaps") };
         pid_t shellPid { 0 };
+        // Left out of every sum: the freezer's placeholders, which share the shell's memory and so
+        // would each count it again (CgroupFreezer::placeholderPids).
+        QSet<pid_t> excludePids;
         QHash<int, QSet<pid_t>> viewPids; // tab ids and non-tab view ids (>= kFirstNonTabViewId)
         int firstNonTabViewId { 1000000000 };
         QHash<pid_t, quint64> previousCpuTicks;
@@ -106,6 +109,8 @@ public:
     // utime + stime from /proc/<pid>/stat, and its parent pid.
     static bool parseStat(QByteArray const& text, pid_t& ppid, quint64& cpuTicks, QByteArray& comm);
     static bool isRendererComm(QByteArray const& comm);
+    // Whether two processes share one address space (kcmp KCMP_VM): a placeholder and the shell.
+    static bool sharesMemoryWith(pid_t a, pid_t b);
     static Result sample(Request const& request);
 
     // Visibility gating: the hover card and the Performance page register while they are shown.
