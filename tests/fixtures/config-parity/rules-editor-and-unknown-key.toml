@@ -1,0 +1,4 @@
+[rules]
+enabled = false
+editor = ["code", "--goto", "{file}:{line}"]
+future_key = 1

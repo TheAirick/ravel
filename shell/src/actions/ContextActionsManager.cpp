@@ -1,4 +1,5 @@
 #include "actions/ContextActionsManager.h"
+#include "config/HostEnvironment.h"
 
 #include "config/RavelConfig.h"
 #include "config/SafeFileRead.h"
@@ -33,8 +34,6 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
-
-extern char** environ;
 
 namespace Ravel {
 
@@ -269,7 +268,9 @@ bool runCommandWithStdinJson(
     ::posix_spawnattr_setflags(&spawnAttr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
 
     pid_t pid = -1;
-    int const spawnErr = ::posix_spawn(&pid, argvPtrs[0], &fileActions, &spawnAttr, argvPtrs.data(), environ);
+    // RAV-58: the host environment, without the Mesa variables Ravel set for itself.
+    HostEnvironment::Envp hostEnvp;
+    int const spawnErr = ::posix_spawn(&pid, argvPtrs[0], &fileActions, &spawnAttr, argvPtrs.data(), hostEnvp.get());
     ::posix_spawnattr_destroy(&spawnAttr);
     ::posix_spawn_file_actions_destroy(&fileActions);
     if (spawnErr != 0) {
@@ -869,7 +870,7 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
         QString const workDir = (!action.workingDirectory.isEmpty() && QDir(action.workingDirectory).exists())
             ? action.workingDirectory
             : QString();
-        if (!QProcess::startDetached(program, args, workDir)) {
+        if (!HostEnvironment::startDetached(program, args, workDir)) {
             emit actionFailed(action.id, action.label, QStringLiteral("Failed to launch %1.").arg(action.label));
             return false;
         }
@@ -1001,7 +1002,7 @@ bool ContextActionsManager::openActionsFolder()
 
     if (m_openFolderHook)
         return m_openFolderHook(dirPath);
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(dirPath));
 }
 
 void ContextActionsManager::setActionsDirForTesting(QString const& dirPath, bool watchDir)

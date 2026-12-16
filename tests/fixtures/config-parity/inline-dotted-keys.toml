@@ -1,0 +1,3 @@
+[automation]
+enabled = true
+spaces = { x.trust = "read-only", x.web = "public", "y" = { logins = "sandboxed" } }

@@ -1,0 +1,4 @@
+[automation]
+enabled = true
+default_trust = "full-control"
+spaces = { offspace = { trust = "off", allowed_domains = ["127.0.0.1"] } }

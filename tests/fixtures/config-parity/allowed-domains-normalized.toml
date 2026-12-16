@@ -1,0 +1,5 @@
+[automation]
+enabled = true
+
+[automation.spaces.x]
+allowed_domains = ["EXAMPLE.com", "example.com", " Docs.Example.org ", "localhost"]

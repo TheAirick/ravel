@@ -1,3 +1,4 @@
+#include "config/HostEnvironment.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialBackends.h"
 #include "credentials/CredentialManager.h"
@@ -12,6 +13,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -499,6 +501,51 @@ void testSubprocessSecurityHardening()
     expect(!CredentialBackends::runSubprocess(bigScript, {}, out, err, 2000, 1024),
         QStringLiteral("oversized subprocess output is rejected cleanly"));
     expect(out.isEmpty(), QStringLiteral("oversized subprocess wipes partial stdout"));
+}
+
+// RAV-58: pass, gpg, bw, op and keepassxc-cli run on the host's C library: they must not inherit the
+// Mesa variables ravel-portable sets for Ravel itself (gpg-agent would pass them to every pinentry).
+void testSubprocessGetsHostEnvironment()
+{
+    using Ravel::CredentialBackends;
+    namespace HostEnvironment = Ravel::HostEnvironment;
+
+    QTemporaryDir tmp;
+    QString const envScript = tmp.filePath(QStringLiteral("env-dump"));
+    writeExecutable(envScript, "#!/bin/sh\nenv -0\n");
+    char const* const glVariables[] = { "__EGL_VENDOR_LIBRARY_DIRS", "LIBGL_DRIVERS_PATH", "GBM_BACKENDS_PATH",
+        "LIBVA_DRIVERS_PATH", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_LOADER_LAYERS_DISABLE" };
+    bool const hadXdg = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
+    QByteArray const oldXdg = qgetenv("XDG_DATA_DIRS");
+    qputenv("XDG_DATA_DIRS", "/usr/share/user-own");
+    for (char const* name : glVariables) {
+        qunsetenv(name);
+        HostEnvironment::setForRavelOnly(name, QByteArray("/nix/store/fake-mesa/") + name);
+    }
+    HostEnvironment::setForRavelOnly("XDG_DATA_DIRS", "/usr/share/user-own:/nix/store/fake-mesa/share");
+
+    QByteArray out;
+    QString err;
+    expect(CredentialBackends::runSubprocess(envScript, {}, out, err), QStringLiteral("env-dump runs as a password manager CLI"));
+    QMap<QByteArray, QByteArray> env;
+    for (QByteArray const& line : out.split('\0')) {
+        qsizetype const eq = line.indexOf('=');
+        if (eq > 0)
+            env.insert(line.left(eq), line.mid(eq + 1));
+    }
+    for (char const* name : glVariables)
+        expect(!env.contains(name), QStringLiteral("password manager CLI does not get %1").arg(QLatin1String(name)));
+    expect(env.value("XDG_DATA_DIRS") == "/usr/share/user-own",
+        QStringLiteral("password manager CLI gets the user's own XDG_DATA_DIRS (got %1)").arg(QString::fromLocal8Bit(env.value("XDG_DATA_DIRS"))));
+    expect(env.contains("PATH"), QStringLiteral("password manager CLI still gets the rest of the environment"));
+
+    HostEnvironment::resetForTesting();
+    if (hadXdg)
+        qputenv("XDG_DATA_DIRS", oldXdg);
+    else
+        qunsetenv("XDG_DATA_DIRS");
+    expect(CredentialBackends::runSubprocess(envScript, {}, out, err) && out.contains("PATH="),
+        QStringLiteral("with nothing changed, the CLI gets Ravel's own environment"));
 }
 
 void testSecretServiceMetadataOnlyIndexingAndSingleFetch()
@@ -1020,6 +1067,7 @@ int main(int argc, char** argv)
     testMemoryWipe();
     testTotpSanitizationAndBackendParsers();
     testSubprocessSecurityHardening();
+    testSubprocessGetsHostEnvironment();
     testSecretServiceMetadataOnlyIndexingAndSingleFetch();
     testCredentialManagerDetectionAndSecurityFlow();
     testCredentialsConfigRoundTripAndReset();

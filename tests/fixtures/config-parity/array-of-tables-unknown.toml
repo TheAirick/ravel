@@ -1,0 +1,5 @@
+[[future]]
+a = 1
+
+[automation]
+enabled = true

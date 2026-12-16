@@ -88,7 +88,9 @@ Column {
         SettingsRow {
             objectName: "settingsRow_automation_enabled"
             title: qsTr("Allow local scripts & assistants")
-            subtitle: qsTr("Off by default. Turn this on to let local scripts or desktop assistants read pages from spaces you choose.")
+            subtitle: RavelConfig.configEditable
+                ? qsTr("Off by default. Turn this on to let local scripts or desktop assistants read pages from spaces you choose.")
+                : qsTr("Off while config.toml has an error. Fix the file to turn this on.")
             stacked: automationRoot.stacked
             showDivider: false
             clickableRow: true

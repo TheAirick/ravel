@@ -1,0 +1,4 @@
+[automation]
+enabled = true
+future = 1
+future_table = { a = 1 }

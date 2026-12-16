@@ -16,12 +16,15 @@
 #                     dollars (default 25)
 #   --desktops-only   leave out the offscreen pass (C++ tests and --verify-* gates); for debugging
 #   --no-gl-shim      don't link /run/opengl-driver on non-NixOS distros (desktop checks run as shipped)
+#   --repeat-flaky N  also run the checks that used to be flaky N times each (lifecycle and presentation
+#                     C++ tests; render check and pixel check under the row's first desktop)
 #   --matrix FILE     another matrix file
 #
 # What happens:
-#   1. The Ravel build (.#ravel and .#ravel-tests of this checkout) is found on the shared cloud
-#      builder, or built there with scripts/cloud-build.sh (which takes ~/.cache/ravel/cloud-build.lock).
-#      It is never built on a test VM.
+#   1. The Ravel build (.#ravel, .#ravel-portable and .#ravel-tests of this checkout) is found on the
+#      shared cloud builder, or built there with scripts/cloud-build.sh (which takes
+#      ~/.cache/ravel/cloud-build.lock). It is never built on a test VM. NixOS rows test .#ravel (what
+#      NixOS and RunicOS install); the other distros test .#ravel-portable (which ships Mesa).
 #   2. Each row gets a Spot VM (labels ravel-matrix=1, ravel-matrix-run=<id>; --max-run-duration 2 h;
 #      deleted on termination), set up for its distro and desktops (scripts/matrix/remote/setup.sh).
 #   3. The builder copies the closure straight to the VM over the internal network (SSH agent
@@ -47,6 +50,7 @@ MAX_USD=25
 MODE=run
 SKIP_OFFSCREEN=0
 NO_GL_SHIM=0
+REPEAT_FLAKY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --rows|--row) SEL=$2; shift 2 ;;
@@ -56,14 +60,16 @@ while [ $# -gt 0 ]; do
     --matrix) MATRIX=$2; shift 2 ;;
     --desktops-only) SKIP_OFFSCREEN=1; shift ;;
     --no-gl-shim) NO_GL_SHIM=1; shift ;;
+    --repeat-flaky) REPEAT_FLAKY=$2; shift 2 ;;
     --estimate) MODE=estimate; shift ;;
     --clean) MODE=clean; shift ;;
     --list) MODE=list; shift ;;
-    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "matrix: unknown argument: $1" >&2; return 2 ;;
   esac
 done
 case "$PARALLEL" in 1|2|3) ;; *) echo "matrix: --parallel must be 1, 2 or 3" >&2; return 2 ;; esac
+case "$REPEAT_FLAKY" in ''|*[!0-9]*) echo "matrix: --repeat-flaky needs a number" >&2; return 2 ;; esac
 MPY=(python3 "$HERE/lib/matrix.py")
 "${MPY[@]}" rows "$MATRIX" --select "$SEL" > /dev/null || return 2
 
@@ -159,7 +165,8 @@ cd "$ROOT" || return 2
 SHA=$(git rev-parse --short HEAD)
 DIRTY=$([ -n "$(git status --porcelain --untracked-files=no)" ] && echo "+uncommitted" || true)
 RAVEL=$(nix eval --raw .#ravel.outPath) && TESTS=$(nix eval --raw .#ravel-tests.outPath) \
-  || { echo "matrix: could not evaluate .#ravel / .#ravel-tests" >&2; return 70; }
+  && RAVEL_PORTABLE=$(nix eval --raw .#ravel-portable.outPath) \
+  || { echo "matrix: could not evaluate .#ravel / .#ravel-portable / .#ravel-tests" >&2; return 70; }
 # Mesa from Ravel's nixpkgs: what NixOS links at /run/opengl-driver, linked the same way on the
 # other distros (remote/link-gl-drivers.sh) after their as-shipped smoke test.
 GL_DRIVERS=$(cd "$HERE/images" && nix eval --raw .#gl-drivers.outPath) \
@@ -173,11 +180,11 @@ BUILDER=$CLOUD_HOST
 BSSH_OPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
 BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
 for _ in $(seq 1 30); do "${BSSH[@]}" true 2>/dev/null && break; sleep 5; done
-if "${BSSH[@]}" "nix path-info $RAVEL $TESTS" > /dev/null 2>&1; then
+if "${BSSH[@]}" "nix path-info $RAVEL $RAVEL_PORTABLE $TESTS" > /dev/null 2>&1; then
   echo "matrix: $SHA$DIRTY is already built on $CLOUD_VM; nothing to build" >&2
 else
-  echo "matrix: building .#ravel and .#ravel-tests on $CLOUD_VM (scripts/cloud-build.sh, shared lock)" >&2
-  RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . ravel .#ravel-tests > "$OUT/build.out" 2> "$OUT/build.log" \
+  echo "matrix: building .#ravel, .#ravel-portable and .#ravel-tests on $CLOUD_VM (scripts/cloud-build.sh, shared lock)" >&2
+  RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . ravel .#ravel-portable .#ravel-tests > "$OUT/build.out" 2> "$OUT/build.log" \
     || { tail -n 30 "$OUT/build.log" >&2; echo "matrix: the build failed" >&2; return 70; }
 fi
 if [ "$NO_GL_SHIM" = 1 ]; then
@@ -191,7 +198,7 @@ fi
 cloud_vm_start || return 69
 BUILDER=$CLOUD_HOST
 BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
-"${BSSH[@]}" "mkdir -p ravel-matrix/roots && for p in $RAVEL $TESTS $GL_DRIVERS; do nix-store --add-root ravel-matrix/roots/$RUN_ID-\$(basename \$p) --indirect -r \$p >/dev/null || exit 1; done" \
+"${BSSH[@]}" "mkdir -p ravel-matrix/roots && for p in $RAVEL $RAVEL_PORTABLE $TESTS $GL_DRIVERS; do nix-store --add-root ravel-matrix/roots/$RUN_ID-\$(basename \$p) --indirect -r \$p >/dev/null || exit 1; done" \
   || { echo "matrix: could not GC-root the build on $CLOUD_VM" >&2; return 70; }
 # The tests build names its fixture sources only in UTF-16 strings (QStringLiteral), so they are not in
 # its Nix closure (a packaging bug the matrix reports per row as "ravel-tests closure has its
@@ -210,8 +217,11 @@ fi
   echo "RUN_ID=$RUN_ID"
   echo "COMMIT=$SHA$DIRTY"
   echo "RAVEL=$RAVEL"
+  echo "RAVEL_PORTABLE=$RAVEL_PORTABLE"
   echo "TESTS=$TESTS"
   echo "GL_DRIVERS=$GL_DRIVERS"
+  echo "NO_GL_SHIM=$NO_GL_SHIM"
+  echo "REPEAT_FLAKY=$REPEAT_FLAKY"
   echo "FIXTURES_NOT_IN_CLOSURE=$FIXTURES"
   echo "FIXTURES_SCAN=$FIXTURES_SCAN"
   echo "STARTED=$(date -u +%Y-%m-%dT%H:%MZ)"
@@ -396,20 +406,26 @@ run_row() {
   fi
   meta SETUP_SECONDS $((SECONDS - s))
 
+  # NixOS rows test what NixOS and RunicOS install; every other distro the package that ships Mesa.
+  local RAVEL_ROW=$RAVEL_PORTABLE
+  [ "$DISTRO" = nixos ] && RAVEL_ROW=$RAVEL
+  meta RAVEL_PACKAGE "$([ "$RAVEL_ROW" = "$RAVEL" ] && echo ravel || echo ravel-portable)"
+  meta RAVEL "$RAVEL_ROW"
+
   say "copying the Ravel closure from the builder"
   s=$SECONDS
   SSH_AUTH_SOCK="$MATRIX_TMP/agent.sock" cloud_nolock ssh -A "${BSSH_OPTS[@]}" "$BUILDER" \
-    "nix-store -qR $RAVEL $TESTS $GL_DRIVERS $FIXTURES | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $SSH_USER@$iip 'sudo bash ravel-matrix/receive-closure.sh'" \
+    "nix-store -qR $RAVEL_ROW $TESTS $GL_DRIVERS $FIXTURES | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $SSH_USER@$iip 'sudo bash ravel-matrix/receive-closure.sh'" \
     > "$rdir/ship.log" 2>&1
   rc=$?
-  if [ $rc != 0 ] || ! "${VS[@]}" "test -x $RAVEL/bin/ravel-shell && test -x $TESTS/bin/ravel-shell"; then
+  if [ $rc != 0 ] || ! "${VS[@]}" "test -x $RAVEL_ROW/bin/ravel-shell && test -x $TESTS/bin/ravel-shell"; then
     meta STATUS error; meta REASON "copying the closure failed: $(tail -n 2 "$rdir/ship.log" | tr '\n' ' ' | cut -c1-160)"
     return 0
   fi
   meta SHIP_SECONDS $((SECONDS - s))
 
   say "running the tests"
-  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS FIXTURES_NOT_IN_CLOSURE='$FIXTURES' FIXTURES_SCAN=$FIXTURES_SCAN DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
+  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL_ROW TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS FIXTURES_NOT_IN_CLOSURE='$FIXTURES' FIXTURES_SCAN=$FIXTURES_SCAN DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN REPEAT_FLAKY=$REPEAT_FLAKY setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
     || { meta STATUS error; meta REASON "could not start the tests"; return 0; }
   local shown=0 rcv="" misses=0 chunk body
   while [ -z "$rcv" ]; do

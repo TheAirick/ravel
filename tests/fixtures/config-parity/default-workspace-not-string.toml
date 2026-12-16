@@ -1,0 +1,5 @@
+[workspaces]
+default_workspace = 1
+
+[automation]
+enabled = true

@@ -1,0 +1,22 @@
+{
+  "automation": {
+    "allow_agent_auth": false,
+    "automation_space_enabled": true,
+    "default_trust": "off",
+    "enabled": true,
+    "spaces": {
+      "x": {
+        "allow_agent_auth": false,
+        "allowed_domains": [],
+        "logins": null,
+        "trust": "read-only",
+        "web": null
+      }
+    }
+  },
+  "ok": true,
+  "rules": {
+    "allow_run": false,
+    "enabled": true
+  }
+}

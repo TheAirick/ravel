@@ -7147,7 +7147,9 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     check(!paletteObj->property("isOpen").toBool(), "RAV-8: Escape closes CommandPalette");
 
-                    // 4. External OS launcher auto-disables built-in CommandPalette
+                    // 4. External OS launcher auto-disables built-in CommandPalette. palette.sock
+                    // follows only the launcher switch, not automation (RAV-57 M5), so this holds
+                    // with automation off (the default).
                     cfg->setPaletteProvider(QStringLiteral("runic"));
                     cfg->setPaletteDisableBuiltinWhenExternal(true);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
@@ -10112,21 +10114,41 @@ void test_hover_overlay_and_qml_policy()
                     auto* orgCol = root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn"));
                     bool overlayOk = false;
                     if (curWebView && orgCol) {
+                        // RAV-58 bug 4: each step used to be read after a single processEvents(),
+                        // which a slow machine can answer before the popup's open/close and the
+                        // bindings behind overlayCovered have run. Wait (bounded) for the expected
+                        // state, then require it to hold for a further 150 ms, so a state that only
+                        // flickers by still fails.
+                        auto settlesTo = [&](bool covered) {
+                            if (!waitUntilRav47([&]() { return curWebView->overlayCovered() == covered; }, 3000))
+                                return false;
+                            QElapsedTimer hold;
+                            hold.start();
+                            while (hold.elapsed() < 150) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                                if (curWebView->overlayCovered() != covered)
+                                    return false;
+                                QThread::msleep(8);
+                            }
+                            return true;
+                        };
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
                         curWebView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
-                        QCoreApplication::processEvents();
-                        bool const steadyFalse = !curWebView->overlayCovered();
+                        bool const steadyFalse = settlesTo(false);
 
                         curWebView->setUsesWaylandSubsurfaceForTesting(true);
                         curWebView->setPresentationModeForTesting(QStringLiteral("wayland-dmabuf"));
-                        QCoreApplication::processEvents();
-                        bool const steadyWaylandFalse = !curWebView->overlayCovered();
+                        bool const steadyWaylandFalse = settlesTo(false);
                         QMetaObject::invokeMethod(orgCol, "openSpacePicker");
-                        QCoreApplication::processEvents();
-                        bool const pickerTrue = curWebView->overlayCovered();
+                        bool const pickerTrue = settlesTo(true);
                         QMetaObject::invokeMethod(orgCol, "closePopovers");
-                        QCoreApplication::processEvents();
-                        bool const pickerClosedFalse = !curWebView->overlayCovered();
+                        bool const pickerClosedFalse = settlesTo(false);
+                        if (!(steadyFalse && steadyWaylandFalse && pickerTrue && pickerClosedFalse)) {
+                            std::cerr << "RAV-47 §6.2 #4 detail: steadyFalse=" << steadyFalse
+                                      << " steadyWaylandFalse=" << steadyWaylandFalse
+                                      << " pickerTrue=" << pickerTrue
+                                      << " pickerClosedFalse=" << pickerClosedFalse << '\n';
+                        }
                         overlayOk = steadyFalse && steadyWaylandFalse && pickerTrue && pickerClosedFalse;
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
                         curWebView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
@@ -10367,14 +10389,24 @@ void test_shell_handoff_and_peek_geometry_store()
                 "RAV-31: ShellHandoff rejects unsafe URL scheme / local path / control chars");
         }
 
-        // Oversized (> 8 KiB) payload rejection
+        // Oversized (> 160 KiB) payload rejection; a 120 KiB link (under Linux's 128 KiB
+        // single-argument limit) parses.
         QByteArray const hugePayload = QByteArrayLiteral("{\"action\":\"peek\",\"url\":\"https://example.com/")
-            + QByteArray(9000, 'a')
+            + QByteArray(170 * 1024, 'a')
             + QByteArrayLiteral("\"}");
         Ravel::ShellHandoff::ParsedRequest parsed;
         QString parseErr;
         check(!Ravel::ShellHandoff::parseRequestLine(hugePayload, parsed, &parseErr),
-            "RAV-31: ShellHandoff rejects payloads larger than 8 KiB");
+            "RAV-31: ShellHandoff rejects payloads larger than 160 KiB");
+        {
+            QByteArray const longPayload = QByteArrayLiteral("{\"action\":\"open\",\"url\":\"https://example.com/?q=")
+                + QByteArray(120 * 1024, 'a') + QByteArrayLiteral("\"}");
+            Ravel::ShellHandoff::ParsedRequest longParsed;
+            QString longErr;
+            check(Ravel::ShellHandoff::parseRequestLine(longPayload, longParsed, &longErr)
+                    && longParsed.normalizedUrl.size() > 120 * 1024,
+                "RAV-57 M3: ShellHandoff accepts a 120 KiB link (any single command-line argument fits)");
+        }
         check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"exec\",\"url\":\"https://example.com\"}"), parsed, &parseErr),
             "RAV-31: ShellHandoff rejects unknown action");
         check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("not json"), parsed, &parseErr),
@@ -10431,13 +10463,16 @@ void test_shell_handoff_and_peek_geometry_store()
         Ravel::ShellHandoff::SendStatus stJs = Ravel::ShellHandoff::SendStatus::Accepted;
         Ravel::ShellHandoff::SendStatus stFile = Ravel::ShellHandoff::SendStatus::Accepted;
         Ravel::ShellHandoff::SendStatus stHuge = Ravel::ShellHandoff::SendStatus::Accepted;
+        Ravel::ShellHandoff::SendStatus stLong = Ravel::ShellHandoff::SendStatus::NoRunningInstance;
+        QString const longUrl = QStringLiteral("https://example.com/?q=") + QString(120 * 1024, QLatin1Char('y'));
 
         std::thread clientThread([&]() {
             stPeek = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/a"));
             stOpen = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("open"), QStringLiteral("example.org"));
             stJs = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("javascript:alert(1)"));
             stFile = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("file:///etc/passwd"));
-            stHuge = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/") + QString(9000, QLatin1Char('x')));
+            stHuge = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/") + QString(170 * 1024, QLatin1Char('x')));
+            stLong = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("open"), longUrl);
             clientFinished.store(true, std::memory_order_release);
         });
         check(wait_until([&]() { return clientFinished.load(std::memory_order_acquire); }, 3000),
@@ -10451,16 +10486,30 @@ void test_shell_handoff_and_peek_geometry_store()
                 && stFile == Ravel::ShellHandoff::SendStatus::Rejected
                 && stHuge == Ravel::ShellHandoff::SendStatus::Rejected,
             "RAV-31: live ShellHandoff accepts valid peek/open and rejects javascript:/file:/oversized payloads");
-        check(received.size() == 2
+        check(stLong == Ravel::ShellHandoff::SendStatus::Accepted,
+            "RAV-57 M3: live ShellHandoff accepts a 120 KiB link");
+        check(received.size() == 3
                 && received.at(0).first == QStringLiteral("peek")
                 && received.at(0).second == QStringLiteral("https://example.com/a")
                 && received.at(1).first == QStringLiteral("open")
-                && received.at(1).second == QStringLiteral("https://example.org/"),
+                && received.at(1).second == QStringLiteral("https://example.org/")
+                && received.at(2).first == QStringLiteral("open")
+                && received.at(2).second == longUrl,
             "RAV-31: live ShellHandoff emits only validated normalized requests");
 
         server.stop();
         check(!QFileInfo::exists(sockPath),
             "RAV-31: ShellHandoff cleanly unlinks its Unix socket on stop()");
+
+        // RAV-57 M3: the 160 KiB limit belongs to the handoff channel. With no Ravel running, an
+        // over-long link is not "rejected": the caller starts Ravel and opens it itself.
+        {
+            QString hugeErr;
+            auto const stNoPeer = Ravel::ShellHandoff::sendRequest(
+                sockPath, QStringLiteral("open"), QStringLiteral("https://example.com/?q=") + QString(170 * 1024, QLatin1Char('a')), &hugeErr);
+            check(stNoPeer == Ravel::ShellHandoff::SendStatus::NoRunningInstance,
+                "RAV-57: an over-160-KiB link with no running Ravel reports NoRunningInstance (opened by this process)");
+        }
 
         // Stale-socket recovery: create an orphaned bound socket (closed fd, inode remains), then recover cleanly!
         QString const staleSockPath = tempDir.filePath(QStringLiteral("ravel/stale.sock"));

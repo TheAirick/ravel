@@ -440,6 +440,8 @@ EOF
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.angle
+              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
+              pkgs.tomlplusplus
               ladybirdEngine
               ladybirdSdk
             ];
@@ -551,6 +553,8 @@ EOF
 
           ravelTests = ravelShell.overrideAttrs (prev: {
             pname = "ravel-tests";
+            # RAV-58: ravel-actions-tests runs a private dbus-daemon for its stub desktop portal.
+            nativeBuildInputs = prev.nativeBuildInputs ++ [ pkgs.dbus ];
             postPatch = (prev.postPatch or "") + ''
               substituteInPlace CMakeLists.txt \
                 --replace-fail 'RAVEL_SHELL_SOURCE_DIR=\"''${CMAKE_CURRENT_SOURCE_DIR}\"' \
@@ -566,6 +570,11 @@ EOF
                 flag
             ) prev.cmakeFlags;
             postInstall = (prev.postInstall or "") + ''
+              # RAV-58 bug 2: the tests name ravelTestSource only in UTF-16 strings (QStringLiteral),
+              # which Nix's reference scanner can't see, so it was missing from the closure on any
+              # machine that didn't build it. Name it in plain text too.
+              mkdir -p "$out/share/ravel-tests"
+              echo "${ravelTestSource}" > "$out/share/ravel-tests/test-data-path"
               mkdir -p "$out/libexec/ravel-tests"
               for test in ravel-*-tests; do
                 if [ -x "$test" ]; then
@@ -604,6 +613,36 @@ EOF
               mainProgram = "ravel-shell";
             };
           };
+
+          # RAV-58 bug 1: Ravel for Ubuntu, Fedora, Arch and other distros that aren't NixOS. A
+          # Nix-built libglvnd only finds drivers in /run/opengl-driver, which only NixOS has, and it
+          # can't load the host's Mesa or NVIDIA libraries (they need the host's glibc). This wrapper
+          # names Mesa from this nixpkgs in RAVEL_FALLBACK_GL_DRIVER_DIR, which ravel-shell uses only
+          # when /run/opengl-driver is missing: llvmpipe/lavapipe everywhere, and the Intel, AMD,
+          # nouveau and virtio GPU drivers, which only need the kernel. Mesa and its LLVM add about
+          # 820 MiB, so plain `ravel` (NixOS, RunicOS, the Home Manager module) leaves it out; there,
+          # off NixOS, Ravel draws in software and says how to get GPU drawing.
+          ravel-portable = pkgs.symlinkJoin {
+            name = "ravel-portable-${ravelVersion}";
+            paths = [ ravel ];
+            nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+            postBuild = ''
+              rm "$out/bin/ravel-shell"
+              # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
+              makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+                --set-default RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
+              if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell"; then
+                echo "error: the ravel-portable wrapper does not name ${pkgs.mesa}" >&2
+                exit 1
+              fi
+            '';
+            passthru = ravel.passthru // {
+              glDrivers = pkgs.mesa;
+            };
+            meta = ravel.meta // {
+              description = ravel.meta.description + ", for distros other than NixOS (ships Mesa)";
+            };
+          };
         in
         {
           ladybird-engine = ladybirdEngine;
@@ -611,7 +650,8 @@ EOF
           ravel-shell = ravelShell;
           ravel-tests = ravelTests;
           ravel-rust = ravelRust;
-          inherit ravel;
+          inherit ravel ravel-portable;
+          # NixOS and RunicOS install `ravel`; other distros want `ravel-portable` (README).
           default = ravel;
         }
       );
@@ -669,6 +709,7 @@ EOF
 
               # Verification utilities
               pkgs.jq
+              pkgs.python3 # scripts/changelog.py --check (AGENTS.md §4)
             ];
 
             buildInputs = qtPackages ++ [
@@ -679,6 +720,8 @@ EOF
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.angle
+              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
+              pkgs.tomlplusplus
               ladybirdEngine
               ladybirdSdk
             ];
