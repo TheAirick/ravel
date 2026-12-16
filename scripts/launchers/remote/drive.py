@@ -294,10 +294,19 @@ class Row:
         if not ok:
             log(self.name, "sway did not come up:", self.sh("tail -c 1500 %s/sway.log" % self.out)[1])
         else:
-            # A desktop always has a keyboard. Headless Sway has none, and each wtype's virtual
-            # keyboard goes away when it exits, which closes launchers that exit on focus loss
-            # (Fuzzel) and stops bemenu from starting at all. One long wtype is the keyboard.
-            self.bg("exec wtype -s 86400000", "keyboard")
+            self.fresh_keyboard()
+
+    def fresh_keyboard(self):
+        """A desktop always has a keyboard. Headless Sway has none, and each wtype's virtual
+        keyboard goes away when it exits, which closes launchers that exit on focus loss (Fuzzel)
+        and stops bemenu from starting at all, so one long wtype is the keyboard. It is restarted
+        before every launch: after a typing wtype exits, the seat is left with that wtype's
+        keymap, and Tofi 0.9.1 and Fuzzel 1.9.2 crash on it at startup (a real keyboard never
+        does this)."""
+        self.kill(["wtype"])
+        time.sleep(0.2)
+        self.bg("exec wtype -s 86400000", "keyboard")
+        time.sleep(0.4)
 
     def stop(self):
         if self.container:
@@ -454,6 +463,8 @@ class Case:
         Returns (list_ms or None, shown text or None, rc file or None, note)."""
         c = self.case_path(tag)
         hc = lambda s: os.path.join(self.row.host_out, c + s)
+        if not self.x11 and self.row.wayland:
+            self.row.fresh_keyboard()
         cmd = "date +%%s%%N > %s/%s.t0; %s; echo $? > %s/%s.rc" % (self.row.out, c, self.wrapper, self.row.out, c)
         self.row.bg(cmd, c, extra={"RAV60_CASE": "%s/%s" % (self.row.out, c)})
         end = time.time() + 15
