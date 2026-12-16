@@ -140,3 +140,10 @@ scripts/cloud-build.sh . ladybird-engine --keep-failed
 
 `scripts/cloud-test.sh` uses the same helpers (`scripts/lib/cloud-vm.sh`). Both scripts run their whole
 body from a `main()` function, so editing them while a long build runs can't change what runs.
+
+### Soak tests: `scripts/soak/cloud-soak.sh`
+
+`scripts/soak/cloud-soak.sh --run A|B` runs a tab-sleep soak of a real Ravel session on the cloud
+builder. It builds through `scripts/cloud-build.sh`, runs at nice 10, keeps 10 GB of the VM's memory
+free for other workers, and fits the soak inside the VM's 4-hour run time. Ctrl-C ends the soak.
+Results and the method are in `docs/investigations/rav-48-cloud-soak.md`.
