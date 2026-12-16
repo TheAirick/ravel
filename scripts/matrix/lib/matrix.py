@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Helpers for scripts/matrix/run.sh: read the matrix file, estimate cost, write the report.
+
+  matrix.py rows FILE [--select ID,ID]       row ids, in file order
+  matrix.py row-env FILE ID                  shell assignments for one row (for eval)
+  matrix.py estimate FILE [--select ...] [--hours H]
+  matrix.py report OUTDIR [--out FILE]       the combined Markdown results from a run directory
+
+Standard library only (Python 3.11+, for tomllib).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shlex
+import sys
+import tomllib
+from pathlib import Path
+
+DESKTOPS = ["weston", "sway", "kde", "gnome", "hyprland"]
+DESKTOP_NAMES = {"weston": "Weston", "sway": "Sway", "kde": "KDE (KWin)", "gnome": "GNOME (Mutter)",
+                 "hyprland": "Hyprland", "offscreen": "offscreen"}
+DISK_USD_PER_GB_HOUR = 0.10 / 730
+# A full row (setup, offscreen pass, 2-5 desktops) takes about this long, including boot and setup.
+DEFAULT_ROW_HOURS = 1.25
+
+
+def load(path: str) -> list[dict]:
+    data = tomllib.loads(Path(path).read_text())
+    defaults = data.get("defaults", {})
+    rows = []
+    for raw in data.get("row", []):
+        row = dict(defaults)
+        row.update(raw)
+        row.setdefault("gpu", "")
+        row.setdefault("min_cpu_platform", "")
+        row.setdefault("skip", "")
+        row.setdefault("desktops", [])
+        bad = [d for d in row["desktops"] if d not in DESKTOPS]
+        if bad:
+            sys.exit(f"matrix: row {row['id']}: unknown desktop(s) {bad}")
+        if not re.fullmatch(r"[a-z0-9-]{1,30}", row["id"]):
+            sys.exit(f"matrix: row id {row['id']!r} must be 1-30 of a-z 0-9 -")
+        rows.append(row)
+    return rows
+
+
+def select(rows: list[dict], sel: str | None) -> list[dict]:
+    if not sel or sel == "all":
+        return rows
+    want = [s for s in sel.split(",") if s]
+    ids = {r["id"] for r in rows}
+    missing = [w for w in want if w not in ids]
+    if missing:
+        sys.exit(f"matrix: no such row(s): {', '.join(missing)} (rows: {', '.join(r['id'] for r in rows)})")
+    return [r for r in rows if r["id"] in want]
+
+
+def cmd_rows(a) -> None:
+    for r in select(load(a.file), a.select):
+        print(r["id"])
+
+
+def cmd_row_env(a) -> None:
+    row = next((r for r in load(a.file) if r["id"] == a.id), None)
+    if row is None:
+        sys.exit(f"matrix: no row {a.id}")
+    project, _, family = row["image"].partition("/")
+    out = {
+        "ROW_ID": row["id"], "ROW_TITLE": row["title"], "MACHINE": row["machine"],
+        "MIN_CPU": row["min_cpu_platform"], "GPU": row["gpu"], "ZONES": " ".join(row["zones"]),
+        "IMAGE_PROJECT": project, "IMAGE_FAMILY": family, "SSH_USER": row["ssh_user"],
+        "DISTRO": row["distro"], "DESKTOPS": " ".join(row["desktops"]), "DISK_GB": str(row["disk_gb"]),
+        "USD_PER_HOUR": str(row["usd_per_hour"]), "ROW_SKIP": row["skip"],
+    }
+    for k, v in out.items():
+        print(f"{k}={shlex.quote(v)}")
+
+
+def row_hourly(row: dict) -> float:
+    return float(row["usd_per_hour"]) + float(row["disk_gb"]) * DISK_USD_PER_GB_HOUR
+
+
+def cmd_estimate(a) -> None:
+    rows = select(load(a.file), a.select)
+    total = 0.0
+    print(f"{'row':22} {'$/h':>7} {'hours':>6} {'$':>7}")
+    for r in rows:
+        if r["skip"]:
+            print(f"{r['id']:22} {'-':>7} {'-':>6} {'0.00':>7}  (skip: {r['skip'][:50]})")
+            continue
+        h = a.hours
+        usd = row_hourly(r) * h
+        total += usd
+        print(f"{r['id']:22} {row_hourly(r):7.3f} {h:6.2f} {usd:7.2f}")
+    print(f"{'total':22} {'':7} {'':6} {total:7.2f}")
+    print(f"ESTIMATE_USD={total:.2f}")
+
+
+# ---------------------------------------------------------------- report
+
+def read_tsv(path: Path) -> list[dict]:
+    out = []
+    if not path.exists():
+        return out
+    for line in path.read_text(errors="replace").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 4:
+            continue
+        out.append({"name": parts[0], "status": parts[1], "secs": parts[2], "detail": parts[3]})
+    return out
+
+
+def read_env(path: Path) -> dict:
+    env = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            if "=" in line:
+                k, _, v = line.partition("=")
+                env[k] = v
+    return env
+
+
+def kind(status: str) -> str:
+    return status.split("(")[0].strip()
+
+
+def cell(status: str, note: str = "") -> str:
+    note = note.replace("|", "/").strip()
+    return f"**{status}**" + (f" {note}" if note else "") if kind(status) != "PASS" else ("PASS" + (f" {note}" if note else ""))
+
+
+def aggregate(results: list[dict], label: str = "") -> tuple[str, str]:
+    """Worst of a group: CRASH > FAIL > SKIP > PASS; never PASS if anything was skipped."""
+    if not results:
+        return "SKIP(not run)", ""
+    n = len(results)
+    crashed = [r for r in results if kind(r["status"]) == "CRASH"]
+    failed = [r for r in results if kind(r["status"]) == "FAIL"]
+    skipped = [r for r in results if kind(r["status"]).startswith("SKIP")]
+    if crashed or failed:
+        bad = crashed + failed
+        names = ", ".join(short(r["name"]) for r in bad[:4]) + (", …" if len(bad) > 4 else "")
+        return ("CRASH" if crashed else "FAIL"), f"{len(bad)}/{n}: {names}"
+    if skipped:
+        reasons = sorted({skip_reason(r) for r in skipped})
+        return f"SKIP({len(skipped)}/{n}: {'; '.join(reasons)[:80]})", ""
+    return "PASS", f"{n}/{n}"
+
+
+def skip_reason(r: dict) -> str:
+    m = re.match(r"SKIP\((.*)\)", r["status"])
+    return m.group(1) if m else (r["detail"] or "skipped")
+
+
+def short(name: str) -> str:
+    name = re.sub(r"^ravel-shell ", "", name)
+    name = re.sub(r"^ravel-(.*)-tests$", r"\1", name)
+    name = name.replace("--verify-", "")
+    return name
+
+
+def gate_groups(results: list[dict]) -> dict[str, list[dict]]:
+    g = {"cxx": [], "smoke": [], "verify": [], "resume": [], "pre": []}
+    for r in results:
+        n = r["name"]
+        if re.match(r"ravel-.*-tests$", n):
+            g["cxx"].append(r)
+        elif "smoke-test" in n:
+            g["smoke"].append(r)
+        elif n.startswith("--verify-resume"):
+            g["resume"].append(r)
+        elif n.startswith("--verify-"):
+            g["verify"].append(r)
+        else:
+            g["pre"].append(r)
+    return g
+
+
+DESKTOP_GATES = ["smoke test (as shipped)", "compositor starts", "graphics info", "smoke test (Wayland)", "render check",
+                 "pixel check (rounded corners)", "startup cold", "startup warm", "GPU-probe cache"]
+
+
+def cmd_report(a) -> None:
+    out = Path(a.outdir)
+    run = read_env(out / "run.env")
+    rows_dir = out / "rows"
+    rows = []
+    for d in sorted(rows_dir.iterdir()) if rows_dir.exists() else []:
+        if not d.is_dir():
+            continue
+        meta = read_env(d / "meta.env")
+        if not meta:
+            continue
+        order = int(meta.get("ORDER", "999"))
+        rows.append((order, d, meta))
+    rows.sort(key=lambda t: t[0])
+
+    lines: list[str] = []
+    w = lines.append
+    total_usd = sum(float(m.get("USD", "0") or 0) for _, _, m in rows)
+
+    # ---- combined table
+    w("| Machine | CPU | Distro | GPU | C++ tests | smoke | offscreen --verify-* gates | --verify-resume | "
+      + " | ".join(DESKTOP_NAMES[d] for d in DESKTOPS) + " | Cost |")
+    w("| " + " | ".join(["---"] * (9 + len(DESKTOPS))) + " |")
+    per_gate_cols: list[str] = []
+    per_gate: dict[str, dict[str, dict]] = {}
+    desktop_rows: list[tuple[str, str, dict[str, dict], dict]] = []
+    for _, d, meta in rows:
+        rid = meta.get("ROW_ID", d.name)
+        title = meta.get("ROW_TITLE", rid)
+        status = meta.get("STATUS", "")
+        sysinfo = read_env(d / "sysinfo.env")
+        cpu = sysinfo.get("CPU_PLATFORM") or sysinfo.get("CPU_MODEL", meta.get("MACHINE", ""))
+        flags = []
+        if sysinfo.get("AVX512") == "yes":
+            flags.append("AVX-512")
+        if sysinfo.get("AMX") == "yes":
+            flags.append("AMX")
+        cpu_cell = f"{cpu}" + (f" ({', '.join(flags)})" if flags else "") + (f", {sysinfo['NPROC']} vCPU, {sysinfo.get('MEM_GB', '?')} GB" if sysinfo.get("NPROC") else "")
+        distro = sysinfo.get("OS", meta.get("DISTRO", ""))
+        gpu = sysinfo.get("GPU", "") or ("none (Mesa software)" if not meta.get("GPU") else meta.get("GPU"))
+        if sysinfo.get("NVIDIA_DRIVER"):
+            gpu += f", driver {sysinfo['NVIDIA_DRIVER']}"
+        cost = f"${float(meta.get('USD', '0') or 0):.2f}"
+        if status in ("skip", "nocapacity", "error", "preempted"):
+            reason = meta.get("REASON", status)
+            label = {"skip": f"SKIP({reason})", "nocapacity": f"SKIP(no capacity: {reason})",
+                     "error": f"SKIP(setup failed: {reason})", "preempted": f"SKIP(Spot VM preempted: {reason})"}[status]
+            off = read_tsv(d / "results-offscreen.tsv")
+            if not off:
+                w(f"| {title} | {cpu_cell if sysinfo else meta.get('MACHINE', '')} | {distro} | {gpu} | "
+                  + " | ".join([cell(label)] * (4 + len(DESKTOPS))) + f" | {cost} |")
+                continue
+        off = read_tsv(d / "results-offscreen.tsv")
+        g = gate_groups(off)
+        cells = []
+        for key in ("cxx", "smoke", "verify", "resume"):
+            st, note = aggregate(g[key]) if off else ("SKIP(not run)", "")
+            cells.append(cell(st, note))
+        wanted = meta.get("DESKTOPS", "").split()
+        dcells = []
+        drs: dict[str, dict] = {}
+        for desk in DESKTOPS:
+            res = read_tsv(d / f"results-{desk}.tsv")
+            if desk not in wanted:
+                dcells.append(cell("SKIP(not in covering set)"))
+                continue
+            st, note = aggregate(res)
+            gp = read_env(d / f"gpu-{desk}.env")
+            extra = gp.get("PATH_SHORT", "")
+            dcells.append(cell(st, "; ".join(x for x in (note, extra) if x)))
+            drs[desk] = {r["name"]: r for r in res}
+        desktop_rows.append((rid, title, drs, {"d": d}))
+        w(f"| {title} | {cpu_cell} | {distro} | {gpu} | " + " | ".join(cells + dcells) + f" | {cost} |")
+        for r in off:
+            if r["name"] not in per_gate_cols:
+                per_gate_cols.append(r["name"])
+            per_gate.setdefault(rid, {})[r["name"]] = r
+
+    table = "\n".join(lines)
+    lines.clear()
+
+    # ---- every offscreen gate
+    w("| Machine | " + " | ".join(short(c) for c in per_gate_cols) + " |")
+    w("| " + " | ".join(["---"] * (1 + len(per_gate_cols))) + " |")
+    for _, d, meta in rows:
+        rid = meta.get("ROW_ID", d.name)
+        if rid not in per_gate:
+            continue
+        cells = []
+        for c in per_gate_cols:
+            r = per_gate[rid].get(c)
+            cells.append(cell(r["status"]) if r else cell("SKIP(not run)"))
+        w(f"| {rid} | " + " | ".join(cells) + " |")
+    full_table = "\n".join(lines)
+    lines.clear()
+
+    # ---- desktops
+    w("| Machine · desktop | " + " | ".join(DESKTOP_GATES) + " | GPU path the shell picked |")
+    w("| " + " | ".join(["---"] * (2 + len(DESKTOP_GATES))) + " |")
+    for rid, title, drs, ctx in desktop_rows:
+        for desk, res in drs.items():
+            cells = []
+            for gname in DESKTOP_GATES:
+                r = res.get(gname)
+                if not r:
+                    cells.append(cell("SKIP(not run)"))
+                    continue
+                note = ""
+                if gname.startswith("startup") and kind(r["status"]) == "PASS":
+                    note = r["detail"]
+                elif kind(r["status"]) not in ("PASS",) and not r["status"].startswith("SKIP("):
+                    note = r["detail"][:70]
+                cells.append(cell(r["status"], note))
+            gp = read_env(ctx["d"] / f"gpu-{desk}.env")
+            path = gp.get("PATH_LONG", "unknown")
+            w(f"| {rid} · {DESKTOP_NAMES[desk]} | " + " | ".join(cells) + f" | {path} |")
+    desk_table = "\n".join(lines)
+
+    res = {
+        "combined": table, "full": full_table, "desktops": desk_table, "total_usd": f"{total_usd:.2f}",
+        "run": run,
+    }
+    text = json.dumps(res, indent=1) if a.json else (
+        "## Combined results\n\n" + table + "\n\n## Every offscreen gate\n\n" + full_table
+        + "\n\n## Desktops\n\n" + desk_table + f"\n\nVM cost of this run: ${total_usd:.2f}\n")
+    if a.out:
+        Path(a.out).write_text(text)
+    print(text)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("rows"); p.add_argument("file"); p.add_argument("--select"); p.set_defaults(fn=cmd_rows)
+    p = sub.add_parser("row-env"); p.add_argument("file"); p.add_argument("id"); p.set_defaults(fn=cmd_row_env)
+    p = sub.add_parser("estimate"); p.add_argument("file"); p.add_argument("--select")
+    p.add_argument("--hours", type=float, default=DEFAULT_ROW_HOURS); p.set_defaults(fn=cmd_estimate)
+    p = sub.add_parser("report"); p.add_argument("outdir"); p.add_argument("--out"); p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_report)
+    a = ap.parse_args()
+    a.fn(a)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

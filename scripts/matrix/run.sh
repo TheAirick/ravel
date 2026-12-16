@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+# RAV-58 hardware test matrix: Ravel's full test pass on throwaway cloud VMs (CPUs, NVIDIA GPUs,
+# distros and desktops), one VM per row of scripts/matrix/matrix.toml, then one combined table.
+#
+# Usage:
+#   scripts/matrix/run.sh [--rows all|ID,ID] [--parallel N] [--out DIR] [--max-usd N]
+#   scripts/matrix/run.sh --estimate [--rows ...]     print the cost estimate only
+#   scripts/matrix/run.sh --clean                     delete anything left labelled ravel-matrix=1
+#   scripts/matrix/run.sh --list                      list the rows
+# Options:
+#   --rows LIST       rows to run (default all); --row ID is the same for one row
+#   --parallel N      VMs at a time, 1-3 (default 2)
+#   --out DIR         run directory (default ~/.cache/ravel/matrix-runs/<run id>)
+#   --max-usd N       refuse to start if the estimate is above N dollars (default 25)
+#   --desktops-only   leave out the offscreen pass (C++ tests and --verify-* gates); for debugging
+#   --no-gl-shim      don't link /run/opengl-driver on non-NixOS distros (desktop checks run as shipped)
+#   --matrix FILE     another matrix file
+#
+# What happens:
+#   1. The Ravel build (.#ravel and .#ravel-tests of this checkout) is found on the shared cloud
+#      builder, or built there with scripts/cloud-build.sh (which takes ~/.cache/ravel/cloud-build.lock).
+#      It is never built on a test VM.
+#   2. Each row gets a Spot VM (labels ravel-matrix=1, ravel-matrix-run=<id>; --max-run-duration 2 h;
+#      deleted on termination), set up for its distro and desktops (scripts/matrix/remote/setup.sh).
+#   3. The builder copies the closure straight to the VM over the internal network (SSH agent
+#      forwarding of this run's throwaway key; nothing is stored on the builder but a GC root).
+#   4. scripts/matrix/remote/row.sh runs the same steps as scripts/cloud-test.sh
+#      (scripts/lib/test-steps.sh) plus the desktop checks, and its results and logs are fetched.
+#   5. The VM is deleted. On exit, Ctrl-C or TERM every VM of the run is deleted, then anything still
+#      labelled ravel-matrix=1, and the leftovers check is printed (it must be empty).
+# The combined table is written to <run dir>/report.md; per-row logs are in <run dir>/rows/<row>/.
+set -uo pipefail
+
+main() {
+ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
+HERE=$ROOT/scripts/matrix
+MATRIX=$HERE/matrix.toml
+SEL=all
+PARALLEL=2
+OUT=""
+MAX_USD=25
+MODE=run
+SKIP_OFFSCREEN=0
+NO_GL_SHIM=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rows|--row) SEL=$2; shift 2 ;;
+    --parallel) PARALLEL=$2; shift 2 ;;
+    --out) OUT=$2; shift 2 ;;
+    --max-usd) MAX_USD=$2; shift 2 ;;
+    --matrix) MATRIX=$2; shift 2 ;;
+    --desktops-only) SKIP_OFFSCREEN=1; shift ;;
+    --no-gl-shim) NO_GL_SHIM=1; shift ;;
+    --estimate) MODE=estimate; shift ;;
+    --clean) MODE=clean; shift ;;
+    --list) MODE=list; shift ;;
+    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    *) echo "matrix: unknown argument: $1" >&2; return 2 ;;
+  esac
+done
+case "$PARALLEL" in 1|2|3) ;; *) echo "matrix: --parallel must be 1, 2 or 3" >&2; return 2 ;; esac
+MPY=(python3 "$HERE/lib/matrix.py")
+"${MPY[@]}" rows "$MATRIX" --select "$SEL" > /dev/null || return 2
+
+# shellcheck source=scripts/lib/cloud-vm.sh
+. "$ROOT/scripts/lib/cloud-vm.sh"
+cloud_vm_config
+# shellcheck source=scripts/matrix/lib/gce.sh
+. "$HERE/lib/gce.sh"
+MATRIX_PROJECT=${RAVEL_MATRIX_PROJECT:-$CLOUD_PROJECT}
+[ -n "$GCLOUD" ] && [ -n "$MATRIX_PROJECT" ] || { echo "matrix: gcloud or the project is missing" >&2; return 69; }
+
+case "$MODE" in
+  list) "${MPY[@]}" rows "$MATRIX" --select "$SEL"; return 0 ;;
+  estimate) "${MPY[@]}" estimate "$MATRIX" --select "$SEL"; return 0 ;;
+esac
+
+# One matrix run (or image bake) at a time, so the final sweep never deletes another run's VMs.
+mkdir -p "$HOME/.cache/ravel"
+exec 8>"$HOME/.cache/ravel/matrix.lock"
+flock -n 8 || { echo "matrix: another matrix run or bake holds ~/.cache/ravel/matrix.lock" >&2; return 75; }
+
+RUN_ID=$(date +%m%d-%H%M)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
+MATRIX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/ravel-matrix-XXXXXX")
+chmod 700 "$MATRIX_TMP"
+AGENT_PID=""
+ROW_PIDS=()
+cleanup() {
+  local rc=$?
+  trap '' INT TERM HUP
+  set +e
+  # Each row runs in its own process group (set -m): stop everything it runs (gcloud, ssh), so its
+  # EXIT trap deletes its VM now; the sweep below deletes whatever it couldn't.
+  local p i
+  for p in "${ROW_PIDS[@]}"; do kill -TERM -- "-$p" 2>/dev/null; done
+  for i in $(seq 1 90); do
+    for p in "${ROW_PIDS[@]}"; do kill -0 "$p" 2>/dev/null && break; p=""; done
+    [ -z "${p:-}" ] && break
+    sleep 1
+  done
+  if [ "$MODE" = run ]; then
+    echo "matrix: cleaning up run $RUN_ID" >&2
+    gce_sweep_run
+  fi
+  gce_sweep_all
+  local left
+  left=$(gce_leftovers)
+  if [ -n "$left" ]; then
+    echo "matrix: LEAK: still labelled ravel-matrix=1 after cleanup:" >&2
+    printf '%s\n' "$left" >&2
+    rc=1
+  else
+    echo "matrix: leftovers check: nothing labelled ravel-matrix=1 remains" >&2
+  fi
+  if [ -n "${BUILDER:-}" ]; then
+    cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER" "rm -f ravel-matrix/roots/$RUN_ID-*" 2>/dev/null
+  fi
+  [ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null
+  rm -rf "$MATRIX_TMP"
+  cloud_vm_release
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+if [ "$MODE" = clean ]; then
+  echo "matrix: deleting anything labelled ravel-matrix=1" >&2
+  return 0
+fi
+
+OUT=${OUT:-$HOME/.cache/ravel/matrix-runs/$RUN_ID}
+mkdir -p "$OUT/rows"
+echo "matrix: run $RUN_ID, results in $OUT" >&2
+"${MPY[@]}" estimate "$MATRIX" --select "$SEL" | tee "$OUT/estimate.txt" >&2
+EST=$(sed -n 's/^ESTIMATE_USD=//p' "$OUT/estimate.txt")
+if awk -v e="$EST" -v m="$MAX_USD" 'BEGIN { exit !(e > m) }'; then
+  echo "matrix: the estimate (\$$EST) is above \$$MAX_USD; not starting (see --max-usd)" >&2
+  return 3
+fi
+
+# ---- the build, on the shared cloud builder --------------------------------------------------------
+cd "$ROOT" || return 2
+SHA=$(git rev-parse --short HEAD)
+DIRTY=$([ -n "$(git status --porcelain --untracked-files=no)" ] && echo "+uncommitted" || true)
+RAVEL=$(nix eval --raw .#ravel.outPath) && TESTS=$(nix eval --raw .#ravel-tests.outPath) \
+  || { echo "matrix: could not evaluate .#ravel / .#ravel-tests" >&2; return 70; }
+# Mesa from Ravel's nixpkgs: what NixOS links at /run/opengl-driver, linked the same way on the
+# other distros (remote/link-gl-drivers.sh) after their as-shipped smoke test.
+GL_DRIVERS=$(cd "$HERE/images" && nix eval --raw .#gl-drivers.outPath) \
+  || { echo "matrix: could not evaluate scripts/matrix/images#gl-drivers" >&2; return 70; }
+cloud_vm_configured || { echo "matrix: no cloud builder configured (scripts/lib/cloud-vm.sh)" >&2; return 69; }
+# Count as a builder user for the whole run (it ships the closure to every VM), so the last
+# user out doesn't stop it under us.
+cloud_vm_register "ravel-matrix $RUN_ID"
+cloud_vm_start || { echo "matrix: the cloud builder $CLOUD_VM could not start" >&2; return 69; }
+BUILDER=$CLOUD_HOST
+BSSH_OPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
+BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
+for _ in $(seq 1 30); do "${BSSH[@]}" true 2>/dev/null && break; sleep 5; done
+if "${BSSH[@]}" "nix path-info $RAVEL $TESTS" > /dev/null 2>&1; then
+  echo "matrix: $SHA$DIRTY is already built on $CLOUD_VM; nothing to build" >&2
+else
+  echo "matrix: building .#ravel and .#ravel-tests on $CLOUD_VM (scripts/cloud-build.sh, shared lock)" >&2
+  RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . ravel .#ravel-tests > "$OUT/build.out" 2> "$OUT/build.log" \
+    || { tail -n 30 "$OUT/build.log" >&2; echo "matrix: the build failed" >&2; return 70; }
+fi
+if [ "$NO_GL_SHIM" = 1 ]; then
+  GL_DRIVERS=""
+elif ! "${BSSH[@]}" "nix path-info $GL_DRIVERS" > /dev/null 2>&1; then
+  echo "matrix: fetching Mesa onto $CLOUD_VM (scripts/cloud-build.sh, shared lock)" >&2
+  (cd "$HERE/images" && RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . gl-drivers) >> "$OUT/build.out" 2>> "$OUT/build.log" \
+    || { tail -n 30 "$OUT/build.log" >&2; echo "matrix: the Mesa build failed" >&2; return 70; }
+fi
+# cloud-build.sh stops the builder if it was the last user; we are registered, but re-resolve anyway.
+cloud_vm_start || return 69
+BUILDER=$CLOUD_HOST
+BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
+"${BSSH[@]}" "mkdir -p ravel-matrix/roots && for p in $RAVEL $TESTS $GL_DRIVERS; do nix-store --add-root ravel-matrix/roots/$RUN_ID-\$(basename \$p) --indirect -r \$p >/dev/null || exit 1; done" \
+  || { echo "matrix: could not GC-root the build on $CLOUD_VM" >&2; return 70; }
+{
+  echo "RUN_ID=$RUN_ID"
+  echo "COMMIT=$SHA$DIRTY"
+  echo "RAVEL=$RAVEL"
+  echo "TESTS=$TESTS"
+  echo "GL_DRIVERS=$GL_DRIVERS"
+  echo "STARTED=$(date -u +%Y-%m-%dT%H:%MZ)"
+  echo "ESTIMATE_USD=$EST"
+} > "$OUT/run.env"
+
+# ---- this run's throwaway SSH key, in an agent the builder can use to reach the VMs ----------------
+ssh-keygen -q -t ed25519 -N '' -C "ravel-matrix-$RUN_ID" -f "$MATRIX_TMP/id_ed25519" || return 70
+eval "$(ssh-agent -s -a "$MATRIX_TMP/agent.sock")" > /dev/null || return 70
+AGENT_PID=$SSH_AGENT_PID
+ssh-add -q "$MATRIX_TMP/id_ed25519" 2>/dev/null || return 70
+mapfile -t VSSH_OPTS < <(vm_ssh_opts)
+
+# ---- rows ----------------------------------------------------------------------------------------
+# Job control: every row gets its own process group, so cleanup can stop all of a row at once.
+set -m
+mapfile -t ROWS < <("${MPY[@]}" rows "$MATRIX" --select "$SEL")
+order=0
+for rid in "${ROWS[@]}"; do
+  order=$((order + 1))
+  while [ "$(jobs -rp | wc -l)" -ge "$PARALLEL" ]; do wait -n; done
+  run_row "$rid" "$order" &
+  ROW_PIDS+=($!)
+  sleep 2
+done
+wait "${ROW_PIDS[@]}" 2>/dev/null
+ROW_PIDS=()
+set +m
+
+echo "FINISHED=$(date -u +%Y-%m-%dT%H:%MZ)" >> "$OUT/run.env"
+"${MPY[@]}" report "$OUT" --out "$OUT/report.md" > /dev/null
+total=$(awk -F= '$1 == "USD" { s += $2 } END { printf "%.2f", s }' "$OUT"/rows/*/meta.env 2>/dev/null)
+echo "ACTUAL_USD=$total" >> "$OUT/run.env"
+echo "matrix: report $OUT/report.md; VM cost \$$total (estimate \$$EST)" >&2
+return 0
+}
+
+# run_row ID ORDER: one row on its own VM (runs in a background subshell).
+run_row() {
+  local rid=$1 order=$2
+  eval "$("${MPY[@]}" row-env "$MATRIX" "$rid")"
+  local rdir=$OUT/rows/$rid
+  mkdir -p "$rdir"
+  local log=$rdir/run.log
+  : > "$log"
+  say() { echo "[$rid] $*" | tee -a "$log" >&2; }
+  meta() { echo "$1=$2" >> "$rdir/meta.env"; }
+  : > "$rdir/meta.env"
+  meta ROW_ID "$ROW_ID"; meta ROW_TITLE "$ROW_TITLE"; meta ORDER "$order"; meta MACHINE "$MACHINE"
+  meta GPU "$GPU"; meta DISTRO "$DISTRO"; meta DESKTOPS "$DESKTOPS"
+  local hourly
+  hourly=$(awk -v h="$USD_PER_HOUR" -v d="$DISK_GB" 'BEGIN { printf "%.4f", h + d * 0.10 / 730 }')
+  if [ -n "$ROW_SKIP" ]; then
+    meta STATUS skip; meta REASON "$ROW_SKIP"; meta USD 0
+    say "SKIP: $ROW_SKIP"
+    return 0
+  fi
+  [ "$IMAGE_PROJECT" = self ] && IMAGE_PROJECT=$MATRIX_PROJECT
+  if ! gce compute images describe-from-family "$IMAGE_FAMILY" --project="$IMAGE_PROJECT" > /dev/null 2>&1; then
+    meta STATUS error; meta REASON "image family $IMAGE_PROJECT/$IMAGE_FAMILY not found (bake it with scripts/matrix/bake-images.sh)"; meta USD 0
+    say "image family $IMAGE_PROJECT/$IMAGE_FAMILY not found"
+    return 0
+  fi
+
+  local name zone="" created=0 deleted=0 attempt
+  name=$(gce_vm_name "$rid")
+  local row_cleanup_done=0
+  row_cleanup() {
+    [ "$row_cleanup_done" = 1 ] && return
+    row_cleanup_done=1
+    if [ -n "$zone" ]; then
+      say "deleting VM $name"
+      gce_delete "$name" "$zone"
+      deleted=$(date +%s)
+      meta DELETED_AT "$deleted"
+      local secs=$((deleted - created))
+      meta VM_SECONDS "$secs"
+      meta USD "$(awk -v s="$secs" -v h="$hourly" 'BEGIN { printf "%.3f", s / 3600 * h }')"
+    else
+      meta USD 0
+    fi
+  }
+  trap 'row_cleanup' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  local capacity_only=1 lasterr=""
+  for z in $ZONES; do
+    say "creating $MACHINE${GPU:+ + $GPU} in $z ($IMAGE_FAMILY)"
+    created=$(date +%s)
+    gce_create "$name" "$z" "$rid" "$MACHINE" "$MIN_CPU" "$GPU" "$IMAGE_PROJECT" "$IMAGE_FAMILY" "$DISK_GB" "$SSH_USER" "$rdir/create-$z.log"
+    case $? in
+      0) zone=$z; break ;;
+      75) lasterr=$(grep -m1 -i -E 'error|exhausted|quota|not' "$rdir/create-$z.log" | cut -c1-160); say "no capacity in $z: $lasterr" ;;
+      *) capacity_only=0; lasterr=$(grep -m1 -i -E 'error' "$rdir/create-$z.log" | cut -c1-200); say "create failed in $z: $lasterr" ;;
+    esac
+  done
+  if [ -z "$zone" ]; then
+    if [ "$capacity_only" = 1 ]; then
+      meta STATUS nocapacity; meta REASON "none in $(echo "$ZONES" | wc -w) zones ($ZONES)"
+    else
+      meta STATUS error; meta REASON "could not create the VM: $lasterr"
+    fi
+    return 0
+  fi
+  meta ZONE "$zone"; meta CREATED_AT "$created"
+  local ip iip
+  ip=$(gce_ip "$name" "$zone"); iip=$(gce_ip "$name" "$zone" internal)
+  local host="$SSH_USER@$ip"
+  say "VM $name up in $zone; waiting for SSH"
+  if ! vm_wait_ssh "$host" 420; then
+    meta STATUS error; meta REASON "no SSH within 7 minutes (status $(gce_status "$name" "$zone"))"
+    gce compute instances get-serial-port-output "$name" --zone="$zone" > "$rdir/serial.log" 2>&1
+    return 0
+  fi
+  local VS=(ssh "${VSSH_OPTS[@]}" "$host")
+  "${VS[@]}" "mkdir -p ravel-matrix" && \
+  tar -C "$ROOT" -cf - scripts/lib/test-steps.sh scripts/matrix/remote scripts/bench/shell_audit.py AGENTS.md \
+    | "${VS[@]}" "tar -C ravel-matrix --strip-components=0 -xf - && cd ravel-matrix && mv scripts/lib/test-steps.sh scripts/matrix/remote/* scripts/bench/shell_audit.py . && rm -rf scripts" \
+    || { meta STATUS error; meta REASON "could not send the scripts"; return 0; }
+
+  say "setting up $DISTRO with: ${DESKTOPS:-no desktops}"
+  local s=$SECONDS
+  "${VS[@]}" "sudo bash ravel-matrix/setup.sh '$DISTRO' '$SSH_USER' '$DESKTOPS' \$HOME/ravel-matrix" > "$rdir/setup.log" 2>&1
+  local rc=$?
+  if [ $rc != 0 ]; then
+    meta STATUS error; meta REASON "setup failed (exit $rc): $(tail -n 3 "$rdir/setup.log" | tr '\n' ' ' | cut -c1-200)"
+    say "setup failed; see setup.log"
+    return 0
+  fi
+  if grep -q '^SETUP-REBOOT' "$rdir/setup.log"; then
+    say "rebooting into the new kernel"
+    "${VS[@]}" "sudo systemctl reboot" > /dev/null 2>&1
+    sleep 20
+    vm_wait_ssh "$host" 420 || { meta STATUS error; meta REASON "no SSH after the reboot"; return 0; }
+    "${VS[@]}" "sudo bash ravel-matrix/setup.sh '$DISTRO' '$SSH_USER' '$DESKTOPS' \$HOME/ravel-matrix" >> "$rdir/setup.log" 2>&1
+  fi
+  meta SETUP_SECONDS $((SECONDS - s))
+
+  say "copying the Ravel closure from the builder"
+  s=$SECONDS
+  SSH_AUTH_SOCK="$MATRIX_TMP/agent.sock" cloud_nolock ssh -A "${BSSH_OPTS[@]}" "$BUILDER" \
+    "nix-store -qR $RAVEL $TESTS $GL_DRIVERS | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $SSH_USER@$iip 'sudo bash ravel-matrix/receive-closure.sh'" \
+    > "$rdir/ship.log" 2>&1
+  rc=$?
+  if [ $rc != 0 ] || ! "${VS[@]}" "test -x $RAVEL/bin/ravel-shell && test -x $TESTS/bin/ravel-shell"; then
+    meta STATUS error; meta REASON "copying the closure failed: $(tail -n 2 "$rdir/ship.log" | tr '\n' ' ' | cut -c1-160)"
+    return 0
+  fi
+  meta SHIP_SECONDS $((SECONDS - s))
+
+  say "running the tests"
+  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
+    || { meta STATUS error; meta REASON "could not start the tests"; return 0; }
+  local shown=0 rcv="" misses=0 chunk body
+  while [ -z "$rcv" ]; do
+    sleep 20
+    if chunk=$("${VS[@]}" "tail -n +$((shown + 1)) ravel-matrix/row.log; echo '@@RC@@'; cat ravel-matrix/row.rc 2>/dev/null || true" 2>/dev/null); then
+      misses=0
+      body=${chunk%@@RC@@*}
+      rcv=$(printf '%s' "${chunk##*@@RC@@}" | tr -d '[:space:]')
+      if [ -z "$rcv" ] && [ -n "$body" ] && [ "${body: -1}" != $'\n' ]; then
+        case "$body" in *$'\n'*) body=${body%$'\n'*}$'\n' ;; *) body="" ;; esac
+      fi
+      if [ -n "$body" ]; then
+        printf '%s' "$body" >> "$log"
+        printf '%s' "$body" | grep -E '^\[matrix\] (PASS|FAIL|CRASH|SKIP|----)' | sed "s/^\[matrix\]/[$rid]/" >&2
+        shown=$((shown + $(printf '%s' "$body" | grep -c '')))
+      fi
+    else
+      misses=$((misses + 1))
+      local st
+      st=$(gce_status "$name" "$zone")
+      if [ "$st" != RUNNING ] || [ "$misses" -ge 15 ]; then
+        meta STATUS preempted; meta REASON "VM $st during the tests"
+        say "lost the VM ($st)"
+        return 0
+      fi
+    fi
+  done
+  "${VS[@]}" "cd ravel-matrix && tar -czf - sysinfo.env results-*.tsv gpu-*.env startup-*.json missing-* setup-packages.log logs row.log 2>/dev/null" \
+    | tar -C "$rdir" -xzf - 2>/dev/null
+  meta STATUS ran
+  say "done (exit $rcv)"
+  return 0
+}
+
+# On one line, so bash has read the exit before main runs: editing this file during a run is safe.
+main "$@"; exit $?

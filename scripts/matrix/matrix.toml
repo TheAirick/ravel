@@ -1,0 +1,127 @@
+# RAV-58 hardware test matrix: one row = one throwaway Spot VM. scripts/matrix/run.sh reads this.
+#
+# Each row runs the full offscreen test pass (the C++ test binaries, --smoke-test, every
+# `ravel-shell --verify-*` gate in AGENTS.md section 4, --verify-resume) and then, for each desktop
+# listed, starts that compositor headless and runs the desktop checks under it (graphics info and the
+# GPU path the shell picked, a Wayland smoke test, a render check, a pixel check, cold and warm startup).
+#
+# Fields:
+#   title            what the row stands for, in plain words
+#   machine          GCE machine type; min_cpu_platform pins the CPU generation
+#   gpu              accelerator type (count 1) for N1 hosts; G2 machines come with their L4
+#   zones            tried in order until one has capacity; none has it -> the row is SKIP (no capacity)
+#   image            "<project>/<family>"; "self/<family>" is an image baked by scripts/matrix/bake-images.sh
+#   ssh_user         the user the image's agent or cloud-init sets up from the ssh-keys metadata
+#   distro           ubuntu | fedora | arch | nixos (picks the setup in remote/setup.sh)
+#   desktops         any of weston, sway, kde, gnome, hyprland
+#   disk_gb          boot disk size
+#   usd_per_hour     Spot price of the VM + GPU (Cloud Billing catalog, 2026-12-15, Americas), used for
+#                    the estimate and the cost report; the disk is added at $0.10/GB-month
+#   skip             set to record the whole row as SKIP(reason) without creating anything
+#
+# Covering set (every distro, desktop and GPU at least once; see docs/investigations/rav-58-hw-matrix.md):
+#   distros:  Ubuntu 24.04 (n2, L4, P4), Ubuntu 22.04 (V100), Fedora 45 (c3), Arch (n2d), NixOS (e2, T4)
+#   desktops: Weston (all), Sway, KDE, GNOME, Hyprland (each on 2+ rows, at least once on a GPU)
+
+[defaults]
+disk_gb = 50
+ssh_user = "ravel"
+zones = ["us-west1-b", "us-west1-a", "us-west1-c"]
+
+# ---- CPU rows (no GPU: Mesa software rendering) ---------------------------------------------------
+
+[[row]]
+id = "n2-icelake-ubuntu"
+title = "Intel Ice Lake (N2, AVX-512), Ubuntu 24.04 LTS"
+machine = "n2-standard-4"
+min_cpu_platform = "Intel Ice Lake"
+image = "ubuntu-os-cloud/ubuntu-2404-lts-amd64"
+distro = "ubuntu"
+desktops = ["weston", "sway", "kde", "gnome"]
+usd_per_hour = 0.116
+
+[[row]]
+id = "c3-sapphire-fedora"
+title = "Intel Sapphire Rapids (C3, AVX-512 + AMX), Fedora 45"
+machine = "c3-standard-4"
+image = "fedora-cloud/fedora-cloud-45-x86-64"
+ssh_user = "fedora"
+distro = "fedora"
+desktops = ["weston", "gnome", "kde", "sway", "hyprland"]
+usd_per_hour = 0.068
+
+[[row]]
+id = "n2d-zen2-arch"
+title = "AMD Zen 2 (N2D Rome), Arch Linux"
+machine = "n2d-standard-4"
+min_cpu_platform = "AMD Rome"
+image = "self/ravel-matrix-arch"
+ssh_user = "arch"
+distro = "arch"
+desktops = ["weston", "sway", "kde", "gnome"]
+usd_per_hour = 0.089
+
+[[row]]
+id = "e2-lowend-nixos"
+title = "Low-end laptop stand-in (E2, 2 vCPU, 4 GB), NixOS"
+machine = "e2-custom-2-4096"
+image = "self/ravel-matrix-nixos"
+distro = "nixos"
+desktops = ["weston", "sway"]
+usd_per_hour = 0.033
+
+# ---- GPU rows (NVIDIA proprietary driver) ---------------------------------------------------------
+
+[[row]]
+id = "t4-nixos"
+title = "NVIDIA T4 (Turing) on N1, NixOS"
+machine = "n1-standard-4"
+gpu = "nvidia-tesla-t4"
+zones = ["us-west1-b", "us-west1-a", "us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f", "us-east1-c"]
+image = "self/ravel-matrix-nixos"
+distro = "nixos"
+desktops = ["hyprland", "weston", "sway"]
+usd_per_hour = 0.307
+
+[[row]]
+id = "l4-ubuntu"
+title = "NVIDIA L4 (Ada) on G2, Ubuntu 24.04 LTS"
+machine = "g2-standard-4"
+zones = ["us-west1-b", "us-west1-a", "us-west1-c", "us-central1-a", "us-central1-b", "us-central1-c", "us-east1-c"]
+image = "ubuntu-os-accelerator-images/ubuntu-accelerator-2404-amd64-with-nvidia-580"
+distro = "ubuntu"
+desktops = ["gnome", "kde", "weston"]
+usd_per_hour = 0.423
+
+[[row]]
+id = "p4-ubuntu"
+title = "NVIDIA P4 (Pascal) on N1, Ubuntu 24.04 LTS"
+machine = "n1-standard-4"
+gpu = "nvidia-tesla-p4"
+zones = ["us-west2-b", "us-west2-c", "us-central1-a", "us-central1-c", "us-east4-a", "us-east4-b", "us-east4-c"]
+image = "ubuntu-os-accelerator-images/ubuntu-accelerator-2404-amd64-with-nvidia-580"
+distro = "ubuntu"
+desktops = ["weston", "sway"]
+usd_per_hour = 0.318
+
+[[row]]
+id = "v100-ubuntu2204"
+title = "NVIDIA V100 (Volta) on N1, Ubuntu 22.04 LTS"
+machine = "n1-standard-4"
+gpu = "nvidia-tesla-v100"
+zones = ["us-west1-b", "us-west1-a", "us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f", "us-east1-c"]
+image = "ubuntu-os-accelerator-images/ubuntu-accelerator-2204-amd64-with-nvidia-580"
+distro = "ubuntu"
+desktops = ["weston", "gnome"]
+usd_per_hour = 1.581
+
+[[row]]
+id = "p100"
+title = "NVIDIA P100 (Pascal)"
+machine = "n1-standard-4"
+gpu = "nvidia-tesla-p100"
+image = "ubuntu-os-accelerator-images/ubuntu-accelerator-2404-amd64-with-nvidia-580"
+distro = "ubuntu"
+desktops = []
+usd_per_hour = 0.544
+skip = "no capacity: GCP no longer offers the P100 in any zone (gcloud compute accelerator-types list has none)"
