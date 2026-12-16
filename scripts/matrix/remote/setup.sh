@@ -114,17 +114,25 @@ case "$distro" in
 esac
 
 # ---- virtual DRM devices (GPU-less rows that ask for them) ----------------------------------------
-# vgem: a render node with no display (Mesa renders through it in software).
-# vkms: a virtual KMS display (card + one connected "Virtual-1" output). Hyprland's backend needs a KMS
-# device to start.
+# vgem: a render node with no display, loaded now.
+# vkms: a virtual KMS display (one connected "Virtual-1" output), which Hyprland needs to start. It is
+# NOT loaded now: wlroots and KWin would pick it up too and fail to allocate buffers on it as a
+# non-master client, so desktops.sh loads it only while Hyprland runs ("use-vkms" marks the row).
+rm -f "$work/use-vkms"
 for mod in $render_node; do
   case "$mod" in
-    vgem|vkms)
-      if modprobe "$mod" 2>/dev/null; then
+    vgem)
+      if modprobe vgem 2>/dev/null; then
         udevadm settle 2>/dev/null || sleep 2
-        log "$mod: loaded ($(ls /dev/dri 2>/dev/null | tr '\n' ' '))"
+        log "vgem: loaded ($(ls /dev/dri 2>/dev/null | tr '\n' ' '))"
       else
-        log "$mod: the kernel has no $mod module"
+        log "vgem: the kernel has no vgem module"
+      fi ;;
+    vkms)
+      if modinfo vkms >/dev/null 2>&1; then
+        : > "$work/use-vkms"; log "vkms: available, loaded only for Hyprland"
+      else
+        log "vkms: the kernel has no vkms module"
       fi ;;
     *) log "unknown virtual device $mod" ;;
   esac

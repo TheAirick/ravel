@@ -29,8 +29,7 @@ HAS_NVIDIA=0
 command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && HAS_NVIDIA=1
 HAS_RENDER_NODE=0
 ls /dev/dri/renderD* >/dev/null 2>&1 && HAS_RENDER_NODE=1
-HAS_KMS=0
-ls /sys/class/drm/card*-* >/dev/null 2>&1 && HAS_KMS=1 # a card with display connectors
+MATRIX_WORK=$HERE # desktops.sh reads setup.sh's markers (use-vkms) here
 {
   echo "OS=${PRETTY_NAME:-unknown}"
   echo "KERNEL=$(uname -r)"

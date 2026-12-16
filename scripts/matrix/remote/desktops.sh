@@ -6,10 +6,11 @@
 # sets WL_SOCK (absolute path of its Wayland socket, usable as WAYLAND_DISPLAY), COMP_PID, COMP_HOW
 # (how it was started, e.g. "weston 14.0.1, headless, GL renderer") and COMP_WHY on failure.
 # desktop_stop: stops it and everything it started.
-# A machine with an NVIDIA GPU sets HAS_NVIDIA=1; one with a KMS device (/dev/dri/card*) HAS_KMS=1.
+# A machine with an NVIDIA GPU sets HAS_NVIDIA=1. MATRIX_WORK is the row's work dir (setup.sh markers).
 
 COMP_PID=""
 COMP_DIR=""
+COMP_VKMS=0 # 1 while desktops.sh has vkms loaded for Hyprland
 
 _comp_wait_socket() { # glob-dir seconds -> prints the socket path
   local dir=$1 secs=$2 i s
@@ -131,7 +132,13 @@ EOF
       bin=$(command -v Hyprland || command -v hyprland) || { COMP_WHY="Hyprland is not installed"; return 1; }
       # Hyprland (Aquamarine) can't run headless on its own: its headless outputs borrow the
       # allocator of a KMS device (a GPU, or the vkms virtual display), which it opens through a seat.
-      if [ "${HAS_KMS:-0}" != 1 ]; then
+      # GPU-less rows: load the vkms virtual display just for Hyprland (see setup.sh).
+      if ! ls /sys/class/drm/card*-* >/dev/null 2>&1 && [ -e "${MATRIX_WORK:-.}/use-vkms" ] \
+        && sudo -n modprobe vkms 2>/dev/null; then
+        COMP_VKMS=1
+        udevadm settle 2>/dev/null || sleep 2
+      fi
+      if ! ls /sys/class/drm/card*-* >/dev/null 2>&1; then
         COMP_WHY="Hyprland needs a KMS device (/dev/dri/card*: a GPU or the vkms virtual display); this machine has none"
         return 1
       fi
@@ -195,6 +202,10 @@ desktop_stop() {
     wait "$COMP_PID" 2>/dev/null
   fi
   COMP_PID=""
+  if [ "$COMP_VKMS" = 1 ]; then
+    sudo -n modprobe -r vkms 2>/dev/null || true
+    COMP_VKMS=0
+  fi
   [ -n "$COMP_DIR" ] && rm -rf "$COMP_DIR"
   COMP_DIR=""
 }
