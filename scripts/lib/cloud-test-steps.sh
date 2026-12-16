@@ -109,3 +109,17 @@ step() {
     record "$name" FAIL "$secs" "$why${checks:+; $checks}; log logs/$(basename "$log")${retried:+ ($retried)}"
   fi
 }
+
+# clean_workspace_crates: cargo clean -p for every package of the workspace in the current directory
+# (inside its dev shell), leaving registry dependencies cached. Prints "cargo clean -p: N crate(s)".
+clean_workspace_crates() {
+  local names n=0 p
+  # --no-deps lists only workspace packages; each package object starts "name":...,"version".
+  names=$(cargo metadata --no-deps --format-version 1 | grep -o '"name":"[^"]*","version"' | cut -d'"' -f4) || return 1
+  [ -n "$names" ] || { echo "cargo clean -p: no workspace crates found" >&2; return 1; }
+  for p in $names; do
+    cargo clean -p "$p" || return 1
+    n=$((n + 1))
+  done
+  echo "cargo clean -p: $n workspace crate(s)"
+}

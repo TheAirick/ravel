@@ -284,28 +284,43 @@ done
 EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$LOGS/verify-resume.log" \
   sandbox_run "$LOGS/verify-resume.log" "$TESTS/bin/ravel-shell" --verify-resume
 
-# The runner's own rules (the copy sent with this runner, not the commit's): timing retries, and the
-# stale-cargo race with a real cargo from the commit's dev shell.
-cloud_test_self_test() {
+# The rules' tests (timing retries, and the stale-cargo race with a real cargo from the commit's dev
+# shell). The copy sent with this runner is the one that ran this table; when the commit under test
+# has a different copy (a branch tested from another checkout), that one runs as well, so a branch
+# that breaks the rules fails here and not after its merge.
+rules_test() { # DIR LOG: run DIR/tests/cloud-test-steps.sh, which sources DIR/lib
   if [ "${SKIP_CARGO:-0}" != 1 ]; then
-    nix develop --command bash "$RUN_DIR/rules/tests/cloud-test-steps.sh"
+    nix develop --command bash "$1/tests/cloud-test-steps.sh"
   else
-    bash "$RUN_DIR/rules/tests/cloud-test-steps.sh"
-  fi > "$LOGS/cloud-test-steps.log" 2>&1
+    bash "$1/tests/cloud-test-steps.sh"
+  fi > "$2" 2>&1
 }
-step "cloud-test rules (scripts/tests)" "$LOGS/cloud-test-steps.log" cloud_test_self_test
+RULES=$RUN_DIR/rules
+if [ ! -f scripts/tests/cloud-test-steps.sh ] || [ ! -f scripts/lib/cloud-test-steps.sh ]; then
+  step "cloud-test rules (sent; none in commit)" "$LOGS/cloud-test-steps.log" rules_test "$RULES" "$LOGS/cloud-test-steps.log"
+elif cmp -s scripts/lib/cloud-test-steps.sh "$RULES/lib/cloud-test-steps.sh" \
+     && cmp -s scripts/tests/cloud-test-steps.sh "$RULES/tests/cloud-test-steps.sh"; then
+  step "cloud-test rules (sent = commit's)" "$LOGS/cloud-test-steps.log" rules_test "$RULES" "$LOGS/cloud-test-steps.log"
+else
+  step "cloud-test rules (sent copy)" "$LOGS/cloud-test-steps.log" rules_test "$RULES" "$LOGS/cloud-test-steps.log"
+  step "cloud-test rules (commit's copy)" "$LOGS/cloud-test-steps-commit.log" rules_test "$SRC/scripts" "$LOGS/cloud-test-steps-commit.log"
+fi
 
 if [ "${SKIP_CARGO:-0}" != 1 ]; then
   export CARGO_TARGET_DIR=$BASE/cargo-target
   if [ -d "$CARGO_TARGET_DIR" ] && newer_than "$CARGO_TARGET_DIR" "$SRC/Cargo.toml"; then
-    # Something there is newer than sources touched at the start of this run: the clock went back.
-    # Cargo could take this tree as unchanged, so build from scratch.
-    echo "[cloud-test] the shared cargo target has files newer than this run's sources (clock stepped back?); removing it"
+    # Something there is newer than sources touched at the start of this run (under run.lock): a
+    # clock step, or a cargo left over from an earlier run. Cargo could take this tree as unchanged.
+    echo "[cloud-test] a build newer than this run's sources is in the shared cargo target (clock step or a stray cargo); rebuilding from scratch"
     rm -rf "$CARGO_TARGET_DIR"
   fi
   start=$SECONDS
-  if nix develop --command cargo test --workspace > "$LOGS/cargo-test.log" 2>&1; then
-    record "cargo test --workspace" PASS $((SECONDS - start)) "$(grep -E '^test result' "$LOGS/cargo-test.log" | awk '{p+=$4; f+=$6} END {print p" passed, "f" failed"}')"
+  # cargo clean -p for every workspace crate first: they rebuild anyway (fresh_mtimes), and then no
+  # mtime question (a clock step, a stray cargo still writing) can hand this run another tree's
+  # build. Registry dependencies stay cached.
+  if nix develop --command bash -c "$(declare -f clean_workspace_crates); clean_workspace_crates && cargo test --workspace" \
+       > "$LOGS/cargo-test.log" 2>&1; then
+    record "cargo test --workspace" PASS $((SECONDS - start)) "$(grep -E '^test result' "$LOGS/cargo-test.log" | awk '{p+=$4; f+=$6} END {print p" passed, "f" failed"}'); $(grep -m1 '^cargo clean -p:' "$LOGS/cargo-test.log" | cut -d: -f2- | sed 's/^ //')"
   else
     record "cargo test --workspace" FAIL $((SECONDS - start)) "log logs/cargo-test.log"
   fi

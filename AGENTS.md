@@ -100,8 +100,9 @@ failing (checks whose *name* says latency, p95, median or `<n>ms`: budgets that 
 the shared VM can push over) is run once more, and its row says so with the first run's checks, load
 and log. A crash, SIGILL or timeout is never retried, nor is a gate whose own failure count differs from
 the FAIL lines found. `scripts/tests/cloud-test-steps.sh` checks these rules with fake gates, and the
-stale-cargo race (sources get fresh mtimes under the run lock) with a real cargo; every cloud-test runs
-it as a step. Give a new timing check such a name, and keep it separate from correctness checks.
+stale-cargo race (sources get fresh mtimes under the run lock, and workspace crates are cleaned before
+`cargo test`) with a real cargo. Every cloud-test runs them as a step: the copy sent with the script,
+and also the tested commit's own copy when that differs. Give a new timing check such a name, and keep it separate from correctness checks.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder

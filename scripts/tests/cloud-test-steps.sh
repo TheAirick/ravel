@@ -169,6 +169,14 @@ main() {
       race="race NOT fixed"
       echo "FAIL: race: with fresh_mtimes cargo still reused run A's build"; sed 's/^/  /' "$dir/race-b-fresh.log"; failures=$((failures + 1))
     fi
+    # clean_workspace_crates (run before cargo test): finds the workspace crate and removes its build.
+    if (cd "$dir/race-a" && CARGO_TARGET_DIR="$dir/race-target" clean_workspace_crates) > "$dir/clean.log" 2>&1 \
+       && grep -q '^cargo clean -p: 1 workspace crate(s)' "$dir/clean.log" && race_test "$dir/race-a" "$dir/race-a2.log" \
+       && grep -q 'Compiling ct_race_probe' "$dir/race-a2.log"; then
+      echo "PASS: clean_workspace_crates: cleans the one workspace crate, which then rebuilds"
+    else
+      echo "FAIL: clean_workspace_crates"; sed 's/^/  /' "$dir/clean.log" "$dir/race-a2.log" 2>/dev/null; failures=$((failures + 1))
+    fi
   else
     echo "SKIP: race: no cargo on PATH (the cloud runner runs this inside nix develop)"
   fi
