@@ -21,6 +21,7 @@
 #include "engine/WindowPointerTracker.h"
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "lifecycle/TabMemorySampler.h"
 #include "rules/RulesManager.h"
 #include "palette/PaletteProvider.h"
 #include "media/HyprlandPipPlacement.h"
@@ -828,6 +829,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "Chrome", Ravel::ChromeResolver::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "FallbackLauncher", Ravel::FallbackLauncher::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabLifecycleManager", Ravel::TabLifecycleManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabMemorySampler", Ravel::TabMemorySampler::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "DownloadsManager", Ravel::DownloadsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "HistoryStore", Ravel::HistoryStore::instance());
@@ -927,6 +929,7 @@ void test_hover_overlay_and_qml_policy()
                  "PeekWindow",
                  "PipWindow",
                  "PopoverCard",
+                 "PopoverMenuRow",
                  "PopoutTile",
                  "RavelToolTip",
                  "RavelToolTipHost",

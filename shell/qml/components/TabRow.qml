@@ -460,7 +460,7 @@ Item {
         width: Theme.favicon
         height: Theme.favicon
         anchors.verticalCenter: parent.verticalCenter
-        opacity: !tabRow.isLoaded ? 0.55 : (tabRow.isFrozen ? 0.78 : (tabRow.archiveSoon ? 0.60 : 1.0))
+        opacity: !tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0)
 
         Behavior on opacity {
             enabled: Motion.scale > 0.0
@@ -502,21 +502,6 @@ Item {
             }
         }
 
-        // Quiet frost indicator when tab WebContent is kernel-frozen (RAV-7)
-        Rectangle {
-            id: frozenDot
-            objectName: "tabFrozenDot"
-            visible: tabRow.isFrozen
-            width: 5
-            height: 5
-            radius: 2.5
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.rightMargin: -1
-            anchors.bottomMargin: -1
-            color: Theme.tabFrozenDot
-            opacity: 0.65
-        }
 
         // Quiet assistant-active dot on sidebar tab row ONLY when automation is enabled and active on this tab (RAV-11b).
         Rectangle {

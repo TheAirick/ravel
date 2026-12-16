@@ -82,6 +82,8 @@ public:
     void associateTabWithPid(int tabId, pid_t pid);
     void dissociateTab(int tabId);
     QSet<pid_t> pidsForTab(int tabId) const { return m_tabPids.value(tabId); }
+    // Every tab's and non-tab view's process set (RAV-48 step 4: the memory meter's fair split).
+    QHash<int, QSet<pid_t>> allViewPids() const { return m_tabPids; }
     pid_t pidForTab(int tabId) const;
     QSet<int> tabsForPid(pid_t pid) const;
 

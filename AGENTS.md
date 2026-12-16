@@ -42,6 +42,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-settings
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-lifecycle
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-resume
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-sleep-ui
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-palette
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-icons
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-context-actions
@@ -49,6 +50,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-essentials
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-clipboard
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-auth-read
+# RAV-54 merge gate: Sandboxed logins survive unloading every Sandboxed tab. Nothing that unloads more
+# Sandboxed tabs (RAV-54 Steps B and C: Sleep Space now, the Automation fast path) merges unless it passes.
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-private-session
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-agent-bridge
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ricing-onboarding
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-popouts

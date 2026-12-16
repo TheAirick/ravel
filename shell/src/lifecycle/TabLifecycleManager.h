@@ -14,6 +14,8 @@
 #include <QSet>
 #include <QString>
 #include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 
 #include <functional>
@@ -120,6 +122,8 @@ public:
     double lastThawLatencyMs() const { return m_freezer.lastThawLatencyMs(); }
 
     Q_INVOKABLE bool canFreezeTab(int tabId) const;
+    // The tab shows the result of a form POST: a manual unload asks first (design §5.2).
+    Q_INVOKABLE bool tabShowsFormResult(int tabId) const;
     Q_INVOKABLE bool freezeTabNow(int tabId);
     Q_INVOKABLE bool thawTabNow(int tabId);
     Q_INVOKABLE void discardTabNow(int tabId);
@@ -134,6 +138,32 @@ public:
     Q_INVOKABLE QString tabSleepSource(int tabId) const;
     Q_INVOKABLE qint64 tabUnloadAfterMs(int tabId) const;
     Q_INVOKABLE void runLifecycleSweepNow(qint64 nowMs = -1);
+
+    // ---- RAV-48 step 4: what the Sleep menus, the hover meter and Settings → Performance show ----
+    // One tab: {level, unloadAfter, short, source, sourceLabel, overrideLevel, overrideUnloadAfter,
+    // defaultLevel, defaultUnloadAfter, defaultShort, defaultSourceLabel, state, stateWord, glyph,
+    // visible, keptAwake, canSleepNow, sleepNowHint, canWake, nextStep, kind, unloaded}.
+    Q_INVOKABLE QVariantMap tabSleepInfo(int tabId) const;
+    // A folder: {level, unloadAfter, short, overrideLevel, overrideUnloadAfter, defaultLevel,
+    // defaultUnloadAfter, defaultShort, defaultSourceLabel, hiddenCount, ownLevelCount, name}.
+    Q_INVOKABLE QVariantMap groupSleepInfo(QString const& groupId) const;
+    // A tab kind ("essentials" | "pinned" | "today"): the same shape, plus `notificationsCaption`
+    // ("Gmail and Discord doze for notifications").
+    Q_INVOKABLE QVariantMap kindSleepInfo(QString const& kind) const;
+    // Writes [lifecycle.<kind>] (level "" = remove the table's keys, back to Ravel's default).
+    Q_INVOKABLE bool setKindSleepLevel(QString const& kind, QString const& level, QString const& unloadAfter = QString());
+    // "Sleep N tabs now": each hidden tab by its own level. Return how many were put to sleep.
+    Q_INVOKABLE int sleepGroupNow(QString const& groupId);
+    Q_INVOKABLE int sleepKindNow(QString const& kind);
+    Q_INVOKABLE int sleepHiddenTabsNow();
+    // Settings → Performance: one entry per tab, Spaces in order ({tabId, title, url, favicon,
+    // workspaceId, workspaceName, workspaceColor, essential, level, short, sourceLabel, state,
+    // stateWord, glyph, canSleepNow, canWake, sleepNowHint, loaded}).
+    Q_INVOKABLE QVariantList performanceRows() const;
+    // How many tabs are dozing, frozen or unloaded, of how many.
+    Q_INVOKABLE QVariantMap sleepingSummary() const;
+    // A "kept awake" reason in plain words ("playing sound", "camera", ...), or "".
+    QString keptAwakeReason(int tabId) const;
     Q_INVOKABLE void thawAllAndShutdown();
 
     bool isTabExempt(int tabId, bool forFreeze) const;
@@ -200,6 +230,12 @@ signals:
     void tabDiscardCompleted(int tabId);
 
 private:
+    // A tab the bulk "Sleep … now" actions (folder, kind, every hidden tab) may put to sleep: loaded,
+    // hidden, not already dozing or frozen, not Always awake, and, when its level unloads, nothing
+    // an unload would lose (a form result, chosen files, a permission prompt, unsaved text). The
+    // menus' counts use the same test, so "Sleep 2 tabs now" acts on those 2.
+    bool isBulkSleepCandidate(TabEntry const& tab, QSet<int> const& visible) const;
+    int sleepTabsInBulk(QVector<int> const& ids);
     RavelConfig* effectiveConfig() const;
     qint64 currentTimeMs() const;
     bool isTabExemptEntry(TabEntry const& tab, bool forFreeze) const;
