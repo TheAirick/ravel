@@ -1,18 +1,21 @@
 // RAV-57 M6: a page that starts many downloads at once must ask first.
-// DownloadGate (the rules, with an explicit clock) and DownloadGuard (the shell glue: hold paths,
-// remembered answers in SitePrefsStore, private windows, views closing, agent tabs).
+// DownloadGate (the rules, with an explicit clock) and DownloadGuard (the shell glue: the engine's
+// download hook with the view that started each download, remembered answers in SitePrefsStore,
+// private windows, views closing, agent tabs, the notice for files that can't be fetched again).
+//
+// The engine asks before anything is written (pins/ladybird-patches/0001-download-request-hook.patch),
+// so the fake engine here writes each allowed file at once, inside the call, the way Ladybird does
+// for blob:, data: and fully read bodies: a file the gate refuses must never reach the disk.
 
 #include "model/DownloadGate.h"
 #include "model/DownloadGuard.h"
 #include "model/SitePrefsStore.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QHash>
-#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -37,35 +40,47 @@ void check(bool condition, char const* message)
 using Ravel::AutoDownloadPermission;
 using Ravel::DownloadGate;
 using Ravel::DownloadGuard;
+using Verdict = DownloadGate::Verdict;
+using Why = DownloadGate::Why;
 
 QString const kPage = QStringLiteral("https://files.example.com/reports");
 QString dl(int i) { return QStringLiteral("https://files.example.com/dl?i=%1").arg(i); }
+QString blob(int i) { return QStringLiteral("blob:https://files.example.com/3f1c2a7e-0000-4000-8000-%1").arg(i, 12, 10, QLatin1Char('0')); }
 
-using Kind = DownloadGate::StartKind;
-using Verdict = DownloadGate::Verdict;
-
-// One download started at `now` and checked once its URL is known, as the guard does it: a
-// QuickFirst/Gesture one is running already, a deferred one is classified from its hold path.
-DownloadGate::Classification startDownload(DownloadGate& gate, QString const& url, qint64 now,
-    bool isPrivate = false, Kind* kindOut = nullptr)
+DownloadGate::Request req(int viewKey, QString const& url, bool isGet = true, bool isPrivate = false)
 {
-    auto const d = gate.decideAtStart(now);
-    if (kindOut)
-        *kindOut = d.kind;
-    if (d.kind == Kind::Defer)
-        return gate.classifyDeferred(url, QStringLiteral("f"), isPrivate, now);
-    return gate.noteStarted(d, url, QStringLiteral("f"), isPrivate, now);
+    DownloadGate::Request r;
+    r.url = url;
+    r.filename = url.section(QLatin1Char('/'), -1);
+    r.viewKey = viewKey;
+    r.isGet = isGet;
+    r.isPrivate = isPrivate;
+    return r;
 }
 
-// A view whose page has started its first download (allowed), so the next one asks. `now`
-// must be at least kQuietMs after any other download, with no prompt up.
-int viewWithFirstDownload(DownloadGate& gate, int key, qint64 now, QString const& page = kPage)
-{
-    gate.addView(key, now);
-    gate.notePageUrl(key, page, now);
-    startDownload(gate, page + QStringLiteral("#first-download"), now);
-    return key;
-}
+// A gate whose remembered answers live in a plain hash (the guard uses SitePrefsStore).
+struct Gate {
+    DownloadGate gate;
+    QHash<QString, AutoDownloadPermission> permissions;
+    QSet<int> agentTabs;
+
+    Gate()
+    {
+        gate.setPermissionLookup([this](QString const& site, bool) {
+            return permissions.value(site, AutoDownloadPermission::Ask);
+        });
+        gate.setAgentLookup([this](int tabId) { return agentTabs.contains(tabId); });
+    }
+    // A view the user opened `page` in (tab id = view key unless given).
+    int view(int key, QString const& page, qint64 now = 0, int tabId = -1)
+    {
+        gate.addView(key, now);
+        gate.setViewTabId(key, tabId < 0 ? key : tabId);
+        gate.noteUserNavigation(key, now);
+        gate.notePageUrl(key, page, now);
+        return key;
+    }
+};
 
 void test_site_keys()
 {
@@ -75,15 +90,6 @@ void test_site_keys()
         "siteKeyForUrl: a blob: URL belongs to its origin's host");
     check(DownloadGate::siteKeyForUrl(QStringLiteral("about:blank")).isEmpty(),
         "siteKeyForUrl: about:blank has no site");
-    check(DownloadGate::registrableDomain(QStringLiteral("a.b.example.co.uk")) == QStringLiteral("example.co.uk"),
-        "registrableDomain: a.b.example.co.uk -> example.co.uk");
-    check(DownloadGate::registrableDomain(QStringLiteral("cdn.files.example.com")) == QStringLiteral("example.com"),
-        "registrableDomain: cdn.files.example.com -> example.com");
-    check(DownloadGate::registrableDomain(QStringLiteral("127.0.0.1")) == QStringLiteral("127.0.0.1"),
-        "registrableDomain: an IP address is its own site");
-    check(DownloadGate::isHoldPath(DownloadGate::holdPathPrefix() + QStringLiteral("7/held"))
-            && !DownloadGate::isHoldPath(QStringLiteral("/home/u/Downloads/x")),
-        "isHoldPath: only the /dev/null hold prefix");
     check(Ravel::autoDownloadPermissionFromString(QStringLiteral(" Allow ")) == AutoDownloadPermission::Allow
             && Ravel::autoDownloadPermissionFromString(QStringLiteral("block")) == AutoDownloadPermission::Block
             && Ravel::autoDownloadPermissionFromString(QStringLiteral("nonsense")) == AutoDownloadPermission::Ask,
@@ -92,437 +98,331 @@ void test_site_keys()
 
 void test_first_download_and_burst()
 {
-    DownloadGate gate;
-    gate.addView(1, 0);
-    gate.notePageUrl(1, kPage, 0);
-
-    auto const first = gate.decideAtStart(1000);
-    check(first.kind == Kind::QuickFirst, "first download: nothing has downloaded lately, it goes straight through");
-    auto const firstResult = gate.noteStarted(first, dl(0), QStringLiteral("f0"), false, 1000);
-    check(firstResult.verdict == Verdict::Allow && gate.downloadCount(1) == 1,
-        "first download: allowed and counted against the page that started it");
-    check(!gate.prompt(1).pending, "first download: no prompt");
-
-    auto const second = gate.decideAtStart(1100);
-    check(second.kind == Kind::Defer, "burst: the second download is decided once its URL is known");
+    Gate g;
+    g.view(1, kPage);
+    auto const first = g.gate.decide(req(1, dl(0)), 1000);
+    check(first.verdict == Verdict::Allow && first.why == Why::FirstOnPage && first.viewKey == 1,
+        "first download: a page's first download is saved");
+    bool allHeld = true;
     for (int i = 1; i <= 12; ++i) {
-        auto const c = gate.classifyDeferred(dl(i), QStringLiteral("f%1.bin").arg(i), false, 1100 + i);
-        if (c.verdict != Verdict::Hold || c.viewKey != 1) {
-            check(false, "burst: every later download is held for the page's view");
-            return;
-        }
+        auto const d = g.gate.decide(req(1, dl(i)), 1000 + i);
+        allHeld = allHeld && d.verdict == Verdict::Hold && d.viewKey == 1;
     }
-    auto const prompt = gate.prompt(1);
-    check(prompt.pending && prompt.count == 12 && prompt.site == QStringLiteral("files.example.com") && prompt.remember,
+    check(allHeld, "burst: every later download is held on the view whose page started it");
+    auto const prompt = g.gate.prompt(1);
+    check(prompt.pending && prompt.count == 12 && prompt.site == QStringLiteral("files.example.com") && !prompt.more,
         "burst: one prompt for the whole burst, naming the page's site, with a count of 12 files");
-    check(gate.decideAtStart(1100 + DownloadGate::kQuietMs * 5).kind == Kind::Defer,
-        "burst: while a prompt is up nothing starts unchecked, however long ago the last download was");
+    // However much later: a download while the prompt is up joins it (one answer for all).
+    auto const late = g.gate.decide(req(1, dl(99)), 1000 + 10 * 60 * 1000);
+    check(late.verdict == Verdict::Hold && late.why == Why::PromptUp && g.gate.prompt(1).count == 13,
+        "burst: a download while the prompt is up joins it");
 }
 
-// Must-fix 5: another tab having downloaded never costs a page its first download.
-void test_first_download_after_other_tab()
+void test_allow_block_and_split()
 {
-    DownloadGate gate;
-    viewWithFirstDownload(gate, 1, 0);
-    gate.addView(2, 0);
-    gate.notePageUrl(2, QStringLiteral("https://app.other.test/editor"), 0);
+    Gate g;
+    g.view(1, kPage);
+    g.gate.decide(req(1, dl(0)), 0);
+    g.gate.decide(req(1, dl(1)), 10);
+    g.gate.decide(req(1, dl(2), /*isGet*/ false), 20); // a form's POST answer
+    g.gate.decide(req(1, blob(3)), 30);
+    g.gate.decide(req(1, QStringLiteral("data:text/plain,hello")), 40);
+    auto const answer = g.gate.answerPrompt(1, true, 100);
+    check(answer.ok && answer.site == QStringLiteral("files.example.com") && answer.remembered == AutoDownloadPermission::Allow,
+        "allow: the answer names the page's site and is remembered as Allow");
+    check(answer.released.size() == 1 && answer.released.first().url == dl(1),
+        "allow: only the plain http(s) GET is fetched again");
+    check(answer.notFetchable.size() == 3,
+        "allow: the POST, blob: and data: files are reported as not saved (the page must start them again)");
+    check(!g.gate.prompt(1).pending && g.gate.downloadCount(1) == 5, "allow: the prompt is gone and the page counted 5 files");
 
-    Kind kind = Kind::Defer;
-    QString const blob = QStringLiteral("blob:https://app.other.test/3f1c2a7e-0000-4000-8000-000000000001");
-    auto const quietLater = startDownload(gate, blob, DownloadGate::kQuietMs + 10, false, &kind);
-    check(kind == Kind::QuickFirst && quietLater.verdict == Verdict::Allow && quietLater.viewKey == 2,
-        "first download: a blob: first download a few seconds after another tab's download starts at once and is kept");
-    check(gate.downloadCount(2) == 1 && !gate.prompt(2).pending, "first download: it is counted for its own page, no prompt");
-
-    // Two pages starting within the same few seconds: the second one's first download waits for
-    // its URL, and is still allowed (fetched again) once it is known.
-    DownloadGate gate2;
-    viewWithFirstDownload(gate2, 1, 0);
-    gate2.addView(2, 0);
-    gate2.notePageUrl(2, QStringLiteral("https://app.other.test/"), 0);
-    auto const close = startDownload(gate2, QStringLiteral("https://app.other.test/report.pdf"), 500, false, &kind);
-    check(kind == Kind::Defer && close.verdict == Verdict::Allow && close.viewKey == 2,
-        "first download: one started right after another tab's is checked first, then allowed");
-
-    // A prompt up in one tab does not take another page's first download either.
-    DownloadGate gate3;
-    viewWithFirstDownload(gate3, 1, 0);
-    gate3.classifyDeferred(dl(1), QStringLiteral("f1"), false, 10);
-    gate3.addView(2, 0);
-    gate3.notePageUrl(2, QStringLiteral("https://app.other.test/"), 0);
-    auto const whilePrompt = startDownload(gate3, QStringLiteral("https://app.other.test/a.zip"), 60000, false, &kind);
-    check(kind == Kind::Defer && whilePrompt.verdict == Verdict::Allow && gate3.prompt(1).count == 1 && !gate3.prompt(2).pending,
-        "first download: allowed while another tab's prompt is up, and that prompt is unchanged");
-}
-
-// Must-fix 5: a page can't drip files one at a time, each a few seconds apart, without asking.
-void test_drip_feed()
-{
-    DownloadGate gate;
-    viewWithFirstDownload(gate, 1, 0);
-    qint64 t = 0;
-    int allowed = 1;
-    for (int i = 1; i < DownloadGate::kUnpromptedLimit; ++i) {
-        t += DownloadGate::kQuietMs + 100;
-        Kind kind = Kind::Defer;
-        if (startDownload(gate, dl(i), t, false, &kind).verdict == Verdict::Allow && kind == Kind::QuickFirst)
-            ++allowed;
-    }
-    check(allowed == DownloadGate::kUnpromptedLimit && !gate.prompt(1).pending,
-        "drip: a page saves its first few unprompted files (3 a minute) one by one");
-    t += DownloadGate::kQuietMs + 100;
-    auto const over = startDownload(gate, dl(9), t);
-    check(over.verdict == Verdict::Hold && gate.prompt(1).count == 1 && gate.prompt(1).remember,
-        "drip: the next one a few seconds later is held and the page asks");
-    gate.answerPrompt(1, false, t + 1);
-
-    // Unattributed downloads (no open page on their domain) are counted by their own domain.
-    DownloadGate unmatched;
-    unmatched.addView(1, 0);
-    unmatched.notePageUrl(1, kPage, 0);
-    QString const cdn = QStringLiteral("https://cdn.drip.test/file%1");
-    int saved = 0;
-    qint64 u = 0;
-    for (int i = 0; i < DownloadGate::kUnpromptedLimit; ++i) {
-        u += DownloadGate::kQuietMs + 100;
-        if (startDownload(unmatched, cdn.arg(i), u).verdict == Verdict::Allow)
-            ++saved;
-    }
-    check(saved == DownloadGate::kUnpromptedLimit && unmatched.downloadCount(1) == 0,
-        "drip: a site no open page is on saves 3 files a minute, counted for that site, not for a tab");
-    u += DownloadGate::kQuietMs + 100;
-    auto const fourth = startDownload(unmatched, cdn.arg(9), u);
-    auto const prompt = unmatched.prompt(1);
-    check(fourth.verdict == Verdict::Hold && fourth.viewKey == 1 && prompt.site == QStringLiteral("cdn.drip.test") && !prompt.remember,
-        "drip: the 4th is held on the person's tab; the prompt names the download's host and isn't remembered");
-    unmatched.answerPrompt(1, false, u + 1);
-    u += DownloadGate::kUnpromptedWindowMs + 1;
-    check(startDownload(unmatched, cdn.arg(10), u).verdict == Verdict::Allow,
-        "drip: a minute later that site may save another file");
-    auto const burst = startDownload(unmatched, cdn.arg(11), u + 10);
-    check(burst.verdict == Verdict::Hold, "drip: but an unattributed burst (the next one right away) is held");
-}
-
-void test_allow_block_and_remembered()
-{
-    QHash<QString, AutoDownloadPermission> remembered;
-    DownloadGate gate;
-    gate.setPermissionLookup([&](QString const& site, bool) { return remembered.value(site, AutoDownloadPermission::Ask); });
-
-    viewWithFirstDownload(gate, 1, 0);
-    for (int i = 1; i <= 3; ++i)
-        gate.classifyDeferred(dl(i), QStringLiteral("f%1").arg(i), false, 10);
-    auto const allow = gate.answerPrompt(1, true, 20);
-    check(allow.ok && allow.released.size() == 3 && allow.dropped.isEmpty() && allow.remembered == AutoDownloadPermission::Allow
-            && allow.remember && allow.site == QStringLiteral("files.example.com"),
-        "Allow: releases every held download and asks to remember Allow for the page's site");
-    check(allow.released.at(0).filename == QStringLiteral("f1") && allow.released.at(2).url == dl(3),
-        "Allow: released downloads keep their URL and file name, in order");
-    check(!gate.prompt(1).pending, "Allow: the prompt goes away");
-    remembered.insert(allow.site, allow.remembered);
-    auto const later = gate.classifyDeferred(dl(9), QStringLiteral("f9"), false, 30);
-    check(later.verdict == Verdict::Allow && !gate.prompt(1).pending,
-        "remembered Allow: later downloads from the site save without a prompt");
-
-    viewWithFirstDownload(gate, 2, 10000, QStringLiteral("https://spam.example.net/"));
+    Gate b;
+    b.view(1, kPage);
+    b.gate.decide(req(1, dl(0)), 0);
     for (int i = 1; i <= 4; ++i)
-        gate.classifyDeferred(QStringLiteral("https://spam.example.net/x%1").arg(i), QStringLiteral("x"), false, 10010);
-    auto const block = gate.answerPrompt(2, false, 10020);
-    check(block.ok && block.dropped.size() == 4 && block.released.isEmpty() && block.remembered == AutoDownloadPermission::Block,
-        "Block: drops every held download and asks to remember Block");
-    remembered.insert(block.site, block.remembered);
-    auto const blocked = gate.classifyDeferred(QStringLiteral("https://spam.example.net/x9"), QStringLiteral("x"), false, 10030);
-    check(blocked.verdict == Verdict::Block && !gate.prompt(2).pending,
-        "remembered Block: later downloads are dropped without a prompt");
-    check(!gate.answerPrompt(2, true, 10040).ok, "answer: nothing to answer once the prompt is gone");
-
-    // Must-fix 3: a remembered Allow covers the page's own site only.
-    remembered.clear();
-    remembered.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Allow);
-    DownloadGate gate2;
-    gate2.setPermissionLookup([&](QString const& site, bool) { return remembered.value(site, AutoDownloadPermission::Ask); });
-    viewWithFirstDownload(gate2, 1, 0);
-    auto const relatedSite = gate2.classifyDeferred(QStringLiteral("https://cdn.example.com/a"), QStringLiteral("a"), false, 10);
-    check(relatedSite.verdict == Verdict::Hold && relatedSite.viewKey == 1,
-        "remembered Allow: a download from another host of the same domain still asks");
-    auto const relatedPrompt = gate2.prompt(1);
-    check(relatedPrompt.site == QStringLiteral("cdn.example.com") && !relatedPrompt.remember,
-        "remembered Allow: that prompt names the download's host and its answer isn't saved for the page");
-    auto const relatedAnswer = gate2.answerPrompt(1, true, 20);
-    check(relatedAnswer.ok && !relatedAnswer.remember && relatedAnswer.released.size() == 1,
-        "answer: Allow on a prompt not all from the page's site releases the files but remembers nothing");
-
-    // Two github.io sites: Allow for one says nothing about the other.
-    remembered.clear();
-    remembered.insert(QStringLiteral("alice.github.io"), AutoDownloadPermission::Allow);
-    DownloadGate gh;
-    gh.setPermissionLookup([&](QString const& site, bool) { return remembered.value(site, AutoDownloadPermission::Ask); });
-    viewWithFirstDownload(gh, 1, 0, QStringLiteral("https://alice.github.io/tools/"));
-    check(gh.classifyDeferred(QStringLiteral("https://alice.github.io/tools/b.zip"), QStringLiteral("b"), false, 10).verdict == Verdict::Allow,
-        "github.io: alice.github.io's own downloads follow its remembered Allow");
-    auto const bob = gh.classifyDeferred(QStringLiteral("https://bob.github.io/payload.exe"), QStringLiteral("p"), false, 20);
-    check(bob.verdict == Verdict::Hold && gh.prompt(1).site == QStringLiteral("bob.github.io") && !gh.prompt(1).remember,
-        "github.io: a download from bob.github.io on alice's page is held, named as bob.github.io, not remembered");
+        b.gate.decide(req(1, dl(i)), i);
+    auto const blocked = b.gate.answerPrompt(1, false, 10);
+    check(blocked.ok && blocked.remembered == AutoDownloadPermission::Block && blocked.dropped.size() == 4
+            && blocked.released.isEmpty() && blocked.notFetchable.isEmpty(),
+        "block: every held file is dropped, none is saved");
+    check(!b.gate.answerPrompt(1, true, 20).ok, "answer: nothing to answer once the prompt is gone");
 }
 
-void test_gesture()
+void test_remembered_answers()
 {
-    DownloadGate gate;
-    viewWithFirstDownload(gate, 1, 0);
-    gate.noteUserGesture(1, 5000);
-    auto const afterClick = gate.decideAtStart(5200);
-    check(afterClick.kind == Kind::Gesture && afterClick.viewKey == 1,
-        "gesture: a download right after a click in the view counts as the first again");
-    check(gate.noteStarted(afterClick, dl(4), QStringLiteral("f4"), false, 5200).verdict == Verdict::Allow,
-        "gesture: the page's own download after the click is saved");
-    auto const next = gate.decideAtStart(5300);
-    check(next.kind == Kind::Defer, "gesture: one click lets one download through");
-    gate.classifyDeferred(dl(5), QStringLiteral("f5"), false, 5300);
-    check(gate.prompt(1).pending && gate.prompt(1).count == 1, "gesture: the rest of the burst is held");
-    gate.answerPrompt(1, false, 5400);
+    Gate g;
+    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Allow);
+    g.view(1, kPage);
+    int allowed = 0;
+    for (int i = 0; i < 20; ++i)
+        allowed += g.gate.decide(req(1, dl(i)), i * 10).verdict == Verdict::Allow;
+    check(allowed == 20 && !g.gate.prompt(1).pending, "remembered Allow: a burst of 20 is saved without asking");
 
-    gate.noteUserGesture(1, 10000);
-    auto const late = gate.decideAtStart(10000 + DownloadGate::kGestureWindowMs + 1);
-    check(late.kind != Kind::Gesture, "gesture: a click older than the window does not count");
-
-    gate.setViewAgentForTesting(1, true);
-    gate.noteUserGesture(1, 30000);
-    check(gate.decideAtStart(30001).kind != Kind::Gesture, "gesture: clicks don't count in an agent view");
+    // The exact site only: a sibling subdomain still asks.
+    g.view(2, QStringLiteral("https://cdn.example.com/"));
+    g.gate.decide(req(2, QStringLiteral("https://cdn.example.com/a")), 0);
+    check(g.gate.decide(req(2, QStringLiteral("https://cdn.example.com/b")), 10).verdict == Verdict::Hold,
+        "remembered Allow: covers the exact site only, cdn.example.com still asks");
 }
 
-// Must-fix 1: a click in one tab never lets another page's download through.
-void test_gesture_in_other_tab()
+// Must-fix 1: a Block site making a blob: file every 3 s. The engine asks before it writes, so
+// every one is refused before anything reaches the disk.
+void test_block_site_blob_drip()
 {
-    DownloadGate gate;
-    viewWithFirstDownload(gate, 1, 0, QStringLiteral("https://docs.example.com/"));
-    viewWithFirstDownload(gate, 2, 5000, QStringLiteral("https://spam.flood.test/"));
-
-    gate.noteUserGesture(1, 20000);
-    auto const d = gate.decideAtStart(20100);
-    check(d.kind == Kind::Gesture && d.viewKey == 1, "gesture elsewhere: the download is first taken as the clicked tab's");
-    auto const r = gate.noteStarted(d, QStringLiteral("https://spam.flood.test/x1"), QStringLiteral("x1"), false, 20100);
-    check(r.reassigned && r.viewKey == 2 && r.verdict == Verdict::Hold,
-        "gesture elsewhere: a download from another open page's site is moved to that page and held there");
-    check(gate.prompt(2).pending && gate.prompt(2).count == 1 && !gate.prompt(1).pending,
-        "gesture elsewhere: the prompt shows on the page that started it, not on the clicked tab");
-    auto const again = gate.decideAtStart(20200);
-    check(again.kind == Kind::Gesture && again.viewKey == 1, "gesture elsewhere: the click is given back to the clicked tab");
-    check(gate.noteStarted(again, QStringLiteral("https://docs.example.com/export.pdf"), QStringLiteral("e"), false, 20200).verdict == Verdict::Allow,
-        "gesture elsewhere: the clicked tab's own download still goes through");
-
-    // With Block remembered for the other page's site, it is dropped there.
-    DownloadGate blocking;
-    blocking.setPermissionLookup([](QString const& site, bool) {
-        return site == QStringLiteral("spam.flood.test") ? AutoDownloadPermission::Block : AutoDownloadPermission::Ask;
-    });
-    viewWithFirstDownload(blocking, 1, 0, QStringLiteral("https://docs.example.com/"));
-    viewWithFirstDownload(blocking, 2, 5000, QStringLiteral("https://spam.flood.test/"));
-    blocking.noteUserGesture(1, 20000);
-    auto const bd = blocking.decideAtStart(20100);
-    auto const br = blocking.noteStarted(bd, QStringLiteral("https://spam.flood.test/x2"), QStringLiteral("x2"), false, 20100);
-    check(br.reassigned && br.viewKey == 2 && br.verdict == Verdict::Block,
-        "gesture elsewhere: with Block remembered for that page's site, it is dropped");
-
-    // A link to a site no tab is on, clicked in tab 1: the click's download.
-    gate.noteUserGesture(1, 40000);
-    auto const link = gate.decideAtStart(40100);
-    check(gate.noteStarted(link, QStringLiteral("https://mirror.unrelated.test/iso"), QStringLiteral("iso"), false, 40100).verdict == Verdict::Allow,
-        "gesture: a download from a site no other tab is on is the click's");
-}
-
-void test_navigation_and_close_cancel()
-{
-    DownloadGate gate;
-    viewWithFirstDownload(gate, 1, 0);
-    gate.classifyDeferred(dl(1), QStringLiteral("f1"), false, 10);
-    gate.classifyDeferred(dl(2), QStringLiteral("f2"), false, 11);
-
-    auto const sameSite = gate.notePageUrl(1, QStringLiteral("https://files.example.com/reports#page2"), 20);
-    check(sameSite.isEmpty() && gate.prompt(1).count == 2, "navigation: a change within the same site keeps the prompt");
-    auto const loadNoGesture = gate.noteLoadStarted(1, 21);
-    check(loadNoGesture.isEmpty() && gate.prompt(1).pending, "navigation: a load the page starts on its own does not reset it");
-
-    // Must-fix 2: the page moving itself to a new subdomain keeps its count.
-    auto const away = gate.notePageUrl(1, QStringLiteral("https://x1.example.com/"), 30);
-    check(away.size() == 2 && !gate.prompt(1).pending && gate.downloadCount(1) >= 1,
-        "navigation: a page that moves itself drops what it held but keeps its count");
-    int heldAfterHops = 0;
-    for (int hop = 2; hop <= 6; ++hop) {
-        gate.notePageUrl(1, QStringLiteral("https://x%1.example.com/").arg(hop), 40 + hop);
-        if (gate.classifyDeferred(QStringLiteral("https://x%1.example.com/f").arg(hop), QStringLiteral("f"), false, 50 + hop).verdict == Verdict::Hold)
-            ++heldAfterHops;
-        gate.notePageUrl(1, QStringLiteral("https://x%1.example.com/next").arg(hop), 60 + hop);
-    }
-    check(heldAfterHops == 5, "navigation: hopping from subdomain to subdomain never gets a fresh first download");
-    gate.notePageUrl(1, QStringLiteral("https://other.example.org/"), 70);
-    check(gate.classifyDeferred(QStringLiteral("https://other.example.org/f"), QStringLiteral("f"), false, 71).verdict == Verdict::Hold,
-        "navigation: nor does moving itself to another site");
-
-    // A navigation from Ravel's UI is a new page.
-    gate.answerPrompt(1, false, 80);
-    auto const userNav = gate.noteUserNavigation(1, 90);
-    gate.notePageUrl(1, QStringLiteral("https://new.example.org/"), 91);
-    check(gate.downloadCount(1) == 0 && gate.classifyDeferred(QStringLiteral("https://new.example.org/a"), QStringLiteral("a"), false, 92).verdict == Verdict::Allow,
-        "navigation: after the user navigates from Ravel's UI the new page's first download is allowed");
-    (void)userNav;
-    gate.notePageUrl(1, QStringLiteral("https://hop.example.net/"), 93);
-    check(gate.classifyDeferred(QStringLiteral("https://hop.example.net/a"), QStringLiteral("a"), false, 94).verdict == Verdict::Hold,
-        "navigation: the user's navigation resets one page, not the page's next own move");
-
-    viewWithFirstDownload(gate, 2, 10000);
-    gate.classifyDeferred(dl(3), QStringLiteral("f3"), false, 10010);
-    auto const userNav2 = gate.noteUserNavigation(2, 10020);
-    check(userNav2.size() == 1 && !gate.prompt(2).pending, "navigation: the user navigating from Ravel's UI drops what was held");
-
-    viewWithFirstDownload(gate, 3, 20000);
-    gate.classifyDeferred(dl(4), QStringLiteral("f4"), false, 20010);
-    gate.noteUserGesture(3, 20020);
-    auto const linkClick = gate.noteLoadStarted(3, 20030);
-    check(linkClick.size() == 1 && gate.downloadCount(3) == 0, "navigation: a load right after a click (a link) drops what was held");
-    gate.notePageUrl(3, QStringLiteral("https://linked.example.org/"), 20031);
-    check(gate.downloadCount(3) == 0, "navigation: and the page the link leads to starts with no downloads");
-    startDownload(gate, QStringLiteral("https://linked.example.org/a"), 20032);
-    gate.classifyDeferred(QStringLiteral("https://linked.example.org/b"), QStringLiteral("b"), false, 20033);
-    auto const scripted = gate.noteLoadStarted(3, 20040);
-    check(scripted.isEmpty() && gate.prompt(3).pending, "navigation: one click resets the page once, not on every scripted load");
-
-    viewWithFirstDownload(gate, 4, 40000);
-    gate.classifyDeferred(dl(6), QStringLiteral("f6"), false, 40010);
-    gate.classifyDeferred(dl(7), QStringLiteral("f7"), false, 40011);
-    auto const closed = gate.removeView(4);
-    check(closed.size() == 2 && !gate.hasView(4) && !gate.prompt(4).pending, "close: closing the tab drops what it held");
-}
-
-void test_agent_views()
-{
-    DownloadGate gate;
-    QSet<int> agentTabs { 42 };
-    gate.setAgentLookup([&](int tabId) { return agentTabs.contains(tabId); });
-    gate.addView(1, 0);
-    gate.setViewTabId(1, 42);
-    gate.notePageUrl(1, kPage, 0);
-    gate.addView(2, 0);
-    gate.notePageUrl(2, QStringLiteral("https://unrelated.test/"), 0);
-    startDownload(gate, QStringLiteral("https://unrelated.test/x"), 0); // the other view is busy
-
-    auto const first = gate.classifyDeferred(dl(0), QStringLiteral("a"), false, 10);
-    check(first.verdict == Verdict::Allow && first.viewKey == 1,
-        "agent: the first download on the page follows the Space's rules (allowed)");
+    Gate g;
+    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Block);
+    g.view(1, kPage);
+    int written = 0;
+    // The page's own first download (Erik's rule: a page's first download is allowed).
+    written += g.gate.decide(req(1, blob(0)), 0).verdict == Verdict::Allow;
     int blocked = 0;
-    for (int i = 1; i <= 20; ++i) {
-        if (gate.classifyDeferred(dl(i), QStringLiteral("a"), false, 20 + i).verdict == Verdict::AgentBlock)
-            ++blocked;
+    for (int i = 1; i <= 100; ++i) {
+        qint64 const now = i * 3000;
+        // The page also reloads itself now and then: a move it made itself never resets its count.
+        if (i % 10 == 0)
+            g.gate.notePageUrl(1, kPage + QStringLiteral("?again=%1").arg(i), now);
+        auto const d = g.gate.decide(req(1, blob(i)), now);
+        written += d.verdict == Verdict::Allow;
+        blocked += d.verdict == Verdict::Block;
     }
-    check(blocked == 20 && !gate.prompt(1).pending, "agent: every later download is blocked and nothing prompts");
-    check(gate.agentBlockedCount(1) == 20 && gate.agentBlockedCountForTab(42) == 20,
-        "agent: the blocked count is kept for the agent's command results (downloads_blocked)");
+    check(written == 1 && blocked == 100,
+        "block site: a blob: file every 3 s for 5 minutes saves 0 files after the page's first");
+    check(!g.gate.prompt(1).pending, "block site: nothing is held, so no prompt");
 
-    // Must-fix 4: downloads no page matches are never counted as the agent's, and never shown
-    // on the agent's tab.
-    int heldOnPerson = 0;
-    for (int i = 0; i < 6; ++i) {
-        auto const c = gate.classifyDeferred(QStringLiteral("https://cdn.nobody.test/%1").arg(i), QStringLiteral("n"), false, 100 + i);
-        if (c.verdict == Verdict::Hold && c.viewKey == 2)
-            ++heldOnPerson;
-    }
-    check(gate.agentBlockedCountForTab(42) == 20 && !gate.prompt(1).pending,
-        "agent: unattributed downloads are never counted as the agent's blocked downloads");
-    check(heldOnPerson == 5 && gate.prompt(2).site == QStringLiteral("cdn.nobody.test") && !gate.prompt(2).remember,
-        "agent: they wait on the person's tab with a prompt naming their own host");
-
-    DownloadGate onlyAgent;
-    onlyAgent.setAgentLookup([&](int tabId) { return agentTabs.contains(tabId); });
-    onlyAgent.addView(1, 0);
-    onlyAgent.setViewTabId(1, 42);
-    onlyAgent.notePageUrl(1, kPage, 0);
-    onlyAgent.classifyDeferred(QStringLiteral("https://cdn.nobody.test/0"), QStringLiteral("n"), false, 10);
-    auto const nobody = onlyAgent.classifyDeferred(QStringLiteral("https://cdn.nobody.test/1"), QStringLiteral("n"), false, 11);
-    check(nobody.verdict == Verdict::NoView && onlyAgent.agentBlockedCount(1) == 0 && !onlyAgent.prompt(1).pending,
-        "agent: with only agent tabs open, an unattributed burst is dropped, not put on the agent's tab");
-
-    gate.noteUserNavigation(1, 1000);
-    check(gate.agentBlockedCountForTab(42) == 0, "agent: a new page starts a new count");
+    // Hopping to another subdomain of its own doesn't start over either.
+    g.gate.notePageUrl(1, QStringLiteral("https://x1.files.example.com/"), 400000);
+    check(g.gate.decide(req(1, QStringLiteral("blob:https://x1.files.example.com/1")), 400100).verdict == Verdict::Hold,
+        "block site: a page that moves itself to a new subdomain keeps its count (it asks, it doesn't save)");
 }
 
-void test_cap()
+// Must-fix 2: hosts no tab is on. The page that started the download is known, so the host of
+// the file doesn't matter: an IPv6 /64 is one page's burst like any other.
+void test_ipv6_hosts()
 {
-    DownloadGate gate;
-    gate.setPermissionLookup([](QString const&, bool) { return AutoDownloadPermission::Allow; });
-    viewWithFirstDownload(gate, 1, 0);
-    int allowed = 1;
-    for (int i = 1; i < DownloadGate::kCapCount; ++i) {
-        if (gate.classifyDeferred(dl(i), QStringLiteral("f"), false, i * 10).verdict == Verdict::Allow)
-            ++allowed;
-    }
-    check(allowed == DownloadGate::kCapCount, "cap: an allowed site saves up to the cap in one burst");
-    auto const over = gate.classifyDeferred(dl(1000), QStringLiteral("f"), false, 1500);
-    check(over.verdict == Verdict::Hold && gate.prompt(1).overCap,
-        "cap: past 100 files in 10 s the downloads are held and the user is asked again");
-    gate.classifyDeferred(dl(1001), QStringLiteral("f"), false, 1600);
-    auto const answer = gate.answerPrompt(1, true, 1700);
-    check(answer.released.size() == 2, "cap: Allow releases the held ones");
-    check(gate.classifyDeferred(dl(1002), QStringLiteral("f"), false, 1800).verdict == Verdict::Allow,
-        "cap: after Allow a fresh window starts");
+    Gate g;
+    g.view(1, QStringLiteral("http://[2001:db8::1]/"));
+    int allowed = 0;
+    for (int i = 1; i <= 50; ++i)
+        allowed += g.gate.decide(req(1, QStringLiteral("http://[2001:db8::%1]/f").arg(i, 0, 16)), i).verdict == Verdict::Allow;
+    check(allowed == 1 && g.gate.prompt(1).count == 49,
+        "IPv6 /64: 50 files from 50 addresses -> the first is saved, 49 wait behind one prompt");
 
-    DownloadGate gate2;
-    gate2.setPermissionLookup([](QString const&, bool) { return AutoDownloadPermission::Allow; });
-    viewWithFirstDownload(gate2, 1, 0);
-    for (int i = 1; i < DownloadGate::kCapCount; ++i)
-        gate2.classifyDeferred(dl(i), QStringLiteral("f"), false, 100);
-    auto const afterWindow = gate2.classifyDeferred(dl(500), QStringLiteral("f"), false, 100 + DownloadGate::kCapWindowMs + 1);
-    check(afterWindow.verdict == Verdict::Allow, "cap: once the window has passed, downloads save again");
+    // From a page on another site, files from many hosts count against that page too.
+    g.view(2, QStringLiteral("https://news.example/"));
+    int allowed2 = 0;
+    for (int i = 1; i <= 20; ++i)
+        allowed2 += g.gate.decide(req(2, QStringLiteral("https://h%1.cheap-domain-%1.test/f").arg(i)), 100 + i).verdict == Verdict::Allow;
+    check(allowed2 == 1 && g.gate.prompt(2).count == 19, "many domains: one page's 20 files from 20 domains -> 1 saved, 19 asked");
 
-    // NH1: at most kHeldLimit held downloads are kept; the prompt says there were more.
-    DownloadGate many;
-    viewWithFirstDownload(many, 1, 0);
-    for (int i = 1; i <= DownloadGate::kHeldLimit + 25; ++i)
-        many.classifyDeferred(dl(i), QStringLiteral("f"), false, 10);
-    auto const manyPrompt = many.prompt(1);
-    check(manyPrompt.count == DownloadGate::kHeldLimit && manyPrompt.more,
-        "held list: kept to 1000 files, and the prompt knows more were started (\"1000+ files\")");
-    check(many.answerPrompt(1, true, 20).released.size() == DownloadGate::kHeldLimit && !many.prompt(1).more,
-        "held list: Allow releases the 1000 kept, and the overflow is forgotten with the prompt");
+    // An agent tab gets one file, whatever the hosts.
+    g.agentTabs.insert(30);
+    g.view(3, QStringLiteral("https://agent.example/"), 0, 30);
+    int agentAllowed = 0;
+    for (int i = 1; i <= 10; ++i)
+        agentAllowed += g.gate.decide(req(3, QStringLiteral("http://[2001:db8::%1]/f").arg(i, 0, 16)), 200 + i).verdict == Verdict::Allow;
+    check(agentAllowed == 1 && g.gate.agentBlockedCountForTab(30) == 9 && !g.gate.prompt(3).pending,
+        "IPv6 /64 from an agent tab: 1 saved, 9 blocked and counted for downloads_blocked, no prompt");
 }
 
-void test_attribution()
+// Downloads the engine couldn't tie to an open view (the view closed before the response came).
+void test_unattributed_budget()
 {
-    DownloadGate gate;
-    gate.addView(1, 0);
-    gate.notePageUrl(1, QStringLiteral("https://a.example.com/"), 0);
-    gate.addView(2, 0);
-    gate.notePageUrl(2, QStringLiteral("https://b.example.org/"), 50);
-    gate.addView(3, 0);
-    gate.setViewPrivate(3, true);
-    gate.notePageUrl(3, QStringLiteral("https://a.example.com/"), 60);
-    startDownload(gate, QStringLiteral("https://cdn.a.example.com/x"), 70);
-    check(gate.downloadCount(1) == 1 && gate.downloadCount(2) == 0 && gate.downloadCount(3) == 0,
-        "attribution: a download goes to the view on the same domain (cdn.a.example.com -> a.example.com), same private-ness");
-    int key = -1;
-    check(gate.matchFor(QStringLiteral("https://cdn.a.example.com/x"), false, &key) == DownloadGate::Match::Related && key == 1,
-        "attribution: another host of the page's domain is a related match");
-    check(gate.matchFor(QStringLiteral("https://a.example.com/x"), false, &key) == DownloadGate::Match::Exact && key == 1,
-        "attribution: the page's own host is an exact match");
-    auto const nowhere = startDownload(gate, QStringLiteral("https://nowhere.test/x"), 80 + DownloadGate::kQuietMs);
-    check(nowhere.verdict == Verdict::Allow && gate.downloadCount(2) == 0,
-        "attribution (NH6): a first download no page matches is allowed and counted for its own site, not for a tab");
-    check(gate.matchFor(QStringLiteral("https://nowhere.test/x"), false, &key) == DownloadGate::Match::None && key == 2,
-        "attribution: with no match, the most recently active tab is where a prompt would show");
-    startDownload(gate, QStringLiteral("https://a.example.com/p"), 90 + 2 * DownloadGate::kQuietMs, true);
-    check(gate.downloadCount(3) == 1, "attribution: a private download only goes to a private view");
+    Gate g;
+    int normal = 0;
+    for (int i = 1; i <= 10; ++i)
+        normal += g.gate.decide(req(-1, QStringLiteral("http://[2001:db8::%1]/f").arg(i)), i).verdict == Verdict::Allow;
+    check(normal == DownloadGate::kUnattributedLimit, "no view: at most 3 files a minute, then dropped");
+    auto const dropped = g.gate.decide(req(-1, dl(0)), 20);
+    check(dropped.verdict == Verdict::Drop && dropped.why == Why::Unattributed, "no view: the 4th within a minute is dropped");
+    check(g.gate.decide(req(-1, dl(1), true, /*isPrivate*/ true), 30).verdict == Verdict::Allow,
+        "no view: private windows have their own budget (NH5)");
+    auto r = req(-1, dl(3));
+    r.explicitDownload = true;
+    check(g.gate.decide(r, 40).verdict == Verdict::Allow, "no view: a download the user picked is always saved");
+    check(g.gate.decide(req(-1, dl(2)), DownloadGate::kUnattributedWindowMs + 10).verdict == Verdict::Allow,
+        "no view: the budget refills after a minute");
 }
 
-// ---- DownloadGuard ----
+// NH1: three quick clicks, three files.
+void test_pending_clicks()
+{
+    Gate g;
+    g.view(1, kPage);
+    g.gate.decide(req(1, dl(0)), 0);
+    for (int i = 0; i < 3; ++i)
+        g.gate.noteUserGesture(1, 1000 + i * 100);
+    check(g.gate.pendingClicks(1, 1300) == 3, "clicks: three clicks are three pending clicks");
+    int allowed = 0;
+    for (int i = 1; i <= 3; ++i) {
+        auto const d = g.gate.decide(req(1, dl(i)), 2500 + i);
+        allowed += d.verdict == Verdict::Allow && d.why == Why::Click;
+    }
+    check(allowed == 3, "clicks: a slow server's three responses after three clicks are all saved");
+    check(g.gate.decide(req(1, dl(4)), 2600).verdict == Verdict::Hold, "clicks: a fourth file with no click is held");
+    g.gate.answerPrompt(1, false, 2700);
+
+    for (int i = 0; i < 9; ++i)
+        g.gate.noteUserGesture(1, 3000 + i);
+    check(g.gate.pendingClicks(1, 3100) == DownloadGate::kMaxPendingClicks, "clicks: at most 5 are kept");
+    check(g.gate.pendingClicks(1, 3010 + DownloadGate::kGestureWindowMs) == 0, "clicks: a click is good for 10 seconds");
+    // A click still lets the user's own file through on a Block site.
+    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Block);
+    g.gate.noteUserGesture(1, 50000);
+    check(g.gate.decide(req(1, dl(5)), 50100).verdict == Verdict::Allow, "clicks: a clicked file is saved on a Block site");
+    check(g.gate.decide(req(1, dl(6)), 50200).verdict == Verdict::Block, "clicks: the page's next own file is blocked again");
+}
+
+// Old must-fix 1: a click in tab A never lets tab B's page through.
+void test_click_in_other_tab()
+{
+    Gate g;
+    g.view(1, QStringLiteral("https://docs.example/"));
+    g.view(2, QStringLiteral("http://[2001:db8::1]/"));
+    g.gate.decide(req(2, QStringLiteral("http://[2001:db8::2]/f0")), 0);
+    g.gate.noteUserGesture(1, 1000);
+    auto const b = g.gate.decide(req(2, QStringLiteral("http://[2001:db8::3]/f1")), 1100);
+    check(b.verdict == Verdict::Hold && b.viewKey == 2, "click in A: tab B's download right after it is held on B");
+    auto const a = g.gate.decide(req(1, QStringLiteral("https://docs.example/report.pdf")), 1200);
+    check(a.verdict == Verdict::Allow && a.why == Why::Click && a.viewKey == 1,
+        "click in A: A's own file is saved (its click wasn't used by B)");
+    check(!g.gate.prompt(1).pending && g.gate.prompt(2).count == 1, "click in A: the prompt is on B, not A");
+}
+
+// Must-fix 3: a CDN click while another tab is open on the CDN.
+void test_cdn_click_other_tab_on_cdn()
+{
+    Gate g;
+    g.view(1, QStringLiteral("https://github.com/owner/repo"));
+    g.view(2, QStringLiteral("https://objects.githubusercontent.com/preview"));
+    g.gate.decide(req(2, QStringLiteral("https://objects.githubusercontent.com/preview.txt")), 0);
+    int saved = 0;
+    for (int i = 1; i <= 3; ++i) {
+        g.gate.noteUserGesture(1, i * 5000);
+        saved += g.gate.decide(req(1, QStringLiteral("https://objects.githubusercontent.com/f%1").arg(i)), i * 5000 + 400).verdict
+            == Verdict::Allow;
+    }
+    check(saved == 3 && g.gate.downloadCount(2) == 1 && !g.gate.prompt(2).pending,
+        "CDN click: three clicked files from the CDN are saved on the clicked tab; the CDN tab is untouched");
+    auto const unclicked = g.gate.decide(req(1, QStringLiteral("https://objects.githubusercontent.com/f9")), 30000);
+    check(unclicked.verdict == Verdict::Hold && unclicked.viewKey == 1 && g.gate.prompt(1).site == QStringLiteral("github.com")
+            && !g.gate.prompt(2).pending,
+        "CDN click: a CDN file the page starts without a click is held on the clicked tab, named for its page");
+}
+
+// Must-fix 4: an old prompt nobody answered never costs another page its first download.
+void test_old_prompt_and_blob_first()
+{
+    Gate g;
+    g.view(1, kPage);
+    g.gate.decide(req(1, dl(0)), 0);
+    g.gate.decide(req(1, dl(1)), 10);
+    check(g.gate.prompt(1).pending, "old prompt: tab 1 asks and nobody answers");
+    g.view(2, QStringLiteral("https://app.other.test/editor"), 5 * 60 * 1000);
+    auto const first = g.gate.decide(req(2, QStringLiteral("blob:https://app.other.test/3f1c2a7e")), 5 * 60 * 1000 + 1);
+    check(first.verdict == Verdict::Allow && first.why == Why::FirstOnPage && first.viewKey == 2,
+        "old prompt: another page's blob: first download is saved at once");
+    auto const soon = g.gate.decide(req(2, QStringLiteral("blob:https://app.other.test/second")), 5 * 60 * 1000 + 2);
+    check(soon.verdict == Verdict::Hold && soon.viewKey == 2, "old prompt: that page's second one asks on its own tab");
+    check(g.gate.prompt(1).count == 1, "old prompt: tab 1's prompt is unchanged");
+}
+
+void test_navigation()
+{
+    Gate g;
+    g.view(1, kPage);
+    g.gate.decide(req(1, dl(0)), 0);
+    g.gate.decide(req(1, dl(1)), 10);
+    // The page moves itself to another site: what it held is dropped, its count is kept.
+    auto const dropped = g.gate.notePageUrl(1, QStringLiteral("https://elsewhere.example/"), 20000);
+    check(dropped.size() == 1 && !g.gate.prompt(1).pending && g.gate.downloadCount(1) == 1,
+        "navigation: a page moving itself drops the held file and keeps its count");
+    check(g.gate.decide(req(1, QStringLiteral("https://elsewhere.example/f")), 20100).verdict == Verdict::Hold,
+        "navigation: so its next file still asks");
+    // A navigation from Ravel's UI is a new page.
+    g.gate.noteUserNavigation(1, 30000);
+    g.gate.notePageUrl(1, QStringLiteral("https://third.example/"), 30100);
+    check(g.gate.downloadCount(1) == 0 && !g.gate.prompt(1).pending, "navigation: one the user started resets the page");
+    check(g.gate.decide(req(1, QStringLiteral("https://third.example/f")), 30200).verdict == Verdict::Allow,
+        "navigation: the new page's first file is saved");
+    // A link the user clicked: the load right after the click resets once.
+    g.gate.noteUserGesture(1, 40000);
+    g.gate.decide(req(1, QStringLiteral("https://third.example/clicked")), 40050); // the click's own file
+    g.gate.noteLoadStarted(1, 40100);
+    g.gate.notePageUrl(1, QStringLiteral("https://fourth.example/"), 40200);
+    check(g.gate.downloadCount(1) == 0, "navigation: a load right after a click resets the page");
+    g.gate.decide(req(1, QStringLiteral("https://fourth.example/a")), 40300);
+    g.gate.noteLoadStarted(1, 40400);
+    check(g.gate.downloadCount(1) == 1, "navigation: only once per click (scripted reloads don't reset)");
+
+    // NH4: a UI navigation that never commits (the address was itself a download) doesn't make
+    // the page's own later move a reset.
+    Gate n;
+    n.view(1, kPage);
+    n.gate.noteUserNavigation(1, 1000);
+    n.gate.decide(req(1, dl(0)), 1100);
+    n.gate.notePageUrl(1, QStringLiteral("https://moved.example/"), 1000 + DownloadGate::kGestureWindowMs + 1000);
+    check(n.gate.downloadCount(1) == 1, "navigation: the user's navigation stops counting as one after 10 seconds");
+}
+
+void test_agent_and_closing()
+{
+    Gate g;
+    g.agentTabs.insert(5);
+    g.view(1, kPage, 0, 5);
+    g.gate.noteUserGesture(1, 10); // an agent's synthetic clicks don't count
+    int allowed = 0;
+    for (int i = 0; i < 10; ++i)
+        allowed += g.gate.decide(req(1, dl(i)), 20 + i).verdict == Verdict::Allow;
+    check(allowed == 1 && g.gate.agentBlockedCountForTab(5) == 9 && !g.gate.prompt(1).pending,
+        "agent: one file per page, the rest blocked and counted, no prompt");
+
+    g.view(2, kPage);
+    g.gate.decide(req(2, dl(0)), 0);
+    g.gate.decide(req(2, dl(1)), 1);
+    check(g.gate.removeView(2).size() == 1 && !g.gate.hasView(2), "closing: a closed view's held files are dropped");
+    auto const late = g.gate.decide(req(2, dl(2)), 2);
+    check(late.verdict == Verdict::Allow && late.why == Why::Unattributed && late.viewKey == -1,
+        "closing: a late file from the closed view counts against the no-view budget");
+}
+
+void test_cap_and_limit()
+{
+    Gate g;
+    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Allow);
+    g.view(1, kPage);
+    int allowed = 0;
+    for (int i = 0; i < 150; ++i)
+        allowed += g.gate.decide(req(1, dl(i)), i).verdict == Verdict::Allow;
+    check(allowed == DownloadGate::kCapCount && g.gate.prompt(1).count == 50 && g.gate.prompt(1).overCap,
+        "cap: a remembered Allow saves 100 in 10 s, then asks for the rest");
+
+    Gate h;
+    h.view(1, kPage);
+    for (int i = 0; i < DownloadGate::kHeldLimit + 50; ++i)
+        h.gate.decide(req(1, dl(i)), i);
+    auto const prompt = h.gate.prompt(1);
+    check(prompt.count == DownloadGate::kHeldLimit && prompt.more, "limit: at most 1000 are kept; the bar says 1000+");
+}
+
+// ---------------------------------------------------------------------------------------------
+// DownloadGuard: the shell glue, driven the way RavelWebApplication's hook drives it.
 
 class FakeView : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString url READ url NOTIFY urlChanged)
     Q_PROPERTY(int tabId READ tabId NOTIFY tabIdChanged)
     Q_PROPERTY(bool privateSession READ privateSession NOTIFY privateSessionChanged)
+    Q_PROPERTY(qlonglong engineViewId READ engineViewId CONSTANT)
 
 public:
+    explicit FakeView(qlonglong engineViewId)
+        : m_engineViewId(engineViewId)
+    {
+    }
     QString url() const { return m_url; }
     int tabId() const { return m_tabId; }
     bool privateSession() const { return m_private; }
+    qlonglong engineViewId() const { return m_engineViewId; }
     void setUrl(QString const& url)
     {
         m_url = url;
@@ -538,6 +438,13 @@ public:
         m_private = p;
         emit privateSessionChanged();
     }
+    // The user navigates the view from Ravel's UI (address bar, bookmark): a new page.
+    void userNavigates(QString const& url)
+    {
+        emit aboutToNavigate();
+        setUrl(url);
+    }
+    void click() { emit userGesture(); }
 
 signals:
     void urlChanged();
@@ -551,6 +458,7 @@ private:
     QString m_url;
     int m_tabId { -1 };
     bool m_private { false };
+    qlonglong m_engineViewId { -1 };
 };
 
 class FakeTabManager : public QObject {
@@ -574,52 +482,30 @@ struct Fetched {
 };
 
 qint64 g_clock = 1000;
-quint64 g_nextDownloadId = 100;
 
-// What the engine does for one page-started download: ask for a path (the gate's start
-// decision), then report the download with its URL. Returns the hold path, or "" if it ran.
-QString engineDownload(DownloadGuard* guard, QString const& url, QString const& filename, bool isPrivate = false,
-    quint64* idOut = nullptr)
-{
-    QString holdPath;
-    quint64 const id = g_nextDownloadId++;
-    if (idOut)
-        *idOut = id;
-    if (guard->decideAtStart(filename, &holdPath) == DownloadGuard::StartAnswer::Proceed) {
-        guard->handleDownloadAdded(id, url, QStringLiteral("/tmp/Downloads/") + filename, isPrivate);
-        return {};
+// The engine: asks the hook where to save, and for a body it already holds (blob:, data:, a fully
+// read response) writes and finishes the file before the call returns. Refused: nothing written.
+struct FakeEngine {
+    QTemporaryDir downloads;
+    int counter { 0 };
+
+    bool download(DownloadGuard* guard, qlonglong engineViewId, QString const& url, bool isPrivate = false, bool isGet = true)
+    {
+        QString const name = QStringLiteral("file-%1.bin").arg(++counter);
+        if (!guard->decideDownload(url, name, isPrivate, engineViewId, isGet))
+            return false;
+        QFile f(QDir(downloads.path()).filePath(name));
+        if (f.open(QIODevice::WriteOnly))
+            f.write("x");
+        return true;
     }
-    guard->handleDownloadAdded(id, url, holdPath, isPrivate);
-    return holdPath;
-}
-
-// One flood through the guard, a few quiet seconds after the last download: the first download
-// (a real path) and n more, which are held.
-QStringList floodThroughGuard(DownloadGuard* guard, int n, bool isPrivate = false, QString const& site = kPage)
-{
-    g_clock += DownloadGate::kQuietMs + 1000;
-    QStringList holdPaths;
-    engineDownload(guard, site + QStringLiteral("/first"), QStringLiteral("first.bin"), isPrivate);
-    for (int i = 1; i <= n; ++i) {
-        QString const holdPath = engineDownload(guard, site + QStringLiteral("/dl?i=%1").arg(i), QStringLiteral("f%1.bin").arg(i), isPrivate);
-        if (!holdPath.isEmpty())
-            holdPaths << holdPath;
-    }
-    QCoreApplication::processEvents();
-    return holdPaths;
-}
-
-// The user navigates the view from Ravel's UI (address bar, bookmark): a new page.
-void userNavigates(FakeView* view, QString const& url)
-{
-    emit view->aboutToNavigate();
-    view->setUrl(url);
-}
+    int files() const { return static_cast<int>(QDir(downloads.path()).entryList(QDir::Files).size()); }
+};
 
 struct GuardFixture {
     DownloadGuard* guard { DownloadGuard::instance() };
     QVector<Fetched> fetched;
-    QVector<quint64> cancelled;
+    FakeEngine engine;
 
     GuardFixture()
     {
@@ -628,7 +514,6 @@ struct GuardFixture {
         guard->setFetchHandlerForTesting([this](QString const& url, QString const& name, bool isPrivate) {
             fetched.append({ url, name, isPrivate });
         });
-        guard->setCancelHandlerForTesting([this](quint64 id) { cancelled.append(id); });
     }
     ~GuardFixture()
     {
@@ -636,250 +521,203 @@ struct GuardFixture {
         guard->setTabManager(nullptr);
         guard->resetForTesting();
     }
+    std::unique_ptr<FakeView> view(qlonglong engineViewId, int tabId, QString const& url)
+    {
+        auto v = std::make_unique<FakeView>(engineViewId);
+        v->setTabId(tabId);
+        guard->registerView(v.get());
+        v->userNavigates(url);
+        return v;
+    }
 };
 
-void test_guard()
+void test_guard_flood_allow_and_remember()
 {
     QTemporaryDir dir;
     GuardFixture fx;
     DownloadGuard* guard = fx.guard;
-    auto& fetched = fx.fetched;
     Ravel::SitePrefsStore prefs;
     prefs.setPrefsPathForTesting(dir.filePath(QStringLiteral("site-prefs.json")));
     guard->setSitePrefsStore(&prefs);
+
+    // The engine's first view has id 0.
+    auto view = fx.view(0, 7, kPage);
+    for (int i = 0; i <= 12; ++i)
+        fx.engine.download(guard, 0, dl(i));
+    QCoreApplication::processEvents();
+    check(fx.engine.files() == 1, "guard: a flood of 13 writes only the first file");
+    check(guard->promptPending(view.get()) && guard->promptCount(view.get()) == 12
+            && guard->promptSite(view.get()) == QStringLiteral("files.example.com"),
+        "guard: one prompt with 12 files, naming the page's host");
+
+    guard->answerPrompt(view.get(), true);
+    check(fx.fetched.size() == 12 && !guard->promptPending(view.get()), "guard: Allow fetches the 12 held files again");
+    check(guard->sitePermission(QStringLiteral("files.example.com")) == QStringLiteral("allow")
+            && prefs.sitePref(QStringLiteral("files.example.com"), QString::fromLatin1(DownloadGuard::kPermissionKey)).toString()
+                == QStringLiteral("allow"),
+        "guard: Allow is remembered in Site Preferences");
+
+    view->userNavigates(kPage + QStringLiteral("/next"));
+    int const before = fx.engine.files();
+    for (int i = 0; i < 6; ++i)
+        fx.engine.download(guard, 0, dl(100 + i));
+    check(fx.engine.files() - before == 6 && !guard->promptPending(view.get()),
+        "guard: the next burst on the allowed site is saved without asking");
+}
+
+void test_guard_block_drip_and_site_controls()
+{
+    QTemporaryDir dir;
+    GuardFixture fx;
+    DownloadGuard* guard = fx.guard;
+    Ravel::SitePrefsStore prefs;
+    prefs.setPrefsPathForTesting(dir.filePath(QStringLiteral("site-prefs.json")));
+    guard->setSitePrefsStore(&prefs);
+
+    auto view = fx.view(3, 1, kPage);
+    fx.engine.download(guard, 3, blob(0));
+    fx.engine.download(guard, 3, blob(1));
+    check(guard->promptPending(view.get()), "guard: a second blob: file asks");
+    // Site Controls set to Block while the prompt is up answers it.
+    guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("block"));
+    check(!guard->promptPending(view.get()) && fx.fetched.isEmpty() && guard->noticeCount(view.get()) == 0,
+        "guard: Block in Site Controls answers the prompt; nothing is saved");
+
+    // A blob: file every 3 s for 10 minutes, with the page reloading itself between them.
+    int const before = fx.engine.files();
+    for (int i = 2; i < 202; ++i) {
+        g_clock += 3000;
+        if (i % 20 == 0)
+            view->setUrl(kPage + QStringLiteral("?r=%1").arg(i));
+        fx.engine.download(guard, 3, blob(i));
+    }
+    QCoreApplication::processEvents();
+    check(before == 1 && fx.engine.files() == before,
+        "guard: a Block site's blob: file every 3 s writes 0 files after the page's first (fake engine completes in the call)");
+    check(!guard->promptPending(view.get()), "guard: and asks nothing");
+}
+
+// Allow on a prompt holding blob:, POST and plain files: the plain one is fetched again, the
+// others are named in the notice. Returns the notice's file names.
+QStringList allowMixedPrompt(GuardFixture& fx, FakeView* view, qlonglong engineViewId, QString const& origin)
+{
+    DownloadGuard* guard = fx.guard;
+    int const first = fx.engine.counter + 1;
+    fx.engine.download(guard, engineViewId, QStringLiteral("blob:%1/0").arg(origin));
+    fx.engine.download(guard, engineViewId, QStringLiteral("blob:%1/1").arg(origin));
+    fx.engine.download(guard, engineViewId, QStringLiteral("%1/form").arg(origin), false, /*isGet*/ false);
+    fx.engine.download(guard, engineViewId, QStringLiteral("%1/plain.zip").arg(origin));
+    check(guard->promptCount(view) == 3, "guard: the page's first file is saved, the next 3 are held");
+    guard->answerPrompt(view, true);
+    QStringList const expected { QStringLiteral("file-%1.bin").arg(first + 1), QStringLiteral("file-%1.bin").arg(first + 2) };
+    QStringList const notice = guard->noticeFiles(view);
+    check(guard->noticeCount(view) == 2 && notice == expected, "guard: the blob: and POST files are named in the notice");
+    return notice;
+}
+
+void test_guard_blob_notice_and_idn()
+{
+    GuardFixture fx;
+    DownloadGuard* guard = fx.guard;
+    auto view = fx.view(4, 2, QStringLiteral("https://www.bücher.example/shop"));
+    fx.engine.download(guard, 4, QStringLiteral("blob:https://www.bücher.example/a"));
+    fx.engine.download(guard, 4, QStringLiteral("blob:https://www.bücher.example/b"));
+    check(guard->promptSite(view.get()) == QStringLiteral("xn--bcher-kva.example"),
+        "guard: the prompt shows an IDN host the way the address bar does (punycode) (NH3)");
+    guard->answerPrompt(view.get(), false);
+    guard->resetSitePermissions(DownloadGuard::siteKeyForUrl(QStringLiteral("https://www.bücher.example/")));
+
+    auto a = fx.view(5, 3, QStringLiteral("https://one.example/page"));
+    allowMixedPrompt(fx, a.get(), 5, QStringLiteral("https://one.example"));
+    check(fx.fetched.size() == 1 && fx.fetched.first().url == QStringLiteral("https://one.example/plain.zip"),
+        "guard: Allow fetches only the plain GET again");
+    check(fx.engine.files() == 2, "guard: none of the held files was ever written (only each page's first)");
+    guard->dismissNotice(a.get());
+    check(guard->noticeCount(a.get()) == 0, "guard: OK dismisses the notice");
+
+    auto b = fx.view(6, 4, QStringLiteral("https://two.example/page"));
+    allowMixedPrompt(fx, b.get(), 6, QStringLiteral("https://two.example"));
+    b->userNavigates(QStringLiteral("https://elsewhere.example/"));
+    check(guard->noticeCount(b.get()) == 0, "guard: leaving the page clears its notice");
+}
+
+void test_guard_two_tabs_and_unknown_view()
+{
+    GuardFixture fx;
+    DownloadGuard* guard = fx.guard;
+    auto a = fx.view(10, 1, QStringLiteral("https://docs.example/"));
+    auto b = fx.view(11, 2, QStringLiteral("http://[2001:db8::1]/"));
+    fx.engine.download(guard, 11, QStringLiteral("http://[2001:db8::1]/0"));
+    a->click();
+    check(!fx.engine.download(guard, 11, QStringLiteral("http://[2001:db8::2]/1")),
+        "guard: a click in tab A doesn't let tab B's next file through");
+    check(fx.engine.download(guard, 10, QStringLiteral("https://cdn.other.example/report.pdf")),
+        "guard: tab A's clicked file is saved, from any host");
+    check(guard->promptPending(b.get()) && !guard->promptPending(a.get()), "guard: the prompt is on B only");
+
+    // The engine couldn't say which view (or the view is gone): three a minute, then dropped.
+    int saved = 0;
+    for (int i = 0; i < 6; ++i)
+        saved += fx.engine.download(guard, -1, QStringLiteral("http://[2001:db8::%1]/x").arg(i + 10));
+    check(saved == DownloadGate::kUnattributedLimit, "guard: downloads from no known view get 3 a minute");
+    check(!fx.engine.download(guard, 99, dl(1)), "guard: an engine view id Ravel doesn't know shares that budget");
+}
+
+void test_guard_explicit_private_agent()
+{
+    GuardFixture fx;
+    DownloadGuard* guard = fx.guard;
     FakeTabManager tabs;
     guard->setTabManager(&tabs);
 
-    auto view = std::make_unique<FakeView>();
-    view->setTabId(7);
-    guard->registerView(view.get());
-    view->setUrl(kPage);
-
-    QStringList const holdPaths = floodThroughGuard(guard, 12);
-    check(holdPaths.size() == 12, "guard: after the first download, each later one gets a hold path");
-    bool allUnwritable = true;
-    for (QString const& p : holdPaths) {
-        QFile f(p);
-        if (f.open(QIODevice::WriteOnly) || QFile::exists(p))
-            allUnwritable = false;
-    }
-    check(allUnwritable && holdPaths.first().startsWith(QStringLiteral("/dev/null/")),
-        "guard: a held download's path is under /dev/null, so no byte can reach the disk");
-    check(guard->promptPending(view.get()) && guard->promptCount(view.get()) == 12
-            && guard->promptSite(view.get()) == QStringLiteral("files.example.com") && !guard->promptMore(view.get()),
-        "guard: the view shows one prompt for 12 files from files.example.com");
-    check(fetched.isEmpty() && fx.cancelled.isEmpty(), "guard: nothing is fetched or cancelled before the user answers");
-
-    guard->answerPrompt(view.get(), true);
-    check(fetched.size() == 12 && fetched.first().filename == QStringLiteral("f1.bin") && fetched.last().url == kPage + QStringLiteral("/dl?i=12"),
-        "guard: Allow fetches all 12 held downloads into the Downloads folder");
-    check(!guard->promptPending(view.get()), "guard: Allow hides the prompt");
-    check(guard->sitePermission(QStringLiteral("files.example.com")) == QStringLiteral("allow"),
-        "guard: Allow is remembered as the site's Automatic Downloads permission");
-    prefs.saveNow();
-    QFile saved(dir.filePath(QStringLiteral("site-prefs.json")));
-    saved.open(QIODevice::ReadOnly);
-    QJsonObject const root = QJsonDocument::fromJson(saved.readAll()).object();
-    check(root.value(QStringLiteral("sites")).toObject().value(QStringLiteral("files.example.com")).toObject()
-                  .value(QStringLiteral("permission.automaticDownloads")).toString()
-            == QStringLiteral("allow"),
-        "guard: the answer is saved with the site's other preferences (site-prefs.json)");
-
-    // Remembered Allow: the next burst saves without asking.
-    fetched.clear();
-    view->setUrl(QStringLiteral("https://files.example.com/next"));
-    engineDownload(guard, dl(50), QStringLiteral("g1"));
-    QCoreApplication::processEvents();
-    check(fetched.size() == 1 && !guard->promptPending(view.get()), "guard: with Allow remembered, the next download saves without a prompt");
-
-    // Site Controls: Block while a new prompt is up answers it.
-    guard->resetSitePermissions(QStringLiteral("files.example.com"));
-    check(guard->sitePermission(QStringLiteral("files.example.com")) == QStringLiteral("ask"),
-        "guard: Reset Site Permissions puts Automatic Downloads back to Ask");
-    fetched.clear();
-    userNavigates(view.get(), QStringLiteral("https://elsewhere.example.org/"));
-    userNavigates(view.get(), kPage);
-    floodThroughGuard(guard, 5);
-    check(guard->promptCount(view.get()) == 5, "guard: a new page asks again");
+    // "Download Link" on a Block site is the user's own choice.
+    auto view = fx.view(20, 1, kPage);
     guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("block"));
-    check(!guard->promptPending(view.get()) && fetched.isEmpty() && guard->sitePermission(QStringLiteral("files.example.com")) == QStringLiteral("block"),
-        "guard: choosing Block in Site Controls answers the open prompt (nothing saved)");
-
-    // Must-fix 2 through the guard: the page moving itself doesn't start a new page.
-    guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("ask"));
-    userNavigates(view.get(), kPage + QStringLiteral("?fresh"));
-    floodThroughGuard(guard, 2);
-    guard->answerPrompt(view.get(), false);
-    guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("ask"));
-    view->setUrl(QStringLiteral("https://hop1.example.com/"));
-    g_clock += DownloadGate::kQuietMs + 1000;
-    engineDownload(guard, QStringLiteral("https://hop1.example.com/a"), QStringLiteral("a"));
-    engineDownload(guard, QStringLiteral("https://hop1.example.com/b"), QStringLiteral("b"));
-    QCoreApplication::processEvents();
-    check(guard->promptCount(view.get()) == 1,
-        "guard: after the page moves itself to a new subdomain, its next downloads still count (only the drip allowance is left)");
-
-    // Navigation away and closing the tab drop what is held.
-    fetched.clear();
-    userNavigates(view.get(), kPage);
-    floodThroughGuard(guard, 3);
-    emit view->aboutToNavigate();
-    check(!guard->promptPending(view.get()) && fetched.isEmpty(), "guard: navigating away drops the held downloads");
-    view->setUrl(QStringLiteral("https://files.example.com/after"));
-    floodThroughGuard(guard, 3);
-    check(guard->promptCount(view.get()) == 3, "guard: the next burst on the new page is held again");
-    emit tabs.tabClosed(7);
-    check(!guard->promptPending(view.get()), "guard: closing the tab drops the held downloads");
-    floodThroughGuard(guard, 2);
-    QPointer<FakeView> watch(view.get());
-    view.reset();
-    check(!watch && fetched.isEmpty(), "guard: a destroyed view's held downloads are dropped, never fetched");
-
-    // Explicit downloads ("Download Link") always go through.
-    auto view2 = std::make_unique<FakeView>();
-    view2->setTabId(8);
-    guard->registerView(view2.get());
-    view2->setUrl(kPage);
-    floodThroughGuard(guard, 1);
+    fx.engine.download(guard, 20, dl(0));
+    check(!fx.engine.download(guard, 20, dl(1)), "guard: a Block site's second file is refused");
     {
-        QString holdPath;
-        DownloadGuard::ExplicitDownloadScope scope(view2.get());
-        check(guard->decideAtStart(QStringLiteral("link.pdf"), &holdPath) == DownloadGuard::StartAnswer::Proceed,
-            "guard: a download the user picked from the menu is never held");
+        DownloadGuard::ExplicitDownloadScope scope(view.get());
+        check(fx.engine.download(guard, 20, dl(2)), "guard: a file the user picked with Download Link is saved");
     }
-    view2.reset();
+    {
+        DownloadGuard::ExplicitDownloadScope scope(view.get());
+        check(fx.engine.download(guard, -1, dl(3)), "guard: Download Link with no engine view id is still the user's");
+    }
+    check(!fx.engine.download(guard, 20, dl(4)), "guard: after Download Link the page's own files are refused again");
+    guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("ask"));
 
-    // Private views: the answer applies, but nothing is saved, and it's gone with the session.
-    auto priv = std::make_unique<FakeView>();
-    priv->setTabId(9);
+    // Private: remembered in memory only, apart from the normal answer.
+    auto priv = fx.view(21, 2, kPage);
     priv->setPrivate(true);
-    guard->registerView(priv.get());
-    priv->setUrl(QStringLiteral("https://private.example.net/"));
-    floodThroughGuard(guard, 3, true, QStringLiteral("https://private.example.net"));
-    fetched.clear();
-    check(guard->promptCount(priv.get()) == 3, "guard: a private view's burst is held too");
+    fx.engine.download(guard, 21, dl(10), true);
+    fx.engine.download(guard, 21, dl(11), true);
     guard->answerPrompt(priv.get(), true);
-    check(fetched.size() == 3 && fetched.first().isPrivate, "guard: Allow in a private view fetches in the private session");
-    check(guard->sitePermission(QStringLiteral("private.example.net"), true) == QStringLiteral("allow")
-            && guard->sitePermission(QStringLiteral("private.example.net"), false) == QStringLiteral("ask")
-            && !prefs.sitePrefKeys(QStringLiteral("private.example.net")).contains(QStringLiteral("permission.automaticDownloads")),
-        "guard: a private window's answer is kept in memory only, never in site-prefs.json");
-    emit tabs.privateSessionReset();
-    check(guard->sitePermission(QStringLiteral("private.example.net"), true) == QStringLiteral("ask"),
-        "guard: clearing the private session forgets its answers");
+    check(guard->sitePermission(QStringLiteral("files.example.com"), true) == QStringLiteral("allow")
+            && guard->sitePermission(QStringLiteral("files.example.com"), false) == QStringLiteral("ask"),
+        "guard: a private window's Allow stays in that private session");
+    check(fx.fetched.size() == 1 && fx.fetched.first().isPrivate, "guard: and its file is fetched again in the private session");
+
+    // Agent tab.
+    tabs.agentTabs.insert(9);
+    auto agent = fx.view(22, 9, kPage);
+    int saved = 0;
+    for (int i = 0; i < 31; ++i)
+        saved += fx.engine.download(guard, 22, dl(200 + i));
+    check(saved == 1 && guard->downloadsBlockedForTab(9) == 30 && !guard->promptPending(agent.get()),
+        "guard: an agent tab saves one file, blocks and counts 30, never shows the prompt");
 }
 
-void test_guard_agent()
-{
-    GuardFixture fx;
-    FakeTabManager tabs;
-    fx.guard->setTabManager(&tabs);
-    tabs.agentTabs.insert(11);
-    auto agent = std::make_unique<FakeView>();
-    agent->setTabId(11);
-    fx.guard->registerView(agent.get());
-    agent->setUrl(kPage);
-    floodThroughGuard(fx.guard, 30);
-    check(!fx.guard->promptPending(agent.get()), "guard: an agent tab never shows the prompt");
-    check(fx.guard->downloadsBlockedForTab(11) == 30, "guard: the agent tab's 30 extra downloads are blocked and counted");
-    check(fx.fetched.isEmpty(), "guard: nothing after the agent tab's first download is saved");
-}
-
-// Must-fix 1 and 5 through the guard: downloads that started at once and turn out not to be
-// allowed are cancelled (the cancel hook), then held for the right page.
-void test_guard_running_downloads()
+void test_guard_view_closed()
 {
     GuardFixture fx;
     DownloadGuard* guard = fx.guard;
-    auto docs = std::make_unique<FakeView>();
-    docs->setTabId(1);
-    guard->registerView(docs.get());
-    docs->setUrl(QStringLiteral("https://docs.example.com/"));
-    auto spam = std::make_unique<FakeView>();
-    spam->setTabId(2);
-    guard->registerView(spam.get());
-    spam->setUrl(QStringLiteral("https://spam.flood.test/"));
-
-    g_clock += 10000;
-    engineDownload(guard, QStringLiteral("https://spam.flood.test/first"), QStringLiteral("first"));
+    auto view = fx.view(30, 1, kPage);
+    fx.engine.download(guard, 30, dl(0));
+    fx.engine.download(guard, 30, dl(1));
+    int const key = guard->viewKeyFor(view.get());
+    view.reset();
     QCoreApplication::processEvents();
-    check(fx.cancelled.isEmpty() && !guard->promptPending(spam.get()), "guard: the spam page's first download runs");
-
-    // A click in the docs tab, and the spam page's next download starts in that moment.
-    g_clock += 20000;
-    emit docs->userGesture();
-    quint64 stolenId = 0;
-    QString const path = engineDownload(guard, QStringLiteral("https://spam.flood.test/x1"), QStringLiteral("x1"), false, &stolenId);
-    QCoreApplication::processEvents();
-    check(path.isEmpty() && fx.cancelled == QVector<quint64> { stolenId },
-        "guard: a download riding another tab's click starts, then is cancelled once its URL shows whose it is");
-    check(guard->promptCount(spam.get()) == 1 && !guard->promptPending(docs.get()),
-        "guard: it is held on the page that started it, and the clicked tab shows nothing");
-    guard->answerPrompt(spam.get(), true);
-    check(fx.fetched.size() == 1 && fx.fetched.first().url == QStringLiteral("https://spam.flood.test/x1"),
-        "guard: Allow on that page fetches it again");
-    QString const docsPath = engineDownload(guard, QStringLiteral("https://docs.example.com/export.pdf"), QStringLiteral("export.pdf"));
-    check(docsPath.isEmpty() && fx.cancelled.size() == 1, "guard: the click still lets the docs tab's own download through");
-
-    // A page dripping files a few seconds apart: the 4th unprompted one is stopped and held.
-    auto drip = std::make_unique<FakeView>();
-    drip->setTabId(3);
-    guard->registerView(drip.get());
-    drip->setUrl(QStringLiteral("https://drip.example.org/"));
-    fx.cancelled.clear();
-    quint64 lastId = 0;
-    for (int i = 0; i <= DownloadGate::kUnpromptedLimit; ++i) {
-        g_clock += DownloadGate::kQuietMs + 500;
-        engineDownload(guard, QStringLiteral("https://drip.example.org/f%1").arg(i), QStringLiteral("f%1").arg(i), false, &lastId);
-    }
-    QCoreApplication::processEvents();
-    check(fx.cancelled == QVector<quint64> { lastId } && guard->promptCount(drip.get()) == 1,
-        "guard: a page that drips files gets 3 a minute; the 4th is stopped and the page asks");
-}
-
-// NH4 and must-fix 4 through the guard.
-void test_guard_notices_and_neutral_prompt()
-{
-    QTemporaryDir dir;
-    GuardFixture fx;
-    DownloadGuard* guard = fx.guard;
-    Ravel::SitePrefsStore prefs;
-    prefs.setPrefsPathForTesting(dir.filePath(QStringLiteral("site-prefs.json")));
-    guard->setSitePrefsStore(&prefs);
-    auto view = std::make_unique<FakeView>();
-    view->setTabId(4);
-    guard->registerView(view.get());
-    view->setUrl(QStringLiteral("https://app.example.com/"));
-
-    g_clock += 10000;
-    engineDownload(guard, QStringLiteral("blob:https://app.example.com/0000-1"), QStringLiteral("one.txt"));
-    engineDownload(guard, QStringLiteral("blob:https://app.example.com/0000-2"), QStringLiteral("two.txt"));
-    engineDownload(guard, QStringLiteral("data:text/plain,three"), QStringLiteral("three.txt"));
-    engineDownload(guard, QStringLiteral("https://app.example.com/four.txt"), QStringLiteral("four.txt"));
-    QCoreApplication::processEvents();
-    check(guard->promptCount(view.get()) == 3, "notice: the page's later blob:, data: and https downloads are held");
-    guard->answerPrompt(view.get(), true);
-    QCoreApplication::processEvents();
-    check(fx.fetched.size() == 1 && guard->noticeCount(view.get()) == 2,
-        "notice: Allow fetches what can be fetched again; the blob: and data: files that can't are counted in a notice");
-    guard->dismissNotice(view.get());
-    check(guard->noticeCount(view.get()) == 0, "notice: OK dismisses it");
-
-    // Downloads no open page matches: neutral prompt, answer not saved for the tab's site.
-    guard->resetSitePermissions(QStringLiteral("app.example.com"));
-    userNavigates(view.get(), QStringLiteral("https://app.example.com/fresh"));
-    fx.fetched.clear();
-    g_clock += 10000;
-    engineDownload(guard, QStringLiteral("https://cdn.elsewhere.test/a"), QStringLiteral("a"));
-    engineDownload(guard, QStringLiteral("https://cdn.elsewhere.test/b"), QStringLiteral("b"));
-    engineDownload(guard, QStringLiteral("https://other.unrelated.test/c"), QStringLiteral("c"));
-    QCoreApplication::processEvents();
-    check(guard->promptCount(view.get()) == 2 && guard->promptSite(view.get()).isEmpty(),
-        "neutral prompt: downloads from two unrelated hosts wait on the person's tab as \"This page\"");
-    guard->answerPrompt(view.get(), true);
-    check(fx.fetched.size() == 2 && guard->sitePermission(QStringLiteral("app.example.com")) == QStringLiteral("ask")
-            && guard->sitePermission(QStringLiteral("cdn.elsewhere.test")) == QStringLiteral("ask"),
-        "neutral prompt: Allow saves the files but remembers nothing for any site");
+    check(key >= 0 && !guard->gateForTesting().hasView(key) && fx.fetched.isEmpty(), "guard: closing the tab drops its held files");
 }
 
 }
@@ -892,19 +730,24 @@ int main(int argc, char** argv)
 
     test_site_keys();
     test_first_download_and_burst();
-    test_first_download_after_other_tab();
-    test_drip_feed();
-    test_allow_block_and_remembered();
-    test_gesture();
-    test_gesture_in_other_tab();
-    test_navigation_and_close_cancel();
-    test_agent_views();
-    test_cap();
-    test_attribution();
-    test_guard();
-    test_guard_agent();
-    test_guard_running_downloads();
-    test_guard_notices_and_neutral_prompt();
+    test_allow_block_and_split();
+    test_remembered_answers();
+    test_block_site_blob_drip();
+    test_ipv6_hosts();
+    test_unattributed_budget();
+    test_pending_clicks();
+    test_click_in_other_tab();
+    test_cdn_click_other_tab_on_cdn();
+    test_old_prompt_and_blob_first();
+    test_navigation();
+    test_agent_and_closing();
+    test_cap_and_limit();
+    test_guard_flood_allow_and_remember();
+    test_guard_block_drip_and_site_controls();
+    test_guard_blob_notice_and_idn();
+    test_guard_two_tabs_and_unknown_view();
+    test_guard_explicit_private_agent();
+    test_guard_view_closed();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " download gate test(s) failed\n";

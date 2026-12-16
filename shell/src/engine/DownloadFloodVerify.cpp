@@ -248,6 +248,19 @@ void DownloadFloodFixtureServer::handleClient(int fd)
               "setTimeout(()=>document.getElementById('third').click(),800);}});"
               "</script></body></html>";
         resp = htmlResponse(body);
+    } else if (path == "/blob-flood") {
+        // Files made in the page (blob: URLs): the engine holds their bytes already, so a gate
+        // that decides after the engine starts the file can't stop them.
+        int const n = std::clamp(query.queryItemValue(QStringLiteral("n")).toInt(), 1, 50);
+        QByteArray body = pageHead("Blob Flood", "linear-gradient(135deg,#b45309,#be123c)")
+            + "<h1>A page that makes " + QByteArray::number(n) + " files itself</h1>"
+            + "<script>window.__probe='blob-" + tag + "';"
+              "setTimeout(()=>{for(let i=0;i<" + QByteArray::number(n) + ";i++){"
+              "const a=document.createElement('a');a.download='" + tag + "-'+i+'.txt';"
+              "a.href=URL.createObjectURL(new Blob(['blob " + tag + " '+i+'\\n'],{type:'application/octet-stream'}));"
+              "document.body.appendChild(a);a.click();}window.__clicked=true;},250);"
+              "</script></body></html>";
+        resp = htmlResponse(body);
     } else if (path == "/plain") {
         resp = htmlResponse(pageHead("Plain", "#334155") + "<h1>Nothing to download here</h1><script>window.__probe='plain';</script></body></html>");
     } else if (path == "/dl") {
@@ -491,7 +504,30 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     inSiteControls(QStringLiteral("siteControls.close()"));
     Harness::pumpMs(300);
 
-    h.step(QStringLiteral("18.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
+    // ---- 8. Files the page makes itself (blob:): held ones never reach the disk; Allow can't
+    //         fetch them again, so a notice asks the user to start them again from the page ----
+    bool const loadedG = load(baseB + QStringLiteral("/blob-flood?n=5&t=g"), QStringLiteral("blob-g"));
+    bool const heldG = loadedG && waitForHeldBurst(QStringLiteral("g"), 5);
+    Harness::pumpMs(800);
+    h.step(QStringLiteral("18.blob-held-never-written"), heldG && saved(QStringLiteral("g")) == 1 && partials() == 0,
+        QStringLiteral("saved=%1 held=%2 partial files=%3").arg(saved(QStringLiteral("g"))).arg(heldCount()).arg(partials()));
+    if (auto* b = bar())
+        QMetaObject::invokeMethod(b, "allowClicked");
+    bool const noticeShown = Harness::pumpUntil([&]() {
+        return !pending() && findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeBar")) != nullptr;
+    }, 5000);
+    auto* noticeText = findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeMessage"));
+    QString const notice = noticeText ? noticeText->property("text").toString() : QString();
+    Harness::pumpMs(800);
+    h.step(QStringLiteral("19.blob-allow-notice"), noticeShown && saved(QStringLiteral("g")) == 1
+            && notice.startsWith(QStringLiteral("4 files from this page couldn't be saved"))
+            && notice.endsWith(QStringLiteral("Start them again from the page.")),
+        QStringLiteral("saved=%1 notice=\"%2\"").arg(saved(QStringLiteral("g"))).arg(notice));
+    if (auto* nb = findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeBar")))
+        QMetaObject::invokeMethod(nb, "allowClicked");
+    Harness::pumpUntil([&]() { return !findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeBar")); }, 3000);
+
+    h.step(QStringLiteral("20.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
     for (auto const& w : qmlWarnings)
         std::cerr << "  QML warning: " << w.toString().toStdString() << "\n";
 

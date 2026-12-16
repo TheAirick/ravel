@@ -33,17 +33,18 @@ Window {
     // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
     readonly property var downloadPrompt: peekWin.downloadPromptFor(peekWin.activeWebView, DownloadGuard.revision)
     readonly property bool downloadPromptVisible: Number(peekWin.downloadPrompt.count) > 0
-    // Allowed files that couldn't be fetched again (blob: or data: addresses, failed requests).
+    // Held files the user allowed that couldn't be saved (blob:, data: and POST files, failed requests).
     readonly property bool downloadNoticeVisible: !peekWin.downloadPromptVisible && Number(peekWin.downloadPrompt.notice) > 0
 
     function downloadPromptFor(view, revision): var {
         if (!view || revision < 0)
-            return { count: 0, site: "", more: false, notice: 0 }
+            return { count: 0, site: "", more: false, notice: 0, noticeFiles: [] }
         return {
             count: DownloadGuard.promptCount(view),
             site: DownloadGuard.promptSite(view),
             more: DownloadGuard.promptMore(view),
-            notice: DownloadGuard.noticeCount(view)
+            notice: DownloadGuard.noticeCount(view),
+            noticeFiles: DownloadGuard.noticeFiles(view)
         }
     }
 
@@ -58,10 +59,14 @@ Window {
         return qsTr("wants to download multiple files") + " \u00B7 " + files
     }
 
-    function downloadNoticeMessage(count): string {
+    // "2 files from this page couldn't be saved (a.zip, b.zip). Start them again from the page."
+    // The names are left out when they don't fit.
+    function downloadNoticeMessage(count, files): string {
+        const names = (files || []).join(", ")
+        const list = names.length > 0 && names.length <= 60 ? " (" + names + ")" : ""
         return Number(count) === 1
-            ? qsTr("1 allowed file couldn't be saved. Start it again from the page.")
-            : qsTr("%1 allowed files couldn't be saved. Start them again from the page.").arg(Number(count))
+            ? qsTr("1 file from this page couldn't be saved%1. Start it again from the page.").arg(list)
+            : qsTr("%1 files from this page couldn't be saved%2. Start them again from the page.").arg(Number(count)).arg(list)
     }
     readonly property string currentUrl: {
         if (isSettingsMode)
@@ -1136,7 +1141,7 @@ Window {
                 anchors.topMargin: Theme.spaceSm + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
                 anchors.horizontalCenter: parent.horizontalCenter
                 iconName: "download"
-                message: peekWin.downloadNoticeMessage(peekWin.downloadPrompt.notice)
+                message: peekWin.downloadNoticeMessage(peekWin.downloadPrompt.notice, peekWin.downloadPrompt.noticeFiles)
                 allowText: qsTr("OK")
                 denyText: ""
                 onAllowClicked: {

@@ -819,6 +819,11 @@ WebView::ViewImplementation const* RavelWebViewItem::pageViewPtr() const
     return m_pageView.ptr();
 }
 
+qlonglong RavelWebViewItem::engineViewId() const
+{
+    return m_pageView ? static_cast<qlonglong>(m_pageView->view_id()) : -1;
+}
+
 String RavelWebViewItem::pageViewHandle() const
 {
     if (!m_pageView)
@@ -5901,13 +5906,12 @@ void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
     // RAV-57 M6: only the keys that activate a focused link or button count as a user gesture for
-    // downloads. Any other key would let a page in some other tab start a file with every letter
-    // the user types.
+    // downloads, and not while a text field has focus (each word typed would be a "click").
     switch (event->key()) {
     case Qt::Key_Return:
     case Qt::Key_Enter:
     case Qt::Key_Space:
-        if (!event->isAutoRepeat())
+        if (!event->isAutoRepeat() && !(m_pageView && m_pageView->input_method_state().is_enabled))
             emit userGesture();
         break;
     default:
