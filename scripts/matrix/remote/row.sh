@@ -20,7 +20,7 @@ STEP_TAG=matrix
 LOGS=$HERE/logs
 LOGS_ROOT=$HERE # failure details name logs/offscreen/<test>.log, logs/<desktop>/<check>.log
 mkdir -p "$LOGS"
-rm -f "$HERE"/results-*.tsv "$HERE"/gpu-*.env "$HERE"/startup-*.json
+rm -f "$HERE"/results-*.tsv "$HERE"/gpu-*.env "$HERE"/startup-*.json "$HERE"/expected-offscreen.txt
 trap 'desktop_stop' EXIT
 
 # ---- what this machine is ------------------------------------------------------------------------
@@ -63,13 +63,23 @@ for p in "$RAVEL/bin/ravel-shell" "$TESTS/bin/ravel-shell"; do
   [ -x "$p" ] || { record "Ravel closure on this machine" FAIL 0 "$p missing"; return 1; }
 done
 FIXTURES_NOT_IN_CLOSURE=${FIXTURES_NOT_IN_CLOSURE:-}
-if [ -n "${FIXTURES_NOT_IN_CLOSURE// /}" ]; then
+if [ "${FIXTURES_SCAN:-ok}" != ok ]; then
+  record "ravel-tests closure has its fixtures" "SKIP(could not scan the tests build)" 0 \
+    "no fixtures were shipped, so C++ tests that need them may fail for that reason"
+elif [ -n "${FIXTURES_NOT_IN_CLOSURE// /}" ]; then
   record "ravel-tests closure has its fixtures" FAIL 0 \
     "test sources named only in UTF-16 (QStringLiteral) are not Nix references: ${FIXTURES_NOT_IN_CLOSURE}; the matrix shipped them separately"
 else
   record "ravel-tests closure has its fixtures" PASS 0 "no UTF-16-only store paths"
 fi
 if [ "${SKIP_OFFSCREEN:-0}" != 1 ]; then
+  # The steps the offscreen pass will record, so the report can show any it never reached.
+  {
+    for t in "$TESTS"/libexec/ravel-tests/ravel-*-tests; do [ -x "$t" ] && basename "$t"; done
+    echo "ravel-shell --smoke-test"
+    shell_gates "$HERE/AGENTS.md" | sed 's/^/--verify-/'
+    echo "--verify-resume (tests-on shell)"
+  } > "$HERE/expected-offscreen.txt"
   run_cxx_tests "$TESTS" "$LOGS/offscreen"
   run_shell_gates "$RAVEL" "$TESTS" "$HERE/AGENTS.md" "$LOGS/offscreen"
   lifecycle_swap_note "$LOGS/offscreen"
@@ -99,8 +109,12 @@ for desk in ${DESKTOPS:-}; do
 done
 if [ "$NATIVE_GL" = no ] && [ -n "${GL_DRIVERS:-}" ] && [ -n "${DESKTOPS:-}" ]; then
   # shellcheck disable=SC2024 # the log is the user's file
-  sudo bash "$HERE/link-gl-drivers.sh" "$GL_DRIVERS" > "$LOGS/gl-drivers.log" 2>&1 || cat "$LOGS/gl-drivers.log"
-  echo "GL_DRIVERS=linked by the matrix ($(sed 's/^gl-drivers: //' "$LOGS/gl-drivers.log" | paste -sd ';' | sed 's/;/; /g'))" >> "$HERE/sysinfo.env"
+  if sudo bash "$HERE/link-gl-drivers.sh" "$GL_DRIVERS" > "$LOGS/gl-drivers.log" 2>&1; then
+    echo "GL_DRIVERS=linked by the matrix ($(sed 's/^gl-drivers: //' "$LOGS/gl-drivers.log" | paste -sd ';' | sed 's/;/; /g'))" >> "$HERE/sysinfo.env"
+  else
+    cat "$LOGS/gl-drivers.log"
+    echo "GL_DRIVERS=none (linking the matrix's GL driver failed; see logs/gl-drivers.log)" >> "$HERE/sysinfo.env"
+  fi
 else
   echo "GL_DRIVERS=$([ "$NATIVE_GL" = yes ] && echo "native /run/opengl-driver (NixOS)" || echo none)" >> "$HERE/sysinfo.env"
 fi

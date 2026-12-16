@@ -89,9 +89,10 @@ gce_delete_matching() {
 
 # gce_sweep_run: delete every VM of this run, including ones whose create was still in flight when
 # we were interrupted (the API finishes a create even if gcloud is killed): keep looking until no
-# create has started in the last 150 s and none is left.
+# create has started in the last 150 s and none is left, for at most 10 minutes (then the leftovers
+# check reports whatever is still there, and each VM still deletes itself at MATRIX_MAX_RUN).
 gce_sweep_run() {
-  local left newest now
+  local left newest now f end=$((SECONDS + 600))
   while :; do
     gce_delete_matching "labels.ravel-matrix-run=$RUN_ID"
     left=$(gce_list "labels.ravel-matrix-run=$RUN_ID")
@@ -102,26 +103,52 @@ gce_sweep_run() {
     done
     now=$(date +%s)
     [ -z "$left" ] && [ $((now - newest)) -ge 150 ] && break
+    [ $SECONDS -ge $end ] && { echo "matrix: gave up sweeping run $RUN_ID after 10 minutes" >&2; break; }
     sleep 10
   done
+  gce_delete_disks "(labels.ravel-matrix-run=$RUN_ID OR name~^ravel-matrix-$RUN_ID-) AND -users:*"
 }
 
-# gce_sweep_all: the last line of defence: delete anything labelled ravel-matrix=1 (VMs and disks),
-# whatever run made it. Only one matrix run (or bake) holds the matrix lock, so this is safe.
-gce_sweep_all() {
-  gce_delete_matching "labels.ravel-matrix=1"
+# gce_delete_disks FILTER: delete the (unattached) disks the filter matches.
+gce_delete_disks() {
   local name zone
   while read -r name zone; do
     [ -n "$name" ] || continue
     echo "matrix: deleting disk $name ($zone)" >&2
     gce compute disks delete "$name" --zone="$zone" >/dev/null 2>&1
-  done < <(gce compute disks list --filter="labels.ravel-matrix=1 AND -users:*" --format='value(name,zone.basename())' 2>/dev/null)
+  done < <(gce compute disks list --filter="$1" --format='value(name,zone.basename())' 2>/dev/null)
 }
 
-# gce_leftovers: print anything still labelled ravel-matrix=1 (should print nothing).
+# gce_sweep_all (scripts/matrix/run.sh --clean only): delete every matrix VM and unattached disk,
+# whatever run made it, including another machine's run that is still going. Boot disks carry no
+# labels, so disks are also matched by name.
+gce_sweep_all() {
+  gce_delete_matching "labels.ravel-matrix=1"
+  gce_delete_disks "(labels.ravel-matrix=1 OR name~^ravel-matrix-) AND -users:*"
+}
+
+# gce_leftovers [all]: print this run's VMs and disks that still exist (should print nothing);
+# with "all", every matrix VM and disk of any run.
 gce_leftovers() {
-  gce_list "labels.ravel-matrix=1"
-  gce compute disks list --filter="labels.ravel-matrix=1" --format='value(name,zone.basename())' 2>/dev/null
+  if [ "${1:-}" = all ]; then
+    gce_list "labels.ravel-matrix=1"
+    gce compute disks list --filter="labels.ravel-matrix=1 OR name~^ravel-matrix-" --format='value(name,zone.basename())' 2>/dev/null
+  else
+    gce_list "labels.ravel-matrix-run=$RUN_ID"
+    gce compute disks list --filter="labels.ravel-matrix-run=$RUN_ID OR name~^ravel-matrix-$RUN_ID-" --format='value(name,zone.basename())' 2>/dev/null
+  fi
+}
+
+# gce_leftovers_note: after a run's own check, say whether anything of other runs is labelled too
+# (another run in progress, perhaps from another machine, or a leak for run.sh --clean).
+gce_leftovers_note() {
+  local others
+  others=$(gce_leftovers all | grep -c .)
+  if [ "$others" -gt 0 ]; then
+    echo "matrix: note: $others other VM(s)/disk(s) of the matrix exist (another run, or a leak: scripts/matrix/run.sh --clean)" >&2
+  else
+    echo "matrix: nothing labelled ravel-matrix=1 remains" >&2
+  fi
 }
 
 # SSH to a matrix VM with the run's throwaway key.

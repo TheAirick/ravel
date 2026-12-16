@@ -28,7 +28,7 @@ definition changed. The Ravel build under test is the same in both: `.#ravel` an
   never reaches the screen, on Fedora and Arch alike. KWin 5.27 on Ubuntu is fine, and so is KWin 6.8
   once any DRM device is present.
 - **Two `--verify-*`/C++ checks are flaky on 4-vCPU machines.** `--verify-palette`'s 10 ms p95
-  socket-latency limit failed in 5 of 10 passes (bug 6), and a presentation test failed in 3 of 9
+  socket-latency limit failed in 5 of the 9 passes on 4-vCPU machines (bug 6), and a presentation test failed in 3 of 9
   (bug 4). Neither fails on the 16-vCPU builder.
 - **Test packaging:** `ravel-tests` doesn't carry its own fixture files, so it fails on any machine
   other than the one that built it (bug 2). The matrix works around it and reports it.
@@ -44,13 +44,20 @@ definition changed. The Ravel build under test is the same in both: `.#ravel` an
 
 ```sh
 scripts/matrix/run.sh --list                         # the rows
-scripts/matrix/run.sh --estimate                     # cost estimate only (stops if it is above --max-usd, default $25)
+scripts/matrix/run.sh --estimate                     # cost estimate and the 2 h worst case (stops if the worst case is above --max-usd, default $25)
 scripts/matrix/run.sh                                # the whole matrix, 2 VMs at a time
 scripts/matrix/run.sh --rows n2d-zen2-arch           # one row
 scripts/matrix/run.sh --rows t4-nixos,l4-ubuntu,p4-ubuntu,v100-ubuntu2204 --parallel 3   # the GPU rows
-scripts/matrix/run.sh --clean                        # delete anything left labelled ravel-matrix=1
+scripts/matrix/run.sh --clean                        # delete every VM and disk of the matrix (any run): only when none is running
 scripts/matrix/bake-images.sh arch nixos             # (re)make the two images GCP doesn't provide
+scripts/matrix/bake-images.sh --list                 # the baked images
+scripts/matrix/bake-images.sh --delete [arch] [nixos]   # delete them (default both); exits 1 if a delete fails
 ```
+
+- `run.sh` exits 0 when every row passed or only skipped, 1 when any row of this run had a FAIL,
+  CRASH or ERROR, 2 on bad arguments, 3 when the worst case is over `--max-usd`, and 4 on a `LEAK`.
+- To stop a run, Ctrl-C it, or `kill <pid>` (TERM). A run started in the background from a script
+  (`run.sh &`) ignores SIGINT, as bash makes background jobs do, so only TERM stops that one.
 
 - The matrix is `scripts/matrix/matrix.toml`: one row is one throwaway VM. Its header explains every field.
 - Ravel is built once, on `runic-builder`, through `scripts/cloud-build.sh` (shared lock). If this
@@ -74,23 +81,38 @@ scripts/matrix/bake-images.sh arch nixos             # (re)make the two images G
 - Results: `~/.cache/ravel/matrix-runs/<run id>/report.md` (the tables below). Each row keeps its
   logs in `rows/<row>/` there: `run.log`, `setup.log`, `row.log`, `sysinfo.env`, `logs/offscreen/*`,
   `logs/<desktop>/*` and the startup JSON.
-- Cells read **PASS**, **FAIL**, **CRASH** (the process died on a signal, e.g. SIGABRT) or
-  **SKIP(reason)**. A group cell such as "C++ tests" shows the worst of its steps
-  (CRASH > FAIL > SKIP > PASS) and names the steps that didn't pass. A SKIP is never shown as PASS.
+- Cells read **PASS**, **FAIL**, **CRASH** (the process died on a signal, e.g. SIGABRT),
+  **ERROR(reason)** (a fault of the matrix, not of Ravel: the VM couldn't be set up, or the test
+  script on the VM died part-way) or **SKIP(reason)**. A group cell such as "C++ tests" shows the
+  worst of its steps (ERROR > CRASH > FAIL > SKIP > PASS) and names the steps that didn't pass. A
+  SKIP is never shown as PASS.
+- If the test script on a VM stops part-way (it exited non-zero, or `row.log` has no end line), the
+  row gets **ERROR(test script exited N part-way)** in "host and test setup", and every step it
+  never reached shows **SKIP(not run: …)**. The expected offscreen steps come from
+  `expected-offscreen.txt`, which the VM writes before it runs any test.
+- The report starts with **Build and workarounds**: every invocation into the run directory (run
+  id, commit, rows, estimate, actual cost; `invocations.log`), the Ravel store paths, whether test
+  fixtures had to be shipped separately (or the scan for them failed, then "ravel-tests closure has
+  its fixtures" is SKIP), and whether the GL driver workaround was on. Every desktop cell that ran
+  with the matrix's GL driver says "GL driver supplied by the matrix", in both tables.
 
 ### Cost and safety rules the scripts enforce
 
 - Every VM is Spot, with `--max-run-duration=2h`, `--instance-termination-action=DELETE`, and labels
   `ravel-matrix=1`, `ravel-matrix-run=<run id>` and `ravel-matrix-row=<row>`. No service account,
   OS Login off, and the run's own throwaway SSH key only (project keys blocked).
-- At most 3 VMs at a time (default 2). The estimate is printed first, and the run refuses to start
-  if it is over `--max-usd` (default 25).
+- At most 3 VMs at a time (default 2). The estimate (1.25 h per row, plus each VM's external IPv4
+  address) and the worst case (every VM running its full 2 h) are printed first, and the run
+  refuses to start if the worst case is over `--max-usd` (default 25). Full matrix: $3.76, at most $6.02.
 - On any exit, including Ctrl-C and TERM, the cleanup stops the row jobs and deletes every VM of
-  the run, including ones still being created. Then it deletes anything else labelled
-  `ravel-matrix=1` (VMs and unattached disks) and prints the leftovers check, which must say
-  "nothing labelled ravel-matrix=1 remains" (otherwise it prints `LEAK`).
-- One matrix run or image bake at a time (`~/.cache/ravel/matrix.lock`), so that global sweep never
-  deletes another run's VMs.
+  this run, including ones still being created, and this run's unattached disks (by label or by the
+  `ravel-matrix-<run id>-` name prefix, since boot disks carry no labels). It gives up after 10
+  minutes rather than hang. Then the leftovers check lists this run's VMs and disks: it must say
+  "nothing of run <id> remains", otherwise it prints `LEAK` and exits 4. A second line counts any
+  other VM or disk of the matrix (another run, or a leak for `--clean`), or says "nothing labelled
+  ravel-matrix=1 remains". A run never deletes another run's VMs; only `--clean` deletes them all.
+- One matrix run or image bake at a time on this machine (`~/.cache/ravel/matrix.lock`). Runs from
+  other machines can go on at the same time, since each run cleans up only its own.
 - The SSH key and the ssh-agent live in a `mktemp -d` directory (mode 700) that is deleted on exit.
   No key, token or IP is written to the repo or the report.
 - No firewall, network or IAM changes: the default network's existing SSH and internal rules are enough.
@@ -98,6 +120,7 @@ scripts/matrix/bake-images.sh arch nixos             # (re)make the two images G
   image with its SHA-256 checked, and NixOS, built from `scripts/matrix/images` with the same nixpkgs
   as Ravel. They are labelled `ravel-matrix-image=1`. They are **kept** (about 2.3 GB of image archive, roughly $0.12 a month), because the GPU
   rerun and any later matrix run need them. `scripts/matrix/bake-images.sh --delete` removes both.
+  A bake's cleanup, like a run's, deletes only its own helper VM and disks.
 
 **Ctrl-C proof** (run `1215-2143-093e`, rows n2 and c3): SIGINT went to the run's process group at
 21:43:47. At that moment the c3 VM was still `STAGING` (its create call was in flight) and the n2 VM
@@ -257,7 +280,7 @@ and in the hand-off for Bird to file (project `ravel`, feature `RAV-58`).
 6. **`--verify-palette` (an AGENTS.md gate) fails on 4-vCPU machines (medium: a gate that depends on
    machine size).** Check `3.socket-latency-and-exec` requires the Palette socket's p95 latency
    under 10 ms. On the 4-vCPU matrix VMs it measured 12.6–15.8 ms (median 0.4–1.4 ms) and failed in
-   5 of 10 offscreen passes, across all three CPUs. On the 16-vCPU builder it passes. One slow
+   5 of their 9 offscreen passes, across all three CPUs (the 2-vCPU E2 passed its one pass). On the 16-vCPU builder it passes. One slow
    request in twenty is enough to fail it. Either the limit or the way it is measured (p95 of a short
    burst, with the event loop polled every 5 ms) needs loosening for ordinary laptops.
 7. **The render check sometimes captures a blank page frame (low, probably a race in the check).**
@@ -334,3 +357,52 @@ existing Ravel build. A rough figure for the GPU rows: estimated $3.32 for all f
   logging to the journal instead of its log file; the project's 32-vCPU quota (shared with other
   VMs) being mistaken for "no capacity" (the run now waits for room); and the report repeating a
   skipped row's reason in every cell.
+
+## Fixes from the review of 01c5eef
+
+The independent review found the cloud safety sound and asked for four fixes. Each is proven:
+
+1. **`bake-images.sh --delete` deleted nothing but exited 0.** It passed the whole tab-separated
+   `gcloud` line as the image name. Now it reads the name, family and date separately, deletes only
+   the families asked for, and exits 1 if any delete fails. Proof: a throwaway image
+   `ravel-matrix-throwaway-proof` (family `ravel-matrix-throwaway`, from a 10 GB disk, both deleted
+   since). With a stub `gcloud` whose delete fails, `--delete throwaway` printed "could not delete
+   image …" and exited 1. For real, it deleted the image and exited 0. `--list` then showed only the
+   Arch and NixOS images, untouched.
+2. **The fixtures check showed PASS when its scan failed.** The scan script now exits 1 on a
+   missing tests build or a failing `nix-store -qR`, and `run.sh` checks its status. A failed scan
+   makes "ravel-tests closure has its fixtures" SKIP(could not scan the tests build) and the report
+   header says so. Proof: run `1216-0054-55b3` (row e2-lowend-nixos) with `RAVEL_MATRIX_FAULT=scan`,
+   a test hook that points the scan at a path that doesn't exist. The cell read SKIP(could not scan
+   the tests build), and the four C++ tests that need the fixtures FAILed, as expected without them.
+3. **A row whose test script died part-way showed PASS k/k.** `run.sh` now records the script's
+   exit status (`ROW_RC` in `meta.env`), and the report treats a non-zero status, or a `row.log`
+   with no end line, as described in [How to run it](#how-to-run-it). Proof: in the same run, the
+   test script was killed with TERM during the C++ tests (`ROW_RC=143`). The report shows
+   ERROR(test script exited 143 part-way) in "host and test setup", 15 PASS and 4 FAIL for the steps
+   that ran, and SKIP(not run: test script exited 143 part-way) for the 20 offscreen steps and every
+   desktop check it never reached. No cell claims PASS for a step that didn't run, and the run
+   printed "some rows did not pass", the exit-1 path. Its VM cost $0.001 and was deleted; the
+   leftovers check said "nothing of run 1216-0054-55b3 remains" and "nothing labelled
+   ravel-matrix=1 remains".
+4. **report.md never marked the GL driver workaround.** It now does, in the header and in every
+   desktop cell that used it. Rebuilt from the kept `final-8f368d3` results: 18 cells marked,
+   none on the NixOS rows (which have a native GL driver), and the result columns otherwise
+   unchanged.
+
+Also done from the review's list: the cleanup sweep stops after 10 minutes; a run cleans up only
+its own VMs and disks (only `--clean` sweeps all); the leftovers check also finds unlabelled boot
+disks by name; `--max-usd` checks the 2 h worst case, and the estimate counts IPv4 addresses;
+a setup failure shows as ERROR, not SKIP; `run.sh` exits 1 when a row didn't pass; costs show 3
+decimals; each invocation is appended to `invocations.log` instead of overwriting `run.env`'s
+history; `GL_DRIVERS=linked by the matrix` is written only when linking worked; the doc counts and
+the SIGINT note above.
+
+Not done:
+
+- Checking the Arch image's `.sig` (today its SHA-256 comes from the same mirror, which proves the
+  download is intact but not where it came from).
+- Creating the bake helper VM through `gce_create` instead of repeating its Spot, label and
+  metadata flags.
+- Renaming the branch to carry `rav-58`: a fix builder is building on `rav-55-hw-matrix`, so it
+  keeps its name. The commits carry RAV-58.

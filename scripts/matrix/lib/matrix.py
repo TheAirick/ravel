@@ -23,6 +23,10 @@ DESKTOPS = ["weston", "sway", "kde", "gnome", "hyprland"]
 DESKTOP_NAMES = {"weston": "Weston", "sway": "Sway", "kde": "KDE (KWin)", "gnome": "GNOME (Mutter)",
                  "hyprland": "Hyprland", "offscreen": "offscreen"}
 DISK_USD_PER_GB_HOUR = 0.10 / 730
+# Each VM's external IPv4 address (Spot VM rate).
+IPV4_USD_PER_HOUR = 0.0025
+# Every VM deletes itself after this long (MATRIX_MAX_RUN), so a row can never cost more.
+MAX_ROW_HOURS = 2.0
 # A full row (setup, offscreen pass, 2-5 desktops) takes about this long, including boot and setup.
 DEFAULT_ROW_HOURS = 1.25
 
@@ -81,12 +85,12 @@ def cmd_row_env(a) -> None:
 
 
 def row_hourly(row: dict) -> float:
-    return float(row["usd_per_hour"]) + float(row["disk_gb"]) * DISK_USD_PER_GB_HOUR
+    return float(row["usd_per_hour"]) + float(row["disk_gb"]) * DISK_USD_PER_GB_HOUR + IPV4_USD_PER_HOUR
 
 
 def cmd_estimate(a) -> None:
     rows = select(load(a.file), a.select)
-    total = 0.0
+    total = cap = 0.0
     print(f"{'row':22} {'$/h':>7} {'hours':>6} {'$':>7}")
     for r in rows:
         if r["skip"]:
@@ -95,9 +99,12 @@ def cmd_estimate(a) -> None:
         h = a.hours
         usd = row_hourly(r) * h
         total += usd
+        cap += row_hourly(r) * MAX_ROW_HOURS
         print(f"{r['id']:22} {row_hourly(r):7.3f} {h:6.2f} {usd:7.2f}")
     print(f"{'total':22} {'':7} {'':6} {total:7.2f}")
+    print(f"at most (every VM running its full {MAX_ROW_HOURS:g} h before it deletes itself): ${cap:.2f}")
     print(f"ESTIMATE_USD={total:.2f}")
+    print(f"CAP_USD={cap:.2f}")
 
 
 # ---------------------------------------------------------------- report
@@ -134,10 +141,13 @@ def cell(status: str, note: str = "") -> str:
 
 
 def aggregate(results: list[dict], label: str = "") -> tuple[str, str]:
-    """Worst of a group: CRASH > FAIL > SKIP > PASS; never PASS if anything was skipped."""
+    """Worst of a group: ERROR > CRASH > FAIL > SKIP > PASS; never PASS if anything was skipped."""
     if not results:
         return "SKIP(not run)", ""
     n = len(results)
+    errors = [r for r in results if kind(r["status"]) == "ERROR"]
+    if errors:
+        return errors[0]["status"], f"{len(errors)}/{n}"
     crashed = [r for r in results if kind(r["status"]) == "CRASH"]
     failed = [r for r in results if kind(r["status"]) == "FAIL"]
     skipped = [r for r in results if kind(r["status"]).startswith("SKIP")]
@@ -183,6 +193,59 @@ def gate_groups(results: list[dict]) -> dict[str, list[dict]]:
 DESKTOP_GATES = ["smoke test (as shipped)", "compositor starts", "graphics info", "smoke test (Wayland)", "render check",
                  "pixel check (rounded corners)", "startup cold", "startup warm", "GPU-probe cache",
                  "compositor stayed up"]
+
+
+def row_died(d: Path, meta: dict) -> str:
+    """'' if the row's test script ran to its end, else why not (it never PASSes then)."""
+    rc = meta.get("ROW_RC", "")
+    log = d / "row.log"
+    finished = log.exists() and "[matrix] done:" in log.read_text(errors="replace")
+    if rc not in ("", "0"):
+        return f"test script exited {rc} part-way"
+    if not finished:
+        return "test script stopped part-way (no end line in row.log)"
+    return ""
+
+
+def fill_missing(results: list[dict], expected: list[str], why: str) -> list[dict]:
+    """Adds SKIP(not run: why) for every expected step the results don't have."""
+    have = {r["name"] for r in results}
+    return results + [{"name": n, "status": f"SKIP(not run: {why})", "secs": "0", "detail": ""}
+                      for n in expected if n not in have]
+
+
+def gl_shimmed(sysinfo: dict) -> bool:
+    return sysinfo.get("GL_DRIVERS", "").startswith("linked by the matrix")
+
+
+GL_NOTE = "GL driver supplied by the matrix"
+
+
+def report_header(out: Path, run: dict) -> str:
+    """Which build and which workarounds the tables below ran with."""
+    h = []
+    inv = out / "invocations.log"
+    if inv.exists():
+        h.append("Invocations into this run directory (run id, commit, rows, estimate, actual):\n")
+        h += [f"- `{line}`" for line in inv.read_text().splitlines() if line.strip()]
+        h.append("")
+    else:
+        h.append(f"Run `{run.get('RUN_ID', '?')}` of commit `{run.get('COMMIT', '?')}`.\n")
+    h.append(f"- Ravel under test: `{run.get('RAVEL', '?')}` and `{run.get('TESTS', '?')}`.")
+    fx = run.get("FIXTURES_NOT_IN_CLOSURE", "").strip()
+    if run.get("FIXTURES_SCAN", "ok") != "ok":
+        h.append("- The scan for test fixtures missing from the ravel-tests closure **failed**: none were shipped, "
+                 "so C++ tests that need them may fail for that reason.")
+    elif fx:
+        h.append(f"- The C++ tests ran with fixtures the matrix **shipped separately** (not in the ravel-tests "
+                 f"closure, bug 2): `{fx}`.")
+    if run.get("GL_DRIVERS"):
+        h.append(f"- GL driver workaround **on**: after \"smoke test (as shipped)\", rows without a native "
+                 f"/run/opengl-driver ran with Mesa from Ravel's nixpkgs linked there (`{run['GL_DRIVERS']}`). "
+                 f"Those cells say \"{GL_NOTE}\".")
+    else:
+        h.append("- GL driver workaround **off** (`--no-gl-shim`): every desktop check ran with the package as shipped.")
+    return "\n".join(h) + "\n"
 
 
 def cmd_report(a) -> None:
@@ -231,11 +294,11 @@ def cmd_report(a) -> None:
                                       else "none (Mesa software)")
         if sysinfo.get("NVIDIA_DRIVER"):
             gpu += f", driver {sysinfo['NVIDIA_DRIVER']}"
-        cost = f"${float(meta.get('USD', '0') or 0):.2f}"
+        cost = f"${float(meta.get('USD', '0') or 0):.3f}"
         if status in ("skip", "nocapacity", "error", "preempted"):
             reason = meta.get("REASON", status)
             label = {"skip": f"SKIP({reason})", "nocapacity": f"SKIP(no capacity: {reason})",
-                     "error": f"SKIP(setup failed: {reason})", "preempted": f"SKIP(Spot VM preempted: {reason})"}[status]
+                     "error": f"ERROR(setup failed: {reason})", "preempted": f"SKIP(Spot VM preempted: {reason})"}[status]
             off = read_tsv(d / "results-offscreen.tsv")
             if not off:
                 # The reason once, in the first column; the other cells point back to it.
@@ -246,6 +309,14 @@ def cmd_report(a) -> None:
                   + " | ".join([cell(label)] + rest) + f" | {cost} |")
                 continue
         off = read_tsv(d / "results-offscreen.tsv")
+        died = row_died(d, meta) if status == "ran" else ""
+        exp = d / "expected-offscreen.txt"
+        if exp.exists():
+            off = fill_missing(off, exp.read_text().split("\n"), died or "missing from the results")
+        if died:
+            off = [{"name": "test script finished", "status": f"ERROR({died})", "secs": "0",
+                    "detail": "see row.log"}] + off
+        shim = gl_shimmed(sysinfo)
         g = gate_groups(off)
         cells = []
         for key in ("pre", "cxx", "smoke", "verify", "resume"):
@@ -259,12 +330,14 @@ def cmd_report(a) -> None:
             if desk not in wanted:
                 dcells.append(cell("SKIP(not in covering set)"))
                 continue
+            if died:
+                res = fill_missing(res, DESKTOP_GATES, died)
             st, note = aggregate(res)
             gp = read_env(d / f"gpu-{desk}.env")
             extra = gp.get("PATH_SHORT", "")
-            dcells.append(cell(st, "; ".join(x for x in (note, extra) if x)))
+            dcells.append(cell(st, "; ".join(x for x in (note, extra, GL_NOTE if shim and res else "") if x)))
             drs[desk] = {r["name"]: r for r in res}
-        desktop_rows.append((rid, title, drs, {"d": d}))
+        desktop_rows.append((rid, title, drs, {"d": d, "shim": shim}))
         w(f"| {title} | {cpu_cell} | {distro} | {gpu} | " + " | ".join(cells + dcells) + f" | {cost} |")
         for r in off:
             if r["name"] not in per_gate_cols:
@@ -310,16 +383,17 @@ def cmd_report(a) -> None:
                 cells.append(cell(r["status"], note))
             gp = read_env(ctx["d"] / f"gpu-{desk}.env")
             path = gp.get("PATH_LONG", "unknown")
-            w(f"| {rid} · {DESKTOP_NAMES[desk]} | " + " | ".join(cells) + f" | {path} |")
+            label = f"{rid} · {DESKTOP_NAMES[desk]}" + (f" ({GL_NOTE})" if ctx["shim"] else "")
+            w(f"| {label} | " + " | ".join(cells) + f" | {path} |")
     desk_table = "\n".join(lines)
 
     res = {
-        "combined": table, "full": full_table, "desktops": desk_table, "total_usd": f"{total_usd:.2f}",
+        "combined": table, "full": full_table, "desktops": desk_table, "total_usd": f"{total_usd:.3f}",
         "run": run,
     }
     text = json.dumps(res, indent=1) if a.json else (
-        "## Combined results\n\n" + table + "\n\n## Every offscreen gate\n\n" + full_table
-        + "\n\n## Desktops\n\n" + desk_table + f"\n\nVM cost of this run: ${total_usd:.2f}\n")
+        "## Build and workarounds\n\n" + report_header(out, run) + "\n## Combined results\n\n" + table + "\n\n## Every offscreen gate\n\n" + full_table
+        + "\n\n## Desktops\n\n" + desk_table + f"\n\nVM cost of this run directory: ${total_usd:.3f}\n")
     if a.out:
         Path(a.out).write_text(text)
     print(text)
