@@ -8,7 +8,44 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
+
 namespace Ravel {
+
+namespace {
+
+std::mutex g_midWriteHookMutex;
+std::function<void()> g_midWriteHook;
+
+// fsync the directory after the rename so the new name itself survives a power cut.
+void sync_directory(QString const& dirPath)
+{
+    QByteArray const native = QFile::encodeName(dirPath);
+    int const fd = ::open(native.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    (void)::fsync(fd);
+    ::close(fd);
+}
+
+}
+
+void SessionStore::setMidWriteHookForTesting(std::function<void()> hook)
+{
+    std::lock_guard lock(g_midWriteHookMutex);
+    g_midWriteHook = std::move(hook);
+}
+
+QByteArray SessionStore::encodeSession(QJsonObject const& root)
+{
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
 
 QString SessionStore::defaultSessionPath()
 {
@@ -30,6 +67,11 @@ bool SessionStore::isSessionDisabledByEnvironment()
 
 bool SessionStore::saveJsonToFile(QString const& filePath, QJsonObject const& root, QString* errorOut)
 {
+    return saveBytesToFile(filePath, encodeSession(root), errorOut);
+}
+
+bool SessionStore::saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut)
+{
     if (filePath.trimmed().isEmpty()) {
         if (errorOut)
             *errorOut = QStringLiteral("empty session path");
@@ -50,6 +92,9 @@ bool SessionStore::saveJsonToFile(QString const& filePath, QJsonObject const& ro
         dirPath,
         QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
+    // QSaveFile writes a temporary file next to the session, flushes it to disk and only then
+    // renames it over session.json. A kill at any point before the rename leaves the previous
+    // session.json untouched.
     QSaveFile file(filePath);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -58,8 +103,20 @@ bool SessionStore::saveJsonToFile(QString const& filePath, QJsonObject const& ro
         return false;
     }
 
-    QByteArray const payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    if (file.write(payload) != payload.size()) {
+    std::function<void()> hook;
+    {
+        std::lock_guard lock(g_midWriteHookMutex);
+        hook = g_midWriteHook;
+    }
+    qsizetype const firstPart = hook ? payload.size() / 2 : payload.size();
+    bool writeOk = file.write(payload.constData(), firstPart) == firstPart;
+    if (writeOk && hook) {
+        file.flush();
+        hook();
+        qsizetype const rest = payload.size() - firstPart;
+        writeOk = file.write(payload.constData() + firstPart, rest) == rest;
+    }
+    if (!writeOk) {
         file.cancelWriting();
         if (errorOut)
             *errorOut = QStringLiteral("failed to write session payload: %1").arg(file.errorString());
@@ -71,6 +128,7 @@ bool SessionStore::saveJsonToFile(QString const& filePath, QJsonObject const& ro
             *errorOut = QStringLiteral("failed to atomically commit session file: %1").arg(file.errorString());
         return false;
     }
+    sync_directory(dirPath);
 
     // Restrict saved session file (which contains browsing URLs) to owner read/write (0600).
     QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
@@ -151,6 +209,136 @@ bool SessionStore::backupSessionFile(QString const& filePath, QString* backupPat
             *backupPathOut = bakPath;
     }
     return ok;
+}
+
+// ---- SessionWriter (RAV-55) ----
+
+SessionWriter::SessionWriter() = default;
+
+SessionWriter::~SessionWriter()
+{
+    {
+        std::lock_guard lock(m_mutex);
+        m_stop = true;
+    }
+    m_wake.notify_all();
+    if (m_thread.joinable())
+        m_thread.join();
+}
+
+void SessionWriter::submit(QString const& path, Producer producer)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop)
+            return;
+        ++m_stats.submitted;
+        if (m_pending.has_value())
+            ++m_stats.coalesced; // the older queued save never started; the newer one replaces it
+        m_pending = Job { path, std::move(producer), m_nextSeq++ };
+        if (!m_thread.joinable())
+            m_thread = std::thread([this]() { run(); });
+    }
+    m_wake.notify_one();
+}
+
+bool SessionWriter::writeNow(QString const& path, QByteArray const& bytes, QString* errorOut)
+{
+    quint64 seq = 0;
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_pending.has_value()) {
+            ++m_stats.coalesced;
+            m_pending.reset();
+            m_idle.notify_all();
+        }
+        seq = m_nextSeq++;
+        ++m_stats.syncWrites;
+    }
+    // Waits here while a background write holds the write lock; that write is older than this one.
+    std::lock_guard writeLock(m_writeMutex);
+    return writeLocked(path, bytes, seq, /*skipIfSame=*/false, errorOut);
+}
+
+bool SessionWriter::writeLocked(QString const& path, QByteArray const& bytes, quint64 seq, bool skipIfSame, QString* errorOut)
+{
+    // A newer save (normally a synchronous one) already reached the disk: this one is stale.
+    if (seq < m_lastCommittedSeq) {
+        std::lock_guard lock(m_mutex);
+        ++m_stats.coalesced;
+        return true;
+    }
+    if (skipIfSame && path == m_lastPath && bytes == m_lastBytes && QFileInfo::exists(path)) {
+        m_lastCommittedSeq = seq;
+        std::lock_guard lock(m_mutex);
+        ++m_stats.skippedIdentical;
+        return true;
+    }
+    bool const ok = SessionStore::saveBytesToFile(path, bytes, errorOut);
+    if (ok) {
+        m_lastCommittedSeq = seq;
+        m_lastPath = path;
+        m_lastBytes = bytes;
+    }
+    std::lock_guard lock(m_mutex);
+    if (ok)
+        ++m_stats.written;
+    else
+        ++m_stats.failed;
+    return ok;
+}
+
+void SessionWriter::run()
+{
+    // Named so per-thread measurements (top -H, /proc/<pid>/task) show where saves run.
+    pthread_setname_np(pthread_self(), "ravel-session");
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock lock(m_mutex);
+            m_wake.wait(lock, [this]() { return m_stop || m_pending.has_value(); });
+            if (!m_pending.has_value())
+                return; // stopping, nothing left to write
+            job = std::move(*m_pending);
+            m_pending.reset();
+            m_inFlight = true;
+        }
+
+        QByteArray const bytes = job.producer ? job.producer() : QByteArray();
+        job.producer = nullptr; // release the snapshot before the (slow) disk write
+        if (!bytes.isEmpty()) {
+            QString err;
+            std::lock_guard writeLock(m_writeMutex);
+            if (!writeLocked(job.path, bytes, job.seq, /*skipIfSame=*/true, &err) && !err.isEmpty())
+                std::cerr << "ravel-shell: failed to save session (" << err.toStdString() << ")\n";
+        }
+
+        {
+            std::lock_guard lock(m_mutex);
+            m_inFlight = false;
+        }
+        m_idle.notify_all();
+    }
+}
+
+bool SessionWriter::waitForIdle(int timeoutMs)
+{
+    std::unique_lock lock(m_mutex);
+    return m_idle.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this]() {
+        return !m_inFlight && !m_pending.has_value();
+    });
+}
+
+bool SessionWriter::busy() const
+{
+    std::lock_guard lock(m_mutex);
+    return m_inFlight || m_pending.has_value();
+}
+
+SessionWriter::Stats SessionWriter::stats() const
+{
+    std::lock_guard lock(m_mutex);
+    return m_stats;
 }
 
 }

@@ -21,6 +21,7 @@
 #include <QVector>
 
 #include <functional>
+#include <memory>
 #include <optional>
 
 namespace WebView {
@@ -32,6 +33,8 @@ namespace Ravel {
 class RavelConfig;
 class RavelWebViewItem;
 class ReaderArticleModel;
+class SessionWriter;
+struct SessionSnapshot;
 
 struct WorkspaceEntry {
     QString id;
@@ -652,6 +655,13 @@ public:
     Q_INVOKABLE QString sessionPath() const;
     Q_INVOKABLE bool loadSession(bool deferAllTabs = false);
     Q_INVOKABLE bool saveSessionNow();
+    // RAV-55: the debounced save. Snapshot on the GUI thread, encode + write + fsync on the
+    // session writer's thread. Coalesces with a write already in flight.
+    void saveSessionInBackground();
+    // Blocks until background session writes have finished (tests and verify modes).
+    Q_INVOKABLE bool waitForSessionWrites(int timeoutMs = 10000);
+    // GUI-thread snapshot timings and writer counters (RAV-55 measurements and tests).
+    Q_INVOKABLE QVariantMap sessionSaveStats() const;
     Q_INVOKABLE void setAutoSaveEnabled(bool enabled);
     Q_INVOKABLE bool isAutoSaveEnabled() const { return m_autoSaveEnabled; }
 
@@ -996,6 +1006,14 @@ private:
     QTimer m_tidyNoticeTimer;
     QTimer m_sessionSaveTimer;
     QString m_sessionPathOverride;
+    std::shared_ptr<SessionSnapshot> captureSessionSnapshot() const;
+    static QJsonObject sessionSnapshotToJson(SessionSnapshot const& snap);
+    std::unique_ptr<SessionWriter> m_sessionWriter;
+    bool m_debugSessionSave { false };
+    qint64 m_sessionSnapshotCount { 0 };
+    qint64 m_sessionSnapshotNsTotal { 0 };
+    qint64 m_sessionSnapshotNsLast { 0 };
+    qint64 m_sessionSnapshotNsMax { 0 };
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
     QHash<QString, bool> m_lastWorkspaceSandboxed;
