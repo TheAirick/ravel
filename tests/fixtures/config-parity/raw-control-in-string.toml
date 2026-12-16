@@ -1,0 +1,5 @@
+[keys]
+toggle_sidebar = "Ctrl+S"
+
+[automation]
+enabled = true

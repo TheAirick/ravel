@@ -87,6 +87,8 @@ private:
 
 // Pure helpers (unit-tested in ravel-presentation-tests without requiring a live GPU).
 bool is_wayland_subsurface_forced();
+// True when Qt Quick draws with its software renderer (RAV-58: no OpenGL driver, or QT_QUICK_BACKEND).
+bool is_software_scene_graph_requested();
 bool is_qt_dmabuf_enabled_for_platform();
 Vector<int> build_egl_dmabuf_attributes(
     int width,

@@ -701,6 +701,18 @@ fn sanitize_warning_single_line(input: &str) -> String {
     out
 }
 
+/// The top-level `config.toml` sections Ravel knows, in file order. The shell keeps its own list
+/// (`RavelConfig::knownConfigSections()`); the config parity test checks that the two match
+/// (`tests/fixtures/config-parity/known-sections.json`), so a new section can't be read by one
+/// side and skipped as unknown by the other.
+#[must_use]
+pub fn known_config_sections() -> Vec<&'static str> {
+    KNOWN_SECTION_FIELDS
+        .iter()
+        .map(|(section, _)| *section)
+        .collect()
+}
+
 fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
     let mut warnings = Vec::new();
 
@@ -852,7 +864,42 @@ pub fn format_config_warnings(path: &Path, warnings: &[String]) -> Option<String
     ))
 }
 
+/// Largest `config.toml` Ravel reads. The shell refuses bigger files too (RAV-57 M2: both sides
+/// must agree on which files count, or they disagree on `automation.enabled`).
+pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
+
+fn read_config_file(path: &Path) -> Result<Option<String>, ConfigError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    };
+    config_text_from_bytes(&bytes).map(Some)
+}
+
+fn config_text_from_bytes(bytes: &[u8]) -> Result<String, ConfigError> {
+    if bytes.len() > MAX_CONFIG_FILE_BYTES {
+        return Err(ConfigError::Validation(format!(
+            "config.toml is larger than {MAX_CONFIG_FILE_BYTES} bytes"
+        )));
+    }
+    String::from_utf8(bytes.to_vec())
+        .map_err(|_| ConfigError::Validation("config.toml is not valid UTF-8".to_owned()))
+}
+
 impl RavelConfig {
+    /// Parses a `config.toml` file's bytes forward-compatibly, exactly as
+    /// [`RavelConfig::load_from_path_compat`] does once the file is read (size cap, UTF-8, TOML,
+    /// validation). The shell/CLI parity fixtures (`tests/fixtures/config-parity`) go through this.
+    pub fn from_toml_bytes_compat(bytes: &[u8]) -> Result<(Self, Vec<String>), ConfigError> {
+        Self::from_toml_str_compat(&config_text_from_bytes(bytes)?)
+    }
+
     /// Parses and validates a [`RavelConfig`] strictly from a TOML string.
     ///
     /// Rejects unknown top-level sections, unknown fields, invalid TOML syntax,
@@ -883,8 +930,8 @@ impl RavelConfig {
     ///
     /// If the file does not exist, safe defaults are returned (`automation.enabled = false`).
     pub fn load_from_path(path: &Path) -> Result<LoadedConfig, ConfigError> {
-        match fs::read_to_string(path) {
-            Ok(raw) => {
+        match read_config_file(path)? {
+            Some(raw) => {
                 let config = Self::from_toml_str(&raw)?;
                 Ok(LoadedConfig {
                     config,
@@ -893,15 +940,11 @@ impl RavelConfig {
                     warnings: Vec::new(),
                 })
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(LoadedConfig {
+            None => Ok(LoadedConfig {
                 config: Self::default(),
                 path: path.to_path_buf(),
                 source: ConfigSource::Defaults,
                 warnings: Vec::new(),
-            }),
-            Err(source) => Err(ConfigError::Io {
-                path: path.to_path_buf(),
-                source,
             }),
         }
     }
@@ -912,8 +955,8 @@ impl RavelConfig {
     /// callers should log [`LoadedConfig::warning_message`] to `stderr` (never `stdout`).
     /// If the file does not exist, safe defaults are returned (`automation.enabled = false`).
     pub fn load_from_path_compat(path: &Path) -> Result<LoadedConfig, ConfigError> {
-        match fs::read_to_string(path) {
-            Ok(raw) => {
+        match read_config_file(path)? {
+            Some(raw) => {
                 let (config, warnings) = Self::from_toml_str_compat(&raw)?;
                 Ok(LoadedConfig {
                     config,
@@ -922,15 +965,11 @@ impl RavelConfig {
                     warnings,
                 })
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(LoadedConfig {
+            None => Ok(LoadedConfig {
                 config: Self::default(),
                 path: path.to_path_buf(),
                 source: ConfigSource::Defaults,
                 warnings: Vec::new(),
-            }),
-            Err(source) => Err(ConfigError::Io {
-                path: path.to_path_buf(),
-                source,
             }),
         }
     }

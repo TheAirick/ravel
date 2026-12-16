@@ -1,0 +1,6 @@
+[automation]
+enabled = true
+default_trust = "read-only"
+
+[automation.spaces.research]
+web = "public"

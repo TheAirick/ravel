@@ -1,0 +1,5 @@
+[automation]
+enabled = true
+spaces = { x = { allowed_domains = [
+  "example.com", # ok inside an array
+], "q#" = 1 } }

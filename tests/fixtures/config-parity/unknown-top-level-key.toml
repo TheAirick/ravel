@@ -1,0 +1,4 @@
+future = 1
+
+[automation]
+enabled = true

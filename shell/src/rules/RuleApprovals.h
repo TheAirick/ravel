@@ -16,7 +16,9 @@
 //     "approved": [ { "id": "<64 hex>", "program": "notify-send", "event": "download-finished",
 //                     "file": "rules.toml", "approved_at": "2026-12-15T14:02:00Z" } ] }
 
+#include <QByteArray>
 #include <QDateTime>
+#include <QList>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -64,9 +66,25 @@ public:
     static QString gateHint(RunGate gate);
     // The prompt text: rules.toml wants to run `notify-send` when downloads finish. Allow?
     static QString promptText(Rule const& rule);
-    // A run rule is ignored from a file writable by group/others or owned by anyone but the user
-    // or root (root covers /nix/store). Symlinks are followed.
+    // A run rule is ignored from a file writable by others or owned by anyone but the user or root
+    // (root covers /nix/store), and from a group-writable file unless that group is the user's own
+    // private group (below). The same goes for the folders it is in. Symlinks are followed.
     static bool fileIsSafeForRun(QString const& path);
+
+    // A group as the system lists it; `known` is false when there is no such group.
+    struct GroupInfo {
+        bool known = false;
+        QByteArray name;
+        QList<QByteArray> members;
+    };
+    // Is a group-writable file in group `fileGid` writable only by the user? As OpenSSH decides for
+    // ~/.ssh: yes when the group is the user's private group (Debian/Ubuntu/Fedora give every user
+    // one, and their umask 002 makes new files group-writable): named like the user, the user's
+    // primary group, with no members but the user. A group that is anyone else's (like NixOS's
+    // shared `users`, everyone's primary group) is not.
+    static bool groupIsPrivate(QByteArray const& userName, unsigned userPrimaryGid, unsigned fileGid, GroupInfo const& group);
+    // groupIsPrivate() for the user running Ravel, with the group looked up on this system.
+    static bool groupIsUsersPrivateGroup(unsigned fileGid);
 
     static QString defaultPath(); // $XDG_STATE_HOME/ravel/rule-approvals.json
 

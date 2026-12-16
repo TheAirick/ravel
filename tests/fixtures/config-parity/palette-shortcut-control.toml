@@ -1,0 +1,5 @@
+[palette]
+shortcut = "\u0007"
+
+[automation]
+enabled = true

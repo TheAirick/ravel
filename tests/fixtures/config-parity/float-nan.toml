@@ -1,0 +1,5 @@
+[theme]
+glass_opacity = nan
+
+[automation]
+enabled = true

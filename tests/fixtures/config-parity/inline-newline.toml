@@ -1,0 +1,4 @@
+[automation]
+enabled = true
+spaces = { x = { trust = "off",
+  web = "public" } }

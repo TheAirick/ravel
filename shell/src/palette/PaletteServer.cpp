@@ -282,6 +282,8 @@ void PaletteServer::syncListeningToConfig()
     if (!m_dynamicBound || !m_config)
         return;
 
+    // RAV-57 M5: palette.sock follows only the launcher switch ([palette] enabled, "Allow Desktop
+    // Launcher Search"), not automation.enabled: a launcher lists and switches, it never reads pages.
     if (m_config->paletteEnabled()) {
         if (!isListening()) {
             QString err;
@@ -541,6 +543,12 @@ QByteArray PaletteServer::handleRequestLine(QByteArray const& line)
     PaletteProvider* provider = m_provider ? m_provider.data() : PaletteProvider::instance();
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
 
+    // Checked per request too, so a request racing a config change can't slip through.
+    if (!cfg || !cfg->paletteEnabled()) {
+        return encodeErrorEnvelope(
+            reqId, QStringLiteral("palette_disabled"), QStringLiteral("desktop launcher search is off ([palette] enabled = false)"));
+    }
+
     if (cmdType == QStringLiteral("palette_list")) {
         QString const query = cmdObj.value(QStringLiteral("query")).toString();
         QString const kind = cmdObj.value(QStringLiteral("kind")).toString(QStringLiteral("all"));
@@ -570,7 +578,7 @@ QByteArray PaletteServer::handleRequestLine(QByteArray const& line)
                 reqId, QStringLiteral("internal"), QStringLiteral("palette provider unavailable"));
         }
 
-        QVariantMap const res = provider->execute(itemId);
+        QVariantMap const res = provider->executeFromSocket(itemId);
         bool const ok = res.value(QStringLiteral("ok")).toBool();
         QString const message = res.value(QStringLiteral("message")).toString();
         if (!ok)

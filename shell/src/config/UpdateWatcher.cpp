@@ -1,4 +1,5 @@
 #include "config/UpdateWatcher.h"
+#include "config/HostEnvironment.h"
 
 #include "config/RavelConfig.h"
 
@@ -618,12 +619,19 @@ bool UpdateWatcher::restartToUpdate()
     QProcess proc;
     proc.setProgram(exePath);
     proc.setArguments(QStringList {});
+    QProcessEnvironment restartEnv = QProcessEnvironment::systemEnvironment();
+    bool customEnv = false;
     if (m_symlinkMode && is_immutable_store_path(m_runningCanonical)) {
-        proc.setProcessEnvironment(sanitizedRestartEnvironment(
-            QProcessEnvironment::systemEnvironment(),
-            m_symlinkMode,
-            m_runningCanonical));
+        restartEnv = sanitizedRestartEnvironment(restartEnv, m_symlinkMode, m_runningCanonical);
+        customEnv = true;
     }
+    if (HostEnvironment::changed()) {
+        // RAV-58: the new Ravel picks its own drivers (this one's Mesa may be a stale generation).
+        HostEnvironment::restore(restartEnv);
+        customEnv = true;
+    }
+    if (customEnv)
+        proc.setProcessEnvironment(restartEnv);
 
     if (!proc.startDetached())
         return false;
