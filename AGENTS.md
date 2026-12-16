@@ -88,10 +88,12 @@ rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 
 `scripts/cloud-test.sh` sends a commit (default `HEAD`; `--worktree` sends uncommitted changes too) to
 the shared cloud builder, builds `.#ravel` and `.#ravel-tests` there, and runs everything headless in
-a throwaway HOME: an engine check (no AVX-512 in `liblagom-web.so` outside code chosen by a runtime
-CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel-known-bugs-tests` when
-present), the packaged `--smoke-test`, every offscreen `--verify-*` gate from §4, `--verify-resume`
-on the tests-on shell, and `cargo test --workspace`. It prints one results table and exits non-zero if any step failed.
+a throwaway HOME: an engine check (no AVX-512 in any engine library or helper outside code chosen by
+a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel-known-bugs-tests`
+when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate listed in §4 (read
+from the commit under test, so a new gate needs no script change), `--verify-resume` on the tests-on
+shell, and `cargo test --workspace`. It prints one results table, naming the failing checks of any
+failed step, and exits non-zero if any step failed.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder
@@ -102,13 +104,17 @@ scripts/cloud-test.sh --host user@machine  # any other SSH machine with Nix
 
 - It takes the shared lock `~/.cache/ravel/cloud-build.lock`, so only one Ravel build runs on the VM at
   a time, and it counts itself as a VM user *before* queueing for that lock (see below).
+- Each run has its own directory on the VM (`~/ravel-cloud-test/runs/<commit>-<time>-<pid>`) and holds
+  `~/ravel-cloud-test/run.lock` there, so a run that outlived its local script (Ctrl-C, lost contact)
+  is waited for, never overlapped. The newest 5 run directories and their result GC roots are kept.
 - The builder is an AMD Zen 3 (no AVX-512), unlike the main development PC, so a clean pass proves the
   engine and shell aren't tied to the build machine's CPU.
 - Precondition: the test machine needs a user D-Bus session bus (`/run/user/<uid>/bus`) for
   `--verify-lifecycle`'s systemd freeze backend. On Debian/Ubuntu that is the `dbus-user-session`
   package; the script fails at once with that fix if the bus is missing.
-- Known host limit: the cloud builder has no swap or zram, so `--verify-lifecycle` check 4b (a frozen
-  tab gives memory back) fails there; the table notes this. Check 4b on a machine with swap or zram.
+- Precondition: swap or zram on the test machine, for `--verify-lifecycle` check 4b (a frozen tab gives
+  memory back): reclaimed anonymous memory has to go somewhere. The table's first row checks it and
+  gives the fix (Debian: `systemd-zram-generator`). The cloud builder has 8 GB of zram for this.
 
 ### Building in the cloud: `scripts/cloud-build.sh`
 

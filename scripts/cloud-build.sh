@@ -24,15 +24,25 @@ main() {
   # shellcheck source=scripts/lib/cloud-vm.sh
   . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/cloud-vm.sh"
   cloud_vm_config
+  # Setup problems are permanent: report them now instead of retrying them as a busy VM.
+  case "$1" in
+    --local|--local-ref) ;;
+    *)
+      cloud_vm_configured || { echo "cloud-build: gcloud or the cloud VM settings are missing (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
+      [ -f "$CLOUD_KEY" ] || { echo "cloud-build: SSH key not found: $CLOUD_KEY" >&2; return 69; }
+      ;;
+  esac
   cloud_vm_register "ravel-cloud-build $1 $2"
   trap cloud_vm_release EXIT
-  trap 'exit 130' INT TERM HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   cloud_vm_lock
 
   local delay=30 attempt rc=69
   for attempt in 0 1 2 3 4 5; do
     cloud_vm_configured && cloud_vm_wait_settled
-    runic-cloud-build "$@"
+    cloud_nolock runic-cloud-build "$@"
     rc=$?
     [ "$rc" = 69 ] || return "$rc"
     [ "$attempt" = 5 ] && break

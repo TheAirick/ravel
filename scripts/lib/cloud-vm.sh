@@ -7,12 +7,37 @@
 # at a time. Register in the active directory *before* waiting for the lock: then the VM stays up
 # while a queue exists, instead of being stopped after every build and restarted by the next.
 #
-# Configuration, with the same names runic-cloud-build reads (unset values default to its own):
-#   RUNIC_CLOUD_VM, RUNIC_CLOUD_PROJECT, RUNIC_CLOUD_ZONE, RUNIC_CLOUD_USER, RUNIC_CLOUD_KEY,
+# Configuration, read the way runic-cloud-build reads it, so both always use the same VM:
+#   RUNIC_CLOUD_VM, RUNIC_CLOUD_PROJECT, RUNIC_CLOUD_ZONE, RUNIC_CLOUD_USER, RUNIC_CLOUD_KEY from the
+#   environment, else from cloud-builder.env (RUNIC_CLOUD_CONFIG, else `runic-paths config
+#   cloud-builder.env`), else runic-cloud-build's own defaults; RUNIC_GCLOUD (the gcloud binary);
 #   RUNIC_CLOUD_ACTIVE (the active directory), RUNIC_CLOUD_KEEP=1 (never stop the VM);
 #   RAVEL_CLOUD_LOCK (default ~/.cache/ravel/cloud-build.lock).
 
+# _cloud_load_env_file: cloud-builder.env, with runic-cloud-build's rules (the environment wins).
+_cloud_load_env_file() {
+  local cfg line key val
+  cfg=${RUNIC_CLOUD_CONFIG:-$(runic-paths config cloud-builder.env 2>/dev/null || true)}
+  [ -n "$cfg" ] && [ -r "$cfg" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|\#*) continue ;; esac
+    key=${line%%=*}
+    val=${line#*=}
+    val=${val%\"}; val=${val#\"}
+    val=${val%\'}; val=${val#\'}
+    case "$key" in
+      RUNIC_CLOUD_PROJECT) [ -z "${RUNIC_CLOUD_PROJECT:-}" ] && RUNIC_CLOUD_PROJECT=$val ;;
+      RUNIC_CLOUD_ZONE)    [ -z "${RUNIC_CLOUD_ZONE:-}" ] && RUNIC_CLOUD_ZONE=$val ;;
+      RUNIC_CLOUD_VM)      [ -z "${RUNIC_CLOUD_VM:-}" ] && RUNIC_CLOUD_VM=$val ;;
+      RUNIC_CLOUD_KEY)     [ -z "${RUNIC_CLOUD_KEY:-}" ] && RUNIC_CLOUD_KEY=$val ;;
+      RUNIC_CLOUD_USER)    [ -z "${RUNIC_CLOUD_USER:-}" ] && RUNIC_CLOUD_USER=$val ;;
+    esac
+  done < "$cfg"
+  return 0
+}
+
 cloud_vm_config() {
+  _cloud_load_env_file
   local rcb
   rcb=$(command -v runic-cloud-build 2>/dev/null || true)
   [ -n "$rcb" ] && rcb=$(readlink -f "$rcb")
@@ -30,7 +55,11 @@ cloud_vm_config() {
   # Resolve the active directory exactly as runic-cloud-build does, and hand it the result.
   CLOUD_ACT=${RUNIC_CLOUD_ACTIVE:-$(runic-paths cache cloud/active 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/runic-cloud-active")}
   export RUNIC_CLOUD_ACTIVE=$CLOUD_ACT
-  GCLOUD=$(command -v gcloud 2>/dev/null || ls /nix/store/*-google-cloud-sdk-*/bin/gcloud 2>/dev/null | head -n1)
+  if [ -n "${RUNIC_GCLOUD:-}" ] && [ -x "$RUNIC_GCLOUD" ]; then
+    GCLOUD=$RUNIC_GCLOUD
+  else
+    GCLOUD=$(command -v gcloud 2>/dev/null || ls /nix/store/*-google-cloud-sdk-*/bin/gcloud 2>/dev/null | head -n1)
+  fi
   CLOUD_ME=""
 }
 
@@ -58,8 +87,14 @@ cloud_vm_release() {
     kill -0 "$b" 2>/dev/null || rm -f "$f"
   done
   if [ -z "${RUNIC_CLOUD_KEEP:-}" ] && [ -z "$(ls -A "$CLOUD_ACT" 2>/dev/null)" ] && cloud_vm_configured; then
-    "$GCLOUD" compute instances stop "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" --quiet --async >/dev/null 2>&1 || true
+    cloud_nolock "$GCLOUD" compute instances stop "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" --quiet --async >/dev/null 2>&1 || true
   fi
+}
+
+# cloud_nolock COMMAND...: run COMMAND without the lock's fd 9, so nothing it leaves running in
+# the background can keep holding the lock after this script exits.
+cloud_nolock() {
+  "$@" 9>&-
 }
 
 # cloud_vm_lock: wait for the one-Ravel-build-at-a-time lock (held on fd 9 until exit).
@@ -73,7 +108,7 @@ cloud_vm_lock() {
 }
 
 cloud_vm_status() {
-  "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" \
+  cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" \
     --format='value(status)' 2>/dev/null
 }
 
@@ -98,8 +133,8 @@ cloud_vm_start() {
   local delay=30 attempt ip
   for attempt in 0 1 2 3 4 5; do
     cloud_vm_wait_settled
-    if "$GCLOUD" compute instances start "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" --quiet >/dev/null 2>&1; then
-      ip=$("$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" \
+    if cloud_nolock "$GCLOUD" compute instances start "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" --quiet >/dev/null 2>&1; then
+      ip=$(cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" \
         --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null)
       if [ -n "$ip" ]; then
         # shellcheck disable=SC2034 # used by scripts/cloud-test.sh
