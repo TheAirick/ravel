@@ -2376,6 +2376,8 @@ void CgroupFreezer::prepareDirectPlacement()
         return;
     }
     m_directPlacement = true;
+    if (m_directPlacementListener)
+        m_directPlacementListener(true);
     while (m_readyScopes.size() < kReadyScopes && m_directPlacement)
         startReadyScope();
 }
@@ -2391,6 +2393,8 @@ int CgroupFreezer::readyScopeCount() const
 void CgroupFreezer::disableDirectPlacement(QString const& reason)
 {
     m_directPlacement = false;
+    if (m_directPlacementListener)
+        m_directPlacementListener(false);
     if (!m_loggedDirectOff) {
         m_loggedDirectOff = true;
         std::cerr << "ravel-shell: placing tab processes through systemd (" << reason.toStdString() << ")\n";

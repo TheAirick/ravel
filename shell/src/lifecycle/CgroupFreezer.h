@@ -154,6 +154,9 @@ public:
     // ravel-shell-<pid>.scope there, since the kernel only lets us move a process between cgroups
     // whose common parent we own. Falls back to placing through systemd when any of this is refused.
     void prepareDirectPlacement();
+    // Told true when direct placement starts and false when it is given up (ravel-helper-launcher
+    // waits for its scope only while it is on).
+    void setDirectPlacementListener(std::function<void(bool)> listener) { m_directPlacementListener = std::move(listener); }
     bool directPlacementActive() const { return m_directPlacement && m_available && m_backendKind == Backend::Systemd; }
     bool placedDirectly(pid_t pid) const { return m_placedDirectly.contains(pid); }
     int readyScopeCount() const;
@@ -304,7 +307,8 @@ private:
         pid_t placeholder { 0 }; // keeps a ready scope alive until its renderer is inside
         void* placeholderStack { nullptr };
     };
-    static constexpr int kReadyScopes = 2;
+    // Enough for a page that starts several renderers at once (cross-site iframes); refilled in parallel.
+    static constexpr int kReadyScopes = 4;
     struct ReadyScope {
         int id { -1 };
         QString dir; // set once ready
@@ -381,6 +385,7 @@ private:
     QList<ReadyScope> m_readyScopes; // ready, or being created (dir empty)
     bool m_directPlacement { false };
     bool m_loggedDirectOff { false };
+    std::function<void(bool)> m_directPlacementListener;
     QSet<pid_t> m_placedDirectly;
     QHash<pid_t, int> m_pidfds;
 

@@ -431,6 +431,7 @@ qt_add_executable(ravel-shell
     src/engine/PrivateSessionKeeper.h
     src/engine/PrivateSessionKeeper.cpp
     src/engine/RavelWebApplication.h
+    src/engine/HelperLauncherDir.cpp
     src/engine/RavelWebApplication.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
@@ -848,6 +849,17 @@ endif()
 
 install(TARGETS ravel-shell
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+
+# RAV-48: renderers, media and video helpers start as this launcher, which waits until the shell has
+# put it into its tab's cgroup scope and then runs the real helper (src/engine/HelperLauncherDir.h).
+# Plain C and libc only: it must touch next to no memory before the helper runs.
+add_executable(ravel-helper-launcher tools/ravel-helper-launcher.c)
+target_compile_options(ravel-helper-launcher PRIVATE -O2 -Wall -Wextra)
+# In lib/ravel, not libexec: the Nix package's wrapQtAppsHook wraps everything in bin and libexec, and a
+# wrapped launcher would hand the Qt wrapper's environment to every renderer.
+install(TARGETS ravel-helper-launcher
+    RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}/ravel"
 )
 
 if(RAVEL_BUILD_TESTS)

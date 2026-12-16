@@ -45,6 +45,7 @@
 #include "model/PeekGeometryStore.h"
 #include "model/SessionStore.h"
 #include "model/OpenFileLimit.h"
+#include "engine/HelperLauncherDir.h"
 #include "model/SettingsRoutes.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
@@ -1997,7 +1998,12 @@ int main(int argc, char* argv[])
 
         auto web_app_or_error = Ravel::RavelWebApplication::create(
             engine_args,
-            libexec_or_error.release_value(),
+            // RAV-48: renderers, media and video helpers start as ravel-helper-launcher, which waits
+            // until the shell has put it into its tab's scope (HelperLauncherDir.h).
+            ByteString(Ravel::prepareHelperLauncherDir(QString::fromUtf8(libexec_or_error.value().characters()),
+                verifyConfigSandboxDir && verifyConfigSandboxDir->isValid() ? verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel")) : QString())
+                           .toUtf8()
+                           .constData()),
             Ravel::RavelWebApplication::EventLoopMode::QtGui,
             Ravel::RavelWebApplication::ProcessCoordination::Isolated);
         if (web_app_or_error.is_error()) {
@@ -2020,6 +2026,8 @@ int main(int argc, char* argv[])
         // renderer's MediaServer ever asks them anything. The AudioServer stays in the shell's
         // cgroup: the shell asks it things synchronously (microphone permission) at any time.
         // Scopes ready in advance, so a renderer is moved into one microseconds after its spawn.
+        // ravel-helper-launcher waits for its scope only while the shell places processes directly.
+        Ravel::TabLifecycleManager::instance()->freezer().setDirectPlacementListener(Ravel::setHelperLauncherWaits);
         Ravel::TabLifecycleManager::instance()->freezer().prepareDirectPlacement();
         WebView::Application::process_manager().on_process_added = [](WebView::Process& process) {
             if (process.pid() <= 1)
