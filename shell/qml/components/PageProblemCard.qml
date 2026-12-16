@@ -25,7 +25,7 @@ Item {
         ? qsTr("Ravel stopped it to keep everything else running. Reload to try again.")
         : (kind === "crash"
             ? qsTr("Something went wrong while showing it. Reload to bring it back.")
-            : qsTr("It may be busy. Wait a little longer, or reload it."))
+            : qsTr("It may be busy. Wait a little longer, or reload it. Other tabs from this site may need a reload too."))
 
     visible: showing || fadeAnim.running
     opacity: showing ? 1.0 : 0.0
@@ -84,12 +84,17 @@ Item {
             active: problemRoot.visible
         }
 
+        // Frost the page under the card. Not the window's popoverBackdropSource: that layer
+        // contains this card, and sampling your own ancestor recurses on the GPU path. The web
+        // view is a sibling of this card in the pane, so it is a safe source; the offsets map the
+        // card into its coordinates.
         FrostedBackdrop {
+            objectName: "pageProblemFrost"
             anchors.fill: parent
-            sourceItem: Window.window ? Window.window.popoverBackdropSource : null
+            sourceItem: (problemRoot.webView && problemRoot.webView.visible) ? problemRoot.webView : null
             active: problemRoot.visible
-            sourceOffsetX: card.x
-            sourceOffsetY: card.y
+            sourceOffsetX: problemRoot.webView ? problemRoot.mapToItem(problemRoot.webView, card.x, card.y).x : 0
+            sourceOffsetY: problemRoot.webView ? problemRoot.mapToItem(problemRoot.webView, card.x, card.y).y : 0
             radius: Theme.radiusControl
             borderWidth: Theme.borderWidth
         }

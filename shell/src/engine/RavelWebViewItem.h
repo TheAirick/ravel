@@ -267,10 +267,10 @@ public:
     // renderer was already replaced; reload() brings the page back). A visible page that answers
     // no probe for kHangThresholdMs is "not responding": Wait checks again later, Reload ends the
     // stuck renderer and reloads the page in a fresh one.
-    static constexpr int kHangThresholdMs = 8000;
+    static constexpr int kHangThresholdMs = 15000;
     static constexpr int kHangProbeTickMs = 500;
     // A healthy page is asked every kHangHealthyPingMs, so its last answer is at most that old
-    // when it stops answering: the notice shows 6.5–8.5 s into a hang.
+    // when it stops answering: the notice shows 13.5–15.5 s into a hang (Chromium waits 15 s).
     static constexpr int kHangHealthyPingMs = 1500;
     bool crashed() const { return m_crashed; }
     bool crashedForMemory() const { return m_crashedForMemory; }
@@ -280,6 +280,8 @@ public:
     Q_INVOKABLE void waitForUnresponsivePage();
     // --verify-crash: show the memory-limit card, which can't be triggered on demand.
     void setCrashStateForTesting(bool crashed, bool forMemory);
+    // Tests: the page answered at least one hang probe since its renderer started.
+    bool hangProbeHeardFromPageForTesting() const { return m_hangLastReplyMs >= 0; }
     Q_INVOKABLE void findInPage(QString const& query, bool caseSensitive = false);
     Q_INVOKABLE void findNext();
     Q_INVOKABLE void findPrevious();
@@ -658,6 +660,7 @@ private:
     QString m_crashedUrl;
     bool m_unresponsive { false };
     bool m_reloadWhenCrashStateShows { false };
+    quint64 m_reloadKillSerial = 0;
     QTimer m_hangProbeTimer;
     QElapsedTimer m_hangClock;
     quint64 m_nextHangPingId { 1 };

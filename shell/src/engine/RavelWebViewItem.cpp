@@ -2148,18 +2148,21 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_received_js_console_result = [safeThis](WebView::DebuggerValue value) {
-        if (!safeThis || value.type != WebView::DebuggerValueType::String)
+        if (!safeThis)
+            return;
+        // RAV-56 hang probe: any console answer means the page's event loop is running. A
+        // document with scripting off (CSP `sandbox`) answers every probe with `undefined`, so
+        // this must come before the string check.
+        safeThis->m_hangPingsOutstanding = 0;
+        safeThis->m_hangUnansweredSinceMs = -1;
+        safeThis->m_hangLastReplyMs = safeThis->m_hangClock.elapsed();
+        safeThis->setUnresponsive(false);
+        if (value.type != WebView::DebuggerValueType::String)
             return;
         QString const rawText = qstring_from_ak_string(value.text.to_utf8());
-        // RAV-56 hang probe: any answer means the page's event loop is running.
         static QString const kPingPrefix = QStringLiteral("\x1eRAVEL_PING:");
-        if (rawText.startsWith(kPingPrefix)) {
-            safeThis->m_hangPingsOutstanding = 0;
-            safeThis->m_hangUnansweredSinceMs = -1;
-            safeThis->m_hangLastReplyMs = safeThis->m_hangClock.elapsed();
-            safeThis->setUnresponsive(false);
+        if (rawText.startsWith(kPingPrefix))
             return;
-        }
         if (!safeThis->m_jsEvalInFlight || safeThis->m_jsEvalQueue.empty())
             return;
         static QString const kPrefix = QStringLiteral("\x1eRAVEL_EVAL:");
@@ -2677,14 +2680,14 @@ void RavelWebViewItem::hangProbeTick()
         return;
     }
     qint64 const now = m_hangClock.elapsed();
-    // Not responding: a question has waited at least one tick, and the page's last sign of life
-    // (its last answer, else that question) is kHangThresholdMs old. A healthy page answers in
-    // milliseconds, so only a page whose event loop is blocked gets here.
-    if (m_hangPingsOutstanding > 0 && m_hangUnansweredSinceMs >= 0 && now - m_hangUnansweredSinceMs >= kHangProbeTickMs) {
-        qint64 const lastAliveMs = m_hangLastReplyMs >= 0 ? m_hangLastReplyMs : m_hangUnansweredSinceMs;
-        if (now - lastAliveMs >= kHangThresholdMs && (m_hangWaitUntilMs < 0 || now >= m_hangWaitUntilMs))
-            setUnresponsive(true);
-    }
+    // Not responding: a question has waited at least one tick, and the page's last answer is
+    // kHangThresholdMs old. A healthy page answers in milliseconds, so only a page whose event
+    // loop is blocked gets here. A page that has never answered since its renderer started (a
+    // slow or failing first load has no document to answer yet) is never "not responding".
+    if (m_hangPingsOutstanding > 0 && m_hangLastReplyMs >= 0 && m_hangUnansweredSinceMs >= 0
+        && now - m_hangUnansweredSinceMs >= kHangProbeTickMs && now - m_hangLastReplyMs >= kHangThresholdMs
+        && (m_hangWaitUntilMs < 0 || now >= m_hangWaitUntilMs))
+        setUnresponsive(true);
     // A healthy page is asked every 1.5 s; while a question is unanswered, ask again every 2 s (a
     // probe lost in a navigation must not look like a hang), at most 4 at a time.
     bool const due = (m_hangPingsOutstanding == 0)
@@ -2713,8 +2716,20 @@ void RavelWebViewItem::reloadAfterProblem()
         if (pid > 1) {
             m_reloadWhenCrashStateShows = true;
             std::cerr << "ravel-shell: tab " << m_tabId << ": ending the page's stuck renderer (pid " << pid << ") to reload it\n";
-            if (::kill(pid, SIGKILL) == 0)
+            if (::kill(pid, SIGKILL) == 0) {
+                // If no crash state follows (the renderer didn't come back), don't leave hang
+                // probing off and a later real crash reloading silently: give up after 5 s.
+                quint64 const serial = ++m_reloadKillSerial;
+                QPointer<RavelWebViewItem> safeThis(this);
+                QTimer::singleShot(5000, this, [safeThis, serial]() {
+                    if (!safeThis || safeThis->m_reloadKillSerial != serial || !safeThis->m_reloadWhenCrashStateShows)
+                        return;
+                    safeThis->m_reloadWhenCrashStateShows = false;
+                    safeThis->syncHangProbeTimer();
+                    safeThis->reload();
+                });
                 return;
+            }
             m_reloadWhenCrashStateShows = false;
         }
     }

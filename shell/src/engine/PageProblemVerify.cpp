@@ -16,9 +16,12 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QStringList>
 #include <QThread>
 
 #include <arpa/inet.h>
+#include <chrono>
 #include <csignal>
 #include <functional>
 #include <iostream>
@@ -44,6 +47,11 @@ constexpr char kHangPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"
                              "<style>html,body{margin:0;height:100%;background:linear-gradient(135deg,#dc2626,#f59e0b);"
                              "color:#fff;font:600 28px sans-serif}h1{padding:32px}</style></head>"
                              "<body><h1>A page that stops answering</h1><script>window.__probe = 'hang-page';</script></body></html>";
+constexpr char kSandboxedPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Sandboxed Probe</title>"
+                                  "<style>html,body{margin:0;height:100%;background:#334155;color:#fff;font:600 28px sans-serif}"
+                                  "h1{padding:32px}</style></head><body><h1>Scripting is off here</h1></body></html>";
+constexpr char kSlowPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Slow Probe</title></head>"
+                             "<body><h1>Finally here</h1><script>window.__probe = 'slow-page';</script></body></html>";
 constexpr char kHangRecoveredPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Hang Probe</title>"
                                       "<style>html,body{margin:0;height:100%;background:#0f766e;color:#fff;font:600 28px sans-serif}"
                                       "h1{padding:32px}</style></head><body><h1>Back again</h1>"
@@ -55,6 +63,18 @@ QByteArray httpResponse(char const* body)
     return QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
                              "Connection: close\r\nContent-Length: ")
         + QByteArray::number(payload.size()) + QByteArrayLiteral("\r\n\r\n") + payload;
+}
+
+// Collects Qt warnings that mention ShaderEffectSource (Qt warns when one renders recursively),
+// passing every message on to the previous handler.
+QtMessageHandler g_previousMessageHandler = nullptr;
+QStringList* g_shaderSourceWarnings = nullptr;
+void collectShaderSourceWarnings(QtMsgType type, QMessageLogContext const& context, QString const& message)
+{
+    if (g_shaderSourceWarnings && message.contains(QStringLiteral("ShaderEffectSource")))
+        g_shaderSourceWarnings->append(message);
+    if (g_previousMessageHandler)
+        g_previousMessageHandler(type, context, message);
 }
 
 struct Harness {
@@ -187,6 +207,11 @@ void PageProblemFixtureServer::stop()
     m_stop.store(true);
     if (m_thread.joinable())
         m_thread.join();
+    for (auto& t : m_slowThreads) {
+        if (t.joinable())
+            t.join();
+    }
+    m_slowThreads.clear();
     if (m_listenFd >= 0) {
         ::close(m_listenFd);
         m_listenFd = -1;
@@ -211,8 +236,24 @@ void PageProblemFixtureServer::runLoop()
         if (client < 0)
             continue;
         handleClient(client);
-        ::close(client);
     }
+}
+
+void PageProblemFixtureServer::answerSlowly(int fd)
+{
+    // A server that takes longer than the hang threshold to answer: the tab has no document yet,
+    // so nothing can answer the hang probe, and that must not read as "not responding".
+    m_slowThreads.emplace_back([this, fd]() {
+        QElapsedTimer t;
+        t.start();
+        while (!m_stop.load() && t.elapsed() < kSlowPageDelayMs)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (!m_stop.load()) {
+            QByteArray const resp = httpResponse(kSlowPage);
+            ::send(fd, resp.constData(), static_cast<size_t>(resp.size()), MSG_NOSIGNAL);
+        }
+        ::close(fd);
+    });
 }
 
 void PageProblemFixtureServer::handleClient(int fd)
@@ -236,11 +277,19 @@ void PageProblemFixtureServer::handleClient(int fd)
     if (qsizetype const q = path.indexOf('?'); q >= 0)
         path = path.left(q);
 
+    if (path == "/slow-page") {
+        answerSlowly(fd);
+        return;
+    }
     QByteArray resp;
     if (path == "/crash-page")
         resp = httpResponse(kCrashPage);
     else if (path == "/pip-page")
         resp = httpResponse(kPipPage);
+    else if (path == "/sandboxed-page")
+        resp = httpResponse(kSandboxedPage).replace(
+            "Cache-Control: no-store\r\n",
+            "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\n");
     else if (path == "/hang-page")
         resp = httpResponse(m_hangPagesServed.fetch_add(1) == 0 ? kHangPage : kHangRecoveredPage);
     else
@@ -252,6 +301,7 @@ void PageProblemFixtureServer::handleClient(int fd)
             break;
         sent += n;
     }
+    ::close(fd);
 }
 
 void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServer const& server, QList<QQmlError> const& qmlWarnings)
@@ -305,6 +355,40 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     Harness::pumpMs(300);
     shoot(QStringLiteral("crash-card"));
 
+    // The card's frosted glass must never sample a layer that contains the card itself: on the
+    // GPU path that is recursive rendering (the software renderer only draws the opaque fallback,
+    // so screenshots can't show it).
+    {
+        QQuickItem* frost = card ? findItem(card, QStringLiteral("pageProblemFrost")) : nullptr;
+        auto* source = frost ? frost->property("sourceItem").value<QQuickItem*>() : nullptr;
+        bool sourceIsAncestor = false;
+        for (QQuickItem* up = frost; up && source; up = up->parentItem())
+            sourceIsAncestor = sourceIsAncestor || up == source;
+        bool const software = window->rendererInterface()
+            && window->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+        bool gpuOk = true;
+        QString gpuDetail = QStringLiteral("software renderer: opaque fallback");
+        if (frost && !software) {
+            // Turn glass on (a test compositor has no blur protocol) so the real blur path runs.
+            QStringList warnings;
+            g_shaderSourceWarnings = &warnings;
+            g_previousMessageHandler = qInstallMessageHandler(collectShaderSourceWarnings);
+            config->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+            bool const blurring = Harness::pumpUntil([&]() { return frost->property("gpuBlurEnabled").toBool(); }, 3000);
+            Harness::pumpMs(600);
+            shoot(QStringLiteral("crash-card-gpu"));
+            qInstallMessageHandler(g_previousMessageHandler);
+            g_shaderSourceWarnings = nullptr;
+            gpuOk = blurring && warnings.isEmpty();
+            gpuDetail = QStringLiteral("GPU blur running=%1, ShaderEffectSource warnings=%2%3")
+                            .arg(blurring)
+                            .arg(warnings.size())
+                            .arg(warnings.isEmpty() ? QString() : QStringLiteral(": ") + warnings.first());
+        }
+        h.step(QStringLiteral("2b.frost-samples-page-not-itself"), frost && source && !sourceIsAncestor && gpuOk,
+            QStringLiteral("source=%1, %2").arg(source ? source->objectName() + QStringLiteral(" ") + QString::fromLatin1(source->metaObject()->className()) : QStringLiteral("none"), gpuDetail));
+    }
+
     // The memory-limit card (upstream's ExceededMemoryLimit; can't be triggered on demand).
     view->setCrashStateForTesting(true, true);
     Harness::pumpMs(250);
@@ -320,8 +404,17 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     bool const pressed = card && pressButton(card, QStringLiteral("pageProblemReloadButton"));
     RavelWebViewItem* back = pressed ? waitForPage(tabs, tab, QStringLiteral("crash-page"), 15000) : nullptr;
     bool const cardGone = back && Harness::pumpUntil([&]() { return !shownCard(window, tab) && !back->crashed(); }, 3000);
+    RavelWebViewItem* const nowView = tabs->webViewForTab(tab);
     h.step(QStringLiteral("4.reload-brings-page-back"), pressed && back && cardGone && back->webContentPid() > 1 && back->webContentPid() != pid1,
-        QStringLiteral("new pid %1").arg(back ? back->webContentPid() : 0));
+        QStringLiteral("pressed=%1 loaded=%2 cardGone=%3 new pid %4 (view: pid %5 crashed=%6 loading=%7 url=%8)")
+            .arg(pressed)
+            .arg(back != nullptr)
+            .arg(cardGone)
+            .arg(back ? back->webContentPid() : 0)
+            .arg(nowView ? nowView->webContentPid() : -1)
+            .arg(nowView && nowView->crashed())
+            .arg(nowView && nowView->isLoading())
+            .arg(nowView ? nowView->url() : QString()));
 
     // ---- 3. A page stuck in while (true) {} shows the notice within the threshold ----
     int const hangTab = tabs->createTab(base + QStringLiteral("/hang-page"), true, -1, true);
@@ -381,6 +474,50 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         Harness::pumpMs(RavelWebViewItem::kHangThresholdMs + 2 * RavelWebViewItem::kHangProbeTickMs);
         h.step(QStringLiteral("9.healthy-page-no-notice"), recovered && !recovered->unresponsive() && !shownCard(window, hangTab));
     }
+
+    // ---- 3b. No false alarms: a page with scripting off, and a slow first load ----
+    // A page served with CSP `sandbox` runs no scripts but still answers the probe (with
+    // `undefined`): it is alive and never gets the notice.
+    int const sandboxTab = tabs->createTab(base + QStringLiteral("/sandboxed-page"), true, -1, true);
+    RavelWebViewItem* sandboxView = nullptr;
+    bool const sandboxLoaded = Harness::pumpUntil([&]() {
+        sandboxView = tabs->webViewForTab(sandboxTab);
+        return sandboxView && sandboxView->webContentPid() > 1 && !sandboxView->isLoading()
+            && sandboxView->title() == QStringLiteral("Sandboxed Probe");
+    }, 15000);
+    bool const sandboxNotice = sandboxLoaded && Harness::pumpUntil([&]() {
+        return sandboxView->unresponsive() || shownCard(window, sandboxTab) != nullptr;
+    }, RavelWebViewItem::kHangThresholdMs + 3000);
+    // The fixture must really run no scripts, or this step proves nothing.
+    bool const scriptingOff = sandboxLoaded
+        && Harness::evalJs(sandboxView, QStringLiteral("'scripted'"), 1500) != QStringLiteral("scripted");
+    h.step(QStringLiteral("9b.scripting-off-page-no-notice"),
+        sandboxLoaded && scriptingOff && !sandboxNotice && sandboxView->hangProbeHeardFromPageForTesting(),
+        QStringLiteral("loaded=%1 scriptingOff=%2 notice=%3 answered=%4")
+            .arg(sandboxLoaded)
+            .arg(scriptingOff)
+            .arg(sandboxNotice)
+            .arg(sandboxView && sandboxView->hangProbeHeardFromPageForTesting()));
+    tabs->closeTab(sandboxTab);
+
+    // A new tab whose server takes longer than the threshold to answer has no document to answer
+    // the probe yet; that is a slow load, not a hung page.
+    int const slowTab = tabs->createTab(base + QStringLiteral("/slow-page"), true, -1, true);
+    QElapsedTimer slowClock;
+    slowClock.start();
+    bool const slowNotice = Harness::pumpUntil([&]() {
+        auto* v = tabs->webViewForTab(slowTab);
+        return (v && v->unresponsive()) || shownCard(window, slowTab) != nullptr;
+    }, RavelWebViewItem::kHangThresholdMs + 3000);
+    RavelWebViewItem* slowView = tabs->webViewForTab(slowTab);
+    bool const stillLoading = slowClock.elapsed() < PageProblemFixtureServer::kSlowPageDelayMs;
+    h.step(QStringLiteral("9c.slow-first-load-no-notice"),
+        !slowNotice && stillLoading && slowView && slowView->webContentPid() > 1 && !slowView->crashed(),
+        QStringLiteral("notice=%1 after %2 ms, server answers at %3 ms")
+            .arg(slowNotice)
+            .arg(slowClock.elapsed())
+            .arg(PageProblemFixtureServer::kSlowPageDelayMs));
+    tabs->closeTab(slowTab);
 
     // ---- 4. A page crashing in Picture-in-Picture leaves PiP and shows its card ----
     // PiP opens the way people use it: a playing video tab is left for another tab (Auto-PiP),
