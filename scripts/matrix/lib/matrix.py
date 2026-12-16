@@ -312,7 +312,7 @@ def cmd_report(a) -> None:
         died = row_died(d, meta) if status == "ran" else ""
         exp = d / "expected-offscreen.txt"
         if exp.exists():
-            off = fill_missing(off, exp.read_text().split("\n"), died or "missing from the results")
+            off = fill_missing(off, [n for n in exp.read_text().splitlines() if n.strip()], died or "missing from the results")
         if died:
             off = [{"name": "test script finished", "status": f"ERROR({died})", "secs": "0",
                     "detail": "see row.log"}] + off

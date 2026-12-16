@@ -380,7 +380,7 @@ The independent review found the cloud safety sound and asked for four fixes. Ea
    with no end line, as described in [How to run it](#how-to-run-it). Proof: in the same run, the
    test script was killed with TERM during the C++ tests (`ROW_RC=143`). The report shows
    ERROR(test script exited 143 part-way) in "host and test setup", 15 PASS and 4 FAIL for the steps
-   that ran, and SKIP(not run: test script exited 143 part-way) for the 20 offscreen steps and every
+   that ran, and SKIP(not run: test script exited 143 part-way) for the 19 offscreen steps and every
    desktop check it never reached. No cell claims PASS for a step that didn't run, and the run
    printed "some rows did not pass", the exit-1 path. Its VM cost $0.001 and was deleted; the
    leftovers check said "nothing of run 1216-0054-55b3 remains" and "nothing labelled
@@ -397,6 +397,17 @@ a setup failure shows as ERROR, not SKIP; `run.sh` exits 1 when a row didn't pas
 decimals; each invocation is appended to `invocations.log` instead of overwriting `run.env`'s
 history; `GL_DRIVERS=linked by the matrix` is written only when linking worked; the doc counts and
 the SIGINT note above.
+
+The re-check of d94132c found one new bug from fix 3: the trailing newline of
+`expected-offscreen.txt` became an empty step, so every row got a blank SKIP(not run) column and
+"host and test setup" counted one step too many (the proof above first said 20 offscreen steps; it
+is 19). Blank lines are now ignored. Proof: re-rendering the killed-row run gives 19 SKIP(not run)
+cells, no blank column and setup "1/3"; a normal e2-lowend-nixos run (`1216-0107-e4fa`, $0.004)
+gives setup "1/2" (the fixtures FAIL of bug 2), no blank column and no "not run" cell anywhere, and
+its leftovers check said "nothing of run 1216-0107-e4fa remains". That run's presentation test also
+failed once on the 2-vCPU machine (bug 4, the first time below 4 vCPUs). Also from the re-check:
+`bake-images.sh --delete` now says "no image in family ravel-matrix-NAME" for a family with no
+image and exits 1 if listing the images fails, and a bake's run id has a random part like a run's.
 
 Not done:
 

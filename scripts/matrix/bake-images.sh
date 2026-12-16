@@ -44,25 +44,34 @@ cloud_vm_config
 MATRIX_PROJECT=${RAVEL_MATRIX_PROJECT:-$CLOUD_PROJECT}
 
 if [ "$MODE" = list ] || [ "$MODE" = delete ]; then
-  local name family created rc=0
+  local name family created list w found=" " rc=0
+  list=$(gce compute images list --no-standard-images --filter="labels.ravel-matrix-image=1" \
+    --format='value(name,family,creationTimestamp.date("%Y-%m-%d"))') \
+    || { echo "bake: could not list the matrix images" >&2; return 1; }
   # The list is tab-separated: name, family, creation date.
   while IFS=$'\t' read -r name family created; do
     [ -n "$name" ] || continue
     if [ "$MODE" = delete ]; then
       [[ " ${WANT[*]} " == *" ${family#ravel-matrix-} "* ]] || continue
+      found+="${family#ravel-matrix-} "
       echo "bake: deleting image $name" >&2
       gce compute images delete "$name" >/dev/null || { echo "bake: could not delete image $name" >&2; rc=1; }
     else
       printf '%s\t%s\t%s\n' "$name" "$family" "$created"
     fi
-  done < <(gce compute images list --no-standard-images --filter="labels.ravel-matrix-image=1" --format='value(name,family,creationTimestamp.date("%Y-%m-%d"))')
+  done <<< "$list"
+  if [ "$MODE" = delete ]; then
+    for w in "${WANT[@]}"; do
+      [[ "$found" == *" $w "* ]] || echo "bake: no image in family ravel-matrix-$w" >&2
+    done
+  fi
   return $rc
 fi
 
 mkdir -p "$HOME/.cache/ravel"
 exec 8>"$HOME/.cache/ravel/matrix.lock"
 flock -n 8 || { echo "bake: a matrix run or bake holds ~/.cache/ravel/matrix.lock" >&2; return 75; }
-RUN_ID=bake-$(date +%m%d-%H%M)
+RUN_ID=bake-$(date +%m%d-%H%M)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
 MATRIX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/ravel-bake-XXXXXX")
 chmod 700 "$MATRIX_TMP"
 ZONE=us-west1-b
