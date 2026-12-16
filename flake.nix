@@ -84,6 +84,14 @@
                     ];
 
                   postPatch = ''
+                    # RAV-55: the CPU-baseline and LTO flags below must name real options.
+                    for opt in LADYBIRD_BASELINE_CPU_TARGET LADYBIRD_ENABLE_LTO; do
+                      if ! grep -q "option($opt " Meta/CMake/cmake_options.cmake; then
+                        echo "error: pinned Ladybird no longer declares $opt; update flake.nix" >&2
+                        exit 1
+                      fi
+                    done
+
                     sed -i '/iconutil/d' UI/CMakeLists.txt
 
                     # New Rust releases can deprecate APIs used by upstream crates.
@@ -140,9 +148,33 @@
                       pkgs.wayland
                     ];
 
-                  cmakeFlags = (prev.cmakeFlags or [ ]) ++ [
-                    (pkgs.lib.cmakeFeature "LLVM_LIBC_INCLUDE_DIR" "${llvmLibcHeaders}/include")
-                  ];
+                  # RAV-55: nixpkgs still passes ENABLE_LTO_FOR_RELEASE and ENABLE_CI_BASELINE_CPU,
+                  # which the pinned source no longer reads. With no baseline option set, upstream
+                  # compiles with -march=native (Meta/CMake/compile_options.cmake), so the engine
+                  # only ran on CPUs like the build machine's (AVX-512 on the PC, SIGILL elsewhere).
+                  # Drop the stale names and pass the real ones. LTO stays off on purpose for now.
+                  cmakeFlags =
+                    (builtins.filter (
+                      flag:
+                      !(
+                        pkgs.lib.hasPrefix "-DENABLE_LTO_FOR_RELEASE" flag
+                        || pkgs.lib.hasPrefix "-DENABLE_CI_BASELINE_CPU" flag
+                      )
+                    ) (prev.cmakeFlags or [ ]))
+                    ++ [
+                      (pkgs.lib.cmakeFeature "LLVM_LIBC_INCLUDE_DIR" "${llvmLibcHeaders}/include")
+                      (pkgs.lib.cmakeBool "LADYBIRD_BASELINE_CPU_TARGET" true)
+                      (pkgs.lib.cmakeBool "LADYBIRD_ENABLE_LTO" false)
+                    ];
+
+                  # Fail the build if upstream renames the options again or anything still asks
+                  # for the build machine's CPU, instead of silently shipping a non-portable engine.
+                  postConfigure = (prev.postConfigure or "") + ''
+                    if grep -rlE -- '-march=native|target-cpu=native' --include='*.ninja' . | grep -q .; then
+                      echo "error: Ladybird build still uses -march=native / target-cpu=native" >&2
+                      exit 1
+                    fi
+                  '';
                 });
                 # Upstream Linux helpers dlopen() FFmpeg (libavcodec/libswresample) and libva at
                 # runtime instead of linking DT_NEEDED, so Nix's patchelf --shrink-rpath strips
@@ -500,6 +532,56 @@ EOF
             install -Dm644 ${./packaging/icons/variants/ravel-indigo.png} "$out/share/ravel/icons/ravel-indigo.png"
           '';
 
+          # The shell built with RAVEL_BUILD_TESTS=ON: the C++ test binaries in libexec/ravel-tests and
+          # a ravel-shell that can run the test-only gates (e.g. --verify-resume's fixture video).
+          # scripts/cloud-test.sh builds and runs it on another machine; it is not part of `ravel`.
+          #
+          # Some tests read QML sources and shared fixtures through compile-time paths
+          # (RAVEL_SHELL_SOURCE_DIR, RAVEL_REPO_ROOT_DIR), which normally point into the build
+          # sandbox. Here they point at a store copy of exactly those files, so the installed test
+          # binaries also work on the machine that runs them.
+          ravelTestSource = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./shell
+              ./tests/fixtures
+              ./crates/ravel-ipc/tests/fixtures
+            ];
+          };
+
+          ravelTests = ravelShell.overrideAttrs (prev: {
+            pname = "ravel-tests";
+            postPatch = (prev.postPatch or "") + ''
+              substituteInPlace CMakeLists.txt \
+                --replace-fail 'RAVEL_SHELL_SOURCE_DIR=\"''${CMAKE_CURRENT_SOURCE_DIR}\"' \
+                               'RAVEL_SHELL_SOURCE_DIR=\"${ravelTestSource}/shell\"' \
+                --replace-fail 'RAVEL_REPO_ROOT_DIR=\"''${CMAKE_CURRENT_SOURCE_DIR}/..\"' \
+                               'RAVEL_REPO_ROOT_DIR=\"${ravelTestSource}\"'
+            '';
+            cmakeFlags = map (
+              flag:
+              if flag == pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" false then
+                pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" true
+              else
+                flag
+            ) prev.cmakeFlags;
+            postInstall = (prev.postInstall or "") + ''
+              mkdir -p "$out/libexec/ravel-tests"
+              for test in ravel-*-tests; do
+                if [ -x "$test" ]; then
+                  install -m755 "$test" "$out/libexec/ravel-tests/$test"
+                fi
+              done
+              if [ -z "$(ls -A "$out/libexec/ravel-tests")" ]; then
+                echo "error: RAVEL_BUILD_TESTS=ON produced no test binaries" >&2
+                exit 1
+              fi
+            '';
+            meta = prev.meta // {
+              description = "Ravel shell with its C++ test binaries (for scripts/cloud-test.sh)";
+            };
+          });
+
           ravel = pkgs.symlinkJoin {
             name = "ravel-${ravelVersion}";
             paths = [
@@ -527,6 +609,7 @@ EOF
           ladybird-engine = ladybirdEngine;
           ladybird-sdk = ladybirdSdk;
           ravel-shell = ravelShell;
+          ravel-tests = ravelTests;
           ravel-rust = ravelRust;
           inherit ravel;
           default = ravel;
