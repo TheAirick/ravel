@@ -1446,8 +1446,10 @@ void testOpenUrlFallsBackWithoutQtsLauncher()
     expect(waitUntil([&]() { return QFileInfo::exists(dumps + QStringLiteral("/gio")); }), QStringLiteral("openUrl step 2: gio ran"));
     argsAndEnv(QStringLiteral("gio"), args, env);
     expect(args == QStringList { QStringLiteral("open"), localFile }, QStringLiteral("openUrl step 2: `gio open <file>` (%1)").arg(args.join(QLatin1Char(' '))));
-    expect(!env.contains(QStringLiteral("LIBGL_DRIVERS_PATH")) && !env.contains(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS")),
-        QStringLiteral("openUrl step 2: gio gets the host environment"));
+    // The user's own value may be set (nix develop sets __EGL_VENDOR_LIBRARY_DIRS): only Ravel's must not be.
+    expect(!env.value(QStringLiteral("LIBGL_DRIVERS_PATH")).startsWith(QStringLiteral("/nix/store/fake-mesa/"))
+            && !env.value(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS")).startsWith(QStringLiteral("/nix/store/fake-mesa/")),
+        QStringLiteral("openUrl step 2: gio gets the host environment (EGL dirs '%1')").arg(env.value(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS"))));
     noBrowserRan(QStringLiteral("openUrl step 2"));
 
     // 3. Neither: the desktop portal over D-Bus (a stub on a private bus).
