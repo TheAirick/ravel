@@ -5,6 +5,7 @@
 #include "model/TabManager.h"
 #include "motion/FixedStepAnimationDriver.h"
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
 #include <QEasingCurve>
@@ -22,6 +23,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QVariantAnimation>
 
 #include <algorithm>
@@ -135,6 +137,43 @@ struct Ctx {
     TabManager* tabs { nullptr };
     FixedStepAnimationDriver* driver { nullptr };
     int failures { 0 };
+    // Rows and an Essential for the RAV-53 item 1 and 2 scenarios (made on first use).
+    QList<int> rowTabs; // mockup 01's six Today tabs, t1..t6
+    int essentialTab { -1 };
+    int movedInTab { -1 }; // pill-glide-move: the tab that opens above the rows mid-glide
+    int homeTab { -1 };    // the session's own active tab, from before the row fixture
+    QPointF pressPt;       // row-press: where the held press went down (the release goes there too)
+
+    QQuickItem* sidebarList() const { return item(QStringLiteral("sidebarList")); }
+    QQuickItem* rowFor(int tabId) const
+    {
+        QQuickItem* list = sidebarList();
+        if (!list || tabId < 0)
+            return nullptr;
+        QVariant v;
+        QMetaObject::invokeMethod(list, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tabId));
+        return qobject_cast<QQuickItem*>(v.value<QObject*>());
+    }
+    QQuickItem* pill() const
+    {
+        QQuickItem* list = sidebarList();
+        return list ? list->findChild<QQuickItem*>(QStringLiteral("sidebarActivePill")) : nullptr;
+    }
+    // Repeater delegates aren't QObject children of the grid, so walk the visual tree.
+    QQuickItem* essentialTileFor(int tabId) const
+    {
+        QQuickItem* grid = item(QStringLiteral("essentialsGrid"));
+        if (!grid || tabId < 0)
+            return nullptr;
+        QList<QQuickItem*> stack { grid };
+        while (!stack.isEmpty()) {
+            QQuickItem* it = stack.takeLast();
+            if (it->objectName().startsWith(QStringLiteral("essentialTile_")) && it->property("tabId").toInt() == tabId)
+                return it;
+            stack.append(it->childItems());
+        }
+        return nullptr;
+    }
 
     QObject* chromeHost() const
     {
@@ -223,6 +262,95 @@ void invoke(QObject* obj, char const* fn, QVariant const& a, QVariant const& b)
         QMetaObject::invokeMethod(obj, fn, Q_ARG(QVariant, a), Q_ARG(QVariant, b));
 }
 
+// Pointer input for the row and tile scenarios: in-process QMouseEvents sent to the shell's own
+// window (no OS-level synthetic input), exactly what a real click delivers to the MouseAreas.
+void sendMouse(QQuickWindow* window, QEvent::Type type, QPointF scenePt, Qt::MouseButton button,
+    Qt::MouseButtons buttons, Qt::KeyboardModifiers mods = Qt::NoModifier)
+{
+    QMouseEvent ev(type, scenePt, window->mapToGlobal(scenePt), button, buttons, mods);
+    QCoreApplication::sendEvent(window, &ev);
+}
+
+QPointF centerOf(QQuickItem* it)
+{
+    return it ? it->mapToScene(QPointF(it->width() / 2.0, it->height() / 2.0)) : QPointF(-1, -1);
+}
+
+QString dataUrl(QString const& title)
+{
+    return QStringLiteral("data:text/html;charset=utf-8,") + QString::fromUtf8(QUrl::toPercentEncoding(
+        QStringLiteral("<title>%1</title><body style='background:#1a1b26;color:#c0caf5;font-family:sans-serif'><h1>%1</h1></body>").arg(title)));
+}
+
+// Animations only move when the driver steps; lets list moves and fades finish.
+void settleFrames(Ctx& ctx, int frames)
+{
+    for (int i = 0; i < frames; ++i) {
+        pump();
+        ctx.driver->step();
+    }
+    pump();
+}
+
+// Mockup 01's six Today tabs (t1 active) and one Essential, made once, then scrolled into view.
+void ensureRowFixture(Ctx& ctx)
+{
+    if (ctx.rowTabs.isEmpty()) {
+        ctx.homeTab = ctx.tabs->activeTabId();
+        for (QString const& title : { QStringLiteral("Composed for Linux"), QStringLiteral("Ravel Documentation"),
+                 QStringLiteral("Ladybird Release Notes"), QStringLiteral("Wayland Protocols"),
+                 QStringLiteral("Linux cgroup v2"), QStringLiteral("NixOS Manual \u00B7 Flakes") })
+            ctx.rowTabs << ctx.tabs->createTab(dataUrl(title), false, -1, true);
+        ctx.essentialTab = ctx.tabs->createTab(dataUrl(QStringLiteral("Mail")), false, -1, true);
+        ctx.tabs->setTabEssential(ctx.essentialTab, true);
+        ctx.tabs->activateTab(ctx.rowTabs.first());
+        settleFrames(ctx, 40);
+    }
+    // Keep the rows on screen (the 200-tab fixture comes after them, and nothing scrolls, but be sure).
+    QQuickItem* list = ctx.sidebarList();
+    QQuickItem* view = list ? list->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
+    QObject* model = list ? list->findChild<QObject*>(QStringLiteral("sidebarListModel")) : nullptr;
+    if (view && model) {
+        int first = -1;
+        for (int id : ctx.rowTabs) {
+            int idx = -1;
+            QMetaObject::invokeMethod(model, "rowIndexForTab", Q_RETURN_ARG(int, idx), Q_ARG(int, id));
+            if (idx >= 0 && (first < 0 || idx < first))
+                first = idx;
+        }
+        if (first >= 0 && (!ctx.rowFor(ctx.rowTabs.first()) || !ctx.rowFor(ctx.rowTabs.last())))
+            QMetaObject::invokeMethod(view, "positionViewAtIndex", Q_ARG(int, std::max(0, first - 1)), Q_ARG(int, 0));
+        QMetaObject::invokeMethod(view, "forceLayout");
+    }
+    pump();
+}
+
+// Steps the clock until the pill and the active row have stood still for 24 frames (200 ms), at
+// most 3 s: whatever an earlier scenario left moving (a row displaced, the pill still gliding)
+// must not leak into the next timeline.
+void settleRowsStill(Ctx& ctx)
+{
+    auto snapshot = [&ctx]() {
+        QQuickItem* p = ctx.pill();
+        QQuickItem* r = ctx.rowFor(ctx.tabs->activeTabId());
+        return QList<double> { p ? p->y() : -1.0, p ? p->opacity() : -1.0, p ? p->scale() : -1.0,
+            r ? r->y() + r->property("shiftY").toDouble() : -1.0 };
+    };
+    QList<double> last = snapshot();
+    int still = 0;
+    for (int i = 0; i < 360 && still < 24; ++i) {
+        pump();
+        ctx.driver->step();
+        pump();
+        QList<double> const now = snapshot();
+        bool same = true;
+        for (int k = 0; k < now.size(); ++k)
+            same = same && std::abs(now[k] - last[k]) < 1e-6;
+        still = same ? still + 1 : 0;
+        last = now;
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Scenarios
 
@@ -246,6 +374,7 @@ struct CurveSpec {
     std::function<std::optional<double>()> from; // value at t = 0 when it isn't the previous sample
     double pxPerUnit { 1.0 };                    // converts the value's travel to pixels (scale)
     std::function<std::optional<double>()> to;   // value the curve heads for when it isn't the last sample
+    QString fromAfterKey;                        // start from this watch's value right after the trigger
 };
 
 struct Scenario {
@@ -406,6 +535,229 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
                 bezierShape(ctx.motionList("leaveCurve"), leave), {}, halfW, {} };
             return QList<CurveSpec> { y, sc, out };
         };
+    } else if (name == QStringLiteral("pill-glide") || name == QStringLiteral("pill-glide-move") || name == QStringLiteral("row-press")) {
+        ensureRowFixture(ctx);
+        QList<int> const t = ctx.rowTabs; // t1..t6 = t[0]..t[5]
+        int const e1 = ctx.essentialTab;
+        TabManager* tabs = ctx.tabs;
+        QQuickWindow* window = ctx.window;
+        auto pillNumber = [&ctx](auto read) {
+            return [&ctx, read]() {
+                QQuickItem* p = ctx.pill();
+                return p ? read(p) : -1.0;
+            };
+        };
+        auto rowNumber = [&ctx](int tabId, auto read) {
+            return [&ctx, tabId, read]() {
+                QQuickItem* r = ctx.rowFor(tabId);
+                return r ? read(r) : -1.0;
+            };
+        };
+        auto activeRowY = [&ctx, tabs]() {
+            QQuickItem* r = ctx.rowFor(tabs->activeTabId());
+            return r ? r->y() + r->property("shiftY").toDouble() : -1.0;
+        };
+        auto start = [&ctx, tabs, t]() {
+            tabs->activateTab(t.first());
+            parkPointer(ctx.window);
+            settleFrames(ctx, 40);
+            ensureRowFixture(ctx);
+            settleRowsStill(ctx);
+        };
+        auto glide = [&ctx](QString const& trigger) {
+            CurveSpec c;
+            c.key = QStringLiteral("pillY");
+            c.trigger = trigger;
+            c.durationMs = ctx.motionNumber("pillGlide");
+            c.shape = bezierShape(ctx.motionList("emilEaseOut"), c.durationMs);
+            return c;
+        };
+        s.setup = start;
+        s.teardown = [&ctx, tabs, t]() {
+            tabs->activateTab(t.first());
+            parkPointer(ctx.window);
+        };
+        s.watches = {
+            { QStringLiteral("pillY"), pillNumber([](QQuickItem* p) { return p->y(); }) },
+            { QStringLiteral("pillH"), pillNumber([](QQuickItem* p) { return p->height(); }) },
+            { QStringLiteral("pillOffset"), pillNumber([](QQuickItem* p) { return p->property("offsetY").toDouble(); }) },
+            { QStringLiteral("pillOpacity"), pillNumber([](QQuickItem* p) { return p->opacity(); }) },
+            { QStringLiteral("pillScale"), pillNumber([](QQuickItem* p) { return p->scale(); }) },
+            { QStringLiteral("activeRowY"), activeRowY },
+            { QStringLiteral("activeTab"), [tabs]() { return static_cast<double>(tabs->activeTabId()); } },
+            { QStringLiteral("pillGliding"), pillNumber([](QQuickItem* p) { return p->property("glideRunning").toBool() ? 1.0 : 0.0; }) },
+            { QStringLiteral("pillFading"), pillNumber([](QQuickItem* p) { return p->property("fadeRunning").toBool() ? 1.0 : 0.0; }) },
+        };
+
+        if (name == QStringLiteral("pill-glide")) {
+            // Mockup 01's timeline (docs/design/rav-53/01-active-pill-glide.html): t1 active, then
+            // picks t4, t2, t6, t1. Picks go through TabManager (as keyboard switching does); the
+            // pointer path is row-press's job.
+            s.lengthMs = 3700;
+            s.steps = {
+                { 520, QStringLiteral("pick t4"), [tabs, t]() { tabs->activateTab(t[3]); } },
+                { 1350, QStringLiteral("pick t2"), [tabs, t]() { tabs->activateTab(t[1]); } },
+                { 2150, QStringLiteral("pick t6"), [tabs, t]() { tabs->activateTab(t[5]); } },
+                { 2950, QStringLiteral("pick t1"), [tabs, t]() { tabs->activateTab(t[0]); } },
+            };
+            s.curves = [=]() {
+                return QList<CurveSpec> { glide(QStringLiteral("pick t4")), glide(QStringLiteral("pick t2")),
+                    glide(QStringLiteral("pick t6")), glide(QStringLiteral("pick t1")) };
+            };
+        } else if (name == QStringLiteral("pill-glide-move")) {
+            // §5.1 rule 1: pick t5 while a new tab opens above the rows, so every row (the pill's
+            // destination too) slides down during the glide. The pill's offset from its row must
+            // still run the plain glide curve to 0, and the pill must land on the moved row.
+            s.lengthMs = 800;
+            s.steps = {
+                { 300, QStringLiteral("pick t5 + tab opens above"), [&ctx, tabs, t]() {
+                     tabs->activateTab(t[4]);
+                     int at = 0;
+                     for (int i = 0; i < tabs->tabs().size(); ++i) {
+                         if (tabs->tabs().at(i).id == t.first()) {
+                             at = i;
+                             break;
+                         }
+                     }
+                     ctx.movedInTab = tabs->createTab(dataUrl(QStringLiteral("Arriving tab")), false, at, true);
+                 } },
+            };
+            s.teardown = [&ctx, tabs, t]() {
+                if (ctx.movedInTab >= 0)
+                    tabs->closeTab(ctx.movedInTab);
+                ctx.movedInTab = -1;
+                tabs->activateTab(t.first());
+                parkPointer(ctx.window);
+                settleFrames(ctx, 40);
+            };
+            s.curves = [&ctx]() {
+                CurveSpec c;
+                c.key = QStringLiteral("pillOffset");
+                c.trigger = QStringLiteral("pick t5 + tab opens above");
+                c.durationMs = ctx.motionNumber("pillGlide");
+                c.shape = bezierShape(ctx.motionList("emilEaseOut"), c.durationMs);
+                c.fromAfterKey = QStringLiteral("pillOffset"); // the offset the glide starts from
+                c.to = []() -> std::optional<double> { return 0.0; };
+                return QList<CurveSpec> { c };
+            };
+        } else {
+            // Mockup 02's timeline (docs/design/rav-53/02-press-spring.html): press t3 (held
+            // 220 ms), the Essential (140 ms), then t2 (210 ms). Each press opens its tab on the
+            // press; the pill glides to t3, fades out for the Essential and fades in at t2.
+            s.lengthMs = 3400;
+            auto press = [window, &ctx](std::function<QQuickItem*()> at) {
+                return [window, &ctx, at]() {
+                    QQuickItem* it = at();
+                    QPointF const pt = centerOf(it);
+                    ctx.pressPt = pt;
+                    sendMouse(window, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
+                };
+            };
+            auto release = [window, &ctx]() {
+                QPointF const pt = ctx.pressPt;
+                sendMouse(window, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+                parkPointer(window);
+            };
+            auto rowAt = [&ctx](int id) { return [&ctx, id]() { return ctx.rowFor(id); }; };
+            s.steps = {
+                { 600, QStringLiteral("press t3"), press(rowAt(t[2])) },
+                { 820, QStringLiteral("release t3"), release },
+                { 1500, QStringLiteral("press e1"), press([&ctx, e1]() { return ctx.essentialTileFor(e1); }) },
+                { 1640, QStringLiteral("release e1"), release },
+                { 2350, QStringLiteral("press t2"), press(rowAt(t[1])) },
+                { 2560, QStringLiteral("release t2"), release },
+            };
+            auto fillAlpha = [](QQuickItem* r) {
+                QQuickItem* f = r->findChild<QQuickItem*>(QStringLiteral("tabRowPillSurface"));
+                return f ? f->property("color").value<QColor>().alphaF() : -1.0;
+            };
+            s.watches.append(QList<Watch> {
+                { QStringLiteral("t3Scale"), rowNumber(t[2], [](QQuickItem* r) { return r->scale(); }) },
+                { QStringLiteral("t2Scale"), rowNumber(t[1], [](QQuickItem* r) { return r->scale(); }) },
+                { QStringLiteral("e1Scale"), [&ctx, e1]() {
+                     QQuickItem* tile = ctx.essentialTileFor(e1);
+                     return tile ? tile->scale() : -1.0;
+                 } },
+                { QStringLiteral("t3Fill"), rowNumber(t[2], fillAlpha) },
+                { QStringLiteral("e1Pressed"), [&ctx, e1]() {
+                     QQuickItem* tile = ctx.essentialTileFor(e1);
+                     QQuickItem* surf = tile ? tile->findChild<QQuickItem*>(QStringLiteral("tileSurface")) : nullptr;
+                     return surf && surf->property("pressed").toBool() ? 1.0 : 0.0;
+                 } },
+                { QStringLiteral("t2RowY"), rowNumber(t[1], [](QQuickItem* r) { return r->y(); }) },
+            });
+            s.curves = [&ctx, t, e1]() {
+                double const pressMs = ctx.motionNumber("springPress");
+                double const relMs = ctx.motionNumber("springRelease");
+                QVariantList const rs = ctx.bounceSet().value(QStringLiteral("releaseSpring")).toList();
+                Shape const down = springShape(0.12, 1.0, pressMs);
+                Shape const up = springShape(rs.value(0).toDouble(), rs.value(1).toDouble(), relMs);
+                double const rowScale = ctx.motionNumber("pressScaleRow");
+                double const tileScale = ctx.motionNumber("pressScaleControl");
+                QQuickItem* row = ctx.rowFor(t[2]);
+                QQuickItem* tile = ctx.essentialTileFor(e1);
+                double const rowHalfW = row ? row->width() / 2.0 : 146.0;
+                double const tileHalfW = tile ? tile->width() / 2.0 : 40.0;
+                auto spring = [](QString key, QString trigger, double dur, Shape shape, double to, double px) {
+                    CurveSpec c;
+                    c.key = key;
+                    c.trigger = trigger;
+                    c.durationMs = dur;
+                    c.shape = shape;
+                    c.pxPerUnit = px;
+                    c.to = [to]() -> std::optional<double> { return to; };
+                    return c;
+                };
+                double const fade = ctx.motionNumber("pillFade");
+                auto fadeTo = [&ctx, fade](QString trigger, double from, double to) {
+                    CurveSpec c;
+                    c.key = QStringLiteral("pillOpacity");
+                    c.trigger = trigger;
+                    c.durationMs = fade;
+                    c.shape = bezierShape(ctx.motionList("emilEaseOut"), fade);
+                    c.from = [from]() -> std::optional<double> { return from; };
+                    c.to = [to]() -> std::optional<double> { return to; };
+                    c.pxPerUnit = 100.0; // opacity: 2 % of the travel, or 0.005
+                    return c;
+                };
+                CurveSpec pillGlide;
+                pillGlide.key = QStringLiteral("pillY");
+                pillGlide.trigger = QStringLiteral("press t3");
+                pillGlide.durationMs = ctx.motionNumber("pillGlide");
+                pillGlide.shape = bezierShape(ctx.motionList("emilEaseOut"), pillGlide.durationMs);
+                return QList<CurveSpec> {
+                    spring(QStringLiteral("t3Scale"), QStringLiteral("press t3"), pressMs, down, rowScale, rowHalfW),
+                    spring(QStringLiteral("pillScale"), QStringLiteral("press t3"), pressMs, down, rowScale, rowHalfW),
+                    pillGlide,
+                    spring(QStringLiteral("t3Scale"), QStringLiteral("release t3"), relMs, up, 1.0, rowHalfW),
+                    spring(QStringLiteral("pillScale"), QStringLiteral("release t3"), relMs, up, 1.0, rowHalfW),
+                    spring(QStringLiteral("e1Scale"), QStringLiteral("press e1"), pressMs, down, tileScale, tileHalfW),
+                    fadeTo(QStringLiteral("press e1"), 1.0, 0.0),
+                    spring(QStringLiteral("e1Scale"), QStringLiteral("release e1"), relMs, up, 1.0, tileHalfW),
+                    spring(QStringLiteral("t2Scale"), QStringLiteral("press t2"), pressMs, down, rowScale, rowHalfW),
+                    spring(QStringLiteral("pillScale"), QStringLiteral("press t2"), pressMs, down, rowScale, rowHalfW),
+                    fadeTo(QStringLiteral("press t2"), 0.0, 1.0),
+                    spring(QStringLiteral("t2Scale"), QStringLiteral("release t2"), relMs, up, 1.0, rowHalfW),
+                    spring(QStringLiteral("pillScale"), QStringLiteral("release t2"), relMs, up, 1.0, rowHalfW),
+                };
+            };
+        }
+    }
+    // The sidebar and toast scenarios run on the session's own tab, as in batch 1a: a row fixture
+    // page left active would be resized with the canvas on every dock frame (web view cost, not
+    // motion), and would make these budgets depend on which scenarios ran before.
+    bool const rowScenario = name == QStringLiteral("pill-glide") || name == QStringLiteral("pill-glide-move")
+        || name == QStringLiteral("row-press");
+    if (!rowScenario && ctx.homeTab >= 0) {
+        auto const inner = s.setup;
+        s.setup = [&ctx, inner]() {
+            if (ctx.tabs->activeTabId() != ctx.homeTab) {
+                ctx.tabs->activateTab(ctx.homeTab);
+                settleFrames(ctx, 40);
+            }
+            if (inner)
+                inner();
+        };
     }
     return s;
 }
@@ -552,6 +904,8 @@ bool checkCurve(Ctx& ctx, Scenario const& s, RunResult const& r, CurveSpec const
     int const first = r.triggerIndex.value(c.trigger);
     double const t0 = r.triggerClock.value(c.trigger);
     std::optional<double> from = c.from ? c.from() : std::nullopt;
+    if (!c.fromAfterKey.isEmpty())
+        from = r.valuesAfter.value(c.trigger).value(watchIndex(s, c.fromAfterKey));
     double const fromV = from.has_value() ? *from : r.valuesBefore.value(c.trigger).value(wi);
     // Segment: until the curve ends (+ 3 frames), or the next trigger.
     // With an explicit end value, only frames inside the curve count (what follows is a new state).
@@ -593,6 +947,17 @@ bool checkCurve(Ctx& ctx, Scenario const& s, RunResult const& r, CurveSpec const
             .arg(bestErr, 0, 'f', 3)
             .arg(tolPx, 0, 'f', 2)
             .arg(bestShift));
+    if (!ok) {
+        // What the segment actually did, every watch, so a failure explains itself.
+        for (int i = std::max(0, first - 3); i <= last; ++i) {
+            QStringList vals;
+            for (int w = 0; w < s.watches.size(); ++w)
+                vals << QStringLiteral("%1=%2").arg(s.watches[w].key).arg(r.samples[i].values[w], 0, 'f', 3);
+            std::cout << "  " << QString::number(r.samples[i].clockMs - t0, 'f', 1).toStdString() << " ms: "
+                      << vals.join(QLatin1Char(' ')).toStdString() << "\n";
+        }
+        std::cout << std::flush;
+    }
     return ok;
 }
 
@@ -792,6 +1157,13 @@ void checkTokens(Ctx& ctx)
     pump();
     ctx.report(QStringLiteral("tokens glides and fades ignore Bounce"), stable);
 
+    // RAV-53 items 1 and 2.
+    bool const rowTokens = ctx.motionNumber("pillGlide") == 165 && ctx.motionNumber("pillFade") == 120
+        && std::abs(ctx.motionNumber("pressScaleRow") - 0.985) < 1e-9 && std::abs(ctx.motionNumber("pressScaleControl") - 0.97) < 1e-9
+        && sameList(ctx.motionList("emilEaseOut"), { 0.22, 1.0, 0.36, 1.0, 1.0, 1.0 });
+    ctx.report(QStringLiteral("tokens active pill and press"), rowTokens,
+        QStringLiteral("pill glide 165 ms emil, pill fade 120 ms, press rows 0.985 / tiles 0.97 on springPress, release on springRelease"));
+
     // Modes: ms() and fade().
     struct ModeExpect {
         QString mode;
@@ -838,6 +1210,8 @@ void checkTokens(Ctx& ctx)
     cfg->setMotionMode(QStringLiteral("full"));
     pump();
 }
+
+void checkRowsReducedAndOff(Ctx& ctx, QString const& mode);
 
 // Reduced: fades only, nothing moves or scales. Off: everything instant.
 void checkReducedAndOff(Ctx& ctx)
@@ -933,6 +1307,9 @@ void checkReducedAndOff(Ctx& ctx)
                 still = still && std::abs(smp.values[0]) < 1e-6 && std::abs(smp.values[1] - 1.0) < 1e-6;
             ctx.report(QStringLiteral("%1: toast fades without moving or scaling").arg(mode), still);
         }
+
+        // RAV-53 items 1 and 2.
+        checkRowsReducedAndOff(ctx, mode);
     }
     ctx.config->setMotionMode(QStringLiteral("full"));
     pump();
@@ -979,6 +1356,286 @@ void checkToastGlass(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
     }
     ctx.report(QStringLiteral("toast glass during fade-in%1").arg(tag), ok && frames > 0,
         QStringLiteral("frosted card and shadow visible on all %1 frames of the first 120 ms").arg(frames));
+}
+
+// ---------------------------------------------------------------------------------------------
+// RAV-53 items 1 and 2: the active pill and the press springs
+
+void setTrace(Ctx& ctx, bool on)
+{
+    ctx.motion->setProperty("traceAnimators", on);
+    pump();
+}
+
+// The sample just before `label`'s next trigger (or the last sample): where things settled.
+int settledIndex(RunResult const& r, QString const& label)
+{
+    int const first = r.triggerIndex.value(label, -1);
+    if (first < 0)
+        return -1;
+    int i = first;
+    while (i + 1 < r.samples.size() && r.samples[i + 1].triggers.isEmpty())
+        ++i;
+    return i;
+}
+
+// Every glide ends with the pill exactly on the active row (offset 0).
+void checkPillLands(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    int const wy = watchIndex(s, QStringLiteral("pillY"));
+    int const wr = watchIndex(s, QStringLiteral("activeRowY"));
+    int const wo = watchIndex(s, QStringLiteral("pillOffset"));
+    int const wa = watchIndex(s, QStringLiteral("pillOpacity"));
+    bool ok = !s.steps.isEmpty();
+    QStringList detail;
+    for (Step const& st : s.steps) {
+        int const i = settledIndex(r, st.label);
+        if (i < 0) {
+            ok = false;
+            detail << QStringLiteral("%1: not traced").arg(st.label);
+            continue;
+        }
+        Sample const& smp = r.samples[i];
+        bool const lands = std::abs(smp.values[wy] - smp.values[wr]) < 0.5 && std::abs(smp.values[wo]) < 0.01
+            && smp.values[wa] > 0.999;
+        ok = ok && lands;
+        detail << QStringLiteral("%1: pill %2 / row %3").arg(st.label).arg(smp.values[wy], 0, 'f', 2).arg(smp.values[wr], 0, 'f', 2);
+    }
+    ctx.report(QStringLiteral("%1 pill lands on the active row%2").arg(s.name, tag), ok, detail.join(QStringLiteral("; ")));
+}
+
+// pill-glide-move: the rows really moved while the pill glided (so the curve check above proves
+// the relative glide), and the pill still landed on the moved row.
+void checkPillFollowsListMove(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    QString const label = QStringLiteral("pick t5 + tab opens above");
+    int const wr = watchIndex(s, QStringLiteral("activeRowY"));
+    int const first = r.triggerIndex.value(label, -1);
+    int const last = settledIndex(r, label);
+    if (first < 0 || last < 0) {
+        ctx.report(QStringLiteral("pill-glide-move rows move during the glide%1").arg(tag), false, QStringLiteral("not traced"));
+        return;
+    }
+    // The ListView shows the moved row at its new y for one sample, then its displaced transition
+    // takes it back and animates it; so look at the samples after the first.
+    double const glideMs = ctx.motionNumber("pillGlide");
+    double const t0 = r.triggerClock.value(label);
+    double lo = 1e9, hi = -1e9;
+    int inGlide = 0;
+    for (int i = first + 1; i <= last; ++i) {
+        if (r.samples[i].clockMs - t0 > glideMs)
+            break;
+        lo = std::min(lo, r.samples[i].values[wr]);
+        hi = std::max(hi, r.samples[i].values[wr]);
+        ++inGlide;
+    }
+    QQuickItem* row = ctx.rowFor(ctx.rowTabs.value(4));
+    double const pitch = row ? row->height() : 34.0;
+    bool const moved = inGlide > 2 && (hi - lo) >= pitch * 0.5;
+    ctx.report(QStringLiteral("pill-glide-move rows move during the glide%1").arg(tag), moved,
+        QStringLiteral("t5 row moved from %1 to %2 during the %3 ms glide (%4 frames)").arg(lo, 0, 'f', 1).arg(hi, 0, 'f', 1).arg(glideMs).arg(inGlide));
+}
+
+// row-press: each press opens its tab on the press (before the release), the pill comes back at t2
+// without a flight, and the pressed fill shows while held.
+void checkRowPressBehaviour(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    int const wt = watchIndex(s, QStringLiteral("activeTab"));
+    struct Expect {
+        QString label;
+        int tab;
+    };
+    bool onPress = true;
+    QStringList detail;
+    for (Expect const& e : QList<Expect> { { QStringLiteral("press t3"), ctx.rowTabs.value(2) },
+             { QStringLiteral("press e1"), ctx.essentialTab }, { QStringLiteral("press t2"), ctx.rowTabs.value(1) } }) {
+        int const got = static_cast<int>(r.valuesAfter.value(e.label).value(wt, -1));
+        onPress = onPress && got == e.tab;
+        detail << QStringLiteral("%1 -> %2").arg(e.label).arg(got == e.tab ? QStringLiteral("open") : QStringLiteral("not open"));
+    }
+    ctx.report(QStringLiteral("row-press opens the tab on the press%1").arg(tag), onPress, detail.join(QStringLiteral(", ")));
+
+    // t2: the pill was hidden (the Essential was active), so it appears at t2, it doesn't fly there.
+    int const wy = watchIndex(s, QStringLiteral("pillY"));
+    int const w2 = watchIndex(s, QStringLiteral("t2RowY"));
+    QVector<double> const after = r.valuesAfter.value(QStringLiteral("press t2"));
+    bool const snapped = !after.isEmpty() && std::abs(after.value(wy) - after.value(w2)) < 0.5;
+    ctx.report(QStringLiteral("row-press pill fades in at t2 without a flight%1").arg(tag), snapped,
+        QStringLiteral("pill y %1, t2 row y %2").arg(after.value(wy), 0, 'f', 2).arg(after.value(w2), 0, 'f', 2));
+
+    // Pressed fill while held (every mode).
+    int const wf = watchIndex(s, QStringLiteral("t3Fill"));
+    int const we = watchIndex(s, QStringLiteral("e1Pressed"));
+    auto heldAll = [&](QString const& down, QString const& up, int w, double over) {
+        int const a = r.triggerIndex.value(down, -1);
+        int const b = r.triggerIndex.value(up, -1);
+        if (a < 0 || b <= a)
+            return false;
+        for (int i = a; i < b; ++i) {
+            if (r.samples[i].values[w] <= over)
+                return false;
+        }
+        return true;
+    };
+    bool const fills = heldAll(QStringLiteral("press t3"), QStringLiteral("release t3"), wf, 0.0)
+        && heldAll(QStringLiteral("press e1"), QStringLiteral("release e1"), we, 0.5);
+    ctx.report(QStringLiteral("row-press pressed fill shows while held%1").arg(tag), fills);
+}
+
+// The press springs on their real ScaleAnimators (no trace twin): a held press settles at exactly
+// Motion.pressScaleRow once the Animator finishes and writes back, and the release lands on 1.
+// Also the pointer rules: releasing outside the row cancels only the visual press; a press that
+// becomes a drag keeps the tab it opened and springs back at once; a Ctrl press waits for release.
+void checkPressRules(Ctx& ctx)
+{
+    ensureRowFixture(ctx);
+    setTrace(ctx, false);
+    QQuickWindow* w = ctx.window;
+    TabManager* tabs = ctx.tabs;
+    QList<int> const t = ctx.rowTabs;
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i)
+            renderFrame(w, ctx.driver);
+    };
+    tabs->activateTab(t[0]);
+    parkPointer(w);
+    settleFrames(ctx, 40);
+
+    // Real Animator: settles at 0.985 while held, back to 1 after the release.
+    {
+        QQuickItem* row = ctx.rowFor(t[3]);
+        QPointF const pt = centerOf(row);
+        sendMouse(w, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
+        pump();
+        bool const openNow = tabs->activeTabId() == t[3];
+        frames(40); // 333 ms > springPress
+        double const held = row ? row->scale() : -1;
+        QQuickItem* p = ctx.pill();
+        double const pillHeld = p ? p->scale() : -1;
+        sendMouse(w, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+        parkPointer(w);
+        frames(110); // > springRelease at every level
+        double const back = row ? row->scale() : -1;
+        double const want = ctx.motionNumber("pressScaleRow");
+        ctx.report(QStringLiteral("press spring on its ScaleAnimator lands"),
+            openNow && std::abs(held - want) < 1e-6 && std::abs(pillHeld - want) < 1e-6 && std::abs(back - 1.0) < 1e-6,
+            QStringLiteral("open on press %1; held row %2, pill %3 (pressScaleRow %4); after release %5")
+                .arg(openNow).arg(held, 0, 'f', 4).arg(pillHeld, 0, 'f', 4).arg(want).arg(back, 0, 'f', 4));
+    }
+
+    // Release outside: the tab stays open (it opened on the press), the row springs back.
+    {
+        tabs->activateTab(t[0]);
+        settleFrames(ctx, 30);
+        QQuickItem* row = ctx.rowFor(t[4]);
+        QPointF const pt = centerOf(row);
+        QPointF const outside(w->width() - 40.0, w->height() / 2.0);
+        sendMouse(w, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
+        pump();
+        frames(10);
+        bool const pressedNow = row && row->property("pressVisual").toBool();
+        sendMouse(w, QEvent::MouseButtonRelease, outside, Qt::LeftButton, Qt::NoButton);
+        pump();
+        bool const released = row && !row->property("pressVisual").toBool();
+        frames(110);
+        QQuickItem* sidebar = ctx.item(QStringLiteral("sidebar"));
+        bool const noDrag = !sidebar || !sidebar->property("dragActive").toBool();
+        bool const ok = pressedNow && released && tabs->activeTabId() == t[4] && row && std::abs(row->scale() - 1.0) < 1e-6 && noDrag;
+        ctx.report(QStringLiteral("release outside the row cancels only the visual press"), ok,
+            QStringLiteral("pressed %1, released %2, active is t5 %3, scale %4, no drag %5")
+                .arg(pressedNow).arg(released).arg(tabs->activeTabId() == t[4]).arg(row ? row->scale() : -1).arg(noDrag));
+        parkPointer(w);
+    }
+
+    // A press that becomes a drag: the tab it opened stays open; the row springs back at once.
+    {
+        tabs->activateTab(t[0]);
+        settleFrames(ctx, 30);
+        QQuickItem* sidebar = ctx.item(QStringLiteral("sidebar"));
+        QQuickItem* row = ctx.rowFor(t[5]);
+        QPointF const p0 = centerOf(row);
+        QPointF const p1(p0.x(), p0.y() + 42.0);
+        sendMouse(w, QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
+        pump();
+        frames(6);
+        sendMouse(w, QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
+        pump();
+        bool const dragging = sidebar && sidebar->property("dragActive").toBool();
+        bool const springsBack = row && !row->property("pressVisual").toBool();
+        bool const stillOpen = tabs->activeTabId() == t[5];
+        // Drop it back where it started (cancels nothing else).
+        sendMouse(w, QEvent::MouseMove, p0, Qt::NoButton, Qt::LeftButton);
+        pump();
+        sendMouse(w, QEvent::MouseButtonRelease, p0, Qt::LeftButton, Qt::NoButton);
+        pump();
+        frames(110);
+        bool const ended = !sidebar || !sidebar->property("dragActive").toBool();
+        QQuickItem* rowAfter = ctx.rowFor(t[5]);
+        bool const ok = dragging && springsBack && stillOpen && ended && tabs->activeTabId() == t[5]
+            && rowAfter && std::abs(rowAfter->scale() - 1.0) < 1e-6;
+        ctx.report(QStringLiteral("press that becomes a drag keeps its tab open and springs back"), ok,
+            QStringLiteral("drag started %1, press released at drag start %2, t6 open during drag %3, drag ended %4, t6 open after %5")
+                .arg(dragging).arg(springsBack).arg(stillOpen).arg(ended).arg(tabs->activeTabId() == t[5]));
+        parkPointer(w);
+    }
+
+    // Ctrl press: nothing opens until the release.
+    {
+        tabs->activateTab(t[0]);
+        settleFrames(ctx, 30);
+        QQuickItem* row = ctx.rowFor(t[1]);
+        QPointF const pt = centerOf(row);
+        sendMouse(w, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier);
+        pump();
+        bool const notYet = tabs->activeTabId() == t[0];
+        sendMouse(w, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton, Qt::ControlModifier);
+        pump();
+        bool const onRelease = tabs->activeTabId() == t[1];
+        frames(110);
+        ctx.report(QStringLiteral("Ctrl press acts on release"), notYet && onRelease,
+            QStringLiteral("t1 still open while held %1, t2 open after release %2").arg(notYet).arg(onRelease));
+        parkPointer(w);
+    }
+
+    tabs->activateTab(t[0]);
+    settleFrames(ctx, 40);
+}
+
+// Reduced and Off for items 1 and 2: the pill jumps and appears/goes at once; nothing scales; the
+// pressed fill still shows; tabs still open on the press.
+void checkRowsReducedAndOff(Ctx& ctx, QString const& mode)
+{
+    {
+        Scenario const s = makeScenario(ctx, QStringLiteral("pill-glide"));
+        RunResult const r = runScenario(ctx, s, false);
+        int const wy = watchIndex(s, QStringLiteral("pillY"));
+        int const wr = watchIndex(s, QStringLiteral("activeRowY"));
+        int const wa = watchIndex(s, QStringLiteral("pillOpacity"));
+        bool jumps = !r.samples.isEmpty();
+        for (Step const& st : s.steps) {
+            int const i = r.triggerIndex.value(st.label, -1);
+            jumps = jumps && i >= 0 && std::abs(r.samples[i].values[wy] - r.samples[i].values[wr]) < 0.5
+                && r.samples[i].values[wa] > 0.999;
+        }
+        ctx.report(QStringLiteral("%1: active pill jumps (no glide, no fade)").arg(mode), jumps);
+    }
+    {
+        Scenario const s = makeScenario(ctx, QStringLiteral("row-press"));
+        RunResult const r = runScenario(ctx, s, false);
+        bool still = !r.samples.isEmpty();
+        for (QString const& key : { QStringLiteral("t3Scale"), QStringLiteral("t2Scale"), QStringLiteral("e1Scale"), QStringLiteral("pillScale") }) {
+            int const wi = watchIndex(s, key);
+            for (Sample const& smp : r.samples)
+                still = still && std::abs(smp.values[wi] - 1.0) < 1e-6;
+        }
+        ctx.report(QStringLiteral("%1: rows and tiles don't scale").arg(mode), still);
+        int const wa = watchIndex(s, QStringLiteral("pillOpacity"));
+        int const ie = r.triggerIndex.value(QStringLiteral("press e1"), -1);
+        int const it = r.triggerIndex.value(QStringLiteral("press t2"), -1);
+        bool const instant = ie >= 0 && it >= 0 && r.samples[ie].values[wa] < 0.001 && r.samples[it].values[wa] > 0.999;
+        ctx.report(QStringLiteral("%1: pill goes and comes back at once").arg(mode), instant);
+        checkRowPressBehaviour(ctx, s, r, QStringLiteral(" [%1]").arg(mode));
+    }
 }
 
 bool prepare(Ctx& ctx, QQuickWindow* window)
@@ -1073,7 +1730,8 @@ void encodeClips(QString const& outDir, QString const& scenario)
 
 QStringList scenarioNames()
 {
-    return { QStringLiteral("sidebar"), QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast") };
+    return { QStringLiteral("sidebar"), QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast"),
+        QStringLiteral("pill-glide"), QStringLiteral("pill-glide-move"), QStringLiteral("row-press") };
 }
 
 int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir)
@@ -1099,6 +1757,9 @@ int recordMotion(QQuickWindow* window, QString const& scenario, QString const& o
         return 1;
     }
 
+    // Trace the press springs on their NumberAnimation twins, so trace.json and the curve checks see
+    // them move (the frames look the same either way).
+    setTrace(ctx, true);
     Scenario const s = makeScenario(ctx, scenario);
     RunResult const r = runScenario(ctx, s, /*realClock=*/false, framesDir);
 
@@ -1155,7 +1816,8 @@ int verifyMotion(QQuickWindow* window)
     // 1. Tokens, Bounce sets, live switching, modes.
     checkTokens(ctx);
 
-    // 2. Reduced and Off.
+    // 2. Reduced and Off. (Animator twins on, so a scale that shouldn't happen would show.)
+    setTrace(ctx, true);
     checkReducedAndOff(ctx);
 
     // 3. Curve checks on the fixed clock: every scenario, every Bounce level where it matters.
@@ -1163,28 +1825,43 @@ int verifyMotion(QQuickWindow* window)
         ctx.config->setMotionBounce(level);
         pump();
         QString const tag = QStringLiteral(" [bounce=%1]").arg(level);
-        for (QString const& name : { QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast") }) {
-            if (name == QStringLiteral("sidebar-dock") && level != QStringLiteral("subtle"))
-                continue; // the dock never bounces; one level is enough
+        for (QString const& name : { QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast"),
+                 QStringLiteral("pill-glide"), QStringLiteral("pill-glide-move"), QStringLiteral("row-press") }) {
+            if (level != QStringLiteral("subtle")
+                && (name == QStringLiteral("sidebar-dock") || name.startsWith(QStringLiteral("pill-glide"))))
+                continue; // the dock and the pill glide never bounce; one level is enough
             Scenario const s = makeScenario(ctx, name);
             RunResult const r = runScenario(ctx, s, false);
             checkCurves(ctx, s, r, tag);
             if (name == QStringLiteral("toast")) {
                 checkToastJump(ctx, s, r, tag);
                 checkToastGlass(ctx, s, r, tag);
+            } else if (name.startsWith(QStringLiteral("pill-glide"))) {
+                checkPillLands(ctx, s, r, tag);
+                if (name == QStringLiteral("pill-glide-move"))
+                    checkPillFollowsListMove(ctx, s, r, tag);
+            } else if (name == QStringLiteral("row-press")) {
+                checkRowPressBehaviour(ctx, s, r, tag);
             }
         }
     }
     ctx.config->setMotionBounce(QStringLiteral("subtle"));
     pump();
 
-    // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space.
+    // 3b. The press springs on their real Animators, and the pointer rules (Q3).
+    checkPressRules(ctx);
+
+    // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space. The press
+    // springs run on their real ScaleAnimators here.
+    setTrace(ctx, false);
     auto budgets = [&](QString const& fixture) {
         for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
             ctx.config->setMotionBounce(level);
             pump();
-            for (QString const& name : { QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast") }) {
-                if (name == QStringLiteral("sidebar-dock") && level != QStringLiteral("subtle"))
+            for (QString const& name : { QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast"),
+                     QStringLiteral("pill-glide"), QStringLiteral("pill-glide-move"), QStringLiteral("row-press") }) {
+                if (level != QStringLiteral("subtle")
+                    && (name == QStringLiteral("sidebar-dock") || name.startsWith(QStringLiteral("pill-glide"))))
                     continue;
                 runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1, bounce=%2]").arg(fixture, level));
             }
