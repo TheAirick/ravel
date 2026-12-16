@@ -557,7 +557,7 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   - Direct placement closes the gap between a renderer's spawn and its scope. Placing through
     systemd (StartTransientUnit) takes a D-Bus round trip, and what the renderer touched meanwhile
     stayed in the shell's cgroup: 1-13 MB per renderer on a desktop, 15-26 MB on the busy cloud
-    builder. Now the shell keeps two scopes ready, each held by a placeholder process, and moves a new
+    builder. Now the shell keeps four scopes ready, each held by a placeholder process, and moves a new
     renderer into one by writing its pid to the scope's `cgroup.procs` inside `on_process_added`,
     microseconds after the spawn: 0.3-1 MB is left outside (up to about 6 MB when the shell is
     descheduled right after the spawn). A media helper joins its renderer's scope the same way.
@@ -570,11 +570,35 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
       first moves itself into `ravel-shell-<pid>.scope` under the user manager, as
       `systemd-run --user --scope` does. If any step is refused, the shell says so once and places
       through systemd as before.
+    - **The helper launcher.** Microseconds were not enough on the cloud builder (Debian 12,
+      Linux 6.1, 4 busy vCPUs): a renderer had touched 16-21 MB before the shell's write landed,
+      71-79 MB over 4b's five renderers, against 0.4-2 MB per renderer on the desktop (Linux 6.18).
+      So the renderer, media and video helpers no longer run their own code before they are placed.
+      Ladybird looks for its helpers in the libexec directory the shell hands
+      `WebView::Application` (public API, no engine patch). At start the shell makes
+      `$XDG_RUNTIME_DIR/ravel/helpers-<pid>/`, a copy of the engine's prefix made of symlinks, whose
+      `libexec/ladybird-render`, `ladybird-media` and `ladybird-video` point to
+      `ravel-helper-launcher` (`shell/tools/ravel-helper-launcher.c`, plain C, about 250 KB
+      resident) and everything else to the real files. The launcher runs as the helper's pid,
+      waits until `/proc/self/cgroup` names a `ravel-tab-process-*` scope (at most 250 ms), then
+      executes the real helper from `helpers-<pid>/real-libexec/`. Every page the helper ever
+      touches is charged to its scope.
+      - Ladybird gives helpers only an allowlisted environment, so the launcher learns everything
+        from its own path: the real helper from `real-libexec`, and whether to wait from
+        `wait-for-placement`, a file present only while the shell places processes directly. When
+        direct placement is off or given up, the launcher runs the helper at once.
+      - The directory is removed at exit; a shell that is gone leaves its directory to the next
+        shell, which removes it. `RAVEL_NO_HELPER_LAUNCHER=1` turns the launcher off. The package
+        installs it in `lib/ravel/`, out of reach of the Qt wrapper hook, so the helpers never see
+        the shell's Qt environment.
+      - The AudioServer, the network, image and GPU helpers run directly, as before: they stay in
+        the shell's cgroup.
     - The shell records each process's RssAnon when its placement is confirmed
-      (`CgroupFreezer::rssAnonAtPlacementKb`). `--verify-lifecycle` 4b reports the total charged
-      outside the renderers' scopes and allows a directly placed renderer only that (capped at
-      16 MB) + 2 MB, and a renderer placed through systemd nothing, so 4b fails if direct placement
-      stops working.
+      (`CgroupFreezer::rssAnonAtPlacementKb`; with the launcher about 230 KB). `--verify-lifecycle`
+      4b reports the kernel, the total charged outside the renderers' scopes, and whether the
+      launcher is on. It allows a directly placed renderer only its amount at placement (capped at
+      1 MB) + 2 MB, and a renderer placed through systemd nothing, so 4b fails if the launcher or
+      direct placement stops working.
   - `memory.reclaim` stops (EAGAIN) after a few passes that make little progress; on a busy machine
     one compress can fall short. The periodic re-compress of a frozen tab that is still big catches
     that; 4b compresses again (at most twice) for the same reason.
