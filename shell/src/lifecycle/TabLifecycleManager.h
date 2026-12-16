@@ -209,6 +209,9 @@ public:
     bool discardingEndsAProcessForTab(int tabId) const;
     // Last relevant blockers that kept an automatic unload from happening (0 = none).
     quint32 lastDiscardBlockers(int tabId) const { return m_lastDiscardBlockers.value(tabId, 0); }
+    // Why a tab that is due to unload stays loaded, in plain words ("still loading", "unsaved text",
+    // "spot not saved"), or empty. For the hover meter, the palette socket and `ravel status`.
+    QString keptLoadedReason(int tabId) const;
     // How the last unload request of a tab was prepared (DiscardPreparation), or -1.
     int lastDiscardPreparation(int tabId) const { return m_lastDiscardPreparation.value(tabId, -1); }
     // When the last declined automatic unload of a tab may be tried again (0 = no back-off).
@@ -287,6 +290,7 @@ private:
     void declineDiscard(int tabId, DiscardReason reason, quint32 why);
     // An unload that is due waits for these blockers (logged once per change).
     void noteKeptLoaded(int tabId, quint32 blockers);
+    quint32 keptLoadedBlockers(int tabId, qint64 now) const;
     void recomputeStats();
     void disconnectAllBindings();
 

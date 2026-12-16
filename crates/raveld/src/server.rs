@@ -1656,6 +1656,7 @@ impl DaemonState {
                     shortcut: String::new(),
                     badges,
                     score: score + 200,
+                    kept_loaded: String::new(),
                 });
             }
         }
@@ -1675,6 +1676,7 @@ impl DaemonState {
                     shortcut: String::new(),
                     badges: vec!["Active".to_owned()],
                     score: score + 100,
+                    kept_loaded: String::new(),
                 });
             }
         }
@@ -1720,6 +1722,7 @@ impl DaemonState {
                         shortcut: shortcut.to_owned(),
                         badges: Vec::new(),
                         score,
+                        kept_loaded: String::new(),
                     });
                 }
             }

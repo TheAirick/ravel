@@ -966,6 +966,7 @@ mod tests {
                                 shortcut: String::new(),
                                 badges: vec!["Active".to_owned()],
                                 score: 1000,
+                                kept_loaded: String::new(),
                             }],
                         },
                     ),

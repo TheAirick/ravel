@@ -1742,15 +1742,28 @@ QVariantMap TabLifecycleManager::tabSleepInfo(int tabId) const
     mf.hiddenMs = std::max<qint64>(0, now - idleAnchor);
     mf.freezeAfterMs = std::max<qint64>(0, cfg ? freezeThresholdMs(cfg->lifecycleFreezeAfter()) : 2LL * 60LL * 1000LL);
     mf.keptAwake = kept;
-    mf.unloadBlockers = DiscardBlocker::relevant(m_lastDiscardBlockers.value(tabId, 0));
-    if (m_discardRetryAfterMs.value(tabId, 0) > now && mf.unloadBlockers == 0)
-        mf.unloadBlockers = DiscardBlocker::StateNotKept;
+    mf.unloadBlockers = keptLoadedBlockers(tabId, now);
+    out.insert(QStringLiteral("keptLoaded"), SleepPolicy::blockerReason(mf.unloadBlockers));
+    out.insert(QStringLiteral("keptLoadedBlockers"), DiscardBlocker::names(mf.unloadBlockers));
     if (tab->discardSnapshot) {
         mf.resumeSeconds = tab->discardSnapshot->primaryMediaSeconds();
         mf.hasResumePoint = tab->discardSnapshot->hasResumePoint();
     }
     out.insert(QStringLiteral("nextStep"), SleepPolicy::meterNextStep(mf));
     return out;
+}
+
+quint32 TabLifecycleManager::keptLoadedBlockers(int tabId, qint64 now) const
+{
+    quint32 blockers = DiscardBlocker::relevant(m_lastDiscardBlockers.value(tabId, 0));
+    if (m_discardRetryAfterMs.value(tabId, 0) > now && blockers == 0)
+        blockers = DiscardBlocker::StateNotKept;
+    return blockers;
+}
+
+QString TabLifecycleManager::keptLoadedReason(int tabId) const
+{
+    return SleepPolicy::blockerReason(keptLoadedBlockers(tabId, currentTimeMs()));
 }
 
 QVariantMap TabLifecycleManager::groupSleepInfo(QString const& groupId) const

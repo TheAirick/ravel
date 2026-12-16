@@ -1036,6 +1036,10 @@ void testPsiPrefersTabsWhoseDiscardEndsAProcess()
 // alone no longer keeps a tab due to unload; and under memory pressure the biggest tab goes first.
 void testStuckLoadingTabStillUnloadsAndBigTabsGoFirst()
 {
+    // Declared before the fixture: its hooks use them until the fixture is gone.
+    QHash<int, quint32> blockers;
+    int big = -1;
+    int small = -1;
     LifecycleFixture fx(QStringLiteral(
         "[lifecycle]\n"
         "enabled = true\n"
@@ -1046,7 +1050,7 @@ void testStuckLoadingTabStillUnloadsAndBigTabsGoFirst()
     int const stuck = fx.tabs.createTab(QStringLiteral("https://stuck.example"), false);
     int const editing = fx.tabs.createTab(QStringLiteral("https://editing.example"), false);
     fx.tabs.activateTab(active);
-    QHash<int, quint32> blockers {
+    blockers = {
         { stuck, DiscardBlocker::Loading },
         { editing, DiscardBlocker::Loading | DiscardBlocker::UserEdits },
     };
@@ -1067,11 +1071,20 @@ void testStuckLoadingTabStillUnloadsAndBigTabsGoFirst()
     expect(fx.tabs.isTabUnloaded(stuck), QStringLiteral("a tab still loading when due to unload unloads anyway"));
     expect(!fx.tabs.isTabUnloaded(editing) && fx.mgr.lastDiscardBlockers(editing) == (DiscardBlocker::Loading | DiscardBlocker::UserEdits),
         QStringLiteral("loading plus a real blocker (typed text) still keeps a tab loaded"));
+    // ... and says why, where it can be found (hover meter data, palette socket, `ravel status`).
+    QVariantMap const editingInfo = fx.mgr.tabSleepInfo(editing);
+    expect(fx.mgr.keptLoadedReason(editing) == QStringLiteral("unsaved text")
+            && editingInfo.value(QStringLiteral("keptLoaded")).toString() == QStringLiteral("unsaved text")
+            && editingInfo.value(QStringLiteral("keptLoadedBlockers")).toStringList().contains(QStringLiteral("user-edits"))
+            && editingInfo.value(QStringLiteral("nextStep")).toString() == QStringLiteral("Kept loaded: unsaved text"),
+        QStringLiteral("the reason a due tab stays loaded is in its sleep info (got '%1' / '%2')")
+            .arg(editingInfo.value(QStringLiteral("keptLoaded")).toString(), editingInfo.value(QStringLiteral("nextStep")).toString()));
+    expect(fx.mgr.keptLoadedReason(stuck).isEmpty(), QStringLiteral("an unloaded tab has no such reason"));
 
     // Memory pressure: of two frozen "Unload after" tabs, the biggest goes first, even if it was
     // hidden for less time.
-    int const small = fx.tabs.createTab(QStringLiteral("https://small.example"), false);
-    int const big = fx.tabs.createTab(QStringLiteral("https://big.example"), false);
+    small = fx.tabs.createTab(QStringLiteral("https://small.example"), false);
+    big = fx.tabs.createTab(QStringLiteral("https://big.example"), false);
     fx.tabs.activateTab(active);
     fx.mgr.freezer().associateTabWithPid(small, 77003);
     fx.mgr.freezer().associateTabWithPid(big, 77004);
@@ -1286,9 +1299,9 @@ void testRavelSideBlockersKeepTabsLoaded()
 void testEarlyPlacementAndNoMoves()
 {
     QTemporaryDir root;
+    QSet<pid_t> dead; // before the freezer: its hook uses it until the freezer is gone
     CgroupFreezer freezer;
     freezer.setFakeCgroupRootForTesting(root.path());
-    QSet<pid_t> dead;
     freezer.setPidAliveForTesting([&](pid_t pid) { return !dead.contains(pid); });
     auto dirOf = [&](pid_t pid) { return fakeScopeDir(root, freezer, pid); };
     auto procsIn = [&](pid_t pid) { return readProcsFile(dirOf(pid) + QStringLiteral("/cgroup.procs")); };
@@ -1381,9 +1394,9 @@ void testEarlyPlacementAndNoMoves()
 void testMediaHelperSharesItsRenderersScope()
 {
     QTemporaryDir root;
+    QSet<pid_t> dead; // before the freezer: its hook uses it until the freezer is gone
     CgroupFreezer freezer;
     freezer.setFakeCgroupRootForTesting(root.path());
-    QSet<pid_t> dead;
     freezer.setPidAliveForTesting([&](pid_t pid) { return !dead.contains(pid); });
     auto dirOf = [&](pid_t pid) { return fakeScopeDir(root, freezer, pid); };
     auto procsIn = [&](pid_t pid) { return readProcsFile(dirOf(pid) + QStringLiteral("/cgroup.procs")); };

@@ -405,6 +405,10 @@ pub struct PaletteItem {
     pub badges: Vec<String>,
     #[serde(default)]
     pub score: i32,
+    /// Tabs only: why a tab past its unload time stays loaded ("still loading", "unsaved text"),
+    /// else empty (RAV-48).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kept_loaded: String,
 }
 
 /// Installed external Linux launcher discovered on `$PATH`.
