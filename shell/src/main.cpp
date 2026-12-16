@@ -8275,6 +8275,11 @@ int main(int argc, char* argv[])
                     step4bOk = step4bOk && c.ok;
                     totalOutsideKb += std::max<qint64>(0, c.outsideKb);
                 }
+                // The launcher is installed and not turned off, so it must be in use: a fast renderer
+                // can stay under the 1 MB placement limit without it, so the limit alone isn't proof.
+                bool const launcherExpected = !Ravel::helperLauncherPath().isEmpty() && !qEnvironmentVariableIsSet("RAVEL_NO_HELPER_LAUNCHER");
+                bool const launcherMissing = launcherExpected && !Ravel::helperLauncherActive();
+                step4bOk = step4bOk && !launcherMissing;
                 struct utsname uts {};
                 QString const kernel = ::uname(&uts) == 0 ? QString::fromLocal8Bit(uts.release) : QStringLiteral("unknown");
                 memDetails.append(QStringLiteral("Linux %1: total charged outside the renderers' own scopes: %2 KB across %3 processes (%4 placed directly, helper launcher %5)%6")
@@ -8283,7 +8288,8 @@ int main(int argc, char* argv[])
                                       .arg(scopedPids)
                                       .arg(directPids)
                                       .arg(Ravel::helperLauncherActive() ? QStringLiteral("on") : QStringLiteral("off"))
-                                      .arg(placementProblems.isEmpty() ? QString() : QStringLiteral("; too much before placement: ") + placementProblems.join(QStringLiteral(", "))));
+                                      .arg((placementProblems.isEmpty() ? QString() : QStringLiteral("; too much before placement: ") + placementProblems.join(QStringLiteral(", ")))
+                                          + (launcherMissing ? QStringLiteral("; the helper launcher is installed (%1) but not in use").arg(Ravel::helperLauncherPath()) : QString())));
                 for (MemCase const& c : memCases)
                     memDetails.append(c.detail);
                 reportStep(QStringLiteral("4b.frozen-tab-gives-memory-back"), step4bOk, memDetails.join(QStringLiteral(" | ")));

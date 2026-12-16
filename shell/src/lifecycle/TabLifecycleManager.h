@@ -265,6 +265,8 @@ public:
     static qint64 discardThresholdMs(QString const& setting);
 
     void setClockForTesting(std::function<qint64()> clockMs);
+    // Verify gates: the next memory-pressure pulse may act at once (one unload per 30 s otherwise).
+    void resetPsiCooldownForTesting() { m_lastPsiAttemptMs = 0; }
 
 signals:
     void statsChanged();
