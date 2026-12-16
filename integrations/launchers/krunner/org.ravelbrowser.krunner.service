@@ -1,0 +1,4 @@
+# Ravel launcher recipe (krunner). Installed by: ravel launchers connect krunner
+[D-BUS Service]
+Name=org.ravelbrowser.krunner
+Exec=@LAUNCHERS_DIR@/ravel-krunner

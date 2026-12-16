@@ -45,6 +45,7 @@ main() {
 
   local lat='FAIL 3b.socket-latency (median=4.100ms p95=12.800ms samples=20 (limit 10ms))'
   local ok='ravel-shell: verify-palette OK (6/6 checks passed, median=1.2ms, p95=5.2ms)'
+  local mot='FAIL budget sidebar-dock [200 tabs, bounce=subtle] (110 frames x 5 runs, 44 animating: p50 1.503 ms, p95 2.118 ms over animating frames; max 2.626 ms over all (limits p95 2.0, max 4.0))'
   declare -A CASES=(
     # A timing check fails, then passes: PASS, with the first run's exit, checks, load and log.
     [flaky-latency]="1|$lat;;0|$ok"
@@ -73,13 +74,21 @@ main() {
     [count-mismatch]="1|$lat\n  FAIL 2.theme (indented)\nravel-shell: verify-palette FAILED (2 check(s) failed);;0|$ok"
     [count-match]="1|$lat\nravel-shell: verify-palette FAILED (1 check(s) failed);;0|$ok"
     [count-match-steps]="1|ravel-shell: verify-sleep-ui [8.hover-latency-under-2ms] FAIL (p95=3ms)\nravel-shell: verify-sleep-ui FAILED (1 step(s));;0|ravel-shell: verify-sleep-ui OK (all steps passed)"
+    # --verify-motion's frame budgets are timing checks (RAV-59: its 200-tab budget sits close to
+    # its limit on the builder): retried once. A slowdown that fails twice still fails, and its
+    # animation-curve checks are correctness checks, never retried.
+    [motion-budget-flaky]="1|$mot\nverify-motion: 1 check(s) failed;;0|verify-motion: all checks passed"
+    [motion-budget-twice]="1|$mot\nverify-motion: 1 check(s) failed;;1|$mot\nverify-motion: 1 check(s) failed"
+    [motion-curve]="1|FAIL curve sidebar-dock collapse.canvasX [bounce=subtle] (22 frames, max error 9.1 px (limit 6.04))\nverify-motion: 1 check(s) failed;;0|verify-motion: all checks passed"
+    [motion-curve-and-budget]="1|$mot\nFAIL curve toast enter.y [bounce=none] (max error 9.1 px)\nverify-motion: 2 check(s) failed;;0|verify-motion: all checks passed"
     # Without RETRY_TIMING (test binaries, smoke test): never retried.
     [no-retry-env]="1|$lat;;0|$ok"
   )
 
   local c
   for c in flaky-latency slow-twice real-failure mixed timing-in-detail old-compound crash timeout sigill \
-           no-fail-lines bracket-format bracket-real count-mismatch count-match count-match-steps; do
+           no-fail-lines bracket-format bracket-real count-mismatch count-match count-match-steps \
+           motion-budget-flaky motion-budget-twice motion-curve motion-curve-and-budget; do
     RETRY_TIMING=1 step "--verify-$c" "$dir/verify-$c.log" fake_gate "$dir/verify-$c.log" "$c" > /dev/null
   done
   step "--verify-no-retry-env" "$dir/verify-no-retry-env.log" fake_gate "$dir/verify-no-retry-env.log" no-retry-env > /dev/null
@@ -100,15 +109,19 @@ main() {
   expect count-mismatch   FAIL 1 '1 failed: 3b\.socket-latency; log'
   expect count-match      PASS 2 'retried once: first run exit 1, 1 failed: 3b\.socket-latency'
   expect count-match-steps PASS 2 'retried once: first run exit 1, 1 failed: 8\.hover-latency-under-2ms'
+  expect motion-budget-flaky PASS 2 'retried once: first run exit 1, 1 failed: budget sidebar-dock \[200 tabs, bounce=subtle\]'
+  expect motion-budget-twice FAIL 2 '1 failed: budget sidebar-dock.*\(retried once: first run exit 1'
+  expect motion-curve     FAIL 1 '1 failed: curve sidebar-dock collapse\.canvasX \[bounce=subtle\]; log'
+  expect motion-curve-and-budget FAIL 1 '2 failed: budget sidebar-dock'
   if [ -f "$dir/verify-flaky-latency.first.log" ] && grep -q '^FAIL 3b' "$dir/verify-flaky-latency.first.log"; then
     echo "PASS: the first run's log is kept as .first.log"
   else
     echo "FAIL: the first run's log was not kept"; failures=$((failures + 1))
   fi
-  if [ "$RETRIED" = 5 ]; then
-    echo "PASS: 5 steps counted as retried"
+  if [ "$RETRIED" = 7 ]; then
+    echo "PASS: 7 steps counted as retried"
   else
-    echo "FAIL: RETRIED=$RETRIED, want 5"; failures=$((failures + 1))
+    echo "FAIL: RETRIED=$RETRIED, want 7"; failures=$((failures + 1))
   fi
 
   # newer_than: the runner's check for a clock that went back.

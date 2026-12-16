@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ravel launcher recipe (bemenu). Installed by: ravel launchers connect bemenu
+# Search and switch Ravel tabs, Spaces and actions with bemenu (dmenu mode), through the shared
+# ravel-dmenu script next to this file. Bind this file to a key in your compositor.
+exec "$(dirname "$0")/ravel-dmenu" bemenu -i -l 15 -p Ravel "$@"

@@ -58,6 +58,7 @@ cloud_vm_config() {
   if [ -n "${RUNIC_GCLOUD:-}" ] && [ -x "$RUNIC_GCLOUD" ]; then
     GCLOUD=$RUNIC_GCLOUD
   else
+    # shellcheck disable=SC2012 # a Nix store path has no unusual characters
     GCLOUD=$(command -v gcloud 2>/dev/null || ls /nix/store/*-google-cloud-sdk-*/bin/gcloud 2>/dev/null | head -n1)
   fi
   CLOUD_ME=""
@@ -97,14 +98,43 @@ cloud_nolock() {
   "$@" 9>&-
 }
 
-# cloud_vm_lock: wait for the one-Ravel-build-at-a-time lock (held on fd 9 until exit).
+# _cloud_fd9_is_lock: fd 9 is open on the lock file itself (same device and inode, so a lock file
+# deleted or replaced since fd 9 was opened doesn't count).
+_cloud_fd9_is_lock() {
+  local fd file
+  fd=$(stat -L -c '%d:%i' /dev/fd/9 2>/dev/null) || return 1
+  file=$(stat -L -c '%d:%i' "$CLOUD_LOCK" 2>/dev/null) || return 1
+  [ -n "$fd" ] && [ "$fd" = "$file" ]
+}
+
+# _cloud_no_lock REASON: refuse to go on without the lock. Exits the script (75, EX_TEMPFAIL): a
+# build that runs anyway runs unlocked next to another one, which has wedged the VM before.
+_cloud_no_lock() {
+  echo "cloud: could not get $CLOUD_LOCK ($1); not building" >&2
+  exit 75
+}
+
+# cloud_vm_lock: wait for the one-Ravel-build-at-a-time lock (held on fd 9 until exit). If the wait
+# fails for any reason (the waiting flock killed or interrupted, the file can't be opened), the
+# script exits 75 and runs nothing on the VM.
+# RAVEL_CLOUD_LOCK_HELD=1: a parent (scripts/ladybird-nightly.sh) already holds the lock on the fd 9
+# it handed down, for a series of builds and tests that must not be split by other users' work.
+# That inherited descriptor is used as it is (flock on the same open file succeeds at once); opening
+# the file again would wait for the parent forever. The env var alone is never trusted: fd 9 must be
+# open on the lock file and the lock must be ours (flock -n on it succeeds), else the script exits 75.
 cloud_vm_lock() {
-  mkdir -p "$(dirname "$CLOUD_LOCK")"
-  exec 9>"$CLOUD_LOCK"
+  if [ "${RAVEL_CLOUD_LOCK_HELD:-}" = 1 ]; then
+    _cloud_fd9_is_lock || _cloud_no_lock "RAVEL_CLOUD_LOCK_HELD=1, but fd 9 is not open on the lock file"
+    flock -n 9 || _cloud_no_lock "RAVEL_CLOUD_LOCK_HELD=1, but the lock on fd 9 belongs to someone else"
+    return 0
+  fi
+  mkdir -p "$(dirname "$CLOUD_LOCK")" || _cloud_no_lock "cannot create its directory"
+  { exec 9>"$CLOUD_LOCK"; } 2>/dev/null || _cloud_no_lock "cannot open it"
   if ! flock -n 9; then
     echo "cloud: waiting for $CLOUD_LOCK (another Ravel build is using the VM)..." >&2
-    flock 9
+    flock 9 || _cloud_no_lock "the wait for it was interrupted (flock exit $?)"
   fi
+  _cloud_fd9_is_lock || _cloud_no_lock "fd 9 is no longer the lock file"
 }
 
 cloud_vm_status() {

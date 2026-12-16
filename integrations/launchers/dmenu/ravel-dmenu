@@ -1,0 +1,66 @@
+#!/bin/sh
+# Ravel launcher recipe (shared dmenu script). Installed by: ravel launchers connect
+#
+# Search and switch Ravel tabs, Spaces and actions with any dmenu-style launcher:
+#   ravel-dmenu LAUNCHER [ARGS...]      e.g.  ravel-dmenu fuzzel --dmenu
+# The launcher reads one item per line on stdin and prints the chosen line on stdout.
+# Needs only a POSIX shell, awk and the `ravel` command. Titles and addresses only: a
+# launcher never sees page content, and Sandboxed Spaces never show up.
+# RAVEL_BIN: the ravel command (default: ravel). RAVEL_LAUNCHER_LIMIT: items listed (1-200).
+set -u
+[ $# -gt 0 ] || { echo "usage: ravel-dmenu LAUNCHER [ARGS...]" >&2; exit 2; }
+RAVEL=${RAVEL_BIN:-ravel}
+LIMIT=${RAVEL_LAUNCHER_LIMIT:-200}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ravel-dmenu.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' HUP INT TERM
+
+"$RAVEL" palette list --dmenu --limit "$LIMIT" >"$tmp/list" 2>"$tmp/err"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  case $rc in
+    3) msg="Ravel isn't running. Open Ravel, then search again." ;;
+    4) msg='Launcher search is off in Ravel. Turn on Settings > General > Command Palette > "Let your desktop launcher search Ravel".' ;;
+    5) msg="Ravel didn't answer. It may be busy; try again in a moment." ;;
+    127) msg="The ravel command wasn't found. Install Ravel or set RAVEL_BIN." ;;
+    *) msg="Ravel couldn't list tabs: $(sed -n '1s/^ravel error: //p' "$tmp/err" | cut -c1-160)" ;;
+  esac
+  # Show the message where the user is looking; choosing it does nothing.
+  printf '%s\n' "$msg" | "$@" >/dev/null 2>&1
+  printf 'ravel-dmenu: %s\n' "$msg" >&2
+  exit 0
+fi
+
+# With many tabs the most relevant items are all tabs; add every Space and action after them, so
+# they can still be found.
+"$RAVEL" palette list --dmenu --kind spaces --limit 200 >"$tmp/more" 2>/dev/null
+"$RAVEL" palette list --dmenu --kind actions --limit 200 >>"$tmp/more" 2>/dev/null
+
+# "<id>\t<text>" lines, each id once. Number repeated texts until each is unused (a real title
+# can look like "Docs (2)"), so every line the launcher shows stands for exactly one item; then map
+# the chosen text back to its id (exact match; nothing the launcher prints is run).
+awk -F '\t' 'NF >= 2 && !seen[$1]++ {
+  t = $2
+  while (t in used) { n[$2]++; t = $2 " (" n[$2] + 1 ")" }
+  used[t] = 1
+  print $1 "\t" t
+}' "$tmp/list" "$tmp/more" >"$tmp/map"
+[ -s "$tmp/map" ] || { printf 'Nothing to show yet.\n' | "$@" >/dev/null 2>&1; exit 0; }
+
+cut -f2- "$tmp/map" | "$@" >"$tmp/choice" 2>/dev/null
+choice=$(head -n 1 "$tmp/choice")
+[ -n "$choice" ] || exit 0
+# An exact match wins. Only when there is none: Anyrun 26.10 prints the chosen line twice with no
+# newline, so a line that is exactly two copies of one shown text still picks that item.
+id=$(RAVEL_CHOICE=$choice awk -F '\t' 'BEGIN { c = ENVIRON["RAVEL_CHOICE"] }
+  $2 == c { id = $1; exit }
+  dbl == "" && $2 $2 == c { dbl = $1 }
+  END { print (id != "" ? id : dbl) }' "$tmp/map")
+[ -n "$id" ] || exit 0
+if ! out=$("$RAVEL" palette exec -- "$id" 2>&1); then
+  printf 'ravel-dmenu: %s\n' "$out" >&2
+  command -v notify-send >/dev/null 2>&1 && notify-send -a Ravel "Ravel" "$(printf '%s' "$out" | head -n 1)"
+  exit 1
+fi
+exit 0

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ravel launcher recipe (anyrun). Installed by: ravel launchers connect anyrun
+# Search and switch Ravel tabs, Spaces and actions with Anyrun (dmenu mode), through the shared
+# ravel-dmenu script next to this file. Bind this file to a key in your compositor.
+exec "$(dirname "$0")/ravel-dmenu" anyrun --plugins libstdin.so "$@"

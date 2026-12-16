@@ -3,7 +3,7 @@
 
 Everything here is testable offline (tests/ladybird-nightly/test_ladybird_nightly.py):
 
-  verdict      the run's facts -> pass / build-broke / tests-regressed / infra-error (+ exit code)
+  verdict      the run's facts -> pass / build-broke / tests-regressed / infra-error / incomplete (+ exit code)
   decide       one patch's state + its regression-test result -> keep / drop / stop
   header       a patch file's header fields (Why, Upstream, Test, Drop-when)
   areas        a `git log --format='%h%x09%cs%x09%s'` dump -> commits grouped by engine area
@@ -29,33 +29,58 @@ EXIT_CODES = {
     "build-broke": 10,
     "tests-regressed": 11,
     "infra-error": 12,
+    "incomplete": 13,
 }
 
 # Exit codes of scripts/cloud-build.sh / cloud-test.sh that mean "the machine", not "the code".
 INFRA_RCS = {69, 70, 71, 75, 129, 130, 143}
 
+# cloud-test.sh exits 0 when every step passed and 1 when a step failed; anything else (a usage
+# error, no D-Bus, an OOM kill, a dropped SSH connection) means its table can't be trusted.
+TEST_RCS_WITH_TABLE = {0, 1}
+
 
 def verdict(facts: dict) -> tuple[str, str]:
     """Classify a run. Returns (verdict, one-line reason).
 
-    facts keys (all optional except where noted):
+    `pass` needs positive evidence of a complete run: the build, a cloud-test table that exists and
+    agrees with cloud-test's exit code, a baseline table of the current pin, and the smoke. Anything
+    missing is `infra-error` (it didn't happen) or `incomplete` (it was skipped on purpose); never
+    `pass`.
+
+    facts keys (all optional):
       up_to_date: bool                 the pin already is the requested commit
       infra: str                       a setup/network/VM problem that stopped the run
+      already_regressed: str           this pin already regressed on this base in an earlier run
       build_rc: int                    exit code of the cloud build (0 = built)
       build_step: str                  which build failed (for the reason)
       patch_stop: str                  a patch no longer applies and its test still fails
+      patch_header_problems: [str]     queue patches whose header lacks Why/Test/Drop-when
+      patch_unresolved: [str]          patches left out without a decision to drop them
       patch_tests_failed: [str]        kept patches whose regression test fails with them applied
-      test_rc: int                     exit code of cloud-test.sh (None/absent = not run)
-      regressions: [str]               steps that passed on the current pin and fail on the new one
-      new_failures_no_baseline: [str]  failing steps when there was no baseline to compare with
-      smoke_regressions: [str]         smoke/chaos cases that passed before and fail now
+      skipped: [str]                   parts skipped on purpose (--skip-tests, --no-baseline, ...)
+      test_rc: int                     exit code of cloud-test.sh on the new pin (absent = not run)
+      tests_rows / tests_failing: int  rows of its table, and how many are not PASS or SKIP
+      baseline_rows: int               rows of the current pin's table
+      test_build_failed: bool          the table's nix build row failed
+      regressions: [str]               steps that passed on the current pin and don't now (missing
+                                       rows and PASS -> SKIP included)
+      new_failures_no_baseline: [str]  failing steps the baseline has no row for
+      smoke_rc: int, smoke_rows: int   scripts/ladybird-smoke.sh's exit code and table rows
+      smoke_regressions: [str]         smoke cases that broke (see smoke_regressions())
+      off_main: str                    the base is not the main branch's tip: nothing to merge
+      main_moved: str                  main moved during the run: what was tested isn't main now
     """
     if facts.get("up_to_date"):
         return "up-to-date", "the pin already is the newest Ladybird commit"
     if facts.get("infra"):
         return "infra-error", facts["infra"]
+    if facts.get("already_regressed"):
+        return "tests-regressed", facts["already_regressed"]
     if facts.get("patch_stop"):
         return "build-broke", facts["patch_stop"]
+    if facts.get("patch_header_problems"):
+        return "build-broke", "patch header incomplete: " + "; ".join(facts["patch_header_problems"])
     rc = facts.get("build_rc")
     if rc is not None and rc != 0:
         if rc in INFRA_RCS:
@@ -64,18 +89,58 @@ def verdict(facts: dict) -> tuple[str, str]:
         return "build-broke", "%s failed (exit %d)" % (facts.get("build_step", "the build"), rc)
     if rc is None:
         return "infra-error", "the build did not run"
-    test_rc = facts.get("test_rc")
-    if test_rc is not None and test_rc in INFRA_RCS:
-        return "infra-error", "cloud-test lost the cloud builder (exit %d)" % test_rc
-    if facts.get("test_build_failed"):
-        return "build-broke", "the cloud-test build of .#ravel .#ravel-tests failed"
-    broken = list(facts.get("regressions") or []) + list(facts.get("new_failures_no_baseline") or [])
-    broken += ["smoke: " + s for s in facts.get("smoke_regressions") or []]
-    broken += ["patch test: " + s for s in facts.get("patch_tests_failed") or []]
+    if facts.get("patch_unresolved"):
+        return "infra-error", "patches left out with no decision: " + ", ".join(facts["patch_unresolved"])
+    skipped = list(facts.get("skipped") or [])
+    tests_run = "tests" not in skipped
+
+    if tests_run:
+        test_rc = facts.get("test_rc")
+        if test_rc is None:
+            return "infra-error", "the cloud test did not run"
+        if test_rc in INFRA_RCS:
+            return "infra-error", "cloud-test lost the cloud builder (exit %d)" % test_rc
+        if test_rc not in TEST_RCS_WITH_TABLE:
+            return "infra-error", "cloud-test exited %d, so its results can't be trusted" % test_rc
+        rows, failing = facts.get("tests_rows") or 0, facts.get("tests_failing") or 0
+        if not rows:
+            return "infra-error", "cloud-test (exit %d) wrote no results table" % test_rc
+        if test_rc == 0 and failing:
+            return "infra-error", "cloud-test exited 0 but its table has %d failing step(s)" % failing
+        if test_rc == 1 and not failing:
+            return "infra-error", "cloud-test exited 1 but its table has no failing step (truncated?)"
+        if facts.get("test_build_failed"):
+            return "build-broke", "the cloud-test build of .#ravel .#ravel-tests failed"
+
+    # Failures that need no baseline to be sure of: a step that passed on the current pin, a smoke
+    # case that broke, a kept patch whose test fails.
+    broken = list(facts.get("regressions") or [])
+    broken += ["smoke: " + x for x in facts.get("smoke_regressions") or []]
+    broken += ["patch test: " + x for x in facts.get("patch_tests_failed") or []]
     if broken:
         return "tests-regressed", "now failing: " + ", ".join(broken)
-    if test_rc is None and not facts.get("tests_skipped"):
-        return "infra-error", "the tests did not run"
+    # The baseline was meant to run and didn't: a failing step may have failed before too, so
+    # nothing is known (not "regressed", and never "pass").
+    if tests_run and "baseline" not in skipped and not facts.get("baseline_rows"):
+        return "infra-error", "no baseline: the current pin's results are needed to call a pass"
+    if facts.get("new_failures_no_baseline"):
+        return "tests-regressed", "now failing (no current-pin result to excuse them): " + ", ".join(
+            facts["new_failures_no_baseline"])
+    if "smoke" not in skipped:
+        if facts.get("smoke_rc") is None or not facts.get("smoke_rows"):
+            return "infra-error", "the smoke produced no results table (exit %s)" % facts.get("smoke_rc", "none")
+        if facts["smoke_rc"] not in (0, 1):
+            return "infra-error", "the smoke exited %d (it could not run its cases)" % facts["smoke_rc"]
+    if skipped:
+        return "incomplete", "not a full run (skipped: %s), so not a pass" % ", ".join(skipped)
+    if facts.get("off_main"):
+        return "incomplete", facts["off_main"]
+    if facts.get("main_moved"):
+        return "infra-error", facts["main_moved"]
+    # Belt and braces: every piece of evidence a pass rests on.
+    if not (facts.get("test_rc") in TEST_RCS_WITH_TABLE and facts.get("tests_rows")
+            and facts.get("baseline_rows") and facts.get("smoke_rows")):
+        return "infra-error", "the run is missing results a pass needs"
     return "pass", "built and every test that passed on the current pin still passes"
 
 
@@ -292,28 +357,53 @@ def _ok(status: str) -> bool:
     return status == "PASS"
 
 
+def _failing(status: str) -> bool:
+    """A row that makes cloud-test or the smoke exit non-zero (KNOWN-BUG and SKIP don't)."""
+    return not _ok(status) and not status.startswith("SKIP") and status != "KNOWN-BUG"
+
+
+def table_problem(text: str, rc: int | None) -> str:
+    """Why a results table can't be trusted as a complete run ('' when it can): no rows, an exit
+    code other than 0 or 1, an exit code that disagrees with the rows, or a failed build row."""
+    rows = parse_table(text)
+    if not rows:
+        return "no results table"
+    if rc is not None:
+        if rc not in TEST_RCS_WITH_TABLE:
+            return "exit %d" % rc
+        failing = sum(1 for v in rows.values() if _failing(v["status"]))
+        if rc == 0 and failing:
+            return "exit 0 with %d failing row(s)" % failing
+        if rc == 1 and not failing:
+            return "exit 1 with no failing row (truncated?)"
+    if any(k.startswith("nix build") and v["status"] != "PASS" for k, v in rows.items()):
+        return "its build failed"
+    return ""
+
+
 # Steps whose time is mostly compiling, so it says how much was already built (in the Nix store or
 # Cargo's target dir), not how fast the engine is: never listed as faster or slower.
 UNTIMED_STEPS = re.compile(r"^(nix build|cargo test)\b")
 
 
 def compare(base: dict | None, new: dict, slower_ratio: float = 1.5, min_secs: int = 10) -> dict:
-    """What changed between the current pin's results and the new pin's."""
+    """What changed between the current pin's results and the new pin's.
+
+    With a baseline, every baseline step must still be there and a step that passed must still
+    pass: a missing row or PASS -> SKIP is a regression too (a test binary that vanished, a gate
+    that dropped out of AGENTS.md, a harness that went missing, a truncated table)."""
     out = {"regressions": [], "fixed": [], "still_failing": [], "new_failures_no_baseline": [],
            "new_steps": [], "missing_steps": [], "faster": [], "slower": []}
     for name, row in new.items():
-        if base is None:
-            if not _ok(row["status"]) and not row["status"].startswith("SKIP"):
-                out["new_failures_no_baseline"].append(name)
-            continue
-        b = base.get(name)
+        b = base.get(name) if base is not None else None
         if b is None:
-            out["new_steps"].append(name)
-            if not _ok(row["status"]) and not row["status"].startswith("SKIP"):
+            if base is not None:
+                out["new_steps"].append(name)
+            if _failing(row["status"]):
                 out["new_failures_no_baseline"].append(name)
             continue
-        if _ok(b["status"]) and not _ok(row["status"]) and not row["status"].startswith("SKIP"):
-            out["regressions"].append(name)
+        if _ok(b["status"]) and not _ok(row["status"]):
+            out["regressions"].append(name if not row["status"].startswith("SKIP") else name + " (now skipped)")
         elif not _ok(b["status"]) and _ok(row["status"]):
             out["fixed"].append(name)
         elif not _ok(b["status"]) and not _ok(row["status"]) and not row["status"].startswith("SKIP"):
@@ -326,7 +416,173 @@ def compare(base: dict | None, new: dict, slower_ratio: float = 1.5, min_secs: i
                 out["faster"].append({"step": name, "before": b["secs"], "after": row["secs"]})
     if base is not None:
         out["missing_steps"] = [n for n in base if n not in new]
+        out["regressions"] += [n + " (missing)" for n in out["missing_steps"]]
     return out
+
+
+# Smoke cases that load real sites: they can fail for reasons of their own (the network, the site).
+SITE_CASE = re.compile(r"^site-")
+# A crash or a hang is never the network's fault.
+HARD_FAIL = ("CRASH", "HANG")
+
+
+# Cases that track an open upstream bug (scripts/ladybird-smoke.sh): reported, never blocking.
+SENTINEL_CASE = re.compile(r"^known-upstream-")
+
+
+def smoke_regressions(base: dict | None, new: dict, base_fresh: bool) -> list[str]:
+    """Smoke cases that block a bump.
+
+    - Any case that CRASHes or HANGs now and didn't do the same on the current pin (with no
+      baseline at all: any CRASH or HANG).
+    - A local case (deep DOM, hostile pages) that fails now: with a baseline, when it passed there
+      (SKIP and a missing row included); with no baseline row for it, any FAIL (a broken headless
+      read fails every local case).
+    - A real site (site-*) that passed and doesn't now, only when the baseline smoke ran in this
+      same run, so both saw the same network.
+    - Never: KNOWN-BUG rows, and known-upstream-* sentinels whatever they do (a half-fixed
+      upstream bug may hang instead of crashing; the sentinel only reports it).
+    """
+    out = []
+    for name, row in new.items():
+        if SENTINEL_CASE.match(name):
+            continue
+        st = row["status"]
+        b = base.get(name) if base else None
+        if st in HARD_FAIL and (b is None or b["status"] != st):
+            out.append("%s (%s)" % (name, st))
+            continue
+        if _ok(st) or st == "KNOWN-BUG" or st.startswith("SKIP") and b is None:
+            continue
+        if b is None:
+            if not SITE_CASE.match(name):
+                out.append("%s (%s, no current-pin result)" % (name, st))
+            continue
+        if not _ok(b["status"]):
+            continue
+        if SITE_CASE.match(name) and not base_fresh:
+            continue
+        out.append(name if not st.startswith("SKIP") else name + " (now skipped)")
+    if base:
+        out += [n + " (missing)" for n in base
+                if n not in new and not SITE_CASE.match(n) and not SENTINEL_CASE.match(n)]
+    return out
+
+
+def retried_new_only(base: dict | None, new: dict) -> list[str]:
+    """Steps that passed on the new pin only after cloud-test's one timing retry, but passed the
+    first time on the current pin: not a regression, but a slowdown that fails about half the
+    time would pass most nights this way, so the report warns about them."""
+    out = []
+    for name, row in new.items():
+        if not _ok(row["status"]) or "retried once" not in row["detail"]:
+            continue
+        b = (base or {}).get(name)
+        if b is not None and _ok(b["status"]) and "retried once" not in b["detail"]:
+            out.append(name)
+    return out
+
+
+def retried_last_night(history: str, date: str, steps: list[str]) -> list[str]:
+    """Of STEPS, those the retry history ('date<TAB>step' lines) has on the latest date before
+    DATE: a step that needed a retry on the new pin only, two nights in a row, should be filed."""
+    rows = [(d, st) for d, st in (l.split("\t", 1) for l in history.splitlines() if "\t" in l)]
+    earlier = sorted({d for d, _ in rows if d < date})
+    if not earlier:
+        return []
+    last = {st for d, st in rows if d == earlier[-1]}
+    return [st for st in steps if st in last]
+
+
+# ---- own-VM spend ledger ----------------------------------------------------------------------
+
+# One ledger for every nightly, whatever its --state-dir: ~/.cache/ravel/spot-spend.tsv, changed
+# only under an exclusive flock on <ledger>.lock. Lines: date, id, status, machine, minutes, dollars.
+#   reserved  written before a VM is created, at the worst case (largest machine, whole duration):
+#             if the run dies, the worst case stays counted
+#   spent     the estimated real cost, replacing the reservation when the VM is gone
+#   leftover  the VM may still be running (its delete failed): the worst case stays counted
+SPEND_STATUSES = ("reserved", "spent", "leftover")
+_SPEND_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class LedgerError(Exception):
+    pass
+
+
+def parse_ledger(text: str) -> list[dict]:
+    """Every line of the ledger, strictly: any line that doesn't parse raises LedgerError, so a
+    damaged ledger stops VMs being created instead of counting as no spending (fail closed)."""
+    rows = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        p = line.split("\t")
+        try:
+            if len(p) != 6 or not _SPEND_DATE.match(p[0]) or p[2] not in SPEND_STATUSES or not p[1]:
+                raise ValueError
+            minutes, cost = int(p[4]), float(p[5])
+            if minutes < 0 or not cost >= 0 or cost == float("inf"):
+                raise ValueError
+        except ValueError:
+            raise LedgerError("line %d doesn't parse: %r" % (n, line[:120])) from None
+        rows.append({"date": p[0], "id": p[1], "status": p[2], "machine": p[3], "minutes": minutes, "cost": cost})
+    return rows
+
+
+def _ledger_line(r: dict) -> str:
+    return "%s\t%s\t%s\t%s\t%d\t%.2f\n" % (r["date"], r["id"], r["status"], r["machine"], r["minutes"], r["cost"])
+
+
+def _with_ledger(path: Path, fn):
+    """Run fn(rows) -> (new rows or None, result) with the ledger locked; write new rows atomically."""
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = parse_ledger(path.read_text() if path.exists() else "")
+        new_rows, result = fn(rows)
+        if new_rows is not None:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text("".join(_ledger_line(r) for r in new_rows))
+            tmp.replace(path)
+        return result
+
+
+def spend_reserve(path: Path, run_id: str, date: str, machine: str, minutes: int, worst: float,
+                  cap: float) -> float:
+    """Reserve WORST dollars for a VM today, or raise LedgerError when that would take the day's
+    spending (reservations and leftovers at their worst case) over CAP. Returns the day's spend
+    before this reservation."""
+    def fn(rows):
+        today = round(sum(r["cost"] for r in rows if r["date"] == date), 2)
+        if today + worst > cap + 1e-9:
+            raise LedgerError("an own Spot VM could cost up to $%.2f, and $%.2f went on own VMs today: "
+                              "over the daily cap of $%.2f" % (worst, today, cap))
+        return rows + [{"date": date, "id": run_id, "status": "reserved", "machine": machine,
+                        "minutes": minutes, "cost": worst}], today
+    return _with_ledger(path, fn)
+
+
+def spend_settle(path: Path, run_id: str, status: str, machine: str, minutes: int, cost: float | None) -> None:
+    """Replace RUN_ID's reservation: status spent with the real cost, or leftover keeping the
+    reserved worst case (cost None)."""
+    if status not in ("spent", "leftover"):
+        raise ValueError(status)
+
+    def fn(rows):
+        out, found = [], False
+        for r in rows:
+            if r["id"] == run_id and r["status"] == "reserved" and not found:
+                found = True
+                r = dict(r, status=status, machine=machine or r["machine"],
+                         minutes=minutes if status == "spent" else r["minutes"],
+                         cost=r["cost"] if cost is None or status == "leftover" else cost)
+            out.append(r)
+        if not found:
+            raise LedgerError("no reservation for %s" % run_id)
+        return out, None
+    _with_ledger(path, fn)
 
 
 # ---- report -------------------------------------------------------------------------------------
@@ -356,6 +612,12 @@ def render_report(f: dict) -> str:
         f.get("commit_count", 0), old["commit_date"][:10], new["commit_date"][:10], f.get("branch", "-"),
         "" if f["verdict"] == "pass" else " (not created: the run did not pass)"))
     L.append("")
+    if f.get("base_sha"):
+        L.append("Tested on Ravel `%s`%s%s. Attempt %d for this pin and base%s." % (
+            f["base_sha"][:12], " (%s's tip when the run started)" % f["main_ref"] if f.get("main_ref") else "",
+            ", on %s" % f["backend"] if f.get("backend") else "", f.get("attempt", 1),
+            ("; earlier: " + ", ".join(f["earlier"])) if f.get("earlier") else ""))
+        L.append("")
     hl = f.get("highlights") or []
     if hl:
         L.append("## Engine highlights")
@@ -381,10 +643,16 @@ def render_report(f: dict) -> str:
     L.append("- **Still failing on both**: %s" % items("still_failing"))
     L.append("- **Faster** (at least 1.5x): %s" % items("faster"))
     L.append("- **Slower** (at least 1.5x): %s" % items("slower"))
+    if f.get("retried_new_only"):
+        L.append("- **Warning: retried on the new pin only** (passed only after the one timing retry, "
+                 "first time on the current pin): %s" % ", ".join("`%s`" % x for x in f["retried_new_only"]))
+    if f.get("retried_two_nights"):
+        L.append("- **Warning: needed that retry two nights in a row; file a backlog issue**: %s"
+                 % ", ".join("`%s`" % x for x in f["retried_two_nights"]))
     sm = f.get("smoke_compare") or {}
     if f.get("smoke"):
         L.append("- **Smoke** (real sites, deep DOM, hostile pages): broke: %s; fixed: %s; faster: %s; slower: %s" % (
-            ", ".join(sm.get("regressions") or []) or "none", ", ".join(sm.get("fixed") or []) or "none",
+            ", ".join(sm.get("blocking") or []) or "none", ", ".join(sm.get("fixed") or []) or "none",
             ", ".join("%s (%ds -> %ds)" % (x["step"], x["before"], x["after"]) for x in sm.get("faster") or []) or "none",
             ", ".join("%s (%ds -> %ds)" % (x["step"], x["before"], x["after"]) for x in sm.get("slower") or []) or "none"))
     L.append("")
@@ -456,13 +724,21 @@ def assemble(run: Path) -> dict:
     """Collect what scripts/ladybird-nightly.sh left in its run directory into one facts dict,
     with the verdict. Files (all optional but meta.env):
       meta.env           date, branch, old_rev, old_date, new_rev, new_date, commit_count,
-                         baseline_label, up_to_date=1, tests_skipped=1, smoke_skipped=1
+                         baseline_label, up_to_date=1, skipped=<tests,baseline,smoke,sites>,
+                         base_sha, main_ref (set when the base was its tip), main_ref_name,
+                         off_main=1, backend, attempt, earlier, smoke_base_fresh=1
       infra.txt          why the run could not go on (machine/network)
+      already_regressed.txt  this pin already regressed on this base (no --rerun)
+      main_moved.txt     main moved during the run (what was tested is not main's tip any more)
       patch_stop.txt     why the patch queue stopped the run
+      patch_headers.txt  queue patches with an incomplete header, one per line
       build.tsv          attr, rc, seconds, store path
       test_rc.txt        exit code of cloud-test.sh on the new pin
+      smoke_rc.txt       exit code of scripts/ladybird-smoke.sh on the new pin
       tests-new.md, tests-base.md, smoke-new.md, smoke-base.md   results tables
-      queue.tsv          name, state, test (pass/fail/none), decision, why, upstream
+      retries-before.tsv date<TAB>step of earlier runs' retried-on-the-new-pin-only steps
+      queue-check.tsv    name, state, detail: the queue check before the build
+      queue.tsv          name, state, test (pass/fail/error/none), decision, why, upstream
       upstream.log       git log --format='%H%x09%cs%x09%s' old..new
       highlights.txt     engine highlights, one per line
       notes.txt          notes for the report, one per line
@@ -475,6 +751,11 @@ def assemble(run: Path) -> dict:
         "new": {"rev": m.get("new_rev", ""), "commit_date": m.get("new_date", "")},
         "commit_count": int(m.get("commit_count") or 0),
         "baseline_label": m.get("baseline_label", ""),
+        "base_sha": m.get("base_sha", ""),
+        "main_ref": m.get("main_ref", ""),
+        "backend": m.get("backend", ""),
+        "attempt": int(m.get("attempt") or 1),
+        "earlier": [e for e in m.get("earlier", "").split(";") if e],
         "notes": [n for n in _read(run / "notes.txt").splitlines() if n.strip()],
         "highlights": [h.strip().lstrip("-* ").strip() for h in _read(run / "highlights.txt").splitlines() if h.strip()],
     }
@@ -483,8 +764,21 @@ def assemble(run: Path) -> dict:
         facts["up_to_date"] = True
     if _read(run / "infra.txt").strip():
         facts["infra"] = _read(run / "infra.txt").strip()
+    if m.get("off_main") == "1":
+        facts["off_main"] = "tested on Ravel %s, which is not the tip of %s, so there is nothing to merge" % (
+            m.get("base_sha", "")[:12] or "?", m.get("main_ref_name", "main"))
+    if _read(run / "main_moved.txt").strip():
+        facts["main_moved"] = _read(run / "main_moved.txt").strip()
+    if _read(run / "already_regressed.txt").strip():
+        facts["already_regressed"] = _read(run / "already_regressed.txt").strip()
     if _read(run / "patch_stop.txt").strip():
         facts["patch_stop"] = _read(run / "patch_stop.txt").strip()
+    headers = [h for h in _read(run / "patch_headers.txt").splitlines() if h.strip()]
+    if headers:
+        facts["patch_header_problems"] = headers
+    skipped = [x for x in m.get("skipped", "").split(",") if x]
+    if skipped:
+        facts["skipped"] = skipped
     build = []
     for line in _read(run / "build.tsv").splitlines():
         p = line.split("\t")
@@ -497,29 +791,35 @@ def assemble(run: Path) -> dict:
         facts["build_step"] = "the cloud build of .#%s" % (bad[0]["attr"] if bad else build[-1]["attr"])
     if _read(run / "test_rc.txt").strip():
         facts["test_rc"] = int(_read(run / "test_rc.txt").strip())
-    if m.get("tests_skipped") == "1":
-        facts["tests_skipped"] = True
     new_t = parse_table(_read(run / "tests-new.md"))
-    base_t = parse_table(_read(run / "tests-base.md")) if (run / "tests-base.md").exists() else None
+    base_t = parse_table(_read(run / "tests-base.md")) or None
+    facts["tests_rows"] = len(new_t)
+    facts["tests_failing"] = sum(1 for v in new_t.values() if _failing(v["status"]))
+    facts["baseline_rows"] = len(base_t or {})
     if new_t:
         f["tests_new"] = new_t
         f["compare"] = compare(base_t, new_t)
+        f["retried_new_only"] = retried_new_only(base_t, new_t)
+        f["retried_two_nights"] = retried_last_night(_read(run / "retries-before.tsv"), f["date"],
+                                                     f["retried_new_only"])
         facts["regressions"] = f["compare"]["regressions"]
         facts["new_failures_no_baseline"] = f["compare"]["new_failures_no_baseline"]
         facts["test_build_failed"] = any(k.startswith("nix build") and v["status"] == "FAIL" for k, v in new_t.items())
     if base_t:
         f["tests_base"] = base_t
+    if _read(run / "smoke_rc.txt").strip():
+        facts["smoke_rc"] = int(_read(run / "smoke_rc.txt").strip())
     smoke_new = parse_table(_read(run / "smoke-new.md"))
-    smoke_base = parse_table(_read(run / "smoke-base.md")) if (run / "smoke-base.md").exists() else None
+    smoke_base = parse_table(_read(run / "smoke-base.md")) or None
+    facts["smoke_rows"] = len(smoke_new)
     if smoke_new:
         f["smoke"] = smoke_new
         f["smoke_compare"] = compare(smoke_base, smoke_new, min_secs=5)
-        # Real sites can fail for reasons of their own: smoke failures only block the bump when
-        # the same case passed on the current pin in this run.
-        facts["smoke_regressions"] = f["smoke_compare"]["regressions"] if smoke_base else []
+        facts["smoke_regressions"] = smoke_regressions(smoke_base, smoke_new, m.get("smoke_base_fresh") == "1")
+        f["smoke_compare"]["blocking"] = facts["smoke_regressions"]
     if smoke_base:
         f["smoke_base"] = smoke_base
-    patches, failed_kept = [], []
+    patches, failed_kept, unresolved = [], [], []
     for line in _read(run / "queue.tsv").splitlines():
         p = (line.split("\t") + [""] * 6)[:6]
         if not p[0]:
@@ -527,10 +827,21 @@ def assemble(run: Path) -> dict:
         t = {"pass": True, "fail": False}.get(p[2])
         patches.append({"name": p[0], "state": p[1], "test_without": None if p[1] == "applies" else t,
                         "test": p[2], "decision": p[3], "why": p[4], "upstream": p[5]})
-        if p[1] == "applies" and p[2] == "fail":
+        if p[1] == "applies" and p[2] in ("fail", "error"):
             failed_kept.append(p[0])
+        if p[1] != "applies" and p[3] not in ("drop", "stop"):
+            unresolved.append("%s (%s)" % (p[0], p[3] or "no decision"))
+    # Every patch the queue check left out of the build must have a decision, even if the step
+    # that decides never ran.
+    decided = {p["name"] for p in patches}
+    for line in _read(run / "queue-check.tsv").splitlines():
+        p = (line.split("\t") + ["", ""])[:2]
+        if p[0] and p[1] != "applies" and p[0] not in decided:
+            unresolved.append("%s (%s, never tested)" % (p[0], p[1]))
     f["patches"] = patches
     facts["patch_tests_failed"] = failed_kept
+    if unresolved:
+        facts["patch_unresolved"] = unresolved
     log = _read(run / "upstream.log")
     if log:
         f["areas"] = group_areas(parse_log(log))
@@ -555,15 +866,42 @@ def main(argv: list[str]) -> int:
     s = sub.add_parser("areas"); s.add_argument("log")
     s = sub.add_parser("compare"); s.add_argument("base"); s.add_argument("new")
     s = sub.add_parser("table"); s.add_argument("file")
+    s = sub.add_parser("table-check"); s.add_argument("file"); s.add_argument("--rc", type=int)
     s = sub.add_parser("report"); s.add_argument("facts"); s.add_argument("--md", required=True)
     s.add_argument("--json", required=True); s.add_argument("--fragment")
     s = sub.add_parser("assemble"); s.add_argument("run_dir"); s.add_argument("--out", required=True)
     s = sub.add_parser("cache-files"); s.add_argument("source")
+    s = sub.add_parser("spend-reserve"); s.add_argument("ledger"); s.add_argument("--id", required=True)
+    s.add_argument("--date", required=True); s.add_argument("--machine", required=True)
+    s.add_argument("--minutes", type=int, required=True); s.add_argument("--worst", type=float, required=True)
+    s.add_argument("--cap", type=float, required=True)
+    s = sub.add_parser("spend-settle"); s.add_argument("ledger"); s.add_argument("--id", required=True)
+    s.add_argument("--status", choices=["spent", "leftover"], required=True); s.add_argument("--machine", default="")
+    s.add_argument("--minutes", type=int, default=0); s.add_argument("--cost", type=float)
     a = ap.parse_args(argv)
 
     if a.cmd == "cache-files":
         files = {p.name: p.read_text(errors="replace") for p in sorted(Path(a.source, "Meta", "CMake").glob("*.cmake"))}
         print(json.dumps(cache_files(files)))
+        return 0
+
+    if a.cmd in ("spend-reserve", "spend-settle"):
+        try:
+            if a.cmd == "spend-reserve":
+                today = spend_reserve(Path(a.ledger), a.id, a.date, a.machine, a.minutes, a.worst, a.cap)
+                print("%.2f" % today)
+            else:
+                spend_settle(Path(a.ledger), a.id, a.status, a.machine, a.minutes, a.cost)
+        except LedgerError as e:
+            print(str(e))
+            return 1
+        return 0
+
+    if a.cmd == "table-check":
+        problem = table_problem(Path(a.file).read_text(errors="replace") if Path(a.file).exists() else "", a.rc)
+        if problem:
+            print(problem)
+            return 1
         return 0
 
     if a.cmd == "assemble":
