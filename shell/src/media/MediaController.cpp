@@ -12,10 +12,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 
 namespace Ravel {
 
 namespace {
+
+// RAV-55 finding 8: poll intervals and how long a tab stays polled after its media last
+// played, changed audio state, or was controlled from the mini player, MPRIS or PiP. After
+// that a paused tab gets no probes (no renderer wakeups, no shell timer) until the engine
+// reports audio again, the user controls it, or the tab is activated.
+constexpr int kPlayingPollIntervalMs = 500;
+constexpr int kSettlingPollIntervalMs = 1500;
+constexpr qint64 kRecentMediaPollWindowMs = 10000;
 
 QString build_media_filter_helpers_js()
 {
@@ -651,8 +660,10 @@ QString build_pip_css_script(bool enable)
 MediaController::MediaController(QObject* parent)
     : QObject(parent)
 {
+    m_clock.start();
+    m_debugPoll = qEnvironmentVariableIntValue("RAVEL_DEBUG_MEDIA_POLL") > 0;
     m_pollTimer.setSingleShot(false);
-    m_pollTimer.setInterval(500);
+    m_pollTimer.setInterval(kPlayingPollIntervalMs);
     connect(&m_pollTimer, &QTimer::timeout, this, &MediaController::onPollTimerTick);
     m_pipCssRestoreFallbackTimer.setSingleShot(true);
     m_pipCssRestoreFallbackTimer.setInterval(300);
@@ -768,6 +779,11 @@ void MediaController::connectTabManagerSignals()
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabUnloaded, this, &MediaController::handleTabUnloaded));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabWebViewAttached, this, &MediaController::attachToWebView));
     m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::dataChanged, this, &MediaController::handleTabDataChanged));
+    // A tab that freezes leaves the poll at once; one that thaws while playing rejoins it.
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabLifecycleStateChanged, this, [this](int tabId, QString const&) {
+        if (m_tabStates.contains(tabId))
+            updatePollTimer();
+    }));
 }
 
 void MediaController::attachToWebView(int tabId, RavelWebViewItem* view)
@@ -832,6 +848,7 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
         st.isPlaying = true;
         st.isMuted = muted;
         st.lastActiveStamp = ++m_monotonicStamp;
+        keepPolling(st);
         m_dismissed = false;
         recomputePrimaryMedia();
         if (!st.injectedForTesting) {
@@ -843,6 +860,8 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
         updatePollTimer();
     } else if (m_tabStates.contains(tabId)) {
         m_tabStates[tabId].isAudible = false;
+        // Poll a little longer so the mini player sees the pause (or the next track) settle.
+        keepPolling(m_tabStates[tabId]);
         if (!m_tabStates[tabId].injectedForTesting)
             probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/false);
         recomputePrimaryMedia();
@@ -884,6 +903,7 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
                 st.isAudible = true;
                 st.isPlaying = true;
                 st.lastActiveStamp = ++m_monotonicStamp;
+                keepPolling(st);
                 m_dismissed = false;
                 if (!st.injectedForTesting) {
                     m_pollTimer.stop();
@@ -898,6 +918,8 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
             changed = true;
         } else if (m_tabStates.contains(tab->id)) {
             auto& st = m_tabStates[tab->id];
+            if (st.isAudible)
+                keepPolling(st);
             st.isAudible = false;
             st.isMuted = tab->isMuted;
             if (st.isMuted) {
@@ -955,6 +977,13 @@ void MediaController::handleActiveTabChanged()
 
     if (oldId == newId)
         return;
+
+    // Coming back to a tab with media: poll it for a while, so play/pause done in the page
+    // itself (muted, or before the engine reports audio) shows in the mini player.
+    if (newId >= 0 && m_tabStates.contains(newId)) {
+        keepPolling(newId);
+        updatePollTimer();
+    }
 
     // Cancel any earlier deferred Auto-PiP probe (especially if the user switched BACK to it!).
     cancelPendingAutoPip();
@@ -1052,27 +1081,81 @@ void MediaController::removeTabState(int tabId)
     }
 }
 
+qint64 MediaController::nowMs() const
+{
+    return m_clock.elapsed() + m_clockOffsetForTesting;
+}
+
+void MediaController::keepPolling(TabMediaState& st)
+{
+    st.pollUntilMs = std::max(st.pollUntilMs, nowMs() + kRecentMediaPollWindowMs);
+}
+
+void MediaController::keepPolling(int tabId)
+{
+    auto it = m_tabStates.find(tabId);
+    if (it != m_tabStates.end())
+        keepPolling(it.value());
+}
+
+bool MediaController::isPollable(int tabId, TabMediaState const& st, qint64 now, bool* playingOut) const
+{
+    if (playingOut)
+        *playingOut = false;
+    if (st.injectedForTesting || !m_tabManager)
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded)
+        return false;
+    // Never wake a frozen renderer (RAV-7/RAV-48): it thaws on activation, which re-arms the poll.
+    if (tab->lifecycleState == LifecycleState::Frozen || tab->lifecycleState == LifecycleState::Discarded)
+        return false;
+    if (!m_pollTreatsTabsAsLiveForTesting && (!tab->webView || !tab->webView->hasLivePageView()))
+        return false;
+    if (st.isPlaying || st.isAudible) {
+        if (playingOut)
+            *playingOut = true;
+        return true;
+    }
+    // PiP shows the position and play state; keep it current even while paused.
+    if (m_pipActive && m_pipTabId == tabId)
+        return true;
+    // Paused: only for a short while after it last played, changed state or was controlled.
+    return st.pollUntilMs > now;
+}
+
+QVector<int> MediaController::pollTargetsForTesting() const
+{
+    QVector<int> out;
+    qint64 const now = nowMs();
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        if (isPollable(it.key(), it.value(), now))
+            out.append(it.key());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 void MediaController::updatePollTimer()
 {
-    bool anyLiveProbeable = false;
+    bool anyPollable = false;
     bool anyPlaying = false;
+    qint64 const now = nowMs();
     for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
-        if (it.value().injectedForTesting)
+        bool playing = false;
+        if (!isPollable(it.key(), it.value(), now, &playing))
             continue;
-        auto const* tab = m_tabManager ? m_tabManager->tabById(it.key()) : nullptr;
-        if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
-            continue;
-        anyLiveProbeable = true;
-        if (it.value().isPlaying || it.value().isAudible)
+        anyPollable = true;
+        if (playing)
             anyPlaying = true;
     }
 
-    if (!anyLiveProbeable) {
+    if (!anyPollable) {
         m_pollTimer.stop();
         return;
     }
 
-    int const desiredInterval = anyPlaying ? 500 : 1500;
+    int const desiredInterval = anyPlaying ? kPlayingPollIntervalMs : kSettlingPollIntervalMs;
     if (m_pollTimer.interval() != desiredInterval)
         m_pollTimer.setInterval(desiredInterval);
     if (!m_pollTimer.isActive())
@@ -1087,17 +1170,24 @@ void MediaController::onPollTimerTick()
     }
 
     QVector<int> toProbe;
+    qint64 const now = nowMs();
     for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
-        if (it.value().injectedForTesting || it.value().probeInFlight)
+        if (it.value().probeInFlight)
             continue;
-        auto const* tab = m_tabManager->tabById(it.key());
-        if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
+        if (!isPollable(it.key(), it.value(), now))
             continue;
         toProbe.append(it.key());
     }
 
-    for (int tid : toProbe)
+    for (int tid : toProbe) {
+        ++m_pollProbeCount;
+        if (m_debugPoll)
+            std::cerr << "ravel-shell: media poll probe tab=" << tid << '\n';
         probeTab(tid, false);
+    }
+
+    // Stops the timer once every paused tab's window has run out.
+    updatePollTimer();
 }
 
 void MediaController::probeTabNow(int tabId)
@@ -1276,6 +1366,8 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         && !tabMuted
         && it->volume > 0.01;
 
+    if (it->isPlaying)
+        keepPolling(*it);
     if (it->isPlaying && !wasPlaying) {
         it->lastActiveStamp = ++m_monotonicStamp;
         m_dismissed = false;
@@ -1634,6 +1726,7 @@ void MediaController::togglePlayPauseOnTab(int tabId)
     bool const currentlyPlaying = st.isPlaying || st.isAudible;
     bool const nextPlaying = !currentlyPlaying;
     st.isPlaying = nextPlaying;
+    keepPolling(st);
     if (!nextPlaying) {
         st.isAudible = false;
         st.hadAudibleVideo = false;
@@ -1657,6 +1750,7 @@ void MediaController::playOnTab(int tabId)
     auto& st = m_tabStates[tabId];
     st.isPlaying = true;
     st.lastActiveStamp = ++m_monotonicStamp;
+    keepPolling(st);
     m_dismissed = false;
     executeMediaCommandOnTab(
         tabId,
@@ -1675,6 +1769,7 @@ void MediaController::pauseOnTab(int tabId)
     st.isPlaying = false;
     st.isAudible = false;
     st.hadAudibleVideo = false;
+    keepPolling(st);
     executeMediaCommandOnTab(
         tabId,
         QStringLiteral("const el = __ravelPickMedia(); if (el) el.pause();"));
@@ -1710,6 +1805,7 @@ void MediaController::seekToOnTab(int tabId, double positionSec)
     if (st.durationSec > 0.0)
         target = std::min(target, st.durationSec);
     st.positionSec = target;
+    keepPolling(st);
     executeMediaCommandOnTab(
         tabId,
         QStringLiteral("const el = __ravelPickMedia(); if (el && Number.isFinite(%1)) { el.currentTime = %1; }")
@@ -1719,6 +1815,7 @@ void MediaController::seekToOnTab(int tabId, double positionSec)
         emit seeked(target);
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
+    updatePollTimer();
 }
 
 void MediaController::setMutedOnTab(int tabId, bool muted)
@@ -1727,6 +1824,7 @@ void MediaController::setMutedOnTab(int tabId, bool muted)
         return;
     auto& st = m_tabStates[tabId];
     st.isMuted = muted;
+    keepPolling(st);
     if (muted) {
         st.autoPipEligible = false;
         cancelPendingAutoPip(tabId);
@@ -1746,6 +1844,7 @@ void MediaController::setMutedOnTab(int tabId, bool muted)
     recomputePrimaryMedia();
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
+    updatePollTimer();
 }
 
 void MediaController::togglePlayPause()
@@ -1773,6 +1872,7 @@ void MediaController::stop()
     st.isAudible = false;
     st.hadAudibleVideo = false;
     st.positionSec = 0.0;
+    keepPolling(st);
     executeMediaCommandOnTab(
         tid,
         QStringLiteral("const el = __ravelPickMedia(); if (el) { el.pause(); try { el.currentTime = 0; } catch (_) {} }"));
@@ -1828,9 +1928,11 @@ void MediaController::setVolume(double vol)
         m_mediaTabId,
         QStringLiteral("const el = __ravelPickMedia(); if (el) { el.volume = %1; if (%1 > 0 && el.muted) el.muted = false; }")
             .arg(clamped, 0, 'f', 3));
+    keepPolling(st);
     recomputePrimaryMedia();
     if (m_pipActive && m_pipTabId == m_mediaTabId)
         emit pipStateChanged();
+    updatePollTimer();
 }
 
 void MediaController::previousTrack()
@@ -1848,6 +1950,8 @@ void MediaController::previousTrack()
                 if (el && Number.isFinite(el.currentTime)) el.currentTime = 0;
             }
         )RAVEL_JS"));
+    keepPolling(m_mediaTabId);
+    updatePollTimer();
 }
 
 void MediaController::nextTrack()
@@ -1860,6 +1964,8 @@ void MediaController::nextTrack()
             const nextBtn = document.querySelector('.ytp-next-button, [data-testid="control-button-skip-forward"], button[aria-label*="Next" i]');
             if (nextBtn && !nextBtn.disabled) nextBtn.click();
         )RAVEL_JS"));
+    keepPolling(m_mediaTabId);
+    updatePollTimer();
 }
 
 void MediaController::focusMediaTab()
@@ -1954,6 +2060,7 @@ bool MediaController::enterPip(int tabId)
 
     applyPipVideoCss(targetTabId, true);
     emit pipStateChanged();
+    updatePollTimer();
     return true;
 }
 
@@ -1996,6 +2103,10 @@ void MediaController::exitPip(bool focusSourceTab)
         }
     }
     emit pipStateChanged();
+    // The PiP tab was polled because PiP was open; let it settle, then park it if paused.
+    if (prevTabId >= 0)
+        keepPolling(prevTabId);
+    updatePollTimer();
 
     if (focusSourceTab && prevTabId >= 0 && m_tabManager) {
         m_tabManager->activateTab(prevTabId);
