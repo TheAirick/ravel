@@ -26,7 +26,7 @@
 #    ravel-launchers=1 is left (exit 4 if something is), and writes <out>/report.md with one row
 #    per launcher x distro, plus what the VM cost.
 # Exit status: 0 all PASS or SKIP; 1 a check failed; 2 bad arguments; 3 over --max-usd;
-# 4 a VM of this run is still there after cleanup; 69/70 setup errors.
+# 4 a VM of this run is still there after cleanup; 5 the Spot VM was preempted; 69/70 setup errors.
 # Configuration: RAVEL_LAUNCHERS_PROJECT / RAVEL_LAUNCHERS_ZONE (default: the cloud builder's, see
 # scripts/lib/cloud-vm.sh).
 set -uo pipefail
@@ -211,6 +211,10 @@ while :; do
     seen=$n
   fi
   VSSH "test -f /srv/rav60/drive.rc" 2>/dev/null && break
+  if ! VSSH true 2>/dev/null && ! G compute instances describe "$NAME" --zone="$ZONE" --format='value(name)' >/dev/null 2>&1; then
+    echo "launchers: the Spot VM was preempted (Compute Engine took it back); run again" >&2
+    return 5
+  fi
   [ $(( $(date +%s) - CREATED )) -gt $(( HOURS * 3600 - 300 )) ] && { echo "launchers: out of VM time" >&2; break; }
 done
 wait "$DRIVE_PID" 2>/dev/null
@@ -222,7 +226,8 @@ if [ "$HOLD" -gt 0 ] 2>/dev/null; then
   printf 'IP=%s\nKEY=%s\nSSH="ssh -i %s -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ravel@%s"\n' \
     "$IP" "$TMP/id" "$TMP/id" "$IP" > "$OUT/hold.env"
   echo "launchers: holding the VM for $HOLD min (see $OUT/hold.env)" >&2
-  sleep $(( HOLD * 60 ))
+  # In the background, so Ctrl-C / TERM clean up at once instead of after the sleep.
+  sleep $(( HOLD * 60 )) & wait $!
 fi
 
 # ---- 4. report ------------------------------------------------------------------------------------
