@@ -22,6 +22,12 @@
 #   --state-dir DIR        work, runs and baselines (default: ~/.cache/ravel/ladybird-nightly)
 #   --keep-worktree        keep the scratch checkout of the run
 #   --dry-run              resolve, update the pin and check the patch queue; build nothing
+#   --own-vm               build and run both cloud tests on a throwaway GCP Spot VM of its own
+#                          (scripts/lib/spot-vm.sh) instead of the shared cloud builder: no lock, no
+#                          queue; ephemeral SSH key, deleted when the run ends or at --vm-duration
+#   --vm-machine TYPE      machine type for --own-vm (default t2d-standard-16)
+#   --vm-duration D        hard limit for --own-vm, GCP --max-run-duration (default 135m)
+#   --vm-disk GB           boot disk for --own-vm (default 120)
 #
 #   --check-patches        only classify pins/ladybird-patches against the source tree --source,
 #                          run the regression tests of patches that don't apply (against --ravel /
@@ -35,7 +41,9 @@
 # and here, under ~/.cache/ravel/gc-roots/ladybird-nightly-<date>-*) -> patch regression tests ->
 # scripts/cloud-test.sh --worktree (and the same on --base for the baseline, with --copy-back) ->
 # scripts/ladybird-smoke.sh on both builds -> report. Every cloud step waits for
-# ~/.cache/ravel/cloud-build.lock.
+# ~/.cache/ravel/cloud-build.lock; with --own-vm the same builds (nix build on the VM) and both
+# cloud tests (scripts/cloud-test.sh --host --key --no-lock) run on the run's own VM instead, and the
+# report gives its minutes and an estimated cost.
 #
 # Output: docs/investigations/ladybird-nightly/<date>.md and .json and
 # changes/unreleased/ladybird-<date>.md (kind: engine), committed on ladybird-nightly/<date> only
@@ -59,6 +67,7 @@ ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 local REV="" DATE="" BASE=HEAD HIGHLIGHTS="" BASELINE_TABLE="" NO_BASELINE=0 SKIP_TESTS=0 SKIP_SMOKE=0
 local NO_SITES=0 CHAOS_DIR="" STATE="$HOME/.cache/ravel/ladybird-nightly" KEEP_WT=0 DRY_RUN=0
 local CHECK_ONLY=0 SOURCE="" PATCH_DIR="" RAVEL_ARG="" ENGINE_ARG="" APPLY_DROPS=0
+OWN_VM=0 VM_MACHINE=t2d-standard-16 VM_DURATION=135m VM_DISK=120
 while [ $# -gt 0 ]; do
   case "$1" in
     --rev) REV=${2:-}; shift 2 ;;
@@ -74,13 +83,17 @@ while [ $# -gt 0 ]; do
     --state-dir) STATE=${2:-}; shift 2 ;;
     --keep-worktree) KEEP_WT=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --own-vm) OWN_VM=1; shift ;;
+    --vm-machine) VM_MACHINE=${2:-}; shift 2 ;;
+    --vm-duration) VM_DURATION=${2:-}; shift 2 ;;
+    --vm-disk) VM_DISK=${2:-}; shift 2 ;;
     --check-patches) CHECK_ONLY=1; shift ;;
     --source) SOURCE=$(readlink -f "${2:-}"); shift 2 ;;
     --patch-dir) PATCH_DIR=$(readlink -f "${2:-}"); shift 2 ;;
     --ravel) RAVEL_ARG=${2:-}; shift 2 ;;
     --engine) ENGINE_ARG=${2:-}; shift 2 ;;
     --apply-drops) APPLY_DROPS=1; shift ;;
-    -h|--help) sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "ladybird-nightly: unknown argument: $1 (see --help)" >&2; return 2 ;;
   esac
 done
@@ -190,12 +203,24 @@ fi
 local GCROOTS="$HOME/.cache/ravel/gc-roots" attr out rc start RAVEL_NEW="" ENGINE_NEW=""
 mkdir -p "$GCROOTS"
 : > "$RUN/build.tsv"
+local TEST_HOST=()
+if [ "$OWN_VM" = 1 ]; then
+  own_vm_up || { finish; return $?; }
+  TEST_HOST=(--host "$SPOT_HOST" --key "$SPOT_KEY" --no-lock)
+fi
 for attr in ladybird-engine ravel ravel-tests; do
-  log "cloud build .#$attr (waits for the shared lock)"
   start=$SECONDS
-  # pipefail: the status is cloud-build.sh's when it fails.
-  out=$("$ROOT/scripts/cloud-build.sh" "$WT" "$attr" 2>"$RUN/build-$attr.log" 8>&- | tail -n1)
-  rc=$?
+  if [ "$OWN_VM" = 1 ]; then
+    log "build .#$attr on the run's own VM"
+    out=$(vm_build "$attr" "$RUN/build-$attr.log")
+    rc=$?
+    [ "$rc" = 0 ] && [ -n "$out" ] && [ "$attr" != ravel-tests ] && { vm_copy_back "$out" || rc=70; }
+  else
+    log "cloud build .#$attr (waits for the shared lock)"
+    # pipefail: the status is cloud-build.sh's when it fails.
+    out=$("$ROOT/scripts/cloud-build.sh" "$WT" "$attr" 2>"$RUN/build-$attr.log" 8>&- | tail -n1)
+    rc=$?
+  fi
   [ "$rc" = 0 ] && [ -z "$out" ] && rc=1
   printf '%s\t%s\t%s\t%s\n' "$attr" "$rc" $((SECONDS - start)) "$out" >> "$RUN/build.tsv"
   if [ "$rc" != 0 ]; then
@@ -234,7 +259,8 @@ if [ "$SKIP_TESTS" = 1 ]; then
   note "The cloud test was skipped (--skip-tests)."
 else
   log "full cloud test of the new pin"
-  (cd "$WT" && "$WT/scripts/cloud-test.sh" --worktree --out "$RUN/tests-new.md") > "$RUN/cloud-test-new.log" 2>&1 8>&-
+  (cd "$WT" && "$WT/scripts/cloud-test.sh" --worktree "${TEST_HOST[@]}" --out "$RUN/tests-new.md") \
+    > "$RUN/cloud-test-new.log" 2>&1 8>&-
   echo $? > "$RUN/test_rc.txt"
   local cached="$STATE/baselines/${META_old_rev:0:12}-${BASE_SHA:0:12}.md"
   if [ -n "$BASELINE_TABLE" ]; then
@@ -248,7 +274,11 @@ else
     META_baseline_label="the current pin (${META_old_rev:0:12}) on Ravel ${BASE_SHA:0:12}, from an earlier run"
   else
     log "full cloud test of the current pin (baseline)"
-    (cd "$WT" && "$WT/scripts/cloud-test.sh" --rev "$BASE_SHA" --copy-back --out "$RUN/tests-base.md") \
+    if [ -n "${VM_SEED_PID:-}" ]; then
+      wait "$VM_SEED_PID" || note "Seeding the VM with the current pin's builds failed (see vm-seed.log)."
+      VM_SEED_PID=""
+    fi
+    (cd "$WT" && "$WT/scripts/cloud-test.sh" --rev "$BASE_SHA" "${TEST_HOST[@]}" --copy-back --out "$RUN/tests-base.md") \
       > "$RUN/cloud-test-base.log" 2>&1 8>&-
     local brc=$?
     # shellcheck disable=SC2034 # META_* are read by finish() as ${!name}
@@ -261,6 +291,9 @@ else
     fi
   fi
 fi
+
+# The smoke runs here, so the VM can go now.
+[ "$OWN_VM" = 1 ] && own_vm_down
 
 # ---- 7. smoke -----------------------------------------------------------------------------------
 if [ "$SKIP_SMOKE" = 0 ]; then
@@ -293,6 +326,7 @@ return $?
 # finish: assemble the facts, write the report (and on pass the commit), print the verdict.
 finish() {
   local k facts="$RUN/facts.json" verdict code reason report_md report_json frag
+  [ "${OWN_VM:-0}" = 1 ] && own_vm_down
   {
     for k in date branch old_rev old_date new_rev new_date commit_count baseline_label up_to_date tests_skipped; do
       local v="META_$k"
@@ -340,6 +374,93 @@ finish() {
   echo "ladybird-nightly: $reason" >&2
   echo "ladybird-nightly: verdict=$verdict exit=$code branch=$branch_out report=$report_out"
   return "$code"
+}
+
+# ---- --own-vm ----------------------------------------------------------------------------------
+# own_vm_up: create and provision the VM, send the scratch checkout, and seed the current pin's
+# builds from the local store (in the background, while the new engine compiles), so the baseline
+# cloud test doesn't compile the old engine again. Deleted by own_vm_down (finish, or the EXIT trap).
+own_vm_up() {
+  # shellcheck source=scripts/lib/spot-vm.sh
+  . "$ROOT/scripts/lib/spot-vm.sh"
+  spot_vm_init || { echo "no GCP project or gcloud for --own-vm" > "$RUN/infra.txt"; return 12; }
+  trap 'own_vm_down' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  log "creating the run's own Spot VM ($VM_MACHINE, at most $VM_DURATION)"
+  spot_vm_up ravel-nightly "$VM_MACHINE" "$VM_DURATION" "$VM_DISK" 2>"$RUN/vm.log" \
+    || { cat "$RUN/vm.log" >&2; echo "the Spot VM could not be created (see $RUN/vm.log)" > "$RUN/infra.txt"; return 12; }
+  note "Ran on its own Spot VM: $VM_MACHINE in $SPOT_ZONE (max $VM_DURATION, deleted at the end)."
+  log "provisioning the VM (Nix, D-Bus user session, zram)"
+  spot_vm_provision >>"$RUN/vm.log" 2>&1 \
+    || { echo "provisioning the Spot VM failed (see $RUN/vm.log)" > "$RUN/infra.txt"; return 12; }
+  VMSSH=(ssh "${SPOT_SSH[@]}" "$SPOT_HOST")
+  "${VMSSH[@]}" 'rm -rf nightly && mkdir -p nightly/src' || { echo "the Spot VM stopped answering" > "$RUN/infra.txt"; return 12; }
+  # The same files scripts/cloud-test.sh --worktree sends, so its builds are the ones made here.
+  git -C "$WT" ls-files -z -co --exclude-standard | tar -C "$WT" --null -T - -cf - | "${VMSSH[@]}" 'tar -C nightly/src -xf -' \
+    || { echo "sending the checkout to the Spot VM failed" > "$RUN/infra.txt"; return 12; }
+  local seeds=() p
+  local a
+  for a in ladybird-engine ladybird-sdk ravel ravel-tests; do
+    p=$(nix eval --raw "git+file://$ROOT?rev=$BASE_SHA#$a.outPath" 2>/dev/null)
+    [ -n "$p" ] && [ -e "$p" ] && seeds+=("$p")
+  done
+  if [ "${#seeds[@]}" -gt 0 ]; then
+    log "seeding the VM with the current pin's builds (${#seeds[@]} closures, in the background)"
+    spot_copy_to "${seeds[@]}" >"$RUN/vm-seed.log" 2>&1 &
+    VM_SEED_PID=$!
+  else
+    note "The current pin's Ravel was not in the local store; the baseline cloud test compiled it on the VM."
+  fi
+  return 0
+}
+
+# vm_build ATTR LOG: nix build on the VM, detached there so a dropped SSH connection doesn't stop it;
+# prints the out path. 1 if the build failed, 70 if the VM couldn't be reached.
+vm_build() {
+  local attr=$1 logf=$2 r="" misses=0
+  # shellcheck disable=SC2016 # expanded on the VM
+  "${VMSSH[@]}" "cd nightly/src && rm -f ../$attr.rc && setsid nohup bash -c 'nix build .#$attr --no-link --print-out-paths -L > ../$attr.out 2> ../$attr.log; echo \$? > ../$attr.rc' >/dev/null 2>&1 < /dev/null &" \
+    || return 70
+  while [ -z "$r" ]; do
+    sleep 30
+    if ! r=$("${VMSSH[@]}" "cat nightly/$attr.rc 2>/dev/null || true"); then
+      misses=$((misses + 1)); r=""
+      [ "$misses" -lt 10 ] || return 70
+    fi
+  done
+  "${VMSSH[@]}" "cat nightly/$attr.log" > "$logf" 2>/dev/null
+  [ "$r" = 0 ] || return 1
+  "${VMSSH[@]}" "tail -n1 nightly/$attr.out"
+}
+
+vm_copy_back() {
+  NIX_SSHOPTS="${SPOT_SSH[*]}" nix copy --no-check-sigs --from "ssh-ng://$SPOT_HOST?ssh-key=$SPOT_KEY" "$@" \
+    >>"$RUN/vm-copy.log" 2>&1
+}
+
+# own_vm_down: delete the VM (once), check for leftovers, and note its minutes and estimated cost.
+own_vm_down() {
+  [ -n "${SPOT_CREATED:-}" ] || { [ -n "${SPOT_KEYDIR:-}" ] && spot_vm_down; return 0; }
+  [ -n "${VM_SEED_PID:-}" ] && kill "$VM_SEED_PID" 2>/dev/null
+  spot_vm_down 2>>"$RUN/vm.log"
+  local cost
+  cost=$(python3 - "$VM_MACHINE" "$SPOT_MINUTES" "$VM_DISK" <<'PY'
+import sys
+# GCP list Spot prices, us-west1, December 2026 (per vCPU-hour, per GiB-hour); balanced PD per GB-month.
+rates = {"t2d": (0.0165, 0.002212), "n2d": (0.01452, 0.001946)}
+shapes = {"standard": 4, "highcpu": 1, "highmem": 8}
+machine, minutes, disk = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+family, shape, cpus = machine.split("-")
+cpu, ram = rates.get(family, rates["t2d"])
+per_hour = int(cpus) * cpu + int(cpus) * shapes.get(shape, 4) * ram + disk * 0.10 / 730
+print(f"{per_hour * minutes / 60:.2f} (at about {per_hour:.2f} $/h)")
+PY
+  )
+  note "The VM ran $SPOT_MINUTES minutes; estimated cost \$$cost, from list Spot prices."
+  [ -n "${SPOT_LEFTOVERS:-}" ] && note "WARNING: instances labelled ravel-nightly=1 were still there after the run: $SPOT_LEFTOVERS"
+  log "VM deleted after $SPOT_MINUTES minutes (about \$$cost)"
+  return 0
 }
 
 cleanup_worktree() {
