@@ -1747,6 +1747,7 @@ void checkPeekPress(Ctx& ctx)
             .arg(dragging).arg(upDuringDrag).arg(dragEnded).arg(reordered).arg(i6).arg(i2).arg(upAfterDrop).arg(tabs->activeTabId() == t[5]));
     tabs->reorderTabRelative(t[5], t[4], true); // put t6 back after t5
     settleFrames(ctx, 30);
+    frames(40); // lay the rows out again (and let them finish moving) before aiming at one
 
     // A plain click: opens on the press, and the card goes on the release.
     QQuickItem* row4 = ctx.rowFor(t[3]);

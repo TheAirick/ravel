@@ -81,7 +81,12 @@ Item {
         }
     }
 
-    // Space switch or model reset: the next active row is a fresh start, not a move.
+    // Returns the list's active TabRow, or null (set by SidebarList).
+    property var activeRowFinder: null
+
+    // Space switch or model reset: the next active row is a fresh start, not a move. The active
+    // row may already have reported itself (the model reset can come before the Space change), so
+    // look it up again once things settle rather than wait for a report that won't come.
     function reset() {
         glideAnim.stop()
         fadeAnim.stop()
@@ -90,6 +95,15 @@ Item {
         pill.targetKey = ""
         pill.opacity = 0.0
         pill._snapNext = true
+        Qt.callLater(pill._rescan)
+    }
+
+    function _rescan() {
+        if (pill._alive !== true || pill.target || !pill.activeRowFinder)
+            return
+        var row = pill.activeRowFinder()
+        if (row && row.isActive === true && row.activeRowChanged !== undefined)
+            pill.rowActive(row, row.rowKey, false)
     }
 
     // Freezes the pill where it is on screen and lets go of its row.

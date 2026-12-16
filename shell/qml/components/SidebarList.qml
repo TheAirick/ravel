@@ -1390,6 +1390,9 @@ Item {
             z: -4
             x: 0
             width: listView.width
+            activeRowFinder: (function() {
+                return sidebarList.tabManager ? sidebarList.rowItemForTab(sidebarList.tabManager.activeTabId) : null
+            })
         }
 
         // Crisp 2px horizontal reorder / cross-Space insertion line (RAV-47 §4.6)
