@@ -339,6 +339,7 @@ foreach(_comp
     TileStackFavicons.qml
     TileSurface.qml
     ToastBanner.qml
+    ToastSpring.qml
     TopUtilityRow.qml
     UrlPill.qml
     VimHintOverlay.qml
@@ -439,6 +440,10 @@ qt_add_executable(ravel-shell
     src/engine/WaylandPageSurface.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
+    src/motion/FixedStepAnimationDriver.h
+    src/motion/FixedStepAnimationDriver.cpp
+    src/motion/MotionHarness.h
+    src/motion/MotionHarness.cpp
 )
 
 qt_add_qml_module(ravel-shell
@@ -663,6 +668,7 @@ qt_add_qml_module(ravel-shell
         qml/components/TileStackFavicons.qml
         qml/components/TileSurface.qml
         qml/components/ToastBanner.qml
+        qml/components/ToastSpring.qml
         qml/components/TopUtilityRow.qml
         qml/components/UrlPill.qml
         qml/components/VimHintOverlay.qml

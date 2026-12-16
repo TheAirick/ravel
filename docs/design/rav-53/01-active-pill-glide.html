@@ -1,0 +1,62 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 01 · Active tab pill glides</title>
+<link rel="stylesheet" href="lib/frame.css">
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials,
+  list: [
+    { key: "f1", kind: "folder", title: "Linux Stack" },
+    { key: "f2", kind: "folder", title: "Reading" },
+    { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel },
+    { key: "t2", title: "Ravel Documentation", fav: D.docs },
+    { key: "t3", title: "Ladybird Release Notes", fav: D.ladybird },
+    { key: "t4", title: "Wayland Protocols", fav: D.wayland },
+    { key: "t5", title: "Linux cgroup v2", fav: D.cgroup },
+    { key: "t6", title: "NixOS Manual · Flakes", fav: D.nix },
+    { key: "nt", kind: "newtab" },
+  ],
+});
+const ORDER = ["f1", "f2", "div", "t1", "t2", "t3", "t4", "t5", "t6", "nt"];
+const PAGE = { t1: "ravel", t2: "ravel", t3: "ladybird", t4: "wayland", t5: "cgroup", t6: "nix" };
+const GLIDE = 165;                     // Motion.pillGlide (Ardia GLIDE_MS)
+const curve = RM.ease.emil;            // Motion.emilEaseOut
+// Clicks: [time, row]. The loop starts on t1.
+const CLICKS = [[520, "t4"], [1350, "t2"], [2150, "t6"], [2950, "t1"]];
+const SPEC = {
+  num: "01", title: "Active tab pill glides", period: 3700,
+  lines: [
+    "<b>What moves:</b> one shared pill, y and height",
+    "<b>Duration:</b> 165 ms · <b>curve:</b> emilEaseOut [0.22, 1, 0.36, 1]",
+    "<b>Today:</b> the pill jumps (per-row fill, no motion)",
+  ],
+  reduced: "pill moves at once, no fade",
+};
+let lastPage = null;
+RF.run(F, SPEC, (t) => {
+  const tops = RF.layout(F, ORDER, {});
+  // Which tab is active, and where the pill is.
+  let from = "t1", to = "t1", t0 = -1e9;
+  for (const [ct, k] of CLICKS) if (t >= ct) { from = to; to = k; t0 = ct; }
+  const u = RM.reduced ? 1 : RM.p(t, t0, GLIDE, curve);
+  const y = RM.lerp(tops[from], tops[to], u);
+  RF.placePill(F, y, 34);
+  for (const k of ["t1", "t2", "t3", "t4", "t5", "t6"]) {
+    F.items[k].querySelector(".title").style.color = k === to ? "var(--tActive)" : "var(--tRow)";
+  }
+  // Page switches at once on the press (as Arc does).
+  if (PAGE[to] !== lastPage) { F.setPage(PAGE[to]); lastPage = PAGE[to]; }
+  // Pointer goes to each row, hover pill fades in 50 ms / out 200 ms.
+  const keys = [[0, LIST_X + 210, LIST_Y + tops.t1 + 20]].concat(CLICKS.map(([ct, k]) => [ct - 60, LIST_X + 150 + (ct % 70), LIST_Y + tops[k] + 17]));
+  const pt = RF.pointerAt(F, t, keys, 360);
+  for (const k of ORDER) {
+    const top = LIST_Y + tops[k];
+    const inside = pt.y >= top && pt.y < top + 34 && k !== to;
+    RF.hover(F, k, inside ? 1 : 0);
+  }
+  const lastClick = CLICKS.filter(([ct]) => t >= ct).pop();
+  if (lastClick) RF.click(F, t, lastClick[0], pt.x, pt.y); else RF.click(F, t, -1e9, 0, 0);
+});
+</script></body></html>

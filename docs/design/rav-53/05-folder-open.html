@@ -1,0 +1,71 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 05 · Folders open with a cascade</title>
+<link rel="stylesheet" href="lib/frame.css">
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials,
+  list: [
+    { key: "f1", kind: "folder", title: "Linux Stack" },
+    { key: "c1", kind: "child", title: "Wayland Protocols", fav: D.wayland, depth: 1 },
+    { key: "c2", kind: "child", title: "Linux cgroup v2", fav: D.cgroup, depth: 1 },
+    { key: "c3", kind: "child", title: "NixOS Manual · Flakes", fav: D.nix, depth: 1 },
+    { key: "c4", kind: "child", title: "Hyprland Wiki", fav: D.docs, depth: 1 },
+    { key: "c5", kind: "child", title: "freedesktop.org Specifications", fav: D.gh, depth: 1 },
+    { key: "f2", kind: "folder", title: "Reading" },
+    { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel },
+    { key: "t2", title: "Ladybird Release Notes", fav: D.ladybird },
+    { key: "nt", kind: "newtab" },
+  ],
+});
+const KIDS = ["c1", "c2", "c3", "c4", "c5"];
+const OPEN = ["f1", ...KIDS, "f2", "div", "t1", "t2", "nt"];
+const SHUT = ["f1", "f2", "div", "t1", "t2", "nt"];
+const OPEN_T = 600, SHUT_T = 2200;
+const MOVE = 220;        // Motion.listMove on Motion.snappyCurve (Cra .snappy 0.22)
+const STEP = 14, MAXD = 84; // Motion.staggerStep / staggerMax (= folderTile stagger)
+const SPEC = {
+  num: "05", title: "Folders open with a cascade", period: 3600,
+  lines: [
+    "<b>Open:</b> rows below slide 220 ms snappyCurve [0.2, 0.9, 0.25, 1]",
+    "<b>Children:</b> drop in from −6 px + fade, 14 ms apart (max 84 ms)",
+    "<b>Close:</b> children fade 90 ms easeIn, rows rise 220 ms · <b>Today:</b> fade only",
+  ],
+  reduced: "rows jump; children fade 120 ms together",
+};
+RF.run(F, SPEC, (t) => {
+  const open = RF.tops(F, OPEN), shut = RF.tops(F, SHUT);
+  const opening = t >= OPEN_T && t < SHUT_T, closing = t >= SHUT_T;
+  const t0 = closing ? SHUT_T : OPEN_T;
+  const mv = RM.reduced ? (t >= t0 ? 1 : 0) : RM.p(t, t0, MOVE, RM.ease.snappy);
+  const A = closing ? open : shut, B = closing ? shut : open;
+  for (const k of SHUT) {
+    const y = t < OPEN_T ? shut[k] : RM.lerp(A[k], B[k], mv);
+    RF.place(F, k, y, {});
+  }
+  KIDS.forEach((k, i) => {
+    if (t < OPEN_T) return RF.place(F, k, open[k], { o: 0 });
+    if (opening) {
+      if (RM.reduced) return RF.place(F, k, open[k], { o: RM.p(t, OPEN_T, 120) });
+      const d = Math.min(i * STEP, MAXD);
+      const u = RM.p(t, OPEN_T + d, MOVE, RM.ease.snappy);
+      return RF.place(F, k, open[k], { o: RM.p(t, OPEN_T + d, 160, RM.ease.emil), dy: -6 * (1 - u) });
+    }
+    const u = RM.p(t, SHUT_T, RM.reduced ? 120 : 90, RM.reduced ? RM.ease.linear : RM.ease.easeIn);
+    RF.place(F, k, open[k] + (RM.reduced ? 0 : (B.f2 - A.f2) * mv * 0.5), { o: 1 - u, dy: RM.reduced ? 0 : -4 * u });
+  });
+  // Chevron turns 0 → 90° (existing Motion.base 200 ms easeInOut).
+  const cu = RM.reduced ? (t >= t0 ? 1 : 0) : RM.p(t, t0, 200, RM.ease.easeInOut);
+  const deg = t < OPEN_T ? 0 : (closing ? 90 * (1 - cu) : 90 * cu);
+  F.items.f1._chev.style.transform = `rotate(${deg}deg)`;
+  // Active tab pill rides with its row.
+  const py = t < OPEN_T ? shut.t1 : RM.lerp(A.t1, B.t1, mv);
+  RF.placePill(F, py, 34);
+  const fy = LIST_Y + shut.f1 + 17;
+  const p = RF.pointerAt(F, t, [[0, 230, 360], [OPEN_T - 40, LIST_X + 70, fy], [SHUT_T - 40, LIST_X + 74, fy + 1]], 420);
+  RF.hover(F, "f1", p.y > LIST_Y && p.y < LIST_Y + 34 && p.x < 300 ? 1 : 0);
+  RF.click(F, t, t >= SHUT_T ? SHUT_T : (t >= OPEN_T ? OPEN_T : -1e9), p.x, p.y);
+});
+</script></body></html>

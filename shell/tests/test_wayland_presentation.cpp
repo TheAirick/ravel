@@ -979,6 +979,7 @@ void test_hover_overlay_and_qml_policy()
                  "TileStackFavicons",
                  "TileSurface",
                  "ToastBanner",
+                 "ToastSpring",
                  "TopUtilityRow",
                  "UrlPill",
                  "VimHintOverlay",
@@ -2216,7 +2217,14 @@ void test_hover_overlay_and_qml_policy()
 
                             // Pin from peek -> docked smoothly without landing flicker (Bug #2 + in-place pin-from-peek regression)
                             QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
-                            wait_until([&]() { return std::abs(sidebarContainer->x() - 6.0) < 1.0; }, 1500);
+                            // RAV-53: the hover sidebar springs out and swings a few px past 6 before it
+                            // settles, so pin from the settled card (the [0, 6] check is about the pin).
+                            wait_until([&]() {
+                                auto* ch = root->property("chromeHost").value<QObject*>();
+                                return std::abs(sidebarContainer->x() - 6.0) < 0.5
+                                    && !(ch && ch->property("peekAnimating").toBool());
+                            },
+                                1500);
                             bool peekOpacityRebounded = false;
                             qreal minPeekOpacitySeen = 1.0;
                             bool peekHiddenWhileOpaque = false;
