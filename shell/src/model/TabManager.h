@@ -740,6 +740,8 @@ signals:
     void tabsMovedToWorkspace(QString const& workspaceId, QVariantList const& tabIds, QString const& title, bool crossedBoundary);
     void workspaceMoveUndoChanged();
     void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
+    // RAV-54: Clear Sandbox replaced the private session; PrivateSessionKeeper drops the old one.
+    void privateSessionReset();
 
 private:
     struct CreateTabOptions {

@@ -1102,6 +1102,9 @@ add a test).
 - After review: choosing the already-checked **Use default** for Pinned or Essentials, or
   Today, is a no-op. If the config still holds the old `exempt_pinned` or `discard_after` keys, they
   are migrated with their meaning kept, so pinned tabs stay at Freeze.
+  Known nit, left as is: a hand-written kind table with only `unload_after` (no `sleep`) already
+  shows "Use default" checked, so clicking it is a no-op and the stray `unload_after` stays in the
+  file. It has no effect without `sleep = "unload"`.
 - After review: every Performance page and hover card asks the memory sampler for its own viewer
   name, so closing one Settings window (or Peek) doesn't stop the sampling another one still shows.
 - Known gap, not from this step: the popover menus (`PopoverCard`) have no arrow-key navigation

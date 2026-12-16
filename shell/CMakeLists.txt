@@ -425,6 +425,8 @@ qt_add_executable(ravel-shell
     src/engine/HoverOverlayRenderer.h
     src/engine/HoverOverlayRenderer.cpp
     src/engine/PageExtractScripts.h
+    src/engine/PrivateSessionKeeper.h
+    src/engine/PrivateSessionKeeper.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
     src/engine/RoundedWebViewNode.h
