@@ -940,6 +940,13 @@ void CgroupFreezer::adoptProcess(pid_t pid)
     trackPid(pid);
     if (!m_pidTabs.contains(pid))
         m_pidTabs.insert(pid, {}); // tracked; hosts no page yet
+    // Into a ready scope right now, before reconcile() does anything else: on a slow machine its
+    // other passes take long enough for a starting renderer to touch 15-20 MB meanwhile.
+    if (m_earlyPlacement && m_pidOwner.value(pid, -1) < 0 && !m_helperOwner.contains(pid)) {
+        int const ready = takeReadyScope();
+        if (ready >= 0)
+            requestPlacement(ready, { pid });
+    }
     reconcile();
 }
 
@@ -952,6 +959,11 @@ void CgroupFreezer::adoptHelperProcess(pid_t helper, pid_t ownerRenderer)
     trackPid(helper);
     m_helperOwner.insert(helper, ownerRenderer);
     m_pidTabs.insert(helper, m_pidTabs.value(ownerRenderer));
+    // Straight into its renderer's scope when that exists (see adoptProcess).
+    int const rendererScope = m_pidOwner.value(ownerRenderer, -1);
+    auto rec = m_scopes.constFind(rendererScope);
+    if (m_pidOwner.value(helper, -1) < 0 && rec != m_scopes.constEnd() && rec->created && !rec->dir.isEmpty() && directPlacementActive())
+        requestPlacement(rendererScope, { helper });
     reconcile();
 }
 
