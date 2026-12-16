@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/changelog.py. Run: python3 scripts/test_changelog.py"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import json
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import changelog  # noqa: E402
+
+GOOD_HEADER = "## 0.1.0-nightly.20261215 · December 15, 2026 · Ladybird engine of December 12, 2026"
+
+
+def fragment_text(kind="new", headline="Tabs sleep in levels now.",
+                  detail="Idle tabs doze, then freeze, then unload."):
+    return f"---\nkind: {kind}\n---\n{headline}\n\n{detail}\n"
+
+
+class RepoCase(unittest.TestCase):
+    """A throwaway repo root with Cargo.toml, a Ladybird pin and a CHANGELOG."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.unreleased = self.root / "changes" / "unreleased"
+        self.unreleased.mkdir(parents=True)
+        (self.unreleased / ".gitkeep").write_text("")
+        (self.root / "pins").mkdir()
+        (self.root / "pins" / "ladybird.json").write_text(json.dumps(
+            {"version": "0-unstable-2026-12-12", "commit_date": "2026-12-12T08:24:04Z"}))
+        (self.root / "Cargo.toml").write_text(textwrap.dedent("""\
+            [workspace]
+            members = ["crates/a"]
+
+            [workspace.package]
+            version = "0.1.0"
+            edition = "2021"
+
+            [workspace.dependencies]
+            serde = { version = "1.0" }
+            """))
+        self.changelog = self.root / "CHANGELOG.md"
+        self.changelog.write_text(changelog.CHANGELOG_INTRO + "\n" + GOOD_HEADER + textwrap.dedent("""
+
+            ### New
+
+            - **Reader Mode is here.** Press Ctrl+Alt+R for a clean view of an article.
+            """))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def add(self, name, text):
+        path = self.unreleased / name
+        path.write_text(text)
+        return path
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = changelog.main([*argv, "--root", str(self.root)])
+        return code, out.getvalue(), err.getvalue()
+
+
+class ParseFragmentTests(RepoCase):
+    def test_good_fragment(self):
+        frag = changelog.parse_fragment(self.add("RAV-48-sleep-levels.md", fragment_text()))
+        self.assertEqual(frag.kind, "new")
+        self.assertEqual(frag.number, 48)
+        self.assertEqual(frag.headline, "Tabs sleep in levels now.")
+        self.assertEqual(frag.detail, "Idle tabs doze, then freeze, then unload.")
+        self.assertEqual(frag.render(),
+                         "- **Tabs sleep in levels now.** Idle tabs doze, then freeze, then unload.")
+
+    def test_detail_paragraphs_are_joined(self):
+        path = self.add("RAV-1-x.md", "---\nkind: fixed\n---\nIt works.\n\nFirst line\nwraps here.\n")
+        self.assertEqual(changelog.parse_fragment(path).detail, "First line wraps here.")
+
+    def test_quoted_kind_and_crlf(self):
+        path = self.add("RAV-2-x.md", '---\r\nkind: "smaller"\r\n---\r\nIt works.\r\n\r\nYes it does.\r\n')
+        self.assertEqual(changelog.parse_fragment(path).kind, "smaller")
+
+    def assertProblem(self, name, text, needle):
+        with self.assertRaises(changelog.FragmentError) as ctx:
+            changelog.parse_fragment(self.add(name, text))
+        self.assertIn(needle, str(ctx.exception))
+
+    def test_bad_kind(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(kind="feature"), "use one of: new, fixed, smaller")
+
+    def test_missing_kind(self):
+        self.assertProblem("RAV-3-x.md", "---\n---\nHi there.\n\nMore words.\n", "kind is missing")
+
+    def test_unknown_key(self):
+        self.assertProblem("RAV-3-x.md", "---\nkind: new\nthanks: Erik\n---\nHi.\n\nMore.\n",
+                           "unknown front-matter key 'thanks'")
+
+    def test_no_front_matter(self):
+        self.assertProblem("RAV-3-x.md", "Hi there.\n\nMore words.\n", "front-matter")
+
+    def test_unclosed_front_matter(self):
+        self.assertProblem("RAV-3-x.md", "---\nkind: new\nHi there.\n", "not closed")
+
+    def test_bad_file_name(self):
+        self.assertProblem("sleep.md", fragment_text(), "RAV-<number>-<lowercase-slug>.md")
+        self.assertProblem("RAV-9-Sleep_Levels.md", fragment_text(), "RAV-<number>")
+
+    def test_missing_detail(self):
+        self.assertProblem("RAV-3-x.md", "---\nkind: new\n---\nOnly a headline.\n", "detail")
+
+    def test_long_headline(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(headline="Word " * 30 + "end."),
+                           "keep it to 100")
+
+    def test_two_sentence_headline(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(headline="One thing. Another thing."),
+                           "one sentence")
+
+    def test_headline_needs_full_stop(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(headline="No stop here"), "full stop")
+
+    def test_too_many_detail_sentences(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(detail="One. Two. Three."), "3 sentences")
+
+    def test_long_detail(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(detail="word " * 80 + "end."), "keep it to 320")
+
+    def test_lists_rejected(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(detail="- one.\n- two."), "no headings or lists")
+
+    def test_bold_in_headline_rejected(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(headline="It is **fast**."), "don't use *")
+
+
+class PlainWordsTests(unittest.TestCase):
+    def flagged(self, text):
+        return changelog.text_problems(text)
+
+    def test_plain_text_passes(self):
+        for text in [
+            "Ravel starts about 0.1 seconds faster.",
+            "Open Settings → Performance and pick Ctrl+Shift+T to reopen tabs.",
+            "Works on 24/7 machines and/or laptops with 120fps screens.",
+            "Copy the address with Ctrl+Shift+C; sites like ravelbrowser.com load fine.",
+            "A deadbeef build of 1234567 tabs, added and faced.",
+        ]:
+            self.assertEqual(self.flagged(text), [], text)
+
+    def test_paths_and_files(self):
+        for text, what in [
+            ("Edit ~/.config/ravel/rules.toml today.", "file path"),
+            ("See /etc/ravel for more.", "file path"),
+            ("Changed shell/qml/Main.qml a bit.", "file path"),
+            ("The config.toml file reloads.", "file name"),
+            ("Fixed TabManager.cpp crash.", "file name"),
+            ("Socket lives in $XDG_RUNTIME_DIR now.", "environment variable"),
+            ("Open `ravel status` for details.", "backticks"),
+            ("Open ravel://settings to see it.", "link"),
+            ("See https://example.com for more.", "link"),
+            ("This closes RAV-12 for good.", "issue key"),
+            ("Reverted a2609bc after review.", "commit hash"),
+            ("Pinned to 518646bc0c1478e015cda0a8218e570f20b9a789 upstream.", "commit hash"),
+            ("Every commit is reviewed.", "commits"),
+        ]:
+            problems = self.flagged(text)
+            self.assertTrue(any(what in p for p in problems), f"{text!r} -> {problems}")
+
+
+class ChangelogCheckTests(unittest.TestCase):
+    def test_good(self):
+        text = changelog.CHANGELOG_INTRO + "\n" + GOOD_HEADER + "\n\n### Fixed\n\n- **It works.** Really it does.\n"
+        self.assertEqual(changelog.check_changelog(text), [])
+
+    def test_bad_header(self):
+        problems = changelog.check_changelog("## 0.1.0 — Dec 15\n")
+        self.assertTrue(any("header must read" in p for p in problems))
+
+    def test_duplicate_and_order(self):
+        older = "## 0.1.0-nightly.20261214 · December 14, 2026 · Ladybird engine of December 12, 2026"
+        problems = changelog.check_changelog("\n".join([older, GOOD_HEADER, GOOD_HEADER]))
+        self.assertTrue(any("newer than the build above" in p for p in problems))
+        self.assertTrue(any("appears twice" in p for p in problems))
+
+    def test_bad_group_and_entry(self):
+        text = GOOD_HEADER + "\n\n### Features\n\n- plain bullet without bold\n- **Has a path.** See /etc/x now.\n"
+        problems = changelog.check_changelog(text)
+        self.assertTrue(any("New, Fixed or Smaller" in p for p in problems))
+        self.assertTrue(any("'- **Headline.** Detail.'" in p for p in problems))
+        self.assertTrue(any("file path" in p for p in problems))
+
+    def test_bad_date(self):
+        text = "## 1.0.0 · February 30, 2026 · Ladybird engine of February 1, 2026\n"
+        self.assertTrue(any("not a real date" in p for p in changelog.check_changelog(text)))
+
+
+class CheckCommandTests(RepoCase):
+    def test_ok_with_no_fragments(self):
+        code, out, _ = self.run_main("--check")
+        self.assertEqual(code, 0)
+        self.assertIn("0 unreleased fragments", out)
+
+    def test_reports_every_bad_fragment(self):
+        self.add("RAV-1-good.md", fragment_text())
+        self.add("RAV-2-bad.md", fragment_text(kind="nope"))
+        self.add("RAV-3-bad.md", fragment_text(detail="Fixed in a2609bc."))
+        (self.unreleased / "README.md").write_text("# Not a fragment\n")
+        code, _, err = self.run_main("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("RAV-2-bad.md", err)
+        self.assertIn("RAV-3-bad.md", err)
+        self.assertNotIn("RAV-1-good.md", err)
+        self.assertNotIn("README.md", err)
+
+    def test_missing_changelog(self):
+        self.changelog.unlink()
+        code, _, err = self.run_main("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("CHANGELOG.md is missing", err)
+
+
+class ReleaseTests(RepoCase):
+    def test_release_merges_sorts_and_deletes(self):
+        self.add("RAV-56-crash-card.md", fragment_text("new", "A crashed page shows a card.", "Click Reload."))
+        self.add("RAV-9-second-launch.md", fragment_text("fixed", "One window per profile.", "No second copy."))
+        self.add("RAV-48-honest.md", fragment_text("smaller", "Memory numbers are honest.", "Shared parts count once."))
+        self.add("RAV-12-sleep.md", fragment_text())
+        code, out, err = self.run_main("--release", "0.1.0-nightly.20261216", "--date", "2026-12-16")
+        self.assertEqual(code, 0, err)
+        self.assertIn("4 entries", out)
+        text = self.changelog.read_text()
+        self.assertTrue(text.startswith(changelog.CHANGELOG_INTRO))
+        header = ("## 0.1.0-nightly.20261216 · December 16, 2026 · "
+                  "Ladybird engine of December 12, 2026")
+        self.assertIn(header, text)
+        self.assertLess(text.index(header), text.index(GOOD_HEADER))
+        section = text[text.index(header):text.index(GOOD_HEADER)]
+        self.assertEqual(section, header + textwrap.dedent("""
+
+            ### New
+
+            - **Tabs sleep in levels now.** Idle tabs doze, then freeze, then unload.
+            - **A crashed page shows a card.** Click Reload.
+
+            ### Fixed
+
+            - **One window per profile.** No second copy.
+
+            ### Smaller
+
+            - **Memory numbers are honest.** Shared parts count once.
+
+            """))
+        self.assertEqual([p.name for p in self.unreleased.iterdir()], [".gitkeep"])
+        self.assertEqual(changelog.check_changelog(text), [])
+
+    def test_nightly_version_and_engine_override(self):
+        self.add("RAV-1-x.md", fragment_text())
+        code, out, err = self.run_main("--release", "nightly", "--date", "2026-12-17",
+                                       "--engine-date", "2026-12-16", "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("## 0.1.0-nightly.20261217 · December 17, 2026 · "
+                                       "Ladybird engine of December 16, 2026\n"))
+        self.assertTrue((self.unreleased / "RAV-1-x.md").exists(), "dry run must not delete")
+        self.assertNotIn("20261217", self.changelog.read_text())
+
+    def test_refuses_without_fragments(self):
+        code, _, err = self.run_main("--release", "0.2.0")
+        self.assertEqual(code, 1)
+        self.assertIn("nothing to release", err)
+
+    def test_refuses_bad_fragments_and_keeps_them(self):
+        self.add("RAV-1-good.md", fragment_text())
+        self.add("RAV-2-bad.md", fragment_text(kind="nope"))
+        before = self.changelog.read_text()
+        code, _, err = self.run_main("--release", "0.2.0")
+        self.assertEqual(code, 1)
+        self.assertIn("RAV-2-bad.md", err)
+        self.assertEqual(self.changelog.read_text(), before)
+        self.assertTrue((self.unreleased / "RAV-1-good.md").exists())
+
+    def test_refuses_existing_version(self):
+        self.add("RAV-1-x.md", fragment_text())
+        code, _, err = self.run_main("--release", "0.1.0-nightly.20261215")
+        self.assertEqual(code, 1)
+        self.assertIn("already has", err)
+
+    def test_refuses_bad_version(self):
+        self.add("RAV-1-x.md", fragment_text())
+        code, _, err = self.run_main("--release", "next week")
+        self.assertEqual(code, 2)
+        self.assertIn("not a version number", err)
+
+    def test_creates_changelog_when_missing(self):
+        self.changelog.unlink()
+        self.add("RAV-1-x.md", fragment_text())
+        code, _, err = self.run_main("--release", "0.1.0", "--date", "2026-12-16")
+        self.assertEqual(code, 0, err)
+        text = self.changelog.read_text()
+        self.assertTrue(text.startswith(changelog.CHANGELOG_INTRO))
+        self.assertEqual(changelog.check_changelog(text), [])
+
+    def test_engine_date_falls_back_to_version(self):
+        (self.root / "pins" / "ladybird.json").write_text(json.dumps({"version": "0-unstable-2026-12-20"}))
+        self.assertEqual(changelog.engine_date_from_pin(self.root / "pins" / "ladybird.json"),
+                         dt.date(2026, 12, 20))
+
+    def test_workspace_version(self):
+        self.assertEqual(changelog.workspace_version(self.root / "Cargo.toml"), "0.1.0")
+
+
+class RealRepoTests(unittest.TestCase):
+    """The checked-in CHANGELOG.md and fragments pass --check."""
+
+    def test_repo_passes_check(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = changelog.main(["--check"])
+        self.assertEqual(code, 0, err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
