@@ -218,15 +218,21 @@ DiscardSnapshot DiscardSnapshot::fromCapturedJson(QString const& rawJson, QStrin
     return snap;
 }
 
-double DiscardSnapshot::primaryMediaSeconds() const
+int DiscardSnapshot::primaryMediaIndex() const
 {
     for (QString const& tag : { QStringLiteral("video"), QStringLiteral("audio") }) {
-        for (auto const& m : media) {
-            if (m.tag == tag && m.currentTime >= kMinResumeSeconds)
-                return m.currentTime;
+        for (int i = 0; i < media.size(); ++i) {
+            if (media[i].tag == tag && media[i].currentTime >= kMinResumeSeconds)
+                return i;
         }
     }
-    return -1.0;
+    return -1;
+}
+
+double DiscardSnapshot::primaryMediaSeconds() const
+{
+    int const i = primaryMediaIndex();
+    return i >= 0 ? media[i].currentTime : -1.0;
 }
 
 bool DiscardSnapshot::hasResumePoint() const
@@ -481,9 +487,14 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
     payload.insert(QStringLiteral("fields"), arr);
 
     QJsonArray mediaArr;
-    for (auto const& m : snapshot.media) {
+    int const playIndex = snapshot.resumePlayback ? snapshot.primaryMediaIndex() : -1;
+    int playSlot = -1;
+    for (int i = 0; i < snapshot.media.size(); ++i) {
+        auto const& m = snapshot.media[i];
         if (m.currentTime < kMinResumeSeconds)
             continue;
+        if (i == playIndex)
+            playSlot = mediaArr.size();
         QJsonObject mo;
         mo.insert(QStringLiteral("tag"), m.tag);
         mo.insert(QStringLiteral("index"), m.index);
@@ -495,6 +506,12 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
         mediaArr.append(mo);
     }
     payload.insert(QStringLiteral("media"), mediaArr);
+    if (snapshot.resumePlayback) {
+        QJsonObject play;
+        play.insert(QStringLiteral("seq"), static_cast<double>(snapshot.resumePlaybackSeq));
+        play.insert(QStringLiteral("slot"), playSlot);
+        payload.insert(QStringLiteral("play"), play);
+    }
 
     QString const jsonLiteral = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
     return withSensitivePattern(QStringLiteral(
@@ -578,7 +595,13 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                // Media: back to where it was, paused. Elements a player script adds later are
                // picked up for 20 s. A page that starts playing on its own is paused again for
                // 15 s, unless the user pressed a key or clicked.
+               // RAV-30: when Play woke the tab (snap.play), the primary element plays from its
+               // saved time instead, and window.__ravelPlayResult says whether the page let it (and where it started).
                "    const media = snap.media || [];"
+               "    const playReq = (snap.play && typeof snap.play === 'object') ? snap.play : null;"
+               "    const playSlot = playReq && typeof playReq.slot === 'number' ? playReq.slot : -1;"
+               "    const report = (state, t) => { try { window.__ravelPlayResult = { seq: playReq ? playReq.seq : 0, state: state, at: typeof t === 'number' ? t : null }; } catch (_) {} };"
+               "    if (playReq) report(playSlot >= 0 ? 'pending' : 'no-media');"
                "    if (media.length > 0) {"
                "      const isBlobLike = (s) => !s || /^(blob|mediastream|data):/i.test(s);"
                "      const srcOf = (el) => {"
@@ -597,13 +620,24 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "        const s = srcOf(cand);"
                "        return (!m.src || isBlobLike(m.src) || isBlobLike(s) || s === m.src) ? cand : null;"
                "      };"
-               "      const apply = (el, m) => {"
+               "      const apply = (el, m, wantPlay) => {"
                "        const until = performance.now() + 15000;"
+               "        let playStarted = false;"
                "        el.addEventListener('play', () => {"
+               "          if (wantPlay) return;"
                "          if (!userActed && performance.now() < until) { try { el.pause(); } catch (_) {} }"
                "        });"
+               "        const startPlay = () => {"
+               "          if (!wantPlay || playStarted) return;"
+               "          playStarted = true;"
+               "          let p = null;"
+               "          try { p = el.play(); } catch (e) { report('error'); return; }"
+               "          if (p && typeof p.then === 'function')"
+               "            p.then(() => report('playing', Number(el.currentTime)), (e) => report(e && e.name === 'NotAllowedError' ? 'refused' : 'error'));"
+               "          else report('playing', Number(el.currentTime));"
+               "        };"
                "        const seek = () => {"
-               "          try { el.pause(); } catch (_) {}"
+               "          if (!wantPlay) { try { el.pause(); } catch (_) {} }"
                "          try { el.playbackRate = m.rate || 1; } catch (_) {}"
                "          try { if (typeof m.volume === 'number') el.volume = m.volume; } catch (_) {}"
                "          try { el.muted = Boolean(m.muted); } catch (_) {}"
@@ -611,6 +645,7 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "          const dur = Number(el.duration);"
                "          if (isFinite(dur) && dur > 0) target = Math.min(target, Math.max(0, dur - 0.25));"
                "          if (Math.abs((Number(el.currentTime) || 0) - target) > 0.5) { try { el.currentTime = target; } catch (_) {} }"
+               "          if (wantPlay && el.readyState >= 1) startPlay();"
                "        };"
                "        seek();"
                "        if (el.readyState < 1) el.addEventListener('loadedmetadata', seek, { once: true });"
@@ -627,14 +662,18 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "          if (!el) continue;"
                "          used.add(el);"
                "          done.add(i);"
-               "          apply(el, media[i]);"
+               "          apply(el, media[i], i === playSlot);"
                "        }"
                "        return done.size === media.length;"
                "      };"
                "      if (!tryAll()) {"
                "        const started = performance.now();"
                "        const timer = setInterval(() => {"
-               "          if (tryAll() || performance.now() - started > 20000) clearInterval(timer);"
+               "          if (tryAll()) { clearInterval(timer); return; }"
+               "          if (performance.now() - started > 20000) {"
+               "            clearInterval(timer);"
+               "            if (playSlot >= 0 && !done.has(playSlot)) report('no-media');"
+               "          }"
                "        }, 100);"
                "      }"
                "    }"

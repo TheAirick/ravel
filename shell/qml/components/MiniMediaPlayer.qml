@@ -26,6 +26,9 @@ Item {
     readonly property real durationSec: hasController ? Math.max(0, Number(mediaController.durationSec)) : 0
     readonly property real positionSec: hasController ? Math.max(0, Number(mediaController.positionSec)) : 0
     readonly property real volumeLevel: hasController ? Math.max(0, Math.min(1, Number(mediaController.volume))) : 1.0
+    // RAV-30: "" | "asleep" (Play wakes the tab where it is) | "waking" | "tap-to-resume"
+    readonly property string resumeState: hasController ? String(mediaController.resumeState) : ""
+    readonly property string resumeHint: hasController ? String(mediaController.resumeHint) : ""
     readonly property bool hasOpenOverlay: autoPipPopup.visible
 
     readonly property int compactHeight: 40
@@ -273,7 +276,9 @@ Item {
                                 width: parent.width
                                 height: visible ? 14 : 0
                                 visible: playerRoot.expanded
-                                text: playerRoot.hasController ? playerRoot.mediaController.artist : ""
+                                text: playerRoot.resumeState === "tap-to-resume"
+                                    ? qsTr("Tap to resume")
+                                    : (playerRoot.hasController ? playerRoot.mediaController.artist : "")
                                 color: Theme.textSecondary
                                 fontPixelSize: 11
                                 fontWeight: Theme.fontWeightRegular
@@ -338,6 +343,10 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !playerRoot.isLiveStream
                         text: {
+                            if (playerRoot.resumeState === "tap-to-resume")
+                                return qsTr("Tap to resume")
+                            if (playerRoot.resumeState === "waking")
+                                return qsTr("Waking…")
                             if (playerRoot.durationSec > 0)
                                 return "-" + playerRoot.formatTime(Math.max(0, playerRoot.durationSec - playerRoot.effectivePositionSec))
                             if (!playerRoot.isPlaying)
@@ -670,6 +679,10 @@ Item {
                     color: playPauseMouse.pressed
                         ? Theme.fillStrong
                         : (playPauseMouse.containsMouse ? Theme.inkA(0.16) : "transparent")
+
+                    ToolTip.visible: playPauseMouse.containsMouse && playerRoot.resumeHint !== ""
+                    ToolTip.delay: 500
+                    ToolTip.text: playerRoot.resumeHint
 
                     AnimatedMediaPlayIcon {
                         id: miniPlayerPlayIcon

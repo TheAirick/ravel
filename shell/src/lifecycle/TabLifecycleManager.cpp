@@ -267,6 +267,10 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
             [this]() {
                 enforceExemptionsNow();
             }));
+        m_managerConns.append(connect(m_mediaController, &MediaController::keepAwakeChanged, this,
+            [this]() {
+                enforceExemptionsNow();
+            }));
     }
 
     if (auto* cfg = effectiveConfig()) {
@@ -621,6 +625,10 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
     if (!tab.internalPage.isEmpty())
         return true;
     if (tab.agentActive || tab.agentBusy)
+        return true;
+    // RAV-30: Play or PiP (mini player, PiP window, MPRIS, media keys) woke this tab to play: it
+    // stays awake while it wakes and plays. Once paused again, normal rules apply.
+    if (m_mediaController && m_mediaController->keepsTabAwake(tab.id))
         return true;
 
     auto* cfg = effectiveConfig();
@@ -1565,6 +1573,8 @@ QString TabLifecycleManager::keptAwakeReason(int tabId) const
         return QStringLiteral("assistant at work");
     if (tab->isInPip || (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() == tabId))
         return QStringLiteral("Picture-in-Picture");
+    if (m_mediaController && m_mediaController->keepsTabAwake(tabId))
+        return QStringLiteral("playing");
     auto* cfg = effectiveConfig();
     bool const exemptAudio = cfg ? cfg->lifecycleExemptAudio() : true;
     if (exemptAudio && (tab->isAudible || (m_mediaController && m_mediaController->isPlaying() && m_mediaController->mediaTabId() == tabId)))
