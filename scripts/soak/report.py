@@ -42,6 +42,44 @@ def fmt(x, nd=1):
     return "–" if x is None else f"{x:.{nd}f}"
 
 
+# Two-sided 95% Student-t quantiles by degrees of freedom (1-30); 1.96 beyond.
+_T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
+         2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056,
+         2.052, 2.048, 2.045, 2.042]
+
+
+def t975(df: float) -> float:
+    d = max(1, int(df))
+    return _T975[d - 1] if d <= len(_T975) else 1.96
+
+
+def slope_ci(ts, ys):
+    """Least-squares slope per hour with a 95% interval that allows for autocorrelation.
+
+    Samples 30 s apart are far from independent (residual lag-1 autocorrelation is about 0.9 in
+    these runs), so the plain OLS interval is several times too narrow. The residuals are treated
+    as AR(1): effective sample size n_eff = n (1 - r1) / (1 + r1), the OLS standard error is scaled
+    by sqrt((n - 2) / (n_eff - 2)), and the quantile is Student-t with n_eff - 2 degrees of freedom.
+    Returns (slope, half_width, n_eff, r1), all None when there are too few points."""
+    n = len(ts)
+    if n < 10:
+        return None, None, None, None
+    mt, my = sum(ts) / n, sum(ys) / n
+    sxx = sum((t - mt) ** 2 for t in ts)
+    if not sxx:
+        return None, None, None, None
+    b = sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / sxx
+    res = [y - (my + b * (t - mt)) for t, y in zip(ts, ys)]
+    ss = sum(r * r for r in res)
+    if not ss:
+        return b * 3600, 0.0, float(n), 0.0
+    r1 = max(0.0, sum(res[i] * res[i - 1] for i in range(1, n)) / ss)
+    n_eff = max(3.0, n * (1 - r1) / (1 + r1))
+    se_ols = (ss / (n - 2) / sxx) ** 0.5
+    se = se_ols * ((n - 2) / (n_eff - 2)) ** 0.5
+    return b * 3600, t975(n_eff - 2) * se * 3600, n_eff, r1
+
+
 def slope_per_hour(ts, ys):
     """Least-squares slope, units per hour."""
     n = len(ts)
@@ -54,9 +92,17 @@ def slope_per_hour(ts, ys):
     return sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / den * 3600
 
 
+def opent(path: Path):
+    """A CSV/log of a run, plain or gzipped (the repo keeps the big tables as .gz)."""
+    if not path.exists() and path.with_name(path.name + ".gz").exists():
+        import gzip
+        return gzip.open(path.with_name(path.name + ".gz"), "rt")
+    return open(path)
+
+
 def load(out: Path):
-    samples = list(csv.DictReader(open(out / "samples.csv")))
-    tabs = list(csv.DictReader(open(out / "tabs.csv")))
+    samples = list(csv.DictReader(opent(out / "samples.csv")))
+    tabs = list(csv.DictReader(opent(out / "tabs.csv")))
     events = [json.loads(line) for line in open(out / "events.jsonl") if line.strip()]
     prof = json.loads((out / "profile.json").read_text()) if (out / "profile.json").exists() else {}
     return samples, tabs, events, prof
@@ -80,8 +126,8 @@ def other_work_windows(out: Path, t0: float):
     the cloud-test run directories for runs that predate the logger)."""
     wins = []
     act = out / "activity.csv"
-    if act.exists():
-        rows = list(csv.DictReader(open(act)))
+    if act.exists() or act.with_name("activity.csv.gz").exists():
+        rows = list(csv.DictReader(opent(act)))
         cur = None
         for r in rows:
             t = fnum(r["t"]) - t0
@@ -105,10 +151,13 @@ def other_work_windows(out: Path, t0: float):
 
 def psi_discards(out: Path, tabs):
     """PSI discards: the shell logs `memory pressure (...) unloading idle tab N` (no time stamp), so
-    each line is matched to that tab's next change to unloaded in tabs.csv."""
+    each line is matched to that tab's next change to unloaded in tabs.csv. The lines come from the
+    shell logs, or from psi-discards.txt (just those lines, kept with a run when its shell logs are
+    not). With neither, the count is unknown (None), not 0."""
     import re
     lines = []
-    for log in sorted(out.glob("shell-*.log")):
+    sources = sorted(out.glob("shell-*.log")) or sorted(out.glob("psi-discards.txt"))
+    for log in sources:
         for line in open(log, errors="replace"):
             m = re.search(r"memory pressure \((.*)\) unloading idle tab (\d+)", line)
             if m:
@@ -127,7 +176,7 @@ def psi_discards(out: Path, tabs):
         i = used[str(tid)]
         res.append((ts[i] if i < len(ts) else None, tid, info))
         used[str(tid)] += 1
-    return res, trans
+    return (res if sources else None), trans
 
 
 def inside(t, wins):
@@ -194,7 +243,7 @@ def vm_sharing_section(md, stats, out, samples, tabs, events, t_start):
                                              if e.get("renderer_back_ms") is not None], 0)
     rd = [e for e in events if e["event"] == "agent_read" and e.get("ok")]
     add("Agent read s", [(e["run_s"], e["ms"] / 1000) for e in rd], 1)
-    md.append("\n| Measure (soak phase) | With a cloud-test running | Without | n with | n without |")
+    md.append("\n| Measure (soak phase) | With a cloud-test running | Without (other builds may still run) | n with | n without |")
     md.append("| --- | ---: | ---: | ---: | ---: |")
     for r in rows:
         md.append(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} |")
@@ -203,9 +252,10 @@ def vm_sharing_section(md, stats, out, samples, tabs, events, t_start):
     unl = [t for ts in trans.values() for t in ts if t_start <= t <= t_end]
     ui = sum(1 for t in unl if inside(t, wins))
     md.append(f"\nTabs that went to unloaded in the soak phase: {len(unl)} ({ui} while a cloud-test ran). "
-              f"Memory-pressure (PSI) unloads by Ravel among them: {len(discards)}; the rest are sleep timers, "
-              "`ravel sleep-tab` or closes by the soak.")
-    for t, tid, info in discards:
+              + (f"Memory-pressure (PSI) unloads by Ravel among them: {len(discards)}; the rest are sleep timers, "
+                 "`ravel sleep-tab` or closes by the soak." if discards is not None else
+                 "Memory-pressure (PSI) unloads by Ravel: unknown here (no shell log or psi-discards.txt)."))
+    for t, tid, info in discards or []:
         md.append(f"- tab {tid} at {fmt(t and t / 60, 1)} min ({'during' if t is not None and inside(t, wins) else 'outside'} "
                   f"a cloud-test): {info}")
     # Sudden whole-browser memory changes (> 400 MB between two samples) and what lined up with them.
@@ -248,16 +298,19 @@ def vm_sharing_section(md, stats, out, samples, tabs, events, t_start):
         for t, d, i, what in jumps[:40]:
             md.append(f"| {t / 60:.1f} | {d:+.0f} | {'yes' if i else 'no'} | {what or '–'} |")
     stats["vm_sharing"] = {"windows": len(wins_soak), "covered_min": covered / 60,
-                           "rows": rows, "psi_discards": len(discards), "jumps": len(jumps),
+                           "rows": rows, "psi_discards": len(discards) if discards is not None else None, "jumps": len(jumps),
                            "jumps_in_windows": sum(1 for j in jumps if j[2]),
                            "unloads_in": ui, "unloads_out": len(unl) - ui}
     return wins, act_rows
 
 
-def shade(ax, wins, label=True):
+def shade(ax, wins, label=True, strip=False):
+    """Mark other workers' cloud-test windows: a full-height band, or a strip along the top of
+    the axes for charts whose filled areas a band would hide."""
     for k, (a, b, _) in enumerate(wins):
-        ax.axvspan(a / 60, b / 60, color="#fde68a", alpha=0.35, lw=0,
-                   label="other worker's cloud-test" if (label and k == 0) else None)
+        kw = {"ymin": 0.965, "ymax": 1.0, "color": "#d97706", "alpha": 0.8} if strip else \
+             {"color": "#fde68a", "alpha": 0.35}
+        ax.axvspan(a / 60, b / 60, lw=0, label="other worker's cloud-test" if (label and k == 0) else None, **kw)
 
 
 def main() -> int:
@@ -354,8 +407,12 @@ def main() -> int:
         settled = [s for s in soak if fnum(s["run_s"]) >= t_start + 20 * 60]
         md.append(f"Slope after settling: least-squares slope from {(t_start + 1200) / 60:.0f} min to the end "
                   f"({len(settled)} samples, {(fnum(settled[-1]['run_s']) - fnum(settled[0]['run_s'])) / 3600 if len(settled) > 1 else 0:.1f} h).\n")
-        md.append("| Measure | min | median | max | slope per hour | slope per hour after settling | settled start → end |")
-        md.append("| --- | ---: | ---: | ---: | ---: | ---: | --- |")
+        md.append("The ± is a 95% interval allowing for autocorrelation (residuals as AR(1); n_eff is the "
+                  "effective number of independent samples). A falling trend, such as tabs reaching their "
+                  "unload timers, can hide a smaller leak inside it, so the upper bound is the most growth "
+                  "the data rules out, not a leak floor.\n")
+        md.append("| Measure | min | median | max | slope per hour | slope per hour after settling (± 95%) | n_eff | 95% upper bound per hour | settled start → end |")
+        md.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
         ts = [fnum(s["run_s"]) for s in soak]
         tss = [fnum(s["run_s"]) for s in settled]
         stats["browser"] = {}
@@ -379,12 +436,18 @@ def main() -> int:
                 continue
             sl = slope_per_hour(ts[:len(v)], v) if len(v) == len(ts) else None
             vs = col(name, settled)
-            sls = slope_per_hour(tss, vs) if len(vs) == len(tss) and len(vs) > 10 else None
+            sls, ci, neff, r1 = slope_ci(tss, vs) if len(vs) == len(tss) else (None, None, None, None)
             ends = f"{statistics.median(vs[:10]):.0f} → {statistics.median(vs[-10:]):.0f}" if len(vs) > 20 else "–"
             stats["browser"][name] = {"min": min(v), "median": statistics.median(v), "max": max(v), "slope_h": sl,
-                                      "settled_slope_h": sls, "settled_first10_median": statistics.median(vs[:10]) if len(vs) > 20 else None,
+                                      "settled_slope_h": sls, "settled_ci95_h": ci, "settled_n_eff": neff,
+                                      "settled_r1": r1,
+                                      "settled_upper95_h": (sls + ci) if sls is not None and ci is not None else None,
+                                      "settled_first10_median": statistics.median(vs[:10]) if len(vs) > 20 else None,
                                       "settled_last10_median": statistics.median(vs[-10:]) if len(vs) > 20 else None}
-            md.append(f"| {label} | {min(v):.1f} | {statistics.median(v):.1f} | {max(v):.1f} | {fmt(sl, 2)} | {fmt(sls, 2)} | {ends} |")
+            pm = f"{sls:.1f} ± {ci:.1f}" if sls is not None and ci is not None else "–"
+            up = fmt(sls + ci, 1) if sls is not None and ci is not None else "–"
+            md.append(f"| {label} | {min(v):.1f} | {statistics.median(v):.1f} | {max(v):.1f} | {fmt(sl, 2)} | {pm} | "
+                      f"{fmt(neff, 0)} | {up} | {ends} |")
         gpu = col("gpu_procs")
         stats["gpu_procs_max"] = max(gpu) if gpu else 0
 
@@ -480,6 +543,12 @@ def main() -> int:
     for k in crash_kinds:
         md.append(f"| {k} | {stats['problems'][k]} |")
     md.append(f"| shell log lines that look like a crash | {len(log_lines)} |")
+    pauses = [e for e in events if e["event"] == "memory_guard_pause"]
+    waits = [e for e in events if e["event"] == "memory_guard_wait"]
+    if pauses or waits:
+        md.append(f"| memory guard: waits before opening a tab / pauses of wakes, reads and churn | "
+                  f"{len(waits)} / {len(pauses)} |")
+    stats["memory_guard"] = {"load_waits": len(waits), "soak_pauses": len(pauses)}
     if stopped:
         s = stopped[-1]
         md.append(f"\nAt the end the shell was {'running' if s['was_alive'] else 'NOT running'}; SIGTERM exit code "
@@ -533,7 +602,6 @@ def main() -> int:
              label="whole browser, swapped to zram")
     ax1.set_ylabel("MB (tabs: private memory)")
     ax1.set_title("Tab memory by sleep state over time")
-    ax1.legend(loc="upper left", fontsize=8, ncol=3)
     ax1.grid(alpha=0.3)
     ys2 = [[cnt_t[t][st] for t in times] for st in STATES]
     ax2.stackplot(xm, ys2, colors=[COLORS[s] for s in STATES], alpha=0.85)
@@ -541,10 +609,11 @@ def main() -> int:
     ax2.set_xlabel("run time (min)")
     ax2.grid(alpha=0.3)
     for ax in (ax1, ax2):
-        shade(ax, wins, label=False)
+        shade(ax, wins, label=(ax is ax1), strip=True)
         ax.axvline(t_start / 60, color="#6b7280", lw=0.8, ls=":")
         if w0 and steady:
             ax.axvspan(w0 / 60, w1 / 60, color="#d1fae5", alpha=0.4, lw=0)
+    ax1.legend(loc="upper left", fontsize=8, ncol=3)
     fig.tight_layout()
     fig.savefig(charts / "memory-by-state.png", dpi=110)
     plt.close(fig)
