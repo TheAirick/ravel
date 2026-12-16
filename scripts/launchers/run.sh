@@ -137,11 +137,13 @@ if ! BSSH "nix path-info $RAVEL $ENVP" >/dev/null 2>&1; then
   echo "launchers: building .#ravel ($SHA$DIRTY) and the nixpkgs launchers on the cloud builder (shared lock)" >&2
   RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" . ravel "$HERE/nix#launchers-env" > "$OUT/build.out" 2> "$OUT/build.log" \
     || { tail -n 30 "$OUT/build.log" >&2; echo "launchers: the build failed" >&2; return 70; }
-  BSSH "nix path-info $RAVEL $ENVP" >/dev/null 2>&1 || {
-    echo "launchers: the build made a different .#ravel than $RAVEL: the checkout changed while this" \
-      "run waited for the lock. Leave it alone during a run, then run again." >&2; return 70; }
 fi
 cloud_vm_start || return 69
+for _ in $(seq 1 30); do BSSH true 2>/dev/null && break; sleep 5; done
+if ! grep -qx "$RAVEL" "$OUT/build.out" 2>/dev/null && ! BSSH "nix path-info $RAVEL" >/dev/null 2>&1; then
+  echo "launchers: the build made a different .#ravel than $RAVEL: the checkout changed while this" \
+    "run waited for the lock. Leave it alone during a run, then run again." >&2; return 70
+fi
 BSSH "mkdir -p ravel-launchers/roots && for p in $RAVEL $ENVP; do nix-store --add-root ravel-launchers/roots/$RUN_ID-\$(basename \$p) --indirect -r \$p >/dev/null || exit 1; done" \
   || { echo "launchers: could not GC-root the builds on the builder" >&2; return 70; }
 
