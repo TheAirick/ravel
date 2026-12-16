@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -244,7 +245,8 @@ QString ShellHandoff::defaultSocketPath()
 
 bool ShellHandoff::isSafeAction(QString const& action)
 {
-    return action == QStringLiteral("peek") || action == QStringLiteral("open");
+    return action == QStringLiteral("peek") || action == QStringLiteral("open")
+        || action == QStringLiteral("raise");
 }
 
 bool ShellHandoff::validateHandoffUrl(QString const& rawUrl, QString& outNormalizedUrl, QString* outError)
@@ -386,6 +388,13 @@ bool ShellHandoff::parseRequestLine(QByteArray const& line, ParsedRequest& outRe
         rawUrl = urlVal.toString();
     }
 
+    // `raise` (a second launch with no URL, RAV-56) only brings the running window forward.
+    if (action == QStringLiteral("raise") && !rawUrl.isEmpty()) {
+        if (outError)
+            *outError = QStringLiteral("'raise' does not take a url");
+        return false;
+    }
+
     QString normalizedUrl;
     QString urlErr;
     if (!validateHandoffUrl(rawUrl, normalizedUrl, &urlErr)) {
@@ -496,6 +505,35 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     if (outError)
         *outError = replyObj.value(QStringLiteral("error")).toString(QStringLiteral("handoff rejected"));
     return SendStatus::Rejected;
+}
+
+int ShellHandoff::claimInstanceLock(QString const& socketPath, bool* outHeldByOther, QString* outError)
+{
+    if (outHeldByOther)
+        *outHeldByOther = false;
+    if (socketPath.isEmpty() || !ensure_private_socket_dir(socketPath, outError))
+        return -1;
+    QByteArray const lockPath = QFile::encodeName(QFileInfo(socketPath).dir().filePath(QStringLiteral("shell.lock")));
+    int const fd = ::open(lockPath.constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        if (outError)
+            *outError = QStringLiteral("cannot open instance lock: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+        return -1;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int const lockErr = errno;
+        ::close(fd);
+        if (lockErr == EWOULDBLOCK) {
+            if (outHeldByOther)
+                *outHeldByOther = true;
+            if (outError)
+                *outError = QStringLiteral("another ravel-shell instance is starting or running");
+        } else if (outError) {
+            *outError = QStringLiteral("cannot lock instance lock: %1").arg(QString::fromLocal8Bit(std::strerror(lockErr)));
+        }
+        return -1;
+    }
+    return fd;
 }
 
 bool ShellHandoff::startListening(QString const& socketPath, QString* outError, bool* outAlreadyRunning)

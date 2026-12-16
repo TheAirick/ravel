@@ -41,6 +41,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHoverEvent>
@@ -75,12 +76,15 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
@@ -926,6 +930,7 @@ void test_hover_overlay_and_qml_policy()
                  "MiniMediaPlayer",
                  "NewTabRow",
                  "OnboardingWizard",
+                 "PageProblemCard",
                  "PeekWindow",
                  "PipWindow",
                  "PopoverCard",
@@ -10351,6 +10356,11 @@ void test_shell_handoff_and_peek_geometry_store()
             "RAV-31: ShellHandoff rejects unknown action");
         check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("not json"), parsed, &parseErr),
             "RAV-31: ShellHandoff rejects malformed JSON");
+        check(Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"raise\",\"url\":\"\"}"), parsed, &parseErr)
+                && parsed.action == QStringLiteral("raise") && parsed.normalizedUrl.isEmpty(),
+            "RAV-56: ShellHandoff accepts `raise` with no URL (a second plain launch)");
+        check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"raise\",\"url\":\"https://example.com\"}"), parsed, &parseErr),
+            "RAV-56: ShellHandoff rejects `raise` with a URL");
     }
 
     // 2. Live Unix socket round-trip, 0700/0600 perms, live-peer protection, stale-socket recovery, and non-socket safety
@@ -10684,12 +10694,305 @@ void test_shell_handoff_and_peek_geometry_store()
     }
 }
 
+// RAV-55: the presentation GPU cache must re-probe whenever the GPU, its driver or a Vulkan driver changes.
+void test_presentation_gpu_cache()
+{
+    QTemporaryDir dir;
+    check(dir.isValid(), "RAV-55 gpu cache: temp dir");
+    if (!dir.isValid())
+        return;
+
+    char const* const variables[] = { "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT" };
+    QList<QPair<QByteArray, Optional<QByteArray>>> saved;
+    for (auto const* variable : variables) {
+        saved.append({ variable, qEnvironmentVariableIsSet(variable) ? Optional<QByteArray>(qgetenv(variable)) : Optional<QByteArray>() });
+        qunsetenv(variable);
+    }
+
+    auto write_file = [](QString const& path, QByteArray const& contents) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        file.write(contents);
+        return true;
+    };
+    auto set_mtime = [](QString const& path, qint64 seconds) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadWrite))
+            return false;
+        return file.setFileTime(QDateTime::fromSecsSinceEpoch(seconds), QFileDevice::FileModificationTime);
+    };
+
+    QString const library = dir.filePath(QStringLiteral("libvulkan_fake.so"));
+    QString const manifest = dir.filePath(QStringLiteral("fake_icd.json"));
+    write_file(library, "ELF");
+    write_file(manifest, QStringLiteral(R"({"file_format_version":"1.0.0","ICD":{"library_path":"%1","api_version":"1.3.0"}})").arg(library).toUtf8());
+    set_mtime(library, 1700000000);
+    set_mtime(manifest, 1700000000);
+    qputenv("VK_DRIVER_FILES", QFile::encodeName(manifest));
+
+    dev_t const render_node = makedev(226, 128);
+    auto const key = Ravel::presentation_gpu_cache_key(render_node);
+    check(key.size() == 64, "RAV-55 gpu cache: key is a hex SHA-256");
+    check(Ravel::presentation_gpu_cache_key(render_node) == key, "RAV-55 gpu cache: key is stable when nothing changed");
+    check(Ravel::presentation_gpu_cache_key(makedev(226, 129)) != key, "RAV-55 gpu cache: another DRM device changes the key");
+
+    set_mtime(manifest, 1700000100);
+    auto const touched_manifest_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(touched_manifest_key != key, "RAV-55 gpu cache: touching an ICD manifest changes the key");
+
+    set_mtime(library, 1700000100);
+    auto const touched_library_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(touched_library_key != touched_manifest_key, "RAV-55 gpu cache: replacing the driver library changes the key");
+
+    write_file(manifest, QStringLiteral(R"({"file_format_version":"1.0.0","ICD":{"library_path":"%1","api_version":"1.4.0"}})").arg(library).toUtf8());
+    set_mtime(manifest, 1700000100);
+    auto const rewritten_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(rewritten_key != touched_library_key, "RAV-55 gpu cache: a rewritten manifest with the same mtime changes the key");
+
+    qputenv("VK_LOADER_DRIVERS_SELECT", "*nvidia*");
+    check(Ravel::presentation_gpu_cache_key(render_node) != rewritten_key, "RAV-55 gpu cache: VK_LOADER_DRIVERS_SELECT changes the key");
+    qunsetenv("VK_LOADER_DRIVERS_SELECT");
+
+    qputenv("VK_ADD_DRIVER_FILES", QFile::encodeName(dir.filePath(QStringLiteral("added_icd.json"))));
+    auto const missing_added_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(missing_added_key != rewritten_key, "RAV-55 gpu cache: an added driver file changes the key");
+    write_file(dir.filePath(QStringLiteral("added_icd.json")), "{}");
+    check(Ravel::presentation_gpu_cache_key(render_node) != missing_added_key, "RAV-55 gpu cache: an added driver that appears changes the key");
+    qunsetenv("VK_ADD_DRIVER_FILES");
+
+    u8 identity_bytes[32];
+    for (size_t i = 0; i < sizeof(identity_bytes); ++i)
+        identity_bytes[i] = static_cast<u8>(i * 7 + 1);
+    Ravel::PresentationGpuInfo const info {
+        .drm_device = render_node,
+        .identity = Gfx::GpuDeviceIdentity { MUST(ByteBuffer::copy(identity_bytes, sizeof(identity_bytes))) },
+        .drm_format_modifiers = { 1, 2, 3 },
+        .device_name = ByteString("Fake GPU \"quoted\""),
+        .vendor_id = 0x10de,
+        .device_id = 0x2783,
+    };
+    QString const cache = dir.filePath(QStringLiteral("cache/ravel/gpu.json"));
+    check(Ravel::write_presentation_gpu_cache(cache, rewritten_key, info), "RAV-55 gpu cache: writes the cache, creating its directory");
+    auto const hit = Ravel::read_presentation_gpu_cache(cache, rewritten_key, render_node);
+    check(hit.has_value() && hit->identity == info.identity && hit->device_name == info.device_name
+            && hit->vendor_id == info.vendor_id && hit->device_id == info.device_id && hit->drm_device == render_node,
+        "RAV-55 gpu cache: a matching key reads back the same device");
+    check(hit.has_value() && hit->drm_format_modifiers.is_empty(), "RAV-55 gpu cache: modifiers are never cached (they come from the compositor)");
+    check(!Ravel::read_presentation_gpu_cache(cache, key, render_node).has_value(), "RAV-55 gpu cache: a different key misses");
+    check(!Ravel::read_presentation_gpu_cache(dir.filePath(QStringLiteral("missing.json")), rewritten_key, render_node).has_value(),
+        "RAV-55 gpu cache: a missing file misses");
+    write_file(cache, "{ not json");
+    check(!Ravel::read_presentation_gpu_cache(cache, rewritten_key, render_node).has_value(), "RAV-55 gpu cache: a corrupt file misses");
+    write_file(cache, QStringLiteral(R"({"format":1,"key":"%1","identity":"zz"})").arg(QString::fromLatin1(rewritten_key)).toUtf8());
+    check(!Ravel::read_presentation_gpu_cache(cache, rewritten_key, render_node).has_value(), "RAV-55 gpu cache: an unusable identity misses");
+
+    for (auto const& [variable, value] : saved) {
+        if (value.has_value())
+            qputenv(variable.constData(), *value);
+        else
+            qunsetenv(variable.constData());
+    }
+}
+
+
+// Runs work on another thread and gives it `seconds` to finish. A read that blocks on a FIFO would
+// hang the test binary for good, so a hang ends the process with a named failure instead.
+template <typename Work>
+auto finishes_without_blocking(char const* name, Work&& work, int seconds = 5)
+{
+    auto pending = std::async(std::launch::async, std::forward<Work>(work));
+    if (pending.wait_for(std::chrono::seconds(seconds)) != std::future_status::ready) {
+        std::cerr << "FAIL: " << name << " (still blocked after " << seconds << " s)\n";
+        std::cerr.flush();
+        std::_Exit(1);
+    }
+    return pending.get();
+}
+
+// RAV-55 review: the cache key tells identical cards apart, the cache and the ICD scan never open
+// anything but small regular files, the cache is owner-only, and the GUI thread's wait is bounded.
+void test_presentation_gpu_cache_hardening()
+{
+    QTemporaryDir dir;
+    check(dir.isValid(), "RAV-55 gpu cache hardening: temp dir");
+    if (!dir.isValid())
+        return;
+
+    char const* const variables[] = { "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT", "LADYBIRD_RENDER_DEVICE" };
+    QList<QPair<QByteArray, Optional<QByteArray>>> saved;
+    for (auto const* variable : variables) {
+        saved.append({ variable, qEnvironmentVariableIsSet(variable) ? Optional<QByteArray>(qgetenv(variable)) : Optional<QByteArray>() });
+        qunsetenv(variable);
+    }
+    auto write_file = [](QString const& path, QByteArray const& contents) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        return file.write(contents) == contents.size();
+    };
+    auto mode_of = [](QString const& path) {
+        struct stat st {};
+        if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+            return -1;
+        return static_cast<int>(st.st_mode & 07777);
+    };
+    auto make_fifo = [](QString const& path) {
+        return ::mkfifo(QFile::encodeName(path).constData(), 0600) == 0;
+    };
+
+    // An empty ICD directory, so the key depends on nothing on this machine's Vulkan setup.
+    QString const icd_dir = dir.filePath(QStringLiteral("icd.d"));
+    QDir().mkpath(icd_dir);
+    qputenv("VK_DRIVER_FILES", QFile::encodeName(icd_dir));
+
+    // Must-fix 1: two identical cards. Same vendor/device/revision/driver files, different PCI
+    // address; the render node 226:128 points at the first card in one boot, the second in another.
+    dev_t const render_node = makedev(226, 128);
+    QString const sysfs = dir.filePath(QStringLiteral("sys"));
+    auto add_card = [&](QString const& pci_address) {
+        auto const device = QStringLiteral("%1/devices/pci0000:00/%2").arg(sysfs, pci_address);
+        auto const node_dir = device + QStringLiteral("/drm/renderD128");
+        bool ok = QDir().mkpath(node_dir) && QDir().mkpath(sysfs + QStringLiteral("/bus/pci/drivers/amdgpu"));
+        ok = ok && write_file(device + QStringLiteral("/vendor"), "0x1002\n") && write_file(device + QStringLiteral("/device"), "0x744c\n")
+            && write_file(device + QStringLiteral("/subsystem_vendor"), "0x1002\n") && write_file(device + QStringLiteral("/subsystem_device"), "0x0e3b\n")
+            && write_file(device + QStringLiteral("/revision"), "0xc8\n");
+        // As in sysfs: the DRM node's "device" link points at its PCI device, and the driver link
+        // at the (shared) driver directory.
+        ok = ok && QFile::link(QStringLiteral("../.."), node_dir + QStringLiteral("/device"));
+        ok = ok && QFile::link(QStringLiteral("../../../bus/pci/drivers/amdgpu"), device + QStringLiteral("/driver"));
+        return ok;
+    };
+    // /sys/dev/char/226:128 is a link to the DRM node's directory under whichever card has it.
+    auto point_render_node_at = [&](QString const& pci_address) {
+        auto const link = sysfs + QStringLiteral("/dev/char/226:128");
+        QFile::remove(link);
+        return QDir().mkpath(sysfs + QStringLiteral("/dev/char"))
+            && QFile::link(QStringLiteral("../../devices/pci0000:00/%1/drm/renderD128").arg(pci_address), link);
+    };
+    check(add_card(QStringLiteral("0000:03:00.0")) && add_card(QStringLiteral("0000:0a:00.0")) && point_render_node_at(QStringLiteral("0000:03:00.0")),
+        "RAV-55 gpu cache hardening: fake sysfs with two identical cards");
+    auto const key_a = Ravel::presentation_gpu_cache_key(render_node, sysfs);
+    check(key_a.size() == 64 && key_a == Ravel::presentation_gpu_cache_key(render_node, sysfs),
+        "RAV-55 gpu cache hardening: key over a fake sysfs is stable");
+    point_render_node_at(QStringLiteral("0000:0a:00.0"));
+    auto const key_b = Ravel::presentation_gpu_cache_key(render_node, sysfs);
+    check(key_a != key_b, "RAV-55 gpu cache hardening: the render node moving to an identical card at another PCI address changes the key");
+    point_render_node_at(QStringLiteral("0000:03:00.0"));
+    check(Ravel::presentation_gpu_cache_key(render_node, sysfs) == key_a,
+        "RAV-55 gpu cache hardening: moving back to the first card gives the first key again");
+
+    // Must-fix 2: the cache file is only read when it is a small regular file.
+    QString const cache = dir.filePath(QStringLiteral("cache/ravel/gpu.json"));
+    u8 identity_bytes[16];
+    for (size_t i = 0; i < sizeof(identity_bytes); ++i)
+        identity_bytes[i] = static_cast<u8>(0xa0 + i);
+    Ravel::PresentationGpuInfo const info {
+        .drm_device = render_node,
+        .identity = Gfx::GpuDeviceIdentity { MUST(ByteBuffer::copy(identity_bytes, sizeof(identity_bytes))) },
+        .drm_format_modifiers = {},
+        .device_name = ByteString("Fake\x1b[31m GPU\nsecond line\x7f"),
+        .vendor_id = 0x1002,
+        .device_id = 0x744c,
+    };
+    QDir().mkpath(QFileInfo(cache).absolutePath());
+    write_file(cache, "{}");
+    ::chmod(QFile::encodeName(cache).constData(), 0644);
+    check(Ravel::write_presentation_gpu_cache(cache, key_a, info), "RAV-55 gpu cache hardening: writes over an existing 0644 file");
+    check(mode_of(cache) == 0600, "RAV-55 gpu cache hardening: the written cache is owner-only (0600)");
+    auto const hit = Ravel::read_presentation_gpu_cache(cache, key_a, render_node);
+    check(hit.has_value() && hit->identity == info.identity, "RAV-55 gpu cache hardening: the owner-only cache reads back");
+    QByteArray const read_name = hit.has_value() ? QByteArray(hit->device_name.characters(), static_cast<qsizetype>(hit->device_name.length())) : QByteArray();
+    bool clean_name = !read_name.isEmpty();
+    for (auto c : read_name)
+        clean_name = clean_name && static_cast<unsigned char>(c) >= 0x20 && c != 0x7f;
+    check(clean_name && read_name.startsWith("Fake?[31m GPU?second line"),
+        "RAV-55 gpu cache hardening: control characters in a cached device name are replaced");
+
+    QFile cached_file(cache);
+    cached_file.open(QIODevice::ReadOnly);
+    auto const valid = cached_file.readAll();
+    cached_file.close();
+    auto padded = [&](qsizetype total) {
+        auto body = valid;
+        body.chop(1); // the closing brace
+        body += QByteArray(total - body.size() - 1, ' ');
+        body += '}';
+        return body;
+    };
+    write_file(cache, padded(64 * 1024));
+    check(Ravel::read_presentation_gpu_cache(cache, key_a, render_node).has_value(), "RAV-55 gpu cache hardening: a 64 KiB cache file is read");
+    write_file(cache, padded(64 * 1024 + 1));
+    check(!Ravel::read_presentation_gpu_cache(cache, key_a, render_node).has_value(), "RAV-55 gpu cache hardening: a cache file over 64 KiB is refused");
+
+    QString const cache_dir_path = dir.filePath(QStringLiteral("dir-cache/gpu.json"));
+    QDir().mkpath(cache_dir_path);
+    check(!Ravel::read_presentation_gpu_cache(cache_dir_path, key_a, render_node).has_value(), "RAV-55 gpu cache hardening: a directory at the cache path is refused");
+
+    QString const cache_fifo = dir.filePath(QStringLiteral("fifo-cache.json"));
+    check(make_fifo(cache_fifo), "RAV-55 gpu cache hardening: mkfifo at the cache path");
+    auto const fifo_read = finishes_without_blocking("RAV-55 gpu cache hardening: a FIFO at the cache path does not block", [&] {
+        return Ravel::read_presentation_gpu_cache(cache_fifo, key_a, render_node);
+    });
+    check(!fifo_read.has_value(), "RAV-55 gpu cache hardening: a FIFO at the cache path is refused without blocking");
+
+    // The ICD scan: a FIFO named *.json in a scanned directory is skipped, and one named directly
+    // in VK_DRIVER_FILES is fingerprinted by stat only, never opened for reading.
+    auto const empty_dir_key = Ravel::presentation_gpu_cache_key(render_node, sysfs);
+    check(make_fifo(icd_dir + QStringLiteral("/evil_icd.json")), "RAV-55 gpu cache hardening: mkfifo in an ICD directory");
+    auto const fifo_dir_key = finishes_without_blocking("RAV-55 gpu cache hardening: a FIFO in an ICD directory does not block the key", [&] {
+        return Ravel::presentation_gpu_cache_key(render_node, sysfs);
+    });
+    check(fifo_dir_key == empty_dir_key, "RAV-55 gpu cache hardening: a FIFO named *.json in an ICD directory is not a manifest");
+    qputenv("VK_DRIVER_FILES", QFile::encodeName(icd_dir + QStringLiteral("/evil_icd.json")));
+    auto const fifo_file_key = finishes_without_blocking("RAV-55 gpu cache hardening: a FIFO in VK_DRIVER_FILES does not block the key", [&] {
+        return Ravel::presentation_gpu_cache_key(render_node, sysfs);
+    });
+    check(fifo_file_key.size() == 64, "RAV-55 gpu cache hardening: a FIFO in VK_DRIVER_FILES still gives a key");
+    qputenv("VK_DRIVER_FILES", QFile::encodeName(icd_dir));
+
+    // Nice-to-have: the GUI thread's wait for the worker is bounded.
+    {
+        std::promise<Optional<Ravel::PresentationGpuInfo>> promise;
+        auto future = promise.get_future();
+        bool timed_out = false;
+        QElapsedTimer timer;
+        timer.start();
+        auto const waited = Ravel::wait_for_presentation_gpu(future, std::chrono::milliseconds(50), timed_out);
+        check(!waited.has_value() && timed_out && timer.elapsed() < 2000, "RAV-55 gpu cache hardening: a slow probe times out with no device");
+        promise.set_value(info);
+        auto const ready = Ravel::wait_for_presentation_gpu(future, std::chrono::milliseconds(50), timed_out);
+        check(ready.has_value() && !timed_out && ready->identity == info.identity, "RAV-55 gpu cache hardening: a finished probe is returned");
+        std::future<Optional<Ravel::PresentationGpuInfo>> never_started;
+        auto const none = Ravel::wait_for_presentation_gpu(never_started, std::chrono::milliseconds(50), timed_out);
+        check(!none.has_value() && !timed_out, "RAV-55 gpu cache hardening: no probe started means no device and no timeout");
+    }
+
+    // Off Wayland (no QGuiApplication here) with no LADYBIRD_RENDER_DEVICE: nothing to probe.
+    auto const& offscreen = finishes_without_blocking("RAV-55 gpu cache hardening: start and join off Wayland return at once", [] {
+        return &Ravel::presentation_gpu_info();
+    });
+    check(!offscreen->has_value() && qstrcmp(Ravel::presentation_gpu_source(), "none") == 0,
+        "RAV-55 gpu cache hardening: off Wayland the probe gives no device and source \"none\"");
+    check(Ravel::presentation_drm_format_modifiers().is_empty(),
+        "RAV-55 gpu cache hardening: with no device and no timeout there are no modifiers");
+
+    for (auto const& [variable, value] : saved) {
+        if (value.has_value())
+            qputenv(variable.constData(), *value);
+        else
+            qunsetenv(variable.constData());
+    }
+}
+
 }
 
 int main()
 {
     test_modifier_selection();
     test_opaque_drm_formats();
+    test_presentation_gpu_cache();
+    test_presentation_gpu_cache_hardening();
     test_backing_store_release_lease();
     test_rounded_rect_sdf_and_dmabuf_importer_helpers();
     test_resize_coalescer_and_uv_anchoring();

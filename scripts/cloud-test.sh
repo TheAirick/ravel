@@ -121,8 +121,9 @@ fi
 # local shell doesn't abort a 30-minute engine build; this side follows its log until it ends.
 REPORT=$(mktemp)
 RUNNER=$(mktemp)
-cat > "$RUNNER" <<'REMOTE'
-set -uo pipefail
+# The runner is the shared step library (scripts/lib/test-steps.sh) followed by this script's body.
+{ echo 'set -uo pipefail'; cat "$ROOT/scripts/lib/test-steps.sh"; } > "$RUNNER" || exit 70
+cat >> "$RUNNER" <<'REMOTE'
 # Runs on the test machine, from $RUN_DIR (its own directory), under ~/ravel-cloud-test/run.lock.
 # Inputs from the environment: LABEL, RUN_DIR, SKIP_CARGO.
 main() {
@@ -140,94 +141,14 @@ find "$BASE/runs" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null
 rm -rf "$BASE/src" "$BASE/logs"
 rm -f "$BASE"/result-* "$BASE/run.sh" "$BASE/run.log" "$BASE/run.rc"
 
-RESULTS=()
-FAILED=0
-SKIPPED=0
-record() { # name status seconds detail
-  RESULTS+=("$(printf '| %-34s | %-4s | %5ss | %s |' "$1" "$2" "$3" "$(printf '%s' "$4" | tr '|' '/')")")
-  case "$2" in
-    PASS) ;;
-    SKIP) SKIPPED=$((SKIPPED + 1)) ;;
-    *) FAILED=$((FAILED + 1)) ;;
-  esac
-  echo "[cloud-test] $2 $1 ($3 s) $4"
-}
-# A throwaway HOME/XDG tree per run; Qt offscreen; no session bus unless the host has a user bus.
-# EXTRA_ENV adds variables for one step. The shell runs (smoke test, gates) get SHELL_ENV, which turns
-# off MPRIS and Hyprland PiP IPC; the C++ test binaries do not, since some of them test exactly those.
-SHELL_ENV="RAVEL_DISABLE_MPRIS=1 RAVEL_DISABLE_HYPRLAND_PIP_IPC=1"
-sandbox_run() { # log-file command...
-  local log=$1; shift
-  local sb; sb=$(mktemp -d "${TMPDIR:-/tmp}/ravel-ct-XXXXXX")
-  mkdir -p "$sb"/{home,config,data,state,cache,run,tmp}; chmod 700 "$sb/run"
-  local bus="disabled:"
-  [ -S "$BUS" ] && bus="unix:path=$BUS"
-  # shellcheck disable=SC2086 # EXTRA_ENV is a list of NAME=value words
-  env -i PATH="$PATH" LANG=C.UTF-8 HOME="$sb/home" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" \
-    XDG_STATE_HOME="$sb/state" XDG_CACHE_HOME="$sb/cache" XDG_RUNTIME_DIR="$sb/run" TMPDIR="$sb/tmp" \
-    QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS="$bus" \
-    ${EXTRA_ENV:-} timeout "${STEP_TIMEOUT:-900}" "$@" > "$log" 2>&1
-  local rc=$?
-  rm -rf "$sb"
-  return $rc
-}
-# The failing checks a log names: "N failed: first; second; third".
-failed_checks() { # log
-  local n
-  n=$(grep -c -E '^FAIL' "$1" 2>/dev/null)
-  [ "${n:-0}" -gt 0 ] || return 0
-  printf '%s failed: %s' "$n" "$(grep -E '^FAIL' "$1" | head -n 3 | sed -E 's/^FAIL:? *//; s/ \(.*//' | cut -c1-60 | paste -sd ';' | sed 's/;/; /g')"
-}
-step() { # name log command...
-  local name=$1 log=$2; shift 2
-  local start=$SECONDS
-  "$@"
-  local rc=$?
-  local secs=$((SECONDS - start))
-  if [ $rc = 0 ]; then
-    local summary
-    summary=$(grep -E '(^|[^A-Za-z])OK([^A-Za-z]|$)|passed' "$log" 2>/dev/null | tail -n 1)
-    [ -n "$summary" ] || summary=$(tail -n 1 "$log" 2>/dev/null)
-    record "$name" PASS "$secs" "$(printf '%s' "${summary:-exit 0}" | cut -c1-90)"
-  else
-    local why="exit $rc"
-    [ $rc = 132 ] && why="exit 132 (SIGILL: illegal instruction)"
-    [ $rc = 124 ] && why="timed out"
-    local checks
-    checks=$(failed_checks "$log")
-    record "$name" FAIL "$secs" "$why${checks:+; $checks}; log logs/$(basename "$log")"
-  fi
-}
-
 echo "[cloud-test] host: $(hostname), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'), $(nproc) CPUs, kernel $(uname -r)"
 echo "[cloud-test] run directory: $RUN_DIR"
 
-# Precondition: --verify-lifecycle freezes tabs through the systemd user manager, which it reaches
-# over the user's D-Bus session bus. A user manager that was already running when the bus package
-# was installed has not started dbus.socket yet; a new login would, so start it the same way.
-BUS=/run/user/$(id -u)/bus
-if [ ! -S "$BUS" ] && systemctl --user cat dbus.socket >/dev/null 2>&1; then
-  systemctl --user start dbus.socket >/dev/null 2>&1 || true
-fi
-if [ ! -S "$BUS" ]; then
-  echo "[cloud-test] FAIL precondition: no user D-Bus session bus at $BUS, so --verify-lifecycle cannot reach systemd."
-  echo "[cloud-test] fix (Debian/Ubuntu): sudo apt-get install -y dbus-user-session, then log in again"
-  echo "[cloud-test] (other distros: enable the dbus user socket, e.g. systemctl --user enable --now dbus.socket)"
-  return 3
-fi
+check_user_bus || return 3
 AVX512=$(grep -c -w avx512f /proc/cpuinfo || true)
 echo "[cloud-test] CPU has AVX-512: $([ "$AVX512" -gt 0 ] && echo yes || echo no)"
 
-# Precondition: --verify-lifecycle 4b (a frozen tab gives memory back) asks the kernel to reclaim
-# a frozen tab's memory. Anonymous memory can only go to swap or zram, so without either 4b fails.
-SWAP_KB=$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo)
-SWAPS=$(awk 'NR > 1 { printf "%s%s %d MB", sep, $1, $3 / 1024; sep = ", " }' /proc/swaps)
-if [ "${SWAP_KB:-0}" -gt 0 ]; then
-  record "host has swap or zram (lifecycle 4b)" PASS 0 "$SWAPS"
-else
-  record "host has swap or zram (lifecycle 4b)" FAIL 0 \
-    "none, so lifecycle 4b will fail. Debian: apt-get install systemd-zram-generator; zram-size = min(ram / 4, 8192)"
-fi
+check_swap
 
 start=$SECONDS
 if nix build -L --out-link "$RUN_DIR/result" .#ravel .#ravel-tests > "$LOGS/build.log" 2>&1; then
@@ -287,26 +208,9 @@ else
   record "engine has no AVX-512 (zmm)" FAIL $((SECONDS - start)) "engine or objdump not found"
 fi
 
-# Every C++ test binary.
-for t in "$TESTS"/libexec/ravel-tests/ravel-*-tests; do
-  [ -x "$t" ] || continue
-  n=$(basename "$t")
-  step "$n" "$LOGS/$n.log" sandbox_run "$LOGS/$n.log" "$t"
-done
-
-# The packaged smoke test and the offscreen gates: every `ravel-shell --verify-*` line in AGENTS.md
-# section 4 of the commit under test, so a new gate is picked up without editing this script.
-STEP_TIMEOUT=300 EXTRA_ENV="$SHELL_ENV RAVEL_NO_SESSION=1" step "ravel-shell --smoke-test" "$LOGS/smoke-test.log" \
-  sandbox_run "$LOGS/smoke-test.log" "$RAVEL/bin/ravel-shell" --smoke-test
-mapfile -t GATES < <(grep -oE 'ravel-shell --verify-[a-z0-9-]+' AGENTS.md | sed 's/.*--verify-//' | awk '!seen[$0]++' | grep -vx resume)
-[ "${#GATES[@]}" -gt 0 ] || record "--verify-* gates from AGENTS.md" FAIL 0 "no gates found in AGENTS.md"
-for g in "${GATES[@]}"; do
-  EXTRA_ENV="$SHELL_ENV RAVEL_CLI_BIN=$RAVEL/bin/ravel" STEP_TIMEOUT=600 step "--verify-$g" "$LOGS/verify-$g.log" \
-    sandbox_run "$LOGS/verify-$g.log" "$RAVEL/bin/ravel-shell" "--verify-$g"
-done
-# --verify-resume plays a fixture video that only the tests-on shell embeds.
-EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$LOGS/verify-resume.log" \
-  sandbox_run "$LOGS/verify-resume.log" "$TESTS/bin/ravel-shell" --verify-resume
+# Every C++ test binary, the packaged smoke test, the offscreen gates and --verify-resume.
+run_cxx_tests "$TESTS" "$LOGS"
+run_shell_gates "$RAVEL" "$TESTS" AGENTS.md "$LOGS"
 
 if [ "${SKIP_CARGO:-0}" != 1 ]; then
   export CARGO_TARGET_DIR=$BASE/cargo-target
@@ -321,15 +225,9 @@ else
 fi
 
 echo
-echo "| Step | Result | Time | Detail |"
-echo "| --- | --- | --- | --- |"
-printf '%s\n' "${RESULTS[@]}"
+results_table
 echo
-if [ "${SWAP_KB:-0}" = 0 ] && [ "$(grep -c '^FAIL' "$LOGS/verify-lifecycle.log" 2>/dev/null)" = 1 ] \
-   && grep -q '^FAIL 4b\.' "$LOGS/verify-lifecycle.log"; then
-  echo "[cloud-test] note: this host has no swap or zram, so --verify-lifecycle 4b (a frozen tab gives"
-  echo "[cloud-test] memory back) has nowhere to reclaim into; that failure is the host, not the build."
-fi
+lifecycle_swap_note "$LOGS"
 echo "[cloud-test] $FAILED step(s) failed, $SKIPPED skipped; logs in $LOGS on $(hostname)"
 [ "$FAILED" = 0 ]
 }
