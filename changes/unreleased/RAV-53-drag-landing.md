@@ -1,6 +1,6 @@
 ---
 kind: new
 ---
-Dragged tabs now lift when you pick them up and glide into place when you drop them.
+Dragged tabs now lift when you pick them up, open a space where they will land, and settle into it.
 
-While you move a tab up or down the list, a line shows where it will land and the tabs either side step apart. The line glides as you move instead of jumping.
+The tabs below the space slide aside as you move, the same way in a folder, in the loose list and across into Pinned. Press Escape and everything glides back.

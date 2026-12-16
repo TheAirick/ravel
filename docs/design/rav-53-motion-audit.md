@@ -992,19 +992,49 @@ reviewed by someone else.
   rebuilds its tiles); nor do stacks, splits and folders when dragged. The destination is looked up
   again on every frame, so a list that moves under the flight moves the landing spot.
 - **Item 12, drag.** The ghost lifts to `dragLiftScale` with its shadow over `dragLift` (120 ms
-  emil). The drag gap and the nudges slide on `gapSlide` (125 ms outCubic). **A same-Space reorder
-  now shows the insertion line** (before, only folder drags, cross-Space drops and folder edges did,
-  so the line the spec makes glide never showed for the most common drag). Its edge follows the rule
-  the drop already used: the row's bottom zone drops after it, the top zone before it; the middle
-  stays the stack or split target. The line remembers where it was drawn across the instant every
-  pointer move clears and sets the drop target, so it glides rather than jumping.
+  emil). The drag gap and the nudges slide on `gapSlide` (125 ms outCubic). A same-Space reorder
+  first showed the insertion line; Erik's additions below replace it with the drop slot. The line
+  stays for cross-Space drops and for folder drags, and glides there (it remembers where it was
+  drawn across the instant every pointer move clears and sets the drop target).
 - **Item 14, reveal.** When the active tab changes to a row outside the view, the list scrolls just
   enough to show it (`listMove` 220 ms snappy); farther than two viewports it jumps to one viewport
   away first; a row already in view never scrolls; a flick or drag stops it. Not during bulk
   changes, drags or the Space organizer.
+- **Erik's additions (16 Dec), built in the same batch.**
+  - **One drop slot for every list drag.** Loose tabs drag like tabs in a folder: a row-sized slot
+    (`DropSlot.qml`, accent at 10–12 % with a 1 px rim) opens where the tab will land, the rows below
+    it slide down one row on `gapSlide` (125 ms outCubic), and the drop settles into the slot. The
+    folder code path does it all (`dragFolderInsertIndex` with no folder means the loose list), so
+    there is one copy: into a folder, out of one into the loose list, and across the divider into
+    Pinned. Over a row, its top 30 % puts the slot before it and its bottom 30 % after it; the
+    middle stays the split (or pinned stack) target. While the slot is open, hit tests read rows
+    where they are drawn, so the row a slot pushed down is still the row under the pointer, and
+    over the middle of that row the slot waits there, dimmed, instead of closing (closing it would
+    slide the row back out from under the pointer). On drop, the rows the slot already pushed to
+    their final place don't move again: `beginSlotSettle` marks them just before the model change,
+    so their slot offset drops to 0 in the same frame as their list move (no dip); the rest glide.
+    Escape (or a drop outside) closes the slot and everything glides back.
+  - **Essentials and tile-grid folders reflow.** While a tab or tile is dragged over a grid, the
+    tiles slide aside and reflow across rows (3 columns) around a ghost slot the size and corner
+    radius of a tile (`TileReflow.js` lays out the cells with the slot in them; the tiles move on
+    `gapSlide` outCubic). The middle of a tile stacks onto it (the ghost dims; the tile shows its
+    stack outline); its left or right edge moves the slot before or after it. The dropped tile lands
+    from the drag's lift (1.02) on the release spring, so it follows Bounce. The blue insertion line
+    in the grid is gone.
+  - **An open folder's header has no hover fill.** A closed one keeps it; the fill fades on the
+    hover tokens as the folder opens or closes under the pointer. A 2 px focus ring shows for
+    keyboard focus (Tab / Backtab) only.
+  - **The active pill is never cut at the sides.** The list's view clipped at its own edges, and
+    the active pill's glow (and, in the inset layout, its rim's antialiasing) reaches past them,
+    so it was cut flat at left and right. The view now sits in a clip host that clips only above
+    and below and reaches the sidebar's own edges at the sides; the glow's reach is capped to the
+    sidebar's side padding (`Theme.sidebarPadX`), so nothing is drawn past the sidebar either.
+    Essentials and folder tiles are not clipped; the hover sidebar is the same sidebar; Peek has
+    no pill.
 - **Reduced and Off.** Reduced: arriving and leaving rows only fade (120 ms), rows below jump (after
   the fade when something leaves), travel is a 120 ms fade-in at the destination, no lift, nudge or
-  line glide, the reveal jumps. Off: everything is instant.
+  line glide, the reveal jumps, the drop slot and the grid ghost appear and go in place and the
+  rows and tiles beside them jump. Off: everything is instant.
 - **Checks.** `--verify-motion` adds the eight scenarios `folder-open`, `folder-close`, `tab-new`,
   `tab-close`, `pin`, `to-essentials`, `drag-drop` and `reveal-row` on a fixture (a pinned folder
   with five tabs, a "travelling" tab, six rows): curve checks at all three Bounce levels, each also
@@ -1015,7 +1045,16 @@ reviewed by someone else.
   (ListView transitions start in that frame's layout), and their curves may start up to 3 frames
   late (`startSlackMs`: the transition starts in the layout after the model change and ticks from
   the frame after).
-  Clips: `rav-53/built/05-*`, `06-*`, `08-*`, `12-*` and `14-*`.
+  For Erik's additions: `drag-drop` now checks the slot (it opens flush, the rows below move one
+  row, the rows above stay, the pushed rows stay still on drop); new scenarios `folder-header`,
+  `drag-into-folder`, `essentials-reflow` and `tab-into-essentials` with curve checks at all three
+  Bounce levels (the landing spring is held to its spring and tells the levels apart); drag paths
+  (folder to loose list, across the divider, Escape, a tile-grid folder); the keyboard-only focus
+  ring; and a clip check: the active pill with its rim and glow lies inside every clipping ancestor
+  and the sidebar, at every density and several widths, for loose and folder rows, in the hover
+  sidebar, and for tiles. The presentation tests check the header fill and a loose-tab slot drag.
+  Clips: `rav-53/built/05-*`, `06-*`, `08-*`, `12-*` and `14-*`; before/after captures of the
+  additions, light and dark, in `rav-53/additions/`.
 
 ### Batch 3: Spaces and the palette (items 4, 7, 16)
 
