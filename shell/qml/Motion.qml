@@ -177,7 +177,9 @@ QtObject {
     readonly property int springReveal: ms(_bounce.reveal)            // hover sidebar reveal
     readonly property var springRevealCurve: _bounce.revealCurve
     readonly property real jumpScale: _bounce.jumpScale               // repeated toast
-    readonly property int revealMarginPx: _bounce.revealMarginPx      // extra glass behind the reveal's swing
+    // Extra glass behind the reveal's swing (§4.1). Defined and checked, but not drawn: Ravel's hover
+    // card is inset 6 px, so the swing moves it away from the window edge and never shows the desktop.
+    readonly property int revealMarginPx: _bounce.revealMarginPx
     readonly property bool bounceOvershoots: bounce !== "none"        // None: jumps are two plain tweens
 
     // ---- RAV-53 durations ----

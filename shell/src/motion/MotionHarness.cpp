@@ -262,6 +262,7 @@ struct Sample {
     QStringList triggers;
     QString lastTrigger;      // the step that fired most recently (for reporting slow frames)
     double sinceTriggerMs { 0 };
+    bool animating { false }; // a step fired or a watched value moved this frame
     QVector<double> values;
 };
 
@@ -381,6 +382,11 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
         s.watches = {
             { QStringLiteral("cardY"), [card]() { return card ? card->y() : 0.0; } },
             { QStringLiteral("cardScale"), [card]() { return card ? card->scale() : 1.0; } },
+            { QStringLiteral("glassVisible"), [card]() {
+                 auto* glass = card ? card->findChild<QQuickItem*>(QStringLiteral("toastBannerBackdrop")) : nullptr;
+                 auto* shadow = card ? card->findChild<QQuickItem*>(QStringLiteral("toastBannerSoftShadow")) : nullptr;
+                 return (glass && glass->isVisible() && shadow && shadow->isVisible()) ? 1.0 : 0.0;
+             } },
         };
         s.curves = [&ctx, card]() {
             double const pop = ctx.motionNumber("springPop");
@@ -473,8 +479,13 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
         smp.lastTrigger = lastLabel;
         smp.sinceTriggerMs = smp.clockMs - lastLabelAt;
         smp.values.resize(s.watches.size());
-        for (int w = 0; w < s.watches.size(); ++w)
+        smp.animating = !fired.isEmpty();
+        for (int w = 0; w < s.watches.size(); ++w) {
             smp.values[w] = s.watches[w].read();
+            if (std::abs(smp.values[w] - lastValues[w]) > 1e-6)
+                smp.animating = true;
+            lastValues[w] = smp.values[w];
+        }
 
         syncEnd = -1;
         qint64 const g0 = clock.nsecsElapsed();
@@ -618,7 +629,10 @@ Budget budgetOf(QVector<double> v, bool syncSeen)
 bool runBudget(Ctx& ctx, Scenario const& s, QString const& tag)
 {
     runScenario(ctx, s, /*realClock=*/true); // warm-up (first-use allocations, glyph caches)
+    // p95 is taken over the frames where something animated (idle frames would dilute it);
+    // the max covers every frame.
     QVector<double> all;
+    QVector<double> moving;
     bool syncSeen = true;
     Sample worst;
     int worstRun = -1;
@@ -626,6 +640,8 @@ bool runBudget(Ctx& ctx, Scenario const& s, QString const& tag)
         RunResult const r = runScenario(ctx, s, /*realClock=*/true);
         for (Sample const& smp : r.samples) {
             all.append(smp.guiMs);
+            if (smp.animating)
+                moving.append(smp.guiMs);
             syncSeen = syncSeen && smp.syncSeen;
             if (worstRun < 0 || smp.guiMs > worst.guiMs) {
                 worst = smp;
@@ -634,13 +650,15 @@ bool runBudget(Ctx& ctx, Scenario const& s, QString const& tag)
         }
     }
     Budget const b = budgetOf(all, syncSeen);
-    bool const ok = b.frames > 0 && b.p95 <= kBudgetP95Ms && b.max <= kBudgetMaxMs;
+    Budget const m = budgetOf(moving, syncSeen);
+    bool const ok = m.frames > 0 && m.p95 <= kBudgetP95Ms && b.max <= kBudgetMaxMs;
     ctx.report(QStringLiteral("budget %1%2").arg(s.name, tag), ok,
-        QStringLiteral("%1 frames x %2 runs: p50 %3 ms, p95 %4 ms, max %5 ms (limits p95 %6, max %7)%8")
+        QStringLiteral("%1 frames x %2 runs, %3 animating: p50 %4 ms, p95 %5 ms over animating frames; max %6 ms over all (limits p95 %7, max %8)%9")
             .arg(b.frames / kBudgetRuns)
             .arg(kBudgetRuns)
-            .arg(b.p50, 0, 'f', 3)
-            .arg(b.p95, 0, 'f', 3)
+            .arg(m.frames / kBudgetRuns)
+            .arg(m.p50, 0, 'f', 3)
+            .arg(m.p95, 0, 'f', 3)
             .arg(b.max, 0, 'f', 3)
             .arg(kBudgetP95Ms, 0, 'f', 1)
             .arg(kBudgetMaxMs, 0, 'f', 1)
@@ -939,6 +957,26 @@ void checkToastJump(Ctx& ctx, Scenario const& s, RunResult const& r, QString con
         QStringLiteral("peak %1 (jumpScale %2), lowest %3").arg(peak, 0, 'f', 4).arg(want).arg(low, 0, 'f', 4));
 }
 
+// The toast's glass and shadow are up for the whole fade-in (from its first frame), not popped in
+// when the opacity animation ends.
+void checkToastGlass(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    int const first = r.triggerIndex.value(QStringLiteral("arrive"), -1);
+    int const wi = watchIndex(s, QStringLiteral("glassVisible"));
+    if (first < 0 || wi < 0) {
+        ctx.report(QStringLiteral("toast glass during fade-in%1").arg(tag), false, QStringLiteral("no arrival traced"));
+        return;
+    }
+    int frames = 0;
+    bool ok = true;
+    for (int i = first; i < r.samples.size() && r.samples[i].clockMs - r.triggerClock.value(QStringLiteral("arrive")) <= 120.0; ++i) {
+        ok = ok && r.samples[i].values[wi] > 0.5;
+        ++frames;
+    }
+    ctx.report(QStringLiteral("toast glass during fade-in%1").arg(tag), ok && frames > 0,
+        QStringLiteral("frosted card and shadow visible on all %1 frames of the first 120 ms").arg(frames));
+}
+
 bool prepare(Ctx& ctx, QQuickWindow* window)
 {
     ctx.window = window;
@@ -1127,8 +1165,10 @@ int verifyMotion(QQuickWindow* window)
             Scenario const s = makeScenario(ctx, name);
             RunResult const r = runScenario(ctx, s, false);
             checkCurves(ctx, s, r, tag);
-            if (name == QStringLiteral("toast"))
+            if (name == QStringLiteral("toast")) {
                 checkToastJump(ctx, s, r, tag);
+                checkToastGlass(ctx, s, r, tag);
+            }
         }
     }
     ctx.config->setMotionBounce(QStringLiteral("subtle"));

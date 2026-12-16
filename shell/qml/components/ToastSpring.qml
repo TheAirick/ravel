@@ -55,10 +55,10 @@ Item {
     }
 
     function jump() {
-        if (!spring.target || Motion.reducedMotion)
+        // A repeat during the arrival needs no jump (the card is still springing in), and starting
+        // one there would snap y back to 0 in a single frame.
+        if (!spring.target || Motion.reducedMotion || enterAnim.running)
             return
-        // Let a running arrival finish its travel instantly so the jump starts from rest.
-        enterAnim.stop()
         leaveAnim.stop()
         jumpAnim.stop()
         spring.target.y = 0

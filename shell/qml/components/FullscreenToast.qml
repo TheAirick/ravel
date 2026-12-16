@@ -84,14 +84,14 @@ Item {
             spread: 22.0
             offsetY: 6.0
             shadowColor: Qt.rgba(0, 0, 0, 0.45)
-            active: toastRoot.visible && toastRoot.opacity > 0.01
+            active: toastRoot.visible
         }
 
         FrostedBackdrop {
             objectName: "fullscreenToastBackdrop"
             anchors.fill: parent
             sourceItem: Window.window ? Window.window.popoverBackdropSource : null
-            active: toastRoot.visible && toastRoot.opacity > 0.01
+            active: toastRoot.visible
             sourceOffsetX: toastRoot.x + toastCard.x
             sourceOffsetY: toastRoot.y + toastCard.y
             radius: toastRoot.height / 2

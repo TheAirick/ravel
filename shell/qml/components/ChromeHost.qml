@@ -985,6 +985,12 @@ Item {
                     return Motion.sidebarHide
                 return Motion.sidebarExpand
             }
+            // The hover card is solid as it springs out (mockup 03): its opacity comes up in
+            // Motion.fast on emilEaseOut instead of riding the reveal spring. Hide (4) and the
+            // Reduced fade keep the shared timing.
+            readonly property bool solidReveal: host.lastSidebarTransition === 3 && !fadeOnlyPeek
+            readonly property int opacityAnimDuration: solidReveal ? Motion.fast : activeAnimDuration
+            readonly property var opacityAnimCurve: solidReveal ? Motion.emilEaseOut : activeAnimCurve
             readonly property var activeAnimCurve: {
                 if (fadeOnlyPeek)
                     return Motion.emilEaseOut
@@ -1078,9 +1084,9 @@ Item {
                 OpacityAnimator {
                     id: sidebarOpacityAnim
                     objectName: "sidebarOpacityAnim"
-                    duration: sidebarContainer.activeAnimDuration
+                    duration: sidebarContainer.opacityAnimDuration
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: sidebarContainer.activeAnimCurve
+                    easing.bezierCurve: sidebarContainer.opacityAnimCurve
                     onRunningChanged: {
                         if (!running && sidebarContainer.fadeOnlyPeek)
                             Qt.callLater(host.settleAnimationsIfIdle)

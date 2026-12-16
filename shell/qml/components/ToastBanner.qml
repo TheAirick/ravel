@@ -22,7 +22,7 @@ Item {
     function showMessage(text) {
         if (!text || text.length === 0)
             return
-        var repeat = showing
+        var repeat = showing && message === String(text)
         isInfo = false
         iconName = ""
         primaryActionLabel = ""
@@ -37,7 +37,7 @@ Item {
     function showToast(text, infoMode, primaryLabel, secondaryLabel, icon) {
         if (!text || text.length === 0)
             return
-        var repeat = showing
+        var repeat = showing && message === String(text)
         isInfo = Boolean(infoMode)
         iconName = icon ? String(icon) : ""
         primaryActionLabel = primaryLabel ? String(primaryLabel) : ""
@@ -45,7 +45,7 @@ Item {
         message = text
         showing = true
         autoDismissTimer.restart()
-        // RAV-53 item 13: a toast shown again while it is up gives a little jump.
+        // RAV-53 item 13: the same message shown again while it is up gives a little jump.
         if (repeat)
             toastSpring.jump()
     }
@@ -100,6 +100,8 @@ Item {
     }
 
     // The card ToastSpring moves (y and scale); the root keeps its anchors and does the fade.
+    // The glass and shadow follow `visible`, not `opacity`: an OpacityAnimator only writes
+    // opacity back when it finishes, so gating on it would hide them for the whole fade-in.
     Item {
         id: toastCard
         objectName: "toastCard"
@@ -113,13 +115,14 @@ Item {
             blurSigma: 12.0
             spread: 28.0
             offsetY: 6.0
-            active: toastRoot.visible && toastRoot.opacity > 0.01
+            active: toastRoot.visible
         }
 
         FrostedBackdrop {
+            objectName: "toastBannerBackdrop"
             anchors.fill: parent
             sourceItem: Window.window ? Window.window.popoverBackdropSource : null
-            active: toastRoot.visible && toastRoot.opacity > 0.01
+            active: toastRoot.visible
             sourceOffsetX: toastRoot.x + toastCard.x
             sourceOffsetY: toastRoot.y + toastCard.y
             radius: Theme.radiusControl
