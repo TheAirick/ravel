@@ -17,11 +17,11 @@
 #                    default, which Ravel exhausts with about 25 tabs: see the RAV-48 soak report)
 #
 # What happens:
-#   1. .#ravel of REV is built through scripts/cloud-build.sh (the only step that takes
+#   1. this script counts itself as a VM user (a PID file in runic-cloud-build's active directory)
+#      before anything else, so the VM stays up from the build to the end of the soak, and keeps one
+#      SSH session open so the builder's systemd user manager (which owns the tab scopes) keeps running;
+#   2. .#ravel of REV is built through scripts/cloud-build.sh (the only step that takes
 #      ~/.cache/ravel/cloud-build.lock) and stays in the VM's store, GC-rooted there;
-#   2. this script counts itself as a VM user (a PID file in runic-cloud-build's active directory),
-#      so the VM stays up for the whole soak, and keeps one SSH session open so the builder's
-#      systemd user manager (which owns the tab scopes) keeps running;
 #   3. weston, a Python with matplotlib and a long test video come from the Nix binary cache
 #      (user level, in ~/ravel-soak/tools on the VM);
 #   4. scripts/soak/soak.py runs on the VM as a transient user service at nice 10, detached, so a
@@ -53,15 +53,16 @@ while [ $# -gt 0 ]; do
     --nofile) NOFILE=$2; shift 2 ;;
     --attach) MODE=attach; LABEL=$2; shift 2 ;;
     --fetch) MODE=fetch; LABEL=$2; shift 2 ;;
-    -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "cloud-soak: unknown argument: $1" >&2; return 2 ;;
   esac
 done
 cd "$ROOT" || return 2
+# Labels go into remote shell commands, unit names and paths: plain characters only.
+case "$LABEL" in *[!A-Za-z0-9._-]*) echo "cloud-soak: bad label '$LABEL' (use A-Z a-z 0-9 . _ -)" >&2; return 2 ;; esac
 
 case "$MODE:$RUN" in
-  run:A) MINUTES=${MINUTES:-60}
-         SOAK_ARGS="--quiet-tail 10 $SOAK_ARGS" ;;
+  run:A) MINUTES=${MINUTES:-60} ;;
   run:B) MINUTES=${MINUTES:-420}
          SOAK_ARGS="--churn --churn-every 3 --wake-every 4 $SOAK_ARGS" ;;
   run:*) echo "cloud-soak: --run A or --run B (or --attach/--fetch LABEL)" >&2; return 2 ;;
@@ -75,8 +76,30 @@ SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout
 [ -f "$CLOUD_KEY" ] && SSH_OPTS+=(-i "$CLOUD_KEY")
 KEEPER=""
 WORKTREE=""
+# One open SSH session keeps the builder's systemd user manager (and so the soak unit and the tab
+# scopes) running: the builder user does not linger, and logind stops the manager 10 s after the
+# last session ends. `ssh -N` holds a login session with no remote process (nothing is left on the
+# VM when it goes), reconnects 1 s after a drop, and is killed with the loop.
+stop_keeper() {
+  [ -n "$KEEPER" ] || return 0
+  kill "$KEEPER" 2>/dev/null
+  wait "$KEEPER" 2>/dev/null
+  KEEPER=""
+}
+start_keeper() {
+  stop_keeper
+  ( kp=""
+    trap '[ -n "$kp" ] && kill "$kp" 2>/dev/null; exit 0' TERM INT HUP
+    while true; do
+      ssh -N "${SSH_OPTS[@]}" "$HOST" >/dev/null 2>&1 9>&- </dev/null &
+      kp=$!
+      wait "$kp"
+      sleep 1
+    done ) &
+  KEEPER=$!
+}
 cleanup() {
-  [ -n "$KEEPER" ] && kill "$KEEPER" 2>/dev/null
+  stop_keeper
   [ -n "$WORKTREE" ] && git -C "$ROOT" worktree remove --force "$WORKTREE" 2>/dev/null
   cloud_vm_release
 }
@@ -85,7 +108,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# ---- 1. build (the only step under the Ravel build lock; cloud-build.sh takes it) ----------------
+# The VM stays up while this script runs: count as a VM user before the build, so the build's own
+# "last one out stops the VM" (scripts/cloud-build.sh) can't stop it between the build and the soak.
+cloud_vm_register "ravel-cloud-soak ${LABEL:-$RUN}" || { echo "cloud-soak: could not register as a VM user" >&2; return 70; }
+
+# ---- 2. build (the only step under the Ravel build lock; cloud-build.sh takes it) ----------------
 if [ "$MODE" = run ] && [ -z "$RAVEL" ]; then
   SHA=$(git rev-parse --verify "$REV^{commit}") || { echo "cloud-soak: unknown revision $REV" >&2; return 2; }
   WORKTREE=$(mktemp -d "${TMPDIR:-/tmp}/ravel-soak-src-XXXXXX")
@@ -104,8 +131,7 @@ if [ "$MODE" = run ]; then
 fi
 OUT=${OUT:-$ROOT/docs/investigations/rav-48-cloud-soak/$LABEL}
 
-# ---- 2. the VM stays up while this script runs ---------------------------------------------------
-cloud_vm_register "ravel-cloud-soak $LABEL"
+# ---- the VM -----------------------------------------------------------------------------------------
 cloud_vm_start || { echo "cloud-soak: VM $CLOUD_VM could not start" >&2; return 69; }
 HOST=$CLOUD_HOST
 SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
@@ -134,6 +160,14 @@ if [ "$MODE" = run ] && STOP_AT=$(vm_stop_epoch); then
     echo "cloud-soak: soak cut from $MINUTES to $fit min to end before the stop" >&2
     MINUTES=$fit
   fi
+  # And an absolute end, which also covers a load phase stretched by the memory guard.
+  SOAK_ARGS="--deadline-epoch $((STOP_AT - 25 * 60)) $SOAK_ARGS"
+fi
+# Run A ends with a quiet stretch (no actions) for the steady-state numbers: 10 min, or a third of
+# a short run so a short run still wakes and reads.
+if [ "$MODE" = run ] && [ "$RUN" = A ]; then
+  QT=$(( MINUTES / 3 < 10 ? MINUTES / 3 : 10 ))
+  SOAK_ARGS="--quiet-tail $QT $SOAK_ARGS"
 fi
 ok=0
 for _ in $(seq 1 30); do
@@ -141,15 +175,15 @@ for _ in $(seq 1 30); do
   sleep 5
 done
 [ "$ok" = 1 ] || { echo "cloud-soak: $HOST not reachable over SSH" >&2; return 69; }
-# One open SSH session keeps the builder's systemd user manager (and so the tab scopes) running.
-( while true; do "${SSH[@]}" 'exec sleep 3500' >/dev/null 2>&1; sleep 10; done ) &
-KEEPER=$!
+start_keeper
 BASE=ravel-soak
 RDIR=$BASE/runs/$LABEL
 
 if [ "$MODE" = run ]; then
   # ---- 3. tools from the binary cache (same nixpkgs as the Ravel flake) and the test video ------
-  NIXPKGS=$(python3 -c 'import json,sys; l=json.load(open(sys.argv[1])); n=l["nodes"]; k=n["root"]["inputs"]["nixpkgs"]; x=n[k]["locked"]; print("github:" + x["owner"] + "/" + x["repo"] + "/" + x["rev"])' "$ROOT/flake.lock")
+  NIXPKGS=$(python3 -c 'import json,sys; l=json.load(open(sys.argv[1])); n=l["nodes"]; k=n["root"]["inputs"]["nixpkgs"]; x=n[k]["locked"]; print("github:" + x["owner"] + "/" + x["repo"] + "/" + x["rev"])' "$ROOT/flake.lock") \
+    || { echo "cloud-soak: could not read nixpkgs from flake.lock" >&2; return 70; }
+  mkdir -p "$(dirname "$OUT")" || return 70
   "${SSH[@]}" "mkdir -p $RDIR/scripts $RDIR/out $BASE/tools $BASE/assets" || return 70
   tar -C "$ROOT/scripts/soak" -cf - soak.py probe_server.py profile.py report.py vm-activity-logger.sh memstat-logger.sh \
     | "${SSH[@]}" "tar -C $RDIR/scripts -xf -" || return 70
@@ -207,7 +241,7 @@ vm_came_back() {
   esac
   HOST=$CLOUD_HOST
   SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
-  for _ in $(seq 1 30); do "${SSH[@]}" true 2>/dev/null && return 0; sleep 5; done
+  for _ in $(seq 1 30); do "${SSH[@]}" true 2>/dev/null && { start_keeper; return 0; }; sleep 5; done
   return 1
 }
 if [ "$MODE" != fetch ]; then
@@ -248,12 +282,18 @@ fi
 # ---- 5. results and charts back here ----------------------------------------------------------------
 mkdir -p "$OUT"
 # The current report.py, and the side logs (scripts/soak/*-logger.sh) if they ran next to the soak.
-"${SSH[@]}" "mkdir -p $RDIR/scripts && cat > $RDIR/scripts/report.py" < "$ROOT/scripts/soak/report.py"
+"${SSH[@]}" "mkdir -p $RDIR/scripts && cat > $RDIR/scripts/report.py" < "$ROOT/scripts/soak/report.py" \
+  || { echo "cloud-soak: copying report.py to the VM failed" >&2; return 70; }
 # shellcheck disable=SC2029
 "${SSH[@]}" "cd $RDIR && for f in activity.csv memstat.log; do [ -f \$f ] && cp -f \$f out/; done; \
+  grep -h 'memory pressure (' out/shell-*.log > out/psi-discards.txt 2>/dev/null; \
   \$HOME/$BASE/tools/py/bin/python3 scripts/report.py out > out/report.log 2>&1; \
   tar -C out --exclude=sandbox -cf - ." | tar -C "$OUT" -xf - || { echo "cloud-soak: copying results back failed" >&2; return 70; }
 "${SSH[@]}" "cat $RDIR/run.log" > "$OUT/run.log" 2>/dev/null
+# The browser's throwaway profile (~300 MB) is not needed once a finished run's results are here
+# (run.rc exists only after soak.py ended); the run's data stays on the VM.
+# shellcheck disable=SC2029
+"${SSH[@]}" "if [ -e \$HOME/$RDIR/run.rc ]; then rm -rf -- \$HOME/$RDIR/out/sandbox; fi" || echo "cloud-soak: could not remove the run's browser profile on the VM" >&2
 echo "cloud-soak: results in $OUT" >&2
 return "${rc:-0}"
 }

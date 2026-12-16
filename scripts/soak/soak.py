@@ -1094,8 +1094,16 @@ class Soak:
         """Open every tab once (restored tabs only load when shown), then go home."""
         self.phase = "load"
         order = [m["id"] for m in self.meta.values() if m["id"] != self.home_id]
+        if self.args.load_limit:
+            # A check run: open only the first N tabs (probes first, so wakes still check resume).
+            order.sort(key=lambda t: 0 if self.meta[t].get("probe") else 1)
+            order = order[:self.args.load_limit]
         for tid in order:
             m = self.meta[tid]
+            if self.past_deadline():
+                self.event("deadline_reached", during="load", left_unopened=len(order) - order.index(tid))
+                log("deadline reached while opening tabs; ending the run")
+                return
             # Other workers build on this VM: never push it below a few GB of available memory.
             waited = 0
             while meminfo().get("MemAvailable", 0) < self.args.min_available_gb * 1024 * 1024 and waited < 900:
@@ -1138,6 +1146,13 @@ class Soak:
         elif self.palette_fail_streak >= 6:
             self.event("shell_hang", streak=self.palette_fail_streak)
 
+    def past_deadline(self) -> bool:
+        """The absolute end (--deadline-epoch: the VM's forced stop minus a margin) has passed."""
+        return bool(self.args.deadline_epoch) and time.time() >= self.args.deadline_epoch
+
+    def low_memory(self) -> bool:
+        return meminfo().get("MemAvailable", 0) < self.args.min_available_gb * 1024 * 1024
+
     def run(self) -> int:
         a = self.args
         self.setup()
@@ -1149,6 +1164,9 @@ class Soak:
             self.phase = "soak"
             t_soak = time.monotonic()
             end = t_soak + a.minutes * 60
+            if a.deadline_epoch:
+                end = min(end, t_soak + max(0.0, a.deadline_epoch - time.time()))
+            paused = False
             next_wake = t_soak + a.first_wake * 60
             next_read = t_soak + 2 * 60
             next_churn = t_soak + a.churn_every * 60 if a.churn else float("inf")
@@ -1162,6 +1180,17 @@ class Soak:
                     self.phase = "steady"
                     time.sleep(5)
                     continue
+                # Other workers share the VM: no wakes, reads or churn (each can add GBs) while it is
+                # short of memory; the sampler keeps recording.
+                if self.low_memory():
+                    if not paused:
+                        self.event("memory_guard_pause", mem_available_mb=mb(meminfo().get("MemAvailable", 0)))
+                        paused = True
+                    time.sleep(15)
+                    continue
+                if paused:
+                    self.event("memory_guard_resume", mem_available_mb=mb(meminfo().get("MemAvailable", 0)))
+                    paused = False
                 if now >= next_read:
                     self.agent_read()
                     next_read = now + a.read_every * 60
@@ -1235,7 +1264,12 @@ def main() -> int:
     p.add_argument("--churn", action="store_true")
     p.add_argument("--churn-every", type=float, default=3)
     p.add_argument("--seed", type=int, default=48)
-    p.add_argument("--min-available-gb", type=float, default=5, help="pause opening tabs below this MemAvailable")
+    p.add_argument("--min-available-gb", type=float, default=10,
+                   help="below this VM MemAvailable, wait before opening a tab and pause wakes, reads and churn")
+    p.add_argument("--load-limit", type=int, default=0,
+                   help="open only this many tabs in the load phase (0 = all; for short check runs)")
+    p.add_argument("--deadline-epoch", type=float, default=0,
+                   help="absolute end of the run (unix time), e.g. before the VM's forced stop; 0 = none")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if not APP_SLICE.is_dir():
