@@ -98,7 +98,15 @@ cloud_nolock() {
 }
 
 # cloud_vm_lock: wait for the one-Ravel-build-at-a-time lock (held on fd 9 until exit).
+# RAVEL_CLOUD_LOCK_HELD=1: a parent (scripts/ladybird-nightly.sh) already holds the lock on the fd 9
+# it handed down, for a series of builds and tests that must not be split by other users' work.
+# That inherited descriptor is used as it is (flock on the same open file succeeds at once); opening
+# the file again would wait for the parent forever.
 cloud_vm_lock() {
+  if [ "${RAVEL_CLOUD_LOCK_HELD:-}" = 1 ] && [ "$(readlink -f /proc/$$/fd/9 2>/dev/null)" = "$(readlink -f "$CLOUD_LOCK")" ] \
+     && flock -n 9; then
+    return 0
+  fi
   mkdir -p "$(dirname "$CLOUD_LOCK")"
   exec 9>"$CLOUD_LOCK"
   if ! flock -n 9; then
