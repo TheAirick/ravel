@@ -2028,10 +2028,13 @@ void testFrozenTabsCompressAfterAMinute()
     clearReclaim(dirB);
     writeFileBytes(dirA + QStringLiteral("/memory.current"), "2097152\n");
     writeFileBytes(dirB + QStringLiteral("/memory.current"), "1048576\n");
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 2097152\nfile 0\n");
+    writeFileBytes(dirB + QStringLiteral("/memory.stat"), "anon 1048576\nfile 0\n");
     sweepAt(14 * kMin + 2'000);
     expect(reclaimOf(dirA).isEmpty() && reclaimOf(dirB).isEmpty(),
         QStringLiteral("10 min on, under 4 MB came back: nothing to compress again"));
     writeFileBytes(dirA + QStringLiteral("/memory.current"), "178257920\n");
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 170000000\nfile 8257920\n");
     sweepAt(20 * kMin);
     expect(reclaimOf(dirA).isEmpty(), QStringLiteral("not again before another 10 min"));
     sweepAt(24 * kMin + 3'000);
@@ -2041,6 +2044,28 @@ void testFrozenTabsCompressAfterAMinute()
             .arg(QString::fromLatin1(reclaimOf(dirA)))
             .arg(fx.mgr.sleepRuntime(a).compressCount));
     expect(tabs.tabLifecycleState(a) == QStringLiteral("frozen"), QStringLiteral("still frozen throughout"));
+
+    // RAV-48 review: memory.current includes kernel memory reclaim never frees. 50 MB charged, of
+    // which only 2 MB is anon + file: nothing to compress again. (Level Freeze: it never unloads.)
+    tabs.setTabSleepLevel(a, QStringLiteral("freeze"));
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    clearReclaim(dirA);
+    writeFileBytes(dirA + QStringLiteral("/memory.current"), "52428800\n");
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 1048576\nfile 1048576\nkernel 50331648\n");
+    sweepAt(34 * kMin + 4'000);
+    fx.mgr.freezer().waitForReclaimsForTesting();
+    expect(reclaimOf(dirA).isEmpty(), QStringLiteral("only unreclaimable kernel memory: not compressed again (got '%1')").arg(QString::fromLatin1(reclaimOf(dirA))));
+    // 60 MB of anon that never goes down (reclaim keeps failing): tried, then given up after
+    // kMaxFutileRecompress tries that found the same amount.
+    writeFileBytes(dirA + QStringLiteral("/memory.stat"), "anon 62914560\nfile 0\nkernel 1048576\n");
+    int const countBefore = fx.mgr.sleepRuntime(a).compressCount;
+    for (int i = 0; i < 6; ++i) {
+        sweepAt((44 + 10 * i) * kMin + 5'000 + i);
+        fx.mgr.freezer().waitForReclaimsForTesting();
+    }
+    int const tries = fx.mgr.sleepRuntime(a).compressCount - countBefore;
+    expect(tries == TabLifecycleManager::kMaxFutileRecompress,
+        QStringLiteral("a re-compress that frees nothing stops after %1 tries (tried %2 times in an hour; state %3, sleep %4)").arg(TabLifecycleManager::kMaxFutileRecompress).arg(tries).arg(tabs.tabLifecycleState(a), fx.mgr.tabSleepInfo(a).value(QStringLiteral("nextStep")).toString()));
 }
 
 void testOneReclaimPerSweep()

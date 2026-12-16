@@ -73,6 +73,12 @@ public:
     // charged to its scopes again.
     static constexpr qint64 kRecompressIntervalMs = 10LL * 60LL * 1000LL;
     static constexpr quint64 kMinRecompressBytes = 4ULL * 1024ULL * 1024ULL;
+    // Counted from what reclaim can reach (anon + file in memory.stat), not memory.current, which
+    // also holds kernel memory reclaim never frees. A re-compress that finds the same amount as the
+    // last one (within 1 MB: nothing came back and the last one freed nothing) is futile; after
+    // kMaxFutileRecompress of those in a row the tab isn't compressed again until it is woken.
+    static constexpr quint64 kFutileRecompressSlackBytes = 1024ULL * 1024ULL;
+    static constexpr int kMaxFutileRecompress = 3;
     // Doze squeeze: 2 min after dozing starts, then every 10 min; the interval doubles (up to
     // 40 min) and the amount halves when more than 25% of what was pushed out came straight back.
     static constexpr qint64 kDozeFirstSqueezeMs = 2LL * 60LL * 1000LL;
@@ -102,6 +108,8 @@ public:
         bool compressed { false };
         qint64 lastCompressMs { 0 };
         int compressCount { 0 };
+        quint64 lastRecompressBytes { 0 }; // reclaimable bytes at the last re-compress
+        int futileRecompress { 0 };
         qint64 dozeSinceMs { 0 };
         qint64 nextSqueezeMs { 0 };
         qint64 squeezeIntervalMs { kDozeSqueezeIntervalMs };

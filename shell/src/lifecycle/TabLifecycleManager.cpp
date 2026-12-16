@@ -1253,11 +1253,30 @@ bool TabLifecycleManager::compressFrozen(int tabId, qint64 now, bool force)
                 return false;
         }
     }
+    if (!again) {
+        rt.lastRecompressBytes = 0;
+        rt.futileRecompress = 0;
+    }
     rt.compressed = true;
     rt.lastCompressMs = now;
     std::optional<quint64> const current = m_freezer.readMemoryCurrent(tabId);
-    if (!current || *current == 0 || (again && !force && *current < kMinRecompressBytes))
+    if (!current || *current == 0)
         return false;
+    if (again && !force) {
+        if (rt.futileRecompress >= kMaxFutileRecompress)
+            return false;
+        QHash<QString, quint64> const stat = m_freezer.readMemoryStat(tabId);
+        bool const haveStat = stat.contains(QStringLiteral("anon")) || stat.contains(QStringLiteral("file"));
+        quint64 const reclaimable = haveStat ? stat.value(QStringLiteral("anon")) + stat.value(QStringLiteral("file")) : *current;
+        if (reclaimable < kMinRecompressBytes)
+            return false;
+        bool const same = rt.lastRecompressBytes > 0
+            && (reclaimable > rt.lastRecompressBytes ? reclaimable - rt.lastRecompressBytes : rt.lastRecompressBytes - reclaimable) <= kFutileRecompressSlackBytes;
+        rt.futileRecompress = same ? rt.futileRecompress + 1 : 0;
+        rt.lastRecompressBytes = reclaimable;
+        if (rt.futileRecompress >= kMaxFutileRecompress)
+            return false;
+    }
     ++rt.compressCount;
     return m_freezer.startReclaim(tabId, *current);
 }
