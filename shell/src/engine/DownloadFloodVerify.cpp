@@ -11,6 +11,9 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQmlExpression>
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -242,7 +245,7 @@ void DownloadFloodFixtureServer::handleClient(int fd)
               "setTimeout(()=>document.getElementById('first').click(),250);"
               "document.addEventListener('click',e=>{if(e.target.tagName==='A')return;window.__clicks++;"
               "if(window.__clicks===1){document.getElementById('second').click();"
-              "setTimeout(()=>document.getElementById('third').click(),1500);}});"
+              "setTimeout(()=>document.getElementById('third').click(),800);}});"
               "</script></body></html>";
         resp = htmlResponse(body);
     } else if (path == "/plain") {
@@ -296,9 +299,13 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         return QDir(downloadsDir).entryList({ QStringLiteral("*.download") }, QDir::Files | QDir::Hidden).size();
     };
     auto bar = [&]() { return findVisibleItem(window->contentItem(), QStringLiteral("downloadPromptBar")); };
+    // The bar's whole sentence: the site (bold, its own text) and the rest of the message.
     auto barText = [&]() {
+        auto* subject = findVisibleItem(window->contentItem(), QStringLiteral("downloadPromptSite"));
         auto* text = findVisibleItem(window->contentItem(), QStringLiteral("downloadPromptMessage"));
-        return text ? text->property("text").toString() : QString();
+        QString const rest = text ? text->property("text").toString() : QString();
+        QString const who = subject ? subject->property("text").toString() : QString();
+        return who.isEmpty() ? rest : who + QLatin1Char(' ') + rest;
     };
     auto storedPermission = [&](QString const& site) {
         QObject* store = guard->sitePrefsStore();
@@ -439,7 +446,46 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         QMetaObject::invokeMethod(b, "denyClicked");
     Harness::pumpUntil([&]() { return !pending(); }, 5000);
 
-    h.step(QStringLiteral("15.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
+    // ---- 7. Site Controls: the Automatic Downloads row, its choices and Reset Site Permissions ----
+    QObject* siteControls = root->findChild<QObject*>(QStringLiteral("siteControlsPopover"));
+    auto inSiteControls = [&](QString const& js) -> QVariant {
+        if (!siteControls)
+            return {};
+        QQmlExpression expr(qmlContext(siteControls), siteControls, js);
+        QVariant const value = expr.evaluate();
+        if (expr.hasError())
+            std::cerr << "  site controls: " << expr.error().toString().toStdString() << '\n';
+        return value;
+    };
+    auto rowState = [&]() {
+        return inSiteControls(QStringLiteral("downloadsRow.visible ? downloadsRow.subtitle : 'hidden'")).toString();
+    };
+    inSiteControls(QStringLiteral("openNear(null, false)"));
+    bool const scOpen = siteControls && Harness::pumpUntil([&]() { return siteControls->property("opened").toBool(); }, 3000);
+    QString const blockedRow = rowState();
+    h.step(QStringLiteral("15.site-controls-downloads-row"), scOpen && blockedRow == QStringLiteral("Blocked")
+            && guard->sitePermission(siteKeyB) == QStringLiteral("block"),
+        QStringLiteral("open=%1 row=\"%2\" permission=%3").arg(scOpen).arg(blockedRow, guard->sitePermission(siteKeyB)));
+    inSiteControls(QStringLiteral("openDownloadsMenu()"));
+    Harness::pumpMs(250);
+    int const choices = inSiteControls(QStringLiteral("downloadsFlyout.menuItems.length")).toInt();
+    inSiteControls(QStringLiteral("downloadsFlyout.menuItemTriggered('allow')"));
+    Harness::pumpMs(250);
+    QString const allowedRow = rowState();
+    h.step(QStringLiteral("16.site-controls-choice-saved"), choices == 3 && allowedRow == QStringLiteral("Allowed")
+            && guard->sitePermission(siteKeyB) == QStringLiteral("allow") && storedPermission(siteKeyB) == QStringLiteral("allow"),
+        QStringLiteral("choices=%1 row=\"%2\" stored=%3").arg(choices).arg(allowedRow, storedPermission(siteKeyB)));
+    inSiteControls(QStringLiteral("moreFlyout.menuItemTriggered('reset-permissions')"));
+    Harness::pumpMs(250);
+    QString const resetRow = rowState();
+    h.step(QStringLiteral("17.site-controls-reset"), resetRow == QStringLiteral("Ask first")
+            && guard->sitePermission(siteKeyB) == QStringLiteral("ask") && storedPermission(siteKeyB).isEmpty()
+            && guard->sitePermission(siteKeyA) == QStringLiteral("allow"),
+        QStringLiteral("row=\"%1\" B=%2 A=%3").arg(resetRow, guard->sitePermission(siteKeyB), guard->sitePermission(siteKeyA)));
+    inSiteControls(QStringLiteral("close()"));
+    Harness::pumpMs(300);
+
+    h.step(QStringLiteral("18.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
     for (auto const& w : qmlWarnings)
         std::cerr << "  QML warning: " << w.toString().toStdString() << "\n";
 

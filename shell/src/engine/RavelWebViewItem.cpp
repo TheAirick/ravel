@@ -5903,23 +5903,17 @@ void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
 
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
-    // RAV-57 M6: a key press is a user gesture (as in HTML's activation: not Escape, not a
-    // modifier on its own).
+    // RAV-57 M6: only the keys that activate a focused link or button count as a user gesture for
+    // downloads. Any other key would let a page in some other tab start a file with every letter
+    // the user types.
     switch (event->key()) {
-    case Qt::Key_Escape:
-    case Qt::Key_Shift:
-    case Qt::Key_Control:
-    case Qt::Key_Alt:
-    case Qt::Key_AltGr:
-    case Qt::Key_Meta:
-    case Qt::Key_Super_L:
-    case Qt::Key_Super_R:
-    case Qt::Key_CapsLock:
-    case Qt::Key_NumLock:
-        break;
-    default:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+    case Qt::Key_Space:
         if (!event->isAutoRepeat())
             emit userGesture();
+        break;
+    default:
         break;
     }
     // Never swallow Ravel's browser Settings (Ctrl+,) or Autofill (Ctrl+Shift+\ / Ctrl+Shift+| / Ctrl+|)

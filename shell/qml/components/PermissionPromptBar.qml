@@ -4,15 +4,20 @@ import Ravel.Shell
 // A page asks for something only the user can grant (reading the clipboard, saving several
 // files at once): a small popover-coloured bar at the top centre of the page with one accent
 // button that grants and one muted button that refuses. Shared by the clipboard and
-// multiple-downloads prompts in the main window and in Peek (compact).
+// multiple-downloads prompts in the main window and in Peek (compact). An optional subject (the
+// site asking) is shown in bold before the message and shortened from the left, so the end of a
+// long host name, the part that says whose it is, always shows. With no deny text the bar has one
+// button (a notice the user acknowledges).
 Rectangle {
     id: promptBar
 
     property string iconName: ""
+    property string subject: ""
     property string message: ""
     property string allowText: qsTr("Allow")
     property string denyText: qsTr("Deny")
     property bool compact: false
+    property string subjectObjectName: ""
     property string messageObjectName: ""
     property string allowObjectName: ""
     property string denyObjectName: ""
@@ -24,8 +29,11 @@ Rectangle {
 
     readonly property int buttonHeight: promptBar.compact ? 24 : 26
     readonly property int sidePadding: promptBar.compact ? 10 : 12
-    readonly property real fixedWidth: promptIcon.width + allowBtn.width + denyBtn.width
-        + 3 * promptRow.spacing + 2 * promptBar.sidePadding
+    readonly property real fixedWidth: promptIcon.width + allowBtn.width
+        + (denyBtn.visible ? denyBtn.width + promptRow.spacing : 0)
+        + 2 * promptRow.spacing + 2 * promptBar.sidePadding
+    readonly property real textRoom: Math.max(80, promptBar.maxWidth - promptBar.fixedWidth
+        - (promptSubject.visible ? textRow.spacing : 0))
 
     z: 25
     height: promptBar.compact ? 36 : 38
@@ -48,19 +56,41 @@ Rectangle {
             color: Theme.iconSecondary
         }
 
-        Text {
-            id: promptMessage
-            objectName: promptBar.messageObjectName
+        Row {
+            id: textRow
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, Math.max(80, promptBar.maxWidth - promptBar.fixedWidth))
-            text: promptBar.message
-            elide: Text.ElideMiddle
-            textFormat: Text.PlainText
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
+            spacing: 4
+
+            Text {
+                id: promptSubject
+                objectName: promptBar.subjectObjectName
+                anchors.verticalCenter: parent.verticalCenter
+                visible: promptBar.subject.length > 0
+                width: Math.min(implicitWidth, Math.max(60, promptBar.textRoom - promptMessage.implicitWidth))
+                text: promptBar.subject
+                elide: Text.ElideLeft
+                textFormat: Text.PlainText
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall + 1
+                font.weight: Theme.fontWeightSemiBold
+                font.hintingPreference: Font.PreferNoHinting
+            }
+
+            Text {
+                id: promptMessage
+                objectName: promptBar.messageObjectName
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Math.max(80, promptBar.textRoom - (promptSubject.visible ? promptSubject.width : 0)))
+                text: promptBar.message
+                elide: promptSubject.visible ? Text.ElideRight : Text.ElideMiddle
+                textFormat: Text.PlainText
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall + 1
+                font.weight: Theme.fontWeightMedium
+                font.hintingPreference: Font.PreferNoHinting
+            }
         }
 
         Rectangle {
@@ -101,6 +131,7 @@ Rectangle {
             id: denyBtn
             objectName: promptBar.denyObjectName
             anchors.verticalCenter: parent.verticalCenter
+            visible: promptBar.denyText.length > 0
             height: promptBar.buttonHeight
             width: denyLabel.implicitWidth + (promptBar.compact ? 14 : 16)
             radius: Theme.radiusButton

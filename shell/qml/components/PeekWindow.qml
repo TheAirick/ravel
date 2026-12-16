@@ -33,17 +33,35 @@ Window {
     // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
     readonly property var downloadPrompt: peekWin.downloadPromptFor(peekWin.activeWebView, DownloadGuard.revision)
     readonly property bool downloadPromptVisible: Number(peekWin.downloadPrompt.count) > 0
+    // Allowed files that couldn't be fetched again (blob: or data: addresses, failed requests).
+    readonly property bool downloadNoticeVisible: !peekWin.downloadPromptVisible && Number(peekWin.downloadPrompt.notice) > 0
 
     function downloadPromptFor(view, revision): var {
         if (!view || revision < 0)
-            return { count: 0, site: "" }
-        return { count: DownloadGuard.promptCount(view), site: DownloadGuard.promptSite(view) }
+            return { count: 0, site: "", more: false, notice: 0 }
+        return {
+            count: DownloadGuard.promptCount(view),
+            site: DownloadGuard.promptSite(view),
+            more: DownloadGuard.promptMore(view),
+            notice: DownloadGuard.noticeCount(view)
+        }
     }
 
-    function downloadPromptMessage(site, count): string {
-        const who = String(site || "").length > 0 ? String(site) : qsTr("This page")
-        const files = Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count))
-        return qsTr("%1 wants to download multiple files").arg(who) + " \u00B7 " + files
+    // "<site>" in bold, then "wants to download multiple files · 12 files".
+    function downloadPromptSubject(site): string {
+        return String(site || "").length > 0 ? String(site) : qsTr("This page")
+    }
+
+    function downloadPromptMessage(count, more): string {
+        const files = more ? qsTr("%1+ files").arg(Number(count))
+            : (Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count)))
+        return qsTr("wants to download multiple files") + " \u00B7 " + files
+    }
+
+    function downloadNoticeMessage(count): string {
+        return Number(count) === 1
+            ? qsTr("1 allowed file couldn't be saved. Start it again from the page.")
+            : qsTr("%1 allowed files couldn't be saved. Start them again from the page.").arg(Number(count))
     }
     readonly property string currentUrl: {
         if (isSettingsMode)
@@ -1094,9 +1112,11 @@ Window {
                 anchors.topMargin: Theme.spaceSm + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
                 anchors.horizontalCenter: parent.horizontalCenter
                 iconName: "download"
-                message: peekWin.downloadPromptMessage(peekWin.downloadPrompt.site, peekWin.downloadPrompt.count)
+                subject: peekWin.downloadPromptSubject(peekWin.downloadPrompt.site)
+                message: peekWin.downloadPromptMessage(peekWin.downloadPrompt.count, peekWin.downloadPrompt.more)
                 allowText: qsTr("Allow")
                 denyText: qsTr("Block")
+                subjectObjectName: "peekDownloadPromptSite"
                 onAllowClicked: {
                     if (peekWin.activeWebView)
                         DownloadGuard.answerPrompt(peekWin.activeWebView, true)
@@ -1104,6 +1124,24 @@ Window {
                 onDenyClicked: {
                     if (peekWin.activeWebView)
                         DownloadGuard.answerPrompt(peekWin.activeWebView, false)
+                }
+            }
+
+            PermissionPromptBar {
+                id: peekDownloadNoticeBar
+                objectName: "peekDownloadNoticeBar"
+                visible: peekWin.downloadNoticeVisible
+                compact: true
+                anchors.top: parent.top
+                anchors.topMargin: Theme.spaceSm + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
+                anchors.horizontalCenter: parent.horizontalCenter
+                iconName: "download"
+                message: peekWin.downloadNoticeMessage(peekWin.downloadPrompt.notice)
+                allowText: qsTr("OK")
+                denyText: ""
+                onAllowClicked: {
+                    if (peekWin.activeWebView)
+                        DownloadGuard.dismissNotice(peekWin.activeWebView)
                 }
             }
 
@@ -1142,7 +1180,7 @@ Window {
                     workspaceProfileKey: peekWin.tabManager
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
                         : "space-default"
-                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible) && usesWaylandSubsurface
+                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }

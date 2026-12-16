@@ -37,17 +37,35 @@ Item {
     readonly property var downloadPrompt: canvasFrame.downloadPromptFor(
         canvasFrame.tabManager ? canvasFrame.tabManager.activeWebView : null, DownloadGuard.revision)
     readonly property bool downloadPromptVisible: Number(canvasFrame.downloadPrompt.count) > 0
+    // Allowed files that couldn't be fetched again (blob: or data: addresses, failed requests).
+    readonly property bool downloadNoticeVisible: !canvasFrame.downloadPromptVisible && Number(canvasFrame.downloadPrompt.notice) > 0
 
     function downloadPromptFor(view, revision): var {
         if (!view || revision < 0)
-            return { count: 0, site: "" }
-        return { count: DownloadGuard.promptCount(view), site: DownloadGuard.promptSite(view) }
+            return { count: 0, site: "", more: false, notice: 0 }
+        return {
+            count: DownloadGuard.promptCount(view),
+            site: DownloadGuard.promptSite(view),
+            more: DownloadGuard.promptMore(view),
+            notice: DownloadGuard.noticeCount(view)
+        }
     }
 
-    function downloadPromptMessage(site, count): string {
-        const who = String(site || "").length > 0 ? String(site) : qsTr("This page")
-        const files = Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count))
-        return qsTr("%1 wants to download multiple files").arg(who) + " \u00B7 " + files
+    // "<site>" in bold, then "wants to download multiple files · 12 files".
+    function downloadPromptSubject(site): string {
+        return String(site || "").length > 0 ? String(site) : qsTr("This page")
+    }
+
+    function downloadPromptMessage(count, more): string {
+        const files = more ? qsTr("%1+ files").arg(Number(count))
+            : (Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count)))
+        return qsTr("wants to download multiple files") + " \u00B7 " + files
+    }
+
+    function downloadNoticeMessage(count): string {
+        return Number(count) === 1
+            ? qsTr("1 allowed file couldn't be saved. Start it again from the page.")
+            : qsTr("%1 allowed files couldn't be saved. Start them again from the page.").arg(Number(count))
     }
     property var _activeContextMenuData: null
     property Item _activeContextMenuView: null
@@ -738,6 +756,7 @@ Item {
                                 || canvasFrame.findBarOpen
                                 || canvasFrame.pasteConfirmBarVisible
                                 || canvasFrame.downloadPromptVisible
+                                || canvasFrame.downloadNoticeVisible
                                 || paneBody.readerOn
                                 || paneBody.readerOverlayActive
                             overlayCovered: (paneBody.isInPip
@@ -750,6 +769,7 @@ Item {
                                         || canvasFrame.findBarOpen
                                         || canvasFrame.pasteConfirmBarVisible
                                         || canvasFrame.downloadPromptVisible
+                                        || canvasFrame.downloadNoticeVisible
                                         || VimHintController.active
                                         || canvasFrame.isSplitView
                                         || paneBody.showAgentChrome
@@ -1494,9 +1514,11 @@ Item {
             anchors.topMargin: Theme.spaceSm + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
             anchors.horizontalCenter: parent.horizontalCenter
             iconName: "download"
-            message: canvasFrame.downloadPromptMessage(canvasFrame.downloadPrompt.site, canvasFrame.downloadPrompt.count)
+            subject: canvasFrame.downloadPromptSubject(canvasFrame.downloadPrompt.site)
+            message: canvasFrame.downloadPromptMessage(canvasFrame.downloadPrompt.count, canvasFrame.downloadPrompt.more)
             allowText: qsTr("Allow")
             denyText: qsTr("Block")
+            subjectObjectName: "downloadPromptSite"
             messageObjectName: "downloadPromptMessage"
             allowObjectName: "downloadPromptAllowButton"
             denyObjectName: "downloadPromptBlockButton"
@@ -1507,6 +1529,27 @@ Item {
             onDenyClicked: {
                 if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
                     DownloadGuard.answerPrompt(canvasFrame.tabManager.activeWebView, false)
+            }
+        }
+
+        // RAV-57: files the person allowed that couldn't be fetched again (blob: or data:
+        // addresses, or a request that failed); the page has to start them again.
+        PermissionPromptBar {
+            id: downloadNoticeBar
+            objectName: "downloadNoticeBar"
+            visible: canvasFrame.downloadNoticeVisible
+            anchors.top: parent.top
+            anchors.topMargin: Theme.spaceSm + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
+            anchors.horizontalCenter: parent.horizontalCenter
+            iconName: "download"
+            message: canvasFrame.downloadNoticeMessage(canvasFrame.downloadPrompt.notice)
+            allowText: qsTr("OK")
+            denyText: ""
+            messageObjectName: "downloadNoticeMessage"
+            allowObjectName: "downloadNoticeOkButton"
+            onAllowClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    DownloadGuard.dismissNotice(canvasFrame.tabManager.activeWebView)
             }
         }
 

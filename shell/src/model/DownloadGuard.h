@@ -67,7 +67,14 @@ public:
     Q_INVOKABLE bool promptPending(QObject* view) const;
     Q_INVOKABLE QString promptSite(QObject* view) const;
     Q_INVOKABLE int promptCount(QObject* view) const;
+    // More than DownloadGate::kHeldLimit were started (the bar says "1000+ files").
+    Q_INVOKABLE bool promptMore(QObject* view) const;
     Q_INVOKABLE void answerPrompt(QObject* view, bool allow);
+
+    // Files the user allowed that couldn't be saved (blob: and data: addresses, or a page that
+    // only answers its own request): the bar asks the user to start them again from the page.
+    Q_INVOKABLE int noticeCount(QObject* view) const;
+    Q_INVOKABLE void dismissNotice(QObject* view);
 
     // Site permission "ask" | "allow" | "block". Changing it while that site's prompt is up
     // answers the prompt the same way (Ask leaves it up).
@@ -98,7 +105,8 @@ public:
         Hold,
     };
     StartAnswer decideAtStart(QString const& filename, QString* holdPathOut);
-    void handleDownloadAdded(QString const& url, QString const& destination, bool isPrivate);
+    void handleDownloadAdded(quint64 downloadId, QString const& url, QString const& destination, bool isPrivate);
+    void handleDownloadFinished(quint64 downloadId, bool failed);
 
     // Testing.
     DownloadGate& gateForTesting() { return m_gate; }
@@ -108,6 +116,8 @@ public:
     {
         m_fetchForTesting = std::move(handler);
     }
+    // Called instead of cancelling a download the engine had already started.
+    void setCancelHandlerForTesting(std::function<void(quint64)> handler) { m_cancelForTesting = std::move(handler); }
     int viewKeyFor(QObject* view) const { return m_viewKeys.value(view, -1); }
     // Every view the gate knows, for a failing test's log.
     QString debugState() const;
@@ -135,12 +145,17 @@ private:
     // (with a public default constructor QML would build a second one that no view reports to).
     explicit DownloadGuard(QObject* parent = nullptr);
 
+    void installGateLookups();
     qint64 now() const;
     AutoDownloadPermission permissionFor(QString const& site, bool isPrivate) const;
     void storePermission(QString const& site, bool isPrivate, AutoDownloadPermission permission);
     bool isAgentTab(int tabId) const;
     void dropHeld(QVector<DownloadGate::HeldDownload> const& dropped, QString const& why);
-    void fetchNow(QString const& url, QString const& filename, bool isPrivate);
+    void fetchNow(QString const& url, QString const& filename, bool isPrivate, int viewKey);
+    void cancelSoon(quint64 downloadId);
+    void forgetFailedSoon(quint64 downloadId);
+    void reportVerdict(DownloadGate::Classification const& result);
+    void addNotice(int viewKey, int files);
     void bumpPrompts();
     void applyAnswer(int viewKey, bool allow);
     int senderKey() const;
@@ -152,6 +167,9 @@ private:
     DownloadGate::StartDecision m_pendingStart;
     bool m_pendingStartValid { false };
     QHash<quint64, QString> m_holdNames; // hold path id -> suggested file name
+    QString m_pendingFilename;
+    QHash<quint64, int> m_refetchViews; // released download id -> view key
+    QHash<int, int> m_notices; // view key -> files that couldn't be saved
     quint64 m_nextHoldId { 1 };
     bool m_fetching { false };
     int m_revision { 0 };
@@ -164,6 +182,7 @@ private:
     QElapsedTimer m_clock;
     std::function<qint64()> m_clockForTesting;
     std::function<void(QString const&, QString const&, bool)> m_fetchForTesting;
+    std::function<void(quint64)> m_cancelForTesting;
 };
 
 }

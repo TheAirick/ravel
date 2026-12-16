@@ -29,10 +29,17 @@ public:
         if (!m_guard)
             return;
         auto const destBytes = download.destination.string();
-        m_guard->handleDownloadAdded(
+        m_guard->handleDownloadAdded(download.id,
             qstring_from_ak_string(download.url.serialize()),
             QString::fromUtf8(destBytes.characters(), static_cast<qsizetype>(destBytes.length())),
             download.is_private == WebView::IsPrivate::Yes);
+    }
+
+    void download_updated(WebView::FileDownloader::Download const& download) override
+    {
+        if (!m_guard || WebView::FileDownloader::status_is_active(download.status))
+            return;
+        m_guard->handleDownloadFinished(download.id, download.status == WebView::FileDownloader::DownloadStatus::Failed);
     }
 
 private:
@@ -91,6 +98,11 @@ DownloadGuard::DownloadGuard(QObject* parent)
     : QObject(parent)
 {
     m_clock.start();
+    installGateLookups();
+}
+
+void DownloadGuard::installGateLookups()
+{
     m_gate.setPermissionLookup([this](QString const& site, bool isPrivate) {
         return permissionFor(site, isPrivate);
     });
@@ -265,8 +277,10 @@ void DownloadGuard::onViewUrlChanged()
 void DownloadGuard::onViewAboutToNavigate()
 {
     int const key = senderKey();
-    if (key >= 0)
-        dropHeld(m_gate.noteUserNavigation(key, now()), QStringLiteral("the page was left"));
+    if (key < 0)
+        return;
+    m_notices.remove(key);
+    dropHeld(m_gate.noteUserNavigation(key, now()), QStringLiteral("the page was left"));
 }
 
 void DownloadGuard::onViewNavigationStarted()
@@ -286,6 +300,7 @@ void DownloadGuard::onViewUserGesture()
 void DownloadGuard::onViewDestroyed(QObject* view)
 {
     int const key = m_viewKeys.take(view);
+    m_notices.remove(key);
     if (key > 0)
         dropHeld(m_gate.removeView(key), QStringLiteral("the tab closed"));
 }
@@ -337,6 +352,7 @@ DownloadGuard::ExplicitDownloadScope::~ExplicitDownloadScope()
 DownloadGuard::StartAnswer DownloadGuard::decideAtStart(QString const& filename, QString* holdPathOut)
 {
     m_pendingStartValid = false;
+    m_pendingFilename = filename;
     // Released downloads are fetched with a path already chosen; this only runs for them when
     // fetchNow() resolves their path, and that must never hold them again.
     if (m_fetching)
@@ -375,7 +391,7 @@ DownloadGuard::StartAnswer DownloadGuard::decideAtStart(QString const& filename,
     return StartAnswer::Hold;
 }
 
-void DownloadGuard::handleDownloadAdded(QString const& url, QString const& destination, bool isPrivate)
+void DownloadGuard::handleDownloadAdded(quint64 downloadId, QString const& url, QString const& destination, bool isPrivate)
 {
     if (traceOn())
         std::cerr << "ravel-shell: downloads trace: added " << url.toStdString() << " -> " << destination.toStdString()
@@ -383,9 +399,19 @@ void DownloadGuard::handleDownloadAdded(QString const& url, QString const& desti
     if (m_fetching)
         return;
     if (!DownloadGate::isHoldPath(destination)) {
-        if (m_pendingStartValid)
-            m_gate.noteStarted(m_pendingStart, url, isPrivate, now());
+        if (!m_pendingStartValid)
+            return;
         m_pendingStartValid = false;
+        auto const result = m_gate.noteStarted(m_pendingStart, url, m_pendingFilename, isPrivate, now());
+        if (traceOn())
+            std::cerr << "ravel-shell: downloads trace: started " << url.toStdString() << ": " << verdictName(result.verdict)
+                      << " view " << result.viewKey << (result.reassigned ? " (not the clicked page's)" : "") << '\n';
+        if (result.verdict == DownloadGate::Verdict::Allow)
+            return;
+        // It started at once, but it isn't this page's to save without asking after all: stop it
+        // (from the event loop, never inside the engine's callback) and take it out of the list.
+        cancelSoon(downloadId);
+        reportVerdict(result);
         return;
     }
     m_pendingStartValid = false;
@@ -398,17 +424,24 @@ void DownloadGuard::handleDownloadAdded(QString const& url, QString const& desti
     if (traceOn())
         std::cerr << "ravel-shell: downloads trace: deferred " << url.toStdString() << ": " << verdictName(result.verdict)
                   << " view " << result.viewKey << '\n';
-    switch (result.verdict) {
-    case DownloadGate::Verdict::Allow: {
-        // The engine's own download fails right after this call returns; fetch it again from
-        // the event loop (never from inside the engine's observer callback).
+    // The engine fails a held download right after this call returns; its record is of no use.
+    forgetFailedSoon(downloadId);
+    if (result.verdict == DownloadGate::Verdict::Allow) {
+        // Fetch it again from the event loop (never from inside the engine's observer callback).
         QPointer<DownloadGuard> safeThis(this);
-        QTimer::singleShot(0, this, [safeThis, url, filename, isPrivate]() {
+        int const viewKey = result.viewKey;
+        QTimer::singleShot(0, this, [safeThis, url, filename, isPrivate, viewKey]() {
             if (safeThis)
-                safeThis->fetchNow(url, filename, isPrivate);
+                safeThis->fetchNow(url, filename, isPrivate, viewKey);
         });
-        break;
+        return;
     }
+    reportVerdict(result);
+}
+
+void DownloadGuard::reportVerdict(DownloadGate::Classification const& result)
+{
+    switch (result.verdict) {
     case DownloadGate::Verdict::Hold: {
         auto const state = m_gate.prompt(result.viewKey);
         if (state.count == 1) {
@@ -427,14 +460,48 @@ void DownloadGuard::handleDownloadAdded(QString const& url, QString const& desti
         if (m_gate.agentBlockedCount(result.viewKey) == 1)
             std::cerr << "ravel-shell: downloads: blocking more downloads in an agent tab\n";
         break;
-    case DownloadGate::Verdict::Block:
     case DownloadGate::Verdict::NoView:
+        std::cerr << "ravel-shell: downloads: dropped a download no open tab could ask about\n";
+        break;
+    case DownloadGate::Verdict::Block:
+    case DownloadGate::Verdict::Allow:
         break;
     }
 }
 
-void DownloadGuard::fetchNow(QString const& url, QString const& filename, bool isPrivate)
+void DownloadGuard::cancelSoon(quint64 downloadId)
 {
+    if (m_cancelForTesting) {
+        m_cancelForTesting(downloadId);
+        return;
+    }
+    QTimer::singleShot(0, this, [downloadId]() {
+        if (!WebView::Application::is_initialized())
+            return;
+        auto& downloader = RavelWebApplication::the().file_downloader();
+        downloader.cancel_download(downloadId);
+        downloader.remove_inactive_download(downloadId);
+    });
+}
+
+void DownloadGuard::forgetFailedSoon(quint64 downloadId)
+{
+    if (m_cancelForTesting)
+        return;
+    QTimer::singleShot(0, this, [downloadId]() {
+        if (WebView::Application::is_initialized())
+            RavelWebApplication::the().file_downloader().remove_inactive_download(downloadId);
+    });
+}
+
+void DownloadGuard::fetchNow(QString const& url, QString const& filename, bool isPrivate, int viewKey)
+{
+    // blob: and data: addresses only live in the page that made them: they can't be fetched again.
+    QString const scheme = url.section(QLatin1Char(':'), 0, 0).toLower();
+    if (scheme == QStringLiteral("blob") || scheme == QStringLiteral("data")) {
+        addNotice(viewKey, 1);
+        return;
+    }
     if (m_fetchForTesting) {
         m_fetchForTesting(url, filename, isPrivate);
         return;
@@ -442,20 +509,58 @@ void DownloadGuard::fetchNow(QString const& url, QString const& filename, bool i
     if (!WebView::Application::is_initialized())
         return;
     auto parsed = URL::Parser::basic_parse(ak_string_from_qstring(url));
-    if (!parsed.has_value())
+    if (!parsed.has_value()) {
+        addNotice(viewKey, 1);
         return;
+    }
     WebView::Application& app = RavelWebApplication::the();
     m_fetching = true;
     // Same resolver as any download (unique name in the Downloads folder, reserved until done).
     auto destination = app.default_path_for_downloaded_file(ak_byte_string_from_qstring(filename));
     if (!destination.is_error()) {
-        app.file_downloader().download_file(
+        u64 const id = app.file_downloader().download_file(
             isPrivate ? WebView::IsPrivate::Yes : WebView::IsPrivate::No,
             *parsed,
             destination.release_value(),
             WebView::FileDownloader::MayReplaceDestination::No);
+        m_refetchViews.insert(id, viewKey);
+        if (m_refetchViews.size() > 4096)
+            m_refetchViews.erase(m_refetchViews.begin());
+    } else {
+        addNotice(viewKey, 1);
     }
     m_fetching = false;
+}
+
+void DownloadGuard::handleDownloadFinished(quint64 downloadId, bool failed)
+{
+    auto it = m_refetchViews.find(downloadId);
+    if (it == m_refetchViews.end())
+        return;
+    int const viewKey = it.value();
+    m_refetchViews.erase(it);
+    if (failed)
+        addNotice(viewKey, 1);
+}
+
+void DownloadGuard::addNotice(int viewKey, int files)
+{
+    if (viewKey < 0 || !m_gate.hasView(viewKey) || files <= 0)
+        return;
+    m_notices[viewKey] += files;
+    std::cerr << "ravel-shell: downloads: " << files << " allowed file(s) couldn't be saved; the page has to start them again\n";
+    bumpPrompts();
+}
+
+int DownloadGuard::noticeCount(QObject* view) const
+{
+    return m_notices.value(m_viewKeys.value(view, -1), 0);
+}
+
+void DownloadGuard::dismissNotice(QObject* view)
+{
+    if (m_notices.remove(m_viewKeys.value(view, -1)) > 0)
+        bumpPrompts();
 }
 
 bool DownloadGuard::promptPending(QObject* view) const
@@ -473,6 +578,11 @@ int DownloadGuard::promptCount(QObject* view) const
     return m_gate.prompt(m_viewKeys.value(view, -1)).count;
 }
 
+bool DownloadGuard::promptMore(QObject* view) const
+{
+    return m_gate.prompt(m_viewKeys.value(view, -1)).more;
+}
+
 void DownloadGuard::answerPrompt(QObject* view, bool allow)
 {
     int const key = m_viewKeys.value(view, -1);
@@ -488,10 +598,11 @@ void DownloadGuard::applyAnswer(int viewKey, bool allow)
     std::cerr << "ravel-shell: downloads: " << (allow ? "allowed " : "blocked ")
               << (allow ? answer.released.size() : answer.dropped.size()) << " held download(s) from "
               << (answer.site.isEmpty() ? std::string("a page") : answer.site.toStdString()) << '\n';
-    if (!answer.site.isEmpty())
+    // Only an answer about the page's own downloads becomes the page's site permission.
+    if (answer.remember && !answer.site.isEmpty())
         storePermission(answer.site, answer.isPrivate, answer.remembered);
     for (auto const& held : answer.released)
-        fetchNow(held.url, held.filename, held.isPrivate);
+        fetchNow(held.url, held.filename, held.isPrivate, viewKey);
     bumpPrompts();
 }
 
@@ -561,7 +672,7 @@ void DownloadGuard::setSitePermission(QString const& siteKey, QString const& val
     // A prompt for this site that is up now gets the same answer.
     for (int const viewKey : m_gate.viewKeys()) {
         auto const state = m_gate.prompt(viewKey);
-        if (state.pending && state.site == key && m_gate.viewIsPrivate(viewKey) == isPrivate)
+        if (state.pending && state.remember && state.site == key && m_gate.viewIsPrivate(viewKey) == isPrivate)
             applyAnswer(viewKey, permission == AutoDownloadPermission::Allow);
     }
 }
@@ -606,8 +717,8 @@ bool DownloadGuard::isAgentTab(int tabId) const
 
 void DownloadGuard::resetForTesting()
 {
-    for (int const key : m_gate.viewKeys())
-        m_gate.removeView(key);
+    m_gate = DownloadGate();
+    installGateLookups();
     for (auto it = m_viewKeys.begin(); it != m_viewKeys.end(); ++it) {
         if (it.key())
             disconnect(it.key(), nullptr, this, nullptr);
@@ -620,6 +731,9 @@ void DownloadGuard::resetForTesting()
     m_explicitViewKey = -1;
     m_clockForTesting = {};
     m_fetchForTesting = {};
+    m_cancelForTesting = {};
+    m_refetchViews.clear();
+    m_notices.clear();
     bumpPrompts();
 }
 

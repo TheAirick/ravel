@@ -43,6 +43,7 @@
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
@@ -12362,6 +12363,50 @@ Window {
                         .arg(pngBytes.size())
                         .arg(rimAndPillVisible ? "true" : "false")
                         .arg(captchaBlocked ? "true" : "false"));
+
+                // Check 3b (RAV-57 M6): downloads the agent's page tried after its first one are
+                // reported in the agent's command results (downloads_blocked), for that tab only.
+                {
+                    auto* guard = Ravel::DownloadGuard::instance();
+                    int const viewKey = guard->viewKeyFor(tabMgr->webViewForTab(fullTabId));
+                    guard->gateForTesting().addAgentBlockedForTesting(viewKey, 3);
+                    QJsonObject const waitBlocked = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), fullTabId },
+                        { QStringLiteral("text"), QStringLiteral("saved:AdaLovelace!") },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    });
+                    QJsonObject const tabsBlocked = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") } });
+                    int listedForAgent = -1;
+                    int listedElsewhere = 0;
+                    for (QJsonValue const& v : tabsBlocked.value(QStringLiteral("tabs")).toArray()) {
+                        QJsonObject const item = v.toObject();
+                        if (item.value(QStringLiteral("tab_id")).toInt(-1) == fullTabId)
+                            listedForAgent = item.value(QStringLiteral("downloads_blocked")).toInt(0);
+                        else if (item.contains(QStringLiteral("downloads_blocked")))
+                            ++listedElsewhere;
+                    }
+                    guard->gateForTesting().noteUserNavigation(viewKey, 0);
+                    QJsonObject const waitClean = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), fullTabId },
+                        { QStringLiteral("text"), QStringLiteral("saved:AdaLovelace!") },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    });
+                    bool const check3bOk = viewKey > 0
+                        && waitBlocked.value(QStringLiteral("ok")).toBool(false)
+                        && waitBlocked.value(QStringLiteral("downloads_blocked")).toInt(0) == 3
+                        && listedForAgent == 3 && listedElsewhere == 0
+                        && waitClean.value(QStringLiteral("ok")).toBool(false)
+                        && !waitClean.contains(QStringLiteral("downloads_blocked"));
+                    reportStep(QStringLiteral("3b.downloads-blocked-in-agent-results"), check3bOk,
+                        QStringLiteral("view=%1 wait=%2 tabs=%3 elsewhere=%4 afterNewPage=%5")
+                            .arg(viewKey)
+                            .arg(waitBlocked.value(QStringLiteral("downloads_blocked")).toInt(0))
+                            .arg(listedForAgent)
+                            .arg(listedElsewhere)
+                            .arg(waitClean.contains(QStringLiteral("downloads_blocked")) ? "present" : "absent"));
+                }
 
                 // Check 4: 1-click Pause and Take Over
                 tabMgr->pauseAgentOnTab(fullTabId);
