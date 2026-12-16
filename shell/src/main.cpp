@@ -1887,6 +1887,10 @@ int main(int argc, char* argv[])
                               << presentationGpu->drm_format_modifiers.size() << '\n';
                 } else {
                     std::cout << "Presentation GPU: <none>\n";
+                    // "timeout" here explains a bug report: the helpers run on their default GPU.
+                    std::cout << "Presentation GPU source: " << Ravel::presentation_gpu_source() << '\n';
+                    if (auto const liveModifiers = Ravel::presentation_drm_format_modifiers(); !liveModifiers.is_empty())
+                        std::cout << "Importable XRGB8888 modifiers: " << liveModifiers.size() << '\n';
                 }
                 auto const report = webApp->describe_platform_features_for_report({});
                 std::cout << report.characters();

@@ -101,12 +101,12 @@ Optional<WaylandCompositorDevice> wayland_compositor_main_device();
 void start_presentation_gpu_probe();
 
 // Where the presentation GPU came from: "cache", "probe", "timeout" (the probe took longer than
-// 5 s, so the helpers pick their default GPU), or "none" (no device, or not started).
+// 30 s, a hang guard, so the helpers pick their default GPU), or "none" (no device, or not started).
 char const* presentation_gpu_source();
 
 // Resolves the Wayland compositor's main DRM device (or LADYBIRD_RENDER_DEVICE) to a Vulkan physical
 // device via VK_EXT_physical_device_drm. Returns empty gracefully off Wayland, offscreen, or without Vulkan.
-// Starts the probe if needed and waits for it, at most 5 s.
+// Starts the probe if needed and waits for it, at most 30 s.
 Optional<PresentationGpuInfo> const& presentation_gpu_info();
 Optional<Gfx::GpuDeviceIdentity> presentation_gpu_device();
 Vector<u64> presentation_drm_format_modifiers();
@@ -122,8 +122,8 @@ u32 opaque_drm_format(u32 drm_format);
 
 // Pure helpers for the presentation GPU cache (unit-tested in ravel-presentation-tests).
 // The fingerprint of everything that can change which Vulkan device and driver back a DRM device:
-// the device's sysfs path (its PCI address) and identity, its kernel driver, the kernel release and
-// boot, the Vulkan driver environment variables, and every ICD manifest the loader would read (path,
+// the device's sysfs path (its PCI address) and identity, its kernel driver, the kernel release,
+// the Vulkan driver environment variables, and every ICD manifest the loader would read (path,
 // target, size, mtime, inode, contents) plus the driver library it names when that is an absolute
 // path. Returns a hex SHA-256. The second form reads sysfs under sysfs_root (tests).
 QByteArray presentation_gpu_cache_key(dev_t drm_device);

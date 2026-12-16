@@ -110,8 +110,11 @@ namespace {
 
 constexpr int presentation_gpu_cache_format = 1;
 constexpr qint64 presentation_gpu_cache_max_bytes = 64 * 1024;
-// A cold probe takes ~150 ms; a Vulkan driver that hangs in vkCreateInstance must not hang startup.
-constexpr auto presentation_gpu_join_timeout = std::chrono::seconds(5);
+// A hang guard, not a speed limit: a warm probe takes 0.1-0.3 s, a cold one (cold disk, NVIDIA GSP
+// init, a dGPU waking from runtime suspend) can take seconds, and giving up early puts a hybrid
+// laptop's helpers on the default GPU for the whole session. A driver that hangs in
+// vkCreateInstance still cannot hang startup for good.
+constexpr auto presentation_gpu_join_timeout = std::chrono::seconds(30);
 
 // Reads a regular file of at most max_bytes. Anything else (a FIFO, a socket, a device node) is
 // refused without blocking: opening a FIFO for reading waits for a writer forever, and the GUI
@@ -263,10 +266,9 @@ QByteArray presentation_gpu_cache_key(dev_t drm_device, QString const& sysfs_roo
     if (!driver.isEmpty())
         add("driver_version", read_small_file(QStringLiteral("%1/module/%2/version").arg(sysfs_root, QFileInfo(driver).fileName())));
     add("kernel", read_small_file(QStringLiteral("/proc/sys/kernel/osrelease")));
-    // Once per boot: a card swapped for an identical one in the same slot (an RMA replacement) keeps
-    // its PCI address, and NVIDIA's device UUID is unique to each card. Costs one off-thread probe
-    // on the first start after a boot.
-    add("boot", read_small_file(QStringLiteral("/proc/sys/kernel/random/boot_id")));
+    // Not the boot ID: on a miss the GUI thread waits for nearly the whole probe, so a per-boot key
+    // would lose the speed-up on the first (and often only) start of every day. A stale identity
+    // after a same-slot card swap degrades safely: the helper finds no such device and picks another.
 
     for (auto const* variable : { "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS", "HOME" })
         add(variable, qgetenv(variable));
@@ -645,6 +647,8 @@ struct PresentationGpuProbe {
     std::once_flag joined;
     std::future<Optional<PresentationGpuInfo>> pending;
     Optional<PresentationGpuInfo> result;
+    // The compositor's importable modifiers, read on the GUI thread before the worker starts.
+    Vector<u64> live_modifiers;
     std::atomic<GpuSource> source { GpuSource::None };
 };
 
@@ -676,6 +680,7 @@ void start_presentation_gpu_probe()
         // Everything else (the cache key's file and sysfs reads, the cache, Vulkan) runs on a worker
         // thread. The worker and the Vulkan loader read the environment; main() finishes changing it
         // before this point and nothing in the shell changes it afterwards.
+        state.live_modifiers = main_device->drm_format_modifiers;
         auto cache_path = presentation_gpu_cache_path();
         state.pending = std::async(std::launch::async, [&state, device = main_device.release_value(), cache_path = move(cache_path)]() mutable -> Optional<PresentationGpuInfo> {
             QElapsedTimer timer;
@@ -738,6 +743,17 @@ Optional<PresentationGpuInfo> const& presentation_gpu_info()
     return state.result;
 }
 
+Vector<u64> presentation_drm_format_modifiers()
+{
+    if (auto const& gpu = presentation_gpu_info(); gpu.has_value())
+        return gpu->drm_format_modifiers;
+    // After a timeout the Vulkan device is unknown, but what the compositor can import is not.
+    auto& state = presentation_gpu_probe_state();
+    if (state.source.load() == GpuSource::TimedOut)
+        return state.live_modifiers;
+    return {};
+}
+
 #else
 
 QNativeInterface::QWaylandApplication* wayland_application()
@@ -794,6 +810,11 @@ Optional<PresentationGpuInfo> const& presentation_gpu_info()
     return empty.get();
 }
 
+Vector<u64> presentation_drm_format_modifiers()
+{
+    return {};
+}
+
 #endif
 
 Optional<Gfx::GpuDeviceIdentity> presentation_gpu_device()
@@ -803,11 +824,5 @@ Optional<Gfx::GpuDeviceIdentity> presentation_gpu_device()
     return {};
 }
 
-Vector<u64> presentation_drm_format_modifiers()
-{
-    if (auto const& gpu = presentation_gpu_info(); gpu.has_value())
-        return gpu->drm_format_modifiers;
-    return {};
-}
 
 }

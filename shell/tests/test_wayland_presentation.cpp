@@ -10955,6 +10955,8 @@ void test_presentation_gpu_cache_hardening()
     });
     check(!offscreen->has_value() && qstrcmp(Ravel::presentation_gpu_source(), "none") == 0,
         "RAV-55 gpu cache hardening: off Wayland the probe gives no device and source \"none\"");
+    check(Ravel::presentation_drm_format_modifiers().is_empty(),
+        "RAV-55 gpu cache hardening: with no device and no timeout there are no modifiers");
 
     for (auto const& [variable, value] : saved) {
         if (value.has_value())
