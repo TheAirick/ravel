@@ -2055,7 +2055,13 @@ def c_disk_full(ctx):
 @case("many-tabs-fd-limit", "resources", timeout=600)
 def c_many_tabs(ctx):
     """Known: the shell runs out of file descriptors at ~25 live tabs under a 1024 soft limit. Measure."""
-    sb, sh = automation_shell(ctx, extra_env=None)
+    N_TABS = 150
+    # The agent may keep only 8 tabs per Space and 12 in all (agent_tab_limit), so open the tabs the way
+    # another program does: one at a time through the handoff socket (like `ravel-shell URL`).
+    sb = ctx.sandbox()
+    sb.write_session(session_with())
+    sh = ctx.shell(sb, wait_sock="palette.sock")
+    hs = sb.sock("shell-handoff.sock")
     srv = ctx.probe()
     try:
         import resource
@@ -2065,14 +2071,26 @@ def c_many_tabs(ctx):
     opened = 0
     first_fail = None
     fds = []
-    for i in range(80):
-        tid, r = open_agent_tab(ctx, sb, srv.url("/?many=%d" % i), wait_loaded=False)
-        if tid is None:
-            first_fail = first_fail or "tab %d: %s" % (i + 1, payload_status(r))
+    child_fds = {}
+    for i in range(N_TABS):
+        try:
+            r, _ = unix_request(hs, {"action": "open", "url": srv.url("/?many=%d" % i)}, timeout=15)
+        except OSError as e:
+            r = {"error": str(e)}
+        if not sh.alive():
+            return CRASH, "ravel-shell died at %d tabs (fds %s); %s" % (opened, fds[-1:], ctx.tail(sh.log_path))
+        if not (r and r.get("ok")):
+            first_fail = first_fail or "tab %d: %s" % (i + 1, json.dumps(r)[:120])
+            ctx.log("handoff", i, "->", json.dumps(r)[:200])
             break
         opened += 1
-        time.sleep(0.4)
+        time.sleep(0.5)
         fds.append(fd_count(sh.pid))
+        for pid, comm in sh.children():
+            child_fds[comm] = max(child_fds.get(comm, 0), fd_count(pid))
+        if i % 10 == 9:
+            ctx.log("tabs", opened, "fetched", len(srv.hits_for("/?many=")), "fds", fds[-1],
+                    "renderers", len(sh.children(".ladybird-rende")))
         if sh.died_badly() or not sh.alive():
             return CRASH, "ravel-shell died at %d live tabs (fds %s); %s" % (opened, fds[-1:], ctx.tail(sh.log_path))
     time.sleep(5)
@@ -2082,8 +2100,17 @@ def c_many_tabs(ctx):
     with open(sh.log_path, errors="replace") as f:
         emfile = [l.strip() for l in f if "Too many open files" in l or "EMFILE" in l]
     ctx.log("EMFILE lines", emfile[:5])
-    detail = "limit %s/%s; %d tabs opened, %d pages fetched, %d renderers, shell fds max %s; EMFILE lines %d" % (
-        soft, hard, opened, loaded, rend, max(fds) if fds else "?", len(emfile))
+    worst_child = max(child_fds.items(), key=lambda kv: kv[1]) if child_fds else ("-", 0)
+    ctx.log("child fds max", child_fds)
+    detail = ("limit %s/%s; %d tabs opened, %d pages fetched, %d renderers, shell fds max %s, "
+              "helper fds max %d (%s); EMFILE lines %d") % (
+        soft, hard, opened, loaded, rend, max(fds) if fds else "?", worst_child[1], worst_child[0], len(emfile))
+    if first_fail:
+        detail += "; stopped at " + first_fail
+    if emfile:
+        detail += "; first: " + emfile[0][:120]
+    if opened < N_TABS and not emfile:
+        return FAIL, "could not open %d tabs: %s" % (N_TABS, detail)
     if loaded < opened or emfile:
         return FAIL, "known fd-limit bug confirmed: " + detail
     return PASS, detail
