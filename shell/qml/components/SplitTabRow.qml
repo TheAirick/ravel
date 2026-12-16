@@ -211,8 +211,6 @@ Item {
                     readonly property bool paneActive: Boolean(modelData.isActive)
                     readonly property bool paneLoading: Boolean(modelData.isLoading)
                     readonly property bool paneLoaded: modelData.isLoaded !== undefined ? Boolean(modelData.isLoaded) : true
-                    readonly property string paneLifecycleState: String(modelData.lifecycleState || "awake")
-                    readonly property bool paneFrozen: paneLoaded && paneLifecycleState === "frozen"
                     readonly property bool paneAgentActive: Boolean(modelData.agentActive)
                     readonly property bool paneAgentPaused: Boolean(modelData.agentPaused)
                     readonly property bool pillHovered: pillHover.hovered || closeBtnMouse.containsMouse
@@ -398,7 +396,7 @@ Item {
                         width: 14
                         height: 14
                         anchors.verticalCenter: parent.verticalCenter
-                        opacity: !miniPill.paneLoaded ? 0.55 : (miniPill.paneFrozen ? 0.78 : 1.0)
+                        opacity: !miniPill.paneLoaded ? 0.55 : 1.0
 
                         Image {
                             id: miniFavImg
@@ -429,19 +427,6 @@ Item {
                                 font.weight: Theme.fontWeightSemiBold
                                 font.hintingPreference: Font.PreferNoHinting
                             }
-                        }
-
-                        Rectangle {
-                            visible: miniPill.paneFrozen
-                            width: 5
-                            height: 5
-                            radius: 2.5
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.rightMargin: -1
-                            anchors.bottomMargin: -1
-                            color: Theme.tabFrozenDot
-                            opacity: 0.65
                         }
 
                         Rectangle {

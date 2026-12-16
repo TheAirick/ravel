@@ -24,11 +24,13 @@
 #include "engine/EmbeddedMetadata.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
+#include "engine/PrivateSessionKeeper.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/SleepUiVerify.h"
 #include "lifecycle/SmartResumeVerify.h"
 #include "engine/PageProblemVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
@@ -368,7 +370,22 @@ private:
             }
 
             QByteArray resp;
-            if (req.contains("GET /reader-article-2 ") || req.contains("GET /reader-article-2?")) {
+            if (req.startsWith("GET /rav54-set ") || req.startsWith("GET /rav54-who ")) {
+                // RAV-54 --verify-private-session: /rav54-set stores an HttpOnly login cookie; /rav54-who
+                // says whether the request carried it (checked server-side, so JS can't fake it).
+                bool const setting = req.startsWith("GET /rav54-set ");
+                bool const member = req.contains("rav54_login=keeper_member_7f3a");
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Keeper Probe</title></head><body><main><h1>Keeper Probe</h1><p>")
+                    + (setting ? QByteArrayLiteral("RAV54-STATE: cookie-stored") : (member ? QByteArrayLiteral("RAV54-STATE: member-page") : QByteArrayLiteral("RAV54-STATE: guest-page")))
+                    + QByteArrayLiteral("</p></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n")
+                    + (setting ? QByteArrayLiteral("Set-Cookie: rav54_login=keeper_member_7f3a; Path=/; HttpOnly\r\n") : QByteArray())
+                    + QByteArrayLiteral("Cache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("GET /reader-article-2 ") || req.contains("GET /reader-article-2?")) {
                 QByteArray bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
                     "<title>Second Reader Article — Ravel Press</title>"
@@ -1189,6 +1206,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyResumeOption(
         QStringLiteral("verify-resume"),
         QStringLiteral("Verify RAV-48 smart resume: an unloaded tab comes back with its video position (paused), scroll, form text and choices and sessionStorage; passwords never kept; POST pages and dropped files block automatic unload; video and scroll survive a sandboxed restart, form text doesn't."));
+    const QCommandLineOption verifySleepUiOption(
+        QStringLiteral("verify-sleep-ui"),
+        QStringLiteral("RAV-48: Sleep menus, the hover memory meter, Settings → Performance and the memory sampler's visibility gate; screenshots to $RAVEL_SLEEP_UI_SHOT_DIR."));
     const QCommandLineOption verifyResumeRestartOption(
         QStringLiteral("verify-resume-restart"),
         QStringLiteral("Internal: one child shell (save|load) of the --verify-resume restart check. Refuses to run outside RAVEL_VERIFY_RESUME_SANDBOX."),
@@ -1224,6 +1244,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyAuthReadOption(
         QStringLiteral("verify-auth-read"),
         QStringLiteral("Verify RAV-37 signed-in read-only background reads, Automation Space policy, redirect/CAPTCHA/read-only guards, embedded metadata extraction, and strict XDG/runtime isolation."));
+    const QCommandLineOption verifyPrivateSessionOption(
+        QStringLiteral("verify-private-session"),
+        QStringLiteral("Verify RAV-54 Step A: a Sandboxed login survives unloading every Sandboxed tab (read --auth still sends the cookie), and no private session is held without a Sandboxed Space."));
     const QCommandLineOption verifyAgentBridgeOption(
         QStringLiteral("verify-agent-bridge"),
         QStringLiteral("Verify RAV-11b interactive live-shell agent bridge: kill switch, read-only vs full-control policy, password redaction, click/fill/type/key/wait/screenshot, colored rim + Pause/Take Over UI, split/switch-space/sleep-tab, and strict isolation."));
@@ -1294,6 +1317,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifySettingsOption);
     parser.addOption(verifyLifecycleOption);
     parser.addOption(verifyResumeOption);
+    parser.addOption(verifySleepUiOption);
     parser.addOption(verifyResumeRestartOption);
     parser.addOption(verifyResumeFixtureOption);
     parser.addOption(verifyResumeLiveOption);
@@ -1304,6 +1328,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyAutofillOption);
     parser.addOption(verifyEssentialsOption);
     parser.addOption(verifyAuthReadOption);
+    parser.addOption(verifyPrivateSessionOption);
     parser.addOption(verifyAgentBridgeOption);
     parser.addOption(verifyClipboardOption);
     parser.addOption(verifyRicingOnboardingOption);
@@ -1351,6 +1376,7 @@ int main(int argc, char* argv[])
     const bool verifySettings = parser.isSet(verifySettingsOption);
     const bool verifyLifecycle = parser.isSet(verifyLifecycleOption);
     const bool verifyResume = parser.isSet(verifyResumeOption);
+    const bool verifySleepUi = parser.isSet(verifySleepUiOption);
     const QString verifyResumeRestartPhase = parser.value(verifyResumeRestartOption).trimmed();
     const QString verifyResumeFixtureBase = parser.value(verifyResumeFixtureOption).trimmed();
     const QString verifyResumeLiveUrl = parser.value(verifyResumeLiveOption).trimmed();
@@ -1376,6 +1402,7 @@ int main(int argc, char* argv[])
     const bool verifyAutofill = parser.isSet(verifyAutofillOption);
     const bool verifyEssentials = parser.isSet(verifyEssentialsOption);
     const bool verifyAuthRead = parser.isSet(verifyAuthReadOption);
+    const bool verifyPrivateSession = parser.isSet(verifyPrivateSessionOption);
     const bool verifyAgentBridge = parser.isSet(verifyAgentBridgeOption);
     const bool verifyClipboard = parser.isSet(verifyClipboardOption);
     const bool verifyRicingOnboarding = parser.isSet(verifyRicingOnboardingOption);
@@ -1399,8 +1426,8 @@ int main(int argc, char* argv[])
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash;
+        || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -1614,7 +1641,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1656,7 +1683,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1790,7 +1817,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -2195,7 +2222,7 @@ int main(int argc, char* argv[])
         QString activeAutomationSocketPath;
         if (!explicitAutomationSocket.isEmpty()) {
             activeAutomationSocketPath = explicitAutomationSocket;
-        } else if ((verifyAuthRead || verifyAgentBridge) && verifyConfigSandboxDir && verifyConfigSandboxDir->isValid()) {
+        } else if ((verifyAuthRead || verifyPrivateSession || verifyAgentBridge) && verifyConfigSandboxDir && verifyConfigSandboxDir->isValid()) {
             activeAutomationSocketPath = verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel/automation.sock"));
         } else if (sessionPersistenceEnabled) {
             activeAutomationSocketPath = Ravel::AutomationServer::defaultSocketPath();
@@ -2206,10 +2233,16 @@ int main(int argc, char* argv[])
         Ravel::AgentBridgeService agentBridgeService;
         agentBridgeService.setConfig(config);
         agentBridgeService.setLifecycleManager(Ravel::TabLifecycleManager::instance());
+        // RAV-54 Step A: hold the shared Sandboxed login session while a Sandboxed Space can use it,
+        // so unloading every Sandboxed tab never signs the assistant (or the user) out.
+        Ravel::PrivateSessionKeeper privateSessionKeeper;
+        privateSessionKeeper.setConfig(config);
         if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
             authReadService.setTabManager(tabMgr);
             agentBridgeService.setTabManager(tabMgr);
+            privateSessionKeeper.setTabManager(tabMgr);
         }
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &privateSessionKeeper, &Ravel::PrivateSessionKeeper::shutdown);
 
         Ravel::AutomationServer automationServer;
         automationServer.setConfig(config);
@@ -4732,12 +4765,16 @@ int main(int argc, char* argv[])
                             false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_freeze_after"), QStringLiteral("lifecycle"), QStringLiteral("freeze_after"),
                             QStringLiteral("5m"), QStringLiteral("freeze_after = \"5m\""), QStringLiteral("\"1m\""), QStringLiteral("1m") },
-                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_discard_after"), QStringLiteral("lifecycle"), QStringLiteral("discard_after"),
-                            QStringLiteral("1h"), QStringLiteral("discard_after = \"1h\""), QStringLiteral("\"15m\""), QStringLiteral("15m") },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_today"), QStringLiteral("lifecycle.today"), QStringLiteral("sleep"),
+                            QStringLiteral("unload:1h"), QStringLiteral("unload_after = \"1h\""), QStringLiteral("\"doze\""), QStringLiteral("doze") },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_essentials"), QStringLiteral("lifecycle.essentials"), QStringLiteral("sleep"),
+                            QStringLiteral("doze"), QStringLiteral("sleep = \"doze\""), QStringLiteral("\"always-awake\""), QStringLiteral("always-awake") },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_notifications_doze"), QStringLiteral("lifecycle"), QStringLiteral("notifications_doze"),
+                            false, QStringLiteral("notifications_doze = false"), QStringLiteral("true"), true },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_psi_discard"), QStringLiteral("lifecycle"), QStringLiteral("psi_discard"),
                             false, QStringLiteral("psi_discard = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_exempt_pinned"), QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned"),
-                            false, QStringLiteral("exempt_pinned = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_pinned"), QStringLiteral("lifecycle.pinned"), QStringLiteral("sleep"),
+                            QStringLiteral("freeze"), QStringLiteral("sleep = \"freeze\""), QStringLiteral("\"unload\"\nunload_after = \"4h\""), QStringLiteral("unload:4h") },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_exempt_audio"), QStringLiteral("lifecycle"), QStringLiteral("exempt_audio"),
                             false, QStringLiteral("exempt_audio = false"), QStringLiteral("true"), true },
                         { QStringLiteral("media"), QStringLiteral("settingsControl_media_auto_pip"), QStringLiteral("media"), QStringLiteral("auto_pip"),
@@ -6208,8 +6245,11 @@ int main(int argc, char* argv[])
                                 QStringLiteral("tabs_hover_cards"), QStringLiteral("tabs_link_open_position"), QStringLiteral("tabs_inherit_folder"),
                                 QStringLiteral("sidebar_new_tab_position"), QStringLiteral("tabs_archive_after"), QStringLiteral("sidebar_stack_popover_trigger"),
                                 QStringLiteral("tabs_collapsed_group_shows") } },
-                            { QStringLiteral("performance"), { QStringLiteral("lifecycle_enabled"), QStringLiteral("lifecycle_freeze_after"), QStringLiteral("lifecycle_discard_after"),
-                                QStringLiteral("lifecycle_psi_discard"), QStringLiteral("lifecycle_exempt_pinned"), QStringLiteral("lifecycle_exempt_audio") } },
+                            // RAV-48: "Unload inactive tabs after" and "Keep pinned & Essential tabs awake" became the
+                            // Today / Pinned / Essentials rows of the Defaults card.
+                            { QStringLiteral("performance"), { QStringLiteral("lifecycle_enabled"), QStringLiteral("lifecycle_freeze_after"), QStringLiteral("lifecycle_today"),
+                                QStringLiteral("lifecycle_psi_discard"), QStringLiteral("lifecycle_pinned"), QStringLiteral("lifecycle_essentials"),
+                                QStringLiteral("lifecycle_exempt_audio"), QStringLiteral("lifecycle_notifications_doze") } },
                             { QStringLiteral("passwords"), { QStringLiteral("credentials_enabled"), QStringLiteral("credentials_provider"), QStringLiteral("credentials_status"),
                                 QStringLiteral("credentials_inline_popup"), QStringLiteral("credentials_fill_totp"), QStringLiteral("credentials_privacyNote") } },
                             { QStringLiteral("boosts"), { QStringLiteral("boosts_enabled"), QStringLiteral("boosts_allow_js"), QStringLiteral("boosts_manage") } },
@@ -7610,6 +7650,8 @@ int main(int argc, char* argv[])
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
             });
+        } else if (verifySleepUi) {
+            QTimer::singleShot(0, &app, [&]() { Ravel::runSleepUiVerify(engine); });
         } else if (!verifyResumeRestartPhase.isEmpty()) {
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runSmartResumeRestartPhase(engine, verifyResumeRestartPhase, verifyResumeFixtureBase);
@@ -11074,6 +11116,264 @@ Window {
                     QCoreApplication::exit(1);
                 } else {
                     std::cout << "ravel-shell: verify-auth-read OK (7/7 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
+        // RAV-54 Step A (`--verify-private-session`): a Sandboxed login survives unloading every
+        // Sandboxed tab, and Ravel holds no private session when no Sandboxed Space could use one.
+        // Merge gate for later RAV-54 steps (AGENTS.md §4).
+        if (verifyPrivateSession && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(150, &app, [&, rootWindow = engine.rootObjects().first()]() {
+                int keeperFailures = 0;
+                int keeperChecks = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    ++keeperChecks;
+                    std::cout << "ravel-shell: verify-private-session [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL")
+                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                              << std::flush;
+                    if (!ok)
+                        ++keeperFailures;
+                };
+                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        if (pred())
+                            return true;
+                        QThread::msleep(10);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return pred();
+                };
+                auto settle = [&](int ms) { waitUntil([]() { return false; }, ms); };
+                auto applyConfig = [&]() {
+                    config->flushPendingWrites();
+                    settle(60);
+                };
+                auto yesNo = [](bool b) { return b ? QStringLiteral("true") : QStringLiteral("false"); };
+
+                auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                if (!tabMgr || !verifyConfigSandboxDir.has_value()) {
+                    std::cerr << "ravel-shell: verify-private-session FAILED: missing shell components or sandbox\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                if (!verifyPeekHttpServer.start()) {
+                    std::cerr << "ravel-shell: verify-private-session FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                QString const setUrl = baseUrl + QStringLiteral("/rav54-set");
+                QString const whoUrl = baseUrl + QStringLiteral("/rav54-who");
+
+                auto authRead = [&](QString const& space, QString const& url) -> QJsonObject {
+                    QJsonObject result;
+                    bool done = false;
+                    Ravel::AuthReadRequestParams params;
+                    params.space = space;
+                    params.url = url;
+                    params.timeoutMs = 15000;
+                    authReadService.startAuthRead(params, [&](QJsonObject const& res) {
+                        result = res;
+                        done = true;
+                    });
+                    waitUntil([&]() { return done; }, 20000);
+                    // Each read closes its offscreen view on a later tick; let that happen.
+                    waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 5000);
+                    return result;
+                };
+                auto readState = [](QJsonObject const& res) -> QString {
+                    QString const text = res.value(QStringLiteral("text")).toString() + res.value(QStringLiteral("markdown")).toString();
+                    if (text.contains(QStringLiteral("RAV54-STATE: member-page")))
+                        return QStringLiteral("member");
+                    if (text.contains(QStringLiteral("RAV54-STATE: guest-page")))
+                        return QStringLiteral("guest");
+                    return QStringLiteral("error:") + res.value(QStringLiteral("status")).toString() + QLatin1Char('/')
+                        + res.value(QStringLiteral("reason")).toString();
+                };
+                auto sandboxedTabIds = [&]() {
+                    QVector<int> ids;
+                    for (int row = 0; row < tabMgr->rowCount(); ++row) {
+                        int const tid = tabMgr->data(tabMgr->index(row, 0), Ravel::TabManager::TabIdRole).toInt();
+                        if (tabMgr->isTabInSandboxedSpace(tid))
+                            ids.append(tid);
+                    }
+                    return ids;
+                };
+                QString const personalId = tabMgr->activeWorkspaceId();
+
+                // 1. No Sandboxed Space (automation on, Automation Space shared): nothing is held and
+                //    no private session exists at all.
+                config->setAutomationEnabled(true);
+                config->setAutomationSpaceEnabled(true);
+                applyConfig();
+                QString const autoId = tabMgr->ensureAutomationSpace();
+                config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                applyConfig();
+                bool const noSandboxNothingHeld = !tabMgr->hasAnySandboxedSpace() && !privateSessionKeeper.isHolding()
+                    && !Ravel::PrivateSessionKeeper::privateSessionExists();
+                reportStep(QStringLiteral("1.no-sandboxed-space-no-session"), noSandboxNothingHeld,
+                    QStringLiteral("sandboxedSpace=%1 held=%2 privateSession=%3 autoSpace=%4")
+                        .arg(yesNo(tabMgr->hasAnySandboxedSpace()))
+                        .arg(yesNo(privateSessionKeeper.isHolding()))
+                        .arg(yesNo(Ravel::PrivateSessionKeeper::privateSessionExists()))
+                        .arg(autoId));
+
+                // 2. Held only while needed, and upstream destroys it once released (no view used it yet).
+                config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                applyConfig();
+                bool const heldWhenSandboxed = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000)
+                    && Ravel::PrivateSessionKeeper::privateSessionExists();
+                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                applyConfig();
+                bool const releasedWhenShared = waitUntil([&]() { return !privateSessionKeeper.isHolding(); }, 2000)
+                    && !Ravel::PrivateSessionKeeper::privateSessionExists();
+                config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                applyConfig();
+                bool const heldAgain = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
+                // Automation Space turned off: it no longer counts, so nothing is held.
+                config->setAutomationSpaceEnabled(false);
+                applyConfig();
+                bool const releasedWhenAutoSpaceOff = waitUntil([&]() { return !privateSessionKeeper.isHolding(); }, 2000);
+                config->setAutomationSpaceEnabled(true);
+                applyConfig();
+                bool const heldWhenAutoSpaceOn = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
+                // Automation off: a Sandboxed user Space with no tabs needs nothing; one of its tabs does.
+                config->setAutomationEnabled(false);
+                applyConfig();
+                QString const userSbId = tabMgr->createWorkspace(QStringLiteral("Keeper Sandbox"));
+                config->setSpaceLoginsMode(userSbId, QStringLiteral("sandboxed"));
+                applyConfig();
+                tabMgr->switchWorkspace(personalId);
+                settle(60);
+                bool const offNoTabsReleased = tabMgr->hasAnySandboxedSpace()
+                    && waitUntil([&]() { return !privateSessionKeeper.isHolding(); }, 2000);
+                int const userSbTab = tabMgr->createTabInWorkspace(userSbId, whoUrl, false);
+                bool const offWithTabHeld = userSbTab >= 0 && waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
+                tabMgr->closeTab(userSbTab);
+                bool const offTabClosedReleased = waitUntil([&]() { return !privateSessionKeeper.isHolding(); }, 2000);
+                tabMgr->switchWorkspace(personalId);
+                tabMgr->deleteWorkspace(userSbId);
+                config->setAutomationEnabled(true);
+                applyConfig();
+                bool const onHeld = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
+                bool const step2Ok = heldWhenSandboxed && releasedWhenShared && heldAgain && releasedWhenAutoSpaceOff
+                    && heldWhenAutoSpaceOn && offNoTabsReleased && offWithTabHeld && offTabClosedReleased && onHeld;
+                reportStep(QStringLiteral("2.held-only-while-needed"), step2Ok,
+                    QStringLiteral("sandboxed=%1 sharedReleased=%2 again=%3 autoSpaceOff=%4 autoSpaceOn=%5 automationOffNoTabs=%6 automationOffWithTab=%7 tabClosed=%8 automationOn=%9")
+                        .arg(yesNo(heldWhenSandboxed), yesNo(releasedWhenShared), yesNo(heldAgain), yesNo(releasedWhenAutoSpaceOff),
+                            yesNo(heldWhenAutoSpaceOn), yesNo(offNoTabsReleased), yesNo(offWithTabHeld), yesNo(offTabClosedReleased), yesNo(onHeld)));
+
+                // 3. Sign in by fixture in a Sandboxed (Automation Space) tab, unload every Sandboxed tab,
+                //    then read --auth: the login cookie is still sent.
+                int const signInTab = tabMgr->createTabInWorkspace(autoId, setUrl, true);
+                bool const signedInTab = waitUntil([&]() {
+                    auto* v = tabMgr->webViewForTab(signInTab);
+                    return v && v->hasLivePageView() && !v->isLoading() && v->url().contains(QStringLiteral("/rav54-set"))
+                        && v->privateSession();
+                }, 8000);
+                QJsonObject const readBefore = authRead(autoId, whoUrl);
+                QString const stateBefore = readState(readBefore);
+                bool const sandboxedRead = readBefore.value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed");
+                auto const sessionBefore = privateSessionKeeper.heldSessionId();
+
+                tabMgr->switchWorkspace(personalId);
+                settle(100);
+                QVector<int> const sbTabs = sandboxedTabIds();
+                for (int tid : sbTabs)
+                    tabMgr->unloadTab(tid);
+                bool const allUnloaded = !sbTabs.isEmpty() && waitUntil([&]() {
+                    for (int tid : sbTabs) {
+                        auto* v = tabMgr->webViewForTab(tid);
+                        if (!tabMgr->isTabUnloaded(tid) || (v && v->hasLivePageView()))
+                            return false;
+                    }
+                    return authReadService.activeJobCount() == 0;
+                }, 8000);
+                settle(500);
+                // Diagnostic only: references besides the keeper's. With 1 the keeper is the only thing
+                // keeping the jar alive; more means something upstream still holds it too.
+                unsigned const refsWhileUnloaded = privateSessionKeeper.heldSessionRefCount();
+                // References held by upstream alone. On pin 518646bc a private RequestServer keeps one for
+                // good, so the jar would outlive its tabs even without the keeper and the cookie check
+                // below can't fail on its own. Once upstream holds none, the check is live and a negative
+                // control (keeper released -> signed out) proves the keeper is what keeps the login.
+                unsigned const upstreamRefs = refsWhileUnloaded > 0 ? refsWhileUnloaded - 1 : 0;
+                bool const cookieCheckLive = refsWhileUnloaded > 0 && upstreamRefs == 0;
+                QJsonObject const readAfter = authRead(autoId, whoUrl);
+                QString const stateAfter = readState(readAfter);
+                bool const sameSession = privateSessionKeeper.isHolding() && privateSessionKeeper.heldSessionId() == sessionBefore
+                    && privateSessionKeeper.holdsCurrentPrivateSession();
+                QString controlDetail = QStringLiteral("skipped (upstream still holds the session)");
+                bool controlOk = true;
+                if (cookieCheckLive) {
+                    privateSessionKeeper.setTabManager(nullptr);
+                    privateSessionKeeper.setConfig(nullptr);
+                    privateSessionKeeper.refresh();
+                    bool const goneWithoutKeeper = !privateSessionKeeper.isHolding()
+                        && waitUntil([&]() { return !Ravel::PrivateSessionKeeper::privateSessionExists(); }, 2000);
+                    QString const stateWithoutKeeper = readState(authRead(autoId, whoUrl));
+                    privateSessionKeeper.setConfig(config);
+                    privateSessionKeeper.setTabManager(tabMgr);
+                    privateSessionKeeper.refresh();
+                    controlOk = goneWithoutKeeper && stateWithoutKeeper == QStringLiteral("guest")
+                        && privateSessionKeeper.holdsCurrentPrivateSession();
+                    controlDetail = QStringLiteral("sessionGone=%1 readWithoutKeeper=%2")
+                                        .arg(yesNo(goneWithoutKeeper), stateWithoutKeeper);
+                }
+                bool const step3Ok = signedInTab && sandboxedRead && stateBefore == QStringLiteral("member") && allUnloaded
+                    && stateAfter == QStringLiteral("member") && sameSession && controlOk;
+                reportStep(QStringLiteral("3.login-survives-full-unload"), step3Ok,
+                    QStringLiteral("signedInTab=%1 logins=%2 before=%3 sandboxedTabs=%4 allUnloaded=%5 after=%6 sameSessionAndCurrent=%7 sessionRefs=%8 upstreamRefs=%9 cookieCheck=%10 control=%11")
+                        .arg(yesNo(signedInTab))
+                        .arg(readBefore.value(QStringLiteral("logins")).toString())
+                        .arg(stateBefore)
+                        .arg(sbTabs.size())
+                        .arg(yesNo(allUnloaded))
+                        .arg(stateAfter)
+                        .arg(yesNo(sameSession))
+                        .arg(refsWhileUnloaded)
+                        .arg(upstreamRefs)
+                        .arg(cookieCheckLive ? QStringLiteral("live") : QStringLiteral("not-live (upstream keeps the jar alive on this pin; keeper checks still apply)"))
+                        .arg(controlDetail));
+
+                // 4. Clear Sandbox wipes it: the keeper drops the old jar and the next read is signed out.
+                tabMgr->clearSandbox();
+                settle(100);
+                bool const renewed = privateSessionKeeper.isHolding() && privateSessionKeeper.heldSessionId() != sessionBefore
+                    && privateSessionKeeper.holdsCurrentPrivateSession();
+                QString const stateAfterClear = readState(authRead(autoId, whoUrl));
+                reportStep(QStringLiteral("4.clear-sandbox-drops-old-jar"), renewed && stateAfterClear == QStringLiteral("guest"),
+                    QStringLiteral("renewed=%1 afterClear=%2").arg(yesNo(renewed)).arg(stateAfterClear));
+
+                // 5. No Sandboxed Space left: nothing is held.
+                tabMgr->closeTab(signInTab);
+                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                applyConfig();
+                bool const finalReleased = !tabMgr->hasAnySandboxedSpace()
+                    && waitUntil([&]() { return !privateSessionKeeper.isHolding(); }, 2000);
+                reportStep(QStringLiteral("5.released-without-sandboxed-space"), finalReleased,
+                    QStringLiteral("sandboxedSpace=%1 held=%2 upstreamStillHasOne=%3 (informational)")
+                        .arg(yesNo(tabMgr->hasAnySandboxedSpace()))
+                        .arg(yesNo(privateSessionKeeper.isHolding()))
+                        .arg(yesNo(Ravel::PrivateSessionKeeper::privateSessionExists())));
+
+                reportStep(QStringLiteral("6.qml-warnings"), qmlWarnings.isEmpty(),
+                    QStringLiteral("warnings=%1").arg(qmlWarnings.size()));
+
+                if (keeperFailures > 0) {
+                    std::cerr << "ravel-shell: verify-private-session FAILED (" << keeperFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-private-session OK (" << keeperChecks << "/" << keeperChecks
+                              << " checks passed)\n"
+                              << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
@@ -17568,7 +17868,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

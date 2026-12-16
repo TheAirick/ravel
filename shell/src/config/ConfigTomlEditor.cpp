@@ -207,6 +207,9 @@ int ConfigTomlEditor::canonicalSectionRank(QString const& section)
     int const idx = static_cast<int>(kOrder.indexOf(section));
     if (idx >= 0)
         return idx;
+    // RAV-48: [lifecycle.essentials|pinned|today] sit with [lifecycle] (then sorted by name).
+    if (section.startsWith(QStringLiteral("lifecycle.")))
+        return static_cast<int>(kOrder.indexOf(QStringLiteral("lifecycle")));
     if (section.startsWith(QStringLiteral("automation.spaces.")))
         return static_cast<int>(kOrder.size());
     return static_cast<int>(kOrder.size()) + 1;
@@ -259,9 +262,10 @@ QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& ed
                 qsizetype const count = matches.at(m).endLine - matches.at(m).startLine + 1;
                 lines.remove(matches.at(m).startLine, count);
             }
-            // If all keys were removed from an [automation.spaces.*] table and no comments remain
-            // inside that table, remove the empty table header so deleted/migrated spaces leave no residue.
-            if (section.startsWith(QStringLiteral("automation.spaces."))) {
+            // If all keys were removed from an [automation.spaces.*] or [lifecycle.*] table and no
+            // comments remain inside it, remove the empty table header so deleted/migrated spaces and
+            // tab-kind defaults set back to "Use default" leave no residue.
+            if (section.startsWith(QStringLiteral("automation.spaces.")) || section.startsWith(QStringLiteral("lifecycle."))) {
                 ParsedLayout const afterLayout = scanLayout(lines);
                 for (qsizetype s = afterLayout.sections.size() - 1; s >= 0; --s) {
                     SectionSpan const& sec = afterLayout.sections.at(s);

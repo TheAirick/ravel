@@ -859,6 +859,7 @@ Rectangle {
             controlsEnabled: settingsPage.controlsEditable
             clampContainer: settingsPage
             pageHost: settingsPage
+            tabManager: settingsPage.tabManager
         }
     }
     Component {

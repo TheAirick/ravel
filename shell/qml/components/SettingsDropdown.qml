@@ -38,7 +38,9 @@ Item {
         ? loadingText
         : (selectedEntry ? String(selectedEntry.label || "") : placeholderText)
 
-    implicitWidth: Math.min(maxButtonWidth, Math.max(minButtonWidth, buttonLabel.implicitWidth + 36))
+    // Margins 10 + 8, spacing 6, the chevron's real width, and a pixel of slack so the label never elides.
+    implicitWidth: Math.min(maxButtonWidth, Math.max(minButtonWidth,
+        Math.ceil(buttonLabel.implicitWidth) + 10 + 8 + 6 + Math.max(12, chevronIcon.implicitWidth) + 1))
     implicitHeight: Theme.settingsDropdownH
     width: parent ? Math.min(parent.width, implicitWidth) : implicitWidth
     height: Theme.settingsDropdownH
@@ -172,6 +174,7 @@ Item {
             }
 
             WonderIcon {
+                id: chevronIcon
                 name: "chevron-down"
                 opticalSize: 12
                 color: Theme.textSecondary
