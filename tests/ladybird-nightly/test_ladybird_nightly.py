@@ -167,13 +167,22 @@ class Tables(unittest.TestCase):
         base = ln.parse_table(TABLE_BASE)
         new = ln.parse_table(table(**{"ravel-shell --verify-reader": ("FAIL", 30),
                                       "ravel-shell --verify-lifecycle": ("PASS", 90),
-                                      "cargo test --workspace": ("PASS", 200),
-                                      "nix build .#ravel .#ravel-tests": ("PASS", 300)}))
+                                      "ravel-shell --smoke-test": ("PASS", 40),
+                                      "engine has no AVX-512 (zmm)": ("PASS", 20)}))
         c = ln.compare(base, new)
         self.assertEqual(c["regressions"], ["ravel-shell --verify-reader"])
         self.assertEqual(c["fixed"], ["ravel-shell --verify-lifecycle"])
-        self.assertEqual([s["step"] for s in c["slower"]], ["cargo test --workspace"])
-        self.assertEqual([s["step"] for s in c["faster"]], ["nix build .#ravel .#ravel-tests"])
+        self.assertEqual([s["step"] for s in c["slower"]], ["ravel-shell --smoke-test"])
+        self.assertEqual([s["step"] for s in c["faster"]], ["engine has no AVX-512 (zmm)"])
+
+    def test_compile_steps_are_never_faster_or_slower(self):
+        # Their time says how much was already built, not how fast the engine is.
+        base = ln.parse_table(TABLE_BASE)
+        new = ln.parse_table(table(**{"cargo test --workspace": ("PASS", 400),
+                                      "nix build .#ravel .#ravel-tests": ("PASS", 2)}))
+        c = ln.compare(base, new)
+        self.assertEqual(c["slower"], [])
+        self.assertEqual(c["faster"], [])
 
     def test_compare_without_baseline(self):
         c = ln.compare(None, ln.parse_table(TABLE_BASE))

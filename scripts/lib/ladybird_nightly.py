@@ -292,6 +292,11 @@ def _ok(status: str) -> bool:
     return status == "PASS"
 
 
+# Steps whose time is mostly compiling, so it says how much was already built (in the Nix store or
+# Cargo's target dir), not how fast the engine is: never listed as faster or slower.
+UNTIMED_STEPS = re.compile(r"^(nix build|cargo test)\b")
+
+
 def compare(base: dict | None, new: dict, slower_ratio: float = 1.5, min_secs: int = 10) -> dict:
     """What changed between the current pin's results and the new pin's."""
     out = {"regressions": [], "fixed": [], "still_failing": [], "new_failures_no_baseline": [],
@@ -313,7 +318,8 @@ def compare(base: dict | None, new: dict, slower_ratio: float = 1.5, min_secs: i
             out["fixed"].append(name)
         elif not _ok(b["status"]) and not _ok(row["status"]) and not row["status"].startswith("SKIP"):
             out["still_failing"].append(name)
-        if _ok(b["status"]) and _ok(row["status"]) and max(b["secs"], row["secs"]) >= min_secs:
+        if (_ok(b["status"]) and _ok(row["status"]) and max(b["secs"], row["secs"]) >= min_secs
+                and not UNTIMED_STEPS.match(name)):
             if row["secs"] >= b["secs"] * slower_ratio:
                 out["slower"].append({"step": name, "before": b["secs"], "after": row["secs"]})
             elif b["secs"] >= row["secs"] * slower_ratio:

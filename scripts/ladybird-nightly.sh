@@ -464,7 +464,7 @@ machine, minutes, disk = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 family, shape, cpus = machine.split("-")
 cpu, ram = rates.get(family, rates["t2d"])
 per_hour = int(cpus) * cpu + int(cpus) * shapes.get(shape, 4) * ram + disk * 0.10 / 730
-print(f"{per_hour * minutes / 60:.2f} (at about {per_hour:.2f} $/h)")
+print(f"{per_hour * minutes / 60:.2f} (at {per_hour:.2f} $/h)")
 PY
   )
   note "The VM ran $SPOT_MINUTES minutes; estimated cost \$$cost, from list Spot prices."
