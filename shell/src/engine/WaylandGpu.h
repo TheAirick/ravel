@@ -9,6 +9,8 @@
 #include <AK/kmalloc.h>
 #include <LibGfx/GpuDeviceIdentity.h>
 
+#include <chrono>
+#include <future>
 #include <sys/types.h>
 
 class QByteArray;
@@ -98,12 +100,13 @@ Optional<WaylandCompositorDevice> wayland_compositor_main_device();
 // the same Vulkan drivers. Call it once the QGuiApplication exists. Later calls do nothing.
 void start_presentation_gpu_probe();
 
-// Where the presentation GPU came from: "cache", "probe", or "none" (no device, or not started).
+// Where the presentation GPU came from: "cache", "probe", "timeout" (the probe took longer than
+// 5 s, so the helpers pick their default GPU), or "none" (no device, or not started).
 char const* presentation_gpu_source();
 
 // Resolves the Wayland compositor's main DRM device (or LADYBIRD_RENDER_DEVICE) to a Vulkan physical
 // device via VK_EXT_physical_device_drm. Returns empty gracefully off Wayland, offscreen, or without Vulkan.
-// Starts the probe if needed and waits for it.
+// Starts the probe if needed and waits for it, at most 5 s.
 Optional<PresentationGpuInfo> const& presentation_gpu_info();
 Optional<Gfx::GpuDeviceIdentity> presentation_gpu_device();
 Vector<u64> presentation_drm_format_modifiers();
@@ -119,13 +122,20 @@ u32 opaque_drm_format(u32 drm_format);
 
 // Pure helpers for the presentation GPU cache (unit-tested in ravel-presentation-tests).
 // The fingerprint of everything that can change which Vulkan device and driver back a DRM device:
-// the device's sysfs identity and kernel driver, the kernel release, the Vulkan driver environment
-// variables, and every ICD manifest the loader would read (path, target, size, mtime, contents)
-// plus the driver library it names when that is an absolute path. Returns a hex SHA-256.
+// the device's sysfs path (its PCI address) and identity, its kernel driver, the kernel release and
+// boot, the Vulkan driver environment variables, and every ICD manifest the loader would read (path,
+// target, size, mtime, inode, contents) plus the driver library it names when that is an absolute
+// path. Returns a hex SHA-256. The second form reads sysfs under sysfs_root (tests).
 QByteArray presentation_gpu_cache_key(dev_t drm_device);
-// Reads a cached entry. Returns empty unless the file holds an entry for exactly this key.
+QByteArray presentation_gpu_cache_key(dev_t drm_device, QString const& sysfs_root);
+// Reads a cached entry. Returns empty unless the file is a small (64 KiB) regular file holding an
+// entry for exactly this key; anything else (a FIFO, a directory) is refused without blocking.
 Optional<PresentationGpuInfo> read_presentation_gpu_cache(QString const& path, QByteArray const& key, dev_t drm_device);
+// Writes the entry atomically, readable by the owner only.
 bool write_presentation_gpu_cache(QString const& path, QByteArray const& key, PresentationGpuInfo const&);
+// Waits up to `timeout` for a probe running on another thread. On timeout returns empty and sets
+// timed_out; the probe is left to finish on its own.
+Optional<PresentationGpuInfo> wait_for_presentation_gpu(std::future<Optional<PresentationGpuInfo>>& pending, std::chrono::milliseconds timeout, bool& timed_out);
 
 // Returns true when RAVEL_DEBUG_GRAPHICS=1 (or non-empty/non-zero) is set.
 bool debug_graphics_enabled();

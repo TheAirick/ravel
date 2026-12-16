@@ -19,13 +19,17 @@
 #include <QWindow>
 
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <future>
 #include <iostream>
 #include <mutex>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <unistd.h>
 
 #if defined(RAVEL_HAS_WAYLAND_DMABUF)
 #    include <libdrm/drm_fourcc.h>
@@ -105,13 +109,44 @@ u32 opaque_drm_format(u32 drm_format)
 namespace {
 
 constexpr int presentation_gpu_cache_format = 1;
+constexpr qint64 presentation_gpu_cache_max_bytes = 64 * 1024;
+// A cold probe takes ~150 ms; a Vulkan driver that hangs in vkCreateInstance must not hang startup.
+constexpr auto presentation_gpu_join_timeout = std::chrono::seconds(5);
+
+// Reads a regular file of at most max_bytes. Anything else (a FIFO, a socket, a device node) is
+// refused without blocking: opening a FIFO for reading waits for a writer forever, and the GUI
+// thread waits for the thread that reads these files. Also empty if the file is larger.
+Optional<QByteArray> read_regular_file(QString const& path, qint64 max_bytes)
+{
+    QByteArray const encoded = QFile::encodeName(path);
+    int const fd = ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0)
+        return {};
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > max_bytes) {
+        ::close(fd);
+        return {};
+    }
+    // Read to the end: /proc and some sysfs files report a size of 0.
+    QByteArray data;
+    char buffer[4096];
+    while (data.size() <= max_bytes) {
+        auto const count = ::read(fd, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            break;
+        data.append(buffer, static_cast<qsizetype>(count));
+    }
+    ::close(fd);
+    if (data.size() > max_bytes)
+        return {};
+    return data;
+}
 
 QByteArray read_small_file(QString const& path)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return {};
-    return file.read(64 * 1024).trimmed();
+    return read_regular_file(path, 64 * 1024).value_or(QByteArray()).trimmed();
 }
 
 QStringList split_paths(QByteArray const& value)
@@ -145,7 +180,10 @@ QStringList vulkan_icd_locations()
         QStringList bases;
         if (!config_home.isEmpty())
             bases << config_home;
-        bases << config_dirs << QStringLiteral("/etc");
+        // The loader's built-in SYSCONFDIR: /run/opengl-driver/share in nixpkgs' vulkan-loader (the
+        // NixOS driver directory). Listed here, not only through main()'s XDG_DATA_DIRS fallback, so
+        // a driver change there always changes the key. Elsewhere it is absent: one constant line.
+        bases << config_dirs << QStringLiteral("/run/opengl-driver/share") << QStringLiteral("/etc");
         if (!data_home.isEmpty())
             bases << data_home;
         bases << data_dirs;
@@ -179,10 +217,10 @@ void add_file_fingerprint(QCryptographicHash& hash, QString const& path)
 void add_manifest_fingerprint(QCryptographicHash& hash, QString const& manifest_path)
 {
     add_file_fingerprint(hash, manifest_path);
-    QFile file(manifest_path);
-    if (!file.open(QIODevice::ReadOnly))
+    auto const read = read_regular_file(manifest_path, 256 * 1024);
+    if (!read.has_value())
         return;
-    auto const contents = file.read(256 * 1024);
+    auto const& contents = *read;
     hash.addData(contents);
     hash.addData(QByteArrayView("\n"));
     // A driver upgrade on a non-Nix distro may keep the manifest and replace only the library.
@@ -194,6 +232,11 @@ void add_manifest_fingerprint(QCryptographicHash& hash, QString const& manifest_
 }
 
 QByteArray presentation_gpu_cache_key(dev_t drm_device)
+{
+    return presentation_gpu_cache_key(drm_device, QStringLiteral("/sys"));
+}
+
+QByteArray presentation_gpu_cache_key(dev_t drm_device, QString const& sysfs_root)
 {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     auto add = [&](QByteArrayView label, QByteArrayView value) {
@@ -207,15 +250,23 @@ QByteArray presentation_gpu_cache_key(dev_t drm_device)
     auto const device_id = QByteArray::number(major(drm_device)) + ':' + QByteArray::number(minor(drm_device));
     add("device", device_id);
 
-    // Which GPU sits behind the node, and which kernel driver runs it.
-    auto const sysfs = QStringLiteral("/sys/dev/char/%1/device").arg(QString::fromLatin1(device_id));
+    // Which GPU sits behind the node, where it is plugged in, and which kernel driver runs it. The
+    // device's own sysfs path holds its PCI address: two identical cards whose render nodes swap
+    // between boots have the same attributes, but radv and anv derive the Vulkan device UUID (the
+    // cached identity) from that address.
+    auto const sysfs = QStringLiteral("%1/dev/char/%2/device").arg(sysfs_root, QString::fromLatin1(device_id));
+    add("sysfs_device", QFile::encodeName(QFileInfo(sysfs).canonicalFilePath()));
     for (auto const* attribute : { "vendor", "device", "subsystem_vendor", "subsystem_device", "revision" })
         add(attribute, read_small_file(sysfs + QLatin1Char('/') + QLatin1String(attribute)));
     auto const driver = QFileInfo(sysfs + QStringLiteral("/driver")).canonicalFilePath();
     add("driver", QFile::encodeName(driver));
     if (!driver.isEmpty())
-        add("driver_version", read_small_file(QStringLiteral("/sys/module/%1/version").arg(QFileInfo(driver).fileName())));
+        add("driver_version", read_small_file(QStringLiteral("%1/module/%2/version").arg(sysfs_root, QFileInfo(driver).fileName())));
     add("kernel", read_small_file(QStringLiteral("/proc/sys/kernel/osrelease")));
+    // Once per boot: a card swapped for an identical one in the same slot (an RMA replacement) keeps
+    // its PCI address, and NVIDIA's device UUID is unique to each card. Costs one off-thread probe
+    // on the first start after a boot.
+    add("boot", read_small_file(QStringLiteral("/proc/sys/kernel/random/boot_id")));
 
     for (auto const* variable : { "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS", "HOME" })
         add(variable, qgetenv(variable));
@@ -224,7 +275,8 @@ QByteArray presentation_gpu_cache_key(dev_t drm_device)
         QFileInfo const info(location);
         if (info.isDir()) {
             add("dir", QFile::encodeName(location));
-            auto const entries = QDir(location).entryList({ QStringLiteral("*.json") }, QDir::Files | QDir::System, QDir::Name);
+            // QDir::Files without QDir::System: a FIFO or socket named *.json is not a manifest.
+            auto const entries = QDir(location).entryList({ QStringLiteral("*.json") }, QDir::Files, QDir::Name);
             for (auto const& entry : entries)
                 add_manifest_fingerprint(hash, QDir(location).filePath(entry));
         } else if (info.exists()) {
@@ -239,10 +291,11 @@ QByteArray presentation_gpu_cache_key(dev_t drm_device)
 
 Optional<PresentationGpuInfo> read_presentation_gpu_cache(QString const& path, QByteArray const& key, dev_t drm_device)
 {
-    QFile file(path);
-    if (path.isEmpty() || !file.open(QIODevice::ReadOnly))
+    // Only a small regular file: a FIFO at this path would otherwise block startup for good.
+    auto const contents = path.isEmpty() ? Optional<QByteArray>() : read_regular_file(path, presentation_gpu_cache_max_bytes);
+    if (!contents.has_value())
         return {};
-    auto const object = QJsonDocument::fromJson(file.read(64 * 1024)).object();
+    auto const object = QJsonDocument::fromJson(*contents).object();
     if (object.value(QStringLiteral("format")).toInt() != presentation_gpu_cache_format
         || object.value(QStringLiteral("key")).toString().toLatin1() != key)
         return {};
@@ -250,7 +303,12 @@ Optional<PresentationGpuInfo> read_presentation_gpu_cache(QString const& path, Q
     auto identity = Gfx::GpuDeviceIdentity::from_string(StringView { identity_hex.constData(), static_cast<size_t>(identity_hex.size()) });
     if (!identity.has_value())
         return {};
-    auto const device_name = object.value(QStringLiteral("device_name")).toString().toUtf8();
+    // The name is printed (--print-graphics-info, debug output): no control characters from a file.
+    auto device_name = object.value(QStringLiteral("device_name")).toString().toUtf8();
+    for (auto& c : device_name) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f)
+            c = '?';
+    }
     return PresentationGpuInfo {
         .drm_device = drm_device,
         .identity = identity.release_value(),
@@ -277,8 +335,22 @@ bool write_presentation_gpu_cache(QString const& path, QByteArray const& key, Pr
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
         return false;
+    // Owner-only: the identity is the card's hardware UUID on NVIDIA. It never leaves the machine.
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
     return file.commit();
+}
+
+Optional<PresentationGpuInfo> wait_for_presentation_gpu(std::future<Optional<PresentationGpuInfo>>& pending, std::chrono::milliseconds timeout, bool& timed_out)
+{
+    timed_out = false;
+    if (!pending.valid())
+        return {};
+    if (pending.wait_for(timeout) != std::future_status::ready) {
+        timed_out = true;
+        return {};
+    }
+    return pending.get();
 }
 
 #if defined(RAVEL_HAS_WAYLAND_DMABUF)
@@ -565,6 +637,7 @@ enum class GpuSource : u8 {
     None,
     Cache,
     Probe,
+    TimedOut,
 };
 
 struct PresentationGpuProbe {
@@ -610,7 +683,8 @@ void start_presentation_gpu_probe()
             auto const key = presentation_gpu_cache_key(device.device);
             if (auto cached = read_presentation_gpu_cache(cache_path, key, device.device); cached.has_value()) {
                 cached->drm_format_modifiers = move(device.drm_format_modifiers);
-                state.source = GpuSource::Cache;
+                auto expected = GpuSource::None;
+                state.source.compare_exchange_strong(expected, GpuSource::Cache);
                 if (debug_graphics_enabled())
                     std::cerr << "ravel-shell: presentation GPU from cache in " << timer.nsecsElapsed() / 1000 << " us\n";
                 return cached;
@@ -618,7 +692,9 @@ void start_presentation_gpu_probe()
 
             auto probed = probe_vulkan_presentation_gpu(move(device));
             if (probed.has_value()) {
-                state.source = GpuSource::Probe;
+                // Not if the GUI thread already gave up waiting (TimedOut stays).
+                auto expected = GpuSource::None;
+                state.source.compare_exchange_strong(expected, GpuSource::Probe);
                 write_presentation_gpu_cache(cache_path, key, *probed);
             }
             if (debug_graphics_enabled())
@@ -635,6 +711,8 @@ char const* presentation_gpu_source()
         return "cache";
     case GpuSource::Probe:
         return "probe";
+    case GpuSource::TimedOut:
+        return "timeout";
     case GpuSource::None:
         break;
     }
@@ -646,8 +724,16 @@ Optional<PresentationGpuInfo> const& presentation_gpu_info()
     start_presentation_gpu_probe();
     auto& state = presentation_gpu_probe_state();
     std::call_once(state.joined, [&state] {
-        if (state.pending.valid())
-            state.result = state.pending.get();
+        bool timed_out = false;
+        state.result = wait_for_presentation_gpu(state.pending, presentation_gpu_join_timeout, timed_out);
+        if (timed_out) {
+            // The helpers pick their default GPU. The worker finishes on its own (and still writes
+            // the cache); its future lives in never-destroyed state, so nothing waits for it at exit.
+            state.source = GpuSource::TimedOut;
+            std::cerr << "ravel-shell: the presentation GPU probe did not finish within "
+                      << std::chrono::duration_cast<std::chrono::seconds>(presentation_gpu_join_timeout).count()
+                      << " s; using the default GPU\n";
+        }
     });
     return state.result;
 }
