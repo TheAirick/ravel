@@ -22,6 +22,18 @@
           }
         );
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
+      # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
+      ladybirdQueuePatches =
+        let
+          dir = ./pins/ladybird-patches;
+          entries = if builtins.pathExists dir then builtins.readDir dir else { };
+          names = builtins.sort builtins.lessThan (
+            builtins.filter (
+              n: entries.${n} == "regular" && builtins.match "[0-9][0-9][0-9][0-9]-.*\\.patch" n != null
+            ) (builtins.attrNames entries)
+          );
+        in
+        map (n: dir + "/${n}") names;
     in
     {
       packages = forAllSystems (
@@ -81,7 +93,11 @@
                       # /run/opengl-driver in LibSandbox::add_gpu_driver_paths so ladybird-gpu
                       # and ladybird-video can load Vulkan/NVIDIA/VA-API drivers under Landlock.
                       ./pins/patches/nixos-landlock-driver-paths.patch
-                    ];
+                    ]
+                    # RAV-59: temporary engine fixes, applied in name order (see
+                    # pins/ladybird-patches/README.md). Each patch is its own store path, so the
+                    # engine changes only when the set of patches or their contents change.
+                    ++ ladybirdQueuePatches;
 
                   postPatch = ''
                     # RAV-55: the CPU-baseline and LTO flags below must name real options.
@@ -121,9 +137,28 @@
                       --replace-fail "\''${CMAKE_INSTALL_LIBDIR}" "lib"
                   '';
 
-                  preConfigure = (prev.preConfigure or "") + ''
-                    cmakeFlagsArray+=("-DPDFJS_DIR=$PWD/pdfjs")
-                  '';
+                  # RAV-59: files upstream's CMake downloads at configure time (since Dec 2026 the
+                  # Noto color emoji font) can't be fetched inside the sandbox. pins/ladybird.json
+                  # lists them (scripts/update-ladybird-pin.sh reads Meta/CMake/*.cmake), and they
+                  # go into the cache directory nixpkgs points LADYBIRD_CACHE_DIR at.
+                  preConfigure =
+                    (prev.preConfigure or "")
+                    + ''
+                      cmakeFlagsArray+=("-DPDFJS_DIR=$PWD/pdfjs")
+                    ''
+                    + pkgs.lib.concatMapStrings (
+                      f:
+                      let
+                        file = pkgs.fetchurl {
+                          inherit (f) url sha256;
+                          name = builtins.baseNameOf f.path;
+                        };
+                      in
+                      ''
+                        mkdir -p "build/Caches/$(dirname ${pkgs.lib.escapeShellArg f.path})"
+                        cp ${file} build/Caches/${pkgs.lib.escapeShellArg f.path}
+                      ''
+                    ) (ladybirdPin.cache_files or [ ]);
 
                   nativeBuildInputs =
                     (prev.nativeBuildInputs or [ ])
@@ -338,6 +373,8 @@ EOF
 
                 link_service_header MediaServer Libraries/LibMediaClient/MediaClientEndpoint.h
                 link_service_header MediaServer Libraries/LibMediaClient/MediaServerEndpoint.h
+                link_service_header MediaServer Libraries/LibMediaClient/MediaServerControlClientEndpoint.h
+                link_service_header MediaServer Libraries/LibMediaClient/MediaServerControlEndpoint.h
 
                 link_service_header RequestServer Libraries/LibRequests/RequestServerControlClientEndpoint.h
                 link_service_header RequestServer Libraries/LibRequests/RequestServerControlEndpoint.h
@@ -363,6 +400,9 @@ EOF
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderServerEndpoint.h
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderServerControlClientEndpoint.h
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderServerControlEndpoint.h
+                # From Ladybird 2026-12-16 the VideoDecoderServer control endpoints are generated in LibWebView.
+                link_service_header VideoDecoderServer Libraries/LibWebView/VideoDecoderServerControlClientEndpoint.h
+                link_service_header VideoDecoderServer Libraries/LibWebView/VideoDecoderServerControlEndpoint.h
 
                 link_service_header WebContent Libraries/LibWebCommon/WebContentClientEndpoint.h
                 link_service_header WebContent Libraries/LibWebCommon/WebContentServerEndpoint.h
@@ -440,6 +480,8 @@ EOF
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.angle
+              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
+              pkgs.tomlplusplus
               ladybirdEngine
               ladybirdSdk
             ];
@@ -557,6 +599,8 @@ EOF
 
           ravelTests = ravelShell.overrideAttrs (prev: {
             pname = "ravel-tests";
+            # RAV-58: ravel-actions-tests runs a private dbus-daemon for its stub desktop portal.
+            nativeBuildInputs = prev.nativeBuildInputs ++ [ pkgs.dbus ];
             postPatch = (prev.postPatch or "") + ''
               substituteInPlace CMakeLists.txt \
                 --replace-fail 'RAVEL_SHELL_SOURCE_DIR=\"''${CMAKE_CURRENT_SOURCE_DIR}\"' \
@@ -572,6 +616,11 @@ EOF
                 flag
             ) prev.cmakeFlags;
             postInstall = (prev.postInstall or "") + ''
+              # RAV-58 bug 2: the tests name ravelTestSource only in UTF-16 strings (QStringLiteral),
+              # which Nix's reference scanner can't see, so it was missing from the closure on any
+              # machine that didn't build it. Name it in plain text too.
+              mkdir -p "$out/share/ravel-tests"
+              echo "${ravelTestSource}" > "$out/share/ravel-tests/test-data-path"
               mkdir -p "$out/libexec/ravel-tests"
               for test in ravel-*-tests; do
                 if [ -x "$test" ]; then
@@ -610,6 +659,36 @@ EOF
               mainProgram = "ravel-shell";
             };
           };
+
+          # RAV-58 bug 1: Ravel for Ubuntu, Fedora, Arch and other distros that aren't NixOS. A
+          # Nix-built libglvnd only finds drivers in /run/opengl-driver, which only NixOS has, and it
+          # can't load the host's Mesa or NVIDIA libraries (they need the host's glibc). This wrapper
+          # names Mesa from this nixpkgs in RAVEL_FALLBACK_GL_DRIVER_DIR, which ravel-shell uses only
+          # when /run/opengl-driver is missing: llvmpipe/lavapipe everywhere, and the Intel, AMD,
+          # nouveau and virtio GPU drivers, which only need the kernel. Mesa and its LLVM add about
+          # 820 MiB, so plain `ravel` (NixOS, RunicOS, the Home Manager module) leaves it out; there,
+          # off NixOS, Ravel draws in software and says how to get GPU drawing.
+          ravel-portable = pkgs.symlinkJoin {
+            name = "ravel-portable-${ravelVersion}";
+            paths = [ ravel ];
+            nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+            postBuild = ''
+              rm "$out/bin/ravel-shell"
+              # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
+              makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+                --set-default RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
+              if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell"; then
+                echo "error: the ravel-portable wrapper does not name ${pkgs.mesa}" >&2
+                exit 1
+              fi
+            '';
+            passthru = ravel.passthru // {
+              glDrivers = pkgs.mesa;
+            };
+            meta = ravel.meta // {
+              description = ravel.meta.description + ", for distros other than NixOS (ships Mesa)";
+            };
+          };
         in
         {
           ladybird-engine = ladybirdEngine;
@@ -617,7 +696,8 @@ EOF
           ravel-shell = ravelShell;
           ravel-tests = ravelTests;
           ravel-rust = ravelRust;
-          inherit ravel;
+          inherit ravel ravel-portable;
+          # NixOS and RunicOS install `ravel`; other distros want `ravel-portable` (README).
           default = ravel;
         }
       );
@@ -675,6 +755,7 @@ EOF
 
               # Verification utilities
               pkgs.jq
+              pkgs.python3 # scripts/changelog.py --check (AGENTS.md §4)
             ];
 
             buildInputs = qtPackages ++ [
@@ -685,6 +766,8 @@ EOF
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.angle
+              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
+              pkgs.tomlplusplus
               ladybirdEngine
               ladybirdSdk
             ];

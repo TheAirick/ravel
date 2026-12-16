@@ -1,15 +1,18 @@
 # shellcheck shell=bash
 # The test steps of a full Ravel test pass, shared by scripts/cloud-test.sh and the hardware matrix
 # (scripts/matrix/). Both send this file to the test machine and run it there; it needs only bash,
-# coreutils and util-linux there (no Nix, no repository checkout).
+# coreutils and util-linux there (no Nix, no repository checkout), except clean_workspace_crates,
+# which cloud-test runs inside the dev shell (cargo, jq). scripts/tests/cloud-test-steps.sh checks
+# the retry rules with fake gates and the stale-cargo race with a real cargo.
 #
-# State: RESULTS (table lines), FAILED and SKIPPED (counts). With RESULTS_TSV set, every result is
-# also appended to that file as "name<TAB>status<TAB>seconds<TAB>detail".
+# State: RESULTS (table lines), FAILED, SKIPPED and RETRIED (counts). With RESULTS_TSV set, every
+# result is also appended to that file as "name<TAB>status<TAB>seconds<TAB>detail".
 # Statuses: PASS, FAIL, SKIP and CRASH (the step died on a signal, e.g. SIGILL or SIGSEGV).
 
 RESULTS=()
 FAILED=0
 SKIPPED=0
+RETRIED=0
 
 record() { # name status seconds detail
   local detail
@@ -52,12 +55,45 @@ sandbox_run() { # log-file command...
   return $rc
 }
 
-# The failing checks a log names: "N failed: first; second; third".
+# fail_names LOG: the name of every failing check in LOG, one per line, without its detail. Gates
+# print either "FAIL name (detail)" / "FAIL: name" or "ravel-shell: verify-x [name] FAIL (detail)".
+fail_names() {
+  {
+    grep -E '^FAIL' "$1" | sed -E 's/^FAIL:? *//; s/ \(.*//'
+    sed -n -E 's/^ravel-shell: verify-[a-z0-9-]+ \[([^]]*)\] FAIL.*/\1/p' "$1"
+  } 2>/dev/null
+}
+
+# The failing checks a log names: "N failed: first; second; third" (nothing if none).
 failed_checks() { # log
-  local n
-  n=$(grep -c -E '^FAIL' "$1" 2>/dev/null)
-  [ "${n:-0}" -gt 0 ] || return 0
-  printf '%s failed: %s' "$n" "$(grep -E '^FAIL' "$1" | head -n 3 | sed -E 's/^FAIL:? *//; s/ \(.*//' | cut -c1-60 | paste -sd ';' | sed 's/;/; /g')"
+  local names n
+  names=$(fail_names "$1")
+  [ -n "$names" ] || return 0
+  n=$(printf '%s\n' "$names" | grep -c '')
+  printf '%s failed: %s' "$n" "$(printf '%s\n' "$names" | head -n 3 | cut -c1-60 | paste -sd ';' | sed 's/;/; /g')"
+}
+
+# A timing check is one whose *name* says it measures time (a latency budget): other users' builds
+# on a shared VM can push it over its limit. Only the name counts, never the detail, because many
+# checks print timings in their detail (lifecycle 1.kernel-cgroup-freeze prints cpuTicksDelta320ms).
+TIMING_RE='latency|p95|median|[0-9]ms([^a-z]|$)'
+
+# gate_failure_count LOG: how many checks the gate itself says failed ("ravel-shell: verify-x FAILED
+# (N check(s) failed)", or "(N step(s))" for sleep-ui); nothing if it prints no such line.
+gate_failure_count() {
+  sed -n -E 's/^ravel-shell: verify-[a-z0-9-]+ FAILED \(([0-9]+) (check|step).*/\1/p' "$1" 2>/dev/null | tail -n 1
+}
+
+# timing_only LOG: true if at least one check failed and every failing check is a timing check. When
+# the gate prints its own failure count, it must equal the number of FAIL lines found, so a failure
+# printed in a form fail_names can't read never hides behind a timing one.
+timing_only() {
+  local names count
+  names=$(fail_names "$1")
+  [ -n "$names" ] || return 1
+  count=$(gate_failure_count "$1")
+  [ -z "$count" ] || [ "$count" = "$(printf '%s\n' "$names" | grep -c '')" ] || return 1
+  ! printf '%s\n' "$names" | grep -q -v -E "$TIMING_RE"
 }
 
 # signal_name RC: "SIGSEGV" for 139 and so on; empty unless RC is 128 + a signal.
@@ -91,17 +127,31 @@ classify_failure() {
   return 0
 }
 
-step() { # name log command...
+# step NAME LOG COMMAND...: run one step and record it; returns its exit code. With RETRY_TIMING=1,
+# a step that exits 1 (a gate's normal "checks failed" exit) with only timing checks failing runs
+# once more. A crash, a SIGILL or a timeout is never retried. A retried step's row says so: the first
+# run's exit code, failing checks and load, and its log, kept as <log>.first.log.
+step() {
   local name=$1 log=$2; shift 2
   local start=$SECONDS
   "$@"
   local rc=$?
+  local retried=""
+  if [ "$rc" = 1 ] && [ "${RETRY_TIMING:-0}" = 1 ] && timing_only "$log"; then
+    local first="${log%.log}.first.log"
+    retried="retried once: first run exit 1, $(failed_checks "$log") at load $(cut -d' ' -f1 /proc/loadavg); first log logs/$(basename "$first")"
+    mv "$log" "$first"
+    echo "[${STEP_TAG:-cloud-test}] $name: only timing checks failed ($retried); running it again"
+    RETRIED=$((RETRIED + 1))
+    "$@"
+    rc=$?
+  fi
   local secs=$((SECONDS - start))
   if [ $rc = 0 ]; then
     local summary
     summary=$(grep -E '(^|[^A-Za-z])OK([^A-Za-z]|$)|passed' "$log" 2>/dev/null | tail -n 1)
     [ -n "$summary" ] || summary=$(tail -n 1 "$log" 2>/dev/null)
-    record "$name" PASS "$secs" "$(printf '%s' "${summary:-exit 0}" | cut -c1-90)"
+    record "$name" PASS "$secs" "$(printf '%s' "${summary:-exit 0}" | cut -c1-90)${retried:+ ($retried)}"
     return 0
   fi
   classify_failure "$rc" "$log"
@@ -110,7 +160,7 @@ step() { # name log command...
   shown="logs/$(basename "$log")"
   # LOGS_ROOT (optional): show the log's path relative to it instead of logs/<name>.
   [ -n "${LOGS_ROOT:-}" ] && shown=${log#"$LOGS_ROOT"/}
-  record "$name" "$FAIL_STATUS" "$secs" "$FAIL_WHY${checks:+; $checks}; log $shown"
+  record "$name" "$FAIL_STATUS" "$secs" "$FAIL_WHY${checks:+; $checks}; log $shown${retried:+ ($retried)}"
   return $rc
 }
 
@@ -161,8 +211,9 @@ shell_gates() {
 }
 
 # run_shell_gates RAVEL TESTS AGENTS_MD LOGS: the packaged --smoke-test, every offscreen
-# `ravel-shell --verify-*` gate in AGENTS.md section 4 (so a new gate is picked up without editing
-# this file), and --verify-resume, which plays a fixture video only the tests-on shell embeds.
+# `ravel-shell --verify-*` gate in AGENTS_MD (so a new gate is picked up without editing this file),
+# and --verify-resume, which plays a fixture video only the tests-on shell embeds. With
+# GATE_RETRY_TIMING=1 (cloud-test, on a shared VM) a gate failing only timing checks runs once more.
 run_shell_gates() {
   local ravel=$1 tests=$2 agents=$3 logs=$4 g
   STEP_TIMEOUT=300 EXTRA_ENV="$SHELL_ENV RAVEL_NO_SESSION=1" step "ravel-shell --smoke-test" "$logs/smoke-test.log" \
@@ -171,7 +222,8 @@ run_shell_gates() {
   mapfile -t gates < <(shell_gates "$agents")
   [ "${#gates[@]}" -gt 0 ] || record "--verify-* gates from AGENTS.md" FAIL 0 "no gates found in AGENTS.md"
   for g in "${gates[@]}"; do
-    EXTRA_ENV="$SHELL_ENV RAVEL_CLI_BIN=$ravel/bin/ravel" STEP_TIMEOUT=600 step "--verify-$g" "$logs/verify-$g.log" \
+    RETRY_TIMING=${GATE_RETRY_TIMING:-0} EXTRA_ENV="$SHELL_ENV RAVEL_CLI_BIN=$ravel/bin/ravel" STEP_TIMEOUT=600 \
+      step "--verify-$g" "$logs/verify-$g.log" \
       sandbox_run "$logs/verify-$g.log" "$ravel/bin/ravel-shell" "--verify-$g"
   done
   EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$logs/verify-resume.log" \
@@ -185,4 +237,31 @@ lifecycle_swap_note() {
     echo "[${STEP_TAG:-cloud-test}] note: this host has no swap or zram, so --verify-lifecycle 4b (a frozen tab gives"
     echo "[${STEP_TAG:-cloud-test}] memory back) has nowhere to reclaim into; that failure is the host, not the build."
   fi
+}
+
+# fresh_mtimes DIR: set the mtime of everything under DIR (symlinks themselves, not their targets)
+# to now. cloud-test calls it under run.lock, so its sources are newer than every earlier run's
+# build in the shared cargo target, even one that kept building after this run sent its source.
+fresh_mtimes() {
+  find "$1" -exec touch -h {} +
+}
+
+# newer_than DIR FILE: true if anything under DIR is newer than FILE. Right after fresh_mtimes,
+# a file in the shared cargo target newer than the sources means a clock step or a stray cargo.
+newer_than() {
+  [ -n "$(find "$1" -newer "$2" -print -quit 2>/dev/null)" ]
+}
+
+# clean_workspace_crates: cargo clean -p for every package of the workspace in the current directory
+# (inside its dev shell: cargo and jq), leaving registry dependencies cached. Prints
+# "cargo clean -p: N workspace crate(s)".
+clean_workspace_crates() {
+  local names n=0 p
+  names=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name') || return 1
+  [ -n "$names" ] || { echo "cargo clean -p: no workspace crates found" >&2; return 1; }
+  for p in $names; do
+    cargo clean -p "$p" || return 1
+    n=$((n + 1))
+  done
+  echo "cargo clean -p: $n workspace crate(s)"
 }

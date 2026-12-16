@@ -2,10 +2,22 @@
   "repo": "LadybirdBrowser/ladybird",
   "url": "https://github.com/LadybirdBrowser/ladybird",
   "strategy": "override",
-  "version": "0-unstable-2026-12-12",
-  "rev": "518646bc0c1478e015cda0a8218e570f20b9a789",
-  "commit_date": "2026-12-12T08:24:04Z",
-  "src_hash": "sha256-6jqWIvBKInfeAcef1uSrlZo8KrH+qNPzh0BOjEStwlw=",
-  "cargo_deps_hash": "sha256-8hjpSckmHxFxMWWvIktyUhcfARC2oIzv9mwi3UcO3e4=",
-  "nixpkgs_rev": "aa994752b26810444f71141fd14eb427c0748824"
+  "version": "0-unstable-2026-12-16",
+  "rev": "4cf925a8d40b68d0589fe225e4d5ba93374ef47c",
+  "commit_date": "2026-12-16T11:55:59Z",
+  "src_hash": "sha256-9LJYxD2vL5+VrWQeHDpVBzKTbuDhhBdBxdHnSWFidQo=",
+  "cargo_deps_hash": "sha256-wszcuzCoD1Kf/Tmk4eNq9iwcgQ34UfY47D78p9bCnU4=",
+  "nixpkgs_rev": "aa994752b26810444f71141fd14eb427c0748824",
+  "cache_files": [
+    {
+      "path": "NotoEmoji/8998f5dd683424a73e2314a8c1f1e359c19e8742/Noto-COLRv1.ttf",
+      "url": "https://raw.githubusercontent.com/googlefonts/noto-emoji/8998f5dd683424a73e2314a8c1f1e359c19e8742/fonts/Noto-COLRv1.ttf",
+      "sha256": "0ae57fe58645638523ba35f388d93739d292539a9acb84df5700c81b1e1a28d2"
+    },
+    {
+      "path": "NotoEmoji/8998f5dd683424a73e2314a8c1f1e359c19e8742/LICENSE",
+      "url": "https://raw.githubusercontent.com/googlefonts/noto-emoji/8998f5dd683424a73e2314a8c1f1e359c19e8742/fonts/LICENSE",
+      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+    }
+  ]
 }

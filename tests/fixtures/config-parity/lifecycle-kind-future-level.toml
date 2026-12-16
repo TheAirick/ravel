@@ -1,0 +1,5 @@
+[lifecycle.pinned]
+sleep = "hibernate"
+
+[automation]
+enabled = true

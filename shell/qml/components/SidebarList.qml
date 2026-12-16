@@ -89,24 +89,44 @@ Item {
         _layoutRevision += 1
     }
 
+    // Rows and tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.
+    property int _pressesHeld: 0
+    readonly property bool pressHeld: _pressesHeld > 0
+    function notePressHeld(held) {
+        sidebarList._pressesHeld = Math.max(0, sidebarList._pressesHeld + (held ? 1 : -1))
+    }
+
     function activateFromRow(tabId) {
+        sidebarList.openFromRow(tabId, true)
+    }
+
+    function activateStackFromRow(stackId) {
+        sidebarList.openStackFromRow(stackId, true)
+    }
+
+    // focusPage false: the tab opened on the press (RAV-53 item 2); the row asks for the page's
+    // focus on its release instead, so a hover sidebar isn't dismissed under a press that may
+    // still become a drag.
+    function openFromRow(tabId, focusPage) {
         if (!sidebarList.tabManager)
             return
         if (sidebarList.organizerMode)
             sidebarList.tabManager.openTabInSpace(tabId)
         else
             sidebarList.tabManager.activateTab(tabId)
-        sidebarList.focusWebViewRequested()
+        if (focusPage)
+            sidebarList.focusWebViewRequested()
     }
 
-    function activateStackFromRow(stackId) {
+    function openStackFromRow(stackId, focusPage) {
         if (!sidebarList.tabManager)
             return
         if (sidebarList.organizerMode)
             sidebarList.tabManager.openStackInSpace(stackId)
         else
             sidebarList.tabManager.activateStack(stackId)
-        sidebarList.focusWebViewRequested()
+        if (focusPage)
+            sidebarList.focusWebViewRequested()
     }
 
     onDragTargetFolderIdChanged: bumpLayoutRevision()
@@ -120,6 +140,36 @@ Item {
         if (item && typeof item.tileItemForTab === "function")
             return item.tileItemForTab(tabId)
         return item
+    }
+
+    // The row (or tile) of the active tab, for the shared pill. Right after a Space switch the
+    // ListView hasn't applied the model's removals yet, so itemAtIndex() can still answer with the
+    // old Space's row at the same index: lay the list out first, then make sure the row really
+    // holds the active tab.
+    function activeRowItem() {
+        if (!sidebarList.tabManager)
+            return null
+        var tid = sidebarList.tabManager.activeTabId
+        if (tid < 0)
+            return null
+        listView.forceLayout()
+        var item = rowItemForTab(tid)
+        return rowHoldsTab(item, tid) ? item : null
+    }
+
+    function rowHoldsTab(item, tabId) {
+        if (!item)
+            return false
+        if (item.tabId !== undefined)
+            return Number(item.tabId) === tabId
+        var panes = item.splitPanes
+        if (panes && panes.length !== undefined) {
+            for (var i = 0; i < panes.length; ++i) {
+                if (panes[i] && Number(panes[i].tabId) === tabId)
+                    return true
+            }
+        }
+        return false
     }
 
     function directChildSpanHeight(gid) {
@@ -1208,6 +1258,11 @@ Item {
             sidebarList.clearStaleRenamingGroup()
             sidebarList.clearRowHover()
             sidebarList.bumpLayoutRevision()
+            activePill.reset()
+        }
+        // The list now shows another Space: its active row is a fresh start, not a glide.
+        function onWorkspaceIdChanged() {
+            activePill.reset()
         }
     }
 
@@ -1358,6 +1413,18 @@ Item {
             }
         }
 
+        // RAV-53 item 1: the shared active tab pill, under the rows; it glides between them.
+        ActiveRowPill {
+            id: activePill
+            parent: listView.contentItem
+            z: -4
+            x: 0
+            width: listView.width
+            activeRowFinder: (function() {
+                return sidebarList.tabManager ? sidebarList.activeRowItem() : null
+            })
+        }
+
         // Crisp 2px horizontal reorder / cross-Space insertion line (RAV-47 §4.6)
         Rectangle {
             id: reorderDropLine
@@ -1453,6 +1520,7 @@ Item {
 
                     width: listView.width
                     tabManager: sidebarList.tabManager
+                    openOnPress: !sidebarList.organizerMode
                     dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     splitDropInsertLeft: sidebarList.splitDropInsertLeft
@@ -1466,9 +1534,17 @@ Item {
                         sidebarList.setRowHovered(tabDelegate.rowKey, tabDelegate.index, tabDelegate, isNowHovered)
                     }
                     onPressedForHoverCard: sidebarList.rowPressed()
-                    onActivateRequested: function(id) {
-                        sidebarList.activateFromRow(id)
+                    onActiveRowChanged: function(active, fresh) {
+                        if (active)
+                            activePill.rowActive(tabDelegate, tabDelegate.rowKey, fresh)
+                        else
+                            activePill.rowInactive(tabDelegate)
                     }
+                    onActivateRequested: function(id, focusPage) {
+                        sidebarList.openFromRow(id, focusPage)
+                    }
+                    onFocusPageRequested: sidebarList.focusWebViewRequested()
+                    onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                     onUnloadRequested: function(id) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.unloadTab(id)
@@ -1654,6 +1730,7 @@ Item {
                     tabManager: sidebarList.tabManager
                     workspaceId: sidebarList.workspaceId
                     gridRowIndex: index
+                    openOnPress: !sidebarList.organizerMode
                     folderName: title
                     morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
@@ -1673,12 +1750,14 @@ Item {
                         sidebarList.setTileHovered(tileItem, tileGridDelegate.index, isNowHovered)
                     }
                     onTilePressedForHoverCard: sidebarList.rowPressed()
-                    onActivateTabRequested: function(id) {
-                        sidebarList.activateFromRow(id)
+                    onActivateTabRequested: function(id, focusPage) {
+                        sidebarList.openFromRow(id, focusPage)
                     }
-                    onActivateStackRequested: function(sid) {
-                        sidebarList.activateStackFromRow(sid)
+                    onActivateStackRequested: function(sid, focusPage) {
+                        sidebarList.openStackFromRow(sid, focusPage)
                     }
+                    onTileFocusPageRequested: sidebarList.focusWebViewRequested()
+                    onTilePressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                     onOpenStackPopoverRequested: function(sid, sname, anchor) {
                         sidebarList.openStackPopoverRequested(sid, sname, anchor)
                     }

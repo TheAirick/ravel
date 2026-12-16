@@ -1,0 +1,8 @@
+[reader]
+line_height = 2
+
+[theme]
+glass_opacity = 1
+
+[automation]
+enabled = true

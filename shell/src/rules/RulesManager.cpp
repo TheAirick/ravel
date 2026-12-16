@@ -1,5 +1,6 @@
 #include "rules/RulesManager.h"
 
+#include "config/HostEnvironment.h"
 #include "config/RavelConfig.h"
 #include "model/TabManager.h"
 #include "rules/RuleApprovals.h"
@@ -917,9 +918,9 @@ bool RulesManager::openInEditor(QString const& rawPath, int line)
     }
     if (!argv.isEmpty()) {
         QString const program = argv.takeFirst();
-        return QProcess::startDetached(program, argv);
+        return HostEnvironment::startDetached(program, argv);
     }
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(path));
 }
 
 QString RulesManager::starterTemplate()

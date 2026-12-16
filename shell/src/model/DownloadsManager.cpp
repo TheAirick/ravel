@@ -1,4 +1,5 @@
 #include "model/DownloadsManager.h"
+#include "config/HostEnvironment.h"
 
 #include "engine/RavelWebApplication.h"
 #include "engine/StringUtils.h"
@@ -604,7 +605,7 @@ bool DownloadsManager::openDownload(QString const& id)
         return false;
     if (m_openUrlOverride)
         return m_openUrlOverride(canonical);
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(canonical));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(canonical));
 }
 
 bool DownloadsManager::revealDownload(QString const& id)
@@ -621,7 +622,7 @@ bool DownloadsManager::revealDownload(QString const& id)
     QString const canonicalDir = dirInfo.canonicalFilePath();
     if (m_openUrlOverride)
         return m_openUrlOverride(canonicalDir);
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(canonicalDir));
+    return HostEnvironment::openUrl(QUrl::fromLocalFile(canonicalDir));
 }
 
 bool DownloadsManager::cancelDownload(QString const& id)

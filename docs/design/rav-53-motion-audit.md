@@ -869,6 +869,78 @@ reviewed by someone else.
   checks in §4.1 pass at all three levels and switching level needs no restart;
   `cargo test --workspace` passes with the new `[motion]` keys; Erik signs off.
 
+#### Built in batch 1b (items 1 and 2): what was decided while building
+
+- **One pill per list.** `ActiveRowPill.qml` sits in `SidebarList`'s `contentItem` under the rows
+  and replaces the fill, rim, top highlight and accent halo each `TabRow` drew for itself. It glides
+  as specified: `y = row.y + glideK × ΔY` (likewise height, x and width), only `glideK` animates
+  (1 → 0, `pillGlide` 165 ms emil), so a list that moves mid-glide moves the destination too.
+  `--verify-motion` proves this with `pill-glide-move` (a tab opens above the rows during the glide).
+- **What the pill glides between:** tab rows, stacked-pinned rows and collapsed-folder peek rows of
+  the same list. **Split rows keep their own active capsule** (as item 1 says), so a switch to or from
+  a split row, an Essential, a folder tile or another list fades the pill out at the source and in at
+  the target (`Motion.pillFade`, 120 ms emil), exactly as mockup 02 does for the Essential. A Space
+  switch or model reset starts fresh (no glide: the pill lays the list out, looks up the active
+  tab's row, checks it really holds that tab, and snaps to it); a row whose delegate scrolled away and came back
+  snaps.
+- **Reduced and Off:** the pill jumps and appears or goes at once (item 1: "jumps; no fade"; mockups
+  01 and 02 in reduced mode do the same), so `pillFade` is a movement-class token (`ms(120)`), not
+  `fade()`. Nothing scales; rows and tiles show a pressed fill instead.
+- **Press springs.** `PressSpring.qml` drives `scale` on a `ScaleAnimator` (render thread): down on
+  `springPress` + `criticalCurve`, back on `springRelease` + `springReleaseCurve` (Bounce, live).
+  Rows (`TabRow`, `SplitTabRow`, `NewTabRow`) go to `pressScaleRow` 0.985, tiles (`EssentialTile`,
+  `FolderTile`) to `pressScaleControl` 0.97, and the pill presses with its row. Animators only write
+  their value back when they stop, so `--verify-motion`'s curve checks and `--record-motion` set
+  `Motion.traceAnimators`, which plays the identical move on a NumberAnimation twin; the budget runs
+  and a separate "lands" check use the real Animators.
+- **Open on press (Q3).** A plain left press opens the tab on the press: tab rows, inactive stacked
+  rows, Essentials, inactive Essential stacks, folder tiles. These still act on release, as before:
+  Ctrl/Shift/Alt/Meta clicks, an active stack's picker (and closing an open one), panes inside a
+  split row and split folder tiles (Q3: "inside a split, wait for release"), the New Tab row (there
+  is nothing to switch to on the press), middle and right clicks, and every row in the Space
+  organizer (opening a tab there switches Space, which would pull the list out from under the
+  pointer).
+- **A press that becomes a drag** (the design is silent): the tab the press opened stays open and the
+  row springs back at once; the drag then carries that tab. Dropping it (reorder, stack, split, into
+  a folder, to Essentials, to another Space) works as before, and the active tab is the dragged one,
+  never a stale one.
+- **Releasing outside** a row, tile or split pane only cancels the visual press; a tab already
+  opened on the press stays open, and a release-time action (active stack's picker, modifier click,
+  a split pane) is cancelled.
+- **The page's focus waits for the release.** Opening a tab from the sidebar also focuses the page,
+  and in the hover sidebar that dismisses the card. Doing that on the press would hide the card
+  under the pointer and cancel any drag, so a tab opened on the press asks for the page's focus on
+  a release that didn't become a drag (`focusPageRequested`). `ChromeHost.dismissSidebarPeek` also refuses
+  while a row or tile is held down (rows, folder tiles and Essentials report `pressHeldChanged`;
+  `Sidebar.pointerHeld` feeds `ChromeHost.sidebarPointerHeld`) or a drag is running; a dismissal asked for under a held press runs on its release (not if it became a
+  drag). After a drag ends, the card leaves only if the pointer is no longer over it.
+- **Popover anchors.** `StackPopover` anchors to the unscaled geometry of the row or tile it opens
+  from, so a press never moves it.
+- **Checks.** `--verify-motion` adds `pill-glide` (mockup 01's timeline), `pill-glide-move` and
+  `row-press` (mockup 02's timeline):
+  - curve checks: pill y on emil 165 ms, pill opacity on 120 ms, and row/tile/pill scale on the
+    press and release springs at all three Bounce levels. Scale is measured in % of the press
+    travel (2 % limit), not px: a row moves ~2 px, too little to tell the levels apart, while their
+    release shapes differ by 7–17 %. To prove it, every level's traced release is also held to the
+    other two levels' curves and must be rejected (e.g. Bounce Subtle expected, None's spring played);
+  - `pill-glide-move` has no curve check of its own (the pill's offset is `glideK × ΔY` by
+    construction); it proves the relative glide with "rows move during the glide" plus "pill lands
+    on the active row";
+  - "opens on press", "lands on the row", pressed fill, Reduced/Off, and the pointer rules: the real
+    Animator lands, release outside, a press that becomes a drag, Ctrl press on release, middle and
+    right presses, the close button, inactive/active pinned and Essential stacks (picker on release,
+    second click closes it), split panes on release, Space organizer rows on release, the pill
+    snapping on a Space switch (also when both Spaces' active rows share a list index, one of them
+    in a folder), and the hover sidebar (a press keeps the card, a press-and-drag
+    completes the reorder with the card up, a plain click dismisses it on the release);
+  - the 2 ms budget with the default session and 200 tabs.
+  The row scenarios use a fixture of real `data:` pages (the harness waits for their titles); the
+  sidebar and toast scenarios switch back to the session's own tab first, so their budgets measure
+  what batch 1a measured. (With a fixture page left active, the dock budget at 200 tabs showed a
+  single ~5 ms frame: the docked canvas resizes the live page on every frame. That is web view cost,
+  not motion, and worth a look when batch 3 touches the canvas.)
+  Clips: `rav-53/built/01-*` and `02-*`, side by side with mockups 01 and 02.
+
 ### Batch 2: lists that move (items 5, 6, 8, 12, 14)
 
 - **Files:** `SidebarList.qml` (`add`/`remove`/`displaced`, stagger, reveal scroll, insertion line);
