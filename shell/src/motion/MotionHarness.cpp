@@ -153,6 +153,7 @@ struct Ctx {
     int closingTab { -1 };  // tab-close: made in setup, closed by the step
     int newTab { -1 };      // tab-new: the tab the New Tab row opened
     QList<int> revealTabs;  // reveal-row: rows below the fold
+    QList<int> essTabs;     // essentials-reflow, tab-into-essentials: four more Essentials (E1..E4)
     QString otherSpace;     // reuse checks: a second Space with its own rows
     QPointer<QQuickItem> capturedA; // a row captured at a step (it leaves the model, the watch keeps it)
     QPointer<QQuickItem> capturedB;
@@ -607,8 +608,103 @@ bool isListScenario(QString const& name)
 {
     static QStringList const names { QStringLiteral("folder-open"), QStringLiteral("folder-close"), QStringLiteral("tab-new"),
         QStringLiteral("tab-close"), QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"),
-        QStringLiteral("reveal-row") };
+        QStringLiteral("reveal-row"), QStringLiteral("folder-header"), QStringLiteral("drag-into-folder"),
+        QStringLiteral("essentials-reflow"), QStringLiteral("tab-into-essentials") };
     return names.contains(name);
+}
+
+// Erik's Essentials reflow: four more Essentials after Mail (E1..E4, unloaded), so the grid has two
+// rows (3 + 2). Made for the run and closed after it, like reveal-row's rows.
+void addEssentialsFixture(Ctx& ctx)
+{
+    if (!ctx.essTabs.isEmpty())
+        return;
+    QVector<ImportPlanItem> items;
+    for (QString const& title : { QStringLiteral("Calendar"), QStringLiteral("Music"), QStringLiteral("Notes"), QStringLiteral("Maps") }) {
+        ImportPlanItem it;
+        it.url = QStringLiteral("https://motion-fixture.example.test/essential/%1").arg(title.toLower());
+        it.title = title;
+        it.isEssential = true;
+        items.append(it);
+    }
+    QSet<int> had;
+    for (TabEntry const& e : ctx.tabs->tabs())
+        had.insert(e.id);
+    ctx.tabs->applyImportPlan(ctx.tabs->currentWorkspaceId(), false, {}, items);
+    // In the order the grid shows them (Mail first).
+    QList<int> made;
+    for (TabEntry const& e : ctx.tabs->tabs())
+        if (!had.contains(e.id))
+            made << e.id;
+    for (int id : made) {
+        if (!ctx.tabs->isTabEssential(id))
+            ctx.tabs->setTabEssential(id, true);
+    }
+    ctx.essTabs = made;
+    settleFrames(ctx, 40);
+}
+
+void removeEssentialsFixture(Ctx& ctx)
+{
+    for (int id : ctx.essTabs)
+        if (tabExists(ctx, id))
+            ctx.tabs->closeTab(id);
+    ctx.essTabs.clear();
+}
+
+// A row tab back where the fixture keeps it: loose, in Today, right after the row before it.
+void restoreRowTab(Ctx& ctx, int i)
+{
+    int const id = ctx.rowTabs.value(i, -1);
+    if (id < 0)
+        return;
+    for (TabEntry const& e : ctx.tabs->tabs()) {
+        if (e.id != id)
+            continue;
+        if (e.isEssential)
+            ctx.tabs->setTabEssential(id, false);
+        if (!e.groupId.isEmpty())
+            ctx.tabs->setTabGroup(id, QString());
+        if (e.isPinned)
+            ctx.tabs->setTabPinned(id, false);
+    }
+    if (i > 0)
+        ctx.tabs->reorderTabRelative(id, ctx.rowTabs.value(i - 1), true);
+    else if (ctx.rowTabs.size() > 1)
+        ctx.tabs->reorderTabRelative(id, ctx.rowTabs.value(1), false);
+}
+
+QPointF tilePoint(Ctx& ctx, int tabId, double relX, double relY)
+{
+    QQuickItem* t = ctx.essentialTileFor(tabId);
+    return t ? t->mapToScene(QPointF(t->width() * relX, t->height() * relY)) : QPointF(-1, -1);
+}
+
+QObject* dragModelOf(Ctx& ctx)
+{
+    QQuickItem* sidebar = ctx.item(QStringLiteral("sidebar"));
+    return sidebar ? sidebar->property("dragModel").value<QObject*>() : nullptr;
+}
+
+// The Essentials grid's cell geometry (grid coordinates).
+QPointF essentialCell(Ctx& ctx, int cell)
+{
+    QQuickItem* g = ctx.item(QStringLiteral("essentialsGrid"));
+    if (!g)
+        return QPointF(kNaN, kNaN);
+    double const w = g->property("tileW").toDouble(), h = g->property("tileH").toDouble();
+    double const gap = g->property("tileGap").toDouble();
+    int const cols = g->property("columns").toInt();
+    return QPointF(std::round((cell % cols) * (w + gap)), std::round(std::floor(cell / cols) * (h + gap)));
+}
+
+// Qt's Easing.OutCubic (the folder header's hover fill).
+Shape outCubicPoly(double durationMs)
+{
+    return [durationMs](double tMs) {
+        double const u = durationMs <= 0.0 ? 1.0 : std::clamp(tMs / durationMs, 0.0, 1.0);
+        return 1.0 - std::pow(1.0 - u, 3.0);
+    };
 }
 
 CurveSpec curveOf(QString const& key, QString const& trigger, double durationMs, Shape shape)
@@ -878,9 +974,12 @@ void buildListScenario(Ctx& ctx, Scenario& s)
             return out;
         };
     } else if (name == QStringLiteral("drag-drop")) {
-        // Item 12: the travelling tab is pressed, lifted (ghost 1.0 -> 1.02 with its shadow over
-        // 120 ms), dragged to the gap under t2 (line shows, t2 and t3 nudge 3 px apart), then to
-        // the gap under t1 (the line glides 90 ms), and dropped: it lands from where it was let go.
+        // Item 12 and Erik's loose-tab drag (RAV-53): the travelling tab is pressed, lifted (ghost
+        // 1.0 -> 1.02 with its shadow over 120 ms), dragged over the lower half of t2 (a slot opens
+        // under t2: t3 and every row below slide one row down on gapSlide, the slot fades in), then
+        // over the lower half of t1 (the slot moves up under t1: t2 slides down, the slot glides with
+        // it), and dropped: it lands in the slot from where it was let go, and the rows the slot had
+        // already pushed aside stay still while it closes. The same slot a folder opens.
         s.lengthMs = 1800;
         int const travelTab = ctx.travelTab;
         auto at = [&ctx](int tabId, double relY) {
@@ -906,18 +1005,28 @@ void buildListScenario(Ctx& ctx, Scenario& s)
              } },
         };
         QQuickItem* dragGhost = ctx.item(QStringLiteral("dragGhost"));
+        auto slotItem = [&ctx]() {
+            return ctx.sidebarList() ? ctx.sidebarList()->findChild<QQuickItem*>(QStringLiteral("folderDropGapIndicator")) : nullptr;
+        };
         s.watches = {
             { QStringLiteral("liftScale"), [dragGhost]() { return (dragGhost && dragGhost->isVisible()) ? dragGhost->scale() : kNaN; } },
-            { QStringLiteral("lineOffset"), [&ctx]() {
-                 QQuickItem* line = ctx.sidebarList() ? ctx.sidebarList()->findChild<QQuickItem*>(QStringLiteral("reorderDropLine")) : nullptr;
-                 return (line && line->isVisible()) ? line->property("glideOffset").toDouble() : kNaN;
+            { QStringLiteral("slotY"), [slotItem]() {
+                 QQuickItem* g = slotItem();
+                 return (g && g->property("activeGap").toBool()) ? g->y() : kNaN;
              } },
-            { QStringLiteral("lineY"), [&ctx]() {
-                 QQuickItem* line = ctx.sidebarList() ? ctx.sidebarList()->findChild<QQuickItem*>(QStringLiteral("reorderDropLine")) : nullptr;
-                 return (line && line->isVisible()) ? line->y() : kNaN;
+            { QStringLiteral("slotOpacity"), [slotItem]() {
+                 QQuickItem* g = slotItem();
+                 return g ? g->opacity() : kNaN;
              } },
-            { QStringLiteral("t2Nudge"), rowWatch(t.value(1), "shiftY") },
-            { QStringLiteral("t3Nudge"), rowWatch(t.value(2), "shiftY") },
+            { QStringLiteral("slotX"), [slotItem]() {
+                 QQuickItem* g = slotItem();
+                 return g ? g->x() : kNaN;
+             } },
+            { QStringLiteral("t1Shift"), rowWatch(t.value(0), "shiftY") },
+            { QStringLiteral("t2Shift"), rowWatch(t.value(1), "shiftY") },
+            { QStringLiteral("t3Shift"), rowWatch(t.value(2), "shiftY") },
+            { QStringLiteral("t2Y"), rowY(t.value(1)) },
+            { QStringLiteral("t5Y"), rowY(t.value(4)) },
             { QStringLiteral("progress"), [&ctx]() {
                  QObject* g = travelGhostOf(ctx);
                  return (g && g->property("flying").toBool()) ? g->property("progress").toDouble() : kNaN;
@@ -934,25 +1043,410 @@ void buildListScenario(Ctx& ctx, Scenario& s)
             double const liftTo = ctx.motionNumber("dragLiftScale");
             out << unitCurve(QStringLiteral("liftScale"), QStringLiteral("lift"), lift, emil(lift), 1.0, liftTo, 100.0 / (liftTo - 1.0));
             double const gap = ctx.motionNumber("gapSlide");
-            double const nudge = ctx.motionNumber("gapNudgePx");
-            Shape const outCubic = bezierShape(ctx.motionList("outCubicCurve"), gap);
-            CurveSpec t3 = curveOf(QStringLiteral("t3Nudge"), QStringLiteral("over t2"), gap, outCubic);
-            t3.from = []() -> std::optional<double> { return 0.0; };
-            t3.to = [nudge]() -> std::optional<double> { return nudge; };
-            CurveSpec t2 = curveOf(QStringLiteral("t2Nudge"), QStringLiteral("over t2"), gap, outCubic);
-            t2.from = []() -> std::optional<double> { return 0.0; };
-            t2.to = [nudge]() -> std::optional<double> { return -nudge; };
-            double const glide = ctx.motionNumber("insertLineGlide");
-            CurveSpec line = curveOf(QStringLiteral("lineOffset"), QStringLiteral("over t1"), glide, emil(glide));
-            // From the line under t2 to the line under t1: one row up.
-            line.from = [&ctx, t]() -> std::optional<double> {
+            // One row of room: the distance between two rows in the list (rowH + rowGap).
+            auto room = [&ctx, t]() -> std::optional<double> {
                 QQuickItem* a = ctx.rowFor(t.value(0));
                 QQuickItem* b = ctx.rowFor(t.value(1));
                 return (a && b) ? std::optional<double>(b->y() - a->y()) : std::nullopt;
             };
-            line.to = []() -> std::optional<double> { return 0.0; };
+            Shape const outCubic = bezierShape(ctx.motionList("outCubicCurve"), gap);
+            // The slot opens under t2: t3 slides one row down.
+            CurveSpec t3 = curveOf(QStringLiteral("t3Shift"), QStringLiteral("over t2"), gap, outCubic);
+            t3.from = []() -> std::optional<double> { return 0.0; };
+            t3.to = room;
+            // It moves up under t1: t2 slides one row down, and the slot glides up with it.
+            CurveSpec t2 = curveOf(QStringLiteral("t2Shift"), QStringLiteral("over t1"), gap, outCubic);
+            t2.from = []() -> std::optional<double> { return 0.0; };
+            t2.to = room;
+            CurveSpec slot = curveOf(QStringLiteral("slotY"), QStringLiteral("over t1"), gap, outCubic);
+            slot.from = [&ctx, t]() -> std::optional<double> {
+                QQuickItem* r = ctx.rowFor(t.value(2));
+                return r ? std::optional<double>(r->y()) : std::nullopt;
+            };
+            slot.to = [&ctx, t]() -> std::optional<double> {
+                QQuickItem* r = ctx.rowFor(t.value(1));
+                return r ? std::optional<double>(r->y()) : std::nullopt;
+            };
             double const travel = ctx.motionNumber("travel");
-            out << t3 << t2 << line << unitCurve(QStringLiteral("progress"), QStringLiteral("drop"), travel, snappy(travel), 0.0, 1.0);
+            out << t3 << t2 << slot << unitCurve(QStringLiteral("progress"), QStringLiteral("drop"), travel, snappy(travel), 0.0, 1.0);
+            return out;
+        };
+    } else if (name == QStringLiteral("folder-header")) {
+        // Erik (RAV-53): only a collapsed folder's header takes the hover fill. The pointer rests
+        // on the closed folder's header (the fill fades in on hoverIn), opens it with a click (the
+        // fill fades out on hoverOut while the pointer stays), closes it again (back in on hoverIn)
+        // and leaves (out on hoverOut).
+        s.lengthMs = 1800;
+        auto header = [&ctx]() -> QQuickItem* {
+            QQuickItem* list = ctx.sidebarList();
+            if (!list)
+                return nullptr;
+            QVariant v;
+            QMetaObject::invokeMethod(list, "rowItemForKey", Q_RETURN_ARG(QVariant, v),
+                Q_ARG(QVariant, QStringLiteral("group:%1").arg(ctx.folderId)));
+            return qobject_cast<QQuickItem*>(v.value<QObject*>());
+        };
+        auto headerPt = [header]() {
+            QQuickItem* h = header();
+            return h ? h->mapToScene(QPointF(h->width() * 0.45, h->height() * 0.5)) : QPointF(-1, -1);
+        };
+        auto click = [window, headerPt]() {
+            QPointF const pt = headerPt();
+            sendMouse(window, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
+            sendMouse(window, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+        };
+        s.steps = {
+            { 200, QStringLiteral("hover header"), [window, headerPt]() {
+                 sendMouse(window, QEvent::MouseMove, headerPt(), Qt::NoButton, Qt::NoButton);
+             } },
+            { 500, QStringLiteral("open"), click },
+            { 1000, QStringLiteral("close"), click },
+            { 1400, QStringLiteral("leave"), [window]() { parkPointer(window); } },
+        };
+        auto fill = [header]() {
+            QQuickItem* h = header();
+            QQuickItem* f = h ? findInTree(h, QStringLiteral("groupRowHoverPill")) : nullptr;
+            return f ? f->opacity() : kNaN;
+        };
+        auto ring = [header]() {
+            QQuickItem* h = header();
+            QQuickItem* f = h ? findInTree(h, QStringLiteral("groupRowFocusRing")) : nullptr;
+            return f ? (f->isVisible() ? 1.0 : 0.0) : kNaN;
+        };
+        s.watches = {
+            { QStringLiteral("hoverFill"), fill },
+            { QStringLiteral("focusRing"), ring },
+            { QStringLiteral("expanded"), [&ctx, gid]() {
+                 QQuickItem* list = ctx.sidebarList();
+                 QVariant v;
+                 if (list)
+                     QMetaObject::invokeMethod(list, "isGroupExpanded", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, gid));
+                 return v.toBool() ? 1.0 : 0.0;
+             } },
+        };
+        s.curves = [&ctx]() {
+            double const in = ctx.motionNumber("hoverInMs");
+            double const out = ctx.motionNumber("hoverOutMs");
+            QList<CurveSpec> outList;
+            outList << unitCurve(QStringLiteral("hoverFill"), QStringLiteral("hover header"), in, outCubicPoly(in), 0.0, 1.0)
+                    << unitCurve(QStringLiteral("hoverFill"), QStringLiteral("open"), out, outCubicPoly(out), 1.0, 0.0)
+                    << unitCurve(QStringLiteral("hoverFill"), QStringLiteral("close"), in, outCubicPoly(in), 0.0, 1.0)
+                    << unitCurve(QStringLiteral("hoverFill"), QStringLiteral("leave"), out, outCubicPoly(out), 1.0, 0.0);
+            return outList;
+        };
+    } else if (name == QStringLiteral("drag-into-folder")) {
+        // Erik (RAV-53): a loose tab dragged into a folder gets the same slot, slide-aside and settle
+        // as one dragged in the loose list. The folder is open; t3 is dragged over the lower half
+        // of c1 (the slot opens under c1, indented like the folder's tabs: c2..c5 slide down), then
+        // of c3 (the slot moves down: c2 and c3 slide back up), and dropped: it joins the folder
+        // after c3, and c4 and c5, already where the drop puts them, stay still.
+        s.lengthMs = 1800;
+        s.setup = [&ctx, tabs, gid]() {
+            resetListFixture(ctx);
+            tabs->setGroupExpanded(gid, true);
+            settleFrames(ctx, 60);
+            settleRowsStill(ctx);
+        };
+        s.teardown = [&ctx]() {
+            restoreRowTab(ctx, 2);
+            resetListFixture(ctx);
+        };
+        auto at = [&ctx](int tabId, double relY) {
+            QQuickItem* r = ctx.rowFor(tabId);
+            return r ? r->mapToScene(QPointF(r->width() * 0.4, r->height() * relY)) : QPointF(-1, -1);
+        };
+        auto move = [window, &ctx](QPointF pt) {
+            ctx.dragPt = pt;
+            sendMouse(window, QEvent::MouseMove, pt, Qt::NoButton, Qt::LeftButton);
+        };
+        int const dragged = t.value(2);
+        s.steps = {
+            { 200, QStringLiteral("press"), [window, &ctx, at, dragged]() {
+                 ctx.dragPt = at(dragged, 0.5);
+                 sendMouse(window, QEvent::MouseButtonPress, ctx.dragPt, Qt::LeftButton, Qt::LeftButton);
+             } },
+            { 240, QStringLiteral("nudge"), [&ctx, move]() { move(ctx.dragPt + QPointF(0, -4)); } },
+            { 280, QStringLiteral("lift"), [&ctx, move]() { move(ctx.dragPt + QPointF(0, -14)); } },
+            { 500, QStringLiteral("over c1"), [move, at, kids]() { move(at(kids.value(0), 0.9)); } },
+            { 900, QStringLiteral("over c3"), [move, at, kids]() { move(at(kids.value(2), 0.9)); } },
+            { 1300, QStringLiteral("drop"), [window, &ctx]() {
+                 sendMouse(window, QEvent::MouseButtonRelease, ctx.dragPt, Qt::LeftButton, Qt::NoButton);
+                 parkPointer(window);
+             } },
+        };
+        auto slotItem = [&ctx]() {
+            return ctx.sidebarList() ? ctx.sidebarList()->findChild<QQuickItem*>(QStringLiteral("folderDropGapIndicator")) : nullptr;
+        };
+        s.watches = {
+            { QStringLiteral("slotY"), [slotItem]() {
+                 QQuickItem* g = slotItem();
+                 return (g && g->property("activeGap").toBool()) ? g->y() : kNaN;
+             } },
+            { QStringLiteral("slotX"), [slotItem]() {
+                 QQuickItem* g = slotItem();
+                 return (g && g->property("activeGap").toBool()) ? g->x() : kNaN;
+             } },
+            { QStringLiteral("slotOpacity"), [slotItem]() {
+                 QQuickItem* g = slotItem();
+                 return g ? g->opacity() : kNaN;
+             } },
+            { QStringLiteral("c1Shift"), rowWatch(kids.value(0), "shiftY") },
+            { QStringLiteral("c2Shift"), rowWatch(kids.value(1), "shiftY") },
+            { QStringLiteral("c4Shift"), rowWatch(kids.value(3), "shiftY") },
+            { QStringLiteral("c4Y"), rowY(kids.value(3)) },
+            { QStringLiteral("c5Y"), rowY(kids.value(4)) },
+            { QStringLiteral("inFolder"), [tabs, dragged, gid]() {
+                 for (TabEntry const& e : tabs->tabs())
+                     if (e.id == dragged)
+                         return e.groupId == gid ? 1.0 : 0.0;
+                 return kNaN;
+             } },
+            { QStringLiteral("afterC3"), [&ctx, dragged, kids]() {
+                 return tabIndexOf(ctx, dragged) == tabIndexOf(ctx, kids.value(2)) + 1 ? 1.0 : 0.0;
+             } },
+            { QStringLiteral("progress"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return (g && g->property("flying").toBool()) ? g->property("progress").toDouble() : kNaN;
+             } },
+            { QStringLiteral("hidden"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return g ? g->property("hiddenTabId").toDouble() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, snappy, kids]() {
+            QList<CurveSpec> out;
+            double const gap = ctx.motionNumber("gapSlide");
+            Shape const outCubic = bezierShape(ctx.motionList("outCubicCurve"), gap);
+            auto room = [&ctx, kids]() -> std::optional<double> {
+                QQuickItem* a = ctx.rowFor(kids.value(0));
+                QQuickItem* b = ctx.rowFor(kids.value(1));
+                return (a && b) ? std::optional<double>(b->y() - a->y()) : std::nullopt;
+            };
+            CurveSpec open = curveOf(QStringLiteral("c2Shift"), QStringLiteral("over c1"), gap, outCubic);
+            open.from = []() -> std::optional<double> { return 0.0; };
+            open.to = room;
+            CurveSpec back = curveOf(QStringLiteral("c2Shift"), QStringLiteral("over c3"), gap, outCubic);
+            back.from = room;
+            back.to = []() -> std::optional<double> { return 0.0; };
+            CurveSpec slot = curveOf(QStringLiteral("slotY"), QStringLiteral("over c3"), gap, outCubic);
+            slot.from = [&ctx, kids]() -> std::optional<double> {
+                QQuickItem* r = ctx.rowFor(kids.value(1));
+                return r ? std::optional<double>(r->y()) : std::nullopt;
+            };
+            slot.to = [&ctx, kids]() -> std::optional<double> {
+                QQuickItem* r = ctx.rowFor(kids.value(3));
+                return r ? std::optional<double>(r->y()) : std::nullopt;
+            };
+            double const travel = ctx.motionNumber("travel");
+            out << open << back << slot << unitCurve(QStringLiteral("progress"), QStringLiteral("drop"), travel, snappy(travel), 0.0, 1.0);
+            return out;
+        };
+    } else if (name == QStringLiteral("essentials-reflow")) {
+        // Erik (RAV-53): an Essential dragged in its grid. Lifting Mail leaves its ghost slot behind;
+        // over Music's right quarter the slot moves after it (Calendar and Music slide one cell
+        // left); over the middle of Notes it stacks instead (Notes is the stack target, the slot
+        // stays put); over Maps's right quarter the slot goes to the end (Notes moves up a row);
+        // dropped, Mail settles into the slot and the others don't move. (Long enough for Playful's
+        // release spring after the landing.)
+        s.lengthMs = 2500;
+        s.setup = [&ctx]() {
+            resetListFixture(ctx);
+            addEssentialsFixture(ctx);
+            settleFrames(ctx, 30);
+        };
+        s.teardown = [&ctx]() {
+            removeEssentialsFixture(ctx);
+            resetListFixture(ctx);
+        };
+        int const mail = ctx.essentialTab;
+        auto move = [window, &ctx](QPointF pt) {
+            ctx.dragPt = pt;
+            sendMouse(window, QEvent::MouseMove, pt, Qt::NoButton, Qt::LeftButton);
+        };
+        s.steps = {
+            { 200, QStringLiteral("press"), [window, &ctx, mail]() {
+                 ctx.dragPt = tilePoint(ctx, mail, 0.5, 0.5);
+                 sendMouse(window, QEvent::MouseButtonPress, ctx.dragPt, Qt::LeftButton, Qt::LeftButton);
+             } },
+            { 240, QStringLiteral("nudge"), [&ctx, move]() { move(ctx.dragPt + QPointF(4, 0)); } },
+            { 280, QStringLiteral("lift"), [&ctx, move]() { move(ctx.dragPt + QPointF(10, 0)); } },
+            { 500, QStringLiteral("over music right"), [&ctx, move]() { move(tilePoint(ctx, ctx.essTabs.value(1), 0.9, 0.5)); } },
+            { 800, QStringLiteral("over notes middle"), [&ctx, move]() { move(tilePoint(ctx, ctx.essTabs.value(2), 0.5, 0.5)); } },
+            { 1100, QStringLiteral("over maps right"), [&ctx, move]() { move(tilePoint(ctx, ctx.essTabs.value(3), 0.9, 0.5)); } },
+            { 1400, QStringLiteral("drop"), [window, &ctx]() {
+                 sendMouse(window, QEvent::MouseButtonRelease, ctx.dragPt, Qt::LeftButton, Qt::NoButton);
+                 parkPointer(window);
+             } },
+        };
+        auto tileProp = [&ctx](int which, char const* prop) {
+            return [&ctx, which, prop]() {
+                QQuickItem* t = ctx.essentialTileFor(which < 0 ? ctx.essentialTab : ctx.essTabs.value(which));
+                return t ? t->property(prop).toDouble() : kNaN;
+            };
+        };
+        auto ghost = [&ctx](char const* prop) {
+            return [&ctx, prop]() {
+                QQuickItem* g = ctx.item(QStringLiteral("essentialDropSlot"));
+                return g ? g->property(prop).toDouble() : kNaN;
+            };
+        };
+        QQuickItem* dragGhost = ctx.item(QStringLiteral("dragGhost"));
+        s.watches = {
+            { QStringLiteral("liftScale"), [dragGhost]() { return (dragGhost && dragGhost->isVisible()) ? dragGhost->scale() : kNaN; } },
+            { QStringLiteral("calendarX"), tileProp(0, "x") },
+            { QStringLiteral("musicX"), tileProp(1, "x") },
+            { QStringLiteral("notesX"), tileProp(2, "x") },
+            { QStringLiteral("notesY"), tileProp(2, "y") },
+            { QStringLiteral("mapsX"), tileProp(3, "x") },
+            { QStringLiteral("mailOpacity"), tileProp(-1, "opacity") },
+            { QStringLiteral("mailIndex"), tileProp(-1, "slotIndex") },
+            // Mail's scale once it shows: while the TravelGhost carries it the tile is hidden
+            // (and at rest); it appears already lifted and lets go from there.
+            { QStringLiteral("mailScale"), [&ctx]() {
+                 QQuickItem* t = ctx.essentialTileFor(ctx.essentialTab);
+                 return (t && t->opacity() > 0.01 && t->isVisible()) ? t->scale() : kNaN;
+             } },
+            { QStringLiteral("slotX"), ghost("x") },
+            { QStringLiteral("slotY"), ghost("y") },
+            { QStringLiteral("slotOpacity"), ghost("opacity") },
+            { QStringLiteral("stackTarget"), [&ctx]() {
+                 QObject* d = dragModelOf(ctx);
+                 return (d && d->property("dwellKind").toString() == QStringLiteral("essentialStack"))
+                     ? d->property("dwellTargetSlotIndex").toDouble() : -1.0;
+             } },
+            { QStringLiteral("progress"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return (g && g->property("flying").toBool()) ? g->property("progress").toDouble() : kNaN;
+             } },
+            { QStringLiteral("hidden"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return g ? g->property("hiddenTabId").toDouble() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, emil, snappy]() {
+            QList<CurveSpec> out;
+            double const lift = ctx.motionNumber("dragLift");
+            double const liftTo = ctx.motionNumber("dragLiftScale");
+            out << unitCurve(QStringLiteral("liftScale"), QStringLiteral("lift"), lift, emil(lift), 1.0, liftTo, 100.0 / (liftTo - 1.0));
+            double const gap = ctx.motionNumber("gapSlide");
+            Shape const outCubic = bezierShape(ctx.motionList("outCubicCurve"), gap);
+            auto cellX = [&ctx](int c) { return [&ctx, c]() -> std::optional<double> { return essentialCell(ctx, c).x(); }; };
+            auto cellY = [&ctx](int c) { return [&ctx, c]() -> std::optional<double> { return essentialCell(ctx, c).y(); }; };
+            // Over Music's right quarter: Calendar (cell 1) slides to cell 0, the slot from 0 to 2.
+            CurveSpec cal = curveOf(QStringLiteral("calendarX"), QStringLiteral("over music right"), gap, outCubic);
+            cal.from = cellX(1);
+            cal.to = cellX(0);
+            CurveSpec slot = curveOf(QStringLiteral("slotX"), QStringLiteral("over music right"), gap, outCubic);
+            slot.from = cellX(0);
+            slot.to = cellX(2);
+            // Over Maps's right quarter: Notes moves up a row (cell 3 -> 2), the slot to cell 4.
+            CurveSpec notes = curveOf(QStringLiteral("notesY"), QStringLiteral("over maps right"), gap, outCubic);
+            notes.from = cellY(3);
+            notes.to = cellY(2);
+            CurveSpec slotY = curveOf(QStringLiteral("slotY"), QStringLiteral("over maps right"), gap, outCubic);
+            slotY.from = cellY(2);
+            slotY.to = cellY(4);
+            double const travel = ctx.motionNumber("travel");
+            // Landed, Mail lets go from the drag's lift on the release spring: this one follows Bounce.
+            // The release curve is a many-segment spline, so it is held to the spring it was made
+            // from, as row-press's release is.
+            double const rel = ctx.motionNumber("springRelease");
+            QVariantList const rs = ctx.bounceSet().value(QStringLiteral("releaseSpring")).toList();
+            CurveSpec land = unitCurve(QStringLiteral("mailScale"), QStringLiteral("drop"), rel,
+                springShape(rs.value(0).toDouble(), rs.value(1).toDouble(), rel), liftTo, 1.0, 100.0 / (liftTo - 1.0));
+            land.delayMs = travel;
+            out << cal << slot << notes << slotY << unitCurve(QStringLiteral("progress"), QStringLiteral("drop"), travel, snappy(travel), 0.0, 1.0)
+                << land;
+            return out;
+        };
+    } else if (name == QStringLiteral("tab-into-essentials")) {
+        // Erik (RAV-53): a tab dragged from the list into the Essentials grid gets a slot too.
+        // Over Calendar's left quarter the slot opens before it: Calendar, Music, Notes and Maps
+        // move one cell on (Music down to the second row), and the dropped tab becomes the second
+        // Essential, landing in the slot while the others stay still.
+        s.lengthMs = 1500;
+        s.setup = [&ctx]() {
+            resetListFixture(ctx);
+            addEssentialsFixture(ctx);
+            settleFrames(ctx, 30);
+        };
+        s.teardown = [&ctx]() {
+            restoreRowTab(ctx, 1);
+            removeEssentialsFixture(ctx);
+            resetListFixture(ctx);
+        };
+        int const dragged = t.value(1);
+        auto at = [&ctx](int tabId, double relY) {
+            QQuickItem* r = ctx.rowFor(tabId);
+            return r ? r->mapToScene(QPointF(r->width() * 0.4, r->height() * relY)) : QPointF(-1, -1);
+        };
+        auto move = [window, &ctx](QPointF pt) {
+            ctx.dragPt = pt;
+            sendMouse(window, QEvent::MouseMove, pt, Qt::NoButton, Qt::LeftButton);
+        };
+        s.steps = {
+            { 200, QStringLiteral("press"), [window, &ctx, at, dragged]() {
+                 ctx.dragPt = at(dragged, 0.5);
+                 sendMouse(window, QEvent::MouseButtonPress, ctx.dragPt, Qt::LeftButton, Qt::LeftButton);
+             } },
+            { 240, QStringLiteral("nudge"), [&ctx, move]() { move(ctx.dragPt + QPointF(0, -4)); } },
+            { 280, QStringLiteral("lift"), [&ctx, move]() { move(ctx.dragPt + QPointF(0, -14)); } },
+            { 500, QStringLiteral("over calendar left"), [&ctx, move]() { move(tilePoint(ctx, ctx.essTabs.value(0), 0.1, 0.5)); } },
+            { 900, QStringLiteral("drop"), [window, &ctx]() {
+                 sendMouse(window, QEvent::MouseButtonRelease, ctx.dragPt, Qt::LeftButton, Qt::NoButton);
+                 parkPointer(window);
+             } },
+        };
+        auto tileProp = [&ctx](int which, char const* prop) {
+            return [&ctx, which, prop]() {
+                QQuickItem* t = ctx.essentialTileFor(ctx.essTabs.value(which));
+                return t ? t->property(prop).toDouble() : kNaN;
+            };
+        };
+        auto ghost = [&ctx](char const* prop) {
+            return [&ctx, prop]() {
+                QQuickItem* g = ctx.item(QStringLiteral("essentialDropSlot"));
+                return g ? g->property(prop).toDouble() : kNaN;
+            };
+        };
+        s.watches = {
+            { QStringLiteral("calendarX"), tileProp(0, "x") },
+            { QStringLiteral("musicX"), tileProp(1, "x") },
+            { QStringLiteral("musicY"), tileProp(1, "y") },
+            { QStringLiteral("mapsY"), tileProp(3, "y") },
+            { QStringLiteral("slotX"), ghost("x") },
+            { QStringLiteral("slotOpacity"), ghost("opacity") },
+            { QStringLiteral("gridHeight"), [&ctx]() {
+                 QQuickItem* g = ctx.item(QStringLiteral("essentialsGrid"));
+                 return g ? g->height() : kNaN;
+             } },
+            { QStringLiteral("draggedIndex"), [&ctx, dragged]() {
+                 QQuickItem* t = ctx.essentialTileFor(dragged);
+                 return t ? t->property("slotIndex").toDouble() : -1.0;
+             } },
+            { QStringLiteral("progress"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return (g && g->property("flying").toBool()) ? g->property("progress").toDouble() : kNaN;
+             } },
+            { QStringLiteral("hidden"), [&ctx]() {
+                 QObject* g = travelGhostOf(ctx);
+                 return g ? g->property("hiddenTabId").toDouble() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, snappy]() {
+            QList<CurveSpec> out;
+            double const gap = ctx.motionNumber("gapSlide");
+            Shape const outCubic = bezierShape(ctx.motionList("outCubicCurve"), gap);
+            auto cellX = [&ctx](int c) { return [&ctx, c]() -> std::optional<double> { return essentialCell(ctx, c).x(); }; };
+            auto cellY = [&ctx](int c) { return [&ctx, c]() -> std::optional<double> { return essentialCell(ctx, c).y(); }; };
+            CurveSpec cal = curveOf(QStringLiteral("calendarX"), QStringLiteral("over calendar left"), gap, outCubic);
+            cal.from = cellX(1);
+            cal.to = cellX(2);
+            CurveSpec music = curveOf(QStringLiteral("musicY"), QStringLiteral("over calendar left"), gap, outCubic);
+            music.from = cellY(2);
+            music.to = cellY(3);
+            double const travel = ctx.motionNumber("travel");
+            out << cal << music << unitCurve(QStringLiteral("progress"), QStringLiteral("drop"), travel, snappy(travel), 0.0, 1.0);
             return out;
         };
     } else if (name == QStringLiteral("reveal-row")) {
@@ -2846,19 +3340,578 @@ void checkTravelLands(Ctx& ctx, Scenario const& s, RunResult const& r, QString c
     }
 }
 
-// drag-drop: the drop reordered the tab (it now follows t1), and the line and nudges went away.
+// drag-drop (item 12, Erik's loose-tab drag): a loose tab's drag opens the folder's slot in the loose
+// list, flush with the rows; rows above it stay, rows below slide aside; the drop lands in it (the tab
+// now follows t1); the rows the slot had pushed aside stay still while it closes; nothing is left open.
 void checkDragDrop(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
 {
     int const wi = watchIndex(s, QStringLiteral("droppedIndex"));
-    int const wn = watchIndex(s, QStringLiteral("t3Nudge"));
+    int const w1 = watchIndex(s, QStringLiteral("t1Shift"));
+    int const w2 = watchIndex(s, QStringLiteral("t2Shift"));
+    int const w3 = watchIndex(s, QStringLiteral("t3Shift"));
+    int const wo = watchIndex(s, QStringLiteral("slotOpacity"));
+    int const wx = watchIndex(s, QStringLiteral("slotX"));
+    int const wsy = watchIndex(s, QStringLiteral("slotY"));
+    int const w2y = watchIndex(s, QStringLiteral("t2Y"));
+    int const w5y = watchIndex(s, QStringLiteral("t5Y"));
     int const last = static_cast<int>(r.samples.size()) - 1;
     int const t1Index = tabIndexOf(ctx, ctx.rowTabs.first());
     double const dropped = last >= 0 ? r.samples[last].values[wi] : -1;
     // (teardown already put it back; t1's index is the same before and after)
     ctx.report(QStringLiteral("drag-drop drop puts the tab under t1%1").arg(tag), last >= 0 && static_cast<int>(dropped) == t1Index + 1,
         QStringLiteral("dropped at %1, t1 at %2").arg(dropped).arg(t1Index));
-    bool settled = last >= 0 && std::abs(r.samples[last].values[wn]) < 1e-6;
-    ctx.report(QStringLiteral("drag-drop nudges close after the drop%1").arg(tag), settled);
+
+    // Just before the drop, the slot is open under t1: fully shown, flush with the loose rows (x 0),
+    // at t2's place; t2 and t3 have moved one row down; t1, above the slot, hasn't moved at all.
+    int const drop = r.triggerIndex.value(QStringLiteral("drop"), -1);
+    int const overT2 = r.triggerIndex.value(QStringLiteral("over t2"), -1);
+    QQuickItem* t1Row = ctx.rowFor(ctx.rowTabs.value(0));
+    QQuickItem* t2Row = ctx.rowFor(ctx.rowTabs.value(1));
+    double const room = (t1Row && t2Row) ? t2Row->y() - t1Row->y() : kNaN;
+    if (drop > 0) {
+        Sample const& b = r.samples[drop - 1];
+        bool const open = b.values[wo] > 0.99 && std::abs(b.values[wx]) < 0.5;
+        ctx.report(QStringLiteral("drag-drop a loose tab's drag opens a slot flush with the rows%1").arg(tag), open,
+            QStringLiteral("slot opacity %1, x %2").arg(b.values[wo], 0, 'f', 3).arg(b.values[wx], 0, 'f', 1));
+        bool const pushed = std::abs(b.values[w2] - room) < 0.5 && std::abs(b.values[w3] - room) < 0.5;
+        ctx.report(QStringLiteral("drag-drop neighbours below the slot move aside one row%1").arg(tag), pushed,
+            QStringLiteral("t2 %1, t3 %2, one row %3").arg(b.values[w2], 0, 'f', 1).arg(b.values[w3], 0, 'f', 1).arg(room, 0, 'f', 1));
+        bool const atT2 = t2Row && std::abs(b.values[wsy] - t2Row->y()) < 0.5;
+        ctx.report(QStringLiteral("drag-drop the slot sits where the tab will land%1").arg(tag), atT2,
+            QStringLiteral("slot y %1, t2's place %2").arg(b.values[wsy], 0, 'f', 1).arg(t2Row ? t2Row->y() : kNaN, 0, 'f', 1));
+    }
+    double maxAbove = 0.0;
+    for (int i = std::max(0, overT2); i <= last && overT2 >= 0; ++i)
+        if (!std::isnan(r.samples[i].values[w1]))
+            maxAbove = std::max(maxAbove, std::abs(r.samples[i].values[w1]));
+    ctx.report(QStringLiteral("drag-drop rows above the slot stay put%1").arg(tag), overT2 >= 0 && maxAbove < 1e-6,
+        QStringLiteral("t1 moved up to %1 px").arg(maxAbove, 0, 'f', 2));
+
+    // The settle: t2 and t5 were already where the drop puts them, so they don't move at all.
+    double drift = 0.0;
+    if (drop > 0) {
+        double const y2 = r.samples[drop - 1].values[w2y], y5 = r.samples[drop - 1].values[w5y];
+        for (int i = drop; i <= last; ++i) {
+            if (!std::isnan(r.samples[i].values[w2y]))
+                drift = std::max(drift, std::abs(r.samples[i].values[w2y] - y2));
+            if (!std::isnan(r.samples[i].values[w5y]))
+                drift = std::max(drift, std::abs(r.samples[i].values[w5y] - y5));
+        }
+    }
+    ctx.report(QStringLiteral("drag-drop rows the slot pushed aside stay still as it closes%1").arg(tag), drop > 0 && drift < 0.5,
+        QStringLiteral("moved up to %1 px after the drop").arg(drift, 0, 'f', 2));
+
+    bool const settled = last >= 0 && std::abs(r.samples[last].values[w3]) < 1e-6 && std::abs(r.samples[last].values[w2]) < 1e-6
+        && r.samples[last].values[wo] < 0.01;
+    ctx.report(QStringLiteral("drag-drop the slot closes after the drop%1").arg(tag), settled);
+}
+
+// The value of watch `key` on the last frame before step `label` fires (or NaN).
+double valueBefore(Scenario const& s, RunResult const& r, QString const& label, QString const& key)
+{
+    int const w = watchIndex(s, key);
+    int const i = r.triggerIndex.value(label, -1);
+    return (w >= 0 && i > 0) ? r.samples[i - 1].values[w] : kNaN;
+}
+
+// The largest change of watch `key` from the frame before step `label` to the end of the run.
+double driftAfter(Scenario const& s, RunResult const& r, QString const& label, QString const& key)
+{
+    int const w = watchIndex(s, key);
+    int const i = r.triggerIndex.value(label, -1);
+    if (w < 0 || i <= 0)
+        return kNaN;
+    double const ref = r.samples[i - 1].values[w];
+    double drift = 0.0;
+    for (int k = i; k < r.samples.size(); ++k)
+        if (!std::isnan(r.samples[k].values[w]))
+            drift = std::max(drift, std::abs(r.samples[k].values[w] - ref));
+    return drift;
+}
+
+// folder-header (Erik): a collapsed header shows the hover fill, an open one never does (with the
+// pointer still on it), and hovering never shows the keyboard focus ring.
+void checkFolderHeader(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    double const collapsedFill = valueBefore(s, r, QStringLiteral("open"), QStringLiteral("hoverFill"));
+    double const openFill = valueBefore(s, r, QStringLiteral("close"), QStringLiteral("hoverFill"));
+    double const openNow = valueBefore(s, r, QStringLiteral("close"), QStringLiteral("expanded"));
+    double const backFill = valueBefore(s, r, QStringLiteral("leave"), QStringLiteral("hoverFill"));
+    ctx.report(QStringLiteral("folder-header a collapsed header shows the hover fill%1").arg(tag),
+        collapsedFill > 0.99 && backFill > 0.99,
+        QStringLiteral("fill %1 before opening, %2 after closing again").arg(collapsedFill, 0, 'f', 3).arg(backFill, 0, 'f', 3));
+    ctx.report(QStringLiteral("folder-header an open folder's header has no hover fill under the pointer%1").arg(tag),
+        openNow > 0.5 && openFill < 0.01,
+        QStringLiteral("open %1, fill %2").arg(openNow).arg(openFill, 0, 'f', 3));
+    int const wr = watchIndex(s, QStringLiteral("focusRing"));
+    bool ringSeen = false;
+    for (Sample const& smp : r.samples)
+        ringSeen = ringSeen || smp.values[wr] > 0.5;
+    ctx.report(QStringLiteral("folder-header hover never shows the focus ring%1").arg(tag), !ringSeen);
+}
+
+// The folder header's focus ring is for the keyboard only: Tab focus shows it, a click's doesn't.
+void checkFolderHeaderFocusRing(Ctx& ctx)
+{
+    resetListFixture(ctx);
+    QQuickItem* list = ctx.sidebarList();
+    QVariant v;
+    if (list)
+        QMetaObject::invokeMethod(list, "rowItemForKey", Q_RETURN_ARG(QVariant, v),
+            Q_ARG(QVariant, QStringLiteral("group:%1").arg(ctx.folderId)));
+    QQuickItem* header = qobject_cast<QQuickItem*>(v.value<QObject*>());
+    QQuickItem* ring = header ? findInTree(header, QStringLiteral("groupRowFocusRing")) : nullptr;
+    bool tabShows = false, mouseHides = false;
+    bool focused = false;
+    if (header && ring) {
+        // Focus only lands in an active window (offscreen windows start inactive).
+        if (!ctx.window->isActive()) {
+            ctx.window->requestActivate();
+            settleFrames(ctx, 4);
+        }
+        // Start from focus elsewhere: an earlier click may have left the header focused in its
+        // scope, and focusing a focused item again keeps its old reason.
+        header->setFocus(false);
+        ctx.window->contentItem()->forceActiveFocus(Qt::OtherFocusReason);
+        settleFrames(ctx, 2);
+        header->forceActiveFocus(Qt::TabFocusReason);
+        settleFrames(ctx, 4);
+        tabShows = ring->isVisible();
+        focused = header->hasActiveFocus();
+        // A click on the header (it takes focus, and opens the folder; a second click closes it
+        // again) never shows the ring, and hides it when Tab had shown it.
+        QPointF const at = header->mapToScene(QPointF(header->width() * 0.5, header->height() * 0.5));
+        bool hiddenAfterClick = true;
+        for (int i = 0; i < 2; ++i) {
+            sendMouse(ctx.window, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+            settleFrames(ctx, 2);
+            sendMouse(ctx.window, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+            settleFrames(ctx, 30);
+            hiddenAfterClick = hiddenAfterClick && !ring->isVisible() && header->hasActiveFocus();
+        }
+        parkPointer(ctx.window);
+        settleFrames(ctx, 30);
+        // And focus that a click gave never turns into the ring later on (a fresh press, no Tab).
+        header->setFocus(false);
+        ctx.window->contentItem()->forceActiveFocus(Qt::OtherFocusReason);
+        settleFrames(ctx, 2);
+        sendMouse(ctx.window, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+        settleFrames(ctx, 2);
+        sendMouse(ctx.window, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+        settleFrames(ctx, 30);
+        hiddenAfterClick = hiddenAfterClick && !ring->isVisible() && header->hasActiveFocus();
+        sendMouse(ctx.window, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+        settleFrames(ctx, 2);
+        sendMouse(ctx.window, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+        parkPointer(ctx.window);
+        settleFrames(ctx, 30);
+        mouseHides = hiddenAfterClick;
+    }
+    ctx.report(QStringLiteral("folder-header focus ring shows for Tab focus only"), tabShows && mouseHides,
+        QStringLiteral("Tab focus %1, mouse focus %2; header %3, focused %4, window active %5")
+            .arg(tabShows ? QStringLiteral("shows it") : QStringLiteral("doesn't show it"),
+                mouseHides ? QStringLiteral("hides it") : QStringLiteral("shows it"),
+                header ? QString::fromLatin1(header->metaObject()->className()) : QStringLiteral("missing"))
+            .arg(focused).arg(ctx.window->isActive()));
+    ctx.tabs->focusActiveWebView();
+    resetListFixture(ctx);
+}
+
+// Erik (RAV-53): the active row's pill, with its 1 px rim and its glow, is never cut at a side.
+// `what`'s drawn rect (its bounds, widened by `padX` for a glow drawn outside them) must lie inside
+// every clipping ancestor's rect, side to side, and inside the sidebar. Above and below the list
+// may clip it (that's scrolling), so only the sides are held.
+QString sideClipProblem(Ctx& ctx, QQuickItem* what, double padX)
+{
+    if (!what)
+        return QStringLiteral("item missing");
+    QRectF const r = what->mapRectToScene(QRectF(-padX, 0.0, what->width() + 2.0 * padX, what->height()));
+    if (r.width() <= 2.0 * padX)
+        return QStringLiteral("item has no width");
+    QQuickItem* sidebar = ctx.item(QStringLiteral("sidebarContainer"));
+    auto outside = [&r](QRectF const& c) { return r.left() < c.left() - 0.5 || r.right() > c.right() + 0.5; };
+    for (QQuickItem* a = what->parentItem(); a; a = a->parentItem()) {
+        if (!a->clip())
+            continue;
+        QRectF const c = a->mapRectToScene(a->boundingRect());
+        if (outside(c))
+            return QStringLiteral("%1 (%2) clips it: drawn x %3..%4, clip x %5..%6")
+                .arg(a->objectName().isEmpty() ? QStringLiteral("unnamed") : a->objectName(), QString::fromLatin1(a->metaObject()->className()))
+                .arg(r.left(), 0, 'f', 1).arg(r.right(), 0, 'f', 1).arg(c.left(), 0, 'f', 1).arg(c.right(), 0, 'f', 1);
+    }
+    if (sidebar) {
+        QRectF const sb = sidebar->mapRectToScene(sidebar->boundingRect());
+        if (outside(sb))
+            return QStringLiteral("drawn past the sidebar: x %1..%2, sidebar x %3..%4")
+                .arg(r.left(), 0, 'f', 1).arg(r.right(), 0, 'f', 1).arg(sb.left(), 0, 'f', 1).arg(sb.right(), 0, 'f', 1);
+    }
+    return QString();
+}
+
+void checkPillUnclipped(Ctx& ctx)
+{
+    TabManager* tabs = ctx.tabs;
+    RavelConfig* config = ctx.config;
+    QString const density0 = config->density();
+    int const width0 = config->sidebarWidth();
+    QString const side0 = config->sidebarSide();
+    auto pillProblem = [&ctx]() {
+        QQuickItem* pill = ctx.pill();
+        QQuickItem* body = pill ? findInTree(pill, QStringLiteral("sidebarActivePillBody")) : nullptr;
+        QQuickItem* halo = body ? findInTree(body, QStringLiteral("tabRowActiveAccentHalo")) : nullptr;
+        if (!body || !halo)
+            return QStringLiteral("pill missing");
+        if (body->opacity() < 0.99 || body->width() < 1.0)
+            return QStringLiteral("pill not shown");
+        return sideClipProblem(ctx, body, halo->property("padX").toDouble());
+    };
+    auto report = [&ctx](QString const& what, QString const& problem) {
+        ctx.report(QStringLiteral("pill unclipped: %1").arg(what), problem.isEmpty(), problem.isEmpty() ? QStringLiteral("inside") : problem);
+    };
+
+    resetListFixture(ctx);
+    tabs->activateTab(ctx.rowTabs.value(0));
+    for (QString const& density : { QStringLiteral("compact"), QStringLiteral("default"), QStringLiteral("comfortable") }) {
+        config->setDensity(density);
+        for (int w : { 220, 308, 420 }) {
+            config->setSidebarWidth(w);
+            settleFrames(ctx, 40);
+            report(QStringLiteral("the active row's pill, rim and glow, %1 density, sidebar %2 px").arg(density).arg(w), pillProblem());
+        }
+    }
+    config->setDensity(density0);
+    config->setSidebarWidth(width0);
+    config->setSidebarSide(QStringLiteral("right"));
+    settleFrames(ctx, 40);
+    report(QStringLiteral("the active row's pill with the sidebar on the right"), pillProblem());
+    config->setSidebarSide(side0);
+    settleFrames(ctx, 40);
+
+    // A tab in an open folder (the pill is indented).
+    tabs->setGroupExpanded(ctx.folderId, true);
+    tabs->activateTab(ctx.folderTabs.value(0));
+    settleFrames(ctx, 60);
+    report(QStringLiteral("the pill on a tab in an open folder"), pillProblem());
+
+    // The hover sidebar (Peek of a collapsed sidebar): the same list, floating.
+    QObject* host = ctx.chromeHost();
+    tabs->activateTab(ctx.rowTabs.value(0));
+    if (host) {
+        invoke(host, "setSidebarCollapsedTransient", true);
+        config->setSidebarCollapsed(true);
+        settleFrames(ctx, 60);
+        invoke(ctx.root, "openSidebarPeek", false);
+        settleFrames(ctx, 90);
+        report(QStringLiteral("the pill in the hover sidebar"), pillProblem());
+        invoke(ctx.root, "dismissSidebarPeek");
+        invoke(host, "setSidebarCollapsedTransient", false);
+        config->setSidebarCollapsed(false);
+        settleFrames(ctx, 90);
+    }
+
+    // An active Essential and an active tile in a Pinned tile-grid folder: the tile and its ring.
+    tabs->activateTab(ctx.essentialTab);
+    settleFrames(ctx, 40);
+    QQuickItem* eTile = ctx.essentialTileFor(ctx.essentialTab);
+    report(QStringLiteral("an active Essential tile and its ring"),
+        sideClipProblem(ctx, eTile ? findInTree(eTile, QStringLiteral("tileSurface")) : nullptr, 0.0));
+    tabs->setGroupViewMode(ctx.folderId, QStringLiteral("grid"));
+    tabs->setGroupExpanded(ctx.folderId, true);
+    tabs->activateTab(ctx.folderTabs.value(0));
+    settleFrames(ctx, 80);
+    QQuickItem* list = ctx.sidebarList();
+    QVariant gv;
+    if (list)
+        QMetaObject::invokeMethod(list, "rowItemForTileGrid", Q_RETURN_ARG(QVariant, gv), Q_ARG(QVariant, ctx.folderId));
+    QQuickItem* grid = qobject_cast<QQuickItem*>(gv.value<QObject*>());
+    QQuickItem* fTile = nullptr;
+    if (grid) {
+        QVariant tv;
+        QMetaObject::invokeMethod(grid, "tileItemForTab", Q_RETURN_ARG(QVariant, tv), Q_ARG(QVariant, ctx.folderTabs.value(0)));
+        fTile = qobject_cast<QQuickItem*>(tv.value<QObject*>());
+    }
+    report(QStringLiteral("an active tile in a tile-grid folder and its ring"),
+        sideClipProblem(ctx, fTile ? findInTree(fTile, QStringLiteral("tileSurface")) : nullptr, 0.0));
+    tabs->setGroupViewMode(ctx.folderId, QStringLiteral("list"));
+    resetListFixture(ctx);
+}
+
+// drag-into-folder (Erik): the slot sits inside the folder (indented like its tabs), the tab joins
+// the folder after c3, and c4 and c5 stay still while the slot closes.
+void checkDragIntoFolder(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    double const x = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("slotX"));
+    double const o = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("slotOpacity"));
+    ctx.report(QStringLiteral("drag-into-folder the slot opens inside the folder, indented%1").arg(tag), o > 0.99 && std::abs(x - 14.0) < 0.5,
+        QStringLiteral("slot x %1, opacity %2").arg(x, 0, 'f', 1).arg(o, 0, 'f', 3));
+    double const shifted = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("c4Shift"));
+    double const above = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("c1Shift"));
+    ctx.report(QStringLiteral("drag-into-folder tabs below the slot move aside, above it stay%1").arg(tag),
+        shifted > 20.0 && std::abs(above) < 1e-6, QStringLiteral("c4 %1, c1 %2").arg(shifted, 0, 'f', 1).arg(above, 0, 'f', 1));
+    int const last = static_cast<int>(r.samples.size()) - 1;
+    bool const joined = last >= 0 && r.samples[last].values[watchIndex(s, QStringLiteral("inFolder"))] > 0.5
+        && r.samples[last].values[watchIndex(s, QStringLiteral("afterC3"))] > 0.5;
+    ctx.report(QStringLiteral("drag-into-folder the tab joins the folder after c3%1").arg(tag), joined);
+    double const drift = std::max(driftAfter(s, r, QStringLiteral("drop"), QStringLiteral("c4Y")),
+        driftAfter(s, r, QStringLiteral("drop"), QStringLiteral("c5Y")));
+    ctx.report(QStringLiteral("drag-into-folder tabs the slot pushed aside stay still as it closes%1").arg(tag), drift < 0.5,
+        QStringLiteral("moved up to %1 px after the drop").arg(drift, 0, 'f', 2));
+}
+
+// essentials-reflow (Erik): lifting leaves the ghost slot behind, tiles move while dragging, the
+// ghost sits at the right cell, the middle of a tile stacks (the slot stays) while its edges move
+// the slot, and the drop settles Mail into the slot while the other tiles stay still.
+void checkEssentialsReflow(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    auto near = [](double a, double b) { return !std::isnan(a) && std::abs(a - b) < 0.5; };
+    QPointF const c0 = essentialCell(ctx, 0), c2 = essentialCell(ctx, 2), c4 = essentialCell(ctx, 4);
+    double const liftedOpacity = valueBefore(s, r, QStringLiteral("over music right"), QStringLiteral("mailOpacity"));
+    double const ghostAtHome = valueBefore(s, r, QStringLiteral("over music right"), QStringLiteral("slotX"));
+    double const ghostShown = valueBefore(s, r, QStringLiteral("over music right"), QStringLiteral("slotOpacity"));
+    ctx.report(QStringLiteral("essentials-reflow lifting a tile leaves its ghost slot in its place%1").arg(tag),
+        liftedOpacity < 0.01 && ghostShown > 0.99 && near(ghostAtHome, c0.x()),
+        QStringLiteral("tile opacity %1, ghost opacity %2 at x %3").arg(liftedOpacity, 0, 'f', 2).arg(ghostShown, 0, 'f', 2).arg(ghostAtHome, 0, 'f', 1));
+
+    double const calX = valueBefore(s, r, QStringLiteral("over notes middle"), QStringLiteral("calendarX"));
+    double const musX = valueBefore(s, r, QStringLiteral("over notes middle"), QStringLiteral("musicX"));
+    double const gX = valueBefore(s, r, QStringLiteral("over notes middle"), QStringLiteral("slotX"));
+    ctx.report(QStringLiteral("essentials-reflow tiles move aside during the drag and the ghost sits after Music%1").arg(tag),
+        near(calX, c0.x()) && near(musX, essentialCell(ctx, 1).x()) && near(gX, c2.x()),
+        QStringLiteral("Calendar x %1, Music x %2, ghost x %3 (cells 0, 1, 2)").arg(calX, 0, 'f', 1).arg(musX, 0, 'f', 1).arg(gX, 0, 'f', 1));
+
+    double const stackTarget = valueBefore(s, r, QStringLiteral("over maps right"), QStringLiteral("stackTarget"));
+    double const gXmid = valueBefore(s, r, QStringLiteral("over maps right"), QStringLiteral("slotX"));
+    double const gYmid = valueBefore(s, r, QStringLiteral("over maps right"), QStringLiteral("slotY"));
+    ctx.report(QStringLiteral("essentials-reflow the middle of a tile stacks onto it and leaves the slot%1").arg(tag),
+        static_cast<int>(stackTarget) == 3 && near(gXmid, c2.x()) && near(gYmid, c2.y()),
+        QStringLiteral("stack target %1 (Notes is 3), ghost at %2,%3").arg(stackTarget).arg(gXmid, 0, 'f', 1).arg(gYmid, 0, 'f', 1));
+
+    double const gXend = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("slotX"));
+    double const gYend = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("slotY"));
+    double const notesY = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("notesY"));
+    double const noStack = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("stackTarget"));
+    ctx.report(QStringLiteral("essentials-reflow an edge moves the slot (to the end, across rows)%1").arg(tag),
+        near(gXend, c4.x()) && near(gYend, c4.y()) && near(notesY, c2.y()) && noStack < 0,
+        QStringLiteral("ghost at %1,%2 (cell 4 %3,%4), Notes y %5, stack target %6").arg(gXend, 0, 'f', 1).arg(gYend, 0, 'f', 1)
+            .arg(c4.x()).arg(c4.y()).arg(notesY, 0, 'f', 1).arg(noStack));
+
+    int const last = static_cast<int>(r.samples.size()) - 1;
+    double const mailIndex = last >= 0 ? r.samples[last].values[watchIndex(s, QStringLiteral("mailIndex"))] : kNaN;
+    ctx.report(QStringLiteral("essentials-reflow the drop puts Mail in the slot%1").arg(tag), static_cast<int>(mailIndex) == 4,
+        QStringLiteral("Mail at %1").arg(mailIndex));
+    double drift = 0.0;
+    for (QString const& k : { QStringLiteral("calendarX"), QStringLiteral("musicX"), QStringLiteral("notesX"), QStringLiteral("notesY"),
+             QStringLiteral("mapsX") })
+        drift = std::max(drift, driftAfter(s, r, QStringLiteral("drop"), k));
+    ctx.report(QStringLiteral("essentials-reflow the other tiles stay still as Mail settles%1").arg(tag), drift < 0.5,
+        QStringLiteral("moved up to %1 px after the drop").arg(drift, 0, 'f', 2));
+    double const endGhost = last >= 0 ? r.samples[last].values[watchIndex(s, QStringLiteral("slotOpacity"))] : kNaN;
+    ctx.report(QStringLiteral("essentials-reflow the ghost slot is gone after the drop%1").arg(tag), endGhost < 0.01);
+}
+
+// tab-into-essentials (Erik): a tab from the list opens the slot before Calendar; the others move a
+// cell on (across rows); the tab becomes the second Essential; the others stay still as it lands.
+void checkTabIntoEssentials(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    auto near = [](double a, double b) { return !std::isnan(a) && std::abs(a - b) < 0.5; };
+    double const gX = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("slotX"));
+    double const gO = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("slotOpacity"));
+    double const musY = valueBefore(s, r, QStringLiteral("drop"), QStringLiteral("musicY"));
+    ctx.report(QStringLiteral("tab-into-essentials the ghost opens before Calendar and the tiles move on%1").arg(tag),
+        gO > 0.99 && near(gX, essentialCell(ctx, 1).x()) && near(musY, essentialCell(ctx, 3).y()),
+        QStringLiteral("ghost x %1 (cell 1 %2), Music y %3 (row 2 %4)").arg(gX, 0, 'f', 1).arg(essentialCell(ctx, 1).x())
+            .arg(musY, 0, 'f', 1).arg(essentialCell(ctx, 3).y()));
+    int const last = static_cast<int>(r.samples.size()) - 1;
+    double const idx = last >= 0 ? r.samples[last].values[watchIndex(s, QStringLiteral("draggedIndex"))] : kNaN;
+    ctx.report(QStringLiteral("tab-into-essentials the tab becomes the second Essential%1").arg(tag), static_cast<int>(idx) == 1,
+        QStringLiteral("at %1").arg(idx));
+    double drift = 0.0;
+    for (QString const& k : { QStringLiteral("calendarX"), QStringLiteral("musicX"), QStringLiteral("musicY"), QStringLiteral("mapsY") })
+        drift = std::max(drift, driftAfter(s, r, QStringLiteral("drop"), k));
+    ctx.report(QStringLiteral("tab-into-essentials the other tiles stay still as it lands%1").arg(tag), drift < 0.5,
+        QStringLiteral("moved up to %1 px after the drop").arg(drift, 0, 'f', 2));
+}
+
+// Erik's other drag paths, with real pointer events on the fixed clock: out of a folder into the
+// loose list, across the divider into Pinned, a cancelled drag (Escape) gliding back, and a Pinned
+// tile-grid folder reflowing around its ghost slot.
+void checkDragPaths(Ctx& ctx)
+{
+    TabManager* tabs = ctx.tabs;
+    QQuickWindow* window = ctx.window;
+    QList<int> const t = ctx.rowTabs;
+    QList<int> const kids = ctx.folderTabs;
+    QString const gid = ctx.folderId;
+    // The list applies model changes at its next layout; lay it out first so a row looked up by
+    // index really is that tab's row (as SidebarList.activeRowItem does).
+    auto layOut = [&ctx]() {
+        if (QQuickItem* view = listViewOf(ctx))
+            QMetaObject::invokeMethod(view, "forceLayout");
+    };
+    auto rowPt = [&ctx, layOut](int tabId, double relY) {
+        layOut();
+        QQuickItem* r = ctx.rowFor(tabId);
+        if (r && r->property("tabId").isValid() && r->property("tabId").toInt() != tabId)
+            r = nullptr;
+        return r ? r->mapToScene(QPointF(r->width() * 0.4, r->height() * relY)) : QPointF(-1, -1);
+    };
+    auto press = [&ctx, window](QPointF pt) {
+        sendMouse(window, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
+        settleFrames(ctx, 2);
+        sendMouse(window, QEvent::MouseMove, pt + QPointF(0, -4), Qt::NoButton, Qt::LeftButton);
+        settleFrames(ctx, 2);
+        sendMouse(window, QEvent::MouseMove, pt + QPointF(0, -14), Qt::NoButton, Qt::LeftButton);
+        // Let the slot the lift opened finish making room: later points are taken where rows are drawn.
+        settleFrames(ctx, 30);
+    };
+    auto moveTo = [&ctx, window](QPointF pt) {
+        sendMouse(window, QEvent::MouseMove, pt, Qt::NoButton, Qt::LeftButton);
+        settleFrames(ctx, 30);
+    };
+    auto release = [&ctx, window](QPointF pt) {
+        sendMouse(window, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+        parkPointer(window);
+        settleFrames(ctx, 80);
+    };
+    QQuickItem* list = ctx.sidebarList();
+    QQuickItem* slot = list ? list->findChild<QQuickItem*>(QStringLiteral("folderDropGapIndicator")) : nullptr;
+    auto entry = [tabs](int id) {
+        for (TabEntry const& e : tabs->tabs())
+            if (e.id == id)
+                return e;
+        return TabEntry {};
+    };
+
+    // 1. A folder's tab out into the loose list: the slot opens flush with the loose rows under t1.
+    resetListFixture(ctx);
+    tabs->setGroupExpanded(gid, true);
+    settleFrames(ctx, 60);
+    int const kid = kids.value(1);
+    QPointF const from = rowPt(kid, 0.5);
+    press(from);
+    QPointF const over = rowPt(t.value(0), 0.85);
+    moveTo(over);
+    bool const looseSlot = slot && slot->property("activeGap").toBool() && std::abs(slot->x()) < 0.5;
+    QQuickItem* t2Row = ctx.rowFor(t.value(1));
+    double const t2Shift = t2Row ? t2Row->property("shiftY").toDouble() : kNaN;
+    QObject* dm = dragModelOf(ctx);
+    QString const dwell = dm ? dm->property("dwellKind").toString() : QStringLiteral("?");
+    QString const ready = dm ? QStringLiteral("ready %1 anchor %2 after %3 fallback '%4'").arg(dm->property("dwellReady").toBool())
+        .arg(dm->property("dragFolderAnchorTabId").toInt()).arg(dm->property("dragFolderInsertAfter").toBool()).arg(dm->property("listSlotFallback").toString()) : QString();
+    release(over);
+    QString const afterRelease = dm ? QStringLiteral("active after %1").arg(dm->property("active").toBool()) : QString();
+    TabEntry const out = entry(kid);
+    bool const leftFolder = out.groupId.isEmpty() && tabIndexOf(ctx, kid) == tabIndexOf(ctx, t.value(0)) + 1;
+    ctx.report(QStringLiteral("drag path: a folder's tab dragged out opens the loose slot and lands in it"),
+        looseSlot && t2Shift > 20.0 && leftFolder,
+        QStringLiteral("loose slot %1, t2 moved %2 px, left the folder after t1 %3 (dwell '%4', folder '%5', at %6, t1 at %7)")
+            .arg(looseSlot).arg(t2Shift, 0, 'f', 1).arg(leftFolder).arg(dwell, out.groupId)
+            .arg(tabIndexOf(ctx, kid)).arg(tabIndexOf(ctx, t.value(0))) + QStringLiteral("; %1; %2; kid %3 t1 %4").arg(ready, afterRelease).arg(kid).arg(t.value(0)));
+    tabs->reorderTabRelative(kid, kids.value(0), true); // back into the folder after c1
+    resetListFixture(ctx);
+
+    // 2. Across the divider into Pinned: over the divider the slot opens above it; the tab is pinned.
+    int const crossing = t.value(3);
+    press(rowPt(crossing, 0.5));
+    QVariant dv;
+    QMetaObject::invokeMethod(list, "dividerRowItem", Q_RETURN_ARG(QVariant, dv));
+    QQuickItem* divider = qobject_cast<QQuickItem*>(dv.value<QObject*>());
+    QPointF const onDivider = divider ? divider->mapToScene(QPointF(divider->width() * 0.4, divider->height() * 0.5)) : QPointF(-1, -1);
+    moveTo(onDivider);
+    bool const slotAbove = slot && slot->property("activeGap").toBool() && divider
+        && std::abs(slot->y() - divider->y()) < 0.5;
+    release(onDivider);
+    bool const pinned = entry(crossing).isPinned;
+    ctx.report(QStringLiteral("drag path: across the divider the slot opens above it and the tab is pinned"), slotAbove && pinned,
+        QStringLiteral("slot above the divider %1, pinned %2").arg(slotAbove).arg(pinned));
+    restoreRowTab(ctx, 3);
+    resetListFixture(ctx);
+
+    // 3. Escape: the rows that made room glide back (on gapSlide, not at once) and nothing moves.
+    int const order = tabIndexOf(ctx, t.value(1));
+    press(rowPt(t.value(1), 0.5));
+    moveTo(rowPt(t.value(3), 0.85));
+    QQuickItem* t5Row = ctx.rowFor(t.value(4));
+    double const before = t5Row ? t5Row->property("shiftY").toDouble() : kNaN;
+    QObject* dm3 = dragModelOf(ctx);
+    QString const state3 = QStringLiteral("active %1, dwell '%2', slot index %3")
+        .arg(dm3 ? dm3->property("active").toBool() : false)
+        .arg(dm3 ? dm3->property("dwellKind").toString() : QStringLiteral("?"))
+        .arg(list ? list->property("dragFolderInsertIndex").toInt() : -9);
+    QObject* host = ctx.chromeHost();
+    if (host)
+        QMetaObject::invokeMethod(host, "cancelActiveSidebarDrag");
+    settleFrames(ctx, 3);
+    double const mid = t5Row ? t5Row->property("shiftY").toDouble() : kNaN;
+    settleFrames(ctx, 40);
+    double const after = t5Row ? t5Row->property("shiftY").toDouble() : kNaN;
+    sendMouse(window, QEvent::MouseButtonRelease, rowPt(t.value(3), 0.85), Qt::LeftButton, Qt::NoButton);
+    parkPointer(window);
+    settleFrames(ctx, 60);
+    bool const glided = before > 20.0 && mid > 0.5 && mid < before - 0.5 && std::abs(after) < 1e-6;
+    ctx.report(QStringLiteral("drag path: Escape closes the slot and the rows glide back"),
+        glided && tabIndexOf(ctx, t.value(1)) == order,
+        QStringLiteral("t5 offset %1 -> %2 three frames later -> %3; t2 kept its place %4; %5")
+            .arg(before, 0, 'f', 1).arg(mid, 0, 'f', 1).arg(after, 0, 'f', 1).arg(tabIndexOf(ctx, t.value(1)) == order).arg(state3));
+    resetListFixture(ctx);
+
+    // 4. A Pinned tile-grid folder: dragging c1's tile over c3's right quarter opens the ghost after
+    // c3 (c2 and c3 move a cell back); dropped, c1 follows c3.
+    tabs->setGroupViewMode(gid, QStringLiteral("grid"));
+    tabs->setGroupExpanded(gid, true);
+    settleFrames(ctx, 80);
+    layOut();
+    QVariant gv;
+    QMetaObject::invokeMethod(list, "rowItemForTileGrid", Q_RETURN_ARG(QVariant, gv), Q_ARG(QVariant, gid));
+    QQuickItem* grid = qobject_cast<QQuickItem*>(gv.value<QObject*>());
+    auto tileOf = [grid](int id) -> QQuickItem* {
+        if (!grid)
+            return nullptr;
+        QVariant v;
+        QMetaObject::invokeMethod(grid, "tileItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, id));
+        return qobject_cast<QQuickItem*>(v.value<QObject*>());
+    };
+    QQuickItem* c1 = tileOf(kids.value(0));
+    QQuickItem* c2 = tileOf(kids.value(1));
+    QQuickItem* c3 = tileOf(kids.value(2));
+    bool tileOk = false;
+    QString tileDetail = QStringLiteral("grid %1 (%5 tiles, %6), tiles %2 %3 %4").arg(grid != nullptr).arg(c1 != nullptr).arg(c2 != nullptr).arg(c3 != nullptr)
+        .arg(grid ? grid->property("count").toInt() : -1).arg(grid ? QString::fromLatin1(grid->metaObject()->className()) : QString());
+    if (grid && c1 && c2 && c3) {
+        double const c2x0 = c2->x();
+        double const c1x0 = c1->x();
+        QPointF const start = c1->mapToScene(QPointF(c1->width() * 0.5, c1->height() * 0.5));
+        sendMouse(window, QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+        settleFrames(ctx, 2);
+        sendMouse(window, QEvent::MouseMove, start + QPointF(6, 0), Qt::NoButton, Qt::LeftButton);
+        settleFrames(ctx, 2);
+        sendMouse(window, QEvent::MouseMove, start + QPointF(12, 0), Qt::NoButton, Qt::LeftButton);
+        settleFrames(ctx, 4);
+        QPointF const target = c3->mapToScene(QPointF(c3->width() * 0.9, c3->height() * 0.5));
+        sendMouse(window, QEvent::MouseMove, target, Qt::NoButton, Qt::LeftButton);
+        settleFrames(ctx, 3);
+        double const c2mid = c2->x();
+        settleFrames(ctx, 30);
+        QQuickItem* ghost = findInTree(grid, QStringLiteral("folderGridDropSlot"));
+        double const ghostOpacity = ghost ? ghost->opacity() : -1.0;
+        QString const ghostState = ghost ? QStringLiteral("shown %1 dimmed %2 visible %3").arg(ghost->property("shown").toBool())
+            .arg(ghost->property("dimmed").toBool()).arg(ghost->isVisible()) : QStringLiteral("no ghost");
+        int const ghostSlot = grid->property("dropSlotIndex").toInt();
+        bool const ghostAtC3 = ghostOpacity > 0.99 && ghostSlot == 2;
+        bool const c2Moved = std::abs(c2->x() - c1x0) < 0.5;
+        bool const animated = c2mid < c2x0 - 0.5 && c2mid > c1x0 + 0.5;
+        sendMouse(window, QEvent::MouseButtonRelease, target, Qt::LeftButton, Qt::NoButton);
+        parkPointer(window);
+        settleFrames(ctx, 80);
+        bool const landed = tabIndexOf(ctx, kids.value(0)) == tabIndexOf(ctx, kids.value(2)) + 1;
+        tileOk = ghostAtC3 && c2Moved && animated && landed;
+        tileDetail = QStringLiteral("ghost after c3 %1 (opacity %5, slot %6), c2 slid into c1's cell %2 (gliding %3), c1 follows c3 %4")
+                         .arg(ghostAtC3).arg(c2Moved).arg(animated).arg(landed).arg(ghostOpacity, 0, 'f', 2).arg(ghostSlot) + QStringLiteral("; ") + ghostState;
+    }
+    ctx.report(QStringLiteral("drag path: a Pinned tile-grid folder reflows around its ghost slot"), tileOk, tileDetail);
+    tabs->reorderTabRelative(kids.value(0), kids.value(1), false);
+    tabs->setGroupViewMode(gid, QStringLiteral("list"));
+    resetListFixture(ctx);
 }
 
 // reveal-row: a row already in view never scrolls the list.
@@ -3236,13 +4289,16 @@ QStringList scenarioNames()
     return { QStringLiteral("sidebar"), QStringLiteral("sidebar-dock"), QStringLiteral("sidebar-reveal"), QStringLiteral("toast"),
         QStringLiteral("pill-glide"), QStringLiteral("pill-glide-move"), QStringLiteral("row-press"),
         QStringLiteral("folder-open"), QStringLiteral("folder-close"), QStringLiteral("tab-new"), QStringLiteral("tab-close"),
-        QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"), QStringLiteral("reveal-row") };
+        QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"), QStringLiteral("reveal-row"),
+        QStringLiteral("folder-header"), QStringLiteral("drag-into-folder"), QStringLiteral("essentials-reflow"),
+        QStringLiteral("tab-into-essentials") };
 }
 
 namespace {
 QStringList const kListScenarios { QStringLiteral("folder-open"), QStringLiteral("folder-close"), QStringLiteral("tab-new"),
     QStringLiteral("tab-close"), QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"),
-    QStringLiteral("reveal-row") };
+    QStringLiteral("reveal-row"), QStringLiteral("folder-header"), QStringLiteral("drag-into-folder"),
+    QStringLiteral("essentials-reflow"), QStringLiteral("tab-into-essentials") };
 }
 
 int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir)
@@ -3266,6 +4322,13 @@ int recordMotion(QQuickWindow* window, QString const& scenario, QString const& o
     if (!QDir().mkpath(framesDir)) {
         std::cerr << "ravel-shell: cannot create " << framesDir.toStdString() << "\n";
         return 1;
+    }
+
+    // RAVEL_RECORD_THEME=light|dark records in that theme (before/after captures in both).
+    QString const theme = qEnvironmentVariable("RAVEL_RECORD_THEME");
+    if (theme == QStringLiteral("light") || theme == QStringLiteral("dark")) {
+        ctx.config->setThemeMode(theme);
+        settleFrames(ctx, 30);
     }
 
     // Trace the press springs on their NumberAnimation twins, so trace.json and the curve checks see
@@ -3298,8 +4361,23 @@ int recordMotion(QQuickWindow* window, QString const& scenario, QString const& o
             vals.insert(s.watches[w].key, it.value().value(w));
         afterTriggers.insert(it.key(), vals);
     }
+    // Where the active row's pill is drawn once the run is over (scene px, with its glow's reach),
+    // for close-up crops of its edges.
+    QJsonObject pillRect;
+    if (QQuickItem* pill = ctx.pill()) {
+        QQuickItem* body = findInTree(pill, QStringLiteral("sidebarActivePillBody"));
+        QQuickItem* halo = body ? findInTree(body, QStringLiteral("tabRowActiveAccentHalo")) : nullptr;
+        if (body) {
+            QRectF const b = body->mapRectToScene(body->boundingRect());
+            pillRect = QJsonObject { { QStringLiteral("x"), b.x() }, { QStringLiteral("y"), b.y() },
+                { QStringLiteral("width"), b.width() }, { QStringLiteral("height"), b.height() },
+                { QStringLiteral("glowPad"), halo ? halo->property("padX").toDouble() : 0.0 } };
+        }
+    }
     QJsonObject const trace {
         { QStringLiteral("scenario"), scenario },
+        { QStringLiteral("theme"), ctx.config->themeMode() },
+        { QStringLiteral("pill"), pillRect },
         { QStringLiteral("frameMs"), kFrameMs },
         { QStringLiteral("size"), QJsonArray { kWindowW, kWindowH } },
         { QStringLiteral("bounce"), ctx.config->motionBounce() },
@@ -3323,6 +4401,48 @@ int verifyMotion(QQuickWindow* window)
     if (!prepare(ctx, window))
         return 1;
     DriverSession session(ctx);
+
+    // For working on one part: RAVEL_VERIFY_MOTION_ONLY=<list scenario>,...,paths,focus,clip runs
+    // only those (list scenarios at every Bounce level) and skips everything else. Never a gate.
+    QStringList const only = qEnvironmentVariable("RAVEL_VERIFY_MOTION_ONLY").split(QLatin1Char(','), Qt::SkipEmptyParts);
+    if (!only.isEmpty()) {
+        std::cout << "verify-motion: partial run (" << only.join(QLatin1Char(',')).toStdString() << ")\n";
+        setTrace(ctx, true);
+        for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+            ctx.config->setMotionBounce(level);
+            pump();
+            QString const tag = QStringLiteral(" [bounce=%1]").arg(level);
+            for (QString const& name : kListScenarios) {
+                if (!only.contains(name))
+                    continue;
+                Scenario const s = makeScenario(ctx, name);
+                RunResult const r = runScenario(ctx, s, false);
+                checkCurves(ctx, s, r, tag);
+                if (name == QStringLiteral("drag-drop"))
+                    checkDragDrop(ctx, s, r, tag);
+                if (name == QStringLiteral("folder-header"))
+                    checkFolderHeader(ctx, s, r, tag);
+                if (name == QStringLiteral("drag-into-folder"))
+                    checkDragIntoFolder(ctx, s, r, tag);
+                if (name == QStringLiteral("essentials-reflow"))
+                    checkEssentialsReflow(ctx, s, r, tag);
+                if (name == QStringLiteral("tab-into-essentials"))
+                    checkTabIntoEssentials(ctx, s, r, tag);
+            }
+        }
+        ctx.config->setMotionBounce(QStringLiteral("subtle"));
+        pump();
+        ensureRowFixture(ctx);
+        ensureListFixture(ctx);
+        if (only.contains(QStringLiteral("paths")))
+            checkDragPaths(ctx);
+        if (only.contains(QStringLiteral("focus")))
+            checkFolderHeaderFocusRing(ctx);
+        if (only.contains(QStringLiteral("clip")))
+            checkPillUnclipped(ctx);
+        std::cerr << "verify-motion: partial run, " << ctx.failures << " check(s) failed\n";
+        return ctx.failures == 0 ? 0 : 1;
+    }
 
     // 1. Tokens, Bounce sets, live switching, modes.
     checkTokens(ctx);
@@ -3399,6 +4519,7 @@ int verifyMotion(QQuickWindow* window)
     // each level; the New Tab row's press spring does follow Bounce (checked below).
     setTrace(ctx, true); // 3b left the real Animators on; the New Tab row's press is traced here
     QHash<QString, std::pair<Scenario, RunResult>> newTabRuns;
+    QHash<QString, std::pair<Scenario, RunResult>> landRuns;
     for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
         ctx.config->setMotionBounce(level);
         pump();
@@ -3409,10 +4530,22 @@ int verifyMotion(QQuickWindow* window)
             checkCurves(ctx, s, r, tag);
             if (level == QStringLiteral("subtle"))
                 checkListCurvesDiscriminate(ctx, s, r);
-            if (name == QStringLiteral("pin") || name == QStringLiteral("to-essentials") || name == QStringLiteral("drag-drop"))
+            if (name == QStringLiteral("pin") || name == QStringLiteral("to-essentials") || name == QStringLiteral("drag-drop")
+                || name == QStringLiteral("drag-into-folder") || name == QStringLiteral("essentials-reflow")
+                || name == QStringLiteral("tab-into-essentials"))
                 checkTravelLands(ctx, s, r, tag);
             if (name == QStringLiteral("drag-drop"))
                 checkDragDrop(ctx, s, r, tag);
+            if (name == QStringLiteral("folder-header"))
+                checkFolderHeader(ctx, s, r, tag);
+            if (name == QStringLiteral("drag-into-folder"))
+                checkDragIntoFolder(ctx, s, r, tag);
+            if (name == QStringLiteral("essentials-reflow"))
+                checkEssentialsReflow(ctx, s, r, tag);
+            if (name == QStringLiteral("tab-into-essentials"))
+                checkTabIntoEssentials(ctx, s, r, tag);
+            if (name == QStringLiteral("essentials-reflow"))
+                landRuns.insert(level, { s, r });
             if (name == QStringLiteral("reveal-row"))
                 checkRevealInView(ctx, s, r, tag);
             if (name == QStringLiteral("tab-new"))
@@ -3440,8 +4573,32 @@ int verifyMotion(QQuickWindow* window)
                 rejected, seen);
         }
     }
+    // A tile dropped into the Essentials lets go on the release spring, which follows Bounce.
+    for (QString const& played : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+        for (QString const& expected : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
+            if (played == expected || !landRuns.contains(played))
+                continue;
+            ctx.config->setMotionBounce(expected);
+            pump();
+            auto const& run = landRuns[played];
+            bool rejected = false;
+            QString seen;
+            for (CurveSpec const& c : run.first.curves()) {
+                if (c.trigger != QStringLiteral("drop") || c.key != QStringLiteral("mailScale"))
+                    continue;
+                CurveFit const f = fitCurve(run.first, run.second, c);
+                rejected = f.problem.isEmpty() && !f.ok();
+                seen = QStringLiteral("error %1 % (limit %2)").arg(f.err, 0, 'f', 2).arg(f.tolPx, 0, 'f', 2);
+            }
+            ctx.report(QStringLiteral("essentials-reflow landing check rejects the wrong Bounce level (expects %1, %2's spring played)").arg(expected, played),
+                rejected, seen);
+        }
+    }
     ctx.config->setMotionBounce(QStringLiteral("subtle"));
     pump();
+    checkDragPaths(ctx);
+    checkFolderHeaderFocusRing(ctx);
+    checkPillUnclipped(ctx);
 
     // 3d. Step 0: reused rows carry nothing over a Space switch.
     checkReuseSpaceSwitch(ctx);
