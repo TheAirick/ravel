@@ -2927,6 +2927,362 @@ void testMenuInfoAndKindDefaults()
 }
 
 
+// ---- RAV-30: Play and PiP wake a sleeping media tab in another Space ----
+
+struct Rav30Probe {
+    int tabId { -1 };
+    quint64 seq { 0 };
+    std::function<void(QString const&)> cb;
+};
+
+QString rav30ProbeJson(quint64 seq, bool found, bool playing, double pos, quint64 playSeq = 0, QString const& playState = QString())
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+    obj.insert(QStringLiteral("found"), found);
+    if (found) {
+        obj.insert(QStringLiteral("isPlaying"), playing);
+        obj.insert(QStringLiteral("isMuted"), false);
+        obj.insert(QStringLiteral("volume"), 1.0);
+        obj.insert(QStringLiteral("positionSec"), pos);
+        obj.insert(QStringLiteral("durationSec"), 600.0);
+        obj.insert(QStringLiteral("hasVideo"), true);
+        obj.insert(QStringLiteral("canSeek"), true);
+        obj.insert(QStringLiteral("videoWidth"), 1280);
+        obj.insert(QStringLiteral("videoHeight"), 720);
+        obj.insert(QStringLiteral("title"), QStringLiteral("Test Space video"));
+    }
+    if (playSeq != 0) {
+        QJsonObject pr;
+        pr.insert(QStringLiteral("seq"), static_cast<double>(playSeq));
+        pr.insert(QStringLiteral("state"), playState);
+        obj.insert(QStringLiteral("playResult"), pr);
+    }
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+DiscardSnapshot rav30Snapshot(QString const& url, double seconds)
+{
+    DiscardSnapshot snap;
+    snap.url = url;
+    snap.valid = true;
+    Ravel::CapturedMedia m;
+    m.tag = QStringLiteral("video");
+    m.index = 0;
+    m.currentTime = seconds;
+    m.duration = 600.0;
+    snap.media.append(m);
+    return snap;
+}
+
+void testRav30MediaWakeFromAnotherSpace()
+{
+    RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "exempt_audio = true\n"));
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    MediaController media;
+    media.setConfigForTesting(&cfg);
+    media.setTabManager(&tabs);
+    media.setPollTreatsTabsAsLiveForTesting(true);
+    QVector<Rav30Probe> probes;
+    media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+        probes.append(Rav30Probe { tabId, seq, std::move(cb) });
+    });
+    QVector<QPair<int, QString>> commands;
+    media.setCommandTransportForTesting([&commands](int tabId, QString const& js) { commands.append({ tabId, js }); });
+    int raised = 0;
+    QObject::connect(&media, &MediaController::raiseWindowRequested, [&]() { ++raised; });
+
+    TabLifecycleManager mgr(true);
+    qint64 fakeNow = 50'000'000;
+    mgr.setClockForTesting([&]() { return fakeNow; });
+    QSet<pid_t> frozenPids;
+    mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
+        .freezePid = [&](pid_t pid) { frozenPids.insert(pid); return true; },
+        .thawPid = [&](pid_t pid) { frozenPids.remove(pid); return true; },
+        .isPidFrozen = [&](pid_t pid) { return frozenPids.contains(pid); },
+    });
+    mgr.bind(&tabs, &media, &cfg);
+
+    // Erik's setup: he is in his Personal Space; the video plays in a tab of his Test Space.
+    int const home = tabs.createTab(QStringLiteral("https://home.example/"), true);
+    QString const personal = tabs.currentWorkspaceId();
+    QString const testSpace = tabs.createWorkspace(QStringLiteral("Test"), QStringLiteral("T"), QColor(QStringLiteral("#7AA2F7")));
+    QString const url = QStringLiteral("https://www.youtube.com/watch?v=rav30wake");
+    int const video = tabs.createTabInWorkspace(testSpace, url, false);
+    tabs.switchWorkspace(personal);
+    tabs.activateTab(home);
+    mgr.freezer().associateTabWithPid(video, 63001);
+    expect(tabs.currentWorkspaceId() == personal && tabs.activeTabId() == home, QStringLiteral("RAV-30 setup: Personal Space is shown"));
+
+    int answerTab = video; // the tab with the video; probes of other tabs find nothing
+    auto answer = [&](bool found, bool playing, double pos, quint64 playSeq = 0, QString const& state = QString()) {
+        while (!probes.isEmpty()) {
+            auto p = probes.takeFirst();
+            if (p.tabId == answerTab)
+                p.cb(rav30ProbeJson(p.seq, found, playing, pos, playSeq, state));
+            else
+                p.cb(rav30ProbeJson(p.seq, false, false, 0.0));
+        }
+    };
+    auto lastCommandHas = [&](int tabId, QString const& needle) {
+        for (auto it = commands.crbegin(); it != commands.crend(); ++it) {
+            if (it->first == tabId)
+                return it->second.contains(needle);
+        }
+        return false;
+    };
+    auto stillInPersonal = [&]() { return tabs.currentWorkspaceId() == personal && tabs.activeTabId() == home; };
+    auto ageAndSweep = [&]() {
+        tabs.setTabLastActivatedMsForTesting(video, fakeNow - 10 * kMin);
+        mgr.runLifecycleSweepNow(fakeNow);
+    };
+
+    // It played, then was paused.
+    media.simulateAudioPlayStateForTesting(video, true);
+    answer(true, true, 40.0);
+    media.simulateAudioPlayStateForTesting(video, false);
+    answer(true, false, 42.0);
+    expect(media.hasMedia() && media.mediaTabId() == video && !media.isPlaying() && media.resumeState().isEmpty(),
+        QStringLiteral("RAV-30: the paused video shows in the mini player"));
+
+    // ---- 1. Frozen ----
+    ageAndSweep();
+    expect(tabs.tabLifecycleState(video) == QStringLiteral("frozen") && frozenPids.contains(63001),
+        QStringLiteral("RAV-30 frozen: the paused video tab freezes under the normal rules"));
+    expect(media.hasMedia() && media.mediaTabId() == video && media.resumeState() == QStringLiteral("asleep")
+            && !media.resumeHint().isEmpty(),
+        QStringLiteral("RAV-30 frozen: the player shows it as asleep, with a plain hint"));
+    commands.clear();
+    media.play();
+    expect(tabs.tabLifecycleState(video) != QStringLiteral("frozen") && !frozenPids.contains(63001),
+        QStringLiteral("RAV-30 frozen: Play thaws the tab"));
+    expect(stillInPersonal(), QStringLiteral("RAV-30 frozen: Play stays in the current Space (no tab or Space switch)"));
+    quint64 const thawSeq = media.lastPlaySeqForTesting(video);
+    expect(thawSeq != 0 && lastCommandHas(video, QStringLiteral("el.play()"))
+            && lastCommandHas(video, QStringLiteral("const seq = %1;").arg(thawSeq)),
+        QStringLiteral("RAV-30 frozen: Play sends a play command that reports back under its own sequence"));
+    expect(media.isPlaying() && media.resumeState() == QStringLiteral("waking") && media.keepsTabAwake(video)
+            && mgr.isTabExempt(video, true) && mgr.keptAwakeReason(video) == QStringLiteral("playing"),
+        QStringLiteral("RAV-30 frozen: while it wakes the lifecycle keeps it awake"));
+    ageAndSweep();
+    expect(tabs.tabLifecycleState(video) != QStringLiteral("frozen"), QStringLiteral("RAV-30 frozen: a sweep doesn't refreeze a waking tab"));
+    media.runPollTickForTesting();
+    answer(true, true, 42.6, thawSeq, QStringLiteral("playing"));
+    expect(media.isPlaying() && media.resumeState().isEmpty() && media.keepsTabAwake(video)
+            && std::abs(media.positionSec() - 42.6) < 1.0,
+        QStringLiteral("RAV-30 frozen: it plays on from where it froze (within 1 s)"));
+    ageAndSweep();
+    expect(tabs.tabLifecycleState(video) != QStringLiteral("frozen") && !frozenPids.contains(63001),
+        QStringLiteral("RAV-30 frozen: a woken tab that plays is never put back to sleep"));
+    media.pause();
+    expect(!media.keepsTabAwake(video) && !mgr.isTabExempt(video, true),
+        QStringLiteral("RAV-30 frozen: once paused again, the exemption ends"));
+    ageAndSweep();
+    expect(tabs.tabLifecycleState(video) == QStringLiteral("frozen"),
+        QStringLiteral("RAV-30 frozen: and normal rules freeze it again"));
+
+    // Frozen + a page that refuses to play (no click yet): "Tap to resume", never a dead button.
+    media.play();
+    quint64 const refusedSeq = media.lastPlaySeqForTesting(video);
+    media.runPollTickForTesting();
+    answer(true, false, 42.6, refusedSeq, QStringLiteral("refused"));
+    expect(!media.isPlaying() && media.resumeState() == QStringLiteral("tap-to-resume")
+            && media.resumeHint().contains(QStringLiteral("click")) && !media.keepsTabAwake(video),
+        QStringLiteral("RAV-30 refused: the player says Tap to resume, and why, in plain words"));
+    raised = 0;
+    media.togglePlayPause();
+    expect(tabs.activeTabId() == video && tabs.currentWorkspaceId() == testSpace && raised == 1,
+        QStringLiteral("RAV-30 refused: Play then takes the user to the tab (where a click plays it): active=%1/%2 raised=%3 state=%4")
+            .arg(tabs.activeTabId()).arg(video).arg(raised).arg(media.resumeState()));
+    tabs.switchWorkspace(personal);
+    tabs.activateTab(home);
+    media.play();
+    answer(true, true, 43.0, media.lastPlaySeqForTesting(video), QStringLiteral("playing"));
+    media.pause();
+    answer(true, false, 43.0);
+
+    // Frozen + the page never answers: after the thaw timeout it says Tap to resume too.
+    ageAndSweep();
+    expect(tabs.tabLifecycleState(video) == QStringLiteral("frozen"), QStringLiteral("RAV-30 timeout: frozen again: %1 exempt=%2 reason=%3 playing=%4 state=%5")
+        .arg(tabs.tabLifecycleState(video) + QStringLiteral(" active=%1 home=%2 ws=%3/%4").arg(tabs.activeTabId()).arg(home).arg(tabs.currentWorkspaceId(), personal)).arg(mgr.isTabExempt(video, true)).arg(mgr.keptAwakeReason(video)).arg(media.isPlaying()).arg(media.resumeState()));
+    media.play();
+    probes.clear();
+    media.advanceClockForTesting(MediaController::kThawWakeTimeoutMs + 600);
+    media.runWakeTickForTesting();
+    expect(media.resumeState() == QStringLiteral("tap-to-resume") && !media.isPlaying() && !media.keepsTabAwake(video)
+            && !media.wakeTimerActiveForTesting(),
+        QStringLiteral("RAV-30 timeout: a wake that never plays ends as Tap to resume, not a dead button"));
+    media.pause();
+
+    // ---- 2. Unloaded with a resume point (smart resume) ----
+    ageAndSweep();
+    expect(tabs.discardTabWithSnapshot(video, rav30Snapshot(url, 83.0)) && tabs.isTabUnloaded(video),
+        QStringLiteral("RAV-30 unloaded: the tab unloads with a resume point at 83 s"));
+    expect(media.hasMedia() && media.mediaTabId() == video && media.resumeState() == QStringLiteral("asleep")
+            && std::abs(media.positionSec() - 83.0) < 0.01 && !media.canSeek() && !media.canGoNext(),
+        QStringLiteral("RAV-30 unloaded: the player keeps it, at its saved time, with no seek it can't do"));
+    media.play();
+    auto const* entry = tabs.tabById(video);
+    quint64 const reloadSeq = media.lastPlaySeqForTesting(video);
+    expect(entry && entry->isLoaded && entry->discardSnapshot.has_value() && entry->discardSnapshot->resumePlayback
+            && entry->discardSnapshot->resumePlaybackSeq == reloadSeq,
+        QStringLiteral("RAV-30 unloaded: Play loads it again in the background and asks smart resume to play"));
+    expect(stillInPersonal() && media.resumeState() == QStringLiteral("waking") && media.isPlaying()
+            && media.keepsTabAwake(video) && mgr.isTabExempt(video, false),
+        QStringLiteral("RAV-30 unloaded: it stays in the current Space and is kept awake while it loads"));
+    {
+        QString const restore = DiscardSnapshot::buildRestoreScript(*entry->discardSnapshot);
+        expect(restore.contains(QStringLiteral("\"play\":{")) && restore.contains(QStringLiteral("\"slot\":0"))
+                && restore.contains(QStringLiteral("window.__ravelPlayResult")),
+            QStringLiteral("RAV-30 unloaded: the restore script plays the saved video and reports how it went"));
+        DiscardSnapshot plain = *entry->discardSnapshot;
+        plain.resumePlayback = false;
+        expect(!DiscardSnapshot::buildRestoreScript(plain).contains(QStringLiteral("\"play\":{")),
+            QStringLiteral("RAV-30 unloaded: a normal smart resume still keeps media paused"));
+        expect(!QString::fromUtf8(QJsonDocument(plain.toResumeJson()).toJson()).contains(QStringLiteral("play")),
+            QStringLiteral("RAV-30 unloaded: the play request never goes to session.json"));
+    }
+    // The page loads; at first the player script hasn't added the video yet.
+    media.notifyWakeLoadFinishedForTesting(video);
+    answer(false, false, 0.0, reloadSeq, QStringLiteral("pending"));
+    expect(media.hasMedia() && media.mediaTabId() == video && media.resumeState() == QStringLiteral("waking"),
+        QStringLiteral("RAV-30 unloaded: an empty probe while the page loads doesn't drop it from the player"));
+    media.runPollTickForTesting();
+    answer(true, true, 83.4, reloadSeq, QStringLiteral("playing"));
+    expect(media.isPlaying() && media.resumeState().isEmpty() && std::abs(media.positionSec() - 83.0) < 1.0
+            && media.keepsTabAwake(video) && stillInPersonal(),
+        QStringLiteral("RAV-30 unloaded: it plays from the saved time (within 1 s), in the background"));
+    media.pause();
+    answer(true, false, 84.0);
+
+    // Unloaded + the restore didn't run (the address changed): the controller's own play, with a seek.
+    tabs.setTabLastActivatedMsForTesting(video, fakeNow - 10 * kMin);
+    expect(tabs.discardTabWithSnapshot(video, rav30Snapshot(url, 120.0)), QStringLiteral("RAV-30 fallback: unloaded at 120 s"));
+    media.play();
+    media.notifyWakeLoadFinishedForTesting(video);
+    answer(true, false, 0.0);
+    commands.clear();
+    media.advanceClockForTesting(MediaController::kReloadWakeFallbackMs + 600);
+    media.runWakeTickForTesting();
+    expect(lastCommandHas(video, QStringLiteral("const at = 120.000;")) && lastCommandHas(video, QStringLiteral("el.play()")),
+        QStringLiteral("RAV-30 fallback: without smart resume's play, Ravel seeks to the saved time and plays"));
+    media.runPollTickForTesting();
+    answer(true, true, 120.2, media.lastPlaySeqForTesting(video), QStringLiteral("playing"));
+    expect(media.isPlaying() && media.resumeState().isEmpty(), QStringLiteral("RAV-30 fallback: then it plays"));
+    media.pause();
+    answer(true, false, 121.0);
+
+    // Unloaded + refused after the reload (a fresh page has no click yet).
+    expect(tabs.discardTabWithSnapshot(video, rav30Snapshot(url, 200.0)), QStringLiteral("RAV-30 reload refused: unloaded"));
+    media.play();
+    media.notifyWakeLoadFinishedForTesting(video);
+    answer(true, false, 200.0, media.lastPlaySeqForTesting(video), QStringLiteral("refused"));
+    expect(media.resumeState() == QStringLiteral("tap-to-resume") && !media.isPlaying() && !media.keepsTabAwake(video)
+            && stillInPersonal(),
+        QStringLiteral("RAV-30 reload refused: Tap to resume, kept in the current Space until the user taps"));
+    media.pause();
+
+    // ---- 3. PiP on a sleeping tab: wakes it the same way and plays inside PiP ----
+    mgr.freezer().associateTabWithPid(video, 63001); // the reloaded page's renderer
+    ageAndSweep();
+    expect(tabs.tabLifecycleState(video) == QStringLiteral("frozen"), QStringLiteral("RAV-30 PiP: frozen first"));
+    commands.clear();
+    expect(media.togglePip() && media.pipActive() && media.pipTabId() == video,
+        QStringLiteral("RAV-30 PiP frozen: PiP opens for the sleeping video"));
+    expect(!frozenPids.contains(63001) && lastCommandHas(video, QStringLiteral("el.play()"))
+            && media.pipResumeState() == QStringLiteral("waking") && stillInPersonal(),
+        QStringLiteral("RAV-30 PiP frozen: it thaws and starts playing inside PiP, without a Space switch"));
+    media.runPollTickForTesting();
+    answer(true, true, 200.5, media.lastPlaySeqForTesting(video), QStringLiteral("playing"));
+    expect(media.pipIsPlaying() && media.pipResumeState().isEmpty(), QStringLiteral("RAV-30 PiP frozen: plays in PiP"));
+    media.pipTogglePlayPause();
+    answer(true, false, 201.0);
+    media.exitPip(false);
+
+    expect(tabs.discardTabWithSnapshot(video, rav30Snapshot(url, 300.0)), QStringLiteral("RAV-30 PiP unloaded: unloaded at 300 s"));
+    expect(media.togglePip() && media.pipActive() && media.pipTabId() == video && !tabs.isTabUnloaded(video)
+            && tabs.tabById(video)->discardSnapshot.has_value() && tabs.tabById(video)->discardSnapshot->resumePlayback,
+        QStringLiteral("RAV-30 PiP unloaded: PiP loads it again and asks smart resume to play there"));
+    media.notifyWakeLoadFinishedForTesting(video);
+    answer(true, true, 300.3, media.lastPlaySeqForTesting(video), QStringLiteral("playing"));
+    expect(media.pipIsPlaying() && std::abs(media.pipPositionSec() - 300.0) < 1.0 && stillInPersonal(),
+        QStringLiteral("RAV-30 PiP unloaded: plays inside PiP from the saved time (within 1 s)"));
+    media.pipTogglePlayPause();
+    answer(true, false, 301.0);
+    media.exitPip(false);
+
+    // ---- 4. Back to tab keeps working ----
+    ageAndSweep();
+    raised = 0;
+    media.focusMediaTab();
+    expect(tabs.activeTabId() == video && tabs.currentWorkspaceId() == testSpace && raised == 1
+            && tabs.tabLifecycleState(video) != QStringLiteral("frozen"),
+        QStringLiteral("RAV-30: Back to tab still switches to the video's Space and wakes it"));
+    tabs.switchWorkspace(personal);
+    tabs.activateTab(home);
+
+    // ---- 5. Unloaded without a resume point: no controls that can't work ----
+    tabs.setTabLastActivatedMsForTesting(video, fakeNow - 10 * kMin);
+    tabs.unloadTab(video);
+    expect(!media.hasMedia() || media.mediaTabId() != video,
+        QStringLiteral("RAV-30 no resume point: the player drops an unloaded tab it couldn't resume"));
+
+    // ---- 6. The tab closed (also in the middle of a wake) ----
+    int const video2 = tabs.createTabInWorkspace(testSpace, url + QStringLiteral("2"), false);
+    tabs.switchWorkspace(personal);
+    tabs.activateTab(home);
+    answerTab = video2;
+    media.simulateAudioPlayStateForTesting(video2, true);
+    answer(true, true, 10.0);
+    media.simulateAudioPlayStateForTesting(video2, false);
+    answer(true, false, 12.0);
+    expect(tabs.discardTabWithSnapshot(video2, rav30Snapshot(url + QStringLiteral("2"), 12.0)), QStringLiteral("RAV-30 closed: unloaded"));
+    media.play();
+    expect(media.keepsTabAwake(video2) && media.wakeTimerActiveForTesting(), QStringLiteral("RAV-30 closed: waking"));
+    tabs.closeTab(video2);
+    expect(!media.hasMedia() && !media.keepsTabAwake(video2) && !media.wakeTimerActiveForTesting(),
+        QStringLiteral("RAV-30 closed: closing the tab clears the player and the wake"));
+    media.play();
+    media.togglePip();
+    expect(!media.pipActive() && !media.hasMedia(), QStringLiteral("RAV-30 closed: Play and PiP do nothing harmful afterwards"));
+
+    // ---- 7. A Sandboxed Space: woken only in its own view and session ----
+    QString const sandboxed = tabs.createWorkspace(QStringLiteral("Private"), QStringLiteral("P"), QColor(QStringLiteral("#F7768E")));
+    cfg.setSpaceLoginsMode(sandboxed, QStringLiteral("sandboxed"));
+    QString const privUrl = QStringLiteral("https://www.youtube.com/watch?v=rav30private");
+    int const priv = tabs.createTabInWorkspace(sandboxed, privUrl, false);
+    tabs.switchWorkspace(personal);
+    tabs.activateTab(home);
+    answerTab = priv;
+    media.simulateAudioPlayStateForTesting(priv, true);
+    answer(true, true, 60.0);
+    media.simulateAudioPlayStateForTesting(priv, false);
+    answer(true, false, 61.0);
+    expect(tabs.discardTabWithSnapshot(priv, rav30Snapshot(privUrl, 61.0)), QStringLiteral("RAV-30 sandboxed: unloaded"));
+    media.play();
+    expect(!tabs.isTabUnloaded(priv) && tabs.tabById(priv)->workspaceId == sandboxed && tabs.isTabInSandboxedSpace(priv)
+            && tabs.sessionJarForWorkspace(tabs.tabById(priv)->workspaceId) == tabs.sessionJarForWorkspace(sandboxed)
+            && stillInPersonal(),
+        QStringLiteral("RAV-30 sandboxed: Play reloads it in its own Sandboxed Space and session, from the Personal Space: unloaded=%1 sb=%2 personal=%3 mediaTab=%4/%5 state=%6")
+            .arg(tabs.isTabUnloaded(priv)).arg(tabs.isTabInSandboxedSpace(priv)).arg(stillInPersonal()).arg(media.mediaTabId()).arg(priv).arg(media.resumeState()));
+    {
+        QString const session = QString::fromUtf8(QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact));
+        expect(!session.contains(QStringLiteral("rav30private")) || !session.contains(QStringLiteral("\"play\"")),
+            QStringLiteral("RAV-30 sandboxed: no play request or resume point reaches session.json"));
+    }
+    media.notifyWakeLoadFinishedForTesting(priv);
+    answer(true, true, 61.2, media.lastPlaySeqForTesting(priv), QStringLiteral("playing"));
+    expect(media.isPlaying() && media.mediaTabId() == priv && std::abs(media.positionSec() - 61.0) < 1.0,
+        QStringLiteral("RAV-30 sandboxed: plays on from its saved time"));
+    media.pause();
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -2973,6 +3329,7 @@ int main(int argc, char** argv)
     testMemorySamplerFairSplitOnFakeProc();
     testMemorySamplerMatchesSmapsRollup();
     testMenuInfoAndKindDefaults();
+    testRav30MediaWakeFromAnotherSpace();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";
