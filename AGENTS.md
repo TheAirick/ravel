@@ -95,9 +95,11 @@ a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel
 when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate listed in §4 (read
 from the commit under test, so a new gate needs no script change), `--verify-resume` on the tests-on
 shell, and `cargo test --workspace`. It prints one results table, naming the failing checks of any
-failed step, and exits non-zero if any step failed. A gate whose failing checks are all timings
-(latency budgets that other users' builds on the shared VM can push over) is run once more, and its
-row says so.
+failed step, and exits non-zero if any step failed. A gate that exits 1 with only timing checks
+failing (checks whose *name* says latency, p95, median or `<n>ms`: budgets that other users' builds on
+the shared VM can push over) is run once more, and its row says so with the first run's checks, load
+and log. A crash, SIGILL or timeout is never retried. `scripts/tests/cloud-test-steps.sh` checks these
+rules with fake gates; give a new timing check such a name, and keep it separate from correctness checks.
 
 ```sh
 scripts/cloud-test.sh                      # test HEAD on the cloud builder

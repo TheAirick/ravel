@@ -8528,16 +8528,26 @@ Window {
                     }
                     bool const themeChanged = (config->themeMode() != themeBefore);
                     bool const spaceSwitched = (tabMgr->activeWorkspaceId() == QStringLiteral("default"));
-                    bool const step3Ok = permsOk && sockOk && themeChanged && spaceSwitched && medianMs < 10.0 && p95Ms < 10.0;
+                    // Two checks, so a slow machine (3b) is never confused with a broken socket,
+                    // wrong permissions or a failed exec (3): scripts/cloud-test.sh retries a gate
+                    // once when only timing checks failed.
+                    bool const step3Ok = permsOk && sockOk && themeChanged && spaceSwitched;
                     reportStep(
-                        QStringLiteral("3.socket-latency-and-exec"),
+                        QStringLiteral("3.socket-exec"),
                         step3Ok,
-                        QStringLiteral("perms=%1 median=%2ms p95=%3ms themeChanged=%4 err=%5")
+                        QStringLiteral("perms=%1 themeChanged=%2 spaceSwitched=%3 err=%4")
                             .arg(permsOk ? "0700/0600" : "bad")
+                            .arg(themeChanged ? "true" : "false")
+                            .arg(spaceSwitched ? "true" : "false")
+                            .arg(sockErr.isEmpty() ? QStringLiteral("none") : sockErr));
+                    bool const step3bOk = !latencies.empty() && medianMs < 10.0 && p95Ms < 10.0;
+                    reportStep(
+                        QStringLiteral("3b.socket-latency"),
+                        step3bOk,
+                        QStringLiteral("median=%1ms p95=%2ms samples=%3 (limit 10ms)")
                             .arg(QString::number(medianMs, 'f', 3))
                             .arg(QString::number(p95Ms, 'f', 3))
-                            .arg(themeChanged ? "true" : "false")
-                            .arg(sockErr.isEmpty() ? QStringLiteral("none") : sockErr));
+                            .arg(static_cast<int>(latencies.size())));
                 }
 
                 // ---- Step 4: Live Rust `ravel` CLI E2E against running ravel-shell palette.sock ----
@@ -8659,7 +8669,7 @@ Window {
                     std::cerr << "ravel-shell: verify-palette FAILED (" << palFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-palette OK (5/5 checks passed, median="
+                    std::cout << "ravel-shell: verify-palette OK (6/6 checks passed, median="
                               << QString::number(medianMs, 'f', 3).toStdString()
                               << "ms, p95="
                               << QString::number(p95Ms, 'f', 3).toStdString()
