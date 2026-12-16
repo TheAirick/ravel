@@ -12,7 +12,8 @@
 #    closure to it (nixpkgs parts are fetched there from cache.nixos.org; nothing is rebuilt).
 # 4. Runs scripts/chaos/run.sh --host <vm> --ravel-path <closure> with the remaining options.
 # 5. Always deletes the VM on exit (trap), then checks that no instance labelled ravel-chaos=1 is
-#    left in the project, and prints how long the VM existed.
+#    left in the project (exit 3 if one is, even after a passing run), and prints how long the VM
+#    existed.
 #
 # Configuration (environment): RAVEL_CHAOS_PROJECT / RAVEL_CHAOS_ZONE (default: the cloud builder's,
 # see scripts/lib/cloud-vm.sh), RAVEL_CHAOS_MACHINE (default c2d-standard-8: 8 vCPU, 32 GB),
@@ -40,7 +41,7 @@ ZONE=${RAVEL_CHAOS_ZONE:-$CLOUD_ZONE}
 MACHINE=${RAVEL_CHAOS_MACHINE:-c2d-standard-8}
 HOURS=${RAVEL_CHAOS_HOURS:-3}
 DISK=${RAVEL_CHAOS_DISK_GB:-50}
-[ "$HOURS" -le 3 ] 2>/dev/null || { echo "spot-run: RAVEL_CHAOS_HOURS must be 1..3" >&2; return 2; }
+[ "$HOURS" -ge 1 ] 2>/dev/null && [ "$HOURS" -le 3 ] || { echo "spot-run: RAVEL_CHAOS_HOURS must be 1..3" >&2; return 2; }
 [ -n "$PROJECT" ] && [ -n "$ZONE" ] && [ -n "$GCLOUD" ] || { echo "spot-run: gcloud, project or zone missing" >&2; return 69; }
 G() { "$GCLOUD" "$@" --project="$PROJECT" --quiet; }
 
@@ -63,6 +64,8 @@ cleanup() {
   if [ -n "$left" ]; then
     echo "spot-run: WARNING: instances labelled ravel-chaos=1 still exist:" >&2
     echo "$left" >&2
+    # A leaked VM is a failure even when the run itself passed, so automation notices.
+    [ "$rc" -eq 0 ] && rc=3
   else
     echo "spot-run: no instance labelled ravel-chaos=1 is left" >&2
   fi
