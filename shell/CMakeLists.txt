@@ -424,6 +424,7 @@ qt_add_executable(ravel-shell
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
     src/engine/EmbeddedMetadata.cpp
+    src/engine/EngineCompat.h
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
