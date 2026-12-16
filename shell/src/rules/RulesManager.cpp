@@ -9,13 +9,20 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFuture>
 #include <QLoggingCategory>
 #include <QProcess>
+#include <QPromise>
+#include <QThreadPool>
 #include <QUrl>
 
 #include <algorithm>
+#include <memory>
 
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace Ravel {
 
@@ -122,7 +129,7 @@ void RulesManager::configure(Options const& options)
     m_fileStates.clear();
     m_lastFingerprint.clear();
     m_loadedOnce = false;
-    reload(/*force=*/true);
+    reload(/*force=*/true); // drops any parse still running for the old options
 }
 
 void RulesManager::bind(TabManager* tabManager, RavelConfig* config)
@@ -224,7 +231,8 @@ QVector<RulesManager::Source> RulesManager::collectSources() const
     QDir const dropIn(dir.filePath(QStringLiteral("rules.d")));
     if (dropIn.exists()) {
         QStringList names;
-        for (QFileInfo const& fi : dropIn.entryInfoList({ QStringLiteral("*.toml") }, QDir::Files | QDir::NoDotAndDotDot)) {
+        // Case-sensitive, like the CLI: rules.d/pack.TOML is not a rules file.
+        for (QFileInfo const& fi : dropIn.entryInfoList({ QStringLiteral("*.toml") }, QDir::Files | QDir::NoDotAndDotDot | QDir::CaseSensitive)) {
             if (!fi.fileName().startsWith(QLatin1Char('.')))
                 names.append(fi.fileName());
         }
@@ -263,7 +271,15 @@ QByteArray RulesManager::fingerprint() const
 
 void RulesManager::scheduleReload()
 {
-    m_debounce.start();
+    // Each event restarts the 200 ms wait, but a file rewritten non-stop still reloads at least
+    // once a second.
+    if (!m_debounce.isActive()) {
+        m_pendingSince.start();
+        m_debounce.start(kDebounceMs);
+        return;
+    }
+    qint64 const left = kMaxDebounceWaitMs - m_pendingSince.elapsed();
+    m_debounce.start(static_cast<int>(std::clamp<qint64>(left, 0, kDebounceMs)));
 }
 
 void RulesManager::reloadNow()
@@ -271,6 +287,71 @@ void RulesManager::reloadNow()
     m_debounce.stop();
     m_forceNext = false;
     reload(/*force=*/true);
+}
+
+namespace {
+
+// Reads one rules file for the parser. The open doesn't block (a FIFO would block a plain open)
+// and what was opened must be a regular file; the path may have changed since collectSources().
+bool readRulesFile(QString const& path, QByteArray& bytes, QString& error)
+{
+    QByteArray const native = QFile::encodeName(path);
+    int const fd = ::open(native.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        error = errno == ENOENT || errno == ENOTDIR ? QStringLiteral("this isn't a regular file")
+                                                    : QStringLiteral("Ravel isn't allowed to read this file");
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        error = QStringLiteral("this isn't a regular file");
+        return false;
+    }
+    qsizetype const want = Rules::kMaxFileBytes + 1;
+    bytes.resize(want);
+    qsizetype got = 0;
+    while (got < want) {
+        ssize_t const n = ::read(fd, bytes.data() + got, static_cast<size_t>(want - got));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        got += n;
+    }
+    ::close(fd);
+    bytes.resize(got);
+    return true;
+}
+
+}
+
+RulesManager::ParseOutput RulesManager::parseFiles(ParseInput const& in)
+{
+    ParseOutput out;
+    QVector<Rules::FileResult> effective;
+    for (ParseInput::File const& file : in.files) {
+        Rules::FileResult result;
+        if (!file.readError.isEmpty()) {
+            result.file = file.display;
+            result.ok = false;
+            result.error = Rules::SyntaxError { 0, 0, file.readError };
+        } else {
+            out.digests.insert(file.path, QCryptographicHash::hash(file.bytes, QCryptographicHash::Sha256));
+            result = Rules::parseFile(file.bytes, file.display);
+        }
+        out.fileResults.append(result);
+        if (result.ok) {
+            effective.append(result);
+        } else if (auto const it = in.lastGood.constFind(file.path); it != in.lastGood.constEnd()) {
+            Rules::FileResult kept = *it;
+            kept.problems.clear(); // the problems of the old copy were shown when it was current
+            effective.append(kept);
+        }
+    }
+    out.set = Rules::combine(effective);
+    out.set.files = out.fileResults;
+    return out;
 }
 
 void RulesManager::reload(bool force)
@@ -284,44 +365,64 @@ void RulesManager::reload(bool force)
     m_lastFingerprint = fp;
     m_lastEnabled = on;
     ++m_reloadCount;
+    quint64 const generation = ++m_parseGeneration; // a parse still running is now stale
     QDateTime const now = QDateTime::currentDateTime();
 
-    m_sources = (on && readsUserFiles()) ? collectSources() : QVector<Source> {};
-    m_fileResults.clear();
-    QVector<Rules::FileResult> effective;
+    // Reading stays here (small, bounded reads); parsing and combining move to a worker thread
+    // when the files are big, so a pathological rules.d drop-in can't stall the window.
+    QVector<Source> const sources = (on && readsUserFiles()) ? collectSources() : QVector<Source> {};
+    ParseInput input;
+    qsizetype totalBytes = 0;
+    for (Source const& src : sources) {
+        ParseInput::File file { src.path, src.display, {}, {} };
+        readRulesFile(src.path, file.bytes, file.readError);
+        totalBytes += file.bytes.size();
+        if (auto const it = m_lastGood.constFind(src.path); it != m_lastGood.constEnd())
+            input.lastGood.insert(src.path, it->result);
+        input.files.append(std::move(file));
+    }
+
+    if (totalBytes <= kSyncParseBytes) {
+        m_parsePending = false;
+        applyParse(sources, parseFiles(input), now);
+        return;
+    }
+    m_parsePending = true;
+    auto promise = std::make_shared<QPromise<ParseOutput>>();
+    QFuture<ParseOutput> future = promise->future();
+    promise->start();
+    QThreadPool::globalInstance()->start([promise, input]() {
+        promise->addResult(parseFiles(input));
+        promise->finish();
+    });
+    // The context object cancels the continuation if this manager is gone by then.
+    future.then(this, [this, generation, sources, now](ParseOutput out) {
+        if (generation != m_parseGeneration)
+            return; // a newer reload started meanwhile
+        m_parsePending = false;
+        applyParse(sources, std::move(out), now);
+    });
+}
+
+void RulesManager::applyParse(QVector<Source> const& sources, ParseOutput out, QDateTime const& now)
+{
+    QElapsedTimer applyTimer;
+    applyTimer.start();
+    m_sources = sources;
+    m_fileResults = std::move(out.fileResults);
     QSet<QString> seenPaths;
-    for (Source const& src : m_sources) {
+    for (qsizetype i = 0; i < m_sources.size() && i < m_fileResults.size(); ++i) {
+        Source const& src = m_sources.at(i);
         seenPaths.insert(src.path);
-        QFile f(src.path);
-        Rules::FileResult result;
-        QFileInfo const fi(src.path);
-        if (!fi.isFile()) {
-            result.file = src.display;
-            result.ok = false;
-            result.error = Rules::SyntaxError { 0, 0, QStringLiteral("this isn't a regular file") };
-        } else if (!f.open(QIODevice::ReadOnly)) {
-            result.file = src.display;
-            result.ok = false;
-            result.error = Rules::SyntaxError { 0, 0, QStringLiteral("Ravel isn't allowed to read this file") };
-        } else {
-            QByteArray const bytes = f.read(Rules::kMaxFileBytes + 1);
-            QByteArray const digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+        if (auto const d = out.digests.constFind(src.path); d != out.digests.constEnd()) {
             FileState& state = m_fileStates[src.path];
-            if (state.digest != digest || !state.loadedAt.isValid()) {
-                state.digest = digest;
+            if (state.digest != *d || !state.loadedAt.isValid()) {
+                state.digest = *d;
                 state.loadedAt = now;
             }
-            result = Rules::parseFile(bytes, src.display);
         }
-        m_fileResults.append(result);
-        if (result.ok) {
-            m_lastGood[src.path] = LastGood { result, now };
-            effective.append(result);
-        } else if (m_lastGood.contains(src.path)) {
-            Rules::FileResult kept = m_lastGood.value(src.path).result;
-            kept.problems.clear(); // the problems of the old copy were shown when it was current
-            effective.append(kept);
-        }
+        if (m_fileResults.at(i).ok)
+            m_lastGood[src.path] = LastGood { m_fileResults.at(i), now };
     }
     // A deleted file has no rules (and no last good copy).
     for (auto it = m_lastGood.begin(); it != m_lastGood.end();) {
@@ -331,8 +432,7 @@ void RulesManager::reload(bool force)
             ++it;
     }
 
-    Rules::RuleSet set = Rules::combine(effective);
-    set.files = m_fileResults;
+    Rules::RuleSet set = std::move(out.set);
 
     // `run` rules from a file someone else can change are ignored (design §4.10).
     m_unsafeRunFiles.clear();
@@ -378,6 +478,7 @@ void RulesManager::reload(bool force)
     m_wasBroken = broken;
 
     ++m_revision;
+    m_lastApplyMs = applyTimer.elapsed();
     emit rulesChanged();
     emit viewChanged();
 }

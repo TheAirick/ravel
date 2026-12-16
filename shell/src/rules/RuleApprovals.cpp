@@ -20,9 +20,11 @@
 
 namespace Ravel::Rules {
 
-QString RuleApprovals::commandId(QStringList const& argv, QString const& event)
+QString RuleApprovals::commandId(QStringList const& argv, QString const& event, QString const& file)
 {
-    QByteArray data("ravel-rule-run-v1");
+    QByteArray data("ravel-rule-run-v2");
+    data.append('\0');
+    data.append(file.toUtf8());
     data.append('\0');
     data.append(event.toUtf8());
     for (QString const& arg : argv) {
@@ -34,7 +36,7 @@ QString RuleApprovals::commandId(QStringList const& argv, QString const& event)
 
 QString RuleApprovals::commandId(Rule const& rule)
 {
-    return commandId(rule.run, rule.on);
+    return commandId(rule.run, rule.on, rule.file);
 }
 
 RunGate RuleApprovals::gate(RunGateInput const& in)

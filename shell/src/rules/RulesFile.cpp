@@ -1,7 +1,9 @@
 #include "rules/RulesFile.h"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonValue>
+#include <QStringDecoder>
 
 #include <algorithm>
 #include <limits>
@@ -137,16 +139,62 @@ bool isAsciiAlpha(char32_t c)
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
+// UTF-32 to QString without any BOM handling: QString::fromUcs4 and fromStdU32String drop a
+// leading U+FEFF, which Rust keeps.
+QString u32ToQString(char32_t const* p, size_t n)
+{
+    QString out;
+    out.reserve(static_cast<qsizetype>(n));
+    for (size_t k = 0; k < n; ++k) {
+        char32_t const c = p[k];
+        if (c > 0xFFFF) {
+            out.append(QChar(QChar::highSurrogate(c)));
+            out.append(QChar(QChar::lowSurrogate(c)));
+        } else {
+            out.append(QChar(char16_t(c)));
+        }
+    }
+    return out;
+}
+
 QString fromU32(U32 const& s, size_t from, size_t to)
 {
     if (to <= from)
         return {};
-    return QString::fromUcs4(s.data() + from, static_cast<qsizetype>(to - from));
+    return u32ToQString(s.data() + from, to - from);
 }
 
+// Per-character lower case with no context (no Greek final-sigma rule), the same as Rust's
+// chars().flat_map(char::to_lowercase).
 bool equalsIgnoreCase(QString const& a, QString const& b)
 {
     return a.toLower() == b.toLower();
+}
+
+// Control characters in text echoed back in a message are written as escapes (ESC becomes backslash-u001b), so a message can't
+// repaint a terminal.
+QString escapeControls(QString const& s)
+{
+    bool any = false;
+    for (QChar const ch : s) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || (u >= 0x7f && u <= 0x9f)) {
+            any = true;
+            break;
+        }
+    }
+    if (!any)
+        return s;
+    QString out;
+    out.reserve(s.size() + 16);
+    for (QChar const ch : s) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || (u >= 0x7f && u <= 0x9f))
+            out += QStringLiteral("\\u%1").arg(u, 4, 16, QLatin1Char('0'));
+        else
+            out += ch;
+    }
+    return out;
 }
 
 QString didYouMean(QString const& word, QStringList const& choices)
@@ -224,14 +272,12 @@ struct RawRule {
     int index { 0 };
     QVector<Entry> entries;
     QVector<Dupe> dupes;
+    QHash<QString, qsizetype> byKey; // key -> index in entries
 
     Entry const* find(QString const& key) const
     {
-        for (Entry const& e : entries) {
-            if (e.key == key)
-                return &e;
-        }
-        return nullptr;
+        auto const it = byKey.constFind(key);
+        return it == byKey.constEnd() ? nullptr : &entries.at(*it);
     }
 };
 
@@ -560,12 +606,19 @@ public:
         std::stable_sort(out.problems.begin(), out.problems.end(), [](Problem const& a, Problem const& b) {
             return a.line < b.line;
         });
+        if (out.problems.size() > kMaxProblemsPerFile) {
+            qsizetype const more = out.problems.size() - kMaxProblemsPerFile;
+            int const line = out.problems.at(kMaxProblemsPerFile).line;
+            out.problems.resize(kMaxProblemsPerFile);
+            out.problems.append(Problem { m_file, line, Severity::Warning,
+                QStringLiteral("...and %1 more problems in this file.").arg(more) });
+        }
         return out;
     }
 
     void addProblem(int line, Severity severity, QString message)
     {
-        m_problems.append(Problem { m_file, line, severity, std::move(message) });
+        m_problems.append(Problem { m_file, line, severity, escapeControls(message) });
     }
 
 private:
@@ -585,17 +638,34 @@ private:
     bool failAt(int line, int column, QString message)
     {
         if (!m_error)
-            m_error = SyntaxError { line, column, std::move(message) };
+            m_error = SyntaxError { line, column, escapeControls(message) };
         return false;
     }
 
+    // At a '#': the rest of the line is a comment. TOML allows tab but no other control
+    // characters there (a lone CR included). False, with the error set, at the first one.
+    bool checkComment()
+    {
+        U32 const& line = m_lines[m_li];
+        for (size_t k = m_ci + 1; k < line.size(); ++k) {
+            if (isControl(line[k]) && line[k] != '\t') {
+                m_ci = k;
+                return fail(QStringLiteral("control characters aren't allowed in comments"));
+            }
+        }
+        return true;
+    }
+
     // Inside a list: skip spaces, comments and line ends. False at the end of the file.
+    // An error inside a comment sets m_error; callers check it first.
     bool skipListGap()
     {
         for (;;) {
             skipWs();
             if (!atEol() && cur() != '#')
                 return true;
+            if (!atEol() && !checkComment())
+                return false;
             if (m_li + 1 >= m_lines.size())
                 return false;
             ++m_li;
@@ -694,7 +764,7 @@ private:
                 }
                 default:
                     m_ci = escStart;
-                    return fail(QStringLiteral("\"\\%1\" isn't a valid escape").arg(QString::fromUcs4(&e, 1)));
+                    return fail(QStringLiteral("\"\\%1\" isn't a valid escape").arg(u32ToQString(&e, 1)));
                 }
             }
             if (isControl(c) && c != '\t')
@@ -703,7 +773,7 @@ private:
             ++m_ci;
         }
         out.kind = Value::Kind::Str;
-        out.s = QString::fromStdU32String(acc);
+        out.s = u32ToQString(acc.data(), acc.size());
         return true;
     }
 
@@ -895,6 +965,8 @@ private:
         skipWs();
         if (!atEol() && cur() != '#')
             return fail(QStringLiteral("expected the end of the line after the table header"));
+        if (!atEol() && !checkComment())
+            return false;
         int const nameCol = static_cast<int>(nameStart) + 1;
         if (name.isEmpty())
             return failAt(lineNo, nameCol, QStringLiteral("a table name is missing"));
@@ -940,6 +1012,8 @@ private:
             m_ci = 0;
             skipWs();
             if (atEol() || cur() == '#') {
+                if (!atEol() && !checkComment())
+                    return;
                 ++m_li;
                 continue;
             }
@@ -981,6 +1055,8 @@ private:
                 fail(QStringLiteral("expected the end of the line after the value"));
                 return;
             }
+            if (!atEol() && !checkComment())
+                return;
             handleEntry(key, std::move(value), lineNo);
             ++m_li;
         }
@@ -993,12 +1069,11 @@ private:
         case State::Ignore:
             return;
         case State::Rule:
-            for (Entry const& e : m_raw.entries) {
-                if (e.key == key) {
-                    m_raw.dupes.append(Dupe { key, line, e.line });
-                    return;
-                }
+            if (Entry const* first = m_raw.find(key)) {
+                m_raw.dupes.append(Dupe { key, line, first->line });
+                return;
             }
+            m_raw.byKey.insert(key, m_raw.entries.size());
             m_raw.entries.append(Entry { key, std::move(value), line });
             return;
         case State::Top:
@@ -1689,7 +1764,10 @@ FileResult parseFile(QByteArray const& rawBytes, QString const& fileName)
         out.error = SyntaxError { line, column, QStringLiteral("this file isn't UTF-8 text") };
         return out;
     }
-    QString text = QString::fromUtf8(bytes);
+    // ConvertInitialBom keeps a leading U+FEFF in the text; the one strip below matches Rust's
+    // strip_prefix('\u{feff}'), so a second BOM stays and is an error in both.
+    QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::ConvertInitialBom);
+    QString text = decoder.decode(bytes);
     if (text.startsWith(QChar(0xFEFF)))
         text.remove(0, 1);
     QVector<U32> lines;

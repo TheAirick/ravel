@@ -139,12 +139,17 @@ void testFixturesMatchRust()
 void testEvaluationCasesMatchRust()
 {
     QJsonObject const root = QJsonDocument::fromJson(readBytes(QDir(fixtureDir()).filePath(QStringLiteral("evaluate.json")))).object();
-    QString const file = root.value(QStringLiteral("rules_file")).toString();
-    Rules::RuleSet const set = Rules::combine({ Rules::parseFile(readBytes(QDir(fixtureDir()).filePath(file)), file) });
+    auto load = [](QString const& file) {
+        return Rules::combine({ Rules::parseFile(readBytes(QDir(fixtureDir()).filePath(file)), file) });
+    };
+    Rules::RuleSet const defaultSet = load(root.value(QStringLiteral("rules_file")).toString());
     QJsonArray const cases = root.value(QStringLiteral("cases")).toArray();
     expect(cases.size() >= 8, QStringLiteral("evaluate.json has the shared cases"));
     for (QJsonValue const& v : cases) {
         QJsonObject const c = v.toObject();
+        // A case may name its own rules file.
+        QString const ownFile = c.value(QStringLiteral("rules_file")).toString();
+        Rules::RuleSet const set = ownFile.isEmpty() ? defaultSet : load(ownFile);
         QJsonObject const t = c.value(QStringLiteral("target")).toObject();
         Rules::Target target;
         target.url = t.value(QStringLiteral("url")).toString();
@@ -559,11 +564,13 @@ void testRunApprovals()
     expect(r.ok && r.rules.size() == 1 && r.rules.first().hasRun(), QStringLiteral("run: a run rule parses"));
     Rules::Rule const& rule = r.rules.first();
     QString const id = Rules::RuleApprovals::commandId(rule);
-    expect(id.size() == 64 && id == Rules::RuleApprovals::commandId(rule.run, rule.on), QStringLiteral("run: the approval id is a SHA-256 of the command"));
-    expect(id != Rules::RuleApprovals::commandId({ QStringLiteral("notify-send"), QStringLiteral("Saved!"), QStringLiteral("{file}") }, rule.on)
-            && id != Rules::RuleApprovals::commandId(rule.run, QStringLiteral("tab-opened")),
+    expect(id.size() == 64 && id == Rules::RuleApprovals::commandId(rule.run, rule.on, rule.file), QStringLiteral("run: the approval id is a SHA-256 of the command"));
+    expect(id != Rules::RuleApprovals::commandId({ QStringLiteral("notify-send"), QStringLiteral("Saved!"), QStringLiteral("{file}") }, rule.on, rule.file)
+            && id != Rules::RuleApprovals::commandId(rule.run, QStringLiteral("tab-opened"), rule.file),
         QStringLiteral("run: changing the command or its event needs a new approval"));
-    expect(Rules::RuleApprovals::commandId({ QStringLiteral("a b") }, QStringLiteral("e")) != Rules::RuleApprovals::commandId({ QStringLiteral("a"), QStringLiteral("b") }, QStringLiteral("e")),
+    expect(id != Rules::RuleApprovals::commandId(rule.run, rule.on, QStringLiteral("rules.d/20-pack.toml")),
+        QStringLiteral("run: the same command in another file needs its own approval"));
+    expect(Rules::RuleApprovals::commandId({ QStringLiteral("a b") }, QStringLiteral("e"), QStringLiteral("f")) != Rules::RuleApprovals::commandId({ QStringLiteral("a"), QStringLiteral("b") }, QStringLiteral("e"), QStringLiteral("f")),
         QStringLiteral("run: argument boundaries are part of the id"));
 
     using Rules::RunGate;
@@ -605,6 +612,41 @@ void testRunApprovals()
 
 }
 
+// A pathological 256 KiB drop-in (one rule, ~25,000 unknown keys) is parsed on a worker thread:
+// the window never waits for it, and the page gets at most 200 problems plus one "more" line.
+void testBigFileParsesOffTheGuiThread()
+{
+    QTemporaryDir tmp;
+    QString const dir = tmp.filePath(QStringLiteral("ravel"));
+    QDir().mkpath(dir + QStringLiteral("/rules.d"));
+    QByteArray text = "[[rule]]\nhost = \"big.example\"\nsleep = \"doze\"\n";
+    for (int i = 0; text.size() < Rules::kMaxFileBytes - 16; ++i)
+        text += "k" + QByteArray::number(i) + " = 1\n";
+    saveInPlace(QDir(dir).filePath(QStringLiteral("rules.d/50-big.toml")), text);
+
+    QElapsedTimer parseTimer;
+    parseTimer.start();
+    Rules::FileResult const direct = Rules::parseFile(text, QStringLiteral("rules.d/50-big.toml"));
+    qint64 const parseMs = parseTimer.elapsed();
+    expect(direct.ok && direct.problems.size() == Rules::kMaxProblemsPerFile + 1
+            && direct.problems.last().message.startsWith(QStringLiteral("...and ")),
+        QStringLiteral("big file: 200 problems, then one \"...and N more\" line (%1)").arg(direct.problems.size()));
+
+    RulesManager rm(true);
+    QElapsedTimer kickoffTimer;
+    kickoffTimer.start();
+    rm.configure({ true, QString(), dir });
+    qint64 const kickoffMs = kickoffTimer.elapsed();
+    expect(rm.parsePending(), QStringLiteral("big file: parsed on a worker thread"));
+    expect(waitUntil([&]() { return !rm.parsePending(); }, 10000), QStringLiteral("big file: the parse finishes"));
+    expect(rm.ruleCount() == 1 && rm.problemCount() == Rules::kMaxProblemsPerFile + 1,
+        QStringLiteral("big file: 1 rule, capped problems (%1)").arg(rm.problemCount()));
+    std::cout << "  big file: parse " << parseMs << " ms on the worker; GUI thread " << kickoffMs << " ms to start, "
+              << rm.lastApplyMs() << " ms to apply\n";
+    expect(kickoffMs < 25 && rm.lastApplyMs() < 25,
+        QStringLiteral("big file: the GUI thread is busy only a few ms (%1 + %2 ms)").arg(kickoffMs).arg(rm.lastApplyMs()));
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -627,6 +669,7 @@ int main(int argc, char** argv)
     testExplicitFileAndNoProfile();
     testTabLevels();
     testRunApprovals();
+    testBigFileParsesOffTheGuiThread();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " rules test(s) failed, " << g_passes << " passed\n";

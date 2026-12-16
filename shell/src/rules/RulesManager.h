@@ -19,6 +19,7 @@
 #include "rules/RulesFile.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QObject>
@@ -58,6 +59,9 @@ class RulesManager : public QObject {
 
 public:
     static constexpr int kDebounceMs = 200;
+    static constexpr int kMaxDebounceWaitMs = 1000; // a file saved non-stop still reloads
+    // Files up to this size in all are parsed at once; bigger ones on a worker thread.
+    static constexpr qsizetype kSyncParseBytes = 8 * 1024; // ~200 rules: a few ms at most
     static constexpr int kMaxCacheEntries = 4096;
 
     struct Options {
@@ -116,6 +120,8 @@ public:
     QString lastOpenTarget() const { return m_lastOpenTarget; }
     QStringList lastOpenArgv() const { return m_lastOpenArgv; }
     int reloadCount() const { return m_reloadCount; }
+    bool parsePending() const { return m_parsePending; }
+    qint64 lastApplyMs() const { return m_lastApplyMs; } // GUI-thread time to swap the last parse in
     int cacheSize() const { return static_cast<int>(m_cache.size()); }
     QStringList watchedPaths() const { return m_watcher.files() + m_watcher.directories(); }
 
@@ -141,6 +147,24 @@ private:
         QByteArray digest;
         QDateTime loadedAt;
     };
+    // What a parse needs and gives back; plain values, so it can run on a worker thread.
+    struct ParseInput {
+        struct File {
+            QString path;
+            QString display;
+            QByteArray bytes;
+            QString readError; // non-empty: the file couldn't be read
+        };
+        QVector<File> files;
+        QHash<QString, Rules::FileResult> lastGood; // path -> last good copy
+    };
+    struct ParseOutput {
+        QVector<Rules::FileResult> fileResults; // as parsed, parallel to the files
+        QHash<QString, QByteArray> digests; // path -> SHA-256 of what was read
+        Rules::RuleSet set; // last good copies stand in for broken files
+    };
+    static ParseOutput parseFiles(ParseInput const& in);
+    void applyParse(QVector<Source> const& sources, ParseOutput out, QDateTime const& now);
 
     QString configDir() const;
     QVector<Source> collectSources() const;
@@ -161,6 +185,10 @@ private:
 
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
+    QElapsedTimer m_pendingSince;
+    quint64 m_parseGeneration { 0 };
+    bool m_parsePending { false };
+    qint64 m_lastApplyMs { 0 };
     bool m_forceNext { false };
     QByteArray m_lastFingerprint;
     bool m_lastEnabled { true };

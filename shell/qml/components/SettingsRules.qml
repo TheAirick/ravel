@@ -17,6 +17,7 @@ Column {
     property string copiedPath: ""
     property string testText: ""
     property var testRows: []
+    readonly property int maxProblemRows: 50
     readonly property color warningTone: Theme.settingsWarningTone
     readonly property color goodTone: "#9ECE6A"
     readonly property bool hasFiles: RulesManager.files.length > 0
@@ -300,8 +301,9 @@ Column {
                 }
             }
 
+            // A runaway file can have hundreds of problems; the page shows the first ones.
             Repeater {
-                model: RulesManager.problems
+                model: RulesManager.problems.slice(0, rulesRoot.maxProblemRows)
 
                 Text {
                     id: problemLine
@@ -330,6 +332,20 @@ Column {
                         onClicked: RulesManager.openInEditor(String(problemLine.modelData.path), Math.max(1, Number(problemLine.modelData.line)))
                     }
                 }
+            }
+
+            Text {
+                objectName: "settingsRulesProblemsMore"
+                visible: RulesManager.problems.length > rulesRoot.maxProblemRows
+                width: problemsCol.width
+                leftPadding: 15
+                text: qsTr("...and %1 more. Run ravel rules check to see them all.").arg(RulesManager.problems.length - rulesRoot.maxProblemRows)
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall + 1
+                font.hintingPreference: Font.PreferNoHinting
             }
         }
     }

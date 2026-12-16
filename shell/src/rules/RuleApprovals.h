@@ -9,7 +9,8 @@
 //
 // Approvals are stored in $XDG_STATE_HOME/ravel/rule-approvals.json, never in a rules file, so a
 // file dropped into rules.d/ can't pre-approve itself. An approval is the SHA-256 of the exact
-// argv (and the event it runs on): change one character and it must be approved again.
+// argv, the event it runs on and the file it is in: change one character, or copy the command
+// into another file, and it must be approved again.
 //
 //   { "version": 1,
 //     "approved": [ { "id": "<64 hex>", "program": "notify-send", "event": "download-finished",
@@ -51,8 +52,10 @@ struct RuleApproval {
 
 class RuleApprovals {
 public:
-    // The approval id of a command: sha256("ravel-rule-run-v1\0" + event + "\0" + argv joined by "\0").
-    static QString commandId(QStringList const& argv, QString const& event);
+    // The approval id of a command: sha256("ravel-rule-run-v2\0" + file + "\0" + event + "\0" +
+    // argv joined by "\0"). `file` is the display name (rules.toml, rules.d/20-pack.toml), so a
+    // drop-in that copies an approved command (with its own, wider match keys) is asked again.
+    static QString commandId(QStringList const& argv, QString const& event, QString const& file);
     static QString commandId(Rule const& rule);
     // Checked in this order, so the message names the first thing to change.
     static RunGate gate(RunGateInput const& in);

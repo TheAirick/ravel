@@ -30,6 +30,7 @@ inline constexpr qint64 kMaxFileBytes = 256 * 1024;
 inline constexpr int kMaxRules = 1000;
 inline constexpr int kMaxPatternsPerKey = 64;
 inline constexpr int kMaxPatternChars = 2048;
+inline constexpr int kMaxProblemsPerFile = 200; // the rest become one "...and N more" line
 inline constexpr int kKnownVersion = 1;
 
 enum class Severity {
