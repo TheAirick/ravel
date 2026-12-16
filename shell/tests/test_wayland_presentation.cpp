@@ -892,6 +892,7 @@ void test_hover_overlay_and_qml_policy()
             0,
             "CoreShortcuts");
         for (char const* comp : {
+                 "ActiveRowPill",
                  "AnimatedCloseIcon",
                  "AnimatedCopyIcon",
                  "AnimatedDownloadIcon",
@@ -936,6 +937,7 @@ void test_hover_overlay_and_qml_policy()
                  "PopoverCard",
                  "PopoverMenuRow",
                  "PopoutTile",
+                 "PressSpring",
                  "RavelToolTip",
                  "RavelToolTipHost",
                  "ReaderOverlay",
