@@ -720,8 +720,11 @@ QString PaletteProvider::sanitizeSocketText(QString const& text, int maxChars)
         bool const control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
         bool const bidi = (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0x200e
             || cp == 0x200f || cp == 0x061c;
-        bool const invisible = (cp >= 0x200b && cp <= 0x200d) || (cp >= 0x2060 && cp <= 0x2064) || cp == 0xfeff
-            || (cp >= 0xe0000 && cp <= 0xe007f) || cp == 0x2028 || cp == 0x2029;
+        // Zero-width joiner (U+200D) stays: it can't reorder text, and emoji sequences such as
+        // family or profession emoji need it. Soft hyphen and interlinear annotation marks go.
+        bool const invisible = cp == 0x200b || cp == 0x200c || (cp >= 0x2060 && cp <= 0x2064) || cp == 0xfeff
+            || (cp >= 0xe0000 && cp <= 0xe007f) || cp == 0x2028 || cp == 0x2029 || cp == 0x00ad
+            || (cp >= 0xfff9 && cp <= 0xfffb);
         if (control || bidi || invisible)
             continue;
         out.append(text.mid(i, width));

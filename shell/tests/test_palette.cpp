@@ -708,11 +708,18 @@ void testPaletteSocketTrustAndTitles()
     hostile += QChar('\n');
     hostile += QStringLiteral("Login");
     hostile += QChar(0x0085); // C1 next line
+    hostile += QChar(0x00AD); // soft hyphen
+    hostile += QChar(0xFFF9); // interlinear annotation anchor
+    hostile += QStringLiteral("!");
     QString const clean = PaletteProvider::sanitizeSocketText(hostile);
-    expect(clean == QStringLiteral("Paypalgnp.exe[31m Login"),
+    expect(clean == QStringLiteral("Paypalgnp.exe[31m Login!"),
         QStringLiteral("sanitizeSocketText strips C0/C1, bidi and zero-width characters: '%1'").arg(clean));
     QString const emoji = QString::fromUtf8("caf\xc3\xa9 \xf0\x9f\x98\x80");
     expect(PaletteProvider::sanitizeSocketText(emoji) == emoji, QStringLiteral("sanitizeSocketText keeps normal text and emoji"));
+    // Family emoji: man ZWJ woman ZWJ girl stays one emoji.
+    QString const family = QString::fromUtf8("\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7 photos");
+    expect(PaletteProvider::sanitizeSocketText(family) == family,
+        QStringLiteral("sanitizeSocketText keeps the zero-width joiner in emoji sequences"));
     QString const longTitle(5000, QLatin1Char('a'));
     expect(PaletteProvider::sanitizeSocketText(longTitle).size() == PaletteProvider::kMaxSocketTextChars,
         QStringLiteral("sanitizeSocketText caps length"));
