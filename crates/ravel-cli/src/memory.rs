@@ -119,7 +119,8 @@ pub struct ShellMemory {
     pub processes: Vec<ProcessLine>,
 }
 
-/// The cgroup scopes of dozing and frozen tabs, for the `--verbose` cross-check.
+/// The cgroup scopes of tab renderers (one per renderer process, `ravel-tab-process-<shell>-<n>.scope`;
+/// older shells used one per tab), for the `--verbose` cross-check.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ScopeLine {
     pub scope: String,
@@ -391,7 +392,7 @@ pub fn render(report: &MemoryReport, verbose: bool) -> String {
         }
     }
     if verbose && !report.tab_scopes.is_empty() {
-        out.push_str("\n  sleeping tab scopes (memory.current, includes page cache):");
+        out.push_str("\n  renderer scopes (memory.current, includes page cache):");
         for sc in &report.tab_scopes {
             out.push_str(&format!(
                 "\n    {:<40} {:>8}",
