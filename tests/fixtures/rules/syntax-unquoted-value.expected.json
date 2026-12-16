@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 9,
+        "line": 3,
+        "message": "text needs quotes, like \"doze\""
+      },
+      "file": "syntax-unquoted-value.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

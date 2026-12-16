@@ -1,0 +1,735 @@
+{
+  "cases": [
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "full-example.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 8,
+            "matched": true,
+            "rule": "Chat stays reachable",
+            "value": "doze"
+          },
+          {
+            "file": "full-example.toml",
+            "key": "open_in_space",
+            "later": true,
+            "line": 36,
+            "matched": true,
+            "rule": "Slack links open in Work",
+            "value": "Work"
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "slack client in Work",
+      "target": {
+        "kind": "pinned",
+        "space_id": "space-2",
+        "space_name": "Work",
+        "url": "https://app.slack.com/client/T01/C02"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "full-example.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 14,
+            "matched": true,
+            "rule": "YouTube watch pages",
+            "value": "freeze"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "youtube watch",
+      "target": {
+        "kind": "today",
+        "url": "HTTPS://WWW.YOUTUBE.COM:443/watch?v=abc#t=10"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "youtube home",
+      "target": {
+        "kind": "today",
+        "url": "https://www.youtube.com/"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "full-example.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 20,
+            "matched": true,
+            "rule": "Shopping goes quickly",
+            "unload_after": "15m",
+            "unload_after_ms": 900000,
+            "value": "unload"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "shopping folder",
+      "target": {
+        "folders": [
+          "Shopping",
+          "Errands"
+        ],
+        "kind": "pinned",
+        "url": "https://shop.example/cart"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "full-example.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 20,
+            "matched": true,
+            "rule": "Shopping goes quickly",
+            "unload_after": "15m",
+            "unload_after_ms": 900000,
+            "value": "unload"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "nested shopping folder",
+      "target": {
+        "folders": [
+          "Deals",
+          "shopping"
+        ],
+        "kind": "pinned",
+        "url": "https://shop.example/cart"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "full-example.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 27,
+            "matched": true,
+            "rule": "Wall dashboard",
+            "value": "always-awake"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "grafana in Work by id",
+      "target": {
+        "space_id": "work",
+        "space_name": "Office",
+        "url": "https://grafana.example.internal/d/abc"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "grafana elsewhere",
+      "target": {
+        "space_id": "default",
+        "space_name": "Home",
+        "url": "https://grafana.example.internal/d/abc"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "file": "full-example.toml",
+            "key": "rewrite",
+            "later": true,
+            "line": 42,
+            "matched": true,
+            "rule": "Old Reddit",
+            "value": "https://old.reddit.com{path}{query}"
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "reddit bare",
+      "target": {
+        "url": "https://reddit.com"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "old reddit is not rewritten",
+      "target": {
+        "url": "https://old.reddit.com/r/linux"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "file": "full-example.toml",
+            "key": "download_to",
+            "later": true,
+            "line": 48,
+            "matched": true,
+            "rule": "Papers",
+            "value": "~/Documents/Papers"
+          },
+          {
+            "event": "download-finished",
+            "file": "full-example.toml",
+            "key": "run",
+            "later": true,
+            "line": 55,
+            "matched": true,
+            "rule": "Paper notification",
+            "value": "notify-send"
+          }
+        ]
+      },
+      "name": "pdf download",
+      "target": {
+        "download_ext": "PDF",
+        "download_mime": "application/pdf",
+        "url": "https://arxiv.org/pdf/2401.00001"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "internal page",
+      "target": {
+        "kind": "today",
+        "url": "ravel://settings/rules"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "nothing known",
+      "target": {}
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "user info does not fool host",
+      "target": {
+        "url": "https://slack.com@evil.example/"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "case-folding.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 3,
+            "matched": true,
+            "rule": "Greek road folder",
+            "value": "freeze"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "case_sigma_upper",
+      "rules_file": "case-folding.toml",
+      "target": {
+        "folders": [
+          "ΟΔΟΣ"
+        ],
+        "kind": "pinned",
+        "url": "https://a.example/"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "case-folding.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 3,
+            "matched": true,
+            "rule": "Greek road folder",
+            "value": "freeze"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "case_sigma",
+      "rules_file": "case-folding.toml",
+      "target": {
+        "folders": [
+          "οδοσ"
+        ],
+        "kind": "pinned",
+        "url": "https://a.example/"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "case-folding.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 13,
+            "matched": true,
+            "rule": "Final sigma spelling",
+            "value": "unload"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "case_sigma_final",
+      "rules_file": "case-folding.toml",
+      "target": {
+        "folders": [
+          "οδος"
+        ],
+        "kind": "pinned",
+        "url": "https://a.example/"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "file": "case-folding.toml",
+            "key": "sleep",
+            "later": false,
+            "line": 18,
+            "matched": true,
+            "rule": "Dotted capital I",
+            "value": "always-awake"
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "case_dotted_i",
+      "rules_file": "case-folding.toml",
+      "target": {
+        "kind": "today",
+        "space_id": "space-9",
+        "space_name": "i̇stanbul",
+        "url": "https://a.example/"
+      }
+    },
+    {
+      "expect": {
+        "decisions": [
+          {
+            "key": "sleep",
+            "later": false,
+            "matched": false
+          },
+          {
+            "key": "open_in_space",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "rewrite",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "download_to",
+            "later": true,
+            "matched": false
+          },
+          {
+            "key": "run",
+            "later": true,
+            "matched": false
+          }
+        ]
+      },
+      "name": "case_dotted_i_plain",
+      "rules_file": "case-folding.toml",
+      "target": {
+        "kind": "today",
+        "space_id": "space-9",
+        "space_name": "istanbul",
+        "url": "https://a.example/"
+      }
+    }
+  ],
+  "rules_file": "full-example.toml"
+}

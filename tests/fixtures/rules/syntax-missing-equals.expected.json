@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 6,
+        "line": 5,
+        "message": "expected \"=\" after the key"
+      },
+      "file": "syntax-missing-equals.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

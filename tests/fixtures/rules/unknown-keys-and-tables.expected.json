@@ -1,0 +1,86 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "unknown-keys-and-tables.toml",
+      "ok": true,
+      "rules": 1,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 1,
+      "message": "unknown setting \"verison\", skipped. Did you mean \"version\"?",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 2,
+      "message": "sleep must be inside a [[rule]] table, skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 4,
+      "message": "[rules] settings belong in config.toml, not in the rules file. Skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 7,
+      "message": "[rule] needs two brackets: [[rule]]. Skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 10,
+      "message": "unknown table \"[[rules]]\", skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 15,
+      "message": "unknown key \"hots\" in rule \"Chat apps\", skipped. Did you mean \"host\"?",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 17,
+      "message": "unknown key \"Sleep\" in rule \"Chat apps\", skipped. Did you mean \"sleep\"?",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 19,
+      "message": "unknown key \"colour\" in rule \"Chat apps\", skipped.",
+      "severity": "warning"
+    },
+    {
+      "file": "unknown-keys-and-tables.toml",
+      "line": 21,
+      "message": "unknown table \"[general]\", skipped.",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "unknown-keys-and-tables.toml",
+      "index": 1,
+      "label": "Chat apps",
+      "later": [],
+      "line": 13,
+      "match": {
+        "host": [
+          "chat.example"
+        ]
+      },
+      "name": "Chat apps",
+      "never_applies": []
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 8,
+        "line": 1,
+        "message": "expected \"]]\" to close the table header"
+      },
+      "file": "syntax-header.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

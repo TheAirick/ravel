@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 11,
+        "line": 1,
+        "message": "only whole numbers like 1 or 90 are supported in rules.toml"
+      },
+      "file": "unsupported-float.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

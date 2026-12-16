@@ -61,6 +61,10 @@ Column {
         function onSampled() { performanceRoot.refresh() }
     }
     Connections {
+        target: performanceRoot.sampling ? RulesManager : null
+        function onRulesChanged() { performanceRoot.refresh() }
+    }
+    Connections {
         target: performanceRoot.sampling ? performanceRoot.tabManager : null
         ignoreUnknownSignals: true
         function onSleepLevelsChanged() { performanceRoot.refresh() }

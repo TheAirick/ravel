@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 26,
+        "line": 3,
+        "message": "control characters aren't allowed in comments"
+      },
+      "file": "comment-lone-cr.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

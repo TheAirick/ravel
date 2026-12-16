@@ -1,0 +1,56 @@
+[[rule]]
+name = "Everything dozes"
+host = "*"
+sleep = "doze"
+
+[[rule]]
+name = "Shadowed"
+host = "example.com"
+sleep = "freeze"
+
+[[rule]]
+name = "Folder wide"
+folder = "*"
+kind = ["pinned", "today"]
+open_in_space = "Home"
+
+[[rule]]
+name = "Folder narrow"
+folder = "Shopping"
+kind = "pinned"
+host = "shop.example"
+open_in_space = "Shop"
+
+[[rule]]
+name = "URL wide"
+url = "https://docs.example/*"
+rewrite = "https://mirror.example{path}"
+
+[[rule]]
+name = "URL narrow"
+url = "https://docs.example/api/*"
+rewrite = "https://api.example{path}"
+
+[[rule]]
+name = "Different space"
+space = "Work"
+host = "example.com"
+open_in_space = "Work"
+
+[[rule]]
+name = "Hook A"
+host = "*"
+on = "tab-slept"
+run = ["a"]
+
+[[rule]]
+name = "Hook B other event"
+host = "x.example"
+on = "tab-woke"
+run = ["b"]
+
+[[rule]]
+name = "Hook C same event"
+host = "x.example"
+on = "tab-slept"
+run = ["c"]

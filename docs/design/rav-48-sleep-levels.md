@@ -1134,6 +1134,54 @@ evaluation with a cache), the `SleepPolicy` hook, new `SettingsRules.qml`, new
 or regexes (a documented subset and clear errors); rules that match too much (the "no match keys"
 error, the tester, and the "never applies" hint).
 
+**As built (Step 5):**
+- Both parsers are hand-written line-for-line ports of each other (`shell/src/rules/RulesFile.cpp`,
+  `crates/ravel-ipc/src/rules.rs`), not `TomlLite` and not a walk over `toml::Value`: neither gives
+  line numbers, and both accept more than the subset. Columns count characters (code points).
+  `cargo test -p ravel-ipc rules` and `ravel-rules-tests` read the same `tests/fixtures/rules/*.toml`
+  and `*.expected.json` (regenerate with `RAVEL_UPDATE_RULE_FIXTURES=1 cargo test -p ravel-ipc rules`,
+  then review the diff), plus `evaluate.json` for the winner per action.
+- A key set twice in one rule is a warning (the first one is used), not a TOML syntax error, so one
+  slip doesn't throw away the whole file.
+- Hot reload debounces 200 ms (not 250 ms) to keep the 300 ms promise with room to spare. A change
+  in an unrelated file in `~/.config/ravel/` (config.toml, theme.toml) doesn't reload anything:
+  the watcher compares each rules file's inode, size, time and mode first.
+- One toast per new problem ("rules.toml has a problem on line 12", or "can't be read (line 31)"
+  for a syntax error) and one when everything is clean again ("Rules fixed · 12 rules"), with a
+  **Show** button that opens Settings → Rules.
+- Rule levels reach the engine through `TabLifecycleManager::setSleepRuleProvider()`; `main.cpp`
+  connects it to `RulesManager::sleepRuleForTab()` and calls `TabLifecycleManager::rulesChanged()`
+  after each reload. Internal pages (`ravel://…`) are never matched.
+- The Q8 `run` model is `shell/src/rules/RuleApprovals.{h,cpp}`: the gate (automation, allow_run,
+  file ownership, Space trust, one-time approval, in that order), the approval id
+  (SHA-256 of the file's display name, the event and argv, so a drop-in that copies an approved
+  command is asked again) and the 0600 `rule-approvals.json` store. Nothing calls a runner;
+  `run` stays Later.
+- `ravel rules check` exits 1 only when a file can't be read; warnings exit 0. `ravel rules test`
+  also takes `--folder` (repeatable), `--download` and `--file`; both honor `[rules] enabled`.
+- After the independent review (differential run of both parsers on 148 hand cases and 20,000
+  mutated files):
+  - Only a BOM at the very start is dropped. The C++ side decodes with `ConvertInitialBom` and
+    builds strings from UTF-32 by hand, because `QString::fromUtf8`/`fromUcs4` silently drop a
+    leading U+FEFF that Rust keeps.
+  - Case-insensitive matches (`folder`, `space`, the never-applies check) fold one character at a
+    time in both: Rust uses `chars().flat_map(char::to_lowercase)` to match Qt's `toLower`, which
+    has no Greek final-sigma rule.
+  - Comments may not contain control characters other than tab (a lone CR included), as in TOML.
+  - One file keeps 200 problems, then one "...and N more problems in this file" line; Settings →
+    Rules lists the first 50. Messages escape control characters (`\u001b`).
+  - The shell parses on a worker thread when the files total more than 8 KiB, so a pathological
+    256 KiB drop-in costs the GUI thread a few ms; reads use `O_NONBLOCK` and `fstat`, so a FIFO
+    named `rules.toml` is reported as "this isn't a regular file" in the shell and the CLI alike.
+    `rules.d` is listed case-sensitively in both (`*.TOML` is not read). The debounce waits at
+    most 1 s for a file that is rewritten non-stop.
+  - After merging Step 4: `TabLifecycleManager::tabSleepInfo` (Sleep menus, hover meter,
+    Performance table) asks the same rule provider as the engine, and a second provider names the
+    rule (`rule "Chat apps" (rules.toml:12)`) as the source and in "Use default". A `run` rule
+    also needs its folder (and the real file's folder) not writable by others unless sticky.
+  - Known gap, left for RAV-56: `rules = { enabled = false }` and `rules.enabled = false` are read
+    by the CLI (real TOML) but not by the browser's config reader.
+
 ---
 
 ## 7. Open questions for Erik

@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 14,
+        "line": 2,
+        "message": "this file isn't UTF-8 text"
+      },
+      "file": "invalid-utf8.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

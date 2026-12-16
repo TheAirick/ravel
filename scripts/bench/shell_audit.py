@@ -166,8 +166,9 @@ PAGE_RE = re.compile(r"handleFrameReady tab=(\d+) presented=(\d+)x(\d+)")
 
 class ShellRun:
     def __init__(self, binary: str, cpus: str, keep: bool = False, extra_env: dict | None = None,
-                 window=(1280, 800), offscreen: bool = False):
+                 window=(1280, 800), offscreen: bool = False, wayland_display: str | None = None):
         self.binary = binary
+        self.wayland_display = wayland_display
         self.cpus = cpus
         self.keep = keep
         self.window = window
@@ -212,7 +213,10 @@ class ShellRun:
 
     def start(self, args: list[str] | None = None) -> None:
         env = self.env()
-        if not self.offscreen:
+        if not self.offscreen and self.wayland_display:
+            # A compositor someone else started (scripts/matrix): an absolute socket path.
+            env.update(WAYLAND_DISPLAY=self.wayland_display, QT_QPA_PLATFORM="wayland")
+        elif not self.offscreen:
             if self.weston is None:
                 w, h = self.window
                 wlog = self.sb / "weston.log"
@@ -451,11 +455,15 @@ def scenario_startup(a) -> dict:
             "viewport_resizes_first_3s", "page_frames_first_3s")
     results: dict[str, list[float]] = {k: [] for k in keys}
     site = Site()
-    shared = ShellRun(a.bin, a.cpus, keep=a.keep, offscreen=a.offscreen, extra_env=dict(e.split('=', 1) for e in a.env)) if a.warm_cache else None
+    def new_run() -> ShellRun:
+        return ShellRun(a.bin, a.cpus, keep=a.keep, offscreen=a.offscreen, extra_env=dict(e.split('=', 1) for e in a.env),
+                        wayland_display=a.wayland_display)
+
+    shared = new_run() if a.warm_cache else None
     total = a.runs + (1 if a.warm_cache else 0)
     try:
         for run in range(total):
-            r = shared or ShellRun(a.bin, a.cpus, keep=a.keep, offscreen=a.offscreen, extra_env=dict(e.split('=', 1) for e in a.env))
+            r = shared or new_run()
             try:
                 if a.tabs > 0:
                     write_session(r.state_home, site, a.tabs, a.folders)
@@ -680,6 +688,8 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=30)
     ap.add_argument("--settle", type=float, default=10)
     ap.add_argument("--offscreen", action="store_true")
+    ap.add_argument("--wayland-display", help="startup: use this running compositor (absolute socket path) instead of "
+                    "starting a headless weston")
     ap.add_argument("--drop-system-facts", action="store_true",
                     help="startup: delete Ladybird's cached SystemFacts.json before each start (experiment)")
     ap.add_argument("--warm-cache", action="store_true", help="startup: reuse one sandbox (warm Qt shader cache); first run discarded")

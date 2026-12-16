@@ -1,5 +1,5 @@
 use clap::Parser;
-use ravel_cli::{run, CliArgs};
+use ravel_cli::{run, CliArgs, CliError};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -10,6 +10,10 @@ fn main() -> ExitCode {
                 println!("{output}");
             }
             ExitCode::SUCCESS
+        }
+        Err(CliError::RulesUnreadable { report }) => {
+            println!("{report}");
+            ExitCode::FAILURE
         }
         Err(err) => {
             eprintln!("ravel error: {err}");

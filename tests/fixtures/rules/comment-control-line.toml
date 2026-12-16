@@ -1,0 +1,4 @@
+[[rule]]
+host = "x.example"
+# a bell  in a comment
+sleep = "doze"

@@ -1,0 +1,16 @@
+[[rule]]
+name = "Twice"
+host = "a.example"
+sleep = "doze"
+sleep = "freeze"
+host = "b.example"
+
+[[rule]]
+name = 7
+host = "c.example"
+sleep = "freeze"
+
+[[rule]]
+name = "   "
+host = "d.example"
+sleep = "freeze"

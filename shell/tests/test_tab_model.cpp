@@ -30,7 +30,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlEngine>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVector>
@@ -1855,8 +1857,9 @@ void test_session_persistence_and_lazy_restore()
             "Session backup: unsupported-version session.json is preserved at session.json.bak before fresh overwrite");
 
         writeRaw("{\"version\": 1, \"tabs\": []}");
-        check(!mgr.loadSession() && mgr.rowCount() == 0,
-            "Session fallback: empty tabs array returns false so caller opens default start tab");
+        check(mgr.loadSession() && mgr.rowCount() == 1 && mgr.tabById(mgr.activeTabId()) != nullptr
+                && mgr.tabById(mgr.activeTabId())->url.isEmpty() && QFileInfo::exists(badPath),
+            "Session restore: empty tabs array is a valid session that opens one welcome tab (no .bak, RAV-56)");
     }
 
     // 5. Start-page tabs (`""`, `about:srcdoc`, `about:blank`) serialize & restore cleanly as `url == ""`!
@@ -1914,6 +1917,196 @@ void test_session_persistence_and_lazy_restore()
                 && legacyDst.tabById(1)->initialUrl.isEmpty()
                 && legacyDst.tabById(1)->title == QStringLiteral("New Tab"),
             "Session restore maps legacy about:srcdoc entries to empty start-page URL and clean New Tab title");
+    }
+
+    // 6. RAV-56 bug 3: agent tabs are never saved, so closing your last own tab while looking at
+    // an agent tab saves zero tabs. Restore must keep Spaces, folders and the archive, then open
+    // the welcome tab (it used to back session.json up to .bak and start fresh).
+    {
+        QString const path = tempDir.filePath(QStringLiteral("agent-only/session.json"));
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.setSessionPathForTesting(path);
+        int const own = m.createTab(QStringLiteral("https://example.com/"), true);
+        m.createTab(QStringLiteral("https://archived.example/"), false);
+        m.clearTodayTabs(); // archives the inactive Today tab
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(work);
+        int const workWelcome = m.activeTabId(); // switching into an empty Space opens a tab there
+        QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
+        m.switchWorkspace(QStringLiteral("default"));
+        m.closeTab(workWelcome);
+        int const agent = m.createAgentTab(QStringLiteral("default"), QStringLiteral("https://docs.example/"));
+        m.activateTab(agent); // the user looks at what the agent opened
+        m.closeTab(own);
+        bool const saved = m.saveSessionNow();
+        QJsonObject savedRoot;
+        Ravel::SessionStore::loadJsonFromFile(path, savedRoot);
+        bool const savedZeroTabs = savedRoot.value(QStringLiteral("tabs")).toArray().isEmpty();
+
+        Ravel::TabManager next;
+        next.setAutoSaveEnabled(false);
+        next.setSessionPathForTesting(path);
+        bool const loaded = next.loadSession();
+        auto const* welcome = next.tabById(next.activeTabId());
+        check(saved && savedZeroTabs && loaded && next.workspaceById(work) != nullptr && next.groupById(folder) != nullptr
+                && next.archivedCount() == m.archivedCount() && next.archivedCount() >= 1
+                && next.rowCount() == 1 && welcome && welcome->url.isEmpty() && !welcome->agentOpened
+                && welcome->workspaceId == next.activeWorkspaceId()
+                && !QFileInfo::exists(path + QStringLiteral(".bak")),
+            "Session restore with zero saved tabs keeps Spaces, folders and the archive, then opens the welcome tab (RAV-56)");
+
+        // Opening a link at startup (deferAllTabs): the link tab is the only tab, no blank
+        // welcome tab next to it (as Main.qml does for `ravel-shell <url>`).
+        Ravel::TabManager withLink;
+        withLink.setAutoSaveEnabled(false);
+        withLink.setSessionPathForTesting(path);
+        bool const loadedForLink = withLink.loadSession(/*deferAllTabs=*/true);
+        bool const noTabsYet = withLink.rowCount() == 0;
+        int const linkTab = withLink.createTab(QStringLiteral("https://link.example/"), true);
+        check(loadedForLink && noTabsYet && withLink.workspaceById(work) != nullptr && withLink.groupById(folder) != nullptr
+                && withLink.rowCount() == 1 && withLink.activeTabId() == linkTab
+                && withLink.tabById(linkTab)->url == QStringLiteral("https://link.example/"),
+            "Session restore with zero saved tabs plus a startup link opens only the link tab (RAV-56)");
+    }
+}
+
+// RAV-56 bugs 9 and 10 (found by the ravel-known-bugs-tests structure fuzzer).
+void test_rav56_folder_kind_and_active_tab()
+{
+    // Bug 9 (reopen): the folder moved from Pinned to Today while the tab was closed; the tab
+    // comes back with the folder's kind.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
+        int const tab = m.createTabInGroup(folder, QStringLiteral("https://article.example/"), true);
+        m.closeTab(tab);
+        m.setGroupPinned(folder, false);
+        int const reopened = m.reopenLastClosedTab();
+        auto const* t = m.tabById(reopened);
+        auto const* g = m.groupById(folder);
+        check(t && g && t->groupId == folder && !t->isPinned && !g->isPinned,
+            "RAV-56: Ctrl+Shift+T into a folder that moved to Today reopens the tab as a Today tab");
+    }
+
+    // Bug 9 (undo): the tab's old folder moved from Pinned to Today while the Undo toast was up.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
+        int const tab = m.createTabInGroup(folder, QStringLiteral("https://article.example/"), false);
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(QStringLiteral("default"));
+        m.moveTabToWorkspace(tab, work, { { QStringLiteral("confirmBoundary"), true } });
+        m.setGroupPinned(folder, false);
+        bool const undone = m.undoLastWorkspaceMove();
+        auto const* t = m.tabById(tab);
+        check(undone && t && t->groupId == folder && t->workspaceId == QStringLiteral("default") && !t->isPinned,
+            "RAV-56: undoing a Space move into a folder that moved to Today restores the tab as a Today tab");
+    }
+
+    // Bug 10: undoing a move into the Space on screen picks a new active tab on screen, and
+    // deleting the other Space afterwards leaves a valid active tab.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        int const fromDefault = m.createTab(QStringLiteral("https://moved.example/"), false);
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(work);
+        int const workTab = m.createTab(QStringLiteral("https://work.example/"), true);
+        m.moveTabToWorkspace(fromDefault, work, { { QStringLiteral("confirmBoundary"), true } });
+        m.closeTab(workTab);
+        bool const setupOk = m.activeTabId() == fromDefault;
+        m.undoLastWorkspaceMove();
+        auto const* active = m.tabById(m.activeTabId());
+        check(setupOk && active && (active->isEssential || active->workspaceId == m.activeWorkspaceId()),
+            "RAV-56: undoing a move into the Space on screen keeps the active tab on screen");
+
+        bool const deleted = m.deleteWorkspace(QStringLiteral("default"));
+        check(deleted && m.tabById(m.activeTabId()) != nullptr && m.activeWorkspaceId() == work,
+            "RAV-56: deleting a Space never leaves an active tab id that points nowhere");
+    }
+
+}
+
+// RAV-56 note 11 (found by the ravel-known-bugs-tests structure fuzzer).
+void test_rav56_stack_moves_and_off_screen_tabs()
+{
+    // Re-foldering one member of a Pinned stack moves the whole stack.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        QString const a = m.createGroup(QStringLiteral("A"), /*isPinned=*/true);
+        QString const b = m.createGroup(QStringLiteral("B"), /*isPinned=*/true);
+        int const t1 = m.createTabInGroup(a, QStringLiteral("https://one.example/"), false);
+        int const t2 = m.createTabInGroup(a, QStringLiteral("https://two.example/"), false);
+        QString const stack = m.stackTabs(t1, t2);
+        m.setTabGroup(t2, b);
+        auto const* x = m.tabById(t1);
+        auto const* y = m.tabById(t2);
+        check(!stack.isEmpty() && x && y && x->groupId == b && y->groupId == b && x->stackId == stack && y->stackId == stack,
+            "RAV-56: setTabGroup on one member of a Pinned stack moves the whole stack to the folder");
+        m.setTabGroup(t1, QString());
+        check(m.tabById(t1)->groupId.isEmpty() && m.tabById(t2)->groupId.isEmpty() && m.tabById(t2)->stackId == stack,
+            "RAV-56: taking one stack member out of its folder takes the whole stack out");
+    }
+
+    // Clearing the folder of an Essential stack member leaves the stack and its slot alone.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        int const e1 = m.createTab(QStringLiteral("https://e1.example/"), false);
+        int const e2 = m.createTab(QStringLiteral("https://e2.example/"), false);
+        m.setTabEssential(e1, true);
+        m.setTabEssential(e2, true);
+        QString const stack = m.stackTabs(e1, e2);
+        QStringList const slotsBefore = m.essentialSlots();
+        m.setTabGroup(e1, QString());
+        check(!stack.isEmpty() && m.tabById(e1)->stackId == stack && m.tabById(e1)->isEssential && m.essentialSlots() == slotsBefore,
+            "RAV-56: setTabGroup(essential, \"\") keeps an Essential stack member in its stack and slot");
+    }
+
+    // Duplicating or adding a folder tab in a Space that isn't on screen doesn't steal focus.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        int const home = m.createTab(QStringLiteral("https://home.example/"), true);
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(work);
+        int const workTab = m.createTab(QStringLiteral("https://work.example/"), true);
+        QString const workFolder = m.createGroup(QStringLiteral("W"), false);
+        m.switchWorkspace(QStringLiteral("default"));
+        int const copy = m.duplicateTab(workTab);
+        check(copy > 0 && copy != workTab && m.activeTabId() == home && m.activeWorkspaceId() == QStringLiteral("default"),
+            "RAV-56: duplicating a tab in another Space keeps the active tab on screen");
+        int const inFolder = m.createTabInGroup(workFolder, QStringLiteral("https://folder.example/"), true);
+        check(inFolder > 0 && m.activeTabId() == home && m.workspaceById(work)->lastActiveTabId == inFolder,
+            "RAV-56: a new tab in another Space's folder waits there as that Space's tab instead of becoming active");
+
+        // Demoting the active Essential into a Space that isn't on screen picks a new active tab
+        // on screen (the demoted tab waits in its new Space).
+        int const ess = m.createTab(QStringLiteral("https://essential.example/"), true);
+        m.setTabEssential(ess, true);
+        m.activateTab(ess);
+        bool const moved = m.reorderTabRelative(ess, workTab, false);
+        auto const* nowActive = m.tabById(m.activeTabId());
+        check(moved && !m.tabById(ess)->isEssential && m.tabById(ess)->workspaceId == work && nowActive
+                && m.activeTabId() != ess && (nowActive->isEssential || nowActive->workspaceId == m.activeWorkspaceId()),
+            "RAV-56: demoting the active Essential into a Space that isn't on screen keeps the active tab on screen");
+
+        int const ess2 = m.createTab(QStringLiteral("https://essential-two.example/"), true);
+        m.setTabEssential(ess2, true);
+        m.activateTab(ess2);
+        m.setTabGroup(ess2, workFolder);
+        auto const* afterFolder = m.tabById(m.activeTabId());
+        check(m.tabById(ess2)->groupId == workFolder && m.tabById(ess2)->workspaceId == work && afterFolder
+                && m.activeTabId() != ess2 && (afterFolder->isEssential || afterFolder->workspaceId == m.activeWorkspaceId()),
+            "RAV-56: putting the active Essential into another Space's folder keeps the active tab on screen");
     }
 }
 
@@ -5979,6 +6172,63 @@ void test_rav42_automation_space_toggle_and_non_destructive_hide()
     }
 }
 
+// RAV-56 bug 8: QML read `Theme.darkMode`, which Theme.qml never declared, so every dark-mode
+// branch silently took the light-mode value. Every `Theme.<name>` / `Motion.<name>` used in QML
+// must be declared in that singleton.
+#ifndef RAVEL_REPO_ROOT_DIR
+#    define RAVEL_REPO_ROOT_DIR "."
+#endif
+
+static QStringList undeclared_singleton_members(QString const& singleton)
+{
+    QDir const qmlRoot(QStringLiteral(RAVEL_REPO_ROOT_DIR "/shell/qml"));
+    QFile defFile(qmlRoot.filePath(singleton + QStringLiteral(".qml")));
+    if (!defFile.open(QIODevice::ReadOnly))
+        return { QStringLiteral("<cannot read %1.qml>").arg(singleton) };
+    QString const def = QString::fromUtf8(defFile.readAll());
+    QSet<QString> declared;
+    static QRegularExpression const declRe(QStringLiteral(
+        R"((?:^|\n)\s*(?:readonly\s+)?(?:default\s+)?(?:property\s+[A-Za-z_<>.]+|function|signal)\s+([A-Za-z_][A-Za-z0-9_]*))"));
+    for (auto it = declRe.globalMatch(def); it.hasNext();)
+        declared.insert(it.next().captured(1));
+
+    QSet<QString> missing;
+    QRegularExpression const useRe(QStringLiteral(R"(\b%1\.([A-Za-z_][A-Za-z0-9_]*))").arg(singleton));
+    QStringList pending { qmlRoot.absolutePath() };
+    while (!pending.isEmpty()) {
+        QDir const dir(pending.takeLast());
+        for (QFileInfo const& fi : dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot)) {
+            if (fi.isDir()) {
+                pending.append(fi.absoluteFilePath());
+                continue;
+            }
+            if (fi.suffix() != QStringLiteral("qml") && fi.suffix() != QStringLiteral("js"))
+                continue;
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            QString const text = QString::fromUtf8(f.readAll());
+            for (auto it = useRe.globalMatch(text); it.hasNext();) {
+                QString const name = it.next().captured(1);
+                if (!declared.contains(name))
+                    missing.insert(QStringLiteral("%1.%2 (%3)").arg(singleton, name, fi.fileName()));
+            }
+        }
+    }
+    QStringList out(missing.begin(), missing.end());
+    out.sort();
+    return out;
+}
+
+void test_qml_singleton_members_exist()
+{
+    QStringList const missing = undeclared_singleton_members(QStringLiteral("Theme"))
+        + undeclared_singleton_members(QStringLiteral("Motion"));
+    if (!missing.isEmpty())
+        std::cout << "  undeclared: " << missing.join(QStringLiteral(", ")).toStdString() << '\n';
+    check(missing.isEmpty(), "Every Theme/Motion member used in QML is declared in Theme.qml/Motion.qml (RAV-56)");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -5999,6 +6249,9 @@ int main(int argc, char* argv[])
     test_auto_archive();
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
+    test_rav56_folder_kind_and_active_tab();
+    test_rav56_stack_moves_and_off_screen_tabs();
+    test_qml_singleton_members_exist();
     test_html5_fullscreen_tab_lifecycle();
     test_media_controller_mpris_and_pip_geometry();
     test_split_view_model_and_persistence();

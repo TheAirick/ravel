@@ -1,0 +1,6 @@
+﻿version = 1
+
+[[rule]]
+name = "Windows line ends"
+host = "crlf.example"
+sleep = "freeze"

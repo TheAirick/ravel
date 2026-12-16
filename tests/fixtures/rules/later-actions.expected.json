@@ -1,0 +1,126 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "later-actions.toml",
+      "ok": true,
+      "rules": 5,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": [
+    {
+      "actions": {
+        "open_in_space": "Work",
+        "sleep": "doze"
+      },
+      "file": "later-actions.toml",
+      "index": 1,
+      "label": "Work links",
+      "later": [
+        "open_in_space"
+      ],
+      "line": 3,
+      "match": {
+        "host": [
+          "*.slack.com",
+          "linear.app"
+        ]
+      },
+      "name": "Work links",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "rewrite": "{scheme}://old.reddit.com{path}{query}{fragment}"
+      },
+      "file": "later-actions.toml",
+      "index": 2,
+      "label": "Old Reddit",
+      "later": [
+        "rewrite"
+      ],
+      "line": 9,
+      "match": {
+        "url": [
+          "https://reddit.com/*",
+          "https://www.reddit.com/*"
+        ]
+      },
+      "name": "Old Reddit",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "download_to": "~/Books"
+      },
+      "file": "later-actions.toml",
+      "index": 3,
+      "label": "Books",
+      "later": [
+        "download_to"
+      ],
+      "line": 14,
+      "match": {
+        "download": [
+          "epub",
+          "application/epub+zip"
+        ],
+        "host": [
+          "*"
+        ]
+      },
+      "name": "Books",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "on": "page-loaded",
+        "run": [
+          "logger",
+          "-t",
+          "ravel",
+          "{url}"
+        ]
+      },
+      "file": "later-actions.toml",
+      "index": 4,
+      "label": "Loaded hook",
+      "later": [
+        "run"
+      ],
+      "line": 20,
+      "match": {
+        "host": [
+          "example.org"
+        ]
+      },
+      "name": "Loaded hook",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "on": "tab-woke",
+        "run": [
+          "logger",
+          "woke"
+        ]
+      },
+      "file": "later-actions.toml",
+      "index": 5,
+      "label": "Woke hook",
+      "later": [
+        "run"
+      ],
+      "line": 26,
+      "match": {
+        "host": [
+          "example.org"
+        ]
+      },
+      "name": "Woke hook",
+      "never_applies": []
+    }
+  ]
+}

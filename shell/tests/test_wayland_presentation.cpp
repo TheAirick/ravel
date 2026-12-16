@@ -22,6 +22,7 @@
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "lifecycle/TabMemorySampler.h"
+#include "rules/RulesManager.h"
 #include "palette/PaletteProvider.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
@@ -841,6 +842,9 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "VimHintController", Ravel::VimHintController::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BrowserImportService", Ravel::BrowserImportService::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ReaderText", Ravel::ReaderText::instance());
+        // RAV-48 step 5: no rules files are read in this test (no profile).
+        Ravel::RulesManager::instance()->configure({ false, QString(), QString() });
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RulesManager", Ravel::RulesManager::instance());
         QTemporaryDir cleanImportSandbox;
         Ravel::ImportEnv cleanImportEnv;
         cleanImportEnv.home = cleanImportSandbox.filePath(QStringLiteral("home"));
@@ -922,6 +926,7 @@ void test_hover_overlay_and_qml_policy()
                  "MiniMediaPlayer",
                  "NewTabRow",
                  "OnboardingWizard",
+                 "PageProblemCard",
                  "PeekWindow",
                  "PipWindow",
                  "PopoverCard",
@@ -954,6 +959,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsResetFooter",
                  "SettingsSearchResults",
                  "SettingsRow",
+                 "SettingsRules",
                  "SettingsSaveStatus",
                  "SettingsSegmented",
                  "SettingsShortcuts",
@@ -10348,6 +10354,11 @@ void test_shell_handoff_and_peek_geometry_store()
             "RAV-31: ShellHandoff rejects unknown action");
         check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("not json"), parsed, &parseErr),
             "RAV-31: ShellHandoff rejects malformed JSON");
+        check(Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"raise\",\"url\":\"\"}"), parsed, &parseErr)
+                && parsed.action == QStringLiteral("raise") && parsed.normalizedUrl.isEmpty(),
+            "RAV-56: ShellHandoff accepts `raise` with no URL (a second plain launch)");
+        check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"raise\",\"url\":\"https://example.com\"}"), parsed, &parseErr),
+            "RAV-56: ShellHandoff rejects `raise` with a URL");
     }
 
     // 2. Live Unix socket round-trip, 0700/0600 perms, live-peer protection, stale-socket recovery, and non-socket safety

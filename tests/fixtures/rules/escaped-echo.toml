@@ -1,0 +1,11 @@
+# Control characters in values are echoed escaped in messages.
+[[rule]]
+name = "Escapes"
+host = "esc.example"
+sleep = "\u001b[31mRED"
+unload_after = "\t10m\u0007"
+
+[[rule]]
+host = "c1.example"
+kind = "\u009b2J"
+sleep = "doze"
