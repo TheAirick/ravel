@@ -16,7 +16,8 @@ gce_vm_name() { printf 'ravel-matrix-%s-%s' "$RUN_ID" "$1" | cut -c1-63 | sed 's
 
 # gce_create NAME ZONE ROW MACHINE MIN_CPU GPU IMAGE_PROJECT IMAGE_FAMILY DISK_GB SSH_USER LOG
 # Returns 0 when created; 75 for "no capacity / not offered here" (try another zone); 76 when the
-# account itself may not create this (e.g. GPUs on a free-tier billing account: no zone will do); else 1.
+# account itself may not create this (e.g. GPUs on a free-tier billing account: no zone will do); 77
+# over a project quota that other VMs share (wait and retry); 78 over a quota of 0; else 1.
 gce_create() {
   local name=$1 zone=$2 row=$3 machine=$4 min_cpu=$5 gpu=$6 iproj=$7 ifam=$8 disk=$9 user=${10} log=${11}
   local pub; pub=$(cat "$MATRIX_TMP/id_ed25519.pub")
@@ -42,7 +43,13 @@ gce_create() {
   if grep -q -i -E 'billing account is currently in the free tier|upgrade to a paid billing account' "$log"; then
     return 76
   fi
-  if grep -q -i -E 'ZONE_RESOURCE_POOL_EXHAUSTED|resource pool|does not have enough resources|stockout|not available in (the )?zone|is not supported in|does not exist in zone|Invalid value for field .resource\.(machineType|guestAccelerators)|unsupported|not found.*acceleratorTypes|QUOTA_EXCEEDED|Quota .* exceeded' "$log"; then
+  # Project quota (e.g. CPUS_ALL_REGIONS, shared with every other VM in the project): wait and retry.
+  # A quota of 0 (e.g. GPUS_ALL_REGIONS never raised) won't free up: that's 78, no waiting.
+  if grep -q -E 'QUOTA_EXCEEDED|Quota .* exceeded' "$log"; then
+    grep -q -E 'Limit: 0(\.0)?[^0-9.]' "$log" && return 78
+    return 77
+  fi
+  if grep -q -i -E 'ZONE_RESOURCE_POOL_EXHAUSTED|resource pool|does not have enough resources|stockout|not available in (the )?zone|is not supported in|does not exist in zone|Invalid value for field .resource\.(machineType|guestAccelerators)|unsupported|not found.*acceleratorTypes' "$log"; then
     return 75
   fi
   return 1

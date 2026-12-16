@@ -289,13 +289,25 @@ run_row() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  local capacity_only=1 lasterr=""
+  local capacity_only=1 lasterr="" quota_wait=0 crc
   for z in $ZONES; do
-    say "creating $MACHINE${GPU:+ + $GPU} in $z ($IMAGE_FAMILY)"
-    created=$(date +%s)
-    gce_create "$name" "$z" "$rid" "$MACHINE" "$MIN_CPU" "$GPU" "$IMAGE_PROJECT" "$IMAGE_FAMILY" "$DISK_GB" "$SSH_USER" "$rdir/create-$z.log"
-    case $? in
+    while :; do
+      say "creating $MACHINE${GPU:+ + $GPU} in $z ($IMAGE_FAMILY)"
+      created=$(date +%s)
+      gce_create "$name" "$z" "$rid" "$MACHINE" "$MIN_CPU" "$GPU" "$IMAGE_PROJECT" "$IMAGE_FAMILY" "$DISK_GB" "$SSH_USER" "$rdir/create-$z.log"
+      crc=$?
+      # Over the project's quota (other VMs of the project count too): wait for room, up to 30 min.
+      [ $crc = 77 ] && [ $quota_wait -lt 1800 ] || break
+      lasterr=$(create_error "$rdir/create-$z.log")
+      say "over the project's quota, waiting 60 s: $lasterr"
+      sleep 60; quota_wait=$((quota_wait + 60))
+    done
+    case $crc in
       0) zone=$z; break ;;
+      77) meta STATUS skip; meta REASON "project quota still exceeded after 30 min: $(create_error "$rdir/create-$z.log")"
+          return 0 ;;
+      78) meta STATUS skip; meta REASON "the project's quota for this is 0: $(create_error "$rdir/create-$z.log")"
+          return 0 ;;
       75) lasterr=$(create_error "$rdir/create-$z.log"); say "no capacity in $z: $lasterr" ;;
       76) lasterr=$(create_error "$rdir/create-$z.log"); say "not allowed for this account: $lasterr"
           meta STATUS skip
