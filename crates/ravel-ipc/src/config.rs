@@ -575,7 +575,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
         "credentials",
         &["enabled", "provider", "inline_popup", "fill_totp"],
     ),
-    ("motion", &["mode"]),
+    ("motion", &["mode", "bounce"]),
     ("media", &["auto_pip", "mini_player", "mpris"]),
     ("peek", &["enabled", "open_external_links_in_peek"]),
     ("fallback", &["browser", "domains", "auto_redirect"]),
@@ -619,6 +619,11 @@ const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] = &[
 const LIFECYCLE_KIND_TABLES: &[&str] = &["essentials", "pinned", "today"];
 const KNOWN_LIFECYCLE_KIND_FIELDS: &[&str] = &["sleep", "unload_after"];
 const KNOWN_SLEEP_LEVELS: &[&str] = &["always-awake", "doze", "freeze", "unload"];
+
+/// Known `[motion]` values (RAV-53). Unknown future values are dropped (with a warning) by
+/// forward-compatible loading, which falls back to the defaults (`system`, `subtle`).
+const KNOWN_MOTION_MODES: &[&str] = &["system", "full", "reduced", "off"];
+const KNOWN_MOTION_BOUNCES: &[&str] = &["none", "subtle", "playful"];
 
 /// Known string values for `[automation.spaces.<id>] web`. Unknown future values are
 /// dropped (with a warning) by forward-compatible loading, which falls back to the
@@ -734,6 +739,24 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
             sub.remove(&field);
             let safe_field = sanitize_warning_single_line(&field);
             warnings.push(format!("{section}.{safe_field}"));
+        }
+
+        if section == "motion" {
+            // RAV-53: a newer motion mode or bounce level keeps the default instead of failing
+            // the whole file, so an older `ravel`/`raveld` still loads a newer shell's config.
+            for (field, known) in [
+                ("mode", KNOWN_MOTION_MODES),
+                ("bounce", KNOWN_MOTION_BOUNCES),
+            ] {
+                let unknown_value = matches!(
+                    sub.get(field),
+                    Some(toml::Value::String(v)) if !known.contains(&v.as_str())
+                );
+                if unknown_value {
+                    sub.remove(field);
+                    warnings.push(format!("motion.{field}"));
+                }
+            }
         }
 
         if section == "lifecycle" {
@@ -1669,16 +1692,31 @@ impl CredentialsProviderMode {
 #[serde(default, deny_unknown_fields)]
 pub struct MotionConfig {
     pub mode: MotionMode,
+    /// How much springs overshoot as they settle (RAV-53 §4.1). Ignored while motion is reduced.
+    pub bounce: MotionBounce,
 }
 
 /// Animation scaling preset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MotionMode {
+    /// Follow the desktop's reduce-animations setting (GNOME `enable-animations`,
+    /// KDE `AnimationDurationFactor`); the shell resolves it to `full` or `reduced` (RAV-53 Q1).
     #[default]
+    System,
     Full,
     Reduced,
     Off,
+}
+
+/// Spring overshoot level (`motion.bounce`, RAV-53 Q4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MotionBounce {
+    None,
+    #[default]
+    Subtle,
+    Playful,
 }
 
 /// Media playback, mini player, MPRIS D-Bus, and Auto-PiP configuration (`[media]`).
@@ -2076,7 +2114,8 @@ mod tests {
         assert_eq!(cfg.window.glass, GlassMode::Auto);
         assert_eq!(cfg.window.inset, 6);
         assert_eq!(cfg.window.radius, 10);
-        assert_eq!(cfg.motion.mode, MotionMode::Full);
+        assert_eq!(cfg.motion.mode, MotionMode::System);
+        assert_eq!(cfg.motion.bounce, MotionBounce::Subtle);
         assert!(cfg.media.auto_pip);
         assert!(cfg.media.mini_player);
         assert!(cfg.media.mpris);
@@ -2621,6 +2660,7 @@ mod tests {
         assert!(!cfg.credentials.inline_popup);
         assert!(!cfg.credentials.fill_totp);
         assert_eq!(cfg.motion.mode, MotionMode::Reduced);
+        assert_eq!(cfg.motion.bounce, MotionBounce::Playful);
         assert!(!cfg.media.auto_pip);
         assert!(!cfg.media.mini_player);
         assert!(!cfg.media.mpris);
@@ -3968,5 +4008,82 @@ mod tests {
             cfg.lifecycle.pinned.as_ref().and_then(|t| t.sleep),
             Some(SleepLevel::Freeze)
         );
+    }
+
+    #[test]
+    fn rav53_motion_system_mode_and_bounce_parse_strict_and_compat() {
+        for (mode, want_mode) in [
+            ("system", MotionMode::System),
+            ("full", MotionMode::Full),
+            ("reduced", MotionMode::Reduced),
+            ("off", MotionMode::Off),
+        ] {
+            for (bounce, want_bounce) in [
+                ("none", MotionBounce::None),
+                ("subtle", MotionBounce::Subtle),
+                ("playful", MotionBounce::Playful),
+            ] {
+                let raw = format!("[motion]\nmode = \"{mode}\"\nbounce = \"{bounce}\"\n");
+                let strict = RavelConfig::from_toml_str(&raw).expect("strict parses new keys");
+                assert_eq!(strict.motion.mode, want_mode);
+                assert_eq!(strict.motion.bounce, want_bounce);
+                let (compat, warnings) =
+                    RavelConfig::from_toml_str_compat(&raw).expect("compat parses new keys");
+                assert!(
+                    warnings.is_empty(),
+                    "no warnings for known values: {warnings:?}"
+                );
+                assert_eq!(compat.motion, strict.motion);
+            }
+        }
+        // A missing key means "follow the desktop" and Subtle.
+        let cfg = RavelConfig::from_toml_str("[motion]\n").expect("empty motion table");
+        assert_eq!(cfg.motion.mode, MotionMode::System);
+        assert_eq!(cfg.motion.bounce, MotionBounce::Subtle);
+        // An existing `mode = "full"` keeps Full.
+        let cfg = RavelConfig::from_toml_str("[motion]\nmode = \"full\"\n").expect("full");
+        assert_eq!(cfg.motion.mode, MotionMode::Full);
+        // Invalid values still fail the strict parser (raveld --check-config).
+        assert!(RavelConfig::from_toml_str("[motion]\nbounce = \"wobbly\"\n").is_err());
+        assert!(RavelConfig::from_toml_str("[motion]\nmode = \"fast\"\n").is_err());
+    }
+
+    #[test]
+    fn rav53_motion_config_round_trips_through_serde() {
+        let motion = MotionConfig {
+            mode: MotionMode::System,
+            bounce: MotionBounce::Playful,
+        };
+        let raw = toml::to_string(&motion).expect("serialize");
+        assert!(raw.contains("mode = \"system\""), "{raw}");
+        assert!(raw.contains("bounce = \"playful\""), "{raw}");
+        let back: MotionConfig = toml::from_str(&raw).expect("deserialize");
+        assert_eq!(back, motion);
+    }
+
+    #[test]
+    fn rav53_future_motion_values_are_warnings_in_compat() {
+        // A config written by a newer shell: an unknown mode, bounce level and field.
+        let raw = r#"
+            [motion]
+            mode = "cinematic"
+            bounce = "boing"
+            spring_scale = 1.5
+        "#;
+        assert!(
+            RavelConfig::from_toml_str(raw).is_err(),
+            "the strict parser still rejects unknown values and fields"
+        );
+        let (cfg, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat must load");
+        assert_eq!(
+            warnings,
+            vec![
+                "motion.bounce".to_owned(),
+                "motion.mode".to_owned(),
+                "motion.spring_scale".to_owned()
+            ]
+        );
+        assert_eq!(cfg.motion.mode, MotionMode::System);
+        assert_eq!(cfg.motion.bounce, MotionBounce::Subtle);
     }
 }

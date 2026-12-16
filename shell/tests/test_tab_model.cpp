@@ -686,7 +686,8 @@ void test_ravel_config_defaults_and_toml_loading()
         "RavelConfig auto windowControls resolves to none on tiling WM");
     check(cfg.windowInset() == 6, "RavelConfig default windowInset is 6");
     check(cfg.windowRadius() == 10, "RavelConfig default windowRadius is 10");
-    check(cfg.motionMode() == QStringLiteral("full"), "RavelConfig default motionMode is full");
+    check(cfg.motionMode() == QStringLiteral("system"), "RavelConfig default motionMode is system (RAV-53)");
+    check(cfg.motionBounce() == QStringLiteral("subtle"), "RavelConfig default motionBounce is subtle (RAV-53)");
     check(cfg.mediaAutoPip(), "RavelConfig default mediaAutoPip is true");
     check(cfg.mediaMiniPlayer(), "RavelConfig default mediaMiniPlayer is true");
     check(cfg.mediaMpris(), "RavelConfig default mediaMpris is true");
@@ -3654,6 +3655,46 @@ auto_redirect = false
     check(osCfg.darkMode() && osCfg.accent() == QColor(QStringLiteral("#9ECE6A")),
         "RAV-6: live OS portal change updates RavelConfig darkMode and accent instantaneously");
     bridge.clearTestingOverrides();
+
+    // RAV-53: the desktop's reduce-animations switch.
+    check(Ravel::SystemThemeBridge::parseEnableAnimationsVariant(QVariant(true)) == std::optional<bool>(true)
+            && Ravel::SystemThemeBridge::parseEnableAnimationsVariant(QVariant(false)) == std::optional<bool>(false)
+            && Ravel::SystemThemeBridge::parseEnableAnimationsVariant(QVariant(QStringLiteral("false"))) == std::optional<bool>(false)
+            && !Ravel::SystemThemeBridge::parseEnableAnimationsVariant(QVariant()).has_value(),
+        "RAV-53: portal enable-animations parses true/false and ignores junk");
+    check(Ravel::SystemThemeBridge::parseKdeAnimationFactor(QVariant(QStringLiteral("0"))) == std::optional<bool>(false)
+            && Ravel::SystemThemeBridge::parseKdeAnimationFactor(QVariant(0.0)) == std::optional<bool>(false)
+            && Ravel::SystemThemeBridge::parseKdeAnimationFactor(QVariant(QStringLiteral("0.5"))) == std::optional<bool>(true)
+            && Ravel::SystemThemeBridge::parseKdeAnimationFactor(QVariant(1)) == std::optional<bool>(true)
+            && !Ravel::SystemThemeBridge::parseKdeAnimationFactor(QVariant(QStringLiteral("fast"))).has_value()
+            && !Ravel::SystemThemeBridge::parseKdeAnimationFactor(QVariant(-1)).has_value(),
+        "RAV-53: KDE AnimationDurationFactor 0 means off, other numbers on, junk unknown");
+    {
+        QTemporaryDir kdeDir;
+        QString const kdePath = kdeDir.filePath(QStringLiteral("kdeglobals"));
+        auto writeKde = [&](QByteArray const& body) {
+            QFile f(kdePath);
+            f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            f.write(body);
+        };
+        writeKde("[General]\nAnimationDurationFactor=1\n\n[KDE]\nLookAndFeelPackage=org.kde.breeze\nAnimationDurationFactor=0\n");
+        check(Ravel::SystemThemeBridge::readKdeGlobalsAnimations(kdePath) == std::optional<bool>(false),
+            "RAV-53: kdeglobals [KDE] AnimationDurationFactor=0 reads as off (other groups ignored)");
+        writeKde("[KDE]\nAnimationDurationFactor[$i]=0.25\n");
+        check(Ravel::SystemThemeBridge::readKdeGlobalsAnimations(kdePath) == std::optional<bool>(true),
+            "RAV-53: kdeglobals factor with an immutable marker reads as on");
+        writeKde("[KDE]\nSingleClick=false\n");
+        check(!Ravel::SystemThemeBridge::readKdeGlobalsAnimations(kdePath).has_value()
+                && !Ravel::SystemThemeBridge::readKdeGlobalsAnimations(kdeDir.filePath(QStringLiteral("missing"))).has_value(),
+            "RAV-53: no factor or no file means unknown");
+    }
+    using OB = std::optional<bool>;
+    check(Ravel::SystemThemeBridge::combineAnimationSources(OB(true), std::nullopt, OB(false)) == OB(false)
+            && Ravel::SystemThemeBridge::combineAnimationSources(OB(false), std::nullopt, std::nullopt) == OB(false)
+            && Ravel::SystemThemeBridge::combineAnimationSources(OB(true), OB(true), OB(false)) == OB(true)
+            && Ravel::SystemThemeBridge::combineAnimationSources(std::nullopt, std::nullopt, OB(true)) == OB(true)
+            && !Ravel::SystemThemeBridge::combineAnimationSources(std::nullopt, std::nullopt, std::nullopt).has_value(),
+        "RAV-53: any source turning animations off wins; the KDE portal beats kdeglobals; nothing known is unknown");
 
     // 4. FallbackLauncher domain matching, strict URL allowlist, anti-recursion, and fake stub launch!
     check(Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("netflix.com"), QStringLiteral("netflix.com"))

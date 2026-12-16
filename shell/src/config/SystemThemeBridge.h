@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -37,6 +38,18 @@ public:
     static QColor parsePortalAccentVariant(QVariant const& value);
     static std::optional<bool> colorSchemeFromQtStyleHints();
 
+    // RAV-53 Q1: the desktop's reduce-animations switch.
+    // Portal `org.gnome.desktop.interface enable-animations` (b): true/false.
+    static std::optional<bool> parseEnableAnimationsVariant(QVariant const& value);
+    // KDE `AnimationDurationFactor` (portal `org.kde.kdeglobals.KDE` or kdeglobals [KDE]):
+    // 0 means animations off; any other number means on.
+    static std::optional<bool> parseKdeAnimationFactor(QVariant const& value);
+    // Reads `[KDE] AnimationDurationFactor` from a kdeglobals file (std::nullopt when absent).
+    static std::optional<bool> readKdeGlobalsAnimations(QString const& path);
+    static QString kdeGlobalsPath();
+    // Combines the sources: any source saying "off" wins; unknown everywhere -> std::nullopt.
+    static std::optional<bool> combineAnimationSources(std::optional<bool> gnome, std::optional<bool> kdePortal, std::optional<bool> kdeFile);
+
     // Binds to target RavelConfig, performs an initial non-blocking portal/styleHints read,
     // and subscribes to live SettingChanged / colorSchemeChanged updates.
     void bindAndStart(RavelConfig* config);
@@ -44,6 +57,7 @@ public:
 
     std::optional<bool> effectiveOsDarkMode() const { return m_effectiveDarkMode; }
     QColor effectiveOsAccent() const { return m_effectiveAccent; }
+    std::optional<bool> effectiveAnimationsEnabled() const { return m_effectiveAnimations; }
     bool portalConnected() const { return m_portalConnected; }
 
     // Deterministic test overrides (never touches live D-Bus).
@@ -58,11 +72,13 @@ private slots:
     void onPortalSettingChanged(QString const& ns, QString const& key, QDBusVariant const& value);
 #endif
     void onQtColorSchemeChanged();
+    void onKdeGlobalsChanged();
 
 private:
     void queryPortalOnce();
     void subscribePortalSignals();
     void recomputeAndPush();
+    void watchKdeGlobals();
 
     QPointer<RavelConfig> m_config;
     bool m_started { false };
@@ -75,6 +91,12 @@ private:
 
     std::optional<bool> m_effectiveDarkMode;
     QColor m_effectiveAccent;
+
+    std::optional<bool> m_portalGnomeAnimations;
+    std::optional<bool> m_portalKdeAnimations;
+    std::optional<bool> m_kdeFileAnimations;
+    std::optional<bool> m_effectiveAnimations;
+    QFileSystemWatcher m_kdeWatcher;
 };
 
 }

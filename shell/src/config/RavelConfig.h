@@ -108,6 +108,13 @@ class RavelConfig : public QObject {
     Q_PROPERTY(int windowInset READ windowInset WRITE setWindowInset NOTIFY configChanged)
     Q_PROPERTY(int windowRadius READ windowRadius WRITE setWindowRadius NOTIFY configChanged)
     Q_PROPERTY(QString motionMode READ motionMode WRITE setMotionMode NOTIFY configChanged)
+    // RAV-53: what Motion.qml actually runs: "full" | "reduced" | "off" ("system" resolved
+    // from the desktop's reduce-animations setting, live).
+    Q_PROPERTY(QString effectiveMotionMode READ effectiveMotionMode NOTIFY configChanged)
+    // RAV-53: true when the desktop asks for fewer animations (GNOME enable-animations = false,
+    // KDE AnimationDurationFactor = 0). Settings shows it under System.
+    Q_PROPERTY(bool desktopReducesMotion READ desktopReducesMotion NOTIFY configChanged)
+    Q_PROPERTY(QString motionBounce READ motionBounce WRITE setMotionBounce NOTIFY configChanged)
     Q_PROPERTY(bool mediaAutoPip READ mediaAutoPip WRITE setMediaAutoPip NOTIFY configChanged)
     Q_PROPERTY(bool mediaMiniPlayer READ mediaMiniPlayer WRITE setMediaMiniPlayer NOTIFY configChanged)
     Q_PROPERTY(bool mediaMpris READ mediaMpris WRITE setMediaMpris NOTIFY configChanged)
@@ -227,6 +234,13 @@ public:
 
     // Applies OS theme state supplied by SystemThemeBridge (XDG Desktop Portal / QStyleHints).
     void setOsThemeState(std::optional<bool> osDarkMode, QColor const& osAccent);
+    // RAV-53: the desktop's "enable animations" switch (std::nullopt = unknown, treated as on).
+    // Supplied by SystemThemeBridge (portal org.gnome.desktop.interface enable-animations,
+    // KDE kdeglobals AnimationDurationFactor).
+    void setOsAnimationsEnabled(std::optional<bool> enabled);
+    std::optional<bool> osAnimationsEnabled() const { return m_osAnimationsEnabled; }
+    static bool isValidMotionMode(QString const& mode);
+    static bool isValidMotionBounce(QString const& bounce);
     // Updates the top auto-detected external OS launcher ID used when `[palette] provider = "auto"`.
     void setTopDetectedPaletteLauncher(QString const& launcherId);
     static bool isValidPaletteProvider(QString const& provider);
@@ -378,6 +392,10 @@ public:
     Q_INVOKABLE void setWindowRadius(int radius);
     QString motionMode() const { return m_state.motionMode; }
     Q_INVOKABLE void setMotionMode(QString const& mode);
+    QString effectiveMotionMode() const { return m_state.effectiveMotionMode; }
+    bool desktopReducesMotion() const { return m_osAnimationsEnabled.has_value() && !*m_osAnimationsEnabled; }
+    QString motionBounce() const { return m_state.motionBounce; }
+    Q_INVOKABLE void setMotionBounce(QString const& bounce);
     bool mediaAutoPip() const { return m_state.mediaAutoPip; }
     Q_INVOKABLE void setMediaAutoPip(bool enabled);
     bool mediaMiniPlayer() const { return m_state.mediaMiniPlayer; }
@@ -603,7 +621,9 @@ private:
         bool tilingDesktop { false };
         int windowInset { 6 };
         int windowRadius { 10 };
-        QString motionMode { QStringLiteral("full") };
+        QString motionMode { QStringLiteral("system") };     // RAV-53: a missing key follows the desktop
+        QString effectiveMotionMode { QStringLiteral("full") }; // derived: "full" | "reduced" | "off"
+        QString motionBounce { QStringLiteral("subtle") };
         bool mediaAutoPip { true };
         bool mediaMiniPlayer { true };
         bool mediaMpris { true };
@@ -721,6 +741,7 @@ private:
     bool m_isTilingDesktop { false };
 
     std::optional<bool> m_osDarkMode;
+    std::optional<bool> m_osAnimationsEnabled;
     QColor m_osAccent;
     QColor m_resolvedOsAccent { QStringLiteral("#7AA2F7") };
     QString m_topDetectedPaletteLauncher;
