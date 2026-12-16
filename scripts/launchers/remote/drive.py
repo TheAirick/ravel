@@ -559,7 +559,7 @@ class WalkerCase(Case):
     def query(self, q):
         self.ensure_elephant()
         t0 = time.time()
-        rc, out, err = self.row.sh("elephant query 'menus:ravel;%s;200;false'" % q, timeout=30)
+        rc, out, err = self.row.sh("elephant query --json 'menus:ravel;%s;200;false'" % q, timeout=30)
         return (time.time() - t0) * 1000, rc, out, err
 
     def entries(self, out):
@@ -574,19 +574,22 @@ class WalkerCase(Case):
             except ValueError:
                 m = re.search(r'identifier:"([^"]*)".*?text:"((?:[^"\\]|\\.)*)"', line)
                 if m:
-                    found.append((m.group(1), m.group(2)))
+                    found.append((m.group(1), m.group(2), "menus:default"))
                 continue
             item = obj.get("item", obj)
-            found.append((item.get("identifier", ""), item.get("text", "")))
+            actions = item.get("actions") or ["menus:default"]
+            found.append((item.get("identifier", ""), item.get("text", ""), actions[0]))
         return found
 
     def pick(self, q, want):
         ms, rc, out, err = self.query(q)
         ents = self.entries(out)
         match = [e for e in ents if want in e[1]]
+        if want == SPACE_QUERY:
+            match = [e for e in match if not e[1].startswith("Bench")] or match
         if not match:
             return ms, ents, "no entry with %r among %d (rc %d %s)" % (want, len(ents), rc, (out + err).strip()[:160])
-        rc, out2, err2 = self.row.sh("elephant activate 'menus:ravel;%s;;%s;'" % (match[0][0], q), timeout=30)
+        rc, out2, err2 = self.row.sh("elephant activate 'menus:ravel;%s;%s;%s;'" % (match[0][0], match[0][2], q), timeout=30)
         time.sleep(0.8)
         return ms, ents, "" if rc == 0 else "activate rc %d %s" % (rc, (out2 + err2).strip()[:160])
 
@@ -594,7 +597,7 @@ class WalkerCase(Case):
         R = lambda check, st, ms=None, d="": res.add(self.row.name, self.launcher, check, st, ms, d)
         ms, rc, out, err = self.query("")
         ents = self.entries(out)
-        shown = "\n".join(t for _, t in ents)
+        shown = "\n".join(e[1] for e in ents)
         if len(ents) >= 150:
             R("list", "PASS", ms, "%d entries from the Elephant menu" % len(ents))
         else:
@@ -617,7 +620,7 @@ class WalkerCase(Case):
 
     def message(self, res, phase, expect):
         _, rc, out, err = self.query("")
-        texts = [t for _, t in self.entries(out)]
+        texts = [e[1] for e in self.entries(out)]
         st = "PASS" if any(expect in t for t in texts) else "FAIL"
         res.add(self.row.name, self.launcher, phase, st, None, "Elephant entries: %r" % texts[:2] if texts else (out + err).strip()[:150])
 

@@ -173,9 +173,8 @@ DISTROS=$(echo "$ROWS" | tr ',' '\n' | grep -v '^nixpkgs$' | tr '\n' ' ')
 echo "launchers: building the distro images on the VM ($DISTROS) and copying the closures there" >&2
 VSSH "sudo bash rav60/scripts/launchers/remote/setup.sh ravel '$DISTROS'" > "$OUT/setup.log" 2>&1 &
 SETUP_PID=$!
-# The builder works for us here, so hold the one-Ravel-job-at-a-time lock while it ships.
-mkdir -p "$(dirname "$CLOUD_LOCK")"
-SSH_AUTH_SOCK="$TMP/agent.sock" flock "$CLOUD_LOCK" ssh -A "${BOPTS[@]}" "$CLOUD_HOST" \
+# Only reads the builder's store (nothing is built), so like the matrix it doesn't queue for the lock.
+SSH_AUTH_SOCK="$TMP/agent.sock" cloud_nolock ssh -A "${BOPTS[@]}" "$CLOUD_HOST" \
   "nix-store -qR $RAVEL $ENVP | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR ravel@$IIP 'sudo bash rav60/scripts/matrix/remote/receive-closure.sh'" \
   > "$OUT/ship.log" 2>&1 || { tail -n 5 "$OUT/ship.log" >&2; echo "launchers: copying the closures failed" >&2; return 70; }
 wait "$SETUP_PID" || { tail -n 30 "$OUT/setup.log" >&2; echo "launchers: VM setup failed" >&2; return 70; }
