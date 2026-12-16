@@ -867,11 +867,13 @@ if(RAVEL_BUILD_TESTS)
 enable_testing()
 
 # RAV-48 step 3: the --verify-resume fixture video (100 s, 64x36 VP8, ~59 KB).
+# RAV-30: resume-wake.webm (100 s, 640x360 flat colour VP8, ~40 KB) for the media-wake steps.
 qt_add_resources(ravel-shell "ravel_verify_fixtures"
     PREFIX "/ravel/verify"
     BASE tests/fixtures
     FILES
         tests/fixtures/resume-fixture.webm
+        tests/fixtures/resume-wake.webm
 )
 
 add_executable(ravel-url-tests

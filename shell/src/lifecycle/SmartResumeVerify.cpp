@@ -6,8 +6,10 @@
 #include "lifecycle/DiscardBridge.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "media/MediaController.h"
 #include "model/TabManager.h"
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -61,6 +63,14 @@ constexpr char kResumePage[] =
     "<select id=\"pick\" name=\"pick\"><option value=\"a\">A</option><option value=\"b\">B</option><option value=\"c\">C</option></select>"
     "<input id=\"pw\" name=\"password\" type=\"password\" autocomplete=\"current-password\">"
     "</form><div class=\"tall\"></div></main></body></html>";
+
+// RAV-30 media wake: a video with sound (not muted), big enough for the mini player and PiP.
+constexpr char kResumeWakePage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Media Wake Fixture</title>"
+    "<style>html,body{margin:0;padding:0;background:#111318;color:#e5e7eb;font:500 16px sans-serif}</style></head>"
+    "<body><h1 id=\"h\" style=\"margin:0;padding:12px\">Media wake</h1>"
+    "<video id=\"v\" src=\"/resume-wake.webm\" preload=\"auto\" playsinline width=\"640\" height=\"360\"></video>"
+    "</body></html>";
 
 constexpr char kResumePlainPage[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Plain</title></head>"
@@ -328,6 +338,10 @@ ResumeFixtureServer::ResumeFixtureServer()
     QFile video(QStringLiteral(":/ravel/verify/resume-fixture.webm"));
     if (video.open(QIODevice::ReadOnly))
         m_video = video.readAll();
+    // RAV-30: 640x360 (the player ignores tiny videos), 100 s, one flat colour (~40 KB).
+    QFile wake(QStringLiteral(":/ravel/verify/resume-wake.webm"));
+    if (wake.open(QIODevice::ReadOnly))
+        m_wakeVideo = wake.readAll();
 }
 
 ResumeFixtureServer::~ResumeFixtureServer()
@@ -461,6 +475,8 @@ void ResumeFixtureServer::handleClient(int fd)
         resp = httpResponse("200 OK", html, kResumeStartPage);
     } else if (path == "/resume-page") {
         resp = httpResponse("200 OK", html, kResumePage);
+    } else if (path == "/resume-wake") {
+        resp = httpResponse("200 OK", html, kResumeWakePage);
     } else if (path == "/resume-plain") {
         resp = httpResponse("200 OK", html, kResumePlainPage);
     } else if (path == "/resume-post-form") {
@@ -471,8 +487,9 @@ void ResumeFixtureServer::handleClient(int fd)
         resp = httpResponse("200 OK", html, kResumeBusyPage);
     } else if (path == "/resume-drop") {
         resp = httpResponse("200 OK", html, kResumeDropPage);
-    } else if (path == "/resume-video.webm") {
-        qsizetype const total = m_video.size();
+    } else if (path == "/resume-video.webm" || (path == "/resume-wake.webm" && !m_wakeVideo.isEmpty())) {
+        QByteArray const& video = path == "/resume-video.webm" ? m_video : m_wakeVideo;
+        qsizetype const total = video.size();
         qsizetype from = 0;
         qsizetype to = total - 1;
         bool partial = false;
@@ -489,7 +506,7 @@ void ResumeFixtureServer::handleClient(int fd)
                 partial = true;
             }
         }
-        QByteArray const body = m_video.mid(from, to - from + 1);
+        QByteArray const body = video.mid(from, to - from + 1);
         QByteArray const extra = QByteArrayLiteral("Accept-Ranges: bytes\r\n")
             + (partial ? QByteArrayLiteral("Content-Range: bytes ") + QByteArray::number(static_cast<qlonglong>(from)) + '-'
                     + QByteArray::number(static_cast<qlonglong>(to)) + '/' + QByteArray::number(static_cast<qlonglong>(total)) + "\r\n"
@@ -499,6 +516,320 @@ void ResumeFixtureServer::handleClient(int fd)
         resp = httpResponse("404 Not Found", "text/plain", "not found");
     }
     sendAll(fd, resp);
+}
+
+// ---------------------------------------------------------------------------------------------
+// RAV-30: Play and PiP wake a sleeping media tab in another Space (steps 18 and 19)
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+QString const kWakeStateJs = QStringLiteral(
+    "(() => { const v = document.getElementById('v');"
+    " return JSON.stringify({ t: v ? v.currentTime : -1, paused: v ? v.paused : null, muted: v ? v.muted : null,"
+    "  rs: v ? v.readyState : -1, dur: v ? v.duration : -1,"
+    "  pr: window.__ravelPlayResult ? window.__ravelPlayResult.state : '',"
+    "  from: window.__ravelPlayResult && typeof window.__ravelPlayResult.at === 'number' ? window.__ravelPlayResult.at : -1 }); })()");
+
+struct WakeRead {
+    bool playing { false };
+    double t { -1.0 };
+    QJsonObject state;
+};
+
+// Polls the page until its video plays; returns the first position seen playing.
+WakeRead waitUntilPlaying(TabManager* tabs, int tabId, int timeoutMs)
+{
+    WakeRead out;
+    Harness::pumpUntil([&]() {
+        RavelWebViewItem* view = tabs->webViewForTab(tabId);
+        if (!view || !view->hasLivePageView())
+            return false;
+        QJsonObject const s = Harness::evalJson(view, kWakeStateJs, 800);
+        if (s.isEmpty())
+            return false;
+        out.state = s;
+        if (s.value(QStringLiteral("paused")).toBool(true))
+            return false;
+        out.playing = true;
+        // Where Ravel's Play started it (the page reports it), so a slow poll doesn't count as a
+        // late start; falls back to the position seen.
+        double const from = s.value(QStringLiteral("pr")).toString() == QStringLiteral("playing")
+            ? s.value(QStringLiteral("from")).toDouble(-1.0)
+            : -1.0;
+        out.t = from >= 0 ? from : s.value(QStringLiteral("t")).toDouble(-1.0);
+        return true;
+    }, timeoutMs);
+    return out;
+}
+
+bool advancesWhilePlaying(RavelWebViewItem* view, double from)
+{
+    return Harness::pumpUntil([&]() {
+        QJsonObject const s = Harness::evalJson(view, kWakeStateJs, 800);
+        return !s.value(QStringLiteral("paused")).toBool(true) && s.value(QStringLiteral("t")).toDouble(-1) > from + 0.3;
+    }, 4000);
+}
+
+// Seeks the page's video to `at` and pauses it, then lets the mini player see it paused there.
+bool parkVideoAt(MediaController* media, RavelWebViewItem* view, int tabId, double at)
+{
+    view->runJavaScript(QStringLiteral("(() => { const v = document.getElementById('v'); v.pause(); v.currentTime = %1; })()").arg(at, 0, 'f', 3));
+    bool const parked = Harness::pumpUntil([&]() {
+        QJsonObject const s = Harness::evalJson(view, kWakeStateJs, 800);
+        return s.value(QStringLiteral("paused")).toBool(false) && std::abs(s.value(QStringLiteral("t")).toDouble(-1) - at) < 0.2;
+    }, 5000);
+    media->probeTabNow(tabId);
+    bool const seen = Harness::pumpUntil([&]() {
+        return media->mediaTabId() == tabId && !media->isPlaying() && std::abs(media->positionSec() - at) < 0.6;
+    }, 4000);
+    if (!(parked && seen))
+        std::cout << "NOTE: parkVideoAt(" << at << ") parked=" << parked << " seen=" << seen << " mediaTab=" << media->mediaTabId()
+                  << " playing=" << media->isPlaying() << " pos=" << media->positionSec() << " page="
+                  << QJsonDocument(Harness::evalJson(view, kWakeStateJs, 800)).toJson(QJsonDocument::Compact).toStdString() << "\n"
+                  << std::flush;
+    return parked && seen;
+}
+
+QString wakeDetail(MediaController* media, TabManager* tabs, int tabId, WakeRead const& r)
+{
+    return QStringLiteral("playing=%1 t=%2 resumeState='%3' lifecycle=%4 page=%5")
+        .arg(yesNo(r.playing))
+        .arg(r.t, 0, 'f', 2)
+        .arg(media->resumeState(), tabs->tabLifecycleState(tabId), describe(r.state));
+}
+
+}
+
+// `homeBase` and `base` are different sites, so the media tab never shares a renderer process with
+// the tab the user looks at (a shared process can't be frozen while it is on screen).
+void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycleManager* lifecycle, QString const& homeBase, QString const& base)
+{
+    auto* media = root ? root->findChild<MediaController*>(QStringLiteral("mediaController")) : nullptr;
+    auto* config = RavelConfig::instance();
+    if (!media || !config) {
+        h.step(QStringLiteral("18.media-wake-bootstrap"), false, QStringLiteral("no media controller"));
+        return;
+    }
+    bool const autoPipBefore = config->mediaAutoPip();
+    config->setMediaAutoPip(false);
+
+    QString const personal = tabs->currentWorkspaceId();
+    int const home = tabs->createTab(homeBase + QStringLiteral("/resume-plain"), true, -1, true);
+    waitForPage(tabs, home, QStringLiteral("/resume-plain"), 15000);
+    QString const testSpace = tabs->createWorkspace(QStringLiteral("Wake Test"), QStringLiteral("W"), QColor(QStringLiteral("#7AA2F7")));
+    tabs->switchWorkspace(testSpace);
+    int const tab = tabs->createTabInWorkspace(testSpace, base + QStringLiteral("/resume-wake"), true);
+    RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-wake"), 15000);
+    bool const ready = view && Harness::pumpUntil([&]() {
+        QJsonObject const s = Harness::evalJson(view, kWakeStateJs, 1000);
+        return s.value(QStringLiteral("rs")).toInt(-1) >= 1 && s.value(QStringLiteral("dur")).toDouble(0) > 90.0;
+    }, 15000);
+    // The user clicks the page once and plays the video (sticky activation, like Erik on YouTube).
+    if (ready) {
+        view->sendSyntheticClickForTesting(40, 20);
+        Harness::pumpMs(200);
+        view->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
+    }
+    WakeRead const firstPlay = ready ? waitUntilPlaying(tabs, tab, 6000) : WakeRead {};
+    media->probeTabNow(tab);
+    bool const tracked = Harness::pumpUntil([&]() { return media->mediaTabId() == tab && media->isPlaying(); }, 5000);
+    bool const parked = tracked && parkVideoAt(media, view, tab, 83.0);
+    tabs->switchWorkspace(personal);
+    tabs->activateTab(home);
+    Harness::pumpMs(150);
+    auto inPersonal = [&]() { return tabs->currentWorkspaceId() == personal && tabs->activeTabId() == home; };
+    h.step(QStringLiteral("18a.media-in-another-space"), ready && firstPlay.playing && tracked && parked && inPersonal()
+            && media->mediaTabId() == tab,
+        QStringLiteral("ready=%1 played=%2 tracked=%3 parked=%4 mediaTab=%5/%6")
+            .arg(yesNo(ready), yesNo(firstPlay.playing), yesNo(tracked), yesNo(parked))
+            .arg(media->mediaTabId())
+            .arg(tab));
+    if (!ready || !tracked || !parked) {
+        config->setMediaAutoPip(autoPipBefore);
+        return;
+    }
+
+    // ---- Frozen: Play thaws it and plays on at the saved time, in the background ----
+    bool const freezer = lifecycle->freezeAvailable();
+    if (freezer) {
+        QString const reasonBefore = lifecycle->keptAwakeReason(tab);
+        bool const canFreeze = lifecycle->canFreezeTab(tab);
+        bool const asked = lifecycle->freezeTabNow(tab);
+        bool const frozen = Harness::pumpUntil([&]() { return tabs->tabLifecycleState(tab) == QStringLiteral("frozen"); }, 4000);
+        h.step(QStringLiteral("18b.frozen-shows-asleep"), frozen && media->mediaTabId() == tab && media->resumeState() == QStringLiteral("asleep"),
+            QStringLiteral("lifecycle=%1 resumeState='%2' canFreeze=%3 asked=%4 keptAwake='%5' audible=%6 playing=%7")
+                .arg(tabs->tabLifecycleState(tab), media->resumeState(), yesNo(canFreeze), yesNo(asked), reasonBefore,
+                    yesNo(tabs->tabById(tab) && tabs->tabById(tab)->isAudible), yesNo(media->isPlaying())));
+        media->play();
+        WakeRead const r = waitUntilPlaying(tabs, tab, 6000);
+        h.step(QStringLiteral("18c.frozen-play-resumes-at-saved-time"),
+            r.playing && std::abs(r.t - 83.0) <= 1.0 && inPersonal() && tabs->tabLifecycleState(tab) != QStringLiteral("frozen"),
+            wakeDetail(media, tabs, tab, r));
+        bool const advancing = r.playing && advancesWhilePlaying(view, r.t);
+        bool const settled = Harness::pumpUntil([&]() { return media->isPlaying() && media->resumeState().isEmpty(); }, 4000);
+        h.step(QStringLiteral("18d.frozen-play-keeps-playing-in-the-player"), advancing && settled && media->keepsTabAwake(tab),
+            QStringLiteral("advancing=%1 resumeState='%2' keptAwake=%3").arg(yesNo(advancing), media->resumeState(), yesNo(media->keepsTabAwake(tab))));
+        // While it plays, the sleep sweep leaves it alone (it is long hidden and set to freeze).
+        tabs->setTabSleepLevel(tab, QStringLiteral("freeze"));
+        tabs->setTabLastActivatedMsForTesting(tab, QDateTime::currentMSecsSinceEpoch() - 30LL * 60LL * 1000LL);
+        lifecycle->runLifecycleSweepNow();
+        Harness::pumpMs(300);
+        h.step(QStringLiteral("18e.woken-and-playing-is-not-put-back-to-sleep"),
+            tabs->tabLifecycleState(tab) != QStringLiteral("frozen") && lifecycle->keptAwakeReason(tab) == QStringLiteral("playing"),
+            QStringLiteral("lifecycle=%1 reason='%2'").arg(tabs->tabLifecycleState(tab), lifecycle->keptAwakeReason(tab)));
+        media->pause();
+        bool const paused = Harness::pumpUntil([&]() {
+            return Harness::evalJson(view, kWakeStateJs, 800).value(QStringLiteral("paused")).toBool(false);
+        }, 4000);
+        // Where it paused (read now: a frozen page can't answer).
+        double const pipFrom = Harness::evalJson(view, kWakeStateJs, 800).value(QStringLiteral("t")).toDouble(-1);
+        tabs->setTabLastActivatedMsForTesting(tab, QDateTime::currentMSecsSinceEpoch() - 30LL * 60LL * 1000LL);
+        lifecycle->runLifecycleSweepNow();
+        bool const refrozen = Harness::pumpUntil([&]() { return tabs->tabLifecycleState(tab) == QStringLiteral("frozen"); }, 4000);
+        h.step(QStringLiteral("18f.paused-again-normal-rules-apply"), paused && !media->keepsTabAwake(tab) && refrozen,
+            QStringLiteral("paused=%1 lifecycle=%2").arg(yesNo(paused), tabs->tabLifecycleState(tab)));
+
+        // ---- PiP on the frozen tab: wakes it and plays inside PiP ----
+        bool const pipOpened = media->togglePip() && media->pipActive() && media->pipTabId() == tab;
+        WakeRead const pr = waitUntilPlaying(tabs, tab, 6000);
+        bool const pipPlaying = Harness::pumpUntil([&]() { return media->pipIsPlaying(); }, 4000);
+        h.step(QStringLiteral("18g.frozen-pip-wakes-and-plays-in-pip"),
+            pipOpened && pr.playing && pipPlaying && std::abs(pr.t - pipFrom) <= 1.0 && inPersonal(),
+            QStringLiteral("pip=%1 from=%2 %3").arg(yesNo(pipOpened)).arg(pipFrom, 0, 'f', 2).arg(wakeDetail(media, tabs, tab, pr)));
+        media->pipTogglePlayPause();
+        media->exitPip(false);
+        Harness::pumpMs(300);
+    } else {
+        std::cout << "NOTE: no freezer here (backend " << lifecycle->freezeBackend().toStdString()
+                  << "), so the frozen media-wake steps 18b-18g were not checked\n"
+                  << std::flush;
+    }
+
+    // ---- Unloaded with a resume point, sound on: a fresh page wants a click → Tap to resume ----
+    bool const parkedAgain = parkVideoAt(media, view, tab, 83.0);
+    lifecycle->discardTabNow(tab);
+    bool const unloaded = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+    Harness::pumpMs(100);
+    h.step(QStringLiteral("18h.unloaded-keeps-player-at-saved-time"),
+        parkedAgain && unloaded && media->mediaTabId() == tab && media->resumeState() == QStringLiteral("asleep")
+            && std::abs(media->positionSec() - 83.0) < 0.6 && !media->canSeek(),
+        QStringLiteral("unloaded=%1 mediaTab=%2 resumeState='%3' pos=%4 canSeek=%5")
+            .arg(yesNo(unloaded))
+            .arg(media->mediaTabId())
+            .arg(media->resumeState())
+            .arg(media->positionSec(), 0, 'f', 2)
+            .arg(yesNo(media->canSeek())));
+    media->play();
+    bool const reloaded = Harness::pumpUntil([&]() { return !tabs->isTabUnloaded(tab); }, 2000);
+    bool const tapState = Harness::pumpUntil([&]() { return media->resumeState() == QStringLiteral("tap-to-resume"); }, 15000);
+    view = tabs->webViewForTab(tab);
+    QJsonObject const afterRefuse = view ? Harness::evalJson(view, kWakeStateJs, 1000) : QJsonObject {};
+    h.step(QStringLiteral("18i.unloaded-sound-reloads-here-then-says-tap-to-resume"),
+        reloaded && tapState && !media->isPlaying() && inPersonal() && !media->keepsTabAwake(tab)
+            && std::abs(afterRefuse.value(QStringLiteral("t")).toDouble(-1) - 83.0) <= 1.0
+            && afterRefuse.value(QStringLiteral("pr")).toString() == QStringLiteral("refused")
+            && media->resumeHint().contains(QStringLiteral("click")),
+        QStringLiteral("reloaded=%1 resumeState='%2' hint='%3' page=%4").arg(yesNo(reloaded), media->resumeState(), media->resumeHint(), describe(afterRefuse)));
+    media->play();
+    bool const openedTab = Harness::pumpUntil([&]() { return tabs->activeTabId() == tab; }, 2000);
+    h.step(QStringLiteral("18j.tap-to-resume-play-opens-the-tab"), openedTab && tabs->currentWorkspaceId() == testSpace,
+        QStringLiteral("active=%1 space=%2").arg(tabs->activeTabId()).arg(tabs->currentWorkspaceId()));
+
+    // ---- Unloaded with a resume point, muted in the mini player: Play reloads it and plays at the saved time ----
+    // (The user is on the tab now: one click, play, mute it from the mini player, pause at 83 s, leave.)
+    view = tabs->webViewForTab(tab);
+    if (view) {
+        view->sendSyntheticClickForTesting(40, 20);
+        Harness::pumpMs(150);
+        view->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
+    }
+    WakeRead const replay = waitUntilPlaying(tabs, tab, 6000);
+    media->probeTabNow(tab);
+    Harness::pumpUntil([&]() { return media->mediaTabId() == tab && media->isPlaying(); }, 4000);
+    media->setMuted(true);
+    bool const mutedParked = replay.playing && view && parkVideoAt(media, view, tab, 83.0);
+    tabs->switchWorkspace(personal);
+    tabs->activateTab(home);
+    Harness::pumpMs(200);
+    lifecycle->discardTabNow(tab);
+    bool const unloaded2 = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+    Harness::pumpMs(100);
+    media->play();
+    WakeRead const ur = waitUntilPlaying(tabs, tab, 15000);
+    bool const urSettled = ur.playing && Harness::pumpUntil([&]() { return media->isPlaying() && media->resumeState().isEmpty(); }, 6000);
+    h.step(QStringLiteral("18k.unloaded-play-reloads-and-resumes-at-saved-time"),
+        mutedParked && unloaded2 && ur.playing && std::abs(ur.t - 83.0) <= 1.0 && urSettled && inPersonal()
+            && tabs->activeTabId() == home,
+        QStringLiteral("parked=%1 unloaded=%2 settled=%3 %4").arg(yesNo(mutedParked), yesNo(unloaded2), yesNo(urSettled), wakeDetail(media, tabs, tab, ur)));
+    // (Paused in the page below: the mini player's own Pause forgets a muted video, as before RAV-30.)
+
+    // ---- PiP on the unloaded tab: reloads it and plays inside PiP at the saved time ----
+    view = tabs->webViewForTab(tab);
+    bool const pipParked = view && parkVideoAt(media, view, tab, 83.0);
+    lifecycle->discardTabNow(tab);
+    bool const unloaded3 = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+    Harness::pumpMs(100);
+    bool const pipOpened = media->togglePip() && media->pipActive() && media->pipTabId() == tab;
+    WakeRead const upr = waitUntilPlaying(tabs, tab, 15000);
+    bool const upPlaying = upr.playing && Harness::pumpUntil([&]() { return media->pipIsPlaying() && media->pipResumeState().isEmpty(); }, 6000);
+    h.step(QStringLiteral("18l.unloaded-pip-reloads-and-plays-in-pip"),
+        pipParked && unloaded3 && pipOpened && upPlaying && std::abs(upr.t - 83.0) <= 1.0 && inPersonal(),
+        QStringLiteral("parked=%1 unloaded=%2 pip=%3 %4").arg(yesNo(pipParked), yesNo(unloaded3), yesNo(pipOpened), wakeDetail(media, tabs, tab, upr)));
+    media->pipTogglePlayPause();
+    media->exitPip(false);
+    Harness::pumpMs(300);
+
+    // ---- Closed: nothing left in the player, Play and PiP do nothing ----
+    tabs->closeTab(tab);
+    Harness::pumpMs(200);
+    media->play();
+    media->togglePip();
+    h.step(QStringLiteral("18m.closed-tab-leaves-no-dead-controls"), media->mediaTabId() != tab && !media->pipActive() && !media->keepsTabAwake(tab),
+        QStringLiteral("mediaTab=%1 pip=%2").arg(media->mediaTabId()).arg(yesNo(media->pipActive())));
+
+    // ---- A Sandboxed Space: woken only in its own private view and session ----
+    QString const sandboxed = tabs->createWorkspace(QStringLiteral("Wake Sandbox"), QStringLiteral("S"), QColor(QStringLiteral("#F7768E")));
+    config->setSpaceLoginsMode(sandboxed, QStringLiteral("sandboxed"));
+    config->flushPendingWrites();
+    Harness::pumpMs(60);
+    tabs->switchWorkspace(sandboxed);
+    int const priv = tabs->createTabInWorkspace(sandboxed, base + QStringLiteral("/resume-wake"), true);
+    RavelWebViewItem* pview = waitForPage(tabs, priv, QStringLiteral("/resume-wake"), 15000);
+    bool const privReady = pview && Harness::pumpUntil([&]() {
+        return Harness::evalJson(pview, kWakeStateJs, 1000).value(QStringLiteral("rs")).toInt(-1) >= 1;
+    }, 15000);
+    if (privReady) {
+        pview->sendSyntheticClickForTesting(40, 20);
+        Harness::pumpMs(150);
+        pview->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
+    }
+    WakeRead const pp = privReady ? waitUntilPlaying(tabs, priv, 6000) : WakeRead {};
+    media->probeTabNow(priv);
+    Harness::pumpUntil([&]() { return media->mediaTabId() == priv && media->isPlaying(); }, 4000);
+    media->setMuted(true);
+    bool const privParked = pp.playing && parkVideoAt(media, pview, priv, 61.0);
+    tabs->switchWorkspace(personal);
+    tabs->activateTab(home);
+    Harness::pumpMs(150);
+    lifecycle->discardTabNow(priv);
+    bool const privUnloaded = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(priv); }, 10000);
+    Harness::pumpMs(100);
+    media->play();
+    WakeRead const psr = waitUntilPlaying(tabs, priv, 15000);
+    RavelWebViewItem* pviewAfter = tabs->webViewForTab(priv);
+    bool const ownView = pviewAfter && pviewAfter->privateSession() && tabs->isTabInSandboxedSpace(priv)
+        && tabs->tabById(priv) && tabs->tabById(priv)->workspaceId == sandboxed;
+    h.step(QStringLiteral("18n.sandboxed-wakes-in-its-own-private-session"),
+        privReady && privParked && privUnloaded && psr.playing && std::abs(psr.t - 61.0) <= 1.0 && ownView && inPersonal(),
+        QStringLiteral("ready=%1 parked=%2 unloaded=%3 ownPrivateView=%4 %5")
+            .arg(yesNo(privReady), yesNo(privParked), yesNo(privUnloaded), yesNo(ownView), wakeDetail(media, tabs, priv, psr)));
+    media->pause();
+    tabs->closeTab(priv);
+    tabs->deleteWorkspace(sandboxed);
+    tabs->deleteWorkspace(testSpace);
+    config->setMediaAutoPip(autoPipBefore);
+    Harness::pumpMs(200);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -979,6 +1310,9 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
         int const loadRc = saveRc == 0 ? runChild(QStringLiteral("load"), {}) : -3;
         h.step(QStringLiteral("17b.restart-video-and-scroll-back-form-text-not"), loadRc == 0, QStringLiteral("load rc=%1").arg(loadRc));
     }
+
+    // ---- 18. RAV-30: Play and PiP wake a sleeping media tab in another Space ----
+    runMediaWakeChecks(h, env.root, tabs, lifecycle, baseA, baseC);
 
     if (h.failures == 0)
         std::cout << "--verify-resume: all smart resume checks passed\n" << std::flush;
