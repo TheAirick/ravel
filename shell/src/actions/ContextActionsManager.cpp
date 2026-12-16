@@ -35,8 +35,6 @@
 #include <unistd.h>
 #include <vector>
 
-extern char** environ;
-
 namespace Ravel {
 
 namespace {
@@ -270,7 +268,9 @@ bool runCommandWithStdinJson(
     ::posix_spawnattr_setflags(&spawnAttr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
 
     pid_t pid = -1;
-    int const spawnErr = ::posix_spawn(&pid, argvPtrs[0], &fileActions, &spawnAttr, argvPtrs.data(), environ);
+    // RAV-58: the host environment, without the Mesa variables Ravel set for itself.
+    HostEnvironment::Envp hostEnvp;
+    int const spawnErr = ::posix_spawn(&pid, argvPtrs[0], &fileActions, &spawnAttr, argvPtrs.data(), hostEnvp.get());
     ::posix_spawnattr_destroy(&spawnAttr);
     ::posix_spawn_file_actions_destroy(&fileActions);
     if (spawnErr != 0) {

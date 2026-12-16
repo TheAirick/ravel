@@ -1,16 +1,20 @@
 #include "actions/ContextActionParser.h"
 #include "actions/ContextActionsManager.h"
+#include "config/HostEnvironment.h"
 #include "config/RavelConfig.h"
 #include "engine/EmbeddedMetadata.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include <atomic>
@@ -29,6 +33,7 @@ using Ravel::ContextActionPayload;
 using Ravel::ContextActionsManager;
 using Ravel::EmbeddedMetadata;
 using Ravel::RavelConfig;
+namespace HostEnvironment = Ravel::HostEnvironment;
 
 namespace {
 
@@ -1173,6 +1178,227 @@ void testEmbeddedMetadataSanitizationAndTruncation()
 
 }
 
+// RAV-58: off NixOS, ravel-portable points Mesa, libglvnd and the Vulkan loader at the Mesa it ships,
+// for Ravel only (config/HostEnvironment.h). No program Ravel starts on the host may inherit those
+// variables: a host app that loaded Nix's Mesa would mix two C libraries.
+QStringList const kRavelOnlyGlVariables = {
+    QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS"),
+    QStringLiteral("__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS"),
+    QStringLiteral("LIBVA_DRIVERS_PATH"),
+    QStringLiteral("LIBGL_DRIVERS_PATH"),
+    QStringLiteral("GBM_BACKENDS_PATH"),
+    QStringLiteral("VK_DRIVER_FILES"),
+    QStringLiteral("VK_ICD_FILENAMES"),
+    QStringLiteral("VK_LOADER_LAYERS_DISABLE"),
+};
+
+QMap<QString, QString> readEnvDump(QString const& path)
+{
+    QMap<QString, QString> env;
+    for (QByteArray const& line : readRawFile(path).split('\0')) {
+        qsizetype const eq = line.indexOf('=');
+        if (eq > 0)
+            env.insert(QString::fromLocal8Bit(line.left(eq)), QString::fromLocal8Bit(line.mid(eq + 1)));
+    }
+    return env;
+}
+
+// What a host program saw: none of Ravel's own GL variables, the user's own XDG_DATA_DIRS, and no
+// RAVEL_FALLBACK_GL_DRIVER_DIR.
+void expectHostEnvironment(QString const& dumpPath, QString const& how)
+{
+    expect(waitUntil([&]() { return QFileInfo(dumpPath).size() > 0; }, 6000),
+        QStringLiteral("%1: the host program ran and wrote its environment").arg(how));
+    QMap<QString, QString> const env = readEnvDump(dumpPath);
+    for (QString const& name : kRavelOnlyGlVariables)
+        expect(!env.contains(name), QStringLiteral("%1: host program does not get %2 (was %3)").arg(how, name, env.value(name)));
+    expect(env.value(QStringLiteral("XDG_DATA_DIRS")) == QStringLiteral("/usr/share/user-own"),
+        QStringLiteral("%1: host program gets the user's own XDG_DATA_DIRS back (got %2)").arg(how, env.value(QStringLiteral("XDG_DATA_DIRS"))));
+    expect(!env.contains(QStringLiteral("RAVEL_FALLBACK_GL_DRIVER_DIR")),
+        QStringLiteral("%1: host program does not get RAVEL_FALLBACK_GL_DRIVER_DIR").arg(how));
+    expect(env.value(QStringLiteral("RAVEL_HOST_ENV_PROBE")) == QStringLiteral("kept"),
+        QStringLiteral("%1: host program still gets the rest of the environment").arg(how));
+}
+
+void testHostProgramsGetHostEnvironment()
+{
+    QTemporaryDir tmp;
+    QString const binDir = tmp.filePath(QStringLiteral("bin"));
+    QString const actionsDir = tmp.filePath(QStringLiteral("actions"));
+    QString const dumps = tmp.filePath(QStringLiteral("dumps"));
+    QDir().mkpath(binDir);
+    QDir().mkpath(actionsDir);
+    QDir().mkpath(dumps);
+    // env -0: values may contain newlines. The stdin_json stub reads its payload first.
+    expect(writeTextFile(binDir + QStringLiteral("/env-dump"), "#!/bin/sh\nenv -0 > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n", true),
+        QStringLiteral("wrote env-dump stub"));
+    expect(writeTextFile(binDir + QStringLiteral("/env-dump-stdin"), "#!/bin/sh\ncat > /dev/null\nenv -0 > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n", true),
+        QStringLiteral("wrote env-dump-stdin stub"));
+    expect(writeTextFile(binDir + QStringLiteral("/xdg-open"),
+               QByteArray("#!/bin/sh\nenv -0 > \"") + QFile::encodeName(dumps) + "/xdg-open.tmp\" && mv \"" + QFile::encodeName(dumps)
+                   + "/xdg-open.tmp\" \"" + QFile::encodeName(dumps) + "/xdg-open\"\n",
+               true),
+        QStringLiteral("wrote fake xdg-open"));
+    QString const toml = QStringLiteral(
+        "[[action]]\n"
+        "id = \"stdin-env\"\n"
+        "label = \"Stdin Env\"\n"
+        "scopes = [\"page\"]\n"
+        "command = [\"env-dump-stdin\", \"%1/stdin-json\"]\n"
+        "stdin_json = true\n"
+        "\n"
+        "[[action]]\n"
+        "id = \"detached-env\"\n"
+        "label = \"Detached Env\"\n"
+        "scopes = [\"page\"]\n"
+        "command = [\"env-dump\", \"%1/detached\"]\n"
+        "stdin_json = false\n")
+                             .arg(dumps);
+    expect(writeTextFile(actionsDir + QStringLiteral("/env.toml"), toml.toUtf8()), QStringLiteral("wrote env.toml"));
+
+    QByteArray const oldPath = qgetenv("PATH");
+    bool const hadXdgDataDirs = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
+    QByteArray const oldXdgDataDirs = qgetenv("XDG_DATA_DIRS");
+    QMap<QString, QByteArray> oldGl;
+    for (QString const& name : kRavelOnlyGlVariables) {
+        if (qEnvironmentVariableIsSet(name.toLatin1().constData()))
+            oldGl.insert(name, qgetenv(name.toLatin1().constData()));
+        qunsetenv(name.toLatin1().constData());
+    }
+    qputenv("PATH", QFile::encodeName(binDir) + ":" + oldPath);
+    qputenv("XDG_DATA_DIRS", "/usr/share/user-own");
+    qputenv("RAVEL_HOST_ENV_PROBE", "kept");
+    // What apply_gl_driver_env() does with ravel-portable's Mesa.
+    qputenv("RAVEL_FALLBACK_GL_DRIVER_DIR", "/nix/store/fake-mesa");
+    expect(HostEnvironment::takeForRavel("RAVEL_FALLBACK_GL_DRIVER_DIR") == "/nix/store/fake-mesa"
+            && !qEnvironmentVariableIsSet("RAVEL_FALLBACK_GL_DRIVER_DIR"),
+        QStringLiteral("takeForRavel reads RAVEL_FALLBACK_GL_DRIVER_DIR and removes it from Ravel's environment"));
+    for (QString const& name : kRavelOnlyGlVariables)
+        HostEnvironment::setForRavelOnly(name.toLatin1().constData(), "/nix/store/fake-mesa/" + name.toLatin1());
+    HostEnvironment::setForRavelOnly("XDG_DATA_DIRS", "/usr/share/user-own:/nix/store/fake-mesa/share");
+    expect(HostEnvironment::changed() && qgetenv("LIBGL_DRIVERS_PATH") == "/nix/store/fake-mesa/LIBGL_DRIVERS_PATH",
+        QStringLiteral("Ravel itself runs with its own GL variables"));
+
+    {
+        ContextActionsManager mgr(nullptr);
+        mgr.setActionsDirForTesting(actionsDir, false);
+        mgr.setSearchPathsForTesting({ binDir });
+        QVariantMap payload;
+        payload.insert(QStringLiteral("url"), QStringLiteral("https://example.com/"));
+        payload.insert(QStringLiteral("title"), QStringLiteral("Example"));
+        payload.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("page") }));
+
+        // 1. Send To with stdin_json = true: posix_spawn in runCommandWithStdinJson.
+        expect(mgr.executeAction(QStringLiteral("stdin-env"), payload), QStringLiteral("executeAction started stdin-env"));
+        expectHostEnvironment(dumps + QStringLiteral("/stdin-json"), QStringLiteral("stdin_json action (posix_spawn)"));
+        // 2. Send To without stdin_json: HostEnvironment::startDetached.
+        expect(!mgr.actionNeedsJsonPayload(QStringLiteral("detached-env")), QStringLiteral("detached-env is a detached (stdin_json = false) action"));
+        expect(mgr.executeAction(QStringLiteral("detached-env"), payload), QStringLiteral("executeAction started detached-env"));
+        expectHostEnvironment(dumps + QStringLiteral("/detached"), QStringLiteral("detached action (QProcess::startDetached)"));
+        // 3. Open Actions Folder: HostEnvironment::openUrl through xdg-open.
+        expect(mgr.openActionsFolder(), QStringLiteral("openActionsFolder started xdg-open"));
+        expectHostEnvironment(dumps + QStringLiteral("/xdg-open"), QStringLiteral("openActionsFolder (xdg-open)"));
+    }
+    // 4. HostEnvironment::startDetached itself, as FallbackLauncher and the rules editor use it.
+    expect(HostEnvironment::startDetached(binDir + QStringLiteral("/env-dump"), { dumps + QStringLiteral("/start-detached") }),
+        QStringLiteral("HostEnvironment::startDetached started env-dump"));
+    expectHostEnvironment(dumps + QStringLiteral("/start-detached"), QStringLiteral("HostEnvironment::startDetached"));
+
+    HostEnvironment::resetForTesting();
+    expect(!HostEnvironment::changed() && !qEnvironmentVariableIsSet("LIBGL_DRIVERS_PATH"),
+        QStringLiteral("resetForTesting puts this process's variables back"));
+    qputenv("PATH", oldPath);
+    if (hadXdgDataDirs)
+        qputenv("XDG_DATA_DIRS", oldXdgDataDirs);
+    else
+        qunsetenv("XDG_DATA_DIRS");
+    qunsetenv("RAVEL_HOST_ENV_PROBE");
+    for (auto it = oldGl.cbegin(); it != oldGl.cend(); ++it)
+        qputenv(it.key().toLatin1().constData(), it.value());
+}
+
+// RAV-58: every way shell/src starts a host program must go through config/HostEnvironment.h, so a new
+// launcher can't quietly pass Ravel's own GL variables on. This lists every process launch in the
+// source; a new one fails here until it uses HostEnvironment (or is a test gate starting ravel-shell
+// or hyprctl, and is added below with its reason).
+void testEverySpawnPathUsesHostEnvironment()
+{
+#if defined(RAVEL_SHELL_SOURCE_DIR)
+    QString const root = QStringLiteral(RAVEL_SHELL_SOURCE_DIR);
+    struct Rule {
+        QString what;
+        QRegularExpression pattern;
+        // file (relative to shell/) -> how many such lines it may have, and why
+        QMap<QString, int> allowed;
+    };
+    QList<Rule> const rules = {
+        { QStringLiteral("posix_spawn without HostEnvironment::Envp"),
+            QRegularExpression(QStringLiteral(R"(\bposix_spawnp?\s*\((?!.*hostEnvp\.get\(\)))")), {} },
+        { QStringLiteral("posix_spawn with HostEnvironment::Envp"),
+            QRegularExpression(QStringLiteral(R"(\bposix_spawnp?\s*\(.*hostEnvp\.get\(\))")),
+            { { QStringLiteral("src/actions/ContextActionsManager.cpp"), 1 }, { QStringLiteral("src/credentials/CredentialBackends.cpp"), 1 } } },
+        { QStringLiteral("exec*/system/popen"),
+            QRegularExpression(QStringLiteral(R"((\bexecv[pe]?\s*\(|\bexecl[pe]?\s*\(|(?<![\w.>])(std)?::system\s*\(|(?<![\w.:>])system\s*\(|\bpopen\s*\())")), {} },
+        { QStringLiteral("the raw environ"), QRegularExpression(QStringLiteral(R"(\benviron\b)")),
+            { { QStringLiteral("src/config/HostEnvironment.h"), 2 } } },
+        { QStringLiteral("QProcess::startDetached (static)"),
+            QRegularExpression(QStringLiteral(R"(QProcess::startDetached\s*\()")),
+            { { QStringLiteral("src/config/HostEnvironment.h"), 1 } } },
+        { QStringLiteral("QDesktopServices::openUrl / Qt.openUrlExternally"),
+            QRegularExpression(QStringLiteral(R"((QDesktopServices::openUrl|openUrlExternally)\s*\()")),
+            { { QStringLiteral("src/config/HostEnvironment.h"), 1 } } },
+        { QStringLiteral("a QProcess object"), QRegularExpression(QStringLiteral(R"(^\s*QProcess\s+\w+\s*[;({])")),
+            {
+                { QStringLiteral("src/config/HostEnvironment.h"), 1 }, // startDetached() with forHostPrograms()
+                { QStringLiteral("src/config/UpdateWatcher.cpp"), 1 }, // restart: HostEnvironment::restore()
+                { QStringLiteral("src/main.cpp"), 5 }, // --verify-* gates: hyprctl (2), ravel-shell, the ravel CLI, true
+                { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
+                { QStringLiteral("src/motion/MotionHarness.cpp"), 1 }, // motion harness: a test helper
+            } },
+        { QStringLiteral("fork()"), QRegularExpression(QStringLiteral(R"(\bfork\s*\(\s*\))")),
+            { { QStringLiteral("src/main.cpp"), 2 } } }, // --verify-lifecycle: fake helpers, no exec
+    };
+    QMap<QString, QMap<QString, int>> found;
+    QMap<QString, QStringList> where;
+    int scanned = 0;
+    for (QString const& sub : { QStringLiteral("src"), QStringLiteral("qml") }) {
+        QDirIterator it(root + QLatin1Char('/') + sub, { QStringLiteral("*.cpp"), QStringLiteral("*.h"), QStringLiteral("*.qml"), QStringLiteral("*.js") },
+            QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            QString const path = it.next();
+            QString const rel = QDir(root).relativeFilePath(path);
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            ++scanned;
+            int lineNo = 0;
+            for (QByteArray const& raw : f.readAll().split('\n')) {
+                ++lineNo;
+                QString const line = QString::fromUtf8(raw);
+                if (line.trimmed().startsWith(QStringLiteral("//")) || line.trimmed().startsWith(QStringLiteral("*")))
+                    continue;
+                for (Rule const& r : rules) {
+                    if (r.pattern.match(line).hasMatch()) {
+                        found[r.what][rel] += 1;
+                        where[r.what].append(QStringLiteral("%1:%2").arg(rel).arg(lineNo));
+                    }
+                }
+            }
+        }
+    }
+    expect(scanned > 50, QStringLiteral("spawn scan read shell/src and shell/qml (%1 files)").arg(scanned));
+    for (Rule const& r : rules) {
+        QMap<QString, int> const& got = found.value(r.what);
+        expect(got == r.allowed,
+            QStringLiteral("every process launch goes through config/HostEnvironment.h: %1 found at %2 (allowed: %3)")
+                .arg(r.what, where.value(r.what).join(QStringLiteral(", ")),
+                    r.allowed.isEmpty() ? QStringLiteral("none") : QStringList(r.allowed.keys()).join(QStringLiteral(", "))));
+    }
+#else
+    expect(false, QStringLiteral("RAVEL_SHELL_SOURCE_DIR is not defined for ravel-actions-tests"));
+#endif
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1192,6 +1418,8 @@ int main(int argc, char** argv)
     testArgvNonShellInjectionAndStdinJsonDelivery();
     testUnixSocketPayloadDelivery();
     testEmbeddedMetadataSanitizationAndTruncation();
+    testHostProgramsGetHostEnvironment();
+    testEverySpawnPathUsesHostEnvironment();
 
     if (g_failures > 0) {
         std::cerr << "ravel-actions-tests: FAILED (" << g_failures << " failure(s))\n";

@@ -1873,6 +1873,11 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
 
+# RAV-58: testEverySpawnPathUsesHostEnvironment scans shell/src and shell/qml.
+target_compile_definitions(ravel-actions-tests PRIVATE
+    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+
 add_test(NAME ravel-actions-tests COMMAND ravel-actions-tests)
 
 add_executable(ravel-credentials-tests
