@@ -256,10 +256,19 @@ QString SystemThemeBridge::kdeGlobalsPath()
     return QDir(base).filePath(QStringLiteral("kdeglobals"));
 }
 
-std::optional<bool> SystemThemeBridge::combineAnimationSources(std::optional<bool> gnome, std::optional<bool> kdePortal, std::optional<bool> kdeFile)
+bool SystemThemeBridge::isKdeDesktop()
+{
+    QString const desktops = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
+    return desktops.split(QLatin1Char(':'), Qt::SkipEmptyParts).contains(QStringLiteral("KDE"), Qt::CaseInsensitive);
+}
+
+std::optional<bool> SystemThemeBridge::combineAnimationSources(std::optional<bool> gnome, std::optional<bool> kdePortal,
+    std::optional<bool> kdeFile, bool kdeDesktop)
 {
     // The KDE portal and kdeglobals describe the same setting; the portal wins when it answers.
-    std::optional<bool> const kde = kdePortal.has_value() ? kdePortal : kdeFile;
+    // The file alone counts only on KDE, or when no portal answers at all.
+    bool const useFile = kdeDesktop || !gnome.has_value();
+    std::optional<bool> const kde = kdePortal.has_value() ? kdePortal : (useFile ? kdeFile : std::nullopt);
     if ((gnome.has_value() && !*gnome) || (kde.has_value() && !*kde))
         return false;
     if (gnome.has_value() || kde.has_value())
@@ -276,6 +285,8 @@ void SystemThemeBridge::bindAndStart(RavelConfig* config)
             connect(hints, &QStyleHints::colorSchemeChanged, this, &SystemThemeBridge::onQtColorSchemeChanged, Qt::UniqueConnection);
         }
         connect(&m_kdeWatcher, &QFileSystemWatcher::fileChanged, this, &SystemThemeBridge::onKdeGlobalsChanged);
+        if (m_config)
+            connect(m_config, &RavelConfig::configChanged, this, &SystemThemeBridge::onConfigChanged, Qt::UniqueConnection);
         subscribePortalSignals();
     }
     refreshFromSystem();
@@ -286,9 +297,43 @@ void SystemThemeBridge::refreshFromSystem()
     if (!m_hasTestOverride) {
         m_qtDarkMode = colorSchemeFromQtStyleHints();
         queryPortalOnce();
-        m_kdeFileAnimations = readKdeGlobalsAnimations(kdeGlobalsPath());
-        watchKdeGlobals();
+        // The two animation keys cost blocking portal calls at startup: only read them while
+        // motion.mode follows the desktop (onConfigChanged picks them up when it switches).
+        m_animationsQueried = false;
+        if (followsDesktopMotion())
+            queryAnimationSettings();
     }
+    recomputeAndPush();
+}
+
+bool SystemThemeBridge::followsDesktopMotion() const
+{
+    return m_config && m_config->motionMode() == QStringLiteral("system");
+}
+
+void SystemThemeBridge::queryAnimationSettings()
+{
+    m_animationsQueried = true;
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        QVariant animVal;
+        if (read_portal_setting(bus, QString::fromLatin1(kGnomeInterfaceNamespace), QString::fromLatin1(kEnableAnimationsKey), animVal))
+            m_portalGnomeAnimations = parseEnableAnimationsVariant(animVal);
+        QVariant factorVal;
+        if (read_portal_setting(bus, QString::fromLatin1(kKdeGlobalsNamespace), QString::fromLatin1(kAnimationFactorKey), factorVal))
+            m_portalKdeAnimations = parseKdeAnimationFactor(factorVal);
+    }
+#endif
+    m_kdeFileAnimations = readKdeGlobalsAnimations(kdeGlobalsPath());
+    watchKdeGlobals();
+}
+
+void SystemThemeBridge::onConfigChanged()
+{
+    if (m_hasTestOverride || m_animationsQueried || !followsDesktopMotion())
+        return;
+    queryAnimationSettings();
     recomputeAndPush();
 }
 
@@ -355,13 +400,6 @@ void SystemThemeBridge::queryPortalOnce()
         accentVal);
     if (gotAccent)
         m_portalAccent = parsePortalAccentVariant(accentVal);
-
-    QVariant animVal;
-    if (read_portal_setting(bus, QString::fromLatin1(kGnomeInterfaceNamespace), QString::fromLatin1(kEnableAnimationsKey), animVal))
-        m_portalGnomeAnimations = parseEnableAnimationsVariant(animVal);
-    QVariant factorVal;
-    if (read_portal_setting(bus, QString::fromLatin1(kKdeGlobalsNamespace), QString::fromLatin1(kAnimationFactorKey), factorVal))
-        m_portalKdeAnimations = parseKdeAnimationFactor(factorVal);
 
     m_portalConnected = gotScheme || gotAccent;
 #else
@@ -435,7 +473,7 @@ void SystemThemeBridge::recomputeAndPush()
     bool const changed = (m_effectiveDarkMode != nextDark) || (m_effectiveAccent != nextAccent);
     m_effectiveDarkMode = nextDark;
     m_effectiveAccent = nextAccent;
-    m_effectiveAnimations = combineAnimationSources(m_portalGnomeAnimations, m_portalKdeAnimations, m_kdeFileAnimations);
+    m_effectiveAnimations = combineAnimationSources(m_portalGnomeAnimations, m_portalKdeAnimations, m_kdeFileAnimations, isKdeDesktop());
 
     if (m_config) {
         m_config->setOsThemeState(m_effectiveDarkMode, m_effectiveAccent);

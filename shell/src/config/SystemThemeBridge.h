@@ -48,7 +48,11 @@ public:
     static std::optional<bool> readKdeGlobalsAnimations(QString const& path);
     static QString kdeGlobalsPath();
     // Combines the sources: any source saying "off" wins; unknown everywhere -> std::nullopt.
-    static std::optional<bool> combineAnimationSources(std::optional<bool> gnome, std::optional<bool> kdePortal, std::optional<bool> kdeFile);
+    // kdeglobals only counts on a KDE desktop or when neither portal answers, so a stale file left
+    // on a GNOME/Hyprland machine can't override what the running desktop says.
+    static std::optional<bool> combineAnimationSources(std::optional<bool> gnome, std::optional<bool> kdePortal,
+        std::optional<bool> kdeFile, bool kdeDesktop = false);
+    static bool isKdeDesktop();
 
     // Binds to target RavelConfig, performs an initial non-blocking portal/styleHints read,
     // and subscribes to live SettingChanged / colorSchemeChanged updates.
@@ -73,12 +77,15 @@ private slots:
 #endif
     void onQtColorSchemeChanged();
     void onKdeGlobalsChanged();
+    void onConfigChanged();
 
 private:
     void queryPortalOnce();
     void subscribePortalSignals();
     void recomputeAndPush();
     void watchKdeGlobals();
+    bool followsDesktopMotion() const;
+    void queryAnimationSettings();
 
     QPointer<RavelConfig> m_config;
     bool m_started { false };
@@ -96,6 +103,7 @@ private:
     std::optional<bool> m_portalKdeAnimations;
     std::optional<bool> m_kdeFileAnimations;
     std::optional<bool> m_effectiveAnimations;
+    bool m_animationsQueried { false };
     QFileSystemWatcher m_kdeWatcher;
 };
 

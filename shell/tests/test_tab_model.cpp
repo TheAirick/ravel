@@ -3674,7 +3674,7 @@ auto_redirect = false
         QString const kdePath = kdeDir.filePath(QStringLiteral("kdeglobals"));
         auto writeKde = [&](QByteArray const& body) {
             QFile f(kdePath);
-            f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            check(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "RAV-53: kdeglobals fixture writable");
             f.write(body);
         };
         writeKde("[General]\nAnimationDurationFactor=1\n\n[KDE]\nLookAndFeelPackage=org.kde.breeze\nAnimationDurationFactor=0\n");
@@ -3689,12 +3689,16 @@ auto_redirect = false
             "RAV-53: no factor or no file means unknown");
     }
     using OB = std::optional<bool>;
-    check(Ravel::SystemThemeBridge::combineAnimationSources(OB(true), std::nullopt, OB(false)) == OB(false)
+    check(Ravel::SystemThemeBridge::combineAnimationSources(OB(true), std::nullopt, OB(false), /*kdeDesktop=*/true) == OB(false)
             && Ravel::SystemThemeBridge::combineAnimationSources(OB(false), std::nullopt, std::nullopt) == OB(false)
-            && Ravel::SystemThemeBridge::combineAnimationSources(OB(true), OB(true), OB(false)) == OB(true)
+            && Ravel::SystemThemeBridge::combineAnimationSources(OB(true), OB(false), std::nullopt) == OB(false)
+            && Ravel::SystemThemeBridge::combineAnimationSources(OB(true), OB(true), OB(false), true) == OB(true)
             && Ravel::SystemThemeBridge::combineAnimationSources(std::nullopt, std::nullopt, OB(true)) == OB(true)
+            && Ravel::SystemThemeBridge::combineAnimationSources(std::nullopt, std::nullopt, OB(false)) == OB(false)
             && !Ravel::SystemThemeBridge::combineAnimationSources(std::nullopt, std::nullopt, std::nullopt).has_value(),
         "RAV-53: any source turning animations off wins; the KDE portal beats kdeglobals; nothing known is unknown");
+    check(Ravel::SystemThemeBridge::combineAnimationSources(OB(true), std::nullopt, OB(false), /*kdeDesktop=*/false) == OB(true),
+        "RAV-53: a stale kdeglobals on a non-KDE desktop can't override GNOME's answer");
 
     // 4. FallbackLauncher domain matching, strict URL allowlist, anti-recursion, and fake stub launch!
     check(Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("netflix.com"), QStringLiteral("netflix.com"))
