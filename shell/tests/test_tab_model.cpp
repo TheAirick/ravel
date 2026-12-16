@@ -1954,6 +1954,19 @@ void test_session_persistence_and_lazy_restore()
                 && welcome->workspaceId == next.activeWorkspaceId()
                 && !QFileInfo::exists(path + QStringLiteral(".bak")),
             "Session restore with zero saved tabs keeps Spaces, folders and the archive, then opens the welcome tab (RAV-56)");
+
+        // Opening a link at startup (deferAllTabs): the link tab is the only tab, no blank
+        // welcome tab next to it (as Main.qml does for `ravel-shell <url>`).
+        Ravel::TabManager withLink;
+        withLink.setAutoSaveEnabled(false);
+        withLink.setSessionPathForTesting(path);
+        bool const loadedForLink = withLink.loadSession(/*deferAllTabs=*/true);
+        bool const noTabsYet = withLink.rowCount() == 0;
+        int const linkTab = withLink.createTab(QStringLiteral("https://link.example/"), true);
+        check(loadedForLink && noTabsYet && withLink.workspaceById(work) != nullptr && withLink.groupById(folder) != nullptr
+                && withLink.rowCount() == 1 && withLink.activeTabId() == linkTab
+                && withLink.tabById(linkTab)->url == QStringLiteral("https://link.example/"),
+            "Session restore with zero saved tabs plus a startup link opens only the link tab (RAV-56)");
     }
 }
 

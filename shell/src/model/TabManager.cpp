@@ -9253,8 +9253,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_restoringSession = false;
     if (m_tabs.isEmpty()) {
         // Zero saved tabs: keep the restored structure and open the welcome tab, exactly as
-        // closing the last tab does.
-        createTab(QString(), true);
+        // closing the last tab does. With deferAllTabs the caller opens a link (or Peek) itself,
+        // so a welcome tab would only sit next to it.
+        if (!deferAllTabs)
+            createTab(QString(), true);
     } else if (healedAutomationIcon) {
         scheduleSessionSave();
     }
