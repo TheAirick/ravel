@@ -1095,6 +1095,17 @@ add a test).
 - **Unload tab** on a page that came from a form opens a small submenu instead of unloading at once:
   "This page came from a form. Coming back reloads it without sending the form again." with
   **Unload anyway**. Other pages unload straight away, as before.
+- After review: the "Sleep … now" buttons (folder, Today, Pinned, Essentials, Performance and the
+  palette) skip a tab whose unload would lose something (a form result, chosen files, a permission
+  prompt, unsaved text), and their "N tabs" counts leave it out; the tab's own menu still offers
+  **Unload anyway**. With the kill switch off, "Sleep Hidden Tabs Now" does nothing.
+- After review: choosing the already-checked **Use default** for Pinned or Essentials, or
+  Today, is a no-op. If the config still holds the old `exempt_pinned` or `discard_after` keys, they
+  are migrated with their meaning kept, so pinned tabs stay at Freeze.
+- After review: every Performance page and hover card asks the memory sampler for its own viewer
+  name, so closing one Settings window (or Peek) doesn't stop the sampling another one still shows.
+- Known gap, not from this step: the popover menus (`PopoverCard`) have no arrow-key navigation
+  yet; that was already the case on `main`.
 
 ### Step 5: the rules file and Settings → Rules
 
