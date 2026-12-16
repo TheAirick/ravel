@@ -840,6 +840,8 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
 {
     if (tabId < 0)
         return;
+    if (m_debugPoll)
+        std::cerr << "ravel-shell: media audible tab=" << tabId << " audible=" << (audible ? 1 : 0) << '\n';
 
     if (audible) {
         auto& st = m_tabStates[tabId];
