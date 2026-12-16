@@ -9,7 +9,8 @@
 #
 # Usage:
 #   scripts/matrix/bake-images.sh [arch] [nixos]      default: both
-#   scripts/matrix/bake-images.sh --delete            delete the baked images
+#   scripts/matrix/bake-images.sh --delete [NAME...]  delete the baked images (default arch and nixos;
+#                                                     NAME is the family ravel-matrix-NAME)
 #   scripts/matrix/bake-images.sh --list              show them
 set -uo pipefail
 
@@ -20,7 +21,7 @@ WANT=()
 MODE=bake
 while [ $# -gt 0 ]; do
   case "$1" in
-    arch|nixos) WANT+=("$1"); shift ;;
+    [a-z]*) WANT+=("$1"); shift ;;
     --delete) MODE=delete; shift ;;
     --list) MODE=list; shift ;;
     -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
@@ -28,6 +29,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#WANT[@]} -gt 0 ] || WANT=(arch nixos)
+if [ "$MODE" = bake ]; then
+  for w in "${WANT[@]}"; do
+    case "$w" in arch|nixos) ;; *) echo "bake: can only bake arch or nixos, not $w" >&2; return 2 ;; esac
+  done
+fi
 
 # shellcheck source=scripts/lib/cloud-vm.sh
 . "$ROOT/scripts/lib/cloud-vm.sh"
@@ -38,12 +44,19 @@ cloud_vm_config
 MATRIX_PROJECT=${RAVEL_MATRIX_PROJECT:-$CLOUD_PROJECT}
 
 if [ "$MODE" = list ] || [ "$MODE" = delete ]; then
-  local name
-  while read -r name; do
+  local name family created rc=0
+  # The list is tab-separated: name, family, creation date.
+  while IFS=$'\t' read -r name family created; do
     [ -n "$name" ] || continue
-    if [ "$MODE" = delete ]; then echo "bake: deleting image $name" >&2; gce compute images delete "$name" >/dev/null; else echo "$name"; fi
+    if [ "$MODE" = delete ]; then
+      [[ " ${WANT[*]} " == *" ${family#ravel-matrix-} "* ]] || continue
+      echo "bake: deleting image $name" >&2
+      gce compute images delete "$name" >/dev/null || { echo "bake: could not delete image $name" >&2; rc=1; }
+    else
+      printf '%s\t%s\t%s\n' "$name" "$family" "$created"
+    fi
   done < <(gce compute images list --no-standard-images --filter="labels.ravel-matrix-image=1" --format='value(name,family,creationTimestamp.date("%Y-%m-%d"))')
-  return 0
+  return $rc
 fi
 
 mkdir -p "$HOME/.cache/ravel"
@@ -62,10 +75,9 @@ cleanup() {
   gce_sweep_run
   local d
   for d in "${DISKS[@]}"; do gce compute disks delete "$d" --zone="$ZONE" >/dev/null 2>&1; done
-  gce_sweep_all
   local left; left=$(gce_leftovers)
-  if [ -n "$left" ]; then echo "bake: LEAK: still labelled ravel-matrix=1:" >&2; printf '%s\n' "$left" >&2; rc=1
-  else echo "bake: leftovers check: nothing labelled ravel-matrix=1 remains" >&2; fi
+  if [ -n "$left" ]; then echo "bake: LEAK: still there after cleanup:" >&2; printf '%s\n' "$left" >&2; rc=4
+  else echo "bake: leftovers check: nothing of $RUN_ID remains" >&2; gce_leftovers_note; fi
   [ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null
   rm -rf "$MATRIX_TMP"
   cloud_vm_release

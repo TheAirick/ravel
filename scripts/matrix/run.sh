@@ -5,14 +5,15 @@
 # Usage:
 #   scripts/matrix/run.sh [--rows all|ID,ID] [--parallel N] [--out DIR] [--max-usd N]
 #   scripts/matrix/run.sh --estimate [--rows ...]     print the cost estimate only
-#   scripts/matrix/run.sh --clean                     delete anything left labelled ravel-matrix=1
+#   scripts/matrix/run.sh --clean                     delete every matrix VM and disk (any run, any machine)
 #   scripts/matrix/run.sh --list                      list the rows
 # Options:
 #   --rows LIST       rows to run (default all); --row ID is the same for one row
 #   --parallel N      VMs at a time, 1-3 (default 2)
 #   --out DIR         run directory (default ~/.cache/ravel/matrix-runs/<run id>); a later run may add
 #                     rows to an existing one (its report then covers all rows there)
-#   --max-usd N       refuse to start if the estimate is above N dollars (default 25)
+#   --max-usd N       refuse to start if the worst case (every VM running its full 2 h) is above N
+#                     dollars (default 25)
 #   --desktops-only   leave out the offscreen pass (C++ tests and --verify-* gates); for debugging
 #   --no-gl-shim      don't link /run/opengl-driver on non-NixOS distros (desktop checks run as shipped)
 #   --repeat-flaky N  also run the checks that used to be flaky N times each (lifecycle and presentation
@@ -32,6 +33,9 @@
 #   5. The VM is deleted. On exit, Ctrl-C or TERM every VM of the run is deleted, then anything still
 #      labelled ravel-matrix=1, and the leftovers check is printed (it must be empty).
 # The combined table is written to <run dir>/report.md; per-row logs are in <run dir>/rows/<row>/.
+# Exit status: 0 when every row passed or was skipped; 1 when a row FAILed, CRASHed or hit an ERROR;
+# 2 bad arguments; 3 over --max-usd; 4 a VM or disk of the run is still there after cleanup (LEAK).
+# A run started in the background by a script ignores SIGINT: stop it with TERM (kill <pid>).
 set -uo pipefail
 
 main() {
@@ -81,7 +85,8 @@ case "$MODE" in
   estimate) "${MPY[@]}" estimate "$MATRIX" --select "$SEL"; return 0 ;;
 esac
 
-# One matrix run (or image bake) at a time, so the final sweep never deletes another run's VMs.
+# One matrix run (or image bake) at a time on this machine. Cleanup only ever deletes its own run's VMs
+# (by the ravel-matrix-run label); only --clean deletes every matrix VM, whoever started it.
 mkdir -p "$HOME/.cache/ravel"
 exec 8>"$HOME/.cache/ravel/matrix.lock"
 flock -n 8 || { echo "matrix: another matrix run or bake holds ~/.cache/ravel/matrix.lock" >&2; return 75; }
@@ -104,17 +109,23 @@ cleanup() {
     [ -z "${p:-}" ] && break
     sleep 1
   done
+  local left scope=all
   if [ "$MODE" = run ]; then
+    # Only this run's VMs: another run (maybe from another machine) may be going on at the same time.
     echo "matrix: cleaning up run $RUN_ID" >&2
     gce_sweep_run
+    scope=run
+  else
+    gce_sweep_all
   fi
-  gce_sweep_all
-  local left
-  left=$(gce_leftovers)
+  left=$( [ "$scope" = all ] && gce_leftovers all || gce_leftovers)
   if [ -n "$left" ]; then
-    echo "matrix: LEAK: still labelled ravel-matrix=1 after cleanup:" >&2
+    echo "matrix: LEAK: still there after cleanup:" >&2
     printf '%s\n' "$left" >&2
-    rc=1
+    rc=4
+  elif [ "$scope" = run ]; then
+    echo "matrix: leftovers check: nothing of run $RUN_ID remains" >&2
+    gce_leftovers_note
   else
     echo "matrix: leftovers check: nothing labelled ravel-matrix=1 remains" >&2
   fi
@@ -141,8 +152,10 @@ mkdir -p "$OUT/rows"
 echo "matrix: run $RUN_ID, results in $OUT" >&2
 "${MPY[@]}" estimate "$MATRIX" --select "$SEL" | tee "$OUT/estimate.txt" >&2
 EST=$(sed -n 's/^ESTIMATE_USD=//p' "$OUT/estimate.txt")
-if awk -v e="$EST" -v m="$MAX_USD" 'BEGIN { exit !(e > m) }'; then
-  echo "matrix: the estimate (\$$EST) is above \$$MAX_USD; not starting (see --max-usd)" >&2
+CAP=$(sed -n 's/^CAP_USD=//p' "$OUT/estimate.txt")
+# --max-usd is checked against the worst case (every VM alive until its 2 h limit), not the estimate.
+if awk -v e="$CAP" -v m="$MAX_USD" 'BEGIN { exit !(e > m) }'; then
+  echo "matrix: the worst case (\$$CAP; estimate \$$EST) is above \$$MAX_USD; not starting (see --max-usd)" >&2
   return 3
 fi
 
@@ -188,7 +201,15 @@ BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
 # The tests build names its fixture sources only in UTF-16 strings (QStringLiteral), so they are not in
 # its Nix closure (a packaging bug the matrix reports per row as "ravel-tests closure has its
 # fixtures"). Ship them anyway, so the C++ tests measure the machine, not the missing files.
-FIXTURES=$("${BSSH[@]}" "python3 - $TESTS" < "$HERE/lib/utf16-store-refs.py" 2>/dev/null | tr '\n' ' ')
+# If the scan itself fails, rows record the check as SKIP (never PASS) and the C++ results say so.
+FIXTURES_SCAN=ok
+# RAVEL_MATRIX_FAULT=scan (for testing the matrix itself) makes the scan fail.
+scan_target=$TESTS
+[ "${RAVEL_MATRIX_FAULT:-}" = scan ] && scan_target=/nonexistent-ravel-tests
+if ! FIXTURES=$("${BSSH[@]}" "python3 - $scan_target" < "$HERE/lib/utf16-store-refs.py" 2> "$OUT/fixtures-scan.log" | tr '\n' ' '); then
+  FIXTURES_SCAN=failed FIXTURES=""
+  echo "matrix: could not scan the tests build for UTF-16-only store paths ($OUT/fixtures-scan.log)" >&2
+fi
 [ -n "$FIXTURES" ] && echo "matrix: shipping test fixtures missing from the ravel-tests closure: $FIXTURES" >&2
 {
   echo "RUN_ID=$RUN_ID"
@@ -199,6 +220,7 @@ FIXTURES=$("${BSSH[@]}" "python3 - $TESTS" < "$HERE/lib/utf16-store-refs.py" 2>/
   echo "NO_GL_SHIM=$NO_GL_SHIM"
   echo "REPEAT_FLAKY=$REPEAT_FLAKY"
   echo "FIXTURES_NOT_IN_CLOSURE=$FIXTURES"
+  echo "FIXTURES_SCAN=$FIXTURES_SCAN"
   echo "STARTED=$(date -u +%Y-%m-%dT%H:%MZ)"
   echo "ESTIMATE_USD=$EST"
 } > "$OUT/run.env"
@@ -229,11 +251,27 @@ ROW_PIDS=()
 set +m
 
 echo "FINISHED=$(date -u +%Y-%m-%dT%H:%MZ)" >> "$OUT/run.env"
-"${MPY[@]}" report "$OUT" --out "$OUT/report.md" > /dev/null
-total=$(awk -F= '$1 == "USD" { s += $2 } END { printf "%.2f", s }' "$OUT"/rows/*/meta.env 2>/dev/null)
+# This invocation's rows only (an --out dir may hold rows of earlier invocations too).
+local metas=() bad=0 st
+for rid in "${ROWS[@]}"; do
+  metas+=("$OUT/rows/$rid/meta.env")
+  st=$(sed -n 's/^STATUS=//p' "$OUT/rows/$rid/meta.env" 2>/dev/null | tail -n1)
+  case "$st" in
+    error|preempted) bad=1 ;;
+    ran)
+      grep -q '^ROW_RC=0$' "$OUT/rows/$rid/meta.env" || bad=1
+      grep -q -P '\t(FAIL|CRASH|ERROR)' "$OUT/rows/$rid"/results-*.tsv 2>/dev/null && bad=1 ;;
+  esac
+done
+total=$(awk -F= '$1 == "USD" { s += $2 } END { printf "%.3f", s }' "${metas[@]}" 2>/dev/null)
 echo "ACTUAL_USD=$total" >> "$OUT/run.env"
-echo "matrix: report $OUT/report.md; VM cost \$$total (estimate \$$EST)" >&2
-return 0
+# One line per invocation, so a run directory filled by several invocations keeps all of them.
+echo "$RUN_ID  $SHA$DIRTY  rows=$SEL  estimate=\$$EST  actual=\$$total  $(sed -n 's/^STARTED=//p' "$OUT/run.env")" >> "$OUT/invocations.log"
+"${MPY[@]}" report "$OUT" --out "$OUT/report.md" > /dev/null
+echo "matrix: report $OUT/report.md; VM cost of this run \$$total (estimate \$$EST)" >&2
+# Exit 1 when any row of this run FAILed, CRASHed or hit an ERROR (SKIPs alone still exit 0).
+[ "$bad" = 0 ] || echo "matrix: some rows did not pass (see the report)" >&2
+return $bad
 }
 
 # create_error LOG: the short reason a create failed ("ZONE_RESOURCE_POOL_EXHAUSTED", a message, ...).
@@ -261,7 +299,7 @@ run_row() {
   meta ROW_ID "$ROW_ID"; meta ROW_TITLE "$ROW_TITLE"; meta ORDER "$order"; meta MACHINE "$MACHINE"
   meta GPU "$GPU"; meta DISTRO "$DISTRO"; meta DESKTOPS "$DESKTOPS"; meta RENDER_NODE "$RENDER_NODE"
   local hourly
-  hourly=$(awk -v h="$USD_PER_HOUR" -v d="$DISK_GB" 'BEGIN { printf "%.4f", h + d * 0.10 / 730 }')
+  hourly=$(awk -v h="$USD_PER_HOUR" -v d="$DISK_GB" 'BEGIN { printf "%.4f", h + d * 0.10 / 730 + 0.0025 }') # VM + disk + IPv4
   if [ -n "$ROW_SKIP" ]; then
     meta STATUS skip; meta REASON "$ROW_SKIP"; meta USD 0
     say "SKIP: $ROW_SKIP"
@@ -378,7 +416,7 @@ run_row() {
   meta SHIP_SECONDS $((SECONDS - s))
 
   say "running the tests"
-  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS FIXTURES_NOT_IN_CLOSURE='$FIXTURES' DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN REPEAT_FLAKY=$REPEAT_FLAKY setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
+  "${VS[@]}" "cd ravel-matrix && rm -f row.rc && : > row.log && { RAVEL=$RAVEL TESTS=$TESTS GL_DRIVERS=$GL_DRIVERS FIXTURES_NOT_IN_CLOSURE='$FIXTURES' FIXTURES_SCAN=$FIXTURES_SCAN DESKTOPS='$DESKTOPS' ROW_ID=$rid SKIP_OFFSCREEN=$SKIP_OFFSCREEN REPEAT_FLAKY=$REPEAT_FLAKY setsid bash -c 'bash row.sh > row.log 2>&1; echo \$? > row.rc' < /dev/null > /dev/null 2>&1 & }" \
     || { meta STATUS error; meta REASON "could not start the tests"; return 0; }
   local shown=0 rcv="" misses=0 chunk body
   while [ -z "$rcv" ]; do
@@ -406,9 +444,10 @@ run_row() {
       fi
     fi
   done
-  "${VS[@]}" "cd ravel-matrix && tar -czf - sysinfo.env results-*.tsv gpu-*.env startup-*.json missing-* setup-packages.log logs row.log 2>/dev/null" \
+  "${VS[@]}" "cd ravel-matrix && tar -czf - sysinfo.env expected-offscreen.txt results-*.tsv gpu-*.env startup-*.json missing-* setup-packages.log logs row.log 2>/dev/null" \
     | tar -C "$rdir" -xzf - 2>/dev/null
   meta STATUS ran
+  meta ROW_RC "$rcv"
   say "done (exit $rcv)"
   return 0
 }
