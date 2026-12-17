@@ -78,6 +78,10 @@ class RavelWebViewItem : public QQuickItem {
     QML_ELEMENT
 
     Q_PROPERTY(QString url READ url NOTIFY urlChanged)
+    // RAV-57 M6: the engine's id of this view's page view (-1 without one), which the engine's
+    // download hook names when a page starts a download. No NOTIFY: DownloadGuard reads it on
+    // demand, when a download asks, and never binds to it.
+    Q_PROPERTY(qlonglong engineViewId READ engineViewId)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
     Q_PROPERTY(QString hoveredUrl READ hoveredUrl NOTIFY hoveredUrlChanged)
     Q_PROPERTY(bool isLoading READ isLoading NOTIFY isLoadingChanged)
@@ -239,6 +243,7 @@ public:
     // Verify modes: make upstream really refuse the next keep_state_for_discarding().
     void setRefuseNextKeepStateForTesting(bool refuse) { m_refuseNextKeepStateForTesting = refuse; }
     WebView::ViewImplementation const* pageViewPtr() const;
+    qlonglong engineViewId() const;
     String pageViewHandle() const;
     static void setPendingParentTraversable(
         WebView::CanonicalTraversable* traversable,
@@ -425,6 +430,9 @@ signals:
     void activateRequested();
     void closeRequested();
     void navigationStarted();
+    // RAV-57 M6: the user left-clicked, or pressed Enter or Space outside a text field, in this view
+    // (DownloadGuard's gesture signal).
+    void userGesture();
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
     void contextMenuRequested(QVariantMap context);

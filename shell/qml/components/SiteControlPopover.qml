@@ -49,7 +49,7 @@ Popup {
 
     readonly property int cardRadius: Theme.popoutRadius
     readonly property int radius: cardRadius
-    readonly property bool hasSubmenuOpen: sendToFlyout.visible || moreFlyout.visible
+    readonly property bool hasSubmenuOpen: sendToFlyout.visible || moreFlyout.visible || downloadsFlyout.visible
     readonly property int contentW: Math.max(180, Theme.siteControlsW - 2 * Theme.popoutPad)
     readonly property int tileGap: 6
     readonly property int tileW: Math.floor((contentW - 3 * tileGap) / 4)
@@ -104,7 +104,33 @@ Popup {
     readonly property bool showBoostRow: !siteControls.isInternalPage && RavelConfig.boostsEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
     readonly property bool showFallbackRow: !siteControls.isInternalPage && String(siteControls.site.fallbackHost || "").length > 0
     readonly property bool showReadsRow: !siteControls.isInternalPage && RavelConfig.automationEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
+    // RAV-57 M6: this site's "Automatic Downloads" permission (Ask / Allow / Block).
+    readonly property string downloadsSiteKey: DownloadGuard.siteKeyForUrl(String(siteControls.site.url || ""))
+    readonly property bool downloadsPrivate: Boolean(siteControls.tabManager && siteControls.tabManager.activeWebView
+        && siteControls.tabManager.activeWebView.privateSession)
+    readonly property string downloadsPermission: siteControls.downloadsPermissionFor(
+        siteControls.downloadsSiteKey, siteControls.downloadsPrivate, DownloadGuard.permissionsRevision)
+    readonly property bool showDownloadsRow: !siteControls.isInternalPage && siteControls.isWebUrl
+        && siteControls.downloadsSiteKey.length > 0
+
+    function downloadsPermissionFor(siteKey, isPrivate, revision): string {
+        if (String(siteKey || "").length === 0 || revision < 0)
+            return "ask"
+        return String(DownloadGuard.sitePermission(siteKey, isPrivate))
+    }
+
+    function openDownloadsMenu(): void {
+        const current = siteControls.downloadsPermission
+        downloadsFlyout.menuItems = [
+            { id: "ask", label: qsTr("Ask First"), checkGroup: "automatic-downloads", checked: current === "ask" },
+            { id: "allow", label: qsTr("Allow"), checkGroup: "automatic-downloads", checked: current === "allow" },
+            { id: "block", label: qsTr("Block"), checkGroup: "automatic-downloads", checked: current === "block" }
+        ]
+        downloadsFlyout.openAt(downloadsRow, downloadsRow.width - 4, 0)
+    }
+
     readonly property bool showThisSiteSection: siteControls.showBoostRow || siteControls.showFallbackRow || siteControls.showReadsRow
+        || siteControls.showDownloadsRow
 
     readonly property string fallbackPatternRaw: String(siteControls.site.fallbackPattern || "")
     readonly property string fallbackDisplayPattern: siteControls.fallbackPatternRaw.indexOf("*.") === 0
@@ -1153,6 +1179,39 @@ Popup {
                             }
                         }
                     }
+
+                    // 4. Automatic Downloads row (RAV-57 M6): may the site save several files at once?
+                    SiteControlRow {
+                        id: downloadsRow
+                        objectName: "siteControlRow_automaticDownloads"
+                        visible: siteControls.showDownloadsRow
+                        iconName: "download"
+                        active: siteControls.downloadsPermission === "allow"
+                        title: qsTr("Automatic Downloads")
+                        subtitle: {
+                            if (siteControls.downloadsPermission === "allow")
+                                return qsTr("Allowed")
+                            if (siteControls.downloadsPermission === "block")
+                                return qsTr("Blocked")
+                            return qsTr("Ask first")
+                        }
+                        clickableRow: true
+                        onRowClicked: siteControls.openDownloadsMenu()
+
+                        IconButton {
+                            id: downloadsMenuChevron
+                            objectName: "siteControlsDownloadsMenuButton"
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconOpticalSize: 15
+                            iconName: "chevron-right"
+                            active: downloadsFlyout.visible
+                            activeGlyphColor: Theme.iconSecondary
+                            hoverGlyphColor: Theme.iconPrimary
+                            tooltipText: qsTr("Ask first, Allow or Block")
+                            onClicked: siteControls.openDownloadsMenu()
+                        }
+                    }
                 }
             }
         }
@@ -1264,6 +1323,8 @@ Popup {
                             items.push({ id: "open-boosts", label: qsTr("Open Boosts Folder") })
                         if (RavelConfig.actionsEnabled)
                             items.push({ id: "open-actions", label: qsTr("Open Send-To Actions Folder") })
+                        if (siteControls.showDownloadsRow)
+                            items.push({ id: "reset-permissions", label: qsTr("Reset Site Permissions") })
                         moreFlyout.menuItems = items
                         moreFlyout.openAt(moreBtn, 0, moreBtn.height + 4)
                     }
@@ -1304,7 +1365,21 @@ Popup {
             } else if (actionId === "open-actions") {
                 ContextActionsManager.openActionsFolder()
                 siteControls.close()
+            } else if (actionId === "reset-permissions") {
+                DownloadGuard.resetSitePermissions(siteControls.downloadsSiteKey, siteControls.downloadsPrivate)
             }
+        }
+    }
+
+    // "Automatic Downloads" choices (RAV-57 M6)
+    PopoverCard {
+        id: downloadsFlyout
+        objectName: "siteControlsDownloadsFlyout"
+        hostPopupItem: siteControls.contentItem
+        z: 120
+        onMenuItemTriggered: function(actionId) {
+            downloadsFlyout.closeInternally()
+            DownloadGuard.setSitePermission(siteControls.downloadsSiteKey, actionId, siteControls.downloadsPrivate)
         }
     }
 }
