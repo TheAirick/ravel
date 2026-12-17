@@ -40,6 +40,12 @@ def log(msg: str) -> None:
 
 def scope_launch(unit: str, argv: list[str], env: dict, logf, pass_fds=(), preexec=None) -> subprocess.Popen:
     """Run argv in a new transient user scope (systemd-run --scope execs it in place)."""
+    # systemd-run finds the user manager through XDG_RUNTIME_DIR (newer systemd: only there), so it keeps
+    # the real one; a browser with a sandboxed runtime directory (Ravel) gets its own through env(1).
+    real_rt = os.environ.get("XDG_RUNTIME_DIR", "")
+    if real_rt and env.get("XDG_RUNTIME_DIR", real_rt) != real_rt:
+        argv = ["env", f"XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}", *argv]
+        env = dict(env, XDG_RUNTIME_DIR=real_rt)
     cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", *argv]
     return subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
                             start_new_session=True, pass_fds=pass_fds, preexec_fn=preexec)  # noqa: PLW1509 (moves the CDP pipe fds; no threads touch fds then)
@@ -384,6 +390,19 @@ class Chromium(Driver):
 
 # ------------------------------------------------------------------------------------------ Firefox
 
+class Helium(Chromium):
+    """Helium (a Chromium-based browser): the same DevTools pipe and Memory Saver settings as Chromium."""
+    kind = "chromium"
+    label = "helium"
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.profile = self.work / "helium-profile"
+
+    def binary(self) -> str:
+        return self.tools["helium"]
+
+
 class Marionette:
     def __init__(self, port: int):
         self.port = port
@@ -473,10 +492,8 @@ class Firefox(Driver):
         (self.profile / "user.js").write_text(
             "".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
         env = dict(self.base_env, **self.display_env, MOZ_ENABLE_WAYLAND="0", MOZ_REMOTE_ALLOW_SYSTEM_ACCESS="1")
-        argv = [str(Path(self.tools["firefox"]) / "bin" / "firefox"), "--profile", str(self.profile), "--no-remote",
-                "--new-instance", "-marionette", "-remote-allow-system-access", home_url]
         logf = open(self.log_path, "ab")  # noqa: SIM115 (handed to the child)
-        self.proc = scope_launch(self.unit, argv, env, logf)
+        self.proc = scope_launch(self.unit, self.argv(home_url), self.launch_env(env), logf)
         logf.close()
         self.m.connect()
         caps = self.m.send("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {"pageLoadStrategy": "none"}}})
@@ -487,6 +504,13 @@ class Firefox(Driver):
             pass
         time.sleep(2)
         self.handles = list(self.m.send("WebDriver:GetWindowHandles"))
+
+    def launch_env(self, env: dict) -> dict:
+        return env
+
+    def argv(self, home_url: str) -> list[str]:
+        return [str(Path(self.tools["firefox"]) / "bin" / "firefox"), "--profile", str(self.profile), "--no-remote",
+                "--new-instance", "-marionette", "-remote-allow-system-access", home_url]
 
     def version(self) -> str:
         return f"Firefox {self.ver}"
@@ -574,6 +598,46 @@ class Firefox(Driver):
 
 
 # ------------------------------------------------------------------------------------------ Ravel
+
+class Zen(Firefox):
+    """Zen (a Firefox-based browser), from its Flatpak. Marionette as for Firefox, the same prefs.
+
+    The Flatpak sees only the run's own directory: profile, cache, config and data all live there,
+    never in the user's ~/.var/app/<id>. It talks X11 to the harness's Xvfb only (no Wayland)."""
+    kind = "firefox"
+    label = "zen"
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.root = self.work / "zen-root"
+        self.profile = self.root / "profile"
+
+    def argv(self, home_url: str) -> list[str]:
+        r = self.root
+        for d in ("cache", "config", "data", "home"):
+            (r / d).mkdir(parents=True, exist_ok=True)
+        disp = self.display_env.get("DISPLAY", "")
+        return ["flatpak", "run", "--nosocket=wayland", "--socket=x11", f"--filesystem={r}",
+                f"--env=DISPLAY={disp}", "--env=MOZ_ENABLE_WAYLAND=0", "--env=MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1",
+                f"--env=XDG_CACHE_HOME={r}/cache", f"--env=XDG_CONFIG_HOME={r}/config",
+                f"--env=XDG_DATA_HOME={r}/data", f"--env=HOME={r}/home", self.tools["zen"],
+                "--profile", str(self.profile), "--no-remote", "--new-instance", "-marionette",
+                "-remote-allow-system-access", home_url]
+
+    def launch_env(self, env: dict) -> dict:
+        # flatpak finds the user installation under the real HOME; Zen itself gets the run's own
+        # HOME inside the sandbox (--env=HOME above), so nothing lands in ~/.var/app/<id>.
+        return dict(env, HOME=os.environ.get("HOME", env.get("HOME", "")))
+
+    def version(self) -> str:
+        app = self.tools["zen"]
+        try:
+            out = subprocess.run(["flatpak", "info", app], capture_output=True, text=True, timeout=30, check=False).stdout
+            ver = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Version:")), "")
+        except (OSError, subprocess.TimeoutExpired):
+            ver = ""
+        return f"Zen {ver} (Firefox {self.ver})"
+
 
 class Ravel(Driver):
     kind = "ravel"
@@ -770,6 +834,10 @@ def make(name: str, tools: dict, work: Path, display_env: dict, base_env: dict, 
         return Chromium(tools, work, display_env, base_env, run_id)
     if name == "firefox":
         return Firefox(tools, work, display_env, base_env, run_id)
+    if name == "helium":
+        return Helium(tools, work, display_env, base_env, run_id)
+    if name == "zen":
+        return Zen(tools, work, display_env, base_env, run_id)
     if name == "ravel":
         return Ravel(tools, work, display_env, base_env, run_id)
     if name == "ravel-aggressive":

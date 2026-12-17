@@ -28,6 +28,7 @@ import csv
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -121,7 +122,7 @@ class Run:
         self.cgroups_seen: set[str] = set()
         self.prev_cpu: tuple[float, dict] | None = None
         self.lock = threading.Lock()
-        self.results: dict = {"browser": a.browser, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        self.results: dict = {"browser": a.browser, "where": a.where, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                               "args": {k: str(v) for k, v in vars(a).items()}}
 
     def now(self) -> float:
@@ -264,14 +265,27 @@ class Run:
                 return True
         return False
 
-    def mem_guard(self) -> None:
+    def mem_short(self) -> bool:
+        m = meminfo()
+        return (m.get("MemAvailable", 0) < self.a.min_available_gb * 1048576
+                or (self.a.min_swap_free_gb > 0 and m.get("SwapFree", 0) < self.a.min_swap_free_gb * 1048576))
+
+    def mem_guard(self) -> bool:
+        """Before each new tab: wait while the machine is short of memory (RAM or swap below the limits).
+        False when it stayed short for --guard-max-wait seconds and --guard-stop is set: open no more sites."""
         waited = 0
-        while meminfo().get("MemAvailable", 0) < self.a.min_available_gb * 1048576 and waited < 1800:
+        while self.mem_short() and waited < self.a.guard_max_wait:
             if waited == 0:
-                self.event("memory_guard_wait", mem_available_mb=meminfo().get("MemAvailable", 0) // 1024)
-                log("memory guard: waiting for other work on the VM to free memory")
+                m = meminfo()
+                self.event("memory_guard_wait", mem_available_mb=m.get("MemAvailable", 0) // 1024,
+                           swap_free_mb=m.get("SwapFree", 0) // 1024)
+                log(f"memory guard: {m.get('MemAvailable', 0) // 1024} MB available, "
+                    f"{m.get('SwapFree', 0) // 1024} MB swap free; waiting before the next tab")
             time.sleep(15)
             waited += 15
+        if waited:
+            self.results["memory_guard_wait_s"] = self.results.get("memory_guard_wait_s", 0) + waited
+        return not (self.a.guard_stop and self.mem_short())
 
     def js_state(self, tab: str, u: dict):
         """The page's own view of the state (Chromium and Firefox only; Ravel has no page scripting)."""
@@ -293,7 +307,8 @@ class Run:
         self.results["sites"] = len(self.sites)
         self.disp = screen.Display(Path(a.tools_dir) / "xvfb" / "bin" / "Xvfb", a.display, self.out / "x")
         self.disp.start()
-        tools = {"chromium": f"{a.tools_dir}/chromium", "firefox": f"{a.tools_dir}/firefox", "ravel": a.ravel}
+        tools = {"chromium": f"{a.tools_dir}/chromium", "firefox": f"{a.tools_dir}/firefox", "ravel": a.ravel,
+                 "helium": a.helium_bin, "zen": a.zen_app}
         base_env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ", "DBUS_SESSION_BUS_ADDRESS",
                                                                   "XDG_RUNTIME_DIR")}
         base_env.setdefault("LANG", "C.UTF-8")
@@ -334,7 +349,10 @@ class Run:
         if isinstance(self.d, drivers.Ravel):
             self.home = "1"
         elif isinstance(self.d, drivers.Chromium):
-            self.home = self.d.order[0]
+            # The tab showing the home page (the target list's order is not the tab order in every build).
+            homes = [t["targetId"] for t in self.d.page_targets() if t.get("url", "").startswith(self.purls["home"])]
+            self.home = homes[0] if homes else self.d.order[0]
+            self.d.order = [self.home] + [t for t in self.d.order if t != self.home]
         else:
             self.home = self.d.handles[0]
         self.d.activate(self.home)
@@ -355,8 +373,16 @@ class Run:
         rows = []
         targets = [(s["url"], s) for s in self.sites]
         targets.append((self.purls["probe"], {"url": self.purls["probe"], "name": "Probe page", "category": "probe"}))
+        stopped = False
         for i, (url, s) in enumerate(targets, start=1):
-            self.mem_guard()
+            if stopped and s.get("category") != "probe":
+                continue
+            if not self.mem_guard() and s.get("category") != "probe":
+                stopped = True
+                self.results["opening_stopped_at"] = i
+                self.event("opening_stopped_by_memory_guard", at=i)
+                log(f"memory guard: still short of memory; opening no more sites (stopped before {i})")
+                continue
             t0 = time.monotonic()
             err = ""
             try:
@@ -467,7 +493,9 @@ class Run:
         vals = list(st.values())
         if getattr(self.d, "discards_rows", None):
             self.results["chrome_discards_table"] = self.d.discards_rows  # each tab's state and why
-        last = mems[-1] if mems else self.memory()
+        if not mems:
+            mems = [self.memory()]
+        last = mems[-1]
         self.results["final"] = {
             "pss_mb": round(sum(m["pss"] for m in mems) / max(1, len(mems)), 1),
             "pss_mb_last": last["pss"], "swap_pss_mb": last["swap_pss"], "rss_mb": last["rss"],
@@ -606,8 +634,22 @@ class Run:
         finally:
             self.stop.set()
             (self.out / "results.json").write_text(json.dumps(self.results, indent=1, default=str))
+            fam: list[int] = []
+            with contextlib.suppress(Exception):
+                fam = self.family()
             with contextlib.suppress(Exception):
                 self.d.stop()
+            # Browsers that moved themselves into a scope of their own (Chromium, a Flatpak) may outlive
+            # the launch scope: end what is left of this run's own process family, nothing else.
+            time.sleep(2)
+            left = [p for p in fam if os.path.exists(f"/proc/{p}")]
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                for p in left:
+                    with contextlib.suppress(OSError):
+                        os.kill(p, sig)
+                if left:
+                    time.sleep(3)
+                left = [p for p in left if os.path.exists(f"/proc/{p}")]
             self.disp.stop()
             for s in self.servers:
                 s.shutdown()
@@ -628,9 +670,15 @@ def drivers_shares_memory(a: int, b: int) -> bool:
     return _libc.syscall(_KCMP, a, b, 1, 0, 0) == 0
 
 
+class StoppedError(Exception):
+    """The run was asked to stop (SIGTERM or SIGHUP)."""
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "chromium", "firefox"])
+    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "chromium", "firefox", "helium", "zen"])
+    p.add_argument("--helium-bin", default="", help="Helium's executable (--browser helium)")
+    p.add_argument("--zen-app", default="app.zen_browser.zen", help="Zen's Flatpak app id (--browser zen)")
     p.add_argument("--tools-dir", required=True, help="directory with chromium, firefox, xvfb links")
     p.add_argument("--ravel", default="", help="the .#ravel store path (also the fonts every browser gets)")
     p.add_argument("--sites", required=True)
@@ -645,7 +693,20 @@ def main() -> int:
     p.add_argument("--interval", type=float, default=30.0)
     p.add_argument("--wake-timeout", type=float, default=30.0)
     p.add_argument("--min-available-gb", type=float, default=8.0)
+    p.add_argument("--min-swap-free-gb", type=float, default=0.0, help="also wait while free swap is below this")
+    p.add_argument("--guard-max-wait", type=float, default=1800.0, help="seconds the memory guard waits per tab")
+    p.add_argument("--guard-stop", action="store_true",
+                   help="when the guard waited its maximum and memory is still short, open no more sites")
+    p.add_argument("--where", default="cloud", help="label for the machine, kept in results.json")
     a = p.parse_args()
+
+    def on_term(signum, _frame):
+        # systemctl stop (run.sh on Ctrl-C, a deadline): end the run through its normal cleanup,
+        # which also stops the browser's own scopes.
+        raise StoppedError(f"stopped by signal {signum}")
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGHUP, on_term)
     if not a.ravel:
         p.error("--ravel is required (Ravel's build, and the fonts every browser gets)")
     if a.idle_min >= a.background_min:
