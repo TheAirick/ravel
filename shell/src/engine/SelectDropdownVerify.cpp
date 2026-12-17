@@ -802,10 +802,24 @@ int runScaledChild(Harness& h)
         h.step(QStringLiteral("20.scale-1.33-run"), false, QStringLiteral("could not start the child shell"));
         return 0;
     }
-    bool const finished = child.waitForFinished(360000);
-    if (!finished)
+    // The verdict is the child's summary line, not its exit status: the shell's engine reaps its
+    // own child processes, so QProcess can't always see how one ended (as --verify-resume found).
+    QByteArray output;
+    QElapsedTimer waited;
+    waited.start();
+    auto summarized = [&] {
+        return output.contains("ravel-shell: verify-select OK") || output.contains("ravel-shell: verify-select FAILED (");
+    };
+    while (!summarized() && child.state() != QProcess::NotRunning && waited.elapsed() < 360000) {
+        child.waitForReadyRead(500);
+        output += child.readAll();
+    }
+    output += child.readAll();
+    bool const finished = summarized();
+    if (!child.waitForFinished(15000))
         child.kill();
-    QString const out = QString::fromUtf8(child.readAll());
+    output += child.readAll();
+    QString const out = QString::fromUtf8(output);
     int failed = 0;
     bool sawCheck = false;
     for (QString const& line : out.split(QLatin1Char('\n'))) {
@@ -822,9 +836,9 @@ int runScaledChild(Harness& h)
         }
     }
     std::cout << std::flush;
-    bool const childOk = finished && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0;
+    bool const childOk = finished && out.contains(QStringLiteral("ravel-shell: verify-select OK"));
     h.step(QStringLiteral("20.scale-1.33-run"), sawCheck && (childOk || failed > 0),
-        QStringLiteral("finished=%1 exit=%2 failedChecks=%3").arg(finished).arg(child.exitCode()).arg(failed));
+        QStringLiteral("summary=%1 ok=%2 failedChecks=%3").arg(finished).arg(childOk).arg(failed));
     if (!childOk && failed == 0 && sawCheck)
         std::cerr << out.right(4000).toStdString() << "\n";
     return failed;

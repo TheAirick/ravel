@@ -1557,6 +1557,7 @@ void testEverySpawnPathUsesHostEnvironment()
                 { QStringLiteral("src/config/UpdateWatcher.cpp"), 1 }, // restart: HostEnvironment::restore()
                 { QStringLiteral("src/main.cpp"), 5 }, // --verify-* gates: hyprctl (2), ravel-shell, the ravel CLI, true
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
+                { QStringLiteral("src/engine/SelectDropdownVerify.cpp"), 1 }, // --verify-select: ravel-shell itself at scale 1.33
                 { QStringLiteral("src/motion/MotionHarness.cpp"), 1 }, // motion harness: a test helper
             } },
         { QStringLiteral("a QProcess on the heap"),
