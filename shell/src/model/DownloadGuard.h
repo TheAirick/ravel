@@ -160,6 +160,7 @@ private:
 
     DownloadGate m_gate;
     QHash<QObject*, int> m_viewKeys;
+    mutable QHash<qint64, QObject*> m_engineViewCache; // engine view id -> registered view (checked on use)
     int m_nextViewKey { 1 };
     int m_explicitViewKey { -1 };
     QHash<quint64, QPair<int, QString>> m_refetches; // released download id -> view key, file name

@@ -412,7 +412,7 @@ class FakeView : public QObject {
     Q_PROPERTY(QString url READ url NOTIFY urlChanged)
     Q_PROPERTY(int tabId READ tabId NOTIFY tabIdChanged)
     Q_PROPERTY(bool privateSession READ privateSession NOTIFY privateSessionChanged)
-    Q_PROPERTY(qlonglong engineViewId READ engineViewId CONSTANT)
+    Q_PROPERTY(qlonglong engineViewId READ engineViewId)
 
 public:
     explicit FakeView(qlonglong engineViewId)
@@ -423,6 +423,7 @@ public:
     int tabId() const { return m_tabId; }
     bool privateSession() const { return m_private; }
     qlonglong engineViewId() const { return m_engineViewId; }
+    void setEngineViewId(qlonglong id) { m_engineViewId = id; }
     void setUrl(QString const& url)
     {
         m_url = url;
@@ -663,6 +664,26 @@ void test_guard_two_tabs_and_unknown_view()
     check(!fx.engine.download(guard, 99, dl(1)), "guard: an engine view id Ravel doesn't know shares that budget");
 }
 
+// The engine view id -> view lookup is cached; the cache must follow a view whose page view is created
+// again (a new engine id) and must not keep a closed view.
+void test_guard_engine_view_cache()
+{
+    GuardFixture fx;
+    DownloadGuard* guard = fx.guard;
+    auto a = fx.view(30, 1, QStringLiteral("https://a.example/"));
+    int const keyA = guard->viewKeyFor(a.get());
+    check(guard->viewKeyForEngineView(30) == keyA && guard->viewKeyForEngineView(30) == keyA,
+        "guard: an engine view id finds its view (twice, the second time from the cache)");
+    a->setEngineViewId(31);
+    check(guard->viewKeyForEngineView(30) == -1 && guard->viewKeyForEngineView(31) == keyA,
+        "guard: a view with a new engine view id is found by the new id only");
+    a.reset();
+    check(guard->viewKeyForEngineView(31) == -1, "guard: a closed view is not found by its old engine view id");
+    auto b = fx.view(31, 2, QStringLiteral("https://b.example/"));
+    check(guard->viewKeyForEngineView(31) == guard->viewKeyFor(b.get()) && guard->viewKeyFor(b.get()) != keyA,
+        "guard: a new view that gets the same engine view id is found, not the closed one");
+}
+
 void test_guard_explicit_private_agent()
 {
     GuardFixture fx;
@@ -746,6 +767,7 @@ int main(int argc, char** argv)
     test_guard_block_drip_and_site_controls();
     test_guard_blob_notice_and_idn();
     test_guard_two_tabs_and_unknown_view();
+    test_guard_engine_view_cache();
     test_guard_explicit_private_agent();
     test_guard_view_closed();
 

@@ -15,6 +15,7 @@
 #include <QVariant>
 
 #include <iostream>
+#include <iterator>
 
 namespace Ravel {
 
@@ -301,6 +302,8 @@ void DownloadGuard::onViewUserGesture()
 void DownloadGuard::onViewDestroyed(QObject* view)
 {
     int const key = m_viewKeys.take(view);
+    for (auto it = m_engineViewCache.begin(); it != m_engineViewCache.end();)
+        it = it.value() == view ? m_engineViewCache.erase(it) : std::next(it);
     m_notices.remove(key);
     if (key > 0)
         dropHeld(m_gate.removeView(key), QStringLiteral("the tab closed"));
@@ -354,13 +357,22 @@ int DownloadGuard::viewKeyForEngineView(qint64 engineViewId) const
 {
     if (engineViewId < 0)
         return -1;
-    for (auto it = m_viewKeys.constBegin(); it != m_viewKeys.constEnd(); ++it) {
-        if (!it.key())
-            continue;
+    auto idOf = [](QObject* view) {
         bool ok = false;
-        qint64 const id = it.key()->property("engineViewId").toLongLong(&ok);
-        if (ok && id == engineViewId)
+        qint64 const id = view->property("engineViewId").toLongLong(&ok);
+        return ok ? id : qint64 { -1 };
+    };
+    // Usually one lookup. A cached view is used only while it is still registered and still has
+    // that engine view (a view gets a new one when its page view is created again); otherwise scan.
+    if (QObject* cached = m_engineViewCache.value(engineViewId, nullptr);
+        cached && m_viewKeys.contains(cached) && idOf(cached) == engineViewId)
+        return m_viewKeys.value(cached);
+    m_engineViewCache.remove(engineViewId);
+    for (auto it = m_viewKeys.constBegin(); it != m_viewKeys.constEnd(); ++it) {
+        if (it.key() && idOf(it.key()) == engineViewId) {
+            m_engineViewCache.insert(engineViewId, it.key());
             return it.value();
+        }
     }
     return -1;
 }
@@ -659,6 +671,7 @@ void DownloadGuard::resetForTesting()
             disconnect(it.key(), nullptr, this, nullptr);
     }
     m_viewKeys.clear();
+    m_engineViewCache.clear();
     m_privatePermissions.clear();
     m_memoryPermissions.clear();
     m_explicitViewKey = -1;
