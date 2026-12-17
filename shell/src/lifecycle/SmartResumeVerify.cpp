@@ -17,6 +17,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointer>
@@ -1102,13 +1103,34 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
         QByteArray sessionBytes;
         if (QFile sf(QDir(dir).filePath(QStringLiteral("state/ravel/session.json"))); sf.open(QIODevice::ReadOnly))
             sessionBytes = sf.readAll();
-        bool const onDisk = sessionBytes.contains("\"resume\"") && sessionBytes.contains("\"time\": 83") && !sessionBytes.contains("restart draft text");
+        // Parse the file rather than match its text: RAV-55 writes it compact, older builds indented.
+        // A tab must carry a resume point whose media time is the 83 s the save phase seeked to,
+        // and the form draft must appear nowhere in the file.
+        bool hasResume = false;
+        bool time83 = false;
+        QJsonParseError parseError {};
+        QJsonDocument const sessionDoc = QJsonDocument::fromJson(sessionBytes, &parseError);
+        bool const parsed = parseError.error == QJsonParseError::NoError && sessionDoc.isObject();
+        for (QJsonValue const& tabValue : sessionDoc.object().value(QStringLiteral("tabs")).toArray()) {
+            QJsonObject const resume = tabValue.toObject().value(QStringLiteral("resume")).toObject();
+            if (resume.isEmpty())
+                continue;
+            hasResume = true;
+            for (QJsonValue const& mediaValue : resume.value(QStringLiteral("media")).toArray()) {
+                double const t = mediaValue.toObject().value(QStringLiteral("time")).toDouble(-1.0);
+                if (std::abs(t - 83.0) < 0.3)
+                    time83 = true;
+            }
+        }
+        bool const formText = sessionBytes.contains("restart draft text");
+        bool const onDisk = parsed && hasResume && time83 && !formText;
         h.step(QStringLiteral("17a.restart-session-json-has-position-not-text"), saveRc == 0 && onDisk,
-            QStringLiteral("save rc=%1 resume=%2 time83=%3 formText=%4")
+            QStringLiteral("save rc=%1 parsed=%2 resume=%3 time83=%4 formText=%5")
                 .arg(saveRc)
-                .arg(yesNo(sessionBytes.contains("\"resume\"")))
-                .arg(yesNo(sessionBytes.contains("\"time\": 83")))
-                .arg(yesNo(sessionBytes.contains("restart draft text"))));
+                .arg(yesNo(parsed))
+                .arg(yesNo(hasResume))
+                .arg(yesNo(time83))
+                .arg(yesNo(formText)));
         int const loadRc = saveRc == 0 ? runChild(QStringLiteral("load"), {}) : -3;
         h.step(QStringLiteral("17b.restart-video-and-scroll-back-form-text-not"), loadRc == 0, QStringLiteral("load rc=%1").arg(loadRc));
     }
