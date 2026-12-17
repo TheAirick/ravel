@@ -762,9 +762,27 @@ WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
 Function<String(int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
 
-QString qstring_from_utf16(Utf16String const& value)
+// A select's option text as one line of at most kSelectRowTextLimit UTF-16 units. The answer is the
+// option's id, so nothing needs the full text, and a page can't make the shell measure or draw a
+// megabyte-long label. Line breaks (which datalist values keep) become spaces, so one row can't
+// paint over its neighbours.
+constexpr qsizetype kSelectRowTextLimit = 512;
+
+QString select_row_text(Utf16String const& value)
 {
-    return qstring_from_utf16_view(value.utf16_view());
+    auto view = value.utf16_view();
+    bool const cut = view.length_in_code_units() > static_cast<size_t>(kSelectRowTextLimit);
+    QString text = qstring_from_utf16_view(cut ? view.substring_view(0, static_cast<size_t>(kSelectRowTextLimit)) : view);
+    if (cut && !text.isEmpty() && text.back().isHighSurrogate())
+        text.chop(1);
+    for (QChar& ch : text) {
+        char16_t const c = ch.unicode();
+        if (c == u'\n' || c == u'\r' || c == u'\t' || c == u'\v' || c == u'\f' || c == 0x2028 || c == 0x2029 || c == 0x85)
+            ch = QLatin1Char(' ');
+    }
+    if (cut)
+        text.append(QChar(0x2026));
+    return text;
 }
 
 QVariantMap select_option_to_variant(Web::HTML::SelectItemOption const& option, bool grouped)
@@ -772,8 +790,8 @@ QVariantMap select_option_to_variant(Web::HTML::SelectItemOption const& option, 
     QVariantMap row;
     row.insert(QStringLiteral("type"), QStringLiteral("option"));
     row.insert(QStringLiteral("id"), static_cast<int>(option.id));
-    row.insert(QStringLiteral("label"), qstring_from_utf16(option.label));
-    row.insert(QStringLiteral("value"), qstring_from_utf16(option.value));
+    row.insert(QStringLiteral("label"), select_row_text(option.label));
+    row.insert(QStringLiteral("value"), select_row_text(option.value));
     row.insert(QStringLiteral("selected"), option.selected);
     row.insert(QStringLiteral("disabled"), option.disabled);
     row.insert(QStringLiteral("grouped"), grouped);
@@ -793,7 +811,7 @@ QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& i
             [&](Web::HTML::SelectItemOptionGroup const& group) {
                 QVariantMap heading;
                 heading.insert(QStringLiteral("type"), QStringLiteral("group"));
-                heading.insert(QStringLiteral("label"), qstring_from_utf16(group.label));
+                heading.insert(QStringLiteral("label"), select_row_text(group.label));
                 rows.append(heading);
                 for (auto const& option : group.items)
                     rows.append(select_option_to_variant(option, true));
@@ -807,8 +825,8 @@ QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& i
                 QVariantMap row;
                 row.insert(QStringLiteral("type"), QStringLiteral("suggestion"));
                 row.insert(QStringLiteral("id"), static_cast<int>(suggestion.id));
-                row.insert(QStringLiteral("label"), qstring_from_utf16(suggestion.label));
-                row.insert(QStringLiteral("value"), qstring_from_utf16(suggestion.value));
+                row.insert(QStringLiteral("label"), select_row_text(suggestion.label));
+                row.insert(QStringLiteral("value"), select_row_text(suggestion.value));
                 row.insert(QStringLiteral("highlighted"), suggestion.highlighted);
                 rows.append(row);
             });
@@ -2084,6 +2102,13 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_load_start = [this]() {
         // A new document: files chosen on the previous one are gone (or were just submitted).
         m_filesSelected = false;
+        // An open select list belongs to the page being left. Answer it (the engine sends the
+        // answer to the page that asked, or drops it if that page is gone) rather than leave the
+        // old page's options over the new one; no press is being delivered, so none is swallowed.
+        if (selectDropdownOpen()) {
+            dismissSelectDropdown();
+            m_selectDropdownJustDismissed = false;
+        }
         m_autofillFocusProbeTimer.stop();
         cancelPendingVimProbe(/*replayKeys=*/false);
         if (VimHintController::instance()->isActiveForView(this))
@@ -3720,6 +3745,7 @@ void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)
     // A new request id is a new box; the same id again is the open box with options script changed.
     bool const refresh = m_selectDropdownRequestId == requestId;
     m_selectDropdownRequestId = requestId;
+    m_selectDropdownIsDataList = request.value(QStringLiteral("kind")).toString() == QStringLiteral("datalist");
     request.insert(QStringLiteral("requestId"), QString::number(requestId));
     request.insert(QStringLiteral("refresh"), refresh);
     request.insert(QStringLiteral("serial"), ++m_selectDropdownSerial);
@@ -3746,8 +3772,9 @@ void RavelWebViewItem::chooseSelectDropdownItem(int itemId)
         m_selectDropdown.value(QStringLiteral("y")).toDouble(),
         m_selectDropdown.value(QStringLiteral("width")).toDouble(),
         m_selectDropdown.value(QStringLiteral("height")).toDouble());
-    // Only the press being delivered right now can be the one that closed the box.
-    if (itemId < 0) {
+    // Only the press being delivered right now can be the one that closed the box. An <input list>
+    // keeps its clicks: one in the input while its suggestions show moves the caret.
+    if (itemId < 0 && !m_selectDropdownIsDataList) {
         m_selectDropdownJustDismissed = true;
         QTimer::singleShot(0, this, [this]() { m_selectDropdownJustDismissed = false; });
     }

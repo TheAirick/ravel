@@ -27,6 +27,14 @@ Popup {
     property bool placedAbove: false
     property bool _answered: false
     property string _typeAhead: ""
+    // The widest row as measured for this request; a refresh of the same request keeps it.
+    property real _measuredWidth: 0
+    // For tests: how long showing or refreshing the last request took (ms), how many requests
+    // arrived while the previous list was still fading out, and a longer fade-out (ms, -1: the
+    // theme's) so a test can click during it.
+    property int lastOpenMs: 0
+    property int openedDuringExit: 0
+    property int exitDurationOverride: -1
 
     readonly property bool isDataList: kind === "datalist"
     readonly property int rowCount: rows ? rows.length : 0
@@ -37,6 +45,8 @@ Popup {
     readonly property int minimumCardWidth: 140
     readonly property int maximumCardWidth: 480
     readonly property int edgeMargin: 6
+    // Rows measured for the card's width; a longer list is as wide as its first rows need.
+    readonly property int measuredRowLimit: 500
 
     // The value the user chose, for tests: the id sent, or -1 for no choice.
     property int lastAnswer: -2
@@ -55,6 +65,12 @@ Popup {
         popup.enter = null
         popup.exit = null
         popup._answer(-1)
+    }
+
+    // The view went away without being hidden first: its request went with it.
+    onViewChanged: {
+        if (!view && visible)
+            closeQuietly()
     }
 
     function rowIsChoosable(index) {
@@ -117,7 +133,7 @@ Popup {
         _answered = true
         lastAnswer = itemId
         var v = view
-        if (!v || !v.selectDropdownOpen || String(v.selectDropdown.requestId) !== requestId)
+        if (!v || !v.selectDropdownOpen || String(v.selectDropdownRequestId) !== requestId)
             return
         if (itemId >= 0)
             v.chooseSelectDropdownItem(itemId)
@@ -246,20 +262,27 @@ Popup {
         var topLeft = viewItem.mapToItem(overlayParent, fx, fy)
         anchorRect = Qt.rect(topLeft.x, topLeft.y, fw, fh)
 
+        // The list stays over the page that asked for it: inside its web view (and the window),
+        // never over the sidebar, a Peek window's bar or the other Split View pane.
         var margin = edgeMargin
-        var spaceBelow = overlayParent.height - (topLeft.y + fh) - margin
-        var spaceAbove = topLeft.y - margin
+        var viewTopLeft = viewItem.mapToItem(overlayParent, 0, 0)
+        var left = Math.max(0, viewTopLeft.x) + margin
+        var top = Math.max(0, viewTopLeft.y) + margin
+        var right = Math.min(overlayParent.width, viewTopLeft.x + viewItem.width) - margin
+        var bottom = Math.min(overlayParent.height, viewTopLeft.y + viewItem.height) - margin
+        var minH = optionRowHeight + topPadding + bottomPadding
+        var spaceBelow = bottom - (topLeft.y + fh + 2)
+        var spaceAbove = topLeft.y - 2 - top
         var wanted = contentHeightFor(rows) + topPadding + bottomPadding
         var below = wanted <= spaceBelow || spaceBelow >= spaceAbove
-        var maxH = Math.max(optionRowHeight + topPadding + bottomPadding, below ? spaceBelow : spaceAbove)
-        var cardH = Math.min(wanted, maxH)
-        var cardW = Math.max(minimumCardWidth, Math.min(maximumCardWidth, Math.max(fw, widestRowWidth() + leftPadding + rightPadding)))
-        cardW = Math.min(cardW, Math.max(minimumCardWidth, overlayParent.width - 2 * margin))
+        var maxH = Math.max(minH, below ? spaceBelow : spaceAbove)
+        var cardH = Math.min(wanted, maxH, Math.max(minH, bottom - top))
+        var cardW = Math.max(minimumCardWidth, Math.min(maximumCardWidth, Math.max(fw, _measuredWidth + leftPadding + rightPadding)))
+        cardW = Math.min(cardW, Math.max(48, right - left))
 
         var y = below ? topLeft.y + fh + 2 : topLeft.y - cardH - 2
-        var x = topLeft.x
-        x = Math.max(margin, Math.min(x, overlayParent.width - cardW - margin))
-        y = Math.max(margin, Math.min(y, overlayParent.height - cardH - margin))
+        var x = Math.max(left, Math.min(topLeft.x, right - cardW))
+        y = Math.max(top, Math.min(y, bottom - cardH))
 
         placedAbove = !below
         popup.width = Math.round(cardW)
@@ -277,6 +300,11 @@ Popup {
         var newRequest = String(request.requestId || "")
         var refresh = visible && view === viewItem && requestId === newRequest
         if (!refresh && visible) {
+            // The page asks again while the last list fades out (a click straight from one select
+            // onto another: Ladybird opens on mousedown). That list was answered when it began to
+            // close; open() below cuts its fade short and shows this one.
+            if (_answered && !opened)
+                ++openedDuringExit
             _answer(-1)
             closeQuietly()
         }
@@ -309,13 +337,16 @@ Popup {
             }
         }
         highlightedIndex = idx
+        if (!refresh)
+            _measuredWidth = widestRowWidth()
 
         if (!place(viewItem, request)) {
             _answer(-1)
             return
         }
-        if (!visible)
-            open()
+        // Always: while an exit transition runs Popup.visible is still true, and open() is what
+        // turns it back into an enter. It does nothing to a popup that is simply open.
+        open()
         if (idx >= 0)
             optionList.positionViewAtIndex(idx, ListView.Center)
         if (!isDataList)
@@ -331,7 +362,9 @@ Popup {
                 closeQuietly()
             return
         }
+        var startedAt = Date.now()
         openFor(viewItem, viewItem.selectDropdown)
+        lastOpenMs = Date.now() - startedAt
     }
 
     onAboutToHide: _answer(-1)
@@ -342,10 +375,14 @@ Popup {
         font.pixelSize: Theme.fontBody - 1
     }
 
-    // The widest row, so a narrow select still shows its options in full (up to the cap).
+    // The widest row, so a narrow select still shows its options in full (up to the cap). Only the
+    // first measuredRowLimit rows, and it stops once a row reaches the widest card there is; the
+    // engine side already cut every label to a few hundred characters.
     function widestRowWidth() {
         var w = 0
-        for (var i = 0; i < rowCount; ++i) {
+        var widest = maximumCardWidth - leftPadding - rightPadding
+        var n = Math.min(rowCount, measuredRowLimit)
+        for (var i = 0; i < n && w < widest; ++i) {
             var row = rows[i]
             if (!row || row.type === "separator")
                 continue
@@ -353,6 +390,7 @@ Popup {
             measure.text = String(row.label || row.value || "")
             w = Math.max(w, measure.advanceWidth + (row.grouped ? 42 : 32) + 14)
         }
+        measure.text = ""
         return w
     }
 
@@ -385,7 +423,7 @@ Popup {
         OpacityAnimator {
             from: 1.0
             to: 0.0
-            duration: Motion.fast
+            duration: popup.exitDurationOverride >= 0 ? popup.exitDurationOverride : Motion.fast
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.easeInCurve
         }
@@ -429,6 +467,18 @@ Popup {
             if (!activeFocus && popup.visible && !popup.isDataList && Window.window && Window.window.active) {
                 popup._answer(-1)
                 popup.close()
+            }
+        }
+
+        // Switching to another window closes it with no choice, as native lists do.
+        Connections {
+            target: keyScope.Window.window
+            enabled: popup.visible
+            function onActiveChanged() {
+                if (keyScope.Window.window && !keyScope.Window.window.active && popup.visible) {
+                    popup._answer(-1)
+                    popup.close()
+                }
             }
         }
 
@@ -538,6 +588,7 @@ Popup {
                     anchors.rightMargin: 10
                     text: String(rowItem.modelData.label || "")
                     textFormat: Text.PlainText
+                    maximumLineCount: 1
                     color: Theme.textTertiary
                     elide: Text.ElideRight
                     font.family: Theme.fontFamily
@@ -581,6 +632,7 @@ Popup {
                             return label
                         }
                         textFormat: Text.PlainText
+                        maximumLineCount: 1
                         color: rowItem.isDisabled ? Theme.textDisabled : Theme.textPrimary
                         elide: Text.ElideRight
                         font.family: Theme.fontFamily
@@ -593,7 +645,7 @@ Popup {
                         anchors.fill: parent
                         hoverEnabled: true
                         enabled: rowItem.isOption && !rowItem.isDisabled
-                        cursorShape: Qt.PointingHandCursor
+                        cursorShape: Qt.ArrowCursor
                         onEntered: popup.highlightedIndex = rowItem.index
                         onClicked: popup.chooseIndex(rowItem.index)
                     }

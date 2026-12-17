@@ -1193,6 +1193,8 @@ Window {
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }
+                    // Vim keys stay out of the page while its select list has the keyboard.
+                    vimInputBlocked: peekSelectPopup.visible
                     onSelectDropdownChanged: peekSelectPopup.syncFromView(peekWebView)
                 }
             }
