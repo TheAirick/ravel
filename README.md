@@ -91,6 +91,7 @@ Fast, keyboard-friendly `ravel://settings` backed directly by `~/.config/ravel/c
 - **Simultaneous Background Agent Space** — Run offscreen live agent tabs with zero focus or Space theft:
   - Toggleable **Dedicated Automation Space** (ON/OFF)
   - Per-Space **Sandboxed vs. Shared** login controls and strict **domain allowlists**
+    - Media in a Sandboxed Space stays in that Space: it never appears in another Space's player or in your desktop's media controls.
   - Per-Space **public web** switch (`web = "public"`): agents may read any public website, always signed out in a fresh private session, behind a network filter that keeps every page request away from your computer and home network
   - **Live Peek** with instant **Pause** and **Take Over** controls
   - True live-tab DOM reads with **prompt-injection guardrails** (hidden-text filtering and random-nonce content fencing)

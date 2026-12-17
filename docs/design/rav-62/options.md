@@ -258,19 +258,24 @@ Items from **other Spaces**:
 An item is skipped while its tab is the tab on screen (the focused pane in Split View counts; a
 background pane doesn't). If it was the front card, the next item takes the front. If there's none, the
 player folds away (`rowFold`). It returns the moment you switch away. A video in PiP isn't "on screen",
-so the player shows it.
+so the player shows it. A Peek over the media tab doesn't change this: the tab under it still counts as
+on screen.
 
 ### 5.4 Which item is the front card
 
 The order is: a card you brought forward (§4.4) → playing in the current Space → playing elsewhere
 (newest start first) → paused here → paused or sleeping (most recently played first). The first is the
 front card, the next three fan out, and the rest are "N more". Nothing reorders while you hover or drag
-the scrubber; it waits until the stack folds.
+the scrubber; it waits until the stack folds. "Playing" here is the held play state (§6.1's 300 ms): a
+seek or a track change never moves a card or the MPRIS pick, and a real pause hands the front over when
+the hold ends. A pause made by a Space switch under "Playing media: Pauses" gets no hold.
 
 ### 5.5 Dismiss (×)
 
 Per item, not global. Playing → pause, then hide. Paused or asleep → hide. A dismissed item comes back
 only if it starts playing again (from the page, media keys or MPRIS). Hidden items are forgotten on restart.
+Media keys and MPRIS skip a dismissed paused item (× means "go away"), so in practice it comes back when
+you play it in its page.
 
 ## 6. Motion (Motion.qml tokens)
 
