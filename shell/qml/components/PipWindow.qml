@@ -33,6 +33,7 @@ Window {
     readonly property real durationSec: mediaController !== null ? Math.max(0, Number(mediaController.pipDurationSec)) : 0
     readonly property real positionSec: mediaController !== null ? Math.max(0, Number(mediaController.pipPositionSec)) : 0
     readonly property string resumeState: mediaController !== null ? String(mediaController.pipResumeState) : ""
+    readonly property bool resumeNotice: resumeState === "tap-to-resume" || resumeState === "waking"
     readonly property bool autoPipEnabled: mediaController !== null && mediaController.autoPipEnabled
     readonly property bool controlsVisible: !pipTransitionExiting && (pipHovered || scrubDragging || forceControlsVisibleForTesting)
 
@@ -925,8 +926,8 @@ Window {
                 Text {
                     id: pipRemainingLabel
                     objectName: "pipRemainingLabel"
-                    Layout.preferredWidth: pipWin.isLiveStream ? 0 : Math.max(32, implicitWidth)
-                    visible: !pipWin.isLiveStream
+                    Layout.preferredWidth: (pipWin.isLiveStream && !pipWin.resumeNotice) ? 0 : Math.max(32, implicitWidth)
+                    visible: !pipWin.isLiveStream || pipWin.resumeNotice
                     horizontalAlignment: Text.AlignRight
                     // RAV-30: a sleeping tab that wouldn't start says so (Play then opens the tab).
                     text: pipWin.resumeState === "tap-to-resume"

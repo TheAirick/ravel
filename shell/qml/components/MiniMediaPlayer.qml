@@ -29,6 +29,8 @@ Item {
     // RAV-30: "" | "asleep" (Play wakes the tab where it is) | "waking" | "tap-to-resume"
     readonly property string resumeState: hasController ? String(mediaController.resumeState) : ""
     readonly property string resumeHint: hasController ? String(mediaController.resumeHint) : ""
+    // A wake in progress or Tap to resume outranks the LIVE badge in the compact readout.
+    readonly property bool resumeNotice: resumeState === "tap-to-resume" || resumeState === "waking"
     readonly property bool hasOpenOverlay: autoPipPopup.visible
 
     readonly property int compactHeight: 40
@@ -305,7 +307,7 @@ Item {
                     objectName: "miniPlayerCompactReadout"
                     visible: !playerRoot.expanded
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: playerRoot.isLiveStream
+                    Layout.preferredWidth: (playerRoot.isLiveStream && !playerRoot.resumeNotice)
                         ? compactLiveRow.implicitWidth
                         : compactTimeLabel.implicitWidth
                     Layout.preferredHeight: 18
@@ -315,7 +317,7 @@ Item {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 4
-                        visible: playerRoot.isLiveStream
+                        visible: playerRoot.isLiveStream && !playerRoot.resumeNotice
 
                         Rectangle {
                             width: 6
@@ -341,7 +343,7 @@ Item {
                         objectName: "miniPlayerCompactTimeLabel"
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        visible: !playerRoot.isLiveStream
+                        visible: !playerRoot.isLiveStream || playerRoot.resumeNotice
                         text: {
                             if (playerRoot.resumeState === "tap-to-resume")
                                 return qsTr("Tap to resume")
