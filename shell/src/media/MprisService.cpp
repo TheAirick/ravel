@@ -264,21 +264,31 @@ void MprisService::connectMediaSignals()
     m_mediaConns.append(connect(m_media, &MediaController::volumeChanged, this, &MprisService::schedulePropertyBroadcast));
     m_mediaConns.append(connect(m_media, &MediaController::mediaChanged, this, &MprisService::schedulePropertyBroadcast));
     m_mediaConns.append(connect(m_media, &MediaController::seeked, this, [this](double posSec) {
+        if (!exposesMedia())
+            return;
         qlonglong const posUs = std::max<qlonglong>(0, static_cast<qlonglong>(std::llround(posSec * 1000000.0)));
         emit seekedSignal(posUs);
     }));
 }
 
+// RAV-30 review: media from a Sandboxed or Automation Space, a private session or an assistant tab
+// never leaves Ravel's window. MPRIS shows no track for it, and no D-Bus client (desktop widgets,
+// Dynamic Island, media keys) can play, wake or reload such a tab.
+bool MprisService::exposesMedia() const
+{
+    return m_media && m_media->hasMedia() && !m_media->primaryIsPrivate();
+}
+
 QString MprisService::playbackStatus() const
 {
-    if (!m_media || !m_media->hasMedia())
+    if (!exposesMedia())
         return QStringLiteral("Stopped");
     return m_media->isPlaying() ? QStringLiteral("Playing") : QStringLiteral("Paused");
 }
 
 QString MprisService::currentTrackIdPath() const
 {
-    if (!m_media || !m_media->hasMedia() || m_media->mediaTabId() < 0)
+    if (!exposesMedia() || m_media->mediaTabId() < 0)
         return QStringLiteral("/org/mpris/MediaPlayer2/TrackList/NoTrack");
     return QStringLiteral("/org/ravel/track/%1").arg(m_media->mediaTabId());
 }
@@ -291,7 +301,7 @@ QVariantMap MprisService::metadata() const
 #else
     map.insert(QStringLiteral("mpris:trackid"), currentTrackIdPath());
 #endif
-    if (!m_media || !m_media->hasMedia())
+    if (!exposesMedia())
         return map;
 
     if (!m_media->title().isEmpty())
@@ -316,48 +326,48 @@ QVariantMap MprisService::metadata() const
 
 double MprisService::volume() const
 {
-    if (!m_media)
+    if (!m_media || m_media->primaryIsPrivate())
         return 1.0;
     return m_media->isMuted() ? 0.0 : std::clamp(static_cast<double>(m_media->volume()), 0.0, 1.0);
 }
 
 qlonglong MprisService::positionMicroseconds() const
 {
-    if (!m_media || !m_media->hasMedia())
+    if (!exposesMedia())
         return 0;
     return std::max<qlonglong>(0, static_cast<qlonglong>(std::llround(m_media->positionSec() * 1000000.0)));
 }
 
 bool MprisService::canGoNext() const
 {
-    return m_media && m_media->hasMedia() && m_media->canGoNext();
+    return exposesMedia() && m_media->canGoNext();
 }
 
 bool MprisService::canGoPrevious() const
 {
-    return m_media && m_media->hasMedia() && m_media->canGoPrevious();
+    return exposesMedia() && m_media->canGoPrevious();
 }
 
 bool MprisService::canPlay() const
 {
-    return m_media && m_media->hasMedia();
+    return exposesMedia();
 }
 
 bool MprisService::canPause() const
 {
-    return m_media && m_media->hasMedia();
+    return exposesMedia();
 }
 
 bool MprisService::canSeek() const
 {
-    return m_media && m_media->hasMedia() && m_media->canSeek();
+    return exposesMedia() && m_media->canSeek();
 }
 
 void MprisService::handleRaise()
 {
     if (!m_media)
         return;
-    if (m_media->hasMedia())
+    if (exposesMedia())
         m_media->focusMediaTab();
     else
         emit m_media->raiseWindowRequested();
@@ -365,49 +375,49 @@ void MprisService::handleRaise()
 
 void MprisService::handlePlay()
 {
-    if (m_media)
+    if (exposesMedia())
         m_media->play();
 }
 
 void MprisService::handlePause()
 {
-    if (m_media)
+    if (exposesMedia())
         m_media->pause();
 }
 
 void MprisService::handlePlayPause()
 {
-    if (m_media)
+    if (exposesMedia())
         m_media->togglePlayPause();
 }
 
 void MprisService::handleStop()
 {
-    if (m_media)
+    if (exposesMedia())
         m_media->stop();
 }
 
 void MprisService::handleNext()
 {
-    if (m_media)
+    if (exposesMedia())
         m_media->nextTrack();
 }
 
 void MprisService::handlePrevious()
 {
-    if (m_media)
+    if (exposesMedia())
         m_media->previousTrack();
 }
 
 void MprisService::handleSeek(qlonglong offsetUs)
 {
-    if (m_media)
+    if (exposesMedia())
         m_media->seekBy(static_cast<double>(offsetUs) / 1000000.0);
 }
 
 void MprisService::handleSetPosition(QString const& trackIdPath, qlonglong positionUs)
 {
-    if (!m_media || !m_media->hasMedia())
+    if (!exposesMedia())
         return;
     if (trackIdPath != currentTrackIdPath())
         return;
@@ -416,7 +426,7 @@ void MprisService::handleSetPosition(QString const& trackIdPath, qlonglong posit
 
 void MprisService::handleSetVolume(double vol)
 {
-    if (!m_media || !std::isfinite(vol))
+    if (!exposesMedia() || !std::isfinite(vol))
         return;
     double const clamped = std::clamp(vol, 0.0, 1.0);
     if (clamped <= 0.0001) {

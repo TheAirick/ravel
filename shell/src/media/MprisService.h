@@ -60,6 +60,9 @@ public:
     bool canControl() const { return true; }
 
     // Invoked by D-Bus adaptors
+    // False while there is no media, or the media is private (MediaController::primaryIsPrivate).
+    bool exposesMedia() const;
+
     void handleRaise();
     void handlePlay();
     void handlePause();

@@ -68,6 +68,11 @@ struct DiscardSnapshot {
     bool valid { false };
     // Set when the snapshot came from session.json after a restart (no fields, no upstream state).
     bool fromDisk { false };
+    // RAV-30: Play (mini player, PiP, MPRIS or a media key) woke the unloaded tab. The restore then
+    // plays the primary media at its saved time instead of keeping it paused, and reports how that
+    // went in the page's window.__ravelPlayResult ({seq, state}). Memory only, never in session.json.
+    bool resumePlayback { false };
+    quint64 resumePlaybackSeq { 0 };
     std::shared_ptr<KeptDiscardState> kept;
 
     static bool isSensitiveField(
@@ -89,6 +94,8 @@ struct DiscardSnapshot {
     // The media position worth resuming at: the first video at or past kMinResumeSeconds, else the
     // first such audio element. Negative when there is none.
     double primaryMediaSeconds() const;
+    // Index into `media` of that element, or -1.
+    int primaryMediaIndex() const;
     // Scroll or a media position worth keeping across a restart.
     bool hasResumePoint() const;
 
