@@ -17,6 +17,9 @@ Usage:
   shell_audit.py switch   --bin PATH [--tabs 20] [--switches 30]
   shell_audit.py idle     --bin PATH [--tabs 20] [--seconds 30]
   shell_audit.py spaces   --bin PATH [--tabs 200] [--switches 20]   (full sidebar rebuild)
+  shell_audit.py media    --bin PATH [--media-tabs 5] [--seconds 60] [--private-audio]  (paused background media)
+`switch` and `spaces` also report the GUI thread's CPU time and bytes written per switch (session
+saves included), and with --strace-saves which thread ran each fsync/rename and for how long.
 All print a JSON summary on stdout (and progress on stderr); --out FILE also saves it.
 Before timing, check the machine is quiet (`uptime`, no compiles); each result records the load.
 """
@@ -70,6 +73,21 @@ def color_for(i: int) -> tuple[int, int, int]:
 PARA = ("Ravel speed audit filler text. " * 12).strip()
 
 
+_TONE: bytes | None = None
+
+
+def tone_wav(seconds: int = 20, rate: int = 8000) -> bytes:
+    """A quiet 440 Hz mono 16-bit WAV (cached)."""
+    global _TONE
+    if _TONE is None:
+        import math
+        n = seconds * rate
+        data = b"".join(struct.pack("<h", int(1500 * math.sin(2 * math.pi * 440 * k / rate))) for k in range(n))
+        _TONE = (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+                 + b"data" + struct.pack("<I", len(data)) + data)
+    return _TONE
+
+
 class SiteHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):  # quiet
         pass
@@ -84,6 +102,33 @@ class SiteHandler(http.server.BaseHTTPRequestHandler):
                 f"<h1>Audit page {i}</h1>" + "".join(f"<p>{PARA}</p>" for _ in range(30)) + "</body></html>"
             ).encode()
             self._send(200, "text/html; charset=utf-8", body)
+            return
+        m = re.fullmatch(r"/m/(\d+)(?:\?(silent))?", self.path)
+        if m:
+            # RAV-55: a page that starts audio, pauses it a moment later and reports in its title.
+            i = int(m.group(1))
+            pause_ms = int(getattr(self.server, "pause_ms", 2500))
+            src = "" if m.group(2) else "/tone.wav"
+            body = (
+                f"<!doctype html><html><head><meta charset=utf-8><title>loading {i}</title></head>"
+                f"<body style='font:15px sans-serif;margin:24px'><h1>Media page {i}</h1>"
+                f"<audio id=a src='{src}' loop></audio><script>"
+                "const a=document.getElementById('a');"
+                f"if(!a.getAttribute('src')){{document.title='silent {i}';}}else{{"
+                # Autoplay with sound needs a user gesture, and the sandbox sends no input: start
+                # muted (allowed), then unmute once it plays, as many sites do.
+                "const started=(how)=>{a.muted=false;document.title='playing "+str(i)+" '+how;"
+                f"setTimeout(()=>{{a.pause();document.title='paused {i} '+(a.muted?'muted':'audible');}},{pause_ms});}};"
+                "a.play().then(()=>started('direct')).catch(()=>{a.muted=true;"
+                "a.play().then(()=>started('muted-start'))"
+                ".catch(e=>{document.title='blocked "+str(i)+" '+e.name;});});"
+                f"a.onerror=()=>{{document.title='error {i}';}};}}"
+                "</script></body></html>"
+            ).encode()
+            self._send(200, "text/html; charset=utf-8", body)
+            return
+        if self.path == "/tone.wav":
+            self._send(200, "audio/wav", tone_wav())
             return
         m = re.fullmatch(r"/f/(\d+)\.png", self.path)
         if m:
@@ -109,6 +154,9 @@ class Site:
     def url(self, i: int) -> str:
         return f"http://127.0.0.1:{self.port}/p/{i}"
 
+    def media_url(self, i: int, silent: bool = False) -> str:
+        return f"http://127.0.0.1:{self.port}/m/{i}" + ("?silent" if silent else "")
+
     def close(self):
         self.httpd.shutdown()
 
@@ -120,7 +168,7 @@ def favicon_data_url(i: int) -> str:
 
 
 def write_session(state_home: Path, site: Site, tabs: int, folders: int, active: int = 1,
-                  unloaded_all: bool = False, spaces: int = 1) -> None:
+                  unloaded_all: bool = False, spaces: int = 1, urls: dict[int, str] | None = None) -> None:
     now = int(time.time() * 1000)
     groups = []
     for g in range(folders):
@@ -135,7 +183,8 @@ def write_session(state_home: Path, site: Site, tabs: int, folders: int, active:
         ws = space_ids[min(spaces - 1, (i - 1) // per_space)]
         gid = f"g{(i - 1) % folders + 1}" if folders and ws == "default" else ""
         tab_list.append({
-            "id": i, "title": f"Audit page {i}", "url": site.url(i), "faviconSource": favicon_data_url(i),
+            "id": i, "title": f"Audit page {i}", "url": (urls or {}).get(i, site.url(i)),
+            "faviconSource": favicon_data_url(i),
             "isPinned": bool(gid), "isEssential": False, "groupId": gid, "stackId": "", "splitGroupId": "",
             "workspaceId": ws, "lastActiveMs": now - i * 1000, "unloaded": unloaded_all and i != active,
         })
@@ -201,7 +250,7 @@ class ShellRun:
             XDG_STATE_HOME=str(self.state_home), XDG_CACHE_HOME=str(self.sb / "cache"),
             XDG_RUNTIME_DIR=str(self.sb / "run"), TMPDIR=str(self.sb / "tmp"),
             DBUS_SESSION_BUS_ADDRESS="disabled:", RAVEL_DISABLE_MPRIS="1", RAVEL_DISABLE_HYPRLAND_PIP_IPC="1",
-            RAVEL_DEBUG_GRAPHICS="1",
+            RAVEL_DEBUG_GRAPHICS="1", RAVEL_DEBUG_SESSION_SAVE="1",
             QT_LOGGING_RULES="qt.scenegraph.time.renderloop=true", QT_FORCE_STDERR_LOGGING="1",
             QT_LOGGING_TO_CONSOLE="1",
         )
@@ -288,7 +337,13 @@ class ShellRun:
         return time.monotonic() - self.t0
 
     def shell_pid(self) -> int:
-        """The ravel-shell pid (taskset/nice exec, so it's the Popen pid)."""
+        """The ravel-shell pid (taskset/nice exec, so it's the Popen pid, unless a wrapper such
+        as strace sits in front: then it's the first ravel-shell process below it)."""
+        if not self.wrap:
+            return self.proc.pid
+        for p in proc_tree(self.proc.pid):
+            if "ravel-shell" in comm(p):
+                return p
         return self.proc.pid
 
     def palette(self, cmd: dict, timeout: float = 5.0) -> dict:
@@ -392,6 +447,112 @@ def thread_switches(pid: int) -> dict[str, int]:
     except OSError:
         pass
     return out
+
+
+def thread_cpu_ns(pid: int, tid: int) -> int:
+    """CPU time a thread has used, in ns (schedstat: precise, unlike the 10 ms stat ticks)."""
+    try:
+        return int(Path(f"/proc/{pid}/task/{tid}/schedstat").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def thread_io(pid: int) -> dict[str, dict[str, int]]:
+    """Per-thread write-side I/O counters (bytes and calls to write-family syscalls)."""
+    out: dict[str, dict[str, int]] = {}
+    try:
+        for t in Path(f"/proc/{pid}/task").iterdir():
+            try:
+                name = (t / "comm").read_text().strip()
+                io = dict(line.split(": ") for line in (t / "io").read_text().splitlines())
+                out[f"{name}#{t.name}"] = {"wchar": int(io.get("wchar", 0)), "syscw": int(io.get("syscw", 0))}
+            except (OSError, ValueError):
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def io_delta(before: dict, after: dict) -> dict[str, dict[str, int]]:
+    out = {}
+    for k, v in after.items():
+        b = before.get(k, {"wchar": 0, "syscw": 0})
+        d = {"wchar": v["wchar"] - b["wchar"], "syscw": v["syscw"] - b["syscw"]}
+        if d["wchar"] or d["syscw"]:
+            out[k] = d
+    return out
+
+
+def tree_switches(root: int) -> dict[str, int]:
+    """Context switches summed per process name over the whole process tree (renderers etc.)."""
+    out: dict[str, int] = {}
+    for p in proc_tree(root):
+        name = comm(p)
+        out[name] = out.get(name, 0) + sum(thread_switches(p).values())
+    return out
+
+
+SAVE_SNAPSHOT_RE = re.compile(r"session snapshot on GUI thread ([0-9.]+) ms")
+STRACE_RE = re.compile(r"^(\d+)\s+(fsync|fdatasync|rename|renameat|renameat2)\((.*)\)\s+=\s+(-?\d+).*<([0-9.]+)>")
+
+
+def strace_lines(path: Path) -> list[str]:
+    try:
+        return path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def strace_summary(lines: list[str], gui_tid: int, shell_tids: set[int]) -> dict:
+    """Session-file fsync/rename calls from --strace-saves: on the GUI thread or another shell thread."""
+    out = {"gui": {"calls": 0, "total_ms": 0.0, "max_ms": 0.0}, "other": {"calls": 0, "total_ms": 0.0, "max_ms": 0.0}}
+    for line in lines:
+        m = STRACE_RE.match(line)
+        if not m or "session" not in m.group(3) or int(m.group(1)) not in shell_tids:
+            continue
+        where = "gui" if int(m.group(1)) == gui_tid else "other"
+        ms = float(m.group(5)) * 1000
+        o = out[where]
+        o["calls"] += 1
+        o["total_ms"] = round(o["total_ms"] + ms, 3)
+        o["max_ms"] = round(max(o["max_ms"], ms), 3)
+    return out
+
+
+class GuiMeter:
+    """GUI-thread CPU time and per-thread writes across a measured loop."""
+
+    def __init__(self, r: "ShellRun"):
+        self.pid = r.shell_pid()
+        self.cpu0 = thread_cpu_ns(self.pid, self.pid)
+        self.io0 = thread_io(self.pid)
+        self.log0 = len(r.snapshot())
+        self.strace = r.sb / "strace.log"
+        self.strace0 = len(strace_lines(self.strace))
+
+    def finish(self, r: "ShellRun", n: int) -> dict:
+        cpu = thread_cpu_ns(self.pid, self.pid) - self.cpu0
+        io = io_delta(self.io0, thread_io(self.pid))
+        gui_key = next((k for k in io if k.endswith(f"#{self.pid}")), None)
+        gui = io.get(gui_key, {"wchar": 0, "syscw": 0}) if gui_key else {"wchar": 0, "syscw": 0}
+        snaps = [float(m.group(1)) for t, l in r.snapshot()[self.log0:] if (m := SAVE_SNAPSHOT_RE.search(l))]
+        out = {
+            "gui_cpu_ms_per_switch": round(cpu / 1e6 / max(1, n), 3),
+            "gui_write_kb_per_switch": round(gui["wchar"] / 1024 / max(1, n), 2),
+            "gui_write_calls": gui["syscw"],
+            "writes_by_thread_kb": {k: round(v["wchar"] / 1024, 1) for k, v in sorted(io.items(), key=lambda x: -x[1]["wchar"])},
+        }
+        if snaps:
+            out["gui_session_snapshot_ms"] = summarize(snaps)
+        if self.strace.exists():
+            # Only the measured switches: not startup, and not the quit-time save (which is
+            # synchronous on the GUI thread by design).
+            try:
+                tids = {int(t.name) for t in Path(f"/proc/{self.pid}/task").iterdir()}
+            except OSError:
+                tids = {self.pid}
+            out["strace_saves"] = strace_summary(strace_lines(self.strace)[self.strace0:], self.pid, tids)
+        return out
 
 
 def summarize(values: list[float]) -> dict:
@@ -511,6 +672,9 @@ def scenario_switch(a) -> dict:
     site = Site()
     r = ShellRun(a.bin, a.cpus, keep=a.keep, offscreen=a.offscreen, extra_env=dict(e.split('=', 1) for e in a.env))
     out = {"awake_switch_ms": [], "awake_switch_frames": [], "cold_switch_ms": [], "palette_rtt_ms": []}
+    gui: dict = {}
+    if a.strace_saves:
+        r.wrap = strace_wrap(r)
     try:
         write_session(r.state_home, site, a.tabs, a.folders)
         r.start()
@@ -532,6 +696,7 @@ def scenario_switch(a) -> dict:
                 out["cold_switch_ms"].append(((on or got[1]) - t_send) * 1000)
             wait_idle_frames(r, 0.5)
         seq = [warm[i % len(warm)] for i in range(a.switches)] if warm else []
+        meter = GuiMeter(r)
         for k, tid in enumerate(seq):
             idx0 = len(r.snapshot())
             t_send = r.now()
@@ -544,12 +709,16 @@ def scenario_switch(a) -> dict:
             wait_idle_frames(r, 0.4)
             seg = [l for t, l in r.snapshot()[idx0:] if FRAME_RE.search(l)]
             out["awake_switch_frames"].append(len(seg))
+        time.sleep(0.5)  # let the last switch's debounced session save run inside the window
+        gui = meter.finish(r, len(seq))
         if a.dump:
             Path(a.dump).write_text("\n".join(f"{t * 1000:9.1f} {l}" for t, l in r.snapshot()))
     finally:
         r.stop()
         site.close()
-    return {k: summarize(v) for k, v in out.items()}
+    res = {k: summarize(v) for k, v in out.items()}
+    res.update(gui)
+    return res
 
 
 def frames_between(lines, t_a: float, t_b: float):
@@ -568,6 +737,9 @@ def scenario_spaces(a) -> dict:
     r = ShellRun(a.bin, a.cpus, keep=a.keep, offscreen=a.offscreen, extra_env=dict(e.split('=', 1) for e in a.env))
     out = {"space_switch_first_frame_ms": [], "space_switch_settle_ms": [], "space_switch_max_gui_polish_ms": [],
            "space_switch_max_blocked_for_sync_ms": [], "space_switch_frames": [], "space_switch_max_frame_gap_ms": []}
+    gui: dict = {}
+    if a.strace_saves:
+        r.wrap = strace_wrap(r)
     try:
         write_session(r.state_home, site, a.tabs, a.folders, spaces=2)
         r.start()
@@ -581,6 +753,7 @@ def scenario_spaces(a) -> dict:
             r.palette({"type": "palette_exec", "item_id": f"tab:{tid}"})
             time.sleep(1.5)
             wait_idle_frames(r, 0.6)
+        meter = GuiMeter(r)
         for k in range(a.switches):
             tid = targets[k % 2]
             idx0 = len(r.snapshot())
@@ -601,12 +774,16 @@ def scenario_spaces(a) -> dict:
             if preps:
                 out["space_switch_max_gui_polish_ms"].append(max(int(p.group(1)) for p in preps))
                 out["space_switch_max_blocked_for_sync_ms"].append(max(int(p.group(3)) for p in preps))
+        time.sleep(0.5)
+        gui = meter.finish(r, a.switches)
         if a.dump:
             Path(a.dump).write_text("\n".join(f"{t * 1000:9.1f} {l}" for t, l in r.snapshot()))
     finally:
         r.stop()
         site.close()
-    return {k: summarize(v) for k, v in out.items()}
+    res = {k: summarize(v) for k, v in out.items()}
+    res.update(gui)
+    return res
 
 
 def scenario_idle(a) -> dict:
@@ -675,9 +852,194 @@ def scenario_idle(a) -> dict:
         site.close()
 
 
+def strace_wrap(r: "ShellRun") -> list[str]:
+    """Trace only fsync/rename (seccomp filter, so other syscalls run at full speed). Timings from
+    a traced run are for attribution (which thread, how long), not for the other metrics."""
+    return ["strace", "-f", "--seccomp-bpf", "-qq", "-T", "-y", "-e", "trace=fsync,fdatasync,rename,renameat,renameat2",
+            "-o", str(r.sb / "strace.log")]
+
+
+def tab_titles(r: "ShellRun") -> dict[int, str]:
+    try:
+        resp = r.palette({"type": "palette_list", "kind": "tabs", "query": "", "limit": 500})
+    except OSError:
+        return {}
+    res = resp.get("result") or {}
+    items = (res.get("payload") or res).get("items") or []
+    out = {}
+    for it in items:
+        m = re.fullmatch(r"tab:(\d+)", str(it.get("id", "")))
+        if m:
+            out[int(m.group(1))] = str(it.get("title", ""))
+    return out
+
+
+# A private PipeWire for the media scenario: a pulse socket inside the sandbox's runtime dir and
+# one null sink. No ALSA, no udev, no D-Bus: it can't reach a real sound card or the desktop's
+# audio server, and it goes away with the sandbox.
+PIPEWIRE_CONF = """
+context.properties = { core.daemon = true core.name = pipewire-0 }
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    audio.adapt     = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-metadata }
+    { name = libpipewire-module-spa-node-factory }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-access }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-link-factory }
+    { name = libpipewire-module-protocol-pulse }
+]
+pulse.properties = { server.address = [ "unix:native" ] }
+stream.properties = { adapter.auto-port-config = { mode = dsp } }
+context.objects = [
+    { factory = metadata args = { metadata.name = default } }
+    { factory = spa-node-factory
+      args = { factory.name = support.node.driver node.name = Dummy-Driver node.group = pipewire.dummy priority.driver = 20000 } }
+    { factory = adapter
+      args = { factory.name = support.null-audio-sink node.name = rav55-null-sink media.class = Audio/Sink
+               audio.position = [ FL FR ] object.linger = true node.driver = true priority.driver = 30000 } }
+]
+"""
+
+
+def start_private_audio(r: "ShellRun"):
+    exe = shutil.which("pipewire")
+    if not exe:
+        raise RuntimeError("--private-audio needs pipewire in PATH")
+    conf = r.sb / "pipewire.conf"
+    conf.write_text(PIPEWIRE_CONF)
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(r.sb / "home"), "XDG_RUNTIME_DIR": str(r.sb / "run"),
+           "PIPEWIRE_RUNTIME_DIR": str(r.sb / "run"), "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+           "XDG_CONFIG_HOME": str(r.config_home), "XDG_STATE_HOME": str(r.state_home)}
+    proc = subprocess.Popen(r.prefix() + [exe, "-c", str(conf)], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=open(r.sb / "pipewire.log", "w"), start_new_session=True)
+    sock = r.sb / "run" / "pulse" / "native"
+    deadline = time.monotonic() + 10
+    while not sock.exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError("private pipewire did not start (see pipewire.log in the sandbox)")
+        time.sleep(0.05)
+    # WirePlumber links the page's audio stream to the null sink. The "policy" profile loads no
+    # hardware monitors (ALSA, Bluetooth, cameras), and D-Bus is off.
+    wp = os.environ.get("RAVEL_BENCH_WIREPLUMBER") or shutil.which("wireplumber")
+    if not wp:
+        cands = sorted(Path("/nix/store").glob("*-wireplumber-[0-9]*/bin/wireplumber"))
+        wp = str(cands[-1]) if cands else None
+    if not wp:
+        stop_proc(proc)
+        raise RuntimeError("--private-audio needs wireplumber (PATH, RAVEL_BENCH_WIREPLUMBER or the Nix store)")
+    wp_proc = subprocess.Popen(r.prefix() + [wp, "-p", "policy"], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=open(r.sb / "wireplumber.log", "w"),
+                               start_new_session=True)
+    time.sleep(1.5)
+    return [wp_proc, proc]
+
+
+def stop_proc(proc) -> None:
+    if isinstance(proc, list):
+        for p in proc:
+            stop_proc(p)
+        return
+    if proc and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def scenario_media(a) -> dict:
+    """RAV-55 finding 8: background tabs whose audio played and then paused.
+
+    Tab 1 is a plain page and stays active. Tabs 2..N+1 load a page that plays a short tone and
+    pauses it after --pause-ms. Each is visited once (so it loads and plays), then tab 1 comes back.
+    After --settle seconds, wakeups are counted for --seconds: per shell thread and per process
+    name over the whole tree (WebContent renderers included). --silent uses pages without audio
+    (the control). With RAVEL_DEBUG_MEDIA_POLL=1, builds that have it log each poll probe."""
+    site = Site()
+    site.httpd.pause_ms = a.pause_ms
+    env = dict(e.split('=', 1) for e in a.env)
+    env.setdefault("RAVEL_DEBUG_MEDIA_POLL", "1")
+    r = ShellRun(a.bin, a.cpus, keep=a.keep, offscreen=a.offscreen, extra_env=env)
+    n = a.media_tabs
+    audio = None
+    try:
+        if a.private_audio:
+            audio = start_private_audio(r)
+        urls = {1 + k: site.media_url(1 + k, a.silent) for k in range(1, n + 1)}
+        write_session(r.state_home, site, n + 1, 0, urls=urls)
+        r.start()
+        if not r.wait_for(lambda l: PAGE_RE.search(l) is not None, 30):
+            raise RuntimeError("first page never presented")
+        wait_idle_frames(r, 1.0)
+        states: dict[int, str] = {}
+        for tid in urls:
+            r.palette({"type": "palette_exec", "item_id": f"tab:{tid}"})
+            deadline = time.monotonic() + 8 + a.pause_ms / 1000
+            seen_playing = False
+            while time.monotonic() < deadline:
+                title = tab_titles(r).get(tid, "")
+                if title.startswith("playing"):
+                    seen_playing = True
+                if title.startswith(("paused", "blocked", "error", "silent")):
+                    states[tid] = title.split(" ")[0] + (" (played)" if seen_playing or title.startswith("paused") else "")
+                    break
+                time.sleep(0.2)
+            else:
+                states[tid] = "timeout: " + tab_titles(r).get(tid, "?")
+        r.palette({"type": "palette_exec", "item_id": "tab:1"})
+        log(f"media tabs: {states}; settling {a.settle}s")
+        time.sleep(a.settle)
+        pid = r.shell_pid()
+        probes0 = sum(1 for t, l in r.snapshot() if "media poll probe" in l)
+        sw0 = thread_switches(pid)
+        tree0 = tree_switches(pid)
+        t0 = time.monotonic()
+        time.sleep(a.seconds)
+        dt = time.monotonic() - t0
+        sw1 = thread_switches(pid)
+        tree1 = tree_switches(pid)
+        probes = sum(1 for t, l in r.snapshot() if "media poll probe" in l) - probes0
+        all_lines = r.snapshot()
+        audible_on = sorted({int(m.group(1)) for t, l in all_lines
+                             if (m := re.search(r"media audible tab=(\d+) audible=1", l))})
+        probes_total = sum(1 for t, l in all_lines if "media poll probe" in l)
+        last_probe = max((t for t, l in all_lines if "media poll probe" in l), default=None)
+        per_min = 60.0 / dt
+        threads = {k: round((v - sw0.get(k, 0)) * per_min, 1) for k, v in sw1.items() if v - sw0.get(k, 0)}
+        gui_key = next((k for k in threads if k.endswith(f"#{pid}")), None)
+        procs = {k: round((v - tree0.get(k, 0)) * per_min, 1) for k, v in tree1.items()}
+        return {
+            "seconds": round(dt, 1), "media_tabs": n, "silent_control": a.silent,
+            "private_audio": a.private_audio, "tab_states": states,
+            "media_poll_probes_per_min": round(probes * per_min, 1),
+            # Only builds with RAVEL_DEBUG_MEDIA_POLL logging (RAV-55 and later) fill these in.
+            "tabs_reported_audible": audible_on, "media_poll_probes_whole_run": probes_total,
+            "last_poll_probe_s_before_window_end": round(r.now() - last_probe, 1) if last_probe is not None else None,
+            "shell_gui_thread_wakeups_per_min": threads.get(gui_key, 0.0) if gui_key else None,
+            "shell_wakeups_per_min_total": round(sum(threads.values()), 1),
+            "wakeups_per_min_by_process": dict(sorted(procs.items(), key=lambda x: -x[1])),
+            "shell_wakeups_per_min_by_thread": dict(sorted(threads.items(), key=lambda x: -x[1])),
+        }
+    finally:
+        r.stop_shell()
+        stop_proc(audio)
+        r.stop()
+        site.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=("startup", "switch", "idle", "spaces"))
+    ap.add_argument("scenario", choices=("startup", "switch", "idle", "spaces", "media"))
     ap.add_argument("--bin", required=True)
     ap.add_argument("--cpus", default=DEFAULT_CPUS)
     ap.add_argument("--tabs", type=int, default=20)
@@ -693,6 +1055,13 @@ def main() -> int:
     ap.add_argument("--drop-system-facts", action="store_true",
                     help="startup: delete Ladybird's cached SystemFacts.json before each start (experiment)")
     ap.add_argument("--warm-cache", action="store_true", help="startup: reuse one sandbox (warm Qt shader cache); first run discarded")
+    ap.add_argument("--media-tabs", type=int, default=5, help="media: background tabs that play, then pause")
+    ap.add_argument("--pause-ms", type=int, default=2500, help="media: how long each tab plays before pausing")
+    ap.add_argument("--silent", action="store_true", help="media: control run with pages that have no audio")
+    ap.add_argument("--private-audio", action="store_true",
+                    help="media: run a private PipeWire (null sink, pulse socket in the sandbox) so pages can play audio")
+    ap.add_argument("--strace-saves", action="store_true",
+                    help="switch/spaces: trace fsync/rename per thread (separate run; strace adds overhead)")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--env", action="append", default=[], help="extra KEY=VALUE for the shell (experiments)")
     ap.add_argument("--dump", help="write the timestamped stderr log of the (first) run here")
@@ -700,7 +1069,7 @@ def main() -> int:
     a = ap.parse_args()
     env_before = load_snapshot()
     fn = {"startup": scenario_startup, "switch": scenario_switch, "idle": scenario_idle,
-          "spaces": scenario_spaces}[a.scenario]
+          "spaces": scenario_spaces, "media": scenario_media}[a.scenario]
     res = fn(a)
     out = {"scenario": a.scenario, "bin": a.bin, "tabs": a.tabs, "folders": a.folders, "cpus": a.cpus,
            "load_before": env_before, "load_after": load_snapshot(), "result": res}

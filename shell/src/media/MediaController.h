@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QMetaObject>
 #include <QObject>
@@ -8,6 +9,7 @@
 #include <QString>
 #include <QTimer>
 #include <QVariantMap>
+#include <QVector>
 
 #include <functional>
 
@@ -156,6 +158,16 @@ public:
         return it != m_tabStates.constEnd() && it->autoPipEligible;
     }
     Q_INVOKABLE void simulateAudioPlayStateForTesting(int tabId, bool audible);
+    // RAV-55 finding 8: the poll only probes tabs that are playing, recently played or were
+    // just controlled, the PiP tab, and never a frozen or unloaded tab. Test hooks:
+    void setPollTreatsTabsAsLiveForTesting(bool live) { m_pollTreatsTabsAsLiveForTesting = live; }
+    void advanceClockForTesting(qint64 ms) { m_clockOffsetForTesting += ms; }
+    bool pollTimerActiveForTesting() const { return m_pollTimer.isActive(); }
+    int pollIntervalForTesting() const { return m_pollTimer.interval(); }
+    QVector<int> pollTargetsForTesting() const;
+    void runPollTickForTesting() { onPollTimerTick(); }
+    // Probes the poll has started (not counting probes from audio events or commands).
+    Q_INVOKABLE quint64 pollProbeCount() const { return m_pollProbeCount; }
     Q_INVOKABLE void probeTabNow(int tabId);
     Q_INVOKABLE void setMediaStateForTesting(int tabId, QVariantMap const& state);
     Q_INVOKABLE void clearMediaStateForTesting();
@@ -208,6 +220,9 @@ private:
         bool probeInFlight { false };
         bool reprobeRequested { false };
         bool injectedForTesting { false };
+        // RAV-55: keep polling until this time (ms on m_clock) even when paused: set while the
+        // tab plays, on audio-state changes, on commands, on activation and on PiP changes.
+        qint64 pollUntilMs { 0 };
     };
 
     void connectConfigSignals();
@@ -220,6 +235,10 @@ private:
     void handleTabDataChanged(QModelIndex const& topLeft, QModelIndex const& bottomRight, QList<int> const& roles);
     void onPollTimerTick();
     void updatePollTimer();
+    qint64 nowMs() const;
+    void keepPolling(TabMediaState& st);
+    void keepPolling(int tabId);
+    bool isPollable(int tabId, TabMediaState const& st, qint64 now, bool* playingOut = nullptr) const;
     void cancelPendingAutoPip(int onlyForTabId = -1);
     void requestDeferredAutoPipProbe(int tabId);
     void probeTab(int tabId, bool openPipIfVideoFound = false, bool urgent = false);
@@ -248,6 +267,11 @@ private:
 
     QHash<int, TabMediaState> m_tabStates;
     QTimer m_pollTimer;
+    QElapsedTimer m_clock;
+    qint64 m_clockOffsetForTesting { 0 };
+    bool m_pollTreatsTabsAsLiveForTesting { false };
+    bool m_debugPoll { false };
+    quint64 m_pollProbeCount { 0 };
     quint64 m_nextProbeSeq { 1 };
     qint64 m_monotonicStamp { 1 };
     int m_previousActiveTabId { -1 };
