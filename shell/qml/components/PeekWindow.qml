@@ -365,6 +365,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (peekSelectPopup.visible) {
+            peekSelectPopup.dismissByKeyboard()
+            return
+        }
         if (peekWin.spacePickerOpen) {
             peekWin.spacePickerOpen = false
             return
@@ -1187,10 +1191,11 @@ Window {
                     workspaceProfileKey: peekWin.tabManager
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
                         : "space-default"
-                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible) && usesWaylandSubsurface
+                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekSelectPopup.visible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }
+                    onSelectDropdownChanged: peekSelectPopup.syncFromView(peekWebView)
                 }
             }
 
@@ -1594,6 +1599,12 @@ Window {
                 ContextActionsManager.executeAction(actId, basePayload)
             }
         }
+    }
+
+    // The list of a web page's <select> (and an <input list>'s suggestions) in Peek.
+    SelectPopup {
+        id: peekSelectPopup
+        objectName: "peekSelectPopup"
     }
 
     PopoverCard {

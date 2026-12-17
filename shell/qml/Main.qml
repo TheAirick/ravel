@@ -646,6 +646,8 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (webCanvas.selectPopupOpen)
+            return true
         if (onboardingWizard.isOpen)
             return true
         if (VimHintController.active)
@@ -683,6 +685,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (webCanvas.selectPopupOpen && webCanvas.selectPopupItem) {
+            webCanvas.selectPopupItem.dismissByKeyboard()
+            return
+        }
         if (onboardingWizard.isOpen) {
             onboardingWizard.skipWizard()
             tabManager.focusActiveWebView()

@@ -28,6 +28,8 @@ Item {
     readonly property var webContextMenuPopup: webContextMenu
     readonly property bool autofillPopupOpen: autofillPopup.visible
     readonly property var autofillPopupItem: autofillPopup
+    readonly property bool selectPopupOpen: selectPopup.visible
+    readonly property var selectPopupItem: selectPopup
     readonly property bool findBarOpen: findBar.open
     readonly property Item findBarItem: findBar
     readonly property bool pasteConfirmBarVisible: Boolean(canvasFrame.tabManager
@@ -719,6 +721,7 @@ Item {
                                 || canvasFrame.externalOverlayOpen
                                 || canvasFrame.webContextMenuOpen
                                 || canvasFrame.autofillPopupOpen
+                                || canvasFrame.selectPopupOpen
                                 || canvasFrame.findBarOpen
                                 || canvasFrame.pasteConfirmBarVisible
                                 || paneBody.readerOn
@@ -730,6 +733,7 @@ Item {
                                         || canvasFrame.externalOverlayOpen
                                         || canvasFrame.webContextMenuOpen
                                         || canvasFrame.autofillPopupOpen
+                                        || canvasFrame.selectPopupOpen
                                         || canvasFrame.findBarOpen
                                         || canvasFrame.pasteConfirmBarVisible
                                         || VimHintController.active
@@ -746,6 +750,9 @@ Item {
                                     autofillPopup.closeInternally()
                                 canvasFrame.openWebContextMenu(tabWebView, ctx)
                             }
+
+                            // A <select>'s list (or an <input list>'s suggestions) the page asks for.
+                            onSelectDropdownChanged: selectPopup.syncFromView(tabWebView)
 
                             onAutofillFieldDetected: function(ctx) {
                                 canvasFrame.handleAutofillFieldDetected(tabWebView, ctx)
@@ -1627,6 +1634,12 @@ Item {
             if (!closedInternally && !closedBySelection && (closedByEscape || manualFocus) && canvasFrame.tabManager)
                 canvasFrame.tabManager.focusActiveWebView()
         }
+    }
+
+    // The list of a web page's <select> (and an <input list>'s suggestions), for every pane.
+    SelectPopup {
+        id: selectPopup
+        objectName: "selectPopup"
     }
 
     Connections {

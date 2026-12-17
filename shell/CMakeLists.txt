@@ -299,6 +299,7 @@ foreach(_comp
     ReaderPalette.js
     ReaderToolbar.qml
     SectionDivider.qml
+    SelectPopup.qml
     SettingsAbout.qml
     SettingsAppearance.qml
     SettingsAutomation.qml
@@ -647,6 +648,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ReaderOverlay.qml
         qml/components/ReaderToolbar.qml
         qml/components/SectionDivider.qml
+        qml/components/SelectPopup.qml
         qml/components/SettingsAbout.qml
         qml/components/SettingsAppearance.qml
         qml/components/SettingsAutomation.qml
