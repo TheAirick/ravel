@@ -102,6 +102,7 @@ QString essential_stack_slot_key(QString const& stackId)
 
 TabManager::TabManager(QObject* parent)
     : QAbstractListModel(parent)
+    , m_sessionWriter(std::make_unique<SessionWriter>())
 {
     WorkspaceEntry defaultSpace;
     defaultSpace.id = QStringLiteral("default");
@@ -130,8 +131,9 @@ TabManager::TabManager(QObject* parent)
     m_sessionSaveTimer.setSingleShot(true);
     m_sessionSaveTimer.setInterval(kSessionAutoSaveDebounceMs);
     connect(&m_sessionSaveTimer, &QTimer::timeout, this, [this]() {
-        saveSessionNow();
+        saveSessionInBackground();
     });
+    m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);
@@ -8629,22 +8631,124 @@ void TabManager::scheduleSessionSave()
     m_sessionSaveTimer.start();
 }
 
-QJsonObject TabManager::serializeSessionToJson() const
+// RAV-55 finding 6: what a session save needs, copied on the GUI thread. The group, stack,
+// split, Space and archive lists are Qt implicitly shared containers of plain values, so
+// copying them is a reference-count bump; tabs are copied field by field (no web view, no
+// upstream state). Building the JSON and encoding it happen later, on the save thread.
+struct SessionSnapshot {
+    struct Tab {
+        int id { 0 };
+        QString title;
+        QString url;
+        QString faviconSource;
+        QColor themeColor;
+        bool isPinned { false };
+        bool isEssential { false };
+        QString groupId;
+        QString stackId;
+        QString splitGroupId;
+        QString workspaceId;
+        qint64 lastActiveMs { 0 };
+        bool unloaded { false };
+        QJsonObject resume;
+        QString sleepLevel;
+        QString sleepUnloadAfter;
+    };
+
+    int sidebarWidth { 308 };
+    bool sidebarCollapsed { false };
+    bool pinnedCollapsed { false };
+    QString activeWorkspaceId;
+    QVector<WorkspaceEntry> workspaces;
+    QVector<int> workspaceLastActive; // per workspace, agent-opened tabs already mapped to -1
+    int nextWorkspaceId { 1 };
+    QVector<TabGroupEntry> groups;
+    QVector<TabStackEntry> stacks;
+    QVector<SplitGroupEntry> splitGroups;
+    QSet<int> agentOpenedTabIds;
+    QStringList essentialSlots;
+    QVector<Tab> tabs;
+    int activeTabId { -1 };
+    QVector<ArchivedTabEntry> archivedTabs;
+};
+
+std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
+{
+    auto snap = std::make_shared<SessionSnapshot>();
+    auto const* cfg = effectiveConfig();
+    snap->sidebarWidth = cfg ? cfg->sidebarWidth() : 308;
+    snap->sidebarCollapsed = cfg ? cfg->sidebarCollapsed() : false;
+    snap->pinnedCollapsed = m_pinnedCollapsed;
+    snap->activeWorkspaceId = m_currentWorkspaceId;
+
+    snap->workspaces = m_workspaces;
+    snap->workspaceLastActive.reserve(m_workspaces.size());
+    for (auto const& ws : m_workspaces) {
+        int savedLastActive = ws.lastActiveTabId;
+        if (auto const* lastTab = tabById(savedLastActive); lastTab && lastTab->agentOpened)
+            savedLastActive = -1;
+        snap->workspaceLastActive.append(savedLastActive);
+    }
+    snap->nextWorkspaceId = m_nextWorkspaceId;
+    snap->groups = m_groups;
+    snap->stacks = m_stacks;
+    snap->splitGroups = m_splitGroups;
+    snap->essentialSlots = m_essentialSlots;
+    snap->archivedTabs = m_archivedTabs;
+
+    snap->tabs.reserve(m_tabs.size());
+    for (auto const& tab : m_tabs) {
+        // RAV-42 §1.2: Agent-opened tabs are ephemeral and excluded from session.json.
+        if (tab.agentOpened) {
+            snap->agentOpenedTabIds.insert(tab.id);
+            continue;
+        }
+        SessionSnapshot::Tab t;
+        t.id = tab.id;
+        t.title = tab.title;
+        t.url = tab.url;
+        t.faviconSource = tab.faviconSource;
+        t.themeColor = tab.themeColor;
+        t.isPinned = tab.isPinned;
+        t.isEssential = tab.isEssential;
+        t.groupId = tab.groupId;
+        t.stackId = tab.stackId;
+        t.splitGroupId = tab.splitGroupId;
+        t.workspaceId = tab.workspaceId;
+        t.lastActiveMs = tab.lastActiveMs;
+        t.unloaded = tab.explicitlyUnloaded;
+        // Smart resume across a restart (Erik's Q4 answer b): only the scroll and media position
+        // of a tab Ravel unloaded, never form text or media URLs, and never for a sandboxed Space.
+        // Taken here (a few small numbers) so the in-memory snapshot never leaves the GUI thread.
+        if (!tab.isLoaded && tab.discardSnapshot.has_value() && (tab.isEssential || !isWorkspaceSandboxed(tab.workspaceId)))
+            t.resume = tab.discardSnapshot->toResumeJson();
+        t.sleepLevel = tab.sleepLevel;
+        t.sleepUnloadAfter = tab.sleepUnloadAfter;
+        snap->tabs.append(std::move(t));
+    }
+    int savedActiveTabId = m_activeTabId;
+    if (auto const* active = tabById(savedActiveTabId); active && active->agentOpened)
+        savedActiveTabId = -1;
+    snap->activeTabId = savedActiveTabId;
+    return snap;
+}
+
+QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
 {
     QJsonObject root;
     root.insert(QStringLiteral("version"), SessionStore::kSchemaVersion);
 
     QJsonObject sidebar;
-    auto const* cfg = effectiveConfig();
-    sidebar.insert(QStringLiteral("width"), cfg ? cfg->sidebarWidth() : 308);
-    sidebar.insert(QStringLiteral("collapsed"), cfg ? cfg->sidebarCollapsed() : false);
-    sidebar.insert(QStringLiteral("pinnedCollapsed"), m_pinnedCollapsed);
+    sidebar.insert(QStringLiteral("width"), snap.sidebarWidth);
+    sidebar.insert(QStringLiteral("collapsed"), snap.sidebarCollapsed);
+    sidebar.insert(QStringLiteral("pinnedCollapsed"), snap.pinnedCollapsed);
     root.insert(QStringLiteral("sidebar"), sidebar);
 
-    root.insert(QStringLiteral("activeWorkspaceId"), m_currentWorkspaceId);
+    root.insert(QStringLiteral("activeWorkspaceId"), snap.activeWorkspaceId);
 
     QJsonArray workspacesArr;
-    for (auto const& ws : m_workspaces) {
+    for (int i = 0; i < snap.workspaces.size(); ++i) {
+        auto const& ws = snap.workspaces.at(i);
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), ws.id);
         obj.insert(QStringLiteral("name"), ws.name);
@@ -8652,18 +8756,15 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(
             QStringLiteral("accent"),
             (ws.accent.isValid() && ws.accent.alpha() > 0) ? ws.accent.name(QColor::HexRgb) : QString());
-        int savedLastActive = ws.lastActiveTabId;
-        if (auto const* lastTab = tabById(savedLastActive); lastTab && lastTab->agentOpened)
-            savedLastActive = -1;
-        obj.insert(QStringLiteral("lastActiveTabId"), savedLastActive);
+        obj.insert(QStringLiteral("lastActiveTabId"), snap.workspaceLastActive.value(i, -1));
         obj.insert(QStringLiteral("profileKey"), ws.profileKey);
         workspacesArr.append(obj);
     }
     root.insert(QStringLiteral("workspaces"), workspacesArr);
-    root.insert(QStringLiteral("nextWorkspaceId"), m_nextWorkspaceId);
+    root.insert(QStringLiteral("nextWorkspaceId"), snap.nextWorkspaceId);
 
     QJsonArray groupsArr;
-    for (auto const& grp : m_groups) {
+    for (auto const& grp : snap.groups) {
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), grp.id);
         obj.insert(QStringLiteral("name"), grp.name);
@@ -8685,7 +8786,7 @@ QJsonObject TabManager::serializeSessionToJson() const
     root.insert(QStringLiteral("groups"), groupsArr);
 
     QJsonArray stacksArr;
-    for (auto const& st : m_stacks) {
+    for (auto const& st : snap.stacks) {
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), st.id);
         obj.insert(QStringLiteral("name"), st.name);
@@ -8701,12 +8802,12 @@ QJsonObject TabManager::serializeSessionToJson() const
     root.insert(QStringLiteral("stacks"), stacksArr);
 
     QJsonArray splitGroupsArr;
-    for (auto const& sg : m_splitGroups) {
+    for (auto const& sg : snap.splitGroups) {
         QJsonArray paneIds;
         QJsonArray ratios;
         for (int i = 0; i < sg.paneTabIds.size(); ++i) {
             int const paneId = sg.paneTabIds.at(i);
-            if (auto const* pt = tabById(paneId); pt && pt->agentOpened)
+            if (snap.agentOpenedTabIds.contains(paneId))
                 continue;
             paneIds.append(paneId);
             ratios.append(i < sg.paneRatios.size() ? sg.paneRatios.at(i) : 0.0);
@@ -8725,15 +8826,12 @@ QJsonObject TabManager::serializeSessionToJson() const
     root.insert(QStringLiteral("splitGroups"), splitGroupsArr);
 
     QJsonArray essentialSlotsArr;
-    for (auto const& slotKey : m_essentialSlots)
+    for (auto const& slotKey : snap.essentialSlots)
         essentialSlotsArr.append(slotKey);
     root.insert(QStringLiteral("essentialSlots"), essentialSlotsArr);
 
     QJsonArray tabsArr;
-    for (auto const& tab : m_tabs) {
-        // RAV-42 §1.2: Agent-opened tabs are ephemeral and excluded from session.json.
-        if (tab.agentOpened)
-            continue;
+    for (auto const& tab : snap.tabs) {
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), tab.id);
         obj.insert(QStringLiteral("title"), tab.title);
@@ -8748,14 +8846,9 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("splitGroupId"), tab.splitGroupId);
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
-        obj.insert(QStringLiteral("unloaded"), tab.explicitlyUnloaded);
-        // Smart resume across a restart (Erik's Q4 answer b): only the scroll and media position
-        // of a tab Ravel unloaded, never form text or media URLs, and never for a sandboxed Space.
-        if (!tab.isLoaded && tab.discardSnapshot.has_value() && (tab.isEssential || !isWorkspaceSandboxed(tab.workspaceId))) {
-            QJsonObject const resume = tab.discardSnapshot->toResumeJson();
-            if (!resume.isEmpty())
-                obj.insert(QStringLiteral("resume"), resume);
-        }
+        obj.insert(QStringLiteral("unloaded"), tab.unloaded);
+        if (!tab.resume.isEmpty())
+            obj.insert(QStringLiteral("resume"), tab.resume);
         if (!tab.sleepLevel.isEmpty()) {
             obj.insert(QStringLiteral("sleep"), tab.sleepLevel);
             if (!tab.sleepUnloadAfter.isEmpty())
@@ -8764,13 +8857,10 @@ QJsonObject TabManager::serializeSessionToJson() const
         tabsArr.append(obj);
     }
     root.insert(QStringLiteral("tabs"), tabsArr);
-    int savedActiveTabId = m_activeTabId;
-    if (auto const* active = tabById(savedActiveTabId); active && active->agentOpened)
-        savedActiveTabId = -1;
-    root.insert(QStringLiteral("activeTabId"), savedActiveTabId);
+    root.insert(QStringLiteral("activeTabId"), snap.activeTabId);
 
     QJsonArray archivedArr;
-    for (auto const& arch : m_archivedTabs) {
+    for (auto const& arch : snap.archivedTabs) {
         QJsonObject obj;
         obj.insert(QStringLiteral("archiveId"), arch.archiveId);
         obj.insert(QStringLiteral("title"), arch.title);
@@ -8786,6 +8876,11 @@ QJsonObject TabManager::serializeSessionToJson() const
     root.insert(QStringLiteral("archivedTabs"), archivedArr);
 
     return root;
+}
+
+QJsonObject TabManager::serializeSessionToJson() const
+{
+    return sessionSnapshotToJson(*captureSessionSnapshot());
 }
 
 bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs)
@@ -9301,6 +9396,9 @@ bool TabManager::loadSession(bool deferAllTabs)
 
 bool TabManager::saveSessionNow()
 {
+    // Synchronous and durable (quit, update restart, imports, tests): the file is on disk,
+    // fsynced and renamed into place before this returns. Any queued background save is
+    // dropped (this one is newer) and an in-flight one is waited for, never overtaken.
     m_sessionSaveTimer.stop();
     if (m_restoringSession)
         return false;
@@ -9308,10 +9406,62 @@ bool TabManager::saveSessionNow()
     if (path.isEmpty())
         return false;
     QString err;
-    bool const ok = SessionStore::saveJsonToFile(path, serializeSessionToJson(), &err);
+    bool const ok = m_sessionWriter->writeNow(path, SessionStore::encodeSession(serializeSessionToJson()), &err);
     if (!ok && !err.isEmpty())
         std::cerr << "ravel-shell: failed to save session (" << err.toStdString() << ")\n";
     return ok;
+}
+
+void TabManager::saveSessionInBackground()
+{
+    // RAV-55 finding 6: the debounced save on tab, Space and folder changes. Only the snapshot
+    // runs on the GUI thread; JSON building, encoding, the write and the fsync run on the
+    // session writer's thread.
+    m_sessionSaveTimer.stop();
+    if (m_restoringSession)
+        return;
+    QString const path = sessionPath();
+    if (path.isEmpty())
+        return;
+    QElapsedTimer t;
+    t.start();
+    std::shared_ptr<SessionSnapshot const> snap = captureSessionSnapshot();
+    qint64 const ns = t.nsecsElapsed();
+    m_sessionSnapshotCount++;
+    m_sessionSnapshotNsTotal += ns;
+    m_sessionSnapshotNsLast = ns;
+    m_sessionSnapshotNsMax = std::max(m_sessionSnapshotNsMax, ns);
+    if (m_debugSessionSave) {
+        std::cerr << "ravel-shell: session snapshot on GUI thread " << (static_cast<double>(ns) / 1e6)
+                  << " ms (" << snap->tabs.size() << " tabs), write queued\n";
+    }
+    m_sessionWriter->submit(path, [snap = std::move(snap)]() {
+        return SessionStore::encodeSession(sessionSnapshotToJson(*snap));
+    });
+}
+
+bool TabManager::waitForSessionWrites(int timeoutMs)
+{
+    return m_sessionWriter->waitForIdle(timeoutMs);
+}
+
+QVariantMap TabManager::sessionSaveStats() const
+{
+    auto const st = m_sessionWriter->stats();
+    QVariantMap out;
+    out.insert(QStringLiteral("snapshots"), m_sessionSnapshotCount);
+    out.insert(QStringLiteral("snapshotMsLast"), static_cast<double>(m_sessionSnapshotNsLast) / 1e6);
+    out.insert(QStringLiteral("snapshotMsMax"), static_cast<double>(m_sessionSnapshotNsMax) / 1e6);
+    out.insert(QStringLiteral("snapshotMsMean"),
+        m_sessionSnapshotCount > 0 ? static_cast<double>(m_sessionSnapshotNsTotal) / 1e6 / static_cast<double>(m_sessionSnapshotCount) : 0.0);
+    out.insert(QStringLiteral("submitted"), st.submitted);
+    out.insert(QStringLiteral("written"), st.written);
+    out.insert(QStringLiteral("coalesced"), st.coalesced);
+    out.insert(QStringLiteral("skippedIdentical"), st.skippedIdentical);
+    out.insert(QStringLiteral("failed"), st.failed);
+    out.insert(QStringLiteral("syncWrites"), st.syncWrites);
+    out.insert(QStringLiteral("busy"), m_sessionWriter->busy());
+    return out;
 }
 
 QSet<QString> TabManager::importDedupKeysForWorkspace(QString const& workspaceId) const
