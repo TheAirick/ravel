@@ -421,8 +421,12 @@ Popup {
         }
     }
 
+    // A NumberAnimation, not an Animator: Animators only advance when the window renders a frame,
+    // so in a window that isn't drawing (offscreen, as the tests run) the fade ended at once and
+    // its race with a new request (a click straight onto another select) went untested.
     property Transition _exitTransition: Transition {
-        OpacityAnimator {
+        NumberAnimation {
+            property: "opacity"
             from: 1.0
             to: 0.0
             duration: popup.exitDurationOverride >= 0 ? popup.exitDurationOverride : Motion.fast
