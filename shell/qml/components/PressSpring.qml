@@ -29,6 +29,18 @@ Item {
 
     onPressedChanged: spring.sync()
 
+    // RAV-53: a tile dropped into a grid's slot settles: from the drag's lift scale back to 1 on the
+    // release spring, so it follows Bounce like a tile let go after a press. Not under a press, and
+    // never under Reduced or Off.
+    function land(fromScale) {
+        if (!spring.target || spring.pressed || Motion.reducedMotion)
+            return
+        animator.stop()
+        twin.stop()
+        spring.target.scale = fromScale
+        spring.sync()
+    }
+
     // Back to rest at once (no animation).
     function rest() {
         animator.stop()

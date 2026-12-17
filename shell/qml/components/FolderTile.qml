@@ -7,6 +7,8 @@ Item {
     id: tile
 
     property int slotIndex: 0
+    // The folder's row is in SidebarList's pool (RAV-53 step 0): mouse areas off, a held press lets go.
+    property bool pooled: false
     property string kind: "tab" // "tab" | "split"
     property string rowKey: ""
     property int tabId: -1
@@ -45,8 +47,9 @@ Item {
     property bool dropTargetActive: false
     property bool splitDropTargetActive: false
     property bool splitDropInsertLeft: false
-    property string reorderEdge: "" // "" | "left" | "right"
     property bool isBeingDragged: false
+    // RAV-53: dragged over its grid, the tile's place is the grid's ghost slot, so it isn't drawn.
+    property bool liftedOut: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
     property bool animateEntrance: false
@@ -148,16 +151,25 @@ Item {
     Accessible.name: title.length > 0 ? title : RavelConfig.displayHostForUrl(url)
     Accessible.description: folderName.length > 0 ? qsTr("In folder %1").arg(folderName) : ""
 
-    opacity: isBeingDragged ? 0.35 : 1.0
+    // RAV-53 item 8: hidden while a TravelGhost flies to this tile (fades in under Reduced).
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+    readonly property real travelOpacity: (travelHiddenTabId >= 0 && travelHiddenTabId === tabId) ? travelReveal : 1.0
+    opacity: liftedOut ? 0.0 : (isBeingDragged ? 0.35 : 1.0) * travelOpacity
 
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
 
     onPressVisualChanged: tile.pressHeldChanged(pressVisual)
     PressSpring {
+        id: tilePressSpring
         target: tile
         pressed: tile.pressVisual
         pressedScale: Motion.pressScaleControl
+    }
+    // RAV-53: dropped into its grid's slot, the tile lets go from the drag's lift on the release spring.
+    function landFromDrag() {
+        tilePressSpring.land(Motion.dragLiftScale)
     }
 
     onIsHoveredChanged: tile.hoverStateChanged(isHovered)
@@ -245,20 +257,6 @@ Item {
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.easeOutCurve
         }
-    }
-
-    // Vertical accent insertion bar in left/right gap during grid drag reorder (§3.3 & §4.5)
-    Rectangle {
-        id: reorderIndicator
-        objectName: "folderTileReorderIndicator"
-        visible: tile.reorderEdge === "left" || tile.reorderEdge === "right"
-        x: tile.reorderEdge === "right" ? (parent.width + 2) : -4
-        y: 3
-        width: 2
-        height: Math.max(8, parent.height - 6)
-        radius: 1
-        color: Theme.workspaceAccent
-        z: 10
     }
 
     Item {
@@ -381,6 +379,10 @@ Item {
 
         MouseArea {
             id: tileMouse
+            // Off while the row waits in the list's pool (RAV-53 step 0): a pooled row stays in the scene
+            // and must not catch presses. A press it already held keeps its grab, so the handlers ignore
+            // it too: letting go after a Space switch must not click whatever tab the row showed.
+            enabled: !tile.pooled || dragging
             objectName: "folderTileMouse_" + tile.tabId
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
@@ -392,6 +394,8 @@ Item {
             property bool openedOnPress: false
 
             onPressed: function(mouse) {
+                if (tile.pooled && !dragging)
+                    return
                 tile.pressedForHoverCard()
                 openedOnPress = false
                 if (mouse.button !== Qt.LeftButton)
@@ -416,6 +420,8 @@ Item {
             }
 
             onPositionChanged: function(mouse) {
+                if (tile.pooled && !dragging)
+                    return
                 if (!(mouse.buttons & Qt.LeftButton))
                     return
                 var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
@@ -449,6 +455,8 @@ Item {
             }
 
             onReleased: function(mouse) {
+                if (tile.pooled && !dragging)
+                    return
                 if (dragging) {
                     dragging = false
                     openedOnPress = false
@@ -617,10 +625,15 @@ Item {
 
             MouseArea {
                 id: badgeMouse
+                enabled: !tile.pooled
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: tile.openStackRequested(tile.stackId, tile.stackName, tile)
+                onClicked: {
+                    if (tile.pooled)
+                        return
+                    tile.openStackRequested(tile.stackId, tile.stackName, tile)
+                }
             }
         }
 
@@ -697,10 +710,15 @@ Item {
 
             MouseArea {
                 id: audioMouse
+                enabled: !tile.pooled
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: tile.toggleMuteRequested(tile.tabId)
+                onClicked: {
+                    if (tile.pooled)
+                        return
+                    tile.toggleMuteRequested(tile.tabId)
+                }
             }
         }
 
@@ -755,11 +773,14 @@ Item {
 
             MouseArea {
                 id: closeMouse
+                enabled: !tile.pooled
                 objectName: "folderTileCloseMouse_" + tile.tabId
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: function(mouse) {
+                    if (tile.pooled)
+                        return
                     if (tile.isStack) {
                         tile.closeAllStackRequested(tile.stackId)
                     } else if (tile.unloadActionActive && !(mouse.modifiers & Qt.ShiftModifier)) {

@@ -21,7 +21,7 @@ Item {
     property string draggingSplitGroupId: ""
     property string draggingGroupId: ""
     property string dropTargetRowKey: ""
-    property string dropInsertEdge: "" // "" | "top" | "bottom" (reorder line for cross-Space / edge drops)
+    property string dropInsertEdge: "" // "" | "top" | "bottom" (reorder line: same-Space reorders, cross-Space and folder edge drops)
     property bool dropBlocked: false
     property color accentOverride: "transparent"
     property string splitDropTargetRowKey: ""
@@ -32,6 +32,8 @@ Item {
     // RAV-43 grid tile reorder indicator & List <-> Grid morph state
     property string gridReorderRowKey: ""
     property string gridReorderEdge: ""
+    // RAV-53: the ghost slot open in the tile-grid folder dragTargetFolderId (-1: none).
+    property int gridSlotIndex: -1
     property string openStackId: ""
     property string morphGroupId: ""
     property real morphFromHeight: 0
@@ -62,7 +64,7 @@ Item {
     readonly property color effectiveAccent: (accentOverride !== undefined && accentOverride.a > 0.01)
         ? accentOverride
         : Theme.workspaceAccent
-    readonly property bool dragSuppressHover: dragTargetFolderId.length > 0
+    readonly property bool dragSuppressHover: dragTargetFolderId.length > 0 || dragFolderInsertIndex >= 0
         || splitDropTargetRowKey.length > 0
         || dropTargetRowKey.length > 0
 
@@ -84,6 +86,9 @@ Item {
     signal rowHoverChanged(Item rowItem, bool isNowHovered)
     signal rowPressed()
     signal listScrolled()
+    // A row went into the ListView's reuse pool (RAV-53 step 0): anything holding on to it (the
+    // hover card) lets go, since it comes back showing another tab.
+    signal rowRecycled(Item rowItem)
 
     function bumpLayoutRevision() {
         _layoutRevision += 1
@@ -155,6 +160,19 @@ Item {
         listView.forceLayout()
         var item = rowItemForTab(tid)
         return rowHoldsTab(item, tid) ? item : null
+    }
+
+    // The row or folder tile drawing tab tabId when it is on screen (RAV-53 item 8: where the
+    // TravelGhost lands), else null.
+    function visibleItemForTab(tabId) {
+        listView.forceLayout()
+        var item = rowItemForTab(tabId)
+        if (!item || !rowHoldsTab(item, tabId) || !item.visible)
+            return null
+        var p = item.mapToItem(listView, 0, 0)
+        if (p.y + item.height <= 0 || p.y >= listView.height)
+            return null
+        return item
     }
 
     function rowHoldsTab(item, tabId) {
@@ -403,14 +421,110 @@ Item {
         }
     }
 
-    function displacementForRowIndex(rowIndex, _rev) {
-        if (sidebarList.dragTargetFolderId.length === 0 || sidebarList.dragFolderInsertIndex < 0)
+    // RAV-53 item 12: while a reorder line shows, the rows either side of it nudge 3 px apart
+    // (the row above up, the row below down). Reduced and Off: no nudge.
+    readonly property int _nudgeTargetIndex: {
+        if (sidebarList.dropTargetRowKey.length === 0 || sidebarList.dropInsertEdge.length === 0 || Motion.reducedMotion)
+            return -1
+        for (var i = 0; i < listModel.count; ++i) {
+            if (sidebarList._rowKeyAt(i) === sidebarList.dropTargetRowKey)
+                return i
+        }
+        return -1
+    }
+    function nudgeForRowIndex(rowIndex) {
+        var t = sidebarList._nudgeTargetIndex
+        if (t < 0)
             return 0
-        if (!isGroupExpanded(sidebarList.dragTargetFolderId))
-            return 0
-        if (rowIndex >= sidebarList.dragFolderInsertIndex)
-            return Theme.rowH + Theme.rowGap
+        var below = sidebarList.dropInsertEdge === "bottom" ? t + 1 : t
+        if (rowIndex === below)
+            return Motion.gapNudgePx
+        if (rowIndex === below - 1)
+            return -Motion.gapNudgePx
         return 0
+    }
+
+    // The drop slot: rows from dragFolderInsertIndex down slide one row lower to open a gap where the
+    // dragged row will land. Inside an expanded folder (dragTargetFolderId set) and, since RAV-53, in the
+    // loose list too (dragTargetFolderId empty): one slot, one motion, one settle for both.
+    readonly property bool dropSlotActive: dragFolderInsertIndex >= 0
+        && (dragTargetFolderId.length === 0 || (_layoutRevision >= 0 && isGroupExpanded(dragTargetFolderId)))
+    readonly property bool looseDropSlot: dropSlotActive && dragTargetFolderId.length === 0
+    // A drop out of an open slot settles without a jolt (RAV-53). The rows between the slot and the
+    // dragged row's old place (or every row from the slot down, when the row comes from outside this
+    // list) are already drawn where the drop puts them: beginSlotSettle, called just before the drop
+    // changes the model, marks them, so their gap offset drops to 0 at once and their list move is
+    // instant, both in the next frame. The other rows glide on the gap's timing (gapSlide).
+    property bool _slotSettling: false
+    property var _snapKeys: ({})
+    function slotSnaps(rowIndex, _keys) {
+        return _keys[sidebarList._rowKeyAt(rowIndex)] === true
+    }
+    function _settleSnaps(item) {
+        return item !== null && item !== undefined && item.rowKey !== undefined
+            && sidebarList._snapKeys[String(item.rowKey)] === true
+    }
+    function beginSlotSettle(tabId) {
+        var s = sidebarList.dragFolderInsertIndex
+        if (!sidebarList.dropSlotActive || s < 0)
+            return
+        var from = -1
+        for (var i = 0; i < listModel.count; ++i) {
+            if (Number(listModel.data(listModel.index(i, 0), SidebarListModel.TabIdRole)) === tabId) {
+                from = i
+                break
+            }
+        }
+        var end = from < 0 ? listModel.count : (from > s ? from : -1)
+        var keys = {}
+        for (var j = s; j < end; ++j)
+            keys[sidebarList._rowKeyAt(j)] = true
+        if (from < 0)
+            keys.__footer = true
+        sidebarList._snapKeys = keys
+        sidebarList._slotSettling = true
+        slotSettleTimer.restart()
+    }
+    Timer {
+        id: slotSettleTimer
+        interval: 100
+        onTriggered: {
+            sidebarList._slotSettling = false
+            sidebarList._snapKeys = ({})
+        }
+    }
+
+    function displacementForRowIndex(rowIndex, _rev) {
+        var nudge = sidebarList.nudgeForRowIndex(rowIndex)
+        if (!sidebarList.dropSlotActive)
+            return nudge
+        if (rowIndex >= sidebarList.dragFolderInsertIndex)
+            return Theme.rowH + Theme.rowGap + nudge
+        return nudge
+    }
+
+    // RAV-53: what a drop into the loose-list slot at row index `slot` lands next to: the loose row
+    // (a tab or split outside any folder) just above the slot, after it; else the one just below,
+    // before it. null when neither side is a loose row (Sidebar then falls back to a section end).
+    function looseSlotAnchor(slot) {
+        var rowAt = function(i, after) {
+            if (i < 0 || i >= listModel.count)
+                return null
+            var mi = listModel.index(i, 0)
+            var k = String(listModel.data(mi, SidebarListModel.KindRole) || "")
+            if ((k !== "tab" && k !== "split") || Number(listModel.data(mi, SidebarListModel.DepthRole)) !== 0)
+                return null
+            var t = Number(listModel.data(mi, SidebarListModel.TabIdRole))
+            if (!(t >= 0))
+                return null
+            return {
+                tabId: t,
+                insertAfter: after,
+                isPinned: Boolean(listModel.data(mi, SidebarListModel.IsPinnedRole)),
+                splitGroupId: String(listModel.data(mi, SidebarListModel.SplitGroupIdRole) || "")
+            }
+        }
+        return rowAt(slot - 1, true) || rowAt(slot, false)
     }
 
     function dropGapY(insertIdx, _rev) {
@@ -547,6 +661,245 @@ Item {
         clearRowHoverImmediate()
     }
 
+    function itemWithin(item, ancestor) {
+        for (var it = item; it; it = it.parent) {
+            if (it === ancestor)
+                return true
+        }
+        return false
+    }
+
+    // ---- RAV-53 batch 2 (items 5, 6, 8, 14): which motion each model change plays ----
+    //
+    // The ListView starts its add/remove/displaced transitions at the next layout, after the model
+    // has sent everything for one change. SidebarListModel sends a folder toggle as the header's
+    // dataChanged (IsExpandedRole) plus the children's inserts or removes, in one synchronous burst:
+    // expanding sends the header change first, collapsing sends the removes first. So each burst is
+    // classified as it arrives (per row key) and read when the transitions start:
+    //   add:    "cascade" (a folder opened: item 5) | "grow" (a new row: item 6)
+    //   remove: "cascade" (a folder closed: item 5) | "fold" (a closed row: item 6)
+    //   a row the TravelGhost carries (item 8) shows neither: it hides and the ghost flies.
+    // A Space switch or reset is "bulk": no list motion at all (and rows are reused, step 0).
+    property bool _bulk: false
+    property bool _burstOpen: false
+    property var _burstExpanded: ({})      // gid -> true/false, folders toggled in this burst
+    property var _burstRemoved: []         // [{ key, ancestors }] removed in this burst
+    property var _addKindByKey: ({})
+    property var _removeKindByKey: ({})
+    property string _addDisplaceKind: "grow"     // "cascade" | "grow" | "travel"
+    property string _removeDisplaceKind: "fold"  // "cascade" | "fold" | "travel"
+    property bool _footerArmed: false            // the list footer glides on its next move
+    readonly property bool listMotionEnabled: Motion.fadesAllowed && !sidebarList._bulk
+    // Set by Sidebar: the TravelGhost that carries tabs to their new place (item 8). Null: no travel.
+    property Item travelGhost: null
+    readonly property int travelHiddenTabId: travelGhost ? travelGhost.hiddenTabId : -1
+    readonly property real travelReveal: travelGhost ? travelGhost.revealOpacity : 1.0
+
+    function _beginBulk() {
+        sidebarList._bulk = true
+        sidebarList._footerArmed = false
+        Qt.callLater(sidebarList._endBulk)
+    }
+    function _endBulk() {
+        listView.forceLayout()
+        sidebarList._bulk = false
+    }
+
+    function _openBurst() {
+        if (sidebarList._burstOpen)
+            return
+        sidebarList._burstOpen = true
+        sidebarList._burstExpanded = ({})
+        sidebarList._burstRemoved = []
+        sidebarList._addDisplaceKind = "grow"
+        sidebarList._removeDisplaceKind = "fold"
+        sidebarList._footerArmed = true
+        Qt.callLater(sidebarList._closeBurst)
+    }
+    function _closeBurst() {
+        sidebarList._burstOpen = false
+        sidebarList._burstExpanded = ({})
+        sidebarList._burstRemoved = []
+    }
+
+    function _rowKeyAt(i) {
+        return String(listModel.data(listModel.index(i, 0), SidebarListModel.RowKeyRole) || "")
+    }
+    function _depthAt(i) {
+        return Number(listModel.data(listModel.index(i, 0), SidebarListModel.DepthRole))
+    }
+    // The folders a row sits in, innermost first (walks up to the rows with a smaller depth).
+    function _ancestorGroups(i) {
+        var out = []
+        var d = sidebarList._depthAt(i)
+        for (var k = i - 1; k >= 0 && d > 0; --k) {
+            var dk = sidebarList._depthAt(k)
+            if (dk >= d)
+                continue
+            var mi = listModel.index(k, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole) || "") === "group")
+                out.push(String(listModel.data(mi, SidebarListModel.GroupIdRole) || ""))
+            d = dk
+        }
+        return out
+    }
+    function _anyToggled(ancestors, expanded) {
+        for (var i = 0; i < ancestors.length; ++i) {
+            if (sidebarList._burstExpanded[ancestors[i]] === expanded)
+                return true
+        }
+        return false
+    }
+
+    function _noteInserted(first, last) {
+        sidebarList._openBurst()
+        var cascade = false
+        for (var i = first; i <= last; ++i) {
+            var anc = sidebarList._ancestorGroups(i)
+            var kind = sidebarList._anyToggled(anc, true) ? "cascade" : "grow"
+            cascade = cascade || kind === "cascade"
+            sidebarList._addKindByKey[sidebarList._rowKeyAt(i)] = kind
+            sidebarList._noteArrivalAt(i)
+        }
+        if (cascade)
+            sidebarList._addDisplaceKind = "cascade"
+    }
+
+    function _noteAboutToRemove(first, last) {
+        sidebarList._openBurst()
+        for (var i = first; i <= last; ++i) {
+            var key = sidebarList._rowKeyAt(i)
+            sidebarList._removeKindByKey[key] = "fold"
+            sidebarList._burstRemoved.push({ key: key, ancestors: sidebarList._ancestorGroups(i) })
+            sidebarList._noteDepartureAt(i)
+        }
+    }
+
+    // A folder's expanded flag changed: on expand its children arrive after this (cascade in);
+    // on collapse they already left in this burst (cascade out).
+    function _noteExpandedChanged(row) {
+        sidebarList._openBurst()
+        var mi = listModel.index(row, 0)
+        var gid = String(listModel.data(mi, SidebarListModel.GroupIdRole) || "")
+        var expanded = Boolean(listModel.data(mi, SidebarListModel.IsExpandedRole))
+        sidebarList._burstExpanded[gid] = expanded
+        if (expanded)
+            return
+        var any = false
+        for (var i = 0; i < sidebarList._burstRemoved.length; ++i) {
+            var r = sidebarList._burstRemoved[i]
+            if (r.ancestors.indexOf(gid) >= 0) {
+                sidebarList._removeKindByKey[r.key] = "cascade"
+                any = true
+            }
+        }
+        if (any)
+            sidebarList._removeDisplaceKind = "cascade"
+    }
+
+    // ---- RAV-53 item 8: departures and arrivals for the TravelGhost ----
+    function _tabRowInfo(item) {
+        if (!item || item.tabId === undefined || item.tabId < 0 || Boolean(item.isStack))
+            return null
+        return { title: String(item.title || ""), faviconSource: String(item.faviconSource || ""),
+                 isActive: Boolean(item.isActive), kind: "row" }
+    }
+    // Only rows on screen take off: a row scrolled out of view has nowhere visible to fly from.
+    function _rowOnScreen(item) {
+        if (!item)
+            return false
+        var top = item.y - listView.contentY
+        return top + item.height > 0 && top < listView.height
+    }
+    function _noteDepartureAt(i) {
+        if (!sidebarList.travelGhost)
+            return
+        var mi = listModel.index(i, 0)
+        if (String(listModel.data(mi, SidebarListModel.KindRole) || "") !== "tab")
+            return
+        var item = listView.itemAtIndex(i)
+        var info = sidebarList._tabRowInfo(item)
+        if (!info || !sidebarList._rowOnScreen(item))
+            return
+        sidebarList.travelGhost.noteDeparture(item.tabId, sidebarList.travelGhost.rectOf(item), info)
+    }
+    function _noteArrivalAt(i) {
+        if (!sidebarList.travelGhost)
+            return
+        var mi = listModel.index(i, 0)
+        if (String(listModel.data(mi, SidebarListModel.KindRole) || "") !== "tab"
+                || Boolean(listModel.data(mi, SidebarListModel.IsStackRole)))
+            return
+        sidebarList.travelGhost.noteArrival(Number(listModel.data(mi, SidebarListModel.TabIdRole)), "row")
+    }
+    // A pin, unpin, move into a folder or drop: one row moves inside the list.
+    property var _movingTabIds: []
+    function _noteAboutToMove(start, end) {
+        sidebarList._openBurst()
+        var ids = []
+        for (var i = start; i <= end; ++i) {
+            var mi = listModel.index(i, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole) || "") === "tab")
+                ids.push(Number(listModel.data(mi, SidebarListModel.TabIdRole)))
+            sidebarList._noteDepartureAt(i)
+        }
+        sidebarList._movingTabIds = ids
+    }
+    function _noteMoved() {
+        if (sidebarList.travelGhost) {
+            for (var i = 0; i < sidebarList._movingTabIds.length; ++i)
+                sidebarList.travelGhost.noteArrival(sidebarList._movingTabIds[i], "row")
+        }
+        sidebarList._movingTabIds = []
+    }
+    // The ghost paired a departure with an arrival in this list: rows make room on travel timing.
+    function noteTravelPaired() {
+        sidebarList._addDisplaceKind = sidebarList._addDisplaceKind === "cascade" ? "cascade" : "travel"
+        sidebarList._removeDisplaceKind = sidebarList._removeDisplaceKind === "cascade" ? "cascade" : "travel"
+    }
+    function _travelClaims(item) {
+        return sidebarList.travelGhost !== null && item && item.tabId !== undefined
+            && sidebarList.travelGhost.claims(Number(item.tabId))
+    }
+
+    // Per-item transition parameters, read when each item's transition starts.
+    function addKindFor(item) {
+        if (!item)
+            return "grow"
+        if (sidebarList._travelClaims(item))
+            return "travel"
+        return sidebarList._addKindByKey[String(item.rowKey || "")] || "grow"
+    }
+    function removeKindFor(item) {
+        if (!item)
+            return "fold"
+        if (sidebarList._travelClaims(item))
+            return "travel"
+        return sidebarList._removeKindByKey[String(item.rowKey || "")] || "fold"
+    }
+    function addStagger(index, targets) {
+        if (!targets || targets.length === undefined || targets.length === 0)
+            return 0
+        var lo = targets[0]
+        for (var i = 1; i < targets.length; ++i)
+            lo = Math.min(lo, targets[i])
+        return Math.min(Math.max(0, index - lo) * Motion.staggerStep, Motion.staggerMax)
+    }
+
+    // A delegate went into the reuse pool (RAV-53 step 0, RAV-55 finding 3). The row has already
+    // reported its press, hover and the pill as a destruction would; this drops what the list and
+    // the hover card still hold for it.
+    function noteRowPooled(rowItem) {
+        if (!rowItem)
+            return
+        if (sidebarList.hoveredRowItem && sidebarList.itemWithin(sidebarList.hoveredRowItem, rowItem)) {
+            folderHaloLeaveTimer.stop()
+            sidebarList.hoveredRowKey = ""
+            sidebarList.hoveredRowItem = null
+        }
+        sidebarList.rowRecycled(rowItem)
+    }
+
     function renameFocusedGroup() {
         if (lastFocusedGroupId.length > 0 && listModel.rowIndexForGroup(lastFocusedGroupId) >= 0)
             renamingGroupId = lastFocusedGroupId
@@ -654,41 +1007,17 @@ Item {
         if (!matchedSpan)
             return { valid: false }
 
-        // RAV-43 §4.5: Tile Grid folders never open a list displacement slot (insertRowIdx == -1);
-        // they resolve anchorTabId + gridEdgeRowKey/gridEdge directly from the FolderTileGrid delegate.
+        // RAV-43 §4.5: Tile Grid folders never open a list displacement slot (insertRowIdx == -1).
+        // RAV-53: they open a ghost slot between their tiles instead (FolderTileGrid.slotHitAt,
+        // TileReflow.js); the tile it lands next to gives anchorTabId + gridEdgeRowKey/gridEdge.
         if (matchedSpan.isGrid) {
-            var gridAnchorTabId = -1
-            var gridInsertAfter = false
-            var gridEdgeRowKey = ""
-            var gridEdge = ""
+            var res = { slot: -1, stackIndex: -1, anchorTabId: -1, insertAfter: false, anchorRowKey: "", edge: "" }
             var gridItem = rowItemForTileGrid(matchedSpan.groupId)
             if (gridItem && gridItem.count > 0) {
-                if (contentY < matchedSpan.headerTop + matchedSpan.headerHeight) {
-                    var firstTile = gridItem.tileInfoAt(0)
-                    if (firstTile) {
-                        gridAnchorTabId = firstTile.tabId
-                        gridInsertAfter = false
-                        gridEdgeRowKey = firstTile.rowKey
-                        gridEdge = "left"
-                    }
-                } else {
-                    var gp = sidebarList.mapToItem(gridItem, localX, localY)
-                    var tHit = gridItem.hitTestTile(gp.x, gp.y)
-                    if (tHit.slotIndex >= 0) {
-                        gridAnchorTabId = tHit.tabId
-                        gridInsertAfter = (tHit.zone === "right") || (tHit.zone === "center" && tHit.relX >= 0.5)
-                        gridEdgeRowKey = tHit.rowKey
-                        gridEdge = gridInsertAfter ? "right" : "left"
-                    } else {
-                        var lastTile = gridItem.tileInfoAt(gridItem.count - 1)
-                        if (lastTile) {
-                            gridAnchorTabId = lastTile.tabId
-                            gridInsertAfter = true
-                            gridEdgeRowKey = lastTile.rowKey
-                            gridEdge = "right"
-                        }
-                    }
-                }
+                var prevSlot = (activeDragFolderId === matchedSpan.groupId) ? sidebarList.gridSlotIndex : -1
+                var gp = sidebarList.mapToItem(gridItem, localX, localY)
+                res = gridItem.slotHitAt(gp.x, gp.y, prevSlot,
+                    contentY < matchedSpan.headerTop + matchedSpan.headerHeight)
             }
 
             return {
@@ -699,14 +1028,17 @@ Item {
                 startIdx: matchedSpan.startIdx,
                 endIdx: matchedSpan.endIdx,
                 insertRowIdx: -1,
-                anchorTabId: gridAnchorTabId,
-                insertAfter: gridInsertAfter,
-                gridEdgeRowKey: gridEdgeRowKey,
-                gridEdge: gridEdge
+                anchorTabId: res.anchorTabId,
+                insertAfter: res.insertAfter,
+                gridEdgeRowKey: res.anchorRowKey,
+                gridEdge: res.edge,
+                gridSlot: res.slot
             }
         }
 
-        // Compute monotonic insertion slot against undisplaced child midpoints
+        // Compute monotonic insertion slot against undisplaced child midpoints, reading the pointer
+        // where the rows are drawn (restContentY)
+        var restY = restContentY(contentY)
         var insertRowIdx = matchedSpan.startIdx + 1
         var anchorTabId = -1
         var insertAfter = false
@@ -719,7 +1051,7 @@ Item {
                 var cH = (cItem && cItem.height > 1) ? cItem.height : Theme.rowH
                 var cMid = cTop + cH * 0.5
                 var cTabId = Number(listModel.data(listModel.index(c, 0), SidebarListModel.TabIdRole))
-                if (contentY < cMid) {
+                if (restY < cMid) {
                     insertRowIdx = c
                     anchorTabId = cTabId
                     insertAfter = false
@@ -745,8 +1077,25 @@ Item {
             anchorTabId: anchorTabId,
             insertAfter: insertAfter,
             gridEdgeRowKey: "",
-            gridEdge: ""
+            gridEdge: "",
+            gridSlot: -1
         }
+    }
+
+    // RAV-53: while a drop slot is open the rows from the slot on are drawn a row lower, so hit
+    // tests read the pointer where the rows are drawn: over the slot itself it keeps the slot (the
+    // top of the row the slot opened before); below it, it reads the row the pointer is over, not
+    // the one that would be there at rest. Takes and gives list content y.
+    function restContentY(contentY) {
+        if (!dropSlotActive)
+            return contentY
+        var gapTop = dropGapY(dragFolderInsertIndex, _layoutRevision)
+        var room = Theme.rowH + Theme.rowGap
+        if (contentY >= gapTop + room)
+            return contentY - room
+        if (contentY >= gapTop)
+            return gapTop + 1
+        return contentY
     }
 
     // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6, RAV-29, RAV-32).
@@ -754,7 +1103,7 @@ Item {
         if (localX < 0 || localY < 0 || localX > width || localY > height)
             return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, relY: 0.5, zone: "none", aboveDivider: false }
 
-        var contentY = localY + listView.contentY
+        var contentY = restContentY(localY + listView.contentY)
         var clampedX = Math.max(4, Math.min(localX, listView.width - 4))
         var idx = listView.indexAt(clampedX, contentY)
         // Bridge 2-4px Theme.rowGap spacing between adjacent rows so pointer sweeps never hit a "-1" dead zone!
@@ -1248,645 +1597,1066 @@ Item {
 
     Connections {
         target: listModel
-        function onRowsInserted() { sidebarList.bumpLayoutRevision() }
+        function onRowsInserted(parent, first, last) {
+            if (!sidebarList._bulk)
+                sidebarList._noteInserted(first, last)
+            sidebarList.bumpLayoutRevision()
+        }
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            if (!sidebarList._bulk)
+                sidebarList._noteAboutToRemove(first, last)
+        }
         function onRowsRemoved() {
             sidebarList.clearStaleRenamingGroup()
             sidebarList.bumpLayoutRevision()
         }
-        function onDataChanged() { sidebarList.bumpLayoutRevision() }
+        function onRowsAboutToBeMoved(parent, start, end) {
+            if (!sidebarList._bulk)
+                sidebarList._noteAboutToMove(start, end)
+        }
+        function onRowsMoved() {
+            if (!sidebarList._bulk)
+                sidebarList._noteMoved()
+            sidebarList.bumpLayoutRevision()
+        }
+        function onDataChanged(topLeft, bottomRight, roles) {
+            if (!sidebarList._bulk && roles && roles.indexOf(SidebarListModel.IsExpandedRole) >= 0) {
+                for (var r = topLeft.row; r <= bottomRight.row; ++r) {
+                    if (String(listModel.data(listModel.index(r, 0), SidebarListModel.KindRole) || "") === "group")
+                        sidebarList._noteExpandedChanged(r)
+                }
+            }
+            sidebarList.bumpLayoutRevision()
+        }
+        function onModelAboutToBeReset() {
+            sidebarList._beginBulk()
+        }
         function onModelReset() {
             sidebarList.clearStaleRenamingGroup()
             sidebarList.clearRowHover()
             sidebarList.bumpLayoutRevision()
             activePill.reset()
         }
-        // The list now shows another Space: its active row is a fresh start, not a glide.
+        // The list now shows another Space: its active row is a fresh start, not a glide, and its
+        // rows arrive without list motion (RAV-53 batch 2).
         function onWorkspaceIdChanged() {
+            sidebarList._beginBulk()
             activePill.reset()
         }
     }
 
-    // Single clipping container in the sidebar (§5.3)
-    ListView {
-        id: listView
-        objectName: "tabList"
+    // RAV-53 item 14: when the active tab changes to a row outside the list's view (Ctrl+Tab, a
+    // palette pick, a background tab Ravel reveals), scroll just enough to show the whole row over
+    // listMove (220 ms snappy); never when it's already in view. More than two views away: jump to
+    // one view away first, then glide. Reduced and Off: at once. Not during a Space switch, a drag,
+    // or in the Space organizer.
+    Connections {
+        target: sidebarList.tabManager
+        function onActiveTabChanged() {
+            if (!sidebarList.organizerMode)
+                Qt.callLater(sidebarList.revealActiveRow)
+        }
+    }
+
+    function revealActiveRow() {
+        if (!sidebarList.tabManager || sidebarList._bulk || sidebarList.organizerMode
+                || sidebarList.draggingTabId >= 0 || sidebarList.draggingStackId.length > 0
+                || sidebarList.draggingSplitGroupId.length > 0 || sidebarList.draggingGroupId.length > 0
+                || !sidebarList.visible || listView.height <= 0)
+            return
+        var tid = sidebarList.tabManager.activeTabId
+        if (tid < 0)
+            return
+        listView.forceLayout()
+        var idx = listModel.rowIndexForTab(tid)
+        if (idx < 0)
+            return
+        var top, bottom
+        var item = sidebarList.rowItemForTab(tid)
+        if (item && sidebarList.rowHoldsTab(item, tid)) {
+            var p = item.mapToItem(listView.contentItem, 0, 0)
+            top = p.y
+            bottom = p.y + item.height
+        } else {
+            // Not made yet (far off screen): let the view say where the row would be.
+            var keepY = listView.contentY
+            listView.positionViewAtIndex(idx, ListView.Contain)
+            var made = sidebarList.rowItemForTab(tid)
+            if (!made) {
+                listView.contentY = keepY
+                return
+            }
+            var q = made.mapToItem(listView.contentItem, 0, 0)
+            top = q.y
+            bottom = q.y + made.height
+            listView.contentY = keepY
+        }
+        var viewTop = listView.contentY
+        var viewBottom = viewTop + listView.height
+        var target
+        if (top < viewTop)
+            target = top
+        else if (bottom > viewBottom)
+            target = bottom - listView.height
+        else
+            return // already in view
+        var minY = listView.originY
+        var maxY = Math.max(minY, listView.originY + listView.contentHeight - listView.height)
+        target = Math.max(minY, Math.min(maxY, target))
+        revealScroll.stop()
+        if (Motion.reducedMotion) {
+            listView.contentY = target
+            return
+        }
+        // Far away: start one view short of the row, so the glide covers a bounded distance.
+        var dist = target - listView.contentY
+        if (Math.abs(dist) > 2 * listView.height)
+            listView.contentY = target - (dist > 0 ? listView.height : -listView.height)
+        revealScroll.from = listView.contentY
+        revealScroll.to = target
+        revealScroll.start()
+    }
+
+    NumberAnimation {
+        id: revealScroll
+        objectName: "sidebarRevealScroll"
+        target: listView
+        property: "contentY"
+        duration: Motion.listMove
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.snappyCurve
+    }
+
+    // Single clipping container in the sidebar (§5.3). RAV-53 (Erik): it clips above and below
+    // for scrolling but reaches out to the sidebar's own edges at the sides, so the active row's
+    // pill, its rim and its glow (and a pressed or travelling row) are never cut flat at the
+    // list's left or right edge. The list itself keeps its place and width inside it.
+    Item {
+        id: listClip
+        objectName: "tabListClip"
+        readonly property int sideRoom: Theme.sidebarPadX
         anchors.fill: parent
+        anchors.leftMargin: -sideRoom
+        anchors.rightMargin: -sideRoom
         anchors.bottomMargin: stickyBottomNewTabRow.visible ? (Theme.rowH + Theme.rowGap) : 0
-        model: listModel
-        spacing: Theme.rowGap
         clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        cacheBuffer: 400
-        onContentYChanged: sidebarList.listScrolled()
-
-        HoverHandler {
-            id: listViewHover
-            onHoveredChanged: {
-                if (!hovered)
-                    sidebarList.clearRowHover()
-            }
-            onPointChanged: {
-                if (!hovered || sidebarList.dragSuppressHover)
-                    return
-                var hitGid = sidebarList.expandedGroupIdAtContentY(point.position.y + listView.contentY)
-                if (hitGid.length > 0) {
-                    folderHaloLeaveTimer.stop()
-                    if (sidebarList.hoveredGroupId !== hitGid)
-                        sidebarList.hoveredGroupId = hitGid
-                }
-            }
-        }
-
-        // Whole-folder hover halo & drag-into-folder luminous container backdrop (RAV-32).
-        // Parented directly to listView.contentItem so it scrolls 1:1 with the rows with zero drift!
-        Rectangle {
-            id: folderHoverHalo
-            objectName: "folderHoverHalo"
-            parent: listView.contentItem
-            z: -12
-            enabled: false
-
-            readonly property bool isDragTarget: sidebarList.dragTargetFolderId.length > 0
-                && sidebarList.isGroupExpanded(sidebarList.dragTargetFolderId)
-            readonly property string targetGroupId: isDragTarget
-                ? sidebarList.dragTargetFolderId
-                : sidebarList.hoveredGroupId
-            readonly property var bounds: sidebarList.expandedGroupBounds(targetGroupId, sidebarList._layoutRevision)
-
-            x: 0
-            y: bounds.valid ? bounds.top : 0
-            width: listView.width
-            height: bounds.valid ? Math.max(Theme.rowH, bounds.bottom - bounds.top) : Theme.rowH
-            radius: 10
-            color: isDragTarget
-                ? Theme.withA(sidebarList.dropBlocked ? Theme.ink : sidebarList.effectiveAccent, Theme.dark ? 0.11 : 0.09)
-                : (Theme.dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.045))
-            border.width: isDragTarget ? 1.5 : 1
-            border.color: isDragTarget
-                ? (sidebarList.dropBlocked ? Theme.inkA(0.25) : Theme.withA(sidebarList.effectiveAccent, 0.80))
-                : (Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(0, 0, 0, 0.08))
-            opacity: bounds.valid ? 1.0 : 0.0
-            visible: opacity > 0.001
-
-            Behavior on y {
-                enabled: folderHoverHalo.opacity > 0.01 && Motion.scale > 0.0
-                NumberAnimation {
-                    duration: Motion.folderDisplacementMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on height {
-                enabled: folderHoverHalo.opacity > 0.01 && Motion.scale > 0.0
-                NumberAnimation {
-                    duration: Motion.folderDisplacementMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on opacity {
-                enabled: Motion.scale > 0.0
-                OpacityAnimator {
-                    duration: folderHoverHalo.bounds.valid ? Motion.hoverInMs : Motion.hoverOutMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on color {
-                ColorAnimation {
-                    duration: Motion.quick
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on border.color {
-                ColorAnimation {
-                    duration: Motion.quick
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-        }
-
-        // Indented insertion slot indicator shown inside the live displaced gap during drag-into-folder (RAV-32)
-        Rectangle {
-            id: folderDropGapIndicator
-            objectName: "folderDropGapIndicator"
-            parent: listView.contentItem
-            z: -8
-            enabled: false
-            readonly property bool activeGap: folderHoverHalo.isDragTarget
-                && sidebarList.dragFolderInsertIndex >= 0
-                && folderHoverHalo.bounds.valid
-
-            x: 14
-            y: activeGap ? sidebarList.dropGapY(sidebarList.dragFolderInsertIndex, sidebarList._layoutRevision) : 0
-            width: Math.max(20, listView.width - 20)
-            height: Theme.rowH
-            radius: Theme.radiusRow
-            color: Theme.withA(sidebarList.dropBlocked ? Theme.ink : sidebarList.effectiveAccent, Theme.dark ? 0.12 : 0.10)
-            border.width: 1
-            border.color: sidebarList.dropBlocked ? Theme.inkA(0.25) : Theme.withA(sidebarList.effectiveAccent, 0.48)
-            opacity: activeGap ? 1.0 : 0.0
-            visible: opacity > 0.001
-
-            Behavior on y {
-                enabled: folderDropGapIndicator.opacity > 0.01 && Motion.scale > 0.0
-                NumberAnimation {
-                    duration: Motion.folderDisplacementMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on opacity {
-                enabled: Motion.scale > 0.0
-                OpacityAnimator {
-                    duration: Motion.hoverInMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-        }
-
-        // RAV-53 item 1: the shared active tab pill, under the rows; it glides between them.
-        ActiveRowPill {
-            id: activePill
-            parent: listView.contentItem
-            z: -4
-            x: 0
-            width: listView.width
-            activeRowFinder: (function() {
-                return sidebarList.tabManager ? sidebarList.activeRowItem() : null
-            })
-        }
-
-        // Crisp 2px horizontal reorder / cross-Space insertion line (RAV-47 §4.6)
-        Rectangle {
-            id: reorderDropLine
-            objectName: "reorderDropLine"
-            parent: listView.contentItem
-            z: 20
-            enabled: false
-            readonly property Item targetRow: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropInsertEdge.length > 0)
-                ? sidebarList.rowItemForKey(sidebarList.dropTargetRowKey)
-                : null
-            visible: targetRow !== null
-            x: 6
-            width: Math.max(20, listView.width - 12)
-            height: 2
-            radius: 1
-            y: targetRow
-                ? Math.round(sidebarList.dropInsertEdge === "bottom" ? (targetRow.y + targetRow.height + 1) : (targetRow.y - 2))
-                : 0
-            color: sidebarList.dropBlocked ? Theme.inkA(0.25) : sidebarList.effectiveAccent
-        }
-
-        // Double-click empty list space below the last tab opens a new tab (§2.9)
-        MouseArea {
+        ListView {
+            id: listView
+            objectName: "tabList"
             anchors.fill: parent
-            z: -20
-            onDoubleClicked: sidebarList.newTabRequested()
-        }
+            anchors.leftMargin: listClip.sideRoom
+            anchors.rightMargin: listClip.sideRoom
+            model: listModel
+            spacing: Theme.rowGap
+            // listClip does the clipping, wider than the list (see there)
+            clip: false
+            boundsBehavior: Flickable.StopAtBounds
+            cacheBuffer: 400
+            // RAV-53 step 0 (RAV-55 finding 3): rows that leave the list go to a pool and come back for
+            // the next rows instead of being made again, so a Space switch rebinds rows rather than
+            // building 200 new ones. Every row resets its own per-row state on ListView.onPooled /
+            // onReused; noteRowPooled() drops what the list and the hover card hold.
+            reuseItems: true
+            onContentYChanged: sidebarList.listScrolled()
+            onMovementStarted: revealScroll.stop()
 
-        add: Transition {
-            enabled: Motion.scale > 0.0
-            OpacityAnimator {
-                from: 0.0
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
-
-        remove: Transition {
-            enabled: Motion.scale > 0.0
-            OpacityAnimator {
-                to: 0.0
-                duration: Motion.fast
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
-            }
-        }
-
-        displaced: Transition {
-            enabled: Motion.scale > 0.0
-            NumberAnimation {
-                property: "y"
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInOutCurve
-            }
-        }
-
-        delegate: DelegateChooser {
-            role: "kind"
-
-            DelegateChoice {
-                roleValue: "tab"
-                TabRow {
-                    id: tabDelegate
-                    required property int index
-                    required rowKey
-                    required tabId
-                    required title
-                    required url
-                    required faviconSource
-                    required depth
-                    required isActive
-                    required isLoaded
-                    required isLoading
-                    required lifecycleState
-                    required agentActive
-                    required agentPaused
-                    required isAudible
-                    required isMuted
-                    required isPinned
-                    required isPeek
-                    required recentlySpawned
-                    required groupId
-                    required isStack
-                    required stackId
-                    required stackName
-                    required stackCount
-                    required stackFavicons
-                    required archiveSoonFraction
-                    required archiveMinutesRemaining
-
-                    width: listView.width
-                    tabManager: sidebarList.tabManager
-                    openOnPress: !sidebarList.organizerMode
-                    dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
-                    splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
-                    splitDropInsertLeft: sidebarList.splitDropInsertLeft
-                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                    suppressHoverHighlight: sidebarList.dragSuppressHover
-                    isBeingDragged: isStack
-                        ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
-                        : (sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId)
-
-                    onHoverStateChanged: function(isNowHovered) {
-                        sidebarList.setRowHovered(tabDelegate.rowKey, tabDelegate.index, tabDelegate, isNowHovered)
-                    }
-                    onPressedForHoverCard: sidebarList.rowPressed()
-                    onActiveRowChanged: function(active, fresh) {
-                        if (active)
-                            activePill.rowActive(tabDelegate, tabDelegate.rowKey, fresh)
-                        else
-                            activePill.rowInactive(tabDelegate)
-                    }
-                    onActivateRequested: function(id, focusPage) {
-                        sidebarList.openFromRow(id, focusPage)
-                    }
-                    onFocusPageRequested: sidebarList.focusWebViewRequested()
-                    onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
-                    onUnloadRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.unloadTab(id)
-                    }
-                    onCloseRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.closeTab(id)
-                    }
-                    onCloseStackRequested: function(sid) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.closeStack(sid)
-                    }
-                    onOpenStackRequested: function(sid, sname, anchor) {
-                        sidebarList.openStackPopoverRequested(sid, sname, anchor)
-                    }
-                    onToggleMuteRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.toggleTabMuted(id)
-                    }
-                    onContextMenuRequested: function(id, stacked, sid, lx, ly, anchor) {
-                        sidebarList.openTabContextMenu(id, stacked, sid, lx, ly, anchor)
-                    }
-                    onDragStarted: function(id, pinned, stacked, sid, ttl, fav, gx, gy) {
-                        sidebarList.rowDragStarted(id, pinned, stacked, sid, ttl, fav, gx, gy)
-                    }
-                    onDragMoved: function(gx, gy) {
-                        sidebarList.rowDragMoved(gx, gy)
-                    }
-                    onDragEnded: function(gx, gy) {
-                        sidebarList.rowDragEnded(gx, gy)
+            HoverHandler {
+                id: listViewHover
+                onHoveredChanged: {
+                    if (!hovered)
+                        sidebarList.clearRowHover()
+                }
+                onPointChanged: {
+                    if (!hovered || sidebarList.dragSuppressHover)
+                        return
+                    var hitGid = sidebarList.expandedGroupIdAtContentY(point.position.y + listView.contentY)
+                    if (hitGid.length > 0) {
+                        folderHaloLeaveTimer.stop()
+                        if (sidebarList.hoveredGroupId !== hitGid)
+                            sidebarList.hoveredGroupId = hitGid
                     }
                 }
             }
 
-            DelegateChoice {
-                roleValue: "split"
-                SplitTabRow {
-                    id: splitDelegate
-                    objectName: "splitTabRow_" + splitGroupId
-                    required property int index
-                    required rowKey
-                    required splitGroupId
-                    required splitPanes
-                    required depth
-                    required isActive
-                    required isPinned
-                    required isPeek
-                    required groupId
+            // Whole-folder hover halo & drag-into-folder luminous container backdrop (RAV-32).
+            // Parented directly to listView.contentItem so it scrolls 1:1 with the rows with zero drift!
+            Rectangle {
+                id: folderHoverHalo
+                objectName: "folderHoverHalo"
+                parent: listView.contentItem
+                z: -12
+                enabled: false
 
-                    width: listView.width
-                    tabManager: sidebarList.tabManager
-                    splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
-                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                    suppressHoverHighlight: sidebarList.dragSuppressHover
-                    isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
+                readonly property bool isDragTarget: sidebarList.dragTargetFolderId.length > 0
+                    && sidebarList.isGroupExpanded(sidebarList.dragTargetFolderId)
+                readonly property string targetGroupId: isDragTarget
+                    ? sidebarList.dragTargetFolderId
+                    : sidebarList.hoveredGroupId
+                readonly property var bounds: sidebarList.expandedGroupBounds(targetGroupId, sidebarList._layoutRevision)
 
-                    onHoverStateChanged: function(isNowHovered) {
-                        sidebarList.setRowHovered(splitDelegate.rowKey, splitDelegate.index, splitDelegate, isNowHovered)
-                    }
-                    onActivatePaneRequested: function(id) {
-                        sidebarList.activateFromRow(id)
-                    }
-                    onUnloadPaneRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.unloadTab(id)
-                    }
-                    onClosePaneRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.closeTab(id)
-                    }
-                    onContextMenuRequested: function(sgId, paneId, paneIdx, lx, ly, anchor) {
-                        sidebarList.openSplitContextMenu(sgId, paneId, paneIdx, lx, ly, anchor)
-                    }
-                    onDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
-                        sidebarList.splitRowDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
-                    }
-                    onDragMoved: function(gx, gy) {
-                        sidebarList.rowDragMoved(gx, gy)
-                    }
-                    onDragEnded: function(gx, gy) {
-                        sidebarList.rowDragEnded(gx, gy)
-                    }
-                }
-            }
+                x: 0
+                y: bounds.valid ? bounds.top : 0
+                width: listView.width
+                height: bounds.valid ? Math.max(Theme.rowH, bounds.bottom - bounds.top) : Theme.rowH
+                radius: 10
+                color: isDragTarget
+                    ? Theme.withA(sidebarList.dropBlocked ? Theme.ink : sidebarList.effectiveAccent, Theme.dark ? 0.11 : 0.09)
+                    : (Theme.dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.045))
+                border.width: isDragTarget ? 1.5 : 1
+                border.color: isDragTarget
+                    ? (sidebarList.dropBlocked ? Theme.inkA(0.25) : Theme.withA(sidebarList.effectiveAccent, 0.80))
+                    : (Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(0, 0, 0, 0.08))
+                opacity: bounds.valid ? 1.0 : 0.0
+                visible: opacity > 0.001
 
-            DelegateChoice {
-                roleValue: "group"
-                TabGroupSection {
-                    id: groupDelegate
-                    objectName: "tabGroupRow_" + groupId
-                    required property int index
-                    required rowKey
-                    required groupId
-                    required title
-                    required depth
-                    required isPinned
-                    required isExpanded
-                    required viewMode
-                    required groupColor
-                    required childCount
-                    required activeInGroup
-
-                    width: listView.width
-                    dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0)
-                        || (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
-                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                    suppressHoverHighlight: sidebarList.dragSuppressHover
-                    isBeingDragged: sidebarList.draggingGroupId.length > 0 && sidebarList.draggingGroupId === groupId
-                    accentOverride: sidebarList.accentOverride
-
-                    onHoverStateChanged: function(isNowHovered) {
-                        sidebarList.setRowHovered(groupDelegate.rowKey, groupDelegate.index, groupDelegate, isNowHovered)
-                    }
-                    onGroupDragStarted: function(gid, pinned, ttl, gColor, count, gx, gy) {
-                        sidebarList.groupDragStarted(gid, pinned, ttl, gColor, count, gx, gy)
-                    }
-                    onGroupDragMoved: function(gx, gy) {
-                        sidebarList.rowDragMoved(gx, gy)
-                    }
-                    onGroupDragEnded: function(gx, gy) {
-                        sidebarList.rowDragEnded(gx, gy)
-                    }
-
-                    Connections {
-                        target: sidebarList
-                        function onRenamingGroupIdChanged() {
-                            if (sidebarList.renamingGroupId === groupDelegate.groupId && !groupDelegate.renaming)
-                                groupDelegate.startRename()
-                            else if (groupDelegate.renaming && sidebarList.renamingGroupId !== groupDelegate.groupId)
-                                groupDelegate.cancelRename()
-                        }
-                    }
-
-                    Component.onCompleted: {
-                        if (sidebarList.renamingGroupId === groupDelegate.groupId)
-                            groupDelegate.startRename()
-                    }
-
-                    onToggleRequested: function(gid) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.toggleGroupExpanded(gid)
-                    }
-                    onViewModeToggleRequested: function(gid) {
-                        sidebarList.toggleGroupViewMode(gid)
-                    }
-                    onRenameCommitted: function(gid, nextName) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.renameGroup(gid, nextName)
-                        if (sidebarList.renamingGroupId === gid)
-                            sidebarList.renamingGroupId = ""
-                    }
-                    onRenameCancelled: function(gid) {
-                        if (sidebarList.renamingGroupId === gid)
-                            sidebarList.renamingGroupId = ""
-                    }
-                    onContextMenuRequested: function(gid, lx, ly, anchor) {
-                        sidebarList.lastFocusedGroupId = gid
-                        sidebarList.openGroupContextMenu(gid, lx, ly, anchor)
-                    }
-                    onFocusedGroupChanged: function(gid) {
-                        sidebarList.lastFocusedGroupId = gid
-                    }
-                }
-            }
-
-            DelegateChoice {
-                roleValue: "tileGrid"
-                FolderTileGrid {
-                    id: tileGridDelegate
-                    objectName: "folderTileGrid_" + groupId
-                    required property int index
-                    required rowKey
-                    required groupId
-                    required property string title
-                    required depth
-                    required isPinned
-                    required isPeek
-                    required groupColor
-                    required viewMode
-                    required tileCount
-
-                    width: listView.width
-                    tabManager: sidebarList.tabManager
-                    workspaceId: sidebarList.workspaceId
-                    gridRowIndex: index
-                    openOnPress: !sidebarList.organizerMode
-                    folderName: title
-                    morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
-                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                    suppressHoverHighlight: sidebarList.dragSuppressHover
-                    draggingTabId: sidebarList.draggingTabId
-                    draggingStackId: sidebarList.draggingStackId
-                    draggingSplitGroupId: sidebarList.draggingSplitGroupId
-                    dropTargetRowKey: sidebarList.dropTargetRowKey
-                    splitDropTargetRowKey: sidebarList.splitDropTargetRowKey
-                    splitDropInsertLeft: sidebarList.splitDropInsertLeft
-                    gridReorderRowKey: sidebarList.gridReorderRowKey
-                    gridReorderEdge: sidebarList.gridReorderEdge
-                    openStackId: sidebarList.openStackId
-
-                    onLayoutChanged: sidebarList.bumpLayoutRevision()
-                    onTileHoverStateChanged: function(tileItem, isNowHovered) {
-                        sidebarList.setTileHovered(tileItem, tileGridDelegate.index, isNowHovered)
-                    }
-                    onTilePressedForHoverCard: sidebarList.rowPressed()
-                    onActivateTabRequested: function(id, focusPage) {
-                        sidebarList.openFromRow(id, focusPage)
-                    }
-                    onActivateStackRequested: function(sid, focusPage) {
-                        sidebarList.openStackFromRow(sid, focusPage)
-                    }
-                    onTileFocusPageRequested: sidebarList.focusWebViewRequested()
-                    onTilePressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
-                    onOpenStackPopoverRequested: function(sid, sname, anchor) {
-                        sidebarList.openStackPopoverRequested(sid, sname, anchor)
-                    }
-                    onCloseStackPopoverRequested: sidebarList.closeStackPopoverRequested()
-                    onCloseTabRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.closeTab(id)
-                    }
-                    onUnloadTabRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.unloadTab(id)
-                    }
-                    onCloseStackRequested: function(sid) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.closeStack(sid)
-                    }
-                    onToggleMuteRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.toggleTabMuted(id)
-                    }
-                    onTileContextMenuRequested: function(info, lx, ly, anchor) {
-                        sidebarList.openTabContextMenuFor(info, lx, ly, anchor)
-                    }
-                    onSplitContextMenuRequested: function(sgId, paneId, paneIdx, lx, ly, anchor) {
-                        sidebarList.openSplitContextMenu(sgId, paneId, paneIdx, lx, ly, anchor)
-                    }
-                    onTileDragStarted: function(id, pinned, stacked, sid, ttl, fav, gx, gy) {
-                        sidebarList.tileDragStarted(id, pinned, stacked, sid, ttl, fav, gx, gy)
-                    }
-                    onSplitTileDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
-                        sidebarList.splitTileDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
-                    }
-                    onTileDragMoved: function(gx, gy) {
-                        sidebarList.rowDragMoved(gx, gy)
-                    }
-                    onTileDragEnded: function(gx, gy) {
-                        sidebarList.rowDragEnded(gx, gy)
-                    }
-                }
-            }
-
-            DelegateChoice {
-                roleValue: "divider"
-                SectionDivider {
-                    objectName: "sectionDivider"
-                    required property int index
-                    width: listView.width
-                    pinnedCollapsed: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCollapsed : false
-                    pinnedCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCount : 0
-                    todayCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.todayCount : 0
-                    transform: Translate {
-                        y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        Behavior on y {
-                            enabled: Motion.scale > 0.0
-                            NumberAnimation {
-                                duration: Motion.folderDisplacementMs
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.emilEaseOut
-                            }
-                        }
-                    }
-                    onTogglePinnedCollapsed: {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.togglePinnedCollapsed()
-                    }
-                    onTidyToday: {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.tidyTodayTabs()
-                    }
-                    onClearToday: {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.clearTodayTabs()
-                    }
-                }
-            }
-
-            DelegateChoice {
-                roleValue: "newTab"
-                NewTabRow {
-                    objectName: "newTabRowTop"
-                    required property int index
-                    width: listView.width
-                    todayMenuOpen: todayMenu.visible
-                    transform: Translate {
-                        y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        Behavior on y {
-                            enabled: Motion.scale > 0.0
-                            NumberAnimation {
-                                duration: Motion.folderDisplacementMs
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.emilEaseOut
-                            }
-                        }
-                    }
-                    onNewTabRequested: sidebarList.newTabRequested()
-                    onTodayMenuRequested: function(lx, ly, anchor) {
-                        sidebarList.openTodayMenu(lx, ly, anchor)
-                    }
-                }
-            }
-        }
-
-        // Inline bottom "+ New Tab" row when list does not overflow (Mac Ardia §2.9)
-        footer: Item {
-            width: listView.width
-            height: (!sidebarList.organizerMode && sidebarList.newTabPosition === "bottom" && !sidebarList.listOverflows)
-                ? (Theme.rowH + Theme.rowGap)
-                : 0
-            visible: height > 0
-            transform: Translate {
-                y: sidebarList.displacementForRowIndex(listModel.count, sidebarList._layoutRevision)
                 Behavior on y {
-                    enabled: Motion.scale > 0.0
+                    enabled: folderHoverHalo.opacity > 0.01 && Motion.scale > 0.0
                     NumberAnimation {
                         duration: Motion.folderDisplacementMs
                         easing.type: Easing.BezierSpline
                         easing.bezierCurve: Motion.emilEaseOut
                     }
                 }
+
+                Behavior on height {
+                    enabled: folderHoverHalo.opacity > 0.01 && Motion.scale > 0.0
+                    NumberAnimation {
+                        duration: Motion.folderDisplacementMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on opacity {
+                    enabled: Motion.scale > 0.0
+                    OpacityAnimator {
+                        duration: folderHoverHalo.bounds.valid ? Motion.hoverInMs : Motion.hoverOutMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on color {
+                    ColorAnimation {
+                        duration: Motion.quick
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on border.color {
+                    ColorAnimation {
+                        duration: Motion.quick
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
             }
 
-            NewTabRow {
-                objectName: "newTabRowInline"
-                y: Theme.rowGap
-                width: parent.width
-                todayMenuOpen: todayMenu.visible
-                onNewTabRequested: sidebarList.newTabRequested()
-                onTodayMenuRequested: function(lx, ly, anchor) {
-                    sidebarList.openTodayMenu(lx, ly, anchor)
+            // Insertion slot shown inside the live displaced gap: in a folder (indented, RAV-32) and in the
+            // loose list (RAV-53), so every tab drag shows the same slot.
+            DropSlot {
+                id: folderDropGapIndicator
+                objectName: "folderDropGapIndicator"
+                parent: listView.contentItem
+                z: -8
+                readonly property bool activeGap: sidebarList.looseDropSlot
+                    || (folderHoverHalo.isDragTarget
+                        && sidebarList.dragFolderInsertIndex >= 0
+                        && folderHoverHalo.bounds.valid)
+                // Loose rows have no indent; folder children sit 14 px in with a 6 px right inset (TabRow).
+                readonly property bool loose: sidebarList.looseDropSlot
+
+                shown: activeGap
+                blocked: sidebarList.dropBlocked
+                accent: sidebarList.effectiveAccent
+                // A row's middle is the target (split, or a pinned stack): the slot waits, dimmed.
+                dimmed: sidebarList.splitDropTargetRowKey.length > 0
+                    || (sidebarList.dropTargetRowKey.indexOf("tab:") === 0 && sidebarList.dropInsertEdge.length === 0)
+                slotX: loose ? 0 : 14
+                slotY: activeGap ? sidebarList.dropGapY(sidebarList.dragFolderInsertIndex, sidebarList._layoutRevision) : 0
+                width: loose ? listView.width : Math.max(20, listView.width - 20)
+                height: Theme.rowH
+                radius: Theme.radiusRow
+            }
+
+            // RAV-53 item 1: the shared active tab pill, under the rows; it glides between them.
+            ActiveRowPill {
+                id: activePill
+                parent: listView.contentItem
+                z: -4
+                x: 0
+                width: listView.width
+                activeRowFinder: (function() {
+                    return sidebarList.tabManager ? sidebarList.activeRowItem() : null
+                })
+            }
+
+            // Crisp 2px horizontal reorder / cross-Space insertion line (RAV-47 §4.6)
+            Rectangle {
+                id: reorderDropLine
+                objectName: "reorderDropLine"
+                parent: listView.contentItem
+                z: 20
+                enabled: false
+                readonly property Item targetRow: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropInsertEdge.length > 0)
+                    ? sidebarList.rowItemForKey(sidebarList.dropTargetRowKey)
+                    : null
+                visible: targetRow !== null
+                x: 6
+                width: Math.max(20, listView.width - 12)
+                height: 2
+                radius: 1
+                // RAV-53 item 12: the line glides to its new place (insertLineGlide, 90 ms emil) instead of
+                // jumping. Relative (§5.1 rule 1): only the offset from where it belongs animates, so a
+                // list that moves meanwhile moves the line with it. Reduced and Off: it jumps.
+                function _lineYFor(row) {
+                    return row
+                        ? Math.round(sidebarList.dropInsertEdge === "bottom" ? (row.y + row.height + 1) : (row.y - 2))
+                        : 0
+                }
+                readonly property real baseY: _lineYFor(targetRow)
+                property real glideOffset: 0.0
+                property real _shownY: -1
+                // Where the line was drawn when it last hid. Every pointer move clears the drop target
+                // and sets it again, so the line hides and shows within one event; it glides on from here
+                // instead of jumping. Forgotten once it stays hidden past that event.
+                property real _lastDrawnY: -1
+                y: baseY + glideOffset
+                function _glideFrom(from) {
+                    lineGlide.stop()
+                    if (Motion.reducedMotion || Math.abs(from) < 0.01) {
+                        reorderDropLine.glideOffset = 0.0
+                        return
+                    }
+                    reorderDropLine.glideOffset = from
+                    lineGlide.from = from
+                    lineGlide.start()
+                }
+                function _forgetLastDrawn() {
+                    if (!reorderDropLine.visible)
+                        reorderDropLine._lastDrawnY = -1
+                }
+                onBaseYChanged: {
+                    if (!reorderDropLine.visible)
+                        return
+                    var was = reorderDropLine._shownY
+                    reorderDropLine._shownY = baseY
+                    if (was < 0) {
+                        lineGlide.stop()
+                        reorderDropLine.glideOffset = 0.0
+                        return
+                    }
+                    reorderDropLine._glideFrom(was + reorderDropLine.glideOffset - baseY)
+                }
+                onVisibleChanged: {
+                    if (!visible) {
+                        reorderDropLine._lastDrawnY = reorderDropLine._shownY >= 0
+                            ? reorderDropLine._shownY + reorderDropLine.glideOffset : -1
+                        lineGlide.stop()
+                        reorderDropLine.glideOffset = 0.0
+                        reorderDropLine._shownY = -1
+                        Qt.callLater(reorderDropLine._forgetLastDrawn)
+                    } else {
+                        // Read the row, not baseY: baseY may not have caught up with targetRow yet.
+                        var y = reorderDropLine._lineYFor(reorderDropLine.targetRow)
+                        reorderDropLine._shownY = y
+                        var last = reorderDropLine._lastDrawnY
+                        reorderDropLine._lastDrawnY = -1
+                        reorderDropLine._glideFrom(last >= 0 ? last - y : 0.0)
+                    }
+                }
+                NumberAnimation {
+                    id: lineGlide
+                    target: reorderDropLine
+                    property: "glideOffset"
+                    to: 0.0
+                    duration: Motion.insertLineGlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+                color: sidebarList.dropBlocked ? Theme.inkA(0.25) : sidebarList.effectiveAccent
+            }
+
+            // Double-click empty list space below the last tab opens a new tab (§2.9)
+            MouseArea {
+                anchors.fill: parent
+                z: -20
+                onDoubleClicked: sidebarList.newTabRequested()
+            }
+
+            // RAV-53 items 5 and 6: rows that arrive and leave. Every row delegate has listFade and
+            // listShiftX/Y (its own entrance/exit, so its opacity binding survives); the kind of each
+            // row's motion comes from SidebarList's per-burst classifier (addKindFor/removeKindFor).
+            //   cascade in  (folder opens):  from 6 px above and transparent, 160 ms emil, staggered
+            //                                min(i x 14, 84) ms; rows below move 220 ms snappy
+            //   grow        (a new row):     fades in 140 ms emil from +50 ms; rows below 180 ms emil
+            //   cascade out (folder closes): fades 90 ms easeIn while rising 4 px; rows below 220 snappy
+            //   fold        (a closed row):  fades 120 ms leaveCurve, slides 8 px left (120 emil); rows
+            //                                below close the gap from +60 ms over 200 ms emil
+            //   travel      (item 8):        hidden at once (the TravelGhost flies); rows 220 snappy
+            // This is the design's "displaced" variant of item 6 (the room opens and closes by moving
+            // the rows below, rows keep their height): see docs/design/rav-53-motion-audit.md, batch 2.
+            // Reduced: fades only (120 ms); rows jump, after the fade when something leaves. Off: none.
+            add: Transition {
+                id: addTrans
+                enabled: sidebarList.listMotionEnabled
+                readonly property string kind: sidebarList.addKindFor(addTrans.ViewTransition.item)
+                readonly property bool reduced: Motion.reducedMotion
+                SequentialAnimation {
+                    PropertyAction {
+                        property: "listFade"
+                        value: addTrans.kind === "travel" ? 1.0 : 0.0
+                    }
+                    PropertyAction {
+                        property: "listShiftY"
+                        value: (addTrans.kind === "cascade" && !addTrans.reduced) ? -Motion.folderChildDropPx : 0.0
+                    }
+                    PauseAnimation {
+                        duration: addTrans.reduced ? 0
+                            : (addTrans.kind === "cascade"
+                                ? sidebarList.addStagger(addTrans.ViewTransition.index, addTrans.ViewTransition.targetIndexes)
+                                : (addTrans.kind === "grow" ? Motion.rowFadeDelay : 0))
+                    }
+                    ParallelAnimation {
+                        NumberAnimation {
+                            property: "listFade"
+                            to: 1.0
+                            duration: addTrans.kind === "travel" ? 0
+                                : (addTrans.reduced ? Motion.fade(Motion.reducedFade)
+                                    : (addTrans.kind === "cascade" ? Motion.folderChildIn : Motion.rowFadeIn))
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                        NumberAnimation {
+                            property: "listShiftY"
+                            to: 0.0
+                            duration: (addTrans.kind === "cascade" && !addTrans.reduced) ? Motion.folderChildIn : 0
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                    }
+                }
+            }
+
+            remove: Transition {
+                id: removeTrans
+                enabled: sidebarList.listMotionEnabled
+                readonly property string kind: sidebarList.removeKindFor(removeTrans.ViewTransition.item)
+                readonly property bool reduced: Motion.reducedMotion
+                ParallelAnimation {
+                    NumberAnimation {
+                        property: "listFade"
+                        to: 0.0
+                        duration: removeTrans.kind === "travel" ? 0
+                            : (removeTrans.reduced ? Motion.fade(Motion.reducedFade)
+                                : (removeTrans.kind === "cascade" ? Motion.folderChildOut : Motion.rowFadeOut))
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: (removeTrans.kind === "cascade" || removeTrans.reduced)
+                            ? (removeTrans.reduced ? Motion.emilEaseOut : Motion.easeInCurve)
+                            : Motion.leaveCurve
+                    }
+                    NumberAnimation {
+                        property: "listShiftX"
+                        to: (removeTrans.kind === "fold" && !removeTrans.reduced) ? -Motion.rowSlideOutPx : 0.0
+                        duration: (removeTrans.kind === "fold" && !removeTrans.reduced) ? Motion.rowFadeOut : 0
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                    NumberAnimation {
+                        property: "listShiftY"
+                        to: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? -Motion.folderChildRisePx : 0.0
+                        duration: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? Motion.folderChildOut : 0
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeInCurve
+                    }
+                }
+            }
+
+            addDisplaced: Transition {
+                id: addDisplacedTrans
+                enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+                readonly property string kind: sidebarList._addDisplaceKind
+                NumberAnimation {
+                    properties: "x,y"
+                    duration: sidebarList._settleSnaps(addDisplacedTrans.ViewTransition.item) ? 0
+                        : (addDisplacedTrans.kind === "grow" ? Motion.rowGrow : Motion.listMove)
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: addDisplacedTrans.kind === "grow" ? Motion.emilEaseOut : Motion.snappyCurve
+                }
+            }
+
+            removeDisplaced: Transition {
+                id: removeDisplacedTrans
+                enabled: sidebarList.listMotionEnabled
+                readonly property string kind: sidebarList._removeDisplaceKind
+                readonly property bool reduced: Motion.reducedMotion
+                SequentialAnimation {
+                    // Fold: the room closes from +60 ms. Reduced: rows jump once what left has faded.
+                    PauseAnimation {
+                        duration: removeDisplacedTrans.reduced
+                            ? (removeDisplacedTrans.kind === "travel" ? 0 : Motion.fade(Motion.reducedFade))
+                            : (removeDisplacedTrans.kind === "fold" ? Motion.rowFoldDelay : 0)
+                    }
+                    NumberAnimation {
+                        properties: "x,y"
+                        duration: removeDisplacedTrans.reduced ? 0
+                            : (removeDisplacedTrans.kind === "fold" ? Motion.rowFold : Motion.listMove)
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: removeDisplacedTrans.kind === "fold" ? Motion.emilEaseOut : Motion.snappyCurve
+                    }
+                }
+            }
+
+            // Item 8: a row that moves (pin, unpin, into a folder, a drop) is carried by the TravelGhost
+            // and waits hidden at its new place; one that isn't (off screen) slides on listMove.
+            move: Transition {
+                id: moveTrans
+                enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+                NumberAnimation {
+                    properties: "x,y"
+                    duration: sidebarList._travelClaims(moveTrans.ViewTransition.item) ? 0 : Motion.listMove
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.snappyCurve
+                }
+            }
+
+            // A drop out of an open slot (RAV-53): the rows the gap pushed aside are already where the
+            // drop puts them, so their move runs on the gap's own timing while the gap closes. The two
+            // cancel out and those rows stay still; the rest slide into the place the row left.
+            moveDisplaced: Transition {
+                id: moveDisplacedTrans
+                enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+                NumberAnimation {
+                    properties: "x,y"
+                    duration: !sidebarList._slotSettling ? Motion.listMove
+                        : (sidebarList._settleSnaps(moveDisplacedTrans.ViewTransition.item) ? 0 : Motion.gapSlide)
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: sidebarList._slotSettling ? Motion.outCubicCurve : Motion.snappyCurve
+                }
+            }
+
+            delegate: DelegateChooser {
+                role: "kind"
+
+                DelegateChoice {
+                    roleValue: "tab"
+                    TabRow {
+                        id: tabDelegate
+                        required property int index
+                        required rowKey
+                        required tabId
+                        required title
+                        required url
+                        required faviconSource
+                        required depth
+                        required isActive
+                        required isLoaded
+                        required isLoading
+                        required lifecycleState
+                        required agentActive
+                        required agentPaused
+                        required isAudible
+                        required isMuted
+                        required isPinned
+                        required isPeek
+                        required recentlySpawned
+                        required groupId
+                        required isStack
+                        required stackId
+                        required stackName
+                        required stackCount
+                        required stackFavicons
+                        required archiveSoonFraction
+                        required archiveMinutesRemaining
+
+                        width: listView.width
+                        tabManager: sidebarList.tabManager
+                        openOnPress: !sidebarList.organizerMode
+                        travelHiddenTabId: sidebarList.travelHiddenTabId
+                        travelReveal: sidebarList.travelReveal
+                        dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
+                        splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
+                        splitDropInsertLeft: sidebarList.splitDropInsertLeft
+                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        suppressHoverHighlight: sidebarList.dragSuppressHover
+                        isBeingDragged: isStack
+                            ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
+                            : (sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId)
+                        onPooledChanged: {
+                            if (pooled)
+                                sidebarList.noteRowPooled(tabDelegate)
+                        }
+
+                        onHoverStateChanged: function(isNowHovered) {
+                            sidebarList.setRowHovered(tabDelegate.rowKey, tabDelegate.index, tabDelegate, isNowHovered)
+                        }
+                        onPressedForHoverCard: sidebarList.rowPressed()
+                        onActiveRowChanged: function(active, fresh) {
+                            if (active)
+                                activePill.rowActive(tabDelegate, tabDelegate.rowKey, fresh)
+                            else
+                                activePill.rowInactive(tabDelegate)
+                        }
+                        onActivateRequested: function(id, focusPage) {
+                            sidebarList.openFromRow(id, focusPage)
+                        }
+                        onFocusPageRequested: sidebarList.focusWebViewRequested()
+                        onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
+                        onUnloadRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.unloadTab(id)
+                        }
+                        onCloseRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.closeTab(id)
+                        }
+                        onCloseStackRequested: function(sid) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.closeStack(sid)
+                        }
+                        onOpenStackRequested: function(sid, sname, anchor) {
+                            sidebarList.openStackPopoverRequested(sid, sname, anchor)
+                        }
+                        onToggleMuteRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.toggleTabMuted(id)
+                        }
+                        onContextMenuRequested: function(id, stacked, sid, lx, ly, anchor) {
+                            sidebarList.openTabContextMenu(id, stacked, sid, lx, ly, anchor)
+                        }
+                        onDragStarted: function(id, pinned, stacked, sid, ttl, fav, gx, gy) {
+                            sidebarList.rowDragStarted(id, pinned, stacked, sid, ttl, fav, gx, gy)
+                        }
+                        onDragMoved: function(gx, gy) {
+                            sidebarList.rowDragMoved(gx, gy)
+                        }
+                        onDragEnded: function(gx, gy) {
+                            sidebarList.rowDragEnded(gx, gy)
+                        }
+                    }
+                }
+
+                DelegateChoice {
+                    roleValue: "split"
+                    SplitTabRow {
+                        id: splitDelegate
+                        objectName: "splitTabRow_" + splitGroupId
+                        required property int index
+                        required rowKey
+                        required splitGroupId
+                        required splitPanes
+                        required depth
+                        required isActive
+                        required isPinned
+                        required isPeek
+                        required groupId
+
+                        width: listView.width
+                        tabManager: sidebarList.tabManager
+                        travelHiddenTabId: sidebarList.travelHiddenTabId
+                        travelReveal: sidebarList.travelReveal
+                        splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
+                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        suppressHoverHighlight: sidebarList.dragSuppressHover
+                        isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
+                        onPooledChanged: {
+                            if (pooled)
+                                sidebarList.noteRowPooled(splitDelegate)
+                        }
+
+                        onHoverStateChanged: function(isNowHovered) {
+                            sidebarList.setRowHovered(splitDelegate.rowKey, splitDelegate.index, splitDelegate, isNowHovered)
+                        }
+                        onActivatePaneRequested: function(id) {
+                            sidebarList.activateFromRow(id)
+                        }
+                        onUnloadPaneRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.unloadTab(id)
+                        }
+                        onClosePaneRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.closeTab(id)
+                        }
+                        onContextMenuRequested: function(sgId, paneId, paneIdx, lx, ly, anchor) {
+                            sidebarList.openSplitContextMenu(sgId, paneId, paneIdx, lx, ly, anchor)
+                        }
+                        onDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
+                            sidebarList.splitRowDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
+                        }
+                        onDragMoved: function(gx, gy) {
+                            sidebarList.rowDragMoved(gx, gy)
+                        }
+                        onDragEnded: function(gx, gy) {
+                            sidebarList.rowDragEnded(gx, gy)
+                        }
+                    }
+                }
+
+                DelegateChoice {
+                    roleValue: "group"
+                    TabGroupSection {
+                        id: groupDelegate
+                        objectName: "tabGroupRow_" + groupId
+                        required property int index
+                        required rowKey
+                        required groupId
+                        required title
+                        required depth
+                        required isPinned
+                        required isExpanded
+                        required viewMode
+                        required groupColor
+                        required childCount
+                        required activeInGroup
+
+                        width: listView.width
+                        dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0)
+                            || (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
+                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        suppressHoverHighlight: sidebarList.dragSuppressHover
+                        isBeingDragged: sidebarList.draggingGroupId.length > 0 && sidebarList.draggingGroupId === groupId
+                        accentOverride: sidebarList.accentOverride
+                        onPooledChanged: {
+                            if (pooled)
+                                sidebarList.noteRowPooled(groupDelegate)
+                        }
+                        // Back from the pool for the folder being renamed: start the rename again.
+                        onReusedFromPool: {
+                            if (sidebarList.renamingGroupId === groupDelegate.groupId && !groupDelegate.renaming)
+                                groupDelegate.startRename()
+                        }
+
+                        onHoverStateChanged: function(isNowHovered) {
+                            sidebarList.setRowHovered(groupDelegate.rowKey, groupDelegate.index, groupDelegate, isNowHovered)
+                        }
+                        onGroupDragStarted: function(gid, pinned, ttl, gColor, count, gx, gy) {
+                            sidebarList.groupDragStarted(gid, pinned, ttl, gColor, count, gx, gy)
+                        }
+                        onGroupDragMoved: function(gx, gy) {
+                            sidebarList.rowDragMoved(gx, gy)
+                        }
+                        onGroupDragEnded: function(gx, gy) {
+                            sidebarList.rowDragEnded(gx, gy)
+                        }
+
+                        Connections {
+                            target: sidebarList
+                            function onRenamingGroupIdChanged() {
+                                if (groupDelegate.pooled)
+                                    return
+                                if (sidebarList.renamingGroupId === groupDelegate.groupId && !groupDelegate.renaming)
+                                    groupDelegate.startRename()
+                                else if (groupDelegate.renaming && sidebarList.renamingGroupId !== groupDelegate.groupId)
+                                    groupDelegate.cancelRename()
+                            }
+                        }
+
+                        Component.onCompleted: {
+                            if (sidebarList.renamingGroupId === groupDelegate.groupId)
+                                groupDelegate.startRename()
+                        }
+
+                        onToggleRequested: function(gid) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.toggleGroupExpanded(gid)
+                        }
+                        onViewModeToggleRequested: function(gid) {
+                            sidebarList.toggleGroupViewMode(gid)
+                        }
+                        onRenameCommitted: function(gid, nextName) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.renameGroup(gid, nextName)
+                            if (sidebarList.renamingGroupId === gid)
+                                sidebarList.renamingGroupId = ""
+                        }
+                        onRenameCancelled: function(gid) {
+                            if (sidebarList.renamingGroupId === gid)
+                                sidebarList.renamingGroupId = ""
+                        }
+                        onContextMenuRequested: function(gid, lx, ly, anchor) {
+                            sidebarList.lastFocusedGroupId = gid
+                            sidebarList.openGroupContextMenu(gid, lx, ly, anchor)
+                        }
+                        onFocusedGroupChanged: function(gid) {
+                            sidebarList.lastFocusedGroupId = gid
+                        }
+                    }
+                }
+
+                DelegateChoice {
+                    roleValue: "tileGrid"
+                    FolderTileGrid {
+                        id: tileGridDelegate
+                        objectName: "folderTileGrid_" + groupId
+                        required property int index
+                        required rowKey
+                        required groupId
+                        required property string title
+                        required depth
+                        required isPinned
+                        required isPeek
+                        required groupColor
+                        required viewMode
+                        required tileCount
+
+                        width: listView.width
+                        tabManager: sidebarList.tabManager
+                        workspaceId: sidebarList.workspaceId
+                        gridRowIndex: index
+                        openOnPress: !sidebarList.organizerMode
+                        travelHiddenTabId: sidebarList.travelHiddenTabId
+                        travelReveal: sidebarList.travelReveal
+                        folderName: title
+                        morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
+                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        suppressHoverHighlight: sidebarList.dragSuppressHover
+                        draggingTabId: sidebarList.draggingTabId
+                        draggingStackId: sidebarList.draggingStackId
+                        draggingSplitGroupId: sidebarList.draggingSplitGroupId
+                        dropTargetRowKey: sidebarList.dropTargetRowKey
+                        splitDropTargetRowKey: sidebarList.splitDropTargetRowKey
+                        splitDropInsertLeft: sidebarList.splitDropInsertLeft
+                        gridReorderRowKey: sidebarList.gridReorderRowKey
+                        gridReorderEdge: sidebarList.gridReorderEdge
+                        dropSlotIndex: (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
+                            ? sidebarList.gridSlotIndex : -1
+                        openStackId: sidebarList.openStackId
+                        onPooledChanged: {
+                            if (pooled)
+                                sidebarList.noteRowPooled(tileGridDelegate)
+                        }
+
+                        onLayoutChanged: sidebarList.bumpLayoutRevision()
+                        onTileHoverStateChanged: function(tileItem, isNowHovered) {
+                            sidebarList.setTileHovered(tileItem, tileGridDelegate.index, isNowHovered)
+                        }
+                        onTilePressedForHoverCard: sidebarList.rowPressed()
+                        onActivateTabRequested: function(id, focusPage) {
+                            sidebarList.openFromRow(id, focusPage)
+                        }
+                        onActivateStackRequested: function(sid, focusPage) {
+                            sidebarList.openStackFromRow(sid, focusPage)
+                        }
+                        onTileFocusPageRequested: sidebarList.focusWebViewRequested()
+                        onTilePressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
+                        onOpenStackPopoverRequested: function(sid, sname, anchor) {
+                            sidebarList.openStackPopoverRequested(sid, sname, anchor)
+                        }
+                        onCloseStackPopoverRequested: sidebarList.closeStackPopoverRequested()
+                        onCloseTabRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.closeTab(id)
+                        }
+                        onUnloadTabRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.unloadTab(id)
+                        }
+                        onCloseStackRequested: function(sid) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.closeStack(sid)
+                        }
+                        onToggleMuteRequested: function(id) {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.toggleTabMuted(id)
+                        }
+                        onTileContextMenuRequested: function(info, lx, ly, anchor) {
+                            sidebarList.openTabContextMenuFor(info, lx, ly, anchor)
+                        }
+                        onSplitContextMenuRequested: function(sgId, paneId, paneIdx, lx, ly, anchor) {
+                            sidebarList.openSplitContextMenu(sgId, paneId, paneIdx, lx, ly, anchor)
+                        }
+                        onTileDragStarted: function(id, pinned, stacked, sid, ttl, fav, gx, gy) {
+                            sidebarList.tileDragStarted(id, pinned, stacked, sid, ttl, fav, gx, gy)
+                        }
+                        onSplitTileDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
+                            sidebarList.splitTileDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
+                        }
+                        onTileDragMoved: function(gx, gy) {
+                            sidebarList.rowDragMoved(gx, gy)
+                        }
+                        onTileDragEnded: function(gx, gy) {
+                            sidebarList.rowDragEnded(gx, gy)
+                        }
+                    }
+                }
+
+                DelegateChoice {
+                    roleValue: "divider"
+                    SectionDivider {
+                        id: dividerDelegate
+                        objectName: "sectionDivider"
+                        required property int index
+                        // List motion (RAV-53 items 5 and 6, see TabRow).
+                        property real listFade: 1.0
+                        property real listShiftX: 0.0
+                        property real listShiftY: 0.0
+                        opacity: listFade
+                        ListView.onPooled: {
+                            listFade = 1.0
+                            listShiftX = 0.0
+                            listShiftY = 0.0
+                        }
+                        width: listView.width
+                        pinnedCollapsed: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCollapsed : false
+                        pinnedCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCount : 0
+                        todayCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.todayCount : 0
+                        transform: [
+                            Translate {
+                                y: sidebarList.displacementForRowIndex(dividerDelegate.index, sidebarList._layoutRevision)
+                                Behavior on y {
+                                    enabled: Motion.scale > 0.0 && !sidebarList.slotSnaps(dividerDelegate.index, sidebarList._snapKeys)
+                                    NumberAnimation {
+                                        duration: Motion.gapSlide
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: Motion.outCubicCurve
+                                    }
+                                }
+                            },
+                            Translate {
+                                x: dividerDelegate.listShiftX
+                                y: dividerDelegate.listShiftY
+                            }
+                        ]
+                        onTogglePinnedCollapsed: {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.togglePinnedCollapsed()
+                        }
+                        onTidyToday: {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.tidyTodayTabs()
+                        }
+                        onClearToday: {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.clearTodayTabs()
+                        }
+                    }
+                }
+
+                DelegateChoice {
+                    roleValue: "newTab"
+                    NewTabRow {
+                        id: newTabDelegate
+                        objectName: "newTabRowTop"
+                        required property int index
+                        property real listFade: 1.0
+                        property real listShiftX: 0.0
+                        property real listShiftY: 0.0
+                        opacity: listFade
+                        ListView.onPooled: {
+                            listFade = 1.0
+                            listShiftX = 0.0
+                            listShiftY = 0.0
+                        }
+                        width: listView.width
+                        todayMenuOpen: todayMenu.visible
+                        transform: [
+                            Translate {
+                                y: sidebarList.displacementForRowIndex(newTabDelegate.index, sidebarList._layoutRevision)
+                                Behavior on y {
+                                    enabled: Motion.scale > 0.0 && !sidebarList.slotSnaps(newTabDelegate.index, sidebarList._snapKeys)
+                                    NumberAnimation {
+                                        duration: Motion.gapSlide
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: Motion.outCubicCurve
+                                    }
+                                }
+                            },
+                            Translate {
+                                x: newTabDelegate.listShiftX
+                                y: newTabDelegate.listShiftY
+                            }
+                        ]
+                        onNewTabRequested: sidebarList.newTabRequested()
+                        onTodayMenuRequested: function(lx, ly, anchor) {
+                            sidebarList.openTodayMenu(lx, ly, anchor)
+                        }
+                    }
+                }
+            }
+
+            // Inline bottom "+ New Tab" row when list does not overflow (Mac Ardia §2.9)
+            footer: Item {
+                id: listFooter
+                objectName: "sidebarListFooter"
+                width: listView.width
+                height: (!sidebarList.organizerMode && sidebarList.newTabPosition === "bottom" && !sidebarList.listOverflows)
+                    ? (Theme.rowH + Theme.rowGap)
+                    : 0
+                visible: height > 0
+                // RAV-53 item 6: the footer isn't one of the ListView's items, so its displaced
+                // transitions don't move it; it glides here instead, on the same timing as the rows
+                // (relative: only the offset from where it belongs animates).
+                property real glideOffset: 0.0
+                property real _lastY: -1
+                property var _curve: Motion.emilEaseOut
+                onYChanged: {
+                    var was = listFooter._lastY
+                    listFooter._lastY = y
+                    var armed = sidebarList._footerArmed
+                    sidebarList._footerArmed = false
+                    if (was < 0 || !armed || !listFooter.visible || !sidebarList.listMotionEnabled) {
+                        footerGlide.stop()
+                        listFooter.glideOffset = 0.0
+                        return
+                    }
+                    var from = was + listFooter.glideOffset - y
+                    var down = from < 0 // the footer moved down: rows arrived
+                    var kind = down ? sidebarList._addDisplaceKind : sidebarList._removeDisplaceKind
+                    footerGlide.stop()
+                    listFooter.glideOffset = from
+                    footerPause.duration = Motion.reducedMotion
+                        ? ((down || kind === "travel") ? 0 : Motion.fade(Motion.reducedFade))
+                        : (kind === "fold" ? Motion.rowFoldDelay : 0)
+                    footerMove.from = from
+                    footerMove.duration = Motion.reducedMotion ? 0
+                        : (kind === "grow" ? Motion.rowGrow : (kind === "fold" ? Motion.rowFold : Motion.listMove))
+                    listFooter._curve = (kind === "grow" || kind === "fold") ? Motion.emilEaseOut : Motion.snappyCurve
+                    footerGlide.start()
+                }
+                SequentialAnimation {
+                    id: footerGlide
+                    PauseAnimation { id: footerPause }
+                    NumberAnimation {
+                        id: footerMove
+                        target: listFooter
+                        property: "glideOffset"
+                        to: 0.0
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: listFooter._curve
+                    }
+                }
+                transform: [
+                    Translate {
+                        y: sidebarList.displacementForRowIndex(listModel.count, sidebarList._layoutRevision)
+                        Behavior on y {
+                            enabled: Motion.scale > 0.0 && sidebarList._snapKeys.__footer !== true
+                            NumberAnimation {
+                                duration: Motion.gapSlide
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.outCubicCurve
+                            }
+                        }
+                    },
+                    Translate {
+                        y: listFooter.glideOffset
+                    }
+                ]
+
+                NewTabRow {
+                    objectName: "newTabRowInline"
+                    y: Theme.rowGap
+                    width: parent.width
+                    todayMenuOpen: todayMenu.visible
+                    onNewTabRequested: sidebarList.newTabRequested()
+                    onTodayMenuRequested: function(lx, ly, anchor) {
+                        sidebarList.openTodayMenu(lx, ly, anchor)
+                    }
                 }
             }
         }

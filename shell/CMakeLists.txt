@@ -268,6 +268,7 @@ foreach(_comp
     ChromeHost.qml
     CommandPalette.qml
     DragGhost.qml
+    DropSlot.qml
     EssentialTile.qml
     EssentialsGrid.qml
     FadeText.qml
@@ -348,11 +349,13 @@ foreach(_comp
     TabHoverPopover.qml
     TabRow.qml
     TileFavicon.qml
+    TileReflow.js
     TileStackFavicons.qml
     TileSurface.qml
     ToastBanner.qml
     ToastSpring.qml
     TopUtilityRow.qml
+    TravelGhost.qml
     UrlPill.qml
     VimHintOverlay.qml
     WebCanvasFrame.qml
@@ -626,6 +629,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ChromeHost.qml
         qml/components/CommandPalette.qml
         qml/components/DragGhost.qml
+        qml/components/DropSlot.qml
         qml/components/EssentialTile.qml
         qml/components/EssentialsGrid.qml
         qml/components/FadeText.qml
@@ -706,6 +710,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ToastBanner.qml
         qml/components/ToastSpring.qml
         qml/components/TopUtilityRow.qml
+        qml/components/TravelGhost.qml
         qml/components/UrlPill.qml
         qml/components/VimHintOverlay.qml
         qml/components/WebCanvasFrame.qml
@@ -729,6 +734,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsShortcutCatalog.js
         qml/components/SettingsIndex.js
         qml/components/SleepMenu.js
+        qml/components/TileReflow.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt
