@@ -70,6 +70,7 @@ Fast, keyboard-friendly `ravel://settings` backed directly by `~/.config/ravel/c
 - **Split View** — Side-by-side multi-pane browsing with resizable ratios inside any Space.
 - **Mini Ravel / Little Arc Wayland Peek** — Lightweight floating peek window for `xdg-open` links from external apps, promotable into a full tab in one click.
 - **Two-Tone URL Pill & Site Controls Pop-Out** — Clean host/path hierarchy paired with a sidebar-adjacent pop-out for per-site tools, Reader Mode, Boosts, zoom, and fallback rules.
+- **Ask Before Multiple Downloads** — A page's first download goes through; more without a click wait for one "wants to download multiple files" question, and the Allow or Block is remembered per site in Site Controls. The answer belongs to the site in the address bar, so frames from other sites inside its pages share it, as in Chrome.
 - **Native Reader Mode (`Ctrl+Alt+R`)** — Instant, sanitized distraction-free reading surface with theme, font, size, and column-width controls.
 - **Mini Media Player (MPRIS) & Toggleable Auto-PiP** — Sidebar media controls wired to desktop MPRIS plus optional Auto Picture-in-Picture with smart filtering that ignores ads, tiny embeds, and muted videos.
 
