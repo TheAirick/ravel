@@ -1648,6 +1648,19 @@ QString MediaController::resolvedFaviconForTab(int tabId) const
     return {};
 }
 
+bool MediaController::isPrivateMediaTab(int tabId) const
+{
+    if (!m_tabManager || tabId < 0)
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab)
+        return false;
+    return tab->agentOpened || tab->agentActive
+        || m_tabManager->isAutomationWorkspace(tab->workspaceId)
+        || m_tabManager->isTabInSandboxedSpace(tabId)
+        || (tab->webView && tab->webView->privateSession());
+}
+
 void MediaController::recomputePrimaryMedia()
 {
     int bestTabId = -1;
@@ -1691,6 +1704,7 @@ void MediaController::recomputePrimaryMedia()
 
     bool nextHasMedia = (bestTabId >= 0);
     int nextTabId = bestTabId;
+    bool const nextIsPrivate = nextHasMedia && isPrivateMediaTab(bestTabId);
     QString nextTitle;
     QString nextArtist;
     QString nextArtwork;
@@ -1750,7 +1764,8 @@ void MediaController::recomputePrimaryMedia()
         || m_hasVideo != nextHasVideo || m_canSeek != nextCanSeek
         || m_videoWidth != nextVW || m_videoHeight != nextVH
         || m_canGoNext != nextCanNext || m_canGoPrevious != nextCanPrev
-        || m_resumeState != nextResumeState || m_resumeHint != nextResumeHint;
+        || m_resumeState != nextResumeState || m_resumeHint != nextResumeHint
+        || m_primaryIsPrivate != nextIsPrivate;
 
     m_hasMedia = nextHasMedia;
     m_mediaTabId = nextTabId;
@@ -1772,6 +1787,7 @@ void MediaController::recomputePrimaryMedia()
     m_canGoPrevious = nextCanPrev;
     m_resumeState = nextResumeState;
     m_resumeHint = nextResumeHint;
+    m_primaryIsPrivate = nextIsPrivate;
 
     if (metaChanged)
         emit metadataChanged();

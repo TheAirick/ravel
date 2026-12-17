@@ -1628,6 +1628,8 @@ add_executable(ravel-lifecycle-tests
     src/lifecycle/TabMemorySampler.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
+    src/media/MprisService.h
+    src/media/MprisService.cpp
     src/model/HistoryStore.h
     src/model/HistoryStore.cpp
     src/model/SessionStore.h

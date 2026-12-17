@@ -56,6 +56,10 @@ class MediaController : public QObject {
     // "tap-to-resume" (the page wouldn't start without a click: Play takes you to the tab).
     Q_PROPERTY(QString resumeState READ resumeState NOTIFY mediaChanged)
     Q_PROPERTY(QString resumeHint READ resumeHint NOTIFY mediaChanged)
+    // RAV-30 review: the media shown comes from a Sandboxed or Automation Space, a private session or
+    // an assistant tab. It stays in Ravel's own window; MPRIS (and so the desktop's media widgets,
+    // Dynamic Island and media keys over D-Bus) sees no track and can't control it.
+    Q_PROPERTY(bool primaryIsPrivate READ primaryIsPrivate NOTIFY mediaChanged)
 
     // Picture-in-Picture & Auto-PiP state
     Q_PROPERTY(bool pipActive READ pipActive NOTIFY pipStateChanged)
@@ -106,6 +110,9 @@ public:
     bool dismissed() const { return m_dismissed; }
     QString resumeState() const { return m_resumeState; }
     QString resumeHint() const { return m_resumeHint; }
+    bool primaryIsPrivate() const { return m_hasMedia && isPrivateMediaTab(m_mediaTabId); }
+    // Media in this tab never leaves Ravel's window (see primaryIsPrivate).
+    Q_INVOKABLE bool isPrivateMediaTab(int tabId) const;
 
     bool pipActive() const { return m_pipActive; }
     int pipTabId() const { return m_pipTabId; }
@@ -382,6 +389,7 @@ private:
     quint64 m_nextPlaySeq { 1 };
     QString m_resumeState;
     QString m_resumeHint;
+    bool m_primaryIsPrivate { false };
 };
 
 }

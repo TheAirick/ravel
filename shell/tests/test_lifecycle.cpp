@@ -6,6 +6,7 @@
 #include "lifecycle/TabLifecycleManager.h"
 #include "lifecycle/TabMemorySampler.h"
 #include "media/MediaController.h"
+#include "media/MprisService.h"
 #include "model/TabManager.h"
 
 #include <QColor>
@@ -3839,6 +3840,44 @@ void testRav30MediaWakeFromAnotherSpace()
     media.simulateAudioPlayStateForTesting(priv, false);
     answer(true, false, 61.0);
     expect(tabs.discardTabWithSnapshot(priv, rav30Snapshot(privUrl, 61.0)), QStringLiteral("RAV-30 sandboxed: unloaded"));
+    {
+        // Review must-fix 1: Sandboxed media stays in Ravel's window. MPRIS (desktop widgets,
+        // Dynamic Island, media keys over D-Bus) sees no track and can't wake or reload the tab.
+        cfg.setMediaMpris(false); // the service's snapshot helpers only; nothing goes on the bus
+        Ravel::MprisService mpris;
+        mpris.setConfigForTesting(&cfg);
+        mpris.setMediaController(&media);
+        QVariantMap const meta = mpris.metadata();
+        expect(media.mediaTabId() == priv && media.primaryIsPrivate() && !mpris.exposesMedia()
+                && !meta.contains(QStringLiteral("xesam:title")) && !meta.contains(QStringLiteral("mpris:artUrl"))
+                && !meta.contains(QStringLiteral("mpris:length")) && mpris.playbackStatus() == QStringLiteral("Stopped")
+                && !mpris.canPlay() && !mpris.canPause() && !mpris.canSeek() && !mpris.canGoNext() && !mpris.canGoPrevious()
+                && mpris.positionMicroseconds() == 0,
+            QStringLiteral("RAV-30 sandboxed: MPRIS shows no track and no controls for Sandboxed media (title=%1 status=%2)")
+                .arg(meta.value(QStringLiteral("xesam:title")).toString(), mpris.playbackStatus()));
+        mpris.handlePlay();
+        mpris.handlePlayPause();
+        mpris.handleSeek(5000000);
+        mpris.handleSetPosition(QStringLiteral("/org/ravel/track/%1").arg(priv), 1000000);
+        mpris.handleRaise();
+        expect(tabs.isTabUnloaded(priv) && !media.keepsTabAwake(priv) && media.resumeState() == QStringLiteral("asleep")
+                && stillInPersonal(),
+            QStringLiteral("RAV-30 sandboxed: MPRIS Play, PlayPause, Seek and Raise never wake or reload a Sandboxed tab"));
+        // The same rule for the Automation Space and for an assistant tab.
+        QString const automation = tabs.ensureAutomationSpace();
+        int const autoTab = automation.isEmpty() ? -1
+                                                 : tabs.createTabInWorkspace(automation, QStringLiteral("https://media.example/auto"), false);
+        expect(autoTab >= 0 && media.isPrivateMediaTab(autoTab),
+            QStringLiteral("RAV-30: media in the Automation Space is private (space='%1' tab=%2)").arg(automation).arg(autoTab));
+        expect(!media.isPrivateMediaTab(home), QStringLiteral("RAV-30: media in the Personal Space is not private"));
+        tabs.setTabAgentActive(home, true);
+        expect(media.isPrivateMediaTab(home), QStringLiteral("RAV-30: media in an assistant tab is private"));
+        tabs.setTabAgentActive(home, false);
+        if (autoTab >= 0)
+            tabs.closeTab(autoTab);
+        tabs.switchWorkspace(personal);
+        tabs.activateTab(home);
+    }
     media.play();
     expect(!tabs.isTabUnloaded(priv) && tabs.tabById(priv)->workspaceId == sandboxed && tabs.isTabInSandboxedSpace(priv)
             && tabs.sessionJarForWorkspace(tabs.tabById(priv)->workspaceId) == tabs.sessionJarForWorkspace(sandboxed)

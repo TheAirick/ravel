@@ -7,6 +7,7 @@
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "media/MediaController.h"
+#include "media/MprisService.h"
 #include "model/TabManager.h"
 
 #include <QColor>
@@ -819,6 +820,23 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     lifecycle->discardTabNow(priv);
     bool const privUnloaded = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(priv); }, 10000);
     Harness::pumpMs(100);
+    // MPRIS (desktop widgets, Dynamic Island, media keys over D-Bus) sees no track for it and can't
+    // wake or reload it; only Ravel's own player can.
+    auto* mpris = root->findChild<MprisService*>(QStringLiteral("mprisService"));
+    bool mprisBlind = false;
+    QString mprisDetail = QStringLiteral("no mprisService");
+    if (mpris) {
+        QVariantMap const meta = mpris->metadata();
+        mpris->handlePlay();
+        mpris->handlePlayPause();
+        Harness::pumpMs(400);
+        mprisBlind = media->mediaTabId() == priv && media->primaryIsPrivate() && !meta.contains(QStringLiteral("xesam:title"))
+            && mpris->playbackStatus() == QStringLiteral("Stopped") && !mpris->canPlay() && tabs->isTabUnloaded(priv);
+        mprisDetail = QStringLiteral("private=%1 title='%2' status=%3 canPlay=%4 stillUnloaded=%5")
+                          .arg(yesNo(media->primaryIsPrivate()), meta.value(QStringLiteral("xesam:title")).toString(), mpris->playbackStatus(),
+                              yesNo(mpris->canPlay()), yesNo(tabs->isTabUnloaded(priv)));
+    }
+    h.step(QStringLiteral("18o.sandboxed-media-never-reaches-mpris"), privUnloaded && mprisBlind, mprisDetail);
     media->play();
     WakeRead const psr = waitUntilPlaying(tabs, priv, 15000);
     RavelWebViewItem* pviewAfter = tabs->webViewForTab(priv);
