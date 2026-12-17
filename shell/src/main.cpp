@@ -3247,6 +3247,11 @@ int main(int argc, char* argv[])
                     mediaExerciseStarted = true;
                     mediaStage = 1;
                     int const videoTabId = tabMgr->activeTabId();
+                    // RAV-62: these RAV-30 checks watch the mini player while the video tab is on
+                    // screen, so Hide while you're watching it is off for them (in memory only:
+                    // verify runs never save the config).
+                    if (auto* cfg = Ravel::RavelConfig::instance())
+                        cfg->setMediaHideWhenWatching(false);
 
                     // 1. Verify isolated PipGeometryStore 0700/0600 round-trip in a temp dir (never touching ~/.local/state/ravel)
                     QTemporaryDir tempStateDir;
