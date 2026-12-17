@@ -35,6 +35,45 @@ Item {
     readonly property bool pasteConfirmBarVisible: Boolean(canvasFrame.tabManager
         && canvasFrame.tabManager.activeWebView
         && canvasFrame.tabManager.activeWebView.pasteConfirmationPending)
+    // RAV-57 M6: the active page's "wants to download multiple files" prompt.
+    readonly property var downloadPrompt: canvasFrame.downloadPromptFor(
+        canvasFrame.tabManager ? canvasFrame.tabManager.activeWebView : null, DownloadGuard.revision)
+    readonly property bool downloadPromptVisible: Number(canvasFrame.downloadPrompt.count) > 0
+    // Held files the user allowed that couldn't be saved (blob:, data: and POST files, failed requests).
+    readonly property bool downloadNoticeVisible: !canvasFrame.downloadPromptVisible && Number(canvasFrame.downloadPrompt.notice) > 0
+
+    function downloadPromptFor(view, revision): var {
+        if (!view || revision < 0)
+            return { count: 0, site: "", more: false, notice: 0, noticeFiles: [] }
+        return {
+            count: DownloadGuard.promptCount(view),
+            site: DownloadGuard.promptSite(view),
+            more: DownloadGuard.promptMore(view),
+            notice: DownloadGuard.noticeCount(view),
+            noticeFiles: DownloadGuard.noticeFiles(view)
+        }
+    }
+
+    // "<site>" in bold, then "wants to download multiple files · 12 files".
+    function downloadPromptSubject(site): string {
+        return String(site || "").length > 0 ? String(site) : qsTr("This page")
+    }
+
+    function downloadPromptMessage(count, more): string {
+        const files = more ? qsTr("%1+ files").arg(Number(count))
+            : (Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count)))
+        return qsTr("wants to download multiple files") + " \u00B7 " + files
+    }
+
+    // "2 files from this page couldn't be saved (a.zip, b.zip). Start them again from the page."
+    // The names are left out when they don't fit.
+    function downloadNoticeMessage(count, files): string {
+        const names = (files || []).join(", ")
+        const list = names.length > 0 && names.length <= 60 ? " (" + names + ")" : ""
+        return Number(count) === 1
+            ? qsTr("1 file from this page couldn't be saved%1. Start it again from the page.").arg(list)
+            : qsTr("%1 files from this page couldn't be saved%2. Start them again from the page.").arg(Number(count)).arg(list)
+    }
     property var _activeContextMenuData: null
     property Item _activeContextMenuView: null
     property var _activeAutofillContext: null
@@ -724,6 +763,8 @@ Item {
                                 || canvasFrame.selectPopupOpen
                                 || canvasFrame.findBarOpen
                                 || canvasFrame.pasteConfirmBarVisible
+                                || canvasFrame.downloadPromptVisible
+                                || canvasFrame.downloadNoticeVisible
                                 || paneBody.readerOn
                                 || paneBody.readerOverlayActive
                             overlayCovered: (paneBody.isInPip
@@ -736,6 +777,8 @@ Item {
                                         || canvasFrame.selectPopupOpen
                                         || canvasFrame.findBarOpen
                                         || canvasFrame.pasteConfirmBarVisible
+                                        || canvasFrame.downloadPromptVisible
+                                        || canvasFrame.downloadNoticeVisible
                                         || VimHintController.active
                                         || canvasFrame.isSplitView
                                         || paneBody.showAgentChrome
@@ -1451,112 +1494,74 @@ Item {
         }
 
         // Inline clipboard read confirmation bar (only shown for scripted navigator.clipboard.read*())
-        Rectangle {
+        PermissionPromptBar {
             id: pasteConfirmBar
             objectName: "pasteConfirmBar"
             visible: canvasFrame.pasteConfirmBarVisible
-            z: 25
             anchors.top: parent.top
             anchors.topMargin: Theme.spaceSm
             anchors.horizontalCenter: parent.horizontalCenter
-            height: 38
-            width: Math.min(parent.width - 24, pasteConfirmRow.implicitWidth + 24)
-            radius: Theme.radiusControl
-            color: Theme.popover
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
+            iconName: "copy"
+            message: qsTr("Allow this page to read your clipboard?")
+            allowText: qsTr("Allow Paste")
+            denyText: qsTr("Deny")
+            allowObjectName: "pasteConfirmAllowButton"
+            denyObjectName: "pasteConfirmDenyButton"
+            onAllowClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    canvasFrame.tabManager.activeWebView.answerPasteConfirmation(true)
+            }
+            onDenyClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    canvasFrame.tabManager.activeWebView.answerPasteConfirmation(false)
+            }
+        }
 
-            Row {
-                id: pasteConfirmRow
-                anchors.centerIn: parent
-                spacing: 10
+        // RAV-57 M6: a page started more downloads without a fresh click; they wait here.
+        PermissionPromptBar {
+            id: downloadPromptBar
+            objectName: "downloadPromptBar"
+            visible: canvasFrame.downloadPromptVisible
+            anchors.top: parent.top
+            anchors.topMargin: Theme.spaceSm + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
+            anchors.horizontalCenter: parent.horizontalCenter
+            iconName: "download"
+            subject: canvasFrame.downloadPromptSubject(canvasFrame.downloadPrompt.site)
+            message: canvasFrame.downloadPromptMessage(canvasFrame.downloadPrompt.count, canvasFrame.downloadPrompt.more)
+            allowText: qsTr("Allow")
+            denyText: qsTr("Block")
+            subjectObjectName: "downloadPromptSite"
+            messageObjectName: "downloadPromptMessage"
+            allowObjectName: "downloadPromptAllowButton"
+            denyObjectName: "downloadPromptBlockButton"
+            onAllowClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    DownloadGuard.answerPrompt(canvasFrame.tabManager.activeWebView, true)
+            }
+            onDenyClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    DownloadGuard.answerPrompt(canvasFrame.tabManager.activeWebView, false)
+            }
+        }
 
-                WonderIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    name: "copy"
-                    opticalSize: 16
-                    color: Theme.iconSecondary
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Allow this page to read your clipboard?")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall + 1
-                    font.weight: Theme.fontWeightMedium
-                    font.hintingPreference: Font.PreferNoHinting
-                }
-
-                Rectangle {
-                    id: pasteAllowBtn
-                    objectName: "pasteConfirmAllowButton"
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 26
-                    width: pasteAllowLabel.implicitWidth + 18
-                    radius: Theme.radiusButton
-                    color: pasteAllowMouse.containsMouse
-                        ? Theme.withA(Theme.workspaceAccent, 0.28)
-                        : Theme.withA(Theme.workspaceAccent, 0.18)
-                    border.width: Theme.borderWidth
-                    border.color: Theme.withA(Theme.workspaceAccent, 0.55)
-
-                    Text {
-                        id: pasteAllowLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Allow Paste")
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-
-                    MouseArea {
-                        id: pasteAllowMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                                canvasFrame.tabManager.activeWebView.answerPasteConfirmation(true)
-                        }
-                    }
-                }
-
-                Rectangle {
-                    id: pasteDenyBtn
-                    objectName: "pasteConfirmDenyButton"
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 26
-                    width: pasteDenyLabel.implicitWidth + 16
-                    radius: Theme.radiusButton
-                    color: pasteDenyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
-                    border.width: Theme.borderWidth
-                    border.color: Theme.stroke
-
-                    Text {
-                        id: pasteDenyLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Deny")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-
-                    MouseArea {
-                        id: pasteDenyMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                                canvasFrame.tabManager.activeWebView.answerPasteConfirmation(false)
-                        }
-                    }
-                }
+        // RAV-57: files the person allowed that couldn't be fetched again (blob: or data:
+        // addresses, or a request that failed); the page has to start them again.
+        PermissionPromptBar {
+            id: downloadNoticeBar
+            objectName: "downloadNoticeBar"
+            visible: canvasFrame.downloadNoticeVisible
+            anchors.top: parent.top
+            anchors.topMargin: Theme.spaceSm + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
+            anchors.horizontalCenter: parent.horizontalCenter
+            iconName: "download"
+            message: canvasFrame.downloadNoticeMessage(canvasFrame.downloadPrompt.notice, canvasFrame.downloadPrompt.noticeFiles)
+            allowText: qsTr("OK")
+            denyText: ""
+            messageObjectName: "downloadNoticeMessage"
+            allowObjectName: "downloadNoticeOkButton"
+            onAllowClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    DownloadGuard.dismissNotice(canvasFrame.tabManager.activeWebView)
             }
         }
 

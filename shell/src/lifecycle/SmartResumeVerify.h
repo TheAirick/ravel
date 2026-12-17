@@ -14,6 +14,7 @@ namespace Ravel {
 // RAV-48 step 3: a tiny loopback HTTP server for --verify-resume. It runs on its own thread, so
 // pages keep loading while the GUI thread waits. Routes: /resume-start, /resume-page (video,
 // textarea, select, password, 6000 px tall), /resume-video.webm (100 s VP8, byte ranges),
+// /resume-wake + /resume-wake.webm (RAV-30: a 640x360 video with sound on),
 // /resume-plain, /resume-post-form + POST /resume-post-result (GET serves a page too, and isn't
 // counted), /resume-drop (a file input), /resume-busy (a page that can block its own thread).
 // fixtureAvailable() is false in builds without the fixture video (tests off).
@@ -36,6 +37,7 @@ private:
     void handleClient(int fd);
 
     QByteArray m_video;
+    QByteArray m_wakeVideo;
     uint32_t m_host { 0 };
     int m_listenFd { -1 };
     uint16_t m_port { 0 };

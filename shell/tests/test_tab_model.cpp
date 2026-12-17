@@ -26,6 +26,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QProcess>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -38,6 +39,7 @@
 #include <QThread>
 #include <QVector>
 
+#include <csignal>
 #include <sys/stat.h>
 #include <sys/resource.h>
 #include <fcntl.h>
@@ -51,6 +53,7 @@
 #    include <QDBusReply>
 #endif
 
+#include <atomic>
 #include <cmath>
 #include <iostream>
 
@@ -6389,10 +6392,614 @@ void test_config_reads_toml_like_raveld()
     }
 }
 
+// ---- RAV-55: session saves off the GUI thread ----
+
+QByteArray read_file_bytes(QString const& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.readAll();
+}
+
+QJsonArray session_tabs_on_disk(QString const& path)
+{
+    return QJsonDocument::fromJson(read_file_bytes(path)).object().value(QStringLiteral("tabs")).toArray();
+}
+
+bool session_on_disk_has_url(QString const& path, QString const& url)
+{
+    for (auto const& v : session_tabs_on_disk(path)) {
+        if (v.toObject().value(QStringLiteral("url")).toString() == url)
+            return true;
+    }
+    return false;
+}
+
+// Child mode for the crash test: start a background session save and SIGKILL this process
+// halfway through writing the temporary file (the save thread is the one that dies).
+int run_rav55_crash_mid_save_child(QString const& path)
+{
+    Ravel::TabManager mgr;
+    mgr.setSessionPathForTesting(path);
+    for (int i = 0; i < 40; ++i)
+        mgr.createTab(QStringLiteral("https://crash-new-%1.example/").arg(i), i == 0);
+    Ravel::SessionStore::setMidWriteHookForTesting([]() { ::raise(SIGKILL); });
+    mgr.saveSessionInBackground();
+    mgr.waitForSessionWrites(10000);
+    return 3; // not reached: the hook kills the process
+}
+
+void test_rav55_session_saves_off_gui_thread()
+{
+    using namespace Ravel;
+    QTemporaryDir tempDir;
+    QString const path = tempDir.filePath(QStringLiteral("state/ravel/session.json"));
+
+    // 1. A background save writes the file off the GUI thread; the GUI side only snapshots.
+    {
+        TabManager mgr;
+        mgr.setSessionPathForTesting(path);
+        int const a = mgr.createTab(QStringLiteral("https://first.example/"), true);
+        mgr.createTab(QStringLiteral("https://second.example/"), false);
+        mgr.saveSessionInBackground();
+        check(mgr.waitForSessionWrites(10000) && session_on_disk_has_url(path, QStringLiteral("https://second.example/")),
+            "RAV-55: background session save writes session.json from the save thread");
+        QVariantMap const st = mgr.sessionSaveStats();
+        check(st.value(QStringLiteral("snapshots")).toLongLong() == 1 && st.value(QStringLiteral("written")).toULongLong() == 1
+                && st.value(QStringLiteral("syncWrites")).toULongLong() == 0,
+            "RAV-55: one snapshot on the GUI thread, one write on the save thread, no synchronous write");
+        check(!read_file_bytes(path).contains("\n  "),
+            "RAV-55: session.json is written as compact JSON");
+
+        // Identical state: the save thread skips rewriting the same bytes.
+        mgr.saveSessionInBackground();
+        mgr.waitForSessionWrites(10000);
+        check(mgr.sessionSaveStats().value(QStringLiteral("skippedIdentical")).toULongLong() == 1
+                && mgr.sessionSaveStats().value(QStringLiteral("written")).toULongLong() == 1,
+            "RAV-55: a save with unchanged bytes is skipped, not rewritten");
+        Q_UNUSED(a);
+    }
+
+    // 1b. Only the session fsyncs its directory. History, site preferences and the geometry
+    //     stores save through saveJsonToFile on the GUI thread and get no second fsync.
+    {
+        QString const dsPath = tempDir.filePath(QStringLiteral("dirsync/session.json"));
+        QString const otherPath = tempDir.filePath(QStringLiteral("dirsync/history.json"));
+        TabManager mgr;
+        mgr.setSessionPathForTesting(dsPath);
+        mgr.createTab(QStringLiteral("https://dirsync.example/"), true);
+        int const before = SessionStore::directorySyncCountForTesting();
+        QJsonObject other;
+        other.insert(QStringLiteral("version"), 1);
+        bool const otherOk = SessionStore::saveJsonToFile(otherPath, other);
+        check(otherOk && SessionStore::directorySyncCountForTesting() == before
+                && !read_file_bytes(otherPath).contains("\n  "),
+            "RAV-55: saveJsonToFile (history, site prefs, geometry) writes compact JSON without a directory fsync");
+        mgr.saveSessionInBackground();
+        mgr.waitForSessionWrites(10000);
+        int const afterBackground = SessionStore::directorySyncCountForTesting();
+        mgr.createTab(QStringLiteral("https://dirsync-quit.example/"), false);
+        bool const quitOk = mgr.saveSessionNow();
+        check(afterBackground == before + 1 && quitOk && SessionStore::directorySyncCountForTesting() == before + 2,
+            "RAV-55: background session saves and saveSessionNow fsync the state directory");
+    }
+
+    // 2. Coalescing: while one write is in flight, newer saves replace each other in the queue
+    //    and only the newest one is written afterwards.
+    {
+        QString const coalescePath = tempDir.filePath(QStringLiteral("coalesce/session.json"));
+        TabManager mgr;
+        mgr.setSessionPathForTesting(coalescePath);
+        mgr.createTab(QStringLiteral("https://base.example/"), true);
+        std::atomic<int> hookCalls { 0 };
+        SessionStore::setMidWriteHookForTesting([&hookCalls]() {
+            ++hookCalls;
+            QThread::msleep(150);
+        });
+        mgr.saveSessionInBackground(); // starts writing and sleeps in the hook
+        QElapsedTimer waitStart;
+        waitStart.start();
+        while (hookCalls.load() == 0 && waitStart.elapsed() < 5000)
+            QThread::msleep(2);
+        QElapsedTimer guiTime;
+        guiTime.start();
+        for (int i = 0; i < 5; ++i) {
+            mgr.createTab(QStringLiteral("https://burst-%1.example/").arg(i), false);
+            mgr.saveSessionInBackground();
+        }
+        qint64 const guiMs = guiTime.elapsed();
+        check(guiMs < 100,
+            "RAV-55: saves requested while a write is in flight return at once (no waiting on the disk)");
+        check(mgr.waitForSessionWrites(10000), "RAV-55: coalesced saves finish");
+        SessionStore::setMidWriteHookForTesting({});
+        QVariantMap const st = mgr.sessionSaveStats();
+        check(st.value(QStringLiteral("written")).toULongLong() == 2 && st.value(QStringLiteral("coalesced")).toULongLong() == 4
+                && hookCalls.load() == 2,
+            "RAV-55: five saves during one in-flight write coalesce into a single follow-up write");
+        check(session_on_disk_has_url(coalescePath, QStringLiteral("https://burst-4.example/"))
+                && session_tabs_on_disk(coalescePath).size() == 6,
+            "RAV-55: the coalesced write holds the newest state");
+        check(st.value(QStringLiteral("snapshotMsMax")).toDouble() < 50.0,
+            "RAV-55: the GUI-thread snapshot is cheap (well under a frame)");
+    }
+
+    // 3. Quit-time save: synchronous and durable, never overtaken by an older background write.
+    {
+        QString const quitPath = tempDir.filePath(QStringLiteral("quit/session.json"));
+        TabManager mgr;
+        mgr.setSessionPathForTesting(quitPath);
+        mgr.createTab(QStringLiteral("https://old-state.example/"), true);
+        std::atomic<int> hookCalls { 0 };
+        SessionStore::setMidWriteHookForTesting([&hookCalls]() {
+            if (++hookCalls == 1)
+                QThread::msleep(200);
+        });
+        mgr.saveSessionInBackground(); // old state, in flight
+        QElapsedTimer waitStart;
+        waitStart.start();
+        while (hookCalls.load() == 0 && waitStart.elapsed() < 5000)
+            QThread::msleep(2);
+        mgr.createTab(QStringLiteral("https://queued-state.example/"), false);
+        mgr.saveSessionInBackground(); // queued behind the in-flight write
+        mgr.createTab(QStringLiteral("https://quit-state.example/"), false);
+        bool const saved = mgr.saveSessionNow(); // what aboutToQuit does
+        bool const onDiskAtReturn = session_on_disk_has_url(quitPath, QStringLiteral("https://quit-state.example/"));
+        SessionStore::setMidWriteHookForTesting({});
+        mgr.waitForSessionWrites(10000);
+        check(saved && onDiskAtReturn,
+            "RAV-55: saveSessionNow (quit) has the newest state on disk when it returns, even with a write in flight");
+        check(session_on_disk_has_url(quitPath, QStringLiteral("https://quit-state.example/"))
+                && session_tabs_on_disk(quitPath).size() == 3,
+            "RAV-55: an older background write never lands on top of the quit-time save");
+        check(mgr.sessionSaveStats().value(QStringLiteral("syncWrites")).toULongLong() == 1
+                && mgr.sessionSaveStats().value(QStringLiteral("written")).toULongLong() == 2,
+            "RAV-55: the queued background save was dropped in favour of the synchronous one");
+    }
+
+    // 4. A save queued at shutdown still reaches the disk (the writer drains before exit).
+    {
+        QString const drainPath = tempDir.filePath(QStringLiteral("drain/session.json"));
+        {
+            TabManager mgr;
+            mgr.setSessionPathForTesting(drainPath);
+            mgr.createTab(QStringLiteral("https://drained.example/"), true);
+            mgr.saveSessionInBackground();
+        }
+        check(session_on_disk_has_url(drainPath, QStringLiteral("https://drained.example/")),
+            "RAV-55: a background save queued when TabManager goes away is still written");
+    }
+
+    // 5. Crash in the middle of a write: the previous good session stays and loads.
+    {
+        QString const crashPath = tempDir.filePath(QStringLiteral("crash/session.json"));
+        TabManager good;
+        good.setSessionPathForTesting(crashPath);
+        good.createTab(QStringLiteral("https://kept-1.example/"), true);
+        good.createTab(QStringLiteral("https://kept-2.example/"), false);
+        check(good.saveSessionNow(), "RAV-55 crash: the good session is saved first");
+        QByteArray const goodBytes = read_file_bytes(crashPath);
+
+        QProcess child;
+        child.setProgram(QCoreApplication::applicationFilePath());
+        child.setArguments({ QStringLiteral("--rav55-crash-mid-save"), crashPath });
+        child.setProcessChannelMode(QProcess::ForwardedChannels);
+        child.start();
+        bool const finished = child.waitForFinished(30000);
+        bool const killed = finished && child.exitStatus() == QProcess::CrashExit;
+        check(killed, "RAV-55 crash: the child was killed in the middle of its background save");
+        check(read_file_bytes(crashPath) == goodBytes,
+            "RAV-55 crash: session.json still holds the previous good session byte for byte");
+
+        TabManager restored;
+        restored.setSessionPathForTesting(crashPath);
+        restored.setAutoSaveEnabled(false);
+        bool const loaded = restored.loadSession(/*deferAllTabs=*/true);
+        bool hasKept1 = false;
+        bool hasKept2 = false;
+        bool hasNew = false;
+        for (auto const& t : restored.tabs()) {
+            hasKept1 = hasKept1 || t.url == QStringLiteral("https://kept-1.example/");
+            hasKept2 = hasKept2 || t.url == QStringLiteral("https://kept-2.example/");
+            hasNew = hasNew || t.url.startsWith(QStringLiteral("https://crash-new-"));
+        }
+        check(loaded && hasKept1 && hasKept2 && !hasNew && restored.rowCount() == 2,
+            "RAV-55 crash: after a kill mid-write the previous session loads");
+        check(!QFileInfo::exists(crashPath + QStringLiteral(".bak")),
+            "RAV-55 crash: the previous session was not treated as corrupt");
+    }
+
+    // 6. Old sessions: the indented files older Ravel builds wrote still load, including smart
+    //    resume (RAV-48), sleep levels and archived tabs, and come back out unchanged.
+    {
+        QString const legacyPath = tempDir.filePath(QStringLiteral("legacy/session.json"));
+        QDir().mkpath(QFileInfo(legacyPath).absolutePath());
+        QByteArray const legacy = R"JSON({
+    "activeTabId": 2,
+    "activeWorkspaceId": "default",
+    "archivedTabs": [
+        {
+            "archiveId": "a1",
+            "archivedAtMs": 1765000000000,
+            "faviconSource": "",
+            "groupId": "",
+            "title": "Archived",
+            "url": "https://archived.example/",
+            "workspaceId": "default"
+        }
+    ],
+    "essentialSlots": [],
+    "groups": [
+        {
+            "color": "",
+            "id": "g1",
+            "isExpanded": true,
+            "isPinned": true,
+            "name": "Folder",
+            "parentGroupId": "",
+            "sleep": "doze",
+            "viewMode": "grid",
+            "workspaceId": "default"
+        }
+    ],
+    "nextWorkspaceId": 2,
+    "sidebar": {
+        "collapsed": false,
+        "pinnedCollapsed": false,
+        "width": 308
+    },
+    "splitGroups": [],
+    "stacks": [],
+    "tabs": [
+        {
+            "faviconSource": "data:image/png;base64,iVBORw0KGgo=",
+            "groupId": "g1",
+            "id": 1,
+            "isEssential": false,
+            "isPinned": true,
+            "lastActiveMs": 1765000000000,
+            "resume": {
+                "media": [
+                    {
+                        "index": 0,
+                        "tag": "video",
+                        "time": 83.5
+                    }
+                ],
+                "scrollX": 0,
+                "scrollY": 1200,
+                "v": 2
+            },
+            "splitGroupId": "",
+            "stackId": "",
+            "title": "Video",
+            "unloaded": true,
+            "url": "https://video.example/watch",
+            "workspaceId": "default"
+        },
+        {
+            "faviconSource": "",
+            "groupId": "",
+            "id": 2,
+            "isEssential": false,
+            "isPinned": false,
+            "lastActiveMs": 1765000001000,
+            "sleep": "freeze",
+            "splitGroupId": "",
+            "stackId": "",
+            "title": "Docs",
+            "unloaded": false,
+            "url": "https://docs.example/",
+            "workspaceId": "default"
+        }
+    ],
+    "version": 1,
+    "workspaces": [
+        {
+            "accent": "",
+            "icon": "",
+            "id": "default",
+            "lastActiveTabId": 2,
+            "name": "Personal",
+            "profileKey": "space-default"
+        }
+    ]
+}
+)JSON";
+        {
+            QFile f(legacyPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(legacy);
+        }
+        TabManager mgr;
+        mgr.setSessionPathForTesting(legacyPath);
+        mgr.setAutoSaveEnabled(false);
+        bool const loaded = mgr.loadSession(/*deferAllTabs=*/true);
+        auto const* video = mgr.tabById(1);
+        check(loaded && mgr.rowCount() == 2 && video && video->discardSnapshot.has_value()
+                && std::abs(video->discardSnapshot->scrollY - 1200.0) < 0.5 && mgr.archivedCount() == 1
+                && mgr.groups().size() == 1 && mgr.groups().first().viewMode == QStringLiteral("grid"),
+            "RAV-55: an indented session from an older build loads (resume, folders, archive)");
+
+        mgr.saveSessionInBackground();
+        mgr.waitForSessionWrites(10000);
+        QJsonObject const rewritten = QJsonDocument::fromJson(read_file_bytes(legacyPath)).object();
+        QJsonObject videoObj;
+        QJsonObject docsObj;
+        for (auto const& v : rewritten.value(QStringLiteral("tabs")).toArray()) {
+            if (v.toObject().value(QStringLiteral("id")).toInt() == 1)
+                videoObj = v.toObject();
+            if (v.toObject().value(QStringLiteral("id")).toInt() == 2)
+                docsObj = v.toObject();
+        }
+        QJsonObject const resume = videoObj.value(QStringLiteral("resume")).toObject();
+        QJsonArray const media = resume.value(QStringLiteral("media")).toArray();
+        check(resume.value(QStringLiteral("scrollY")).toDouble() == 1200.0 && media.size() == 1
+                && std::abs(media.first().toObject().value(QStringLiteral("time")).toDouble() - 83.5) < 0.001,
+            "RAV-55: smart resume (scroll and video position) survives a background save");
+        check(videoObj.value(QStringLiteral("faviconSource")).toString() == QStringLiteral("data:image/png;base64,iVBORw0KGgo=")
+                && docsObj.value(QStringLiteral("sleep")).toString() == QStringLiteral("freeze")
+                && rewritten.value(QStringLiteral("archivedTabs")).toArray().size() == 1
+                && rewritten.value(QStringLiteral("groups")).toArray().first().toObject().value(QStringLiteral("sleep")).toString() == QStringLiteral("doze"),
+            "RAV-55: favicons, sleep levels, folders and the archive survive the new save path");
+
+        TabManager again;
+        again.setSessionPathForTesting(legacyPath);
+        again.setAutoSaveEnabled(false);
+        check(again.loadSession(true) && again.rowCount() == 2
+                && again.serializeSessionToJson() == mgr.serializeSessionToJson(),
+            "RAV-55: the compact session reloads to exactly the same state");
+    }
+
+    // 7. The GUI-thread snapshot with 200 tabs, all unloaded and 190 of them with a resume point
+    //    (scroll and a video position). This is the common case once RAV-48 unloads idle tabs.
+    {
+        QString const bigPath = tempDir.filePath(QStringLiteral("unloaded200/session.json"));
+        QJsonArray tabs;
+        for (int i = 1; i <= 200; ++i) {
+            QJsonObject t;
+            t.insert(QStringLiteral("id"), i);
+            t.insert(QStringLiteral("title"), QStringLiteral("Tab %1 with a longer title like real pages have").arg(i));
+            t.insert(QStringLiteral("url"), QStringLiteral("https://site-%1.example/watch?v=abcdefghijk&list=%1").arg(i));
+            t.insert(QStringLiteral("faviconSource"), QString());
+            t.insert(QStringLiteral("workspaceId"), QStringLiteral("default"));
+            t.insert(QStringLiteral("lastActiveMs"), 1765000000000.0 + i);
+            t.insert(QStringLiteral("unloaded"), true);
+            if (i > 10) {
+                QJsonObject media;
+                media.insert(QStringLiteral("tag"), QStringLiteral("video"));
+                media.insert(QStringLiteral("index"), 0);
+                media.insert(QStringLiteral("time"), 60.0 + i);
+                QJsonObject resume;
+                resume.insert(QStringLiteral("v"), 2);
+                resume.insert(QStringLiteral("scrollX"), 0);
+                resume.insert(QStringLiteral("scrollY"), 100 * i);
+                resume.insert(QStringLiteral("media"), QJsonArray { media });
+                t.insert(QStringLiteral("resume"), resume);
+            }
+            tabs.append(t);
+        }
+        QJsonObject ws;
+        ws.insert(QStringLiteral("id"), QStringLiteral("default"));
+        ws.insert(QStringLiteral("name"), QStringLiteral("Personal"));
+        ws.insert(QStringLiteral("profileKey"), QStringLiteral("space-default"));
+        QJsonObject root;
+        root.insert(QStringLiteral("version"), SessionStore::kSchemaVersion);
+        root.insert(QStringLiteral("tabs"), tabs);
+        root.insert(QStringLiteral("workspaces"), QJsonArray { ws });
+        root.insert(QStringLiteral("activeWorkspaceId"), QStringLiteral("default"));
+        root.insert(QStringLiteral("activeTabId"), 1);
+        check(SessionStore::saveJsonToFile(bigPath, root), "RAV-55: wrote the 200-tab unloaded session fixture");
+
+        TabManager mgr;
+        mgr.setSessionPathForTesting(bigPath);
+        mgr.setAutoSaveEnabled(false);
+        bool const loaded = mgr.loadSession(/*deferAllTabs=*/true);
+        int withResume = 0;
+        for (int i = 1; i <= 200; ++i) {
+            auto const* t = mgr.tabById(i);
+            if (t && !t->isLoaded && t->discardSnapshot.has_value())
+                ++withResume;
+        }
+        check(loaded && mgr.rowCount() == 200 && withResume == 190,
+            "RAV-55: 200 unloaded tabs load, 190 of them with a resume point");
+        for (int i = 0; i < 50; ++i)
+            mgr.saveSessionInBackground();
+        mgr.waitForSessionWrites(10000);
+        QVariantMap const st = mgr.sessionSaveStats();
+        double const meanMs = st.value(QStringLiteral("snapshotMsMean")).toDouble();
+        double const maxMs = st.value(QStringLiteral("snapshotMsMax")).toDouble();
+        std::cout << "  RAV-55 snapshot, 200 unloaded tabs (190 with resume): mean " << meanMs << " ms, max " << maxMs
+                  << " ms over " << st.value(QStringLiteral("snapshots")).toLongLong() << " snapshots\n";
+        check(session_tabs_on_disk(bigPath).size() == 200,
+            "RAV-55: the 200-tab unloaded session is written back whole");
+        check(meanMs < 20.0,
+            "RAV-55: the GUI-thread snapshot of 200 unloaded tabs stays cheap (mean under 20 ms even on a loaded builder)");
+    }
+}
+
+// ---- RAV-55: the media poll leaves paused tabs alone ----
+
+void test_rav55_media_poll_parks_paused_tabs()
+{
+    using namespace Ravel;
+    RavelConfig cfg(false);
+    TabManager tabMgr;
+    tabMgr.setConfigForTesting(&cfg);
+    int const home = tabMgr.createTab(QStringLiteral("https://home.example/"), true);
+    QVector<int> mediaTabs;
+    for (int i = 0; i < 5; ++i)
+        mediaTabs.append(tabMgr.createTab(QStringLiteral("https://video-%1.example/watch").arg(i), false));
+    tabMgr.activateTab(home);
+
+    struct PendingProbe {
+        int tabId { -1 };
+        quint64 seq { 0 };
+        std::function<void(QString const&)> cb;
+    };
+    QVector<PendingProbe> probes;
+    MediaController media;
+    media.setConfigForTesting(&cfg);
+    media.setTabManager(&tabMgr);
+    media.setPollTreatsTabsAsLiveForTesting(true);
+    media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+        probes.append(PendingProbe { tabId, seq, std::move(cb) });
+    });
+    auto probeJson = [](quint64 seq, bool playing) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+        obj.insert(QStringLiteral("found"), true);
+        obj.insert(QStringLiteral("isPlaying"), playing);
+        obj.insert(QStringLiteral("isMuted"), false);
+        obj.insert(QStringLiteral("volume"), 1.0);
+        obj.insert(QStringLiteral("positionSec"), 42.0);
+        obj.insert(QStringLiteral("durationSec"), 600.0);
+        obj.insert(QStringLiteral("hasVideo"), true);
+        obj.insert(QStringLiteral("canSeek"), true);
+        obj.insert(QStringLiteral("videoWidth"), 1280);
+        obj.insert(QStringLiteral("videoHeight"), 720);
+        obj.insert(QStringLiteral("title"), QStringLiteral("Clip"));
+        return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    };
+    auto answerAll = [&](bool playing) {
+        while (!probes.isEmpty()) {
+            auto p = probes.takeFirst();
+            p.cb(probeJson(p.seq, playing));
+        }
+    };
+
+    // Five tabs play, then pause (what a user does with a few videos in the background).
+    for (int tid : mediaTabs) {
+        media.simulateAudioPlayStateForTesting(tid, true);
+        answerAll(true);
+    }
+    check(media.pollTimerActiveForTesting() && media.pollIntervalForTesting() == 500
+            && media.pollTargetsForTesting().size() == 5,
+        "RAV-55 media: playing tabs are polled every 500 ms");
+    for (int tid : mediaTabs) {
+        media.simulateAudioPlayStateForTesting(tid, false);
+        answerAll(false);
+    }
+    check(media.hasMedia() && !media.isPlaying() && media.pollTargetsForTesting().size() == 5
+            && media.pollIntervalForTesting() == 1500,
+        "RAV-55 media: just-paused tabs keep a slow poll for a short while (mini player settles)");
+
+    // After the short window, a full minute of poll ticks probes nothing.
+    media.advanceClockForTesting(11000);
+    quint64 const before = media.pollProbeCount();
+    media.runPollTickForTesting();
+    check(!media.pollTimerActiveForTesting() && media.pollTargetsForTesting().isEmpty(),
+        "RAV-55 media: the poll timer stops once every media tab is paused");
+    for (int i = 0; i < 40; ++i) {
+        media.advanceClockForTesting(1500);
+        media.runPollTickForTesting();
+    }
+    check(media.pollProbeCount() == before && probes.isEmpty(),
+        "RAV-55 media: five paused media tabs get zero poll probes in a minute");
+    check(media.hasMedia() && media.mediaTabId() >= 0,
+        "RAV-55 media: the paused media still shows in the mini player");
+
+    // Re-arm on play from the page (engine audio event).
+    int const first = mediaTabs.first();
+    media.simulateAudioPlayStateForTesting(first, true);
+    check(probes.size() == 1 && probes.first().tabId == first, "RAV-55 media: an audio event probes the tab at once");
+    answerAll(true);
+    check(media.pollTimerActiveForTesting() && media.pollIntervalForTesting() == 500
+            && media.pollTargetsForTesting() == QVector<int> { first },
+        "RAV-55 media: the poll resumes when a paused tab starts playing");
+    media.runPollTickForTesting();
+    check(probes.size() == 1 && probes.first().tabId == first,
+        "RAV-55 media: only the playing tab is probed, never the paused ones");
+    answerAll(true);
+
+    // Pause from the mini player: settles, then parks.
+    media.pause();
+    check(media.pollTimerActiveForTesting() && media.pollIntervalForTesting() == 1500,
+        "RAV-55 media: pausing from the mini player keeps a short settle poll");
+    media.advanceClockForTesting(11000);
+    media.runPollTickForTesting();
+    answerAll(false);
+    media.advanceClockForTesting(11000);
+    media.runPollTickForTesting();
+    check(!media.pollTimerActiveForTesting(), "RAV-55 media: and then the poll parks again");
+
+    // Play, seek and mute from the mini player re-arm it.
+    media.play();
+    check(media.pollTimerActiveForTesting() && media.pollTargetsForTesting().contains(media.mediaTabId()),
+        "RAV-55 media: play from the mini player resumes the poll");
+    answerAll(true);
+    media.pause();
+    answerAll(false);
+    media.advanceClockForTesting(11000);
+    media.runPollTickForTesting();
+    check(!media.pollTimerActiveForTesting(), "RAV-55 media: parked after pausing again");
+    media.seekTo(120.0);
+    check(media.pollTimerActiveForTesting() && media.positionSec() == 120.0,
+        "RAV-55 media: a seek on a paused tab polls briefly so the new position shows");
+    media.advanceClockForTesting(11000);
+    media.runPollTickForTesting();
+    answerAll(false);
+    media.advanceClockForTesting(11000);
+    media.runPollTickForTesting();
+
+    // Activating a paused media tab polls it for a while, then parks.
+    int const third = mediaTabs.at(2);
+    tabMgr.activateTab(third);
+    check(media.pollTargetsForTesting() == QVector<int> { third } && media.pollTimerActiveForTesting(),
+        "RAV-55 media: switching to a paused media tab polls it briefly");
+    tabMgr.activateTab(home);
+    media.advanceClockForTesting(11000);
+    media.runPollTickForTesting();
+    answerAll(false);
+    check(!media.pollTimerActiveForTesting(), "RAV-55 media: and it parks after the window");
+
+    // PiP keeps its tab polled while open even when paused; closing PiP parks it again.
+    int const pipTab = mediaTabs.at(1);
+    check(media.enterPip(pipTab) && media.pollTargetsForTesting().contains(pipTab) && media.pollTimerActiveForTesting(),
+        "RAV-55 media: an open PiP window keeps its paused tab polled");
+    media.advanceClockForTesting(60000);
+    media.runPollTickForTesting();
+    check(probes.size() == 1 && probes.first().tabId == pipTab, "RAV-55 media: PiP tab probed while PiP is open");
+    answerAll(false);
+    media.exitPip(false);
+    media.advanceClockForTesting(11000);
+    media.runPollTickForTesting();
+    answerAll(false);
+    check(!media.pollTimerActiveForTesting() && media.pollTargetsForTesting().isEmpty(),
+        "RAV-55 media: closing PiP lets the paused tab park");
+
+    // Frozen tabs are never woken by the poll, even if their last state says playing.
+    int const frozen = mediaTabs.at(3);
+    media.simulateAudioPlayStateForTesting(frozen, true);
+    answerAll(true);
+    check(media.pollTargetsForTesting() == QVector<int> { frozen }, "RAV-55 media: playing tab is a poll target");
+    tabMgr.setTabLifecycleState(frozen, LifecycleState::Frozen);
+    check(media.pollTargetsForTesting().isEmpty() && !media.pollTimerActiveForTesting(),
+        "RAV-55 media: freezing the tab takes it out of the poll and stops the timer");
+    quint64 const frozenBefore = media.pollProbeCount();
+    for (int i = 0; i < 40; ++i) {
+        media.advanceClockForTesting(500);
+        media.runPollTickForTesting();
+    }
+    check(media.pollProbeCount() == frozenBefore && probes.isEmpty(),
+        "RAV-55 media: a frozen tab gets zero poll probes");
+    tabMgr.setTabLifecycleState(frozen, LifecycleState::Awake);
+    check(media.pollTimerActiveForTesting() && media.pollTargetsForTesting() == QVector<int> { frozen },
+        "RAV-55 media: thawing a playing tab puts it back in the poll");
+
+    // Unloaded tabs leave the poll for good.
+    tabMgr.unloadTab(frozen);
+    check(media.pollTargetsForTesting().isEmpty() && !media.pollTimerActiveForTesting(),
+        "RAV-55 media: an unloaded tab is never polled");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
+
+    if (argc >= 3 && QByteArray(argv[1]) == "--rav55-crash-mid-save")
+        return run_rav55_crash_mid_save_child(QString::fromLocal8Bit(argv[2]));
 
     test_tab_creation_switching_and_closing();
     test_config_reads_toml_like_raveld();
@@ -6433,6 +7040,8 @@ int main(int argc, char* argv[])
     test_sidebar_list_model_workspace_targeting();
     test_rav47_review_probes_and_undo_safety();
     test_rav42_automation_space_toggle_and_non_destructive_hide();
+    test_rav55_session_saves_off_gui_thread();
+    test_rav55_media_poll_parks_paused_tabs();
     test_rav56_open_file_limit_and_session_save_without_fds();
 
     if (failures > 0) {

@@ -10,6 +10,7 @@
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialMatcher.h"
+#include "model/DownloadGuard.h"
 #include "model/TabManager.h"
 #include "reader/ReaderExtractor.h"
 #include "vim/VimHintController.h"
@@ -876,6 +877,11 @@ WebView::ViewImplementation const* RavelWebViewItem::pageViewPtr() const
     return m_pageView.ptr();
 }
 
+qlonglong RavelWebViewItem::engineViewId() const
+{
+    return m_pageView ? static_cast<qlonglong>(m_pageView->view_id()) : -1;
+}
+
 String RavelWebViewItem::pageViewHandle() const
 {
     if (!m_pageView)
@@ -1185,6 +1191,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     , m_renderState(std::make_shared<RenderSideState>())
 {
     RavelWebViewRegistry::instance()->m_views.append(this);
+    DownloadGuard::instance()->registerView(this);
     m_renderState->owner = this;
     setFlag(QQuickItem::ItemHasContents, true);
     setFlag(QQuickItem::ItemAcceptsInputMethod, true);
@@ -3773,6 +3780,8 @@ bool RavelWebViewItem::downloadContextUrl(QString const& rawUrl)
     Optional<AK::String> mime;
     if (!m_lastContextImageMimeType.isEmpty())
         mime = ak_string_from_qstring(m_lastContextImageMimeType);
+    // RAV-57 M6: the user asked for this download; the multiple-downloads gate lets it through.
+    DownloadGuard::ExplicitDownloadScope explicitDownload(this);
     m_pageView->download_url(*parsed, WebView::ViewImplementation::PromptForPath::No, mime);
     return true;
 }
@@ -5585,8 +5594,13 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
-    if (event->button() != Qt::NoButton)
+    if (event->button() != Qt::NoButton) {
         emit activateRequested();
+        // RAV-57: only a left click lets the page start a download; a right or middle click could be
+        // used to unlock one (a page sees those buttons too).
+        if (event->button() == Qt::LeftButton)
+            emit userGesture();
+    }
     m_lastHoverMoveTimer.restart();
     resetHiddenCursor();
     if (!m_pageView) {
@@ -6072,6 +6086,18 @@ void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
 
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
+    // RAV-57 M6: only the keys that activate a focused link or button count as a user gesture for
+    // downloads, and not while a text field has focus (each word typed would be a "click").
+    switch (event->key()) {
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+    case Qt::Key_Space:
+        if (!event->isAutoRepeat() && !(m_pageView && m_pageView->input_method_state().is_enabled))
+            emit userGesture();
+        break;
+    default:
+        break;
+    }
     // Never swallow Ravel's browser Settings (Ctrl+,) or Autofill (Ctrl+Shift+\ / Ctrl+Shift+| / Ctrl+|)
     // shortcuts into WebContent (RAV-33, RAV-9).
     auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);

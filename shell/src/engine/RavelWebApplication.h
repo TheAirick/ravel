@@ -59,6 +59,13 @@ public:
     {
         m_auth_read_download_guard = move(guard);
     }
+    // RAV-57 M6: the multiple-downloads gate, asked before a download's path is chosen, with its
+    // URL and the view whose page started it (pins/ladybird-patches/0001-download-request-hook.patch).
+    // True saves it; false skips it (the engine starts nothing, so nothing reaches the disk).
+    void set_download_gate(Function<bool(WebView::Application::DownloadRequest const&)> gate)
+    {
+        m_download_gate = move(gate);
+    }
 
 private:
     RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
@@ -90,6 +97,8 @@ private:
     void insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
 
     ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override;
+    ErrorOr<LexicalPath> choose_download_destination(DownloadRequest const& request) const override;
+    ErrorOr<LexicalPath> resolve_download_path(ByteString const& file) const;
     NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override;
     void display_download_confirmation_dialog(StringView download_name, LexicalPath const& path) const override;
 
@@ -103,6 +112,7 @@ private:
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;
     Function<ByteString(ByteString const&)> m_download_path_resolver;
     Function<bool(ByteString const&)> m_auth_read_download_guard;
+    Function<bool(WebView::Application::DownloadRequest const&)> m_download_gate;
 };
 
 }
