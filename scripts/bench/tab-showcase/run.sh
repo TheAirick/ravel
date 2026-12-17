@@ -101,10 +101,11 @@ cloud_vm_register "ravel-tab-showcase $DATE" || { echo "tab-showcase: could not 
 
 SHA=$(git -C "$ROOT" rev-parse --verify "$REV^{commit}") || { echo "tab-showcase: unknown revision $REV" >&2; return 2; }
 RAVEL=""
-# Minutes one browser's run needs on the VM: setup, opening every tab, the background time, waking.
+# Minutes one browser's run needs on the VM: setup and the copy back (10), opening every tab (dwell plus
+# about 2 s each), the background time, then waking the tabs and a margin (10): 167 min for 100 sites.
 NSITES=$(grep -vc '^#' "$SITES")
 [ "$LIMIT" -gt 0 ] && [ "$LIMIT" -lt "$NSITES" ] && NSITES=$LIMIT
-NEED=$(( 20 + (NSITES + 3) * (${DWELL%.*} + 4) / 60 + BG + 15 ))
+NEED=$(( 10 + (NSITES + 3) * (${DWELL%.*} + 2) / 60 + BG + 10 ))
 fail=0
 for b in ${BROWSERS//,/ }; do
   if [ -f "$CACHE/$b/results.json" ] && grep -q '"ok": true' "$CACHE/$b/results.json"; then
