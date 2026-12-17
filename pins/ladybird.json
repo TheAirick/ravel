@@ -2,11 +2,11 @@
   "repo": "LadybirdBrowser/ladybird",
   "url": "https://github.com/LadybirdBrowser/ladybird",
   "strategy": "override",
-  "version": "0-unstable-2026-12-16",
-  "rev": "4cf925a8d40b68d0589fe225e4d5ba93374ef47c",
-  "commit_date": "2026-12-16T11:55:59Z",
-  "src_hash": "sha256-9LJYxD2vL5+VrWQeHDpVBzKTbuDhhBdBxdHnSWFidQo=",
-  "cargo_deps_hash": "sha256-wszcuzCoD1Kf/Tmk4eNq9iwcgQ34UfY47D78p9bCnU4=",
+  "version": "0-unstable-2026-12-17",
+  "rev": "58189a555caa16a1e4999ff916a672d006400c1d",
+  "commit_date": "2026-12-17T10:16:45Z",
+  "src_hash": "sha256-Qoyf/9mB46KdyaIrQuAuOaeo210Z2nMpO0ov45cwcow=",
+  "cargo_deps_hash": "sha256-1YGd4cNZjZl/LxQ3YO7j3atyKCfFZprmZ3NrqfkAT+U=",
   "nixpkgs_rev": "aa994752b26810444f71141fd14eb427c0748824",
   "cache_files": [
     {

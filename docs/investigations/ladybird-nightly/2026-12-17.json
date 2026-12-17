@@ -1,0 +1,1268 @@
+{
+  "areas": [
+    {
+      "area": "JS",
+      "count": 73,
+      "notable": [
+        {
+          "hash": "c28406fffb155a995cee720b15a270403a3af154",
+          "subject": "LibJS: Learn about property puts without a scratch cache"
+        },
+        {
+          "hash": "04ab0abc7271a69d9c32930a9662ec1e6f880f18",
+          "subject": "LibJS: Cache Object.assign checks for multiple prototype chains"
+        },
+        {
+          "hash": "2cf3f2ff4eac127dec8a1ef6dcf7495e0c8246ca",
+          "subject": "LibJS+LibWeb: Cache property lookups for Web IDL dictionaries"
+        },
+        {
+          "hash": "0accb601df967db1c69e439d9a2079e1353b9a03",
+          "subject": "LibJS: Enter installed JIT code for calls on interpreter slow paths"
+        },
+        {
+          "hash": "2a50a8ef8904aa54bdcb6e618d09f48588656090",
+          "subject": "LibJS: Make the counts of cache slots fit in 16 bits"
+        },
+        {
+          "hash": "e9d44d3d7c47c557f962ee47f863878968583b7c",
+          "subject": "LibJS: Update the comments on slow paths and their callers"
+        }
+      ],
+      "title": "JavaScript and WebAssembly"
+    },
+    {
+      "area": "CSS/layout",
+      "count": 72,
+      "notable": [
+        {
+          "hash": "93da1d281c7a08257de38230e8acedcd10bfcf77",
+          "subject": "LibWeb: Port FontFace to Rust"
+        },
+        {
+          "hash": "0cbbb999bae61e29403dd209d40afbe32f2fbb5f",
+          "subject": "LibWeb: Apply structural inline damage to the run cache in one step"
+        }
+      ],
+      "title": "CSS, layout and text"
+    },
+    {
+      "area": "DOM/HTML",
+      "count": 76,
+      "notable": [
+        {
+          "hash": "aa8e82afb920f5d62c4ac3d27a8b6f471982cef9",
+          "subject": "LibWeb: Port NamedNodeMap to Rust"
+        },
+        {
+          "hash": "97e4b3fdf404f7498f637a88533ae9c6a4395bdb",
+          "subject": "LibWeb: Let one worker populate the matched declarations cache first"
+        },
+        {
+          "hash": "7275250862199b222459236276b9beaa3c22b6ba",
+          "subject": "LibWeb: Port ElementInternals to Rust"
+        },
+        {
+          "hash": "4276a6f8af60b6f8c9f913f4416819528a5aae6d",
+          "subject": "LibWeb: Port ViewTransition to Rust"
+        },
+        {
+          "hash": "7caaab4b0c5c508c5d15c75574dd0f4ac655ba1e",
+          "subject": "LibWeb: Probe past full buckets in the matched declarations cache"
+        }
+      ],
+      "title": "DOM, HTML and web APIs"
+    },
+    {
+      "area": "Graphics",
+      "count": 14,
+      "notable": [
+        {
+          "hash": "58189a555caa16a1e4999ff916a672d006400c1d",
+          "subject": "LibWeb: Stop queuing paint resets for every layout row"
+        },
+        {
+          "hash": "524a7ce5013236cb69a95ac44827d76748b8a8c6",
+          "subject": "LibCompositing: Keep retargeted scrolls from overshooting"
+        },
+        {
+          "hash": "fed20fb154a73647e0a392df036d90472a2635a6",
+          "subject": "LibCompositing+LibWeb+Compositor: Give scroll keys a fixed duration"
+        }
+      ],
+      "title": "Painting, compositing and images"
+    },
+    {
+      "area": "Media",
+      "count": 3,
+      "notable": [
+        {
+          "hash": "b9f12c2bbdcfb34afb6f779091c5490a26d2c2de",
+          "subject": "LibWeb: Skip media queries that a resize cannot change"
+        },
+        {
+          "hash": "4890cba724539b0727c77bb5aba08fd0448e421c",
+          "subject": "LibWeb: Evaluate media queries for every rendering of an SVG image"
+        },
+        {
+          "hash": "2ab9b20e84bf501e2b47815ded7b18a832a62fa1",
+          "subject": "LibWeb: Evaluate media queries whenever media features change"
+        }
+      ],
+      "title": "Audio and video"
+    },
+    {
+      "area": "Networking",
+      "count": 1,
+      "notable": [
+        {
+          "hash": "844ffe432d39ee96c1bae7c1c72f7623e2d551e7",
+          "subject": "LibCrypto: Verify detached CMS code signatures with OpenSSL"
+        }
+      ],
+      "title": "Networking and security"
+    },
+    {
+      "area": "LibWebView API",
+      "count": 24,
+      "notable": [
+        {
+          "hash": "d4cf9b505d2f21ddeff6d482e3c3c65fd3048085",
+          "subject": "LibWebView: Support the data collection permissions of extensions"
+        }
+      ],
+      "title": "LibWebView and browser UI (what Ravel's shell builds on)"
+    },
+    {
+      "area": "Build/tests",
+      "count": 9,
+      "notable": [
+        {
+          "hash": "37da55ed75bcbac512c7a56c689c5ae593832ba9",
+          "subject": "Tests/LibWeb: Widen the disk cache test\u2019s freshness windows"
+        }
+      ],
+      "title": "Build, tests and tooling"
+    },
+    {
+      "area": "Other",
+      "count": 9,
+      "notable": [
+        {
+          "hash": "289f014ef1288427dfbefac007e1ea90aad609a3",
+          "subject": "WebContent: Publish the accessibility tree in an event loop task"
+        },
+        {
+          "hash": "84ea32527b9ac182b446ce812aa0a0f7e3064039",
+          "subject": "LibFetch: Serve local replacements for blocked requests"
+        },
+        {
+          "hash": "e60c1e2eb6055d88f0e20e3577129ab012837e34",
+          "subject": "LibFetch: Enforce content-blocker policies on document responses"
+        }
+      ],
+      "title": "Everything else"
+    }
+  ],
+  "attempt": 1,
+  "backend": "the shared cloud builder",
+  "base_sha": "8412f71b39c5dc92ed73fc577f7a37c0adffdbdd",
+  "baseline_label": "the current pin (4cf925a8d40b) on Ravel 8412f71b39c5, tested in this run",
+  "branch": "ladybird-nightly/2026-12-17",
+  "build": [
+    {
+      "attr": "ladybird-engine",
+      "out": "/nix/store/pds742nbph4nczjc5qa2agd8w8di54cp-ladybird-wrapped-0-unstable-2026-12-17",
+      "rc": 0,
+      "secs": 1261
+    },
+    {
+      "attr": "ravel",
+      "out": "/nix/store/jzj3zgsd7mh8rfx04cpm6cbwn16fnjl2-ravel-0.1.0",
+      "rc": 0,
+      "secs": 227
+    },
+    {
+      "attr": "ravel-tests",
+      "out": "/nix/store/fzqsd5isb4cccxxjgkqh4jwcnka53hsa-ravel-tests-0.1.0",
+      "rc": 0,
+      "secs": 669
+    }
+  ],
+  "commit_count": 281,
+  "compare": {
+    "faster": [],
+    "fixed": [],
+    "missing_steps": [],
+    "new_failures_no_baseline": [],
+    "new_steps": [],
+    "regressions": [],
+    "slower": [],
+    "still_failing": []
+  },
+  "date": "2026-12-17",
+  "earlier": [],
+  "exit_code": 0,
+  "facts": {
+    "baseline_rows": 54,
+    "build_rc": 0,
+    "build_step": "the cloud build of .#ravel-tests",
+    "new_failures_no_baseline": [],
+    "patch_tests_failed": [],
+    "regressions": [],
+    "smoke_rc": 1,
+    "smoke_regressions": [],
+    "smoke_rows": 45,
+    "test_build_failed": false,
+    "test_rc": 0,
+    "tests_failing": 0,
+    "tests_rows": 54
+  },
+  "highlights": [
+    "76 changes to how pages and web features behave.",
+    "73 changes to how fast and how correctly pages run scripts.",
+    "72 changes to how pages are laid out and styled.",
+    "14 changes to how pages and images are drawn."
+  ],
+  "main_ref": "main",
+  "new": {
+    "commit_date": "2026-12-17T10:16:45Z",
+    "rev": "58189a555caa16a1e4999ff916a672d006400c1d"
+  },
+  "notes": [],
+  "old": {
+    "commit_date": "2026-12-16T11:55:59Z",
+    "rev": "4cf925a8d40b68d0589fe225e4d5ba93374ef47c"
+  },
+  "patches": [
+    {
+      "decision": "keep",
+      "name": "0001-download-request-hook.patch",
+      "state": "applies",
+      "test": "pass",
+      "test_without": null,
+      "upstream": "not filed yet (draft: docs/upstream/ladybird-download-attribution.md)",
+      "why": "applies cleanly"
+    }
+  ],
+  "reason": "built and every test that passed on the current pin still passes",
+  "retried_new_only": [],
+  "retried_two_nights": [],
+  "smoke": {
+    "chaos headless-read-alerts": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-beforeunload": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-bigdom": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-bigimg": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-cookie-bomb": {
+      "detail": "rc 0 in 1s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-deepdom": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-downloads": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-fullscreen": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-hang": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-history-flood": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-js-loop-nav": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-loop": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-loop-later": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-many-iframes": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-membomb": {
+      "detail": "rc 1 in 21s, status False",
+      "secs": 21,
+      "status": "PASS"
+    },
+    "chaos headless-read-meta-loop": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-mime-nul": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-mime-odd": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-mime-svg-script": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-popups": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-redirect-loop": {
+      "detail": "rc 1 in 0s, status error",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-slow": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-storage-bomb": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-title-control": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-title-huge": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-workers": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-bigdom": {
+      "detail": "rc 0 in 6s, status True",
+      "secs": 6,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-bigimg": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-deepdom": {
+      "detail": "rc 0 in 13s, status True",
+      "secs": 12,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-loop": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-membomb": {
+      "detail": "rc 1 in 21s, status False",
+      "secs": 21,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-popups": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "deep-dom-read-10000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-dom-read-100000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-dom-script-read-20000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-dom-snapshot-100000": {
+      "detail": "rc 0",
+      "secs": 13,
+      "status": "PASS"
+    },
+    "deep-span-read-100000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-table-read-3000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "known-upstream-innertext-60000": {
+      "detail": "crashes as reported upstream (Ladybird #18751); not counted",
+      "secs": 13,
+      "status": "KNOWN-BUG"
+    },
+    "site-read-example": {
+      "detail": "rc 0",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "site-read-github": {
+      "detail": "rc 0",
+      "secs": 4,
+      "status": "PASS"
+    },
+    "site-read-hackernews": {
+      "detail": "rc 0",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "site-read-wikipedia": {
+      "detail": "rc 0",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "site-snapshot-example": {
+      "detail": "rc 0",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "site-snapshot-wikipedia": {
+      "detail": "rc 0",
+      "secs": 1,
+      "status": "PASS"
+    }
+  },
+  "smoke_base": {
+    "chaos headless-read-alerts": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-beforeunload": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-bigdom": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-bigimg": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-cookie-bomb": {
+      "detail": "rc 0 in 1s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-deepdom": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-downloads": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-fullscreen": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-hang": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-history-flood": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-js-loop-nav": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-loop": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-loop-later": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-many-iframes": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-membomb": {
+      "detail": "rc 1 in 21s, status False",
+      "secs": 21,
+      "status": "PASS"
+    },
+    "chaos headless-read-meta-loop": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-mime-nul": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-mime-odd": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-mime-svg-script": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-popups": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-redirect-loop": {
+      "detail": "rc 1 in 0s, status error",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-slow": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-read-storage-bomb": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-title-control": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-title-huge": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-read-workers": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-bigdom": {
+      "detail": "rc 0 in 5s, status True",
+      "secs": 5,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-bigimg": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-deepdom": {
+      "detail": "rc 0 in 15s, status True",
+      "secs": 15,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-loop": {
+      "detail": "rc 1 in 20s, status False",
+      "secs": 20,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-membomb": {
+      "detail": "rc 1 in 21s, status False",
+      "secs": 21,
+      "status": "PASS"
+    },
+    "chaos headless-snapshot-popups": {
+      "detail": "rc 0 in 0s, status True",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "deep-dom-read-10000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-dom-read-100000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-dom-script-read-20000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-dom-snapshot-100000": {
+      "detail": "rc 0",
+      "secs": 16,
+      "status": "PASS"
+    },
+    "deep-span-read-100000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "deep-table-read-3000": {
+      "detail": "rc 1: {\"ok\":false,\"error\":\"Timed out waiting for headless page load\"}",
+      "secs": 20,
+      "status": "FAIL"
+    },
+    "known-upstream-innertext-60000": {
+      "detail": "crashes as reported upstream (Ladybird #18751); not counted",
+      "secs": 13,
+      "status": "KNOWN-BUG"
+    },
+    "site-read-example": {
+      "detail": "rc 0",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "site-read-github": {
+      "detail": "rc 0",
+      "secs": 4,
+      "status": "PASS"
+    },
+    "site-read-hackernews": {
+      "detail": "rc 0",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "site-read-wikipedia": {
+      "detail": "rc 0",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "site-snapshot-example": {
+      "detail": "rc 0",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "site-snapshot-wikipedia": {
+      "detail": "rc 0",
+      "secs": 2,
+      "status": "PASS"
+    }
+  },
+  "smoke_compare": {
+    "blocking": [],
+    "faster": [],
+    "fixed": [],
+    "missing_steps": [],
+    "new_failures_no_baseline": [],
+    "new_steps": [],
+    "regressions": [],
+    "slower": [],
+    "still_failing": [
+      "deep-dom-read-10000",
+      "deep-dom-read-100000",
+      "deep-dom-script-read-20000",
+      "deep-table-read-3000",
+      "deep-span-read-100000",
+      "known-upstream-innertext-60000"
+    ]
+  },
+  "tests_base": {
+    "--verify-agent-bridge": {
+      "detail": "ravel-shell: verify-agent-bridge OK (13/13 checks passed, warnings=0)",
+      "secs": 15,
+      "status": "PASS"
+    },
+    "--verify-auth-read": {
+      "detail": "ravel-shell: verify-auth-read OK (7/7 checks passed, warnings=0)",
+      "secs": 8,
+      "status": "PASS"
+    },
+    "--verify-autofill": {
+      "detail": "ravel-shell: verify-autofill OK (9/9 checks passed, warnings=0)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "--verify-clipboard": {
+      "detail": "ravel-shell: verify-clipboard OK (6/6 checks passed, warnings=0)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "--verify-context-actions": {
+      "detail": "ravel-shell: verify-context-actions OK (6/6 checks passed, warnings=0)",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-crash": {
+      "detail": "ravel-shell: verify-crash OK (crash card, memory card, reload, hang notice, wait, reload o",
+      "secs": 127,
+      "status": "PASS"
+    },
+    "--verify-download-flood": {
+      "detail": "ravel-shell: verify-download-flood OK (first file saved, burst held and asked once, Allow",
+      "secs": 18,
+      "status": "PASS"
+    },
+    "--verify-essentials": {
+      "detail": "ravel-shell: verify-essentials OK (6/6 checks passed, warnings=0)",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-icons": {
+      "detail": "ravel-shell: verify-icons OK (7/7 checks passed, warnings=0)",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-import": {
+      "detail": "ravel-shell: verify-import OK (17/17 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "--verify-lifecycle": {
+      "detail": "ravel-shell: verify-lifecycle OK (all steps passed, sysfsThawMs=0.058, cpuTicksDeltaFrozen",
+      "secs": 28,
+      "status": "PASS"
+    },
+    "--verify-motion": {
+      "detail": "verify-motion: all checks passed",
+      "secs": 487,
+      "status": "PASS"
+    },
+    "--verify-palette": {
+      "detail": "ravel-shell: verify-palette OK (6/6 checks passed, median=1.259ms, p95=3.288ms, warnings=0",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-popouts": {
+      "detail": "ravel-shell: verify-popouts OK (23/23 checks passed, warnings=0)",
+      "secs": 10,
+      "status": "PASS"
+    },
+    "--verify-private-session": {
+      "detail": "ravel-shell: verify-private-session OK (6/6 checks passed)",
+      "secs": 5,
+      "status": "PASS"
+    },
+    "--verify-reader": {
+      "detail": "ravel-shell: verify-reader OK (20/20 checks passed, warnings=0)",
+      "secs": 7,
+      "status": "PASS"
+    },
+    "--verify-resume (tests-on shell)": {
+      "detail": "--verify-resume: all smart resume checks passed",
+      "secs": 38,
+      "status": "PASS"
+    },
+    "--verify-ricing-onboarding": {
+      "detail": "ravel-shell: verify-ricing-onboarding OK (6/6 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "--verify-select": {
+      "detail": "ravel-shell: verify-select OK (opens at the select at scale 1.0 and 1.33, mouse and keyboa",
+      "secs": 39,
+      "status": "PASS"
+    },
+    "--verify-settings": {
+      "detail": "ravel-shell: verify-settings OK (22/22 checks passed)",
+      "secs": 38,
+      "status": "PASS"
+    },
+    "--verify-sleep-ui": {
+      "detail": "ravel-shell: verify-sleep-ui OK (all steps passed)",
+      "secs": 27,
+      "status": "PASS"
+    },
+    "--verify-space-organizer": {
+      "detail": "ravel-shell: verify-space-organizer OK (20/20 checks passed, warnings=0)",
+      "secs": 6,
+      "status": "PASS"
+    },
+    "--verify-theme-sync": {
+      "detail": "ravel-shell: verify-theme-sync OK (darkMatched=true, liveLightSwitch=true, liveDarkRestore",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-tile-folders": {
+      "detail": "ravel-shell: verify-tile-folders OK (8/8 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "cargo test --workspace": {
+      "detail": "196 passed, 0 failed; 3 workspace crate(s)",
+      "secs": 22,
+      "status": "PASS"
+    },
+    "cloud-test rules (sent = commit's)": {
+      "detail": "cloud-test-steps: all checks passed (race reproduced and fixed, cargo 1.99.0)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "engine has no AVX-512 (zmm)": {
+      "detail": "67 ELF files; zmm only in CPUID-dispatched code (imagedecoders 15918, gpu 26, gfx 26, web 26)",
+      "secs": 39,
+      "status": "PASS"
+    },
+    "gates listed in AGENTS.md section 4": {
+      "detail": "23: settings lifecycle sleep-ui palette icons context-actions autofill essentials clipboard auth-read private-session agent-bridge ricing-onboarding popouts tile-folders import reader space-organizer theme-sync crash select download-flood motion",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "host has swap or zram (lifecycle 4b)": {
+      "detail": "/dev/zram0 8025 MB",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "nix build .#ravel .#ravel-tests": {
+      "detail": "awd2pmjksp1n7ayx21h3ilnlhvnnyxvm-ravel-0.1.0",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "python3 scripts/changelog.py --check": {
+      "detail": "changelog: OK (36 unreleased fragments)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "python3 scripts/test_changelog.py": {
+      "detail": "OK",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-actions-tests": {
+      "detail": "ravel-actions-tests: ALL PASSED",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "ravel-app-icon-tests": {
+      "detail": "All ravel-app-icon-tests passed!",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-auth-read-tests": {
+      "detail": "All ravel-auth-read-tests passed!",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "ravel-boosts-vim-tests": {
+      "detail": "ravel-boosts-vim-tests OK",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-browser-discovery-tests": {
+      "detail": "All ravel-browser-discovery-tests passed!",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "ravel-config-parity-tests": {
+      "detail": "ravel-config-parity-tests: all 1030 checks passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-config-writer-tests": {
+      "detail": "All ravel-config-writer-tests passed!",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "ravel-credentials-tests": {
+      "detail": "OK: all credentials matcher, backend parser, Secret Service, and security tests passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-download-gate-tests": {
+      "detail": "OK: all RAV-57 download gate tests passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-essentials-tests": {
+      "detail": "OK: all RAV-35 essentials unit tests passed",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "ravel-importer-tests": {
+      "detail": "ravel-importer-tests OK",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-known-bugs-tests": {
+      "detail": "ravel-known-bugs-tests: 0 known bug(s) still reproduce, 0 look fixed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-lifecycle-tests": {
+      "detail": "All ravel-lifecycle-tests passed!",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "ravel-palette-tests": {
+      "detail": "All ravel-palette-tests passed!",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-presentation-tests": {
+      "detail": "OK: all Wayland presentation & zero-telemetry checks passed",
+      "secs": 16,
+      "status": "PASS"
+    },
+    "ravel-reader-tests": {
+      "detail": "All ravel-reader-tests passed!",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-rules-tests": {
+      "detail": "All ravel-rules-tests passed (164 checks)!",
+      "secs": 4,
+      "status": "PASS"
+    },
+    "ravel-shell --smoke-test": {
+      "detail": "ravel-shell: open file limit raised from 1024 to 1048576",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-tabmodel-tests": {
+      "detail": "OK: all TabManager, RavelConfig, and GlassBridge tests passed",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "ravel-update-watcher-tests": {
+      "detail": "UpdateWatcher tests complete: 78 passed, 0 failed.",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "ravel-url-tests": {
+      "detail": "OK: all URL parsing checks passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-wonder-icons-tests": {
+      "detail": "OK: all Lucide Icons parity & integrity checks passed (67 single-centerline 24x24 glyphs)",
+      "secs": 0,
+      "status": "PASS"
+    }
+  },
+  "tests_new": {
+    "--verify-agent-bridge": {
+      "detail": "ravel-shell: verify-agent-bridge OK (13/13 checks passed, warnings=0)",
+      "secs": 15,
+      "status": "PASS"
+    },
+    "--verify-auth-read": {
+      "detail": "ravel-shell: verify-auth-read OK (7/7 checks passed, warnings=0)",
+      "secs": 8,
+      "status": "PASS"
+    },
+    "--verify-autofill": {
+      "detail": "ravel-shell: verify-autofill OK (9/9 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "--verify-clipboard": {
+      "detail": "ravel-shell: verify-clipboard OK (6/6 checks passed, warnings=0)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "--verify-context-actions": {
+      "detail": "ravel-shell: verify-context-actions OK (6/6 checks passed, warnings=0)",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-crash": {
+      "detail": "ravel-shell: verify-crash OK (crash card, memory card, reload, hang notice, wait, reload o",
+      "secs": 127,
+      "status": "PASS"
+    },
+    "--verify-download-flood": {
+      "detail": "ravel-shell: verify-download-flood OK (first file saved, burst held and asked once, Allow",
+      "secs": 18,
+      "status": "PASS"
+    },
+    "--verify-essentials": {
+      "detail": "ravel-shell: verify-essentials OK (6/6 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "--verify-icons": {
+      "detail": "ravel-shell: verify-icons OK (7/7 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "--verify-import": {
+      "detail": "ravel-shell: verify-import OK (17/17 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "--verify-lifecycle": {
+      "detail": "ravel-shell: verify-lifecycle OK (all steps passed, sysfsThawMs=0.059, cpuTicksDeltaFrozen",
+      "secs": 28,
+      "status": "PASS"
+    },
+    "--verify-motion": {
+      "detail": "verify-motion: all checks passed",
+      "secs": 487,
+      "status": "PASS"
+    },
+    "--verify-palette": {
+      "detail": "ravel-shell: verify-palette OK (6/6 checks passed, median=1.261ms, p95=3.152ms, warnings=0",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-popouts": {
+      "detail": "ravel-shell: verify-popouts OK (23/23 checks passed, warnings=0)",
+      "secs": 10,
+      "status": "PASS"
+    },
+    "--verify-private-session": {
+      "detail": "ravel-shell: verify-private-session OK (6/6 checks passed)",
+      "secs": 4,
+      "status": "PASS"
+    },
+    "--verify-reader": {
+      "detail": "ravel-shell: verify-reader OK (20/20 checks passed, warnings=0)",
+      "secs": 6,
+      "status": "PASS"
+    },
+    "--verify-resume (tests-on shell)": {
+      "detail": "--verify-resume: all smart resume checks passed",
+      "secs": 39,
+      "status": "PASS"
+    },
+    "--verify-ricing-onboarding": {
+      "detail": "ravel-shell: verify-ricing-onboarding OK (6/6 checks passed, warnings=0)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "--verify-select": {
+      "detail": "ravel-shell: verify-select OK (opens at the select at scale 1.0 and 1.33, mouse and keyboa",
+      "secs": 38,
+      "status": "PASS"
+    },
+    "--verify-settings": {
+      "detail": "ravel-shell: verify-settings OK (22/22 checks passed)",
+      "secs": 37,
+      "status": "PASS"
+    },
+    "--verify-sleep-ui": {
+      "detail": "ravel-shell: verify-sleep-ui OK (all steps passed)",
+      "secs": 27,
+      "status": "PASS"
+    },
+    "--verify-space-organizer": {
+      "detail": "ravel-shell: verify-space-organizer OK (20/20 checks passed, warnings=0)",
+      "secs": 7,
+      "status": "PASS"
+    },
+    "--verify-theme-sync": {
+      "detail": "ravel-shell: verify-theme-sync OK (darkMatched=true, liveLightSwitch=true, liveDarkRestore",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "--verify-tile-folders": {
+      "detail": "ravel-shell: verify-tile-folders OK (8/8 checks passed, warnings=0)",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "cargo test --workspace": {
+      "detail": "196 passed, 0 failed; 3 workspace crate(s)",
+      "secs": 21,
+      "status": "PASS"
+    },
+    "cloud-test rules (sent = commit's)": {
+      "detail": "cloud-test-steps: all checks passed (race reproduced and fixed, cargo 1.99.0)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "engine has no AVX-512 (zmm)": {
+      "detail": "67 ELF files; zmm only in CPUID-dispatched code (imagedecoders 15918, gpu 26, gfx 26, web 26)",
+      "secs": 38,
+      "status": "PASS"
+    },
+    "gates listed in AGENTS.md section 4": {
+      "detail": "23: settings lifecycle sleep-ui palette icons context-actions autofill essentials clipboard auth-read private-session agent-bridge ricing-onboarding popouts tile-folders import reader space-organizer theme-sync crash select download-flood motion",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "host has swap or zram (lifecycle 4b)": {
+      "detail": "/dev/zram0 8025 MB",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "nix build .#ravel .#ravel-tests": {
+      "detail": "jzj3zgsd7mh8rfx04cpm6cbwn16fnjl2-ravel-0.1.0",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "python3 scripts/changelog.py --check": {
+      "detail": "changelog: OK (36 unreleased fragments)",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "python3 scripts/test_changelog.py": {
+      "detail": "OK",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "ravel-actions-tests": {
+      "detail": "ravel-actions-tests: ALL PASSED",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "ravel-app-icon-tests": {
+      "detail": "All ravel-app-icon-tests passed!",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-auth-read-tests": {
+      "detail": "All ravel-auth-read-tests passed!",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "ravel-boosts-vim-tests": {
+      "detail": "ravel-boosts-vim-tests OK",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-browser-discovery-tests": {
+      "detail": "All ravel-browser-discovery-tests passed!",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "ravel-config-parity-tests": {
+      "detail": "ravel-config-parity-tests: all 1030 checks passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-config-writer-tests": {
+      "detail": "All ravel-config-writer-tests passed!",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "ravel-credentials-tests": {
+      "detail": "OK: all credentials matcher, backend parser, Secret Service, and security tests passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-download-gate-tests": {
+      "detail": "OK: all RAV-57 download gate tests passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-essentials-tests": {
+      "detail": "OK: all RAV-35 essentials unit tests passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-importer-tests": {
+      "detail": "ravel-importer-tests OK",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-known-bugs-tests": {
+      "detail": "ravel-known-bugs-tests: 0 known bug(s) still reproduce, 0 look fixed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-lifecycle-tests": {
+      "detail": "All ravel-lifecycle-tests passed!",
+      "secs": 2,
+      "status": "PASS"
+    },
+    "ravel-palette-tests": {
+      "detail": "All ravel-palette-tests passed!",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-presentation-tests": {
+      "detail": "OK: all Wayland presentation & zero-telemetry checks passed",
+      "secs": 17,
+      "status": "PASS"
+    },
+    "ravel-reader-tests": {
+      "detail": "All ravel-reader-tests passed!",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-rules-tests": {
+      "detail": "All ravel-rules-tests passed (164 checks)!",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "ravel-shell --smoke-test": {
+      "detail": "ravel-shell: open file limit raised from 1024 to 1048576",
+      "secs": 1,
+      "status": "PASS"
+    },
+    "ravel-tabmodel-tests": {
+      "detail": "OK: all TabManager, RavelConfig, and GlassBridge tests passed",
+      "secs": 3,
+      "status": "PASS"
+    },
+    "ravel-update-watcher-tests": {
+      "detail": "UpdateWatcher tests complete: 78 passed, 0 failed.",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-url-tests": {
+      "detail": "OK: all URL parsing checks passed",
+      "secs": 0,
+      "status": "PASS"
+    },
+    "ravel-wonder-icons-tests": {
+      "detail": "OK: all Lucide Icons parity & integrity checks passed (67 single-centerline 24x24 glyphs)",
+      "secs": 0,
+      "status": "PASS"
+    }
+  },
+  "verdict": "pass"
+}
