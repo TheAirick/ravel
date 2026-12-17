@@ -214,8 +214,11 @@ Item {
         x: (pill.target ? pill.target.pillX : pill.restBodyX) + pill.glideK * pill.glideDX
         width: Math.max(0, (pill.target ? pill.target.pillWidth : pill.restBodyW) + pill.glideK * pill.glideDW)
         height: pill.height
-        // The dragged row is drawn at 35 %; its highlight goes with it.
-        opacity: pill.target ? (pill.target.isBeingDragged ? 0.35 : 1.0) : pill.restDim
+        // The dragged row is drawn at 35 %; its highlight goes with it. A row the TravelGhost is
+        // carrying (RAV-53 item 8) is hidden until the ghost lands, highlight and all.
+        opacity: pill.target
+            ? (pill.target.isBeingDragged ? 0.35 : 1.0) * (pill.target.travelOpacity !== undefined ? pill.target.travelOpacity : 1.0)
+            : pill.restDim
 
         // Subtle ambient glow (clean Workspace-accent soft halo, zero dark shadow bleed, RAV-32).
         // An existing analytic SDF shader item, no layer: moving it only moves its node.
@@ -227,8 +230,10 @@ Item {
                 objectName: "tabRowActiveAccentHalo"
                 anchors.fill: parent
                 radius: Theme.radiusRow
-                blurSigma: 7.0
-                spread: 10.0
+                // RAV-53 (Erik): the halo stays inside the sidebar's side padding, where the list's
+                // clip ends, so it is never cut flat at a side (6 / 8 / 10 px by density).
+                spread: Math.min(10.0, Theme.sidebarPadX)
+                blurSigma: 0.7 * spread
                 offsetY: 0.0
                 shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
                 active: !pill.isSoftwareRenderer

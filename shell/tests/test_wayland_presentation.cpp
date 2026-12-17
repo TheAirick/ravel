@@ -68,6 +68,7 @@
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
+#include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScreen>
@@ -75,6 +76,7 @@
 #include <QUrl>
 #include <QtQml>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -89,6 +91,7 @@
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #if defined(RAVEL_HAS_WAYLAND_DMABUF)
 #    include <libdrm/drm_fourcc.h>
@@ -917,6 +920,7 @@ void test_hover_overlay_and_qml_policy()
                  "ChromeHost",
                  "CommandPalette",
                  "DragGhost",
+                 "DropSlot",
                  "EssentialTile",
                  "EssentialsGrid",
                  "FadeText",
@@ -996,6 +1000,7 @@ void test_hover_overlay_and_qml_policy()
                  "ToastBanner",
                  "ToastSpring",
                  "TopUtilityRow",
+                 "TravelGhost",
                  "UrlPill",
                  "VimHintOverlay",
                  "WebCanvasFrame",
@@ -2483,9 +2488,25 @@ void test_hover_overlay_and_qml_policy()
                                             && listModel->rowAt(0)->kind == QStringLiteral("divider"),
                                         "Bug #3: clicking dividerPinnedToggle collapses Pinned section and hides all Pinned rows in SidebarListModel");
 
-                                    // Click again to restore Pinned section cleanly
-                                    QMouseEvent clickPress2(QEvent::MouseButtonPress, ptScene, ptGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                    QMouseEvent clickRel2(QEvent::MouseButtonRelease, ptScene, ptGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    // Click again to restore Pinned section cleanly. The divider moved up when
+                                    // the Pinned rows went away: click its toggle where it is drawn now.
+                                    if (tabListView)
+                                        QMetaObject::invokeMethod(tabListView, "forceLayout");
+                                    QCoreApplication::processEvents();
+                                    QPointF ptScene2 = ptScene;
+                                    {
+                                        QVariant divVar2;
+                                        QMetaObject::invokeMethod(sidebarList, "dividerRowItem", Q_RETURN_ARG(QVariant, divVar2));
+                                        auto* divider2 = qobject_cast<QQuickItem*>(divVar2.value<QObject*>());
+                                        auto* toggle2 = divider2 ? divider2->findChild<QQuickItem*>(QStringLiteral("dividerPinnedToggle")) : nullptr;
+                                        if (divider2 && toggle2)
+                                            ptScene2 = toggle2->mapToScene(QPointF(16.0, divider2->height() * 0.5));
+                                        std::cerr << "  divider toggle: y " << ptScene.y() << " -> " << ptScene2.y()
+                                                  << (divider2 == dividerItem ? " (same row item)" : " (new row item)") << "\n";
+                                    }
+                                    QPointF const ptGlobal2 = rootWindow->mapToGlobal(ptScene2);
+                                    QMouseEvent clickPress2(QEvent::MouseButtonPress, ptScene2, ptGlobal2, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QMouseEvent clickRel2(QEvent::MouseButtonRelease, ptScene2, ptGlobal2, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                                     QCoreApplication::sendEvent(rootWindow, &clickPress2);
                                     QCoreApplication::sendEvent(rootWindow, &clickRel2);
                                     QCoreApplication::processEvents();
@@ -3568,9 +3589,17 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-29: moving into outer 30% reorder band morphs DragGhost back out of chipMode");
 
                                             // Return to center 40% band, dwell 220ms, and release to merge into 2-pane Split View!
+                                            // RAV-53: the top band opened a slot above the row and pushed the row one row
+                                            // down, so its center is where the row is drawn now (the slot stays, dimmed).
+                                            QPointF const centerNowGlobal = rowAItem->mapToGlobal(
+                                                QPointF(rowAItem->width() * 0.70, rowAItem->height() * 0.50));
                                             QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
-                                                Q_ARG(QVariant, centerGlobal.x()),
-                                                Q_ARG(QVariant, centerGlobal.y()));
+                                                Q_ARG(QVariant, centerNowGlobal.x()),
+                                                Q_ARG(QVariant, centerNowGlobal.y()));
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                Q_ARG(QVariant, centerNowGlobal.x() + 1.0),
+                                                Q_ARG(QVariant, centerNowGlobal.y() + 1.0));
                                             dwellClock.restart();
                                             while (dwellClock.elapsed() < 280) {
                                                 QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
@@ -3578,10 +3607,16 @@ void test_hover_overlay_and_qml_policy()
                                             }
                                             check(curDragGhost->property("chipMode").toBool(),
                                                 "RAV-29: re-entering center 40% band re-arms DragGhost chipMode");
+                                            {
+                                                auto* slotItem = curSidebarList->findChild<QQuickItem*>(QStringLiteral("folderDropGapIndicator"));
+                                                check(slotItem && slotItem->property("shown").toBool() && slotItem->property("dimmed").toBool()
+                                                        && rowAItem->property("splitDropTargetActive").toBool(),
+                                                    "RAV-53: over the pushed-down row's middle the slot stays where it is, dimmed, and the row is the split target");
+                                            }
 
                                             QMetaObject::invokeMethod(curSidebar, "finishDrag",
-                                                Q_ARG(QVariant, centerGlobal.x()),
-                                                Q_ARG(QVariant, centerGlobal.y()));
+                                                Q_ARG(QVariant, centerNowGlobal.x() + 1.0),
+                                                Q_ARG(QVariant, centerNowGlobal.y() + 1.0));
                                             QCoreApplication::processEvents();
                                             QMetaObject::invokeMethod(curTabList, "forceLayout");
                                             QCoreApplication::processEvents();
@@ -4233,6 +4268,454 @@ void test_hover_overlay_and_qml_policy()
                                                 && childARow != nullptr && outsideRow != nullptr
                                                 && std::abs(childARow->property("dragDisplacementY").toReal()) < 0.5,
                                             "RAV-32: dropping on expanded folder moves tab into folder and resets child displacement cleanly");
+
+                                        // RAV-53 (Erik): an open folder's header shows no hover fill; a closed
+                                        // one keeps it. Motion is off here, so the fill's fade is instant.
+                                        {
+                                            auto groupRowItem = [&]() -> QQuickItem* {
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                QCoreApplication::processEvents();
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup",
+                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, aiGrpId));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            auto headerFill = [&](bool expanded) -> qreal {
+                                                tabMgr->setGroupExpanded(aiGrpId, expanded);
+                                                QCoreApplication::processEvents();
+                                                QQuickItem* hdr = groupRowItem();
+                                                QQuickItem* fill = hdr ? hdr->findChild<QQuickItem*>(QStringLiteral("groupRowHoverPill")) : nullptr;
+                                                if (!hdr || !fill || hdr->property("isExpanded").toBool() != expanded)
+                                                    return -1.0;
+                                                hdr->setProperty("forceHoverForTesting", true);
+                                                QCoreApplication::processEvents();
+                                                qreal const o = fill->isVisible() ? fill->opacity() : 0.0;
+                                                hdr->setProperty("forceHoverForTesting", false);
+                                                QCoreApplication::processEvents();
+                                                return o;
+                                            };
+                                            qreal const openFill = headerFill(true);
+                                            qreal const closedFill = headerFill(false);
+                                            tabMgr->setGroupExpanded(aiGrpId, true);
+                                            QCoreApplication::processEvents();
+                                            if (openFill < 0.0 || openFill > 0.05 || closedFill < 0.9)
+                                                std::cerr << "  folder header fill: open " << openFill << ", closed " << closedFill << "\n";
+                                            check(openFill >= 0.0 && openFill < 0.05,
+                                                "RAV-53: hovering an open folder's header shows no hover fill");
+                                            check(closedFill > 0.9,
+                                                "RAV-53: hovering a closed folder's header shows its hover fill");
+                                        }
+
+                                        // RAV-53 (Erik): a loose tab drags like a folder tab. Over the lower half
+                                        // of the first loose tab, a slot opens below it and the rows under the
+                                        // slot slide one row down; the rows above stay put. The drop lands in
+                                        // the slot and every row's offset goes back to 0.
+                                        {
+                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            int const l1 = tabMgr->createTab(QStringLiteral("https://loose-one.example.com"), false);
+                                            int const l2 = tabMgr->createTab(QStringLiteral("https://loose-two.example.com"), false);
+                                            int const l3 = tabMgr->createTab(QStringLiteral("https://loose-three.example.com"), false);
+                                            QCoreApplication::processEvents();
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+                                            auto rowFor = [&](int tid) -> QQuickItem* {
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            QQuickItem* r1 = rowFor(l1);
+                                            QQuickItem* r2 = rowFor(l2);
+                                            QQuickItem* r3 = rowFor(l3);
+                                            int const i1 = listModel ? listModel->rowIndexForTab(l1) : -1;
+                                            int const i2 = listModel ? listModel->rowIndexForTab(l2) : -1;
+                                            int const i3 = listModel ? listModel->rowIndexForTab(l3) : -1;
+                                            // Sorted by place in the list: the slot opens below the topmost one,
+                                            // and the bottom one is dragged into it.
+                                            struct LooseRow { int idx; int tid; QQuickItem* row; };
+                                            std::vector<LooseRow> rows { { i1, l1, r1 }, { i2, l2, r2 }, { i3, l3, r3 } };
+                                            std::sort(rows.begin(), rows.end(), [](LooseRow const& a, LooseRow const& b) { return a.idx < b.idx; });
+                                            bool const ready = listModel && r1 && r2 && r3 && rows[0].idx >= 0
+                                                && rows[1].idx == rows[0].idx + 1 && rows[2].idx == rows[1].idx + 1;
+                                            check(ready, "RAV-53: three loose tabs sit next to each other in the list");
+                                            if (ready) {
+                                                LooseRow const top = rows[0], mid = rows[1], bottom = rows[2];
+                                                QPointF const from = bottom.row->mapToGlobal(QPointF(bottom.row->width() * 0.5, bottom.row->height() * 0.5));
+                                                QPointF const over = top.row->mapToGlobal(QPointF(top.row->width() * 0.5, top.row->height() * 0.82));
+                                                QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                                    Q_ARG(QVariant, QStringLiteral("row")),
+                                                    Q_ARG(QVariant, -1),
+                                                    Q_ARG(QVariant, bottom.tid),
+                                                    Q_ARG(QVariant, false),
+                                                    Q_ARG(QVariant, false),
+                                                    Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, QStringLiteral("Loose three")),
+                                                    Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, from.x()),
+                                                    Q_ARG(QVariant, from.y()));
+                                                QCoreApplication::processEvents();
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, over.x()), Q_ARG(QVariant, over.y()));
+                                                QCoreApplication::processEvents();
+                                                qreal const rowStep = mid.row->y() - top.row->y();
+                                                qreal const topShift = top.row->property("dragDisplacementY").toReal();
+                                                qreal const midShift = mid.row->property("dragDisplacementY").toReal();
+                                                int const slot = curSidebarList->property("dragFolderInsertIndex").toInt();
+                                                bool const slotOpen = curSidebarList->property("looseDropSlot").toBool()
+                                                    && dropGap->property("activeGap").toBool() && dropGap->property("loose").toBool()
+                                                    && slot == mid.idx;
+                                                if (!slotOpen || midShift < rowStep - 3.0 || std::abs(topShift) > 3.0)
+                                                    std::cerr << "  loose slot: index " << slot << " (want " << mid.idx << "), loose "
+                                                              << curSidebarList->property("looseDropSlot").toBool() << ", gap "
+                                                              << dropGap->property("activeGap").toBool() << ", shift above " << topShift
+                                                              << ", below " << midShift << " (row step " << rowStep << ")\n";
+                                                check(slotOpen, "RAV-53: dragging a loose tab over the lower half of another opens a slot below it, no insertion line");
+                                                check(midShift >= rowStep - 3.0 && std::abs(topShift) <= 3.0,
+                                                    "RAV-53: the loose rows below the slot slide down one row; the row above it stays put");
+                                                QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                                    Q_ARG(QVariant, over.x()), Q_ARG(QVariant, over.y()));
+                                                QCoreApplication::processEvents();
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                QCoreApplication::processEvents();
+                                                QQuickItem* midAfter = rowFor(mid.tid);
+                                                bool const landed = listModel->rowIndexForTab(bottom.tid) == listModel->rowIndexForTab(top.tid) + 1
+                                                    && listModel->rowIndexForTab(mid.tid) == listModel->rowIndexForTab(bottom.tid) + 1
+                                                    && !curSidebarList->property("looseDropSlot").toBool()
+                                                    && midAfter && std::abs(midAfter->property("dragDisplacementY").toReal()) < 0.5;
+                                                check(landed, "RAV-53: the dropped loose tab lands in the slot and the rows' offsets go back to 0");
+                                            }
+                                            tabMgr->closeTab(l1);
+                                            tabMgr->closeTab(l2);
+                                            tabMgr->closeTab(l3);
+                                            QCoreApplication::processEvents();
+                                        }
+                                        // RAV-53 review: inside a folder, letting go on a row's middle before
+                                        // the split arms lands in the dimmed slot the folder shows, as in the
+                                        // loose list. Come up from below: the top of the third child opens the
+                                        // slot between the second and the third; the second's middle starts a
+                                        // split dwell and the slot stays.
+                                        {
+                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+                                            tabMgr->setGroupExpanded(aiGrpId, true);
+                                            int const looseTab = tabMgr->createTab(QStringLiteral("https://slot-in-folder.example.com"), false);
+                                            QCoreApplication::processEvents();
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+                                            auto rowFor = [&](int tid) -> QQuickItem* {
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            std::vector<std::pair<int, int>> kids;
+                                            for (int t : { childA, childB, outsideTab })
+                                                kids.emplace_back(listModel ? listModel->rowIndexForTab(t) : -1, t);
+                                            std::sort(kids.begin(), kids.end());
+                                            QQuickItem* yRow = rowFor(kids[1].second);
+                                            QQuickItem* zRow = rowFor(kids[2].second);
+                                            QQuickItem* fromRow = rowFor(looseTab);
+                                            bool const ready = listModel && dragModel && yRow && zRow && fromRow && kids[0].first >= 0
+                                                && kids[1].first == kids[0].first + 1 && kids[2].first == kids[1].first + 1;
+                                            check(ready, "RAV-53: the open folder holds three tabs next to each other, and a loose tab to drag");
+                                            if (ready) {
+                                                int const yTab = kids[1].second;
+                                                int const zTab = kids[2].second;
+                                                QPointF const from = fromRow->mapToGlobal(QPointF(fromRow->width() * 0.5, fromRow->height() * 0.5));
+                                                QPointF const overZTop = zRow->mapToGlobal(QPointF(zRow->width() * 0.5, zRow->height() * 0.2));
+                                                QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, looseTab),
+                                                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, QStringLiteral("Slot in folder")), Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, from.x()), Q_ARG(QVariant, from.y()));
+                                                QCoreApplication::processEvents();
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, overZTop.x()), Q_ARG(QVariant, overZTop.y()));
+                                                QCoreApplication::processEvents();
+                                                int const slot = curSidebarList->property("dragFolderInsertIndex").toInt();
+                                                bool const slotInFolder = curSidebarList->property("dragTargetFolderId").toString() == aiGrpId
+                                                    && slot == listModel->rowIndexForTab(zTab);
+                                                // The second child isn't pushed (the slot is below it): its middle is where it rests.
+                                                QPointF const overYMiddle = yRow->mapToGlobal(QPointF(yRow->width() * 0.6, yRow->height() * 0.5));
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, overYMiddle.x()), Q_ARG(QVariant, overYMiddle.y()));
+                                                // No event loop here: the split's dwell timer must not arm before the release.
+                                                bool const waiting = dragModel->property("dwellKind").toString() == QStringLiteral("splitTab")
+                                                    && !dragModel->property("dwellReady").toBool()
+                                                    && dragModel->property("dragFolderInsertIndex").toInt() == slot;
+                                                if (!slotInFolder || !waiting)
+                                                    std::cerr << "  folder slot: index " << slot << " (want " << listModel->rowIndexForTab(zTab)
+                                                              << "), folder " << curSidebarList->property("dragTargetFolderId").toString().toStdString()
+                                                              << ", dwell " << dragModel->property("dwellKind").toString().toStdString()
+                                                              << " ready " << dragModel->property("dwellReady").toBool()
+                                                              << ", kept slot " << dragModel->property("dragFolderInsertIndex").toInt() << "\n";
+                                                check(slotInFolder && waiting,
+                                                    "RAV-53: in a folder, a split dwell on the row above the slot keeps the slot open");
+                                                QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                                    Q_ARG(QVariant, overYMiddle.x()), Q_ARG(QVariant, overYMiddle.y()));
+                                                QCoreApplication::processEvents();
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                QCoreApplication::processEvents();
+                                                auto const* landed = tabMgr->tabById(looseTab);
+                                                int const li = listModel->rowIndexForTab(looseTab);
+                                                bool const inSlot = landed && landed->groupId == aiGrpId && !tabMgr->activeTabIsSplit()
+                                                    && li == listModel->rowIndexForTab(yTab) + 1 && listModel->rowIndexForTab(zTab) == li + 1;
+                                                if (!inSlot)
+                                                    std::cerr << "  folder slot drop: tab at " << li << ", above it " << listModel->rowIndexForTab(yTab)
+                                                              << ", below it " << listModel->rowIndexForTab(zTab) << ", folder "
+                                                              << (landed ? landed->groupId.toStdString() : std::string("?")) << "\n";
+                                                check(inSlot, "RAV-53: letting go there before the split arms lands the tab in the folder's slot, not before the hovered row");
+                                            }
+                                            tabMgr->closeTab(looseTab);
+                                            QCoreApplication::processEvents();
+                                        }
+
+                                        // RAV-53 re-check: the same early release in a tile-grid folder. The
+                                        // right quarter of the second tile opens the ghost slot after it; its
+                                        // middle starts a split dwell and the dimmed ghost stays. Letting go
+                                        // before the split arms lands the tab in the ghost slot, not before the
+                                        // hovered tile.
+                                        {
+                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+                                            qreal const gridPrevContentY = curTabList ? curTabList->property("contentY").toReal() : 0.0;
+                                            QString const gridGid = tabMgr->createGroup(QStringLiteral("Grid slot"));
+                                            std::vector<int> gridTabs;
+                                            for (int i = 0; i < 3; ++i)
+                                                gridTabs.push_back(tabMgr->createTabInGroup(gridGid, QStringLiteral("https://grid-slot-%1.example.com").arg(i), false));
+                                            int const looseGridTab = tabMgr->createTab(QStringLiteral("https://slot-in-grid.example.com"), false);
+                                            tabMgr->setGroupViewMode(gridGid, QStringLiteral("grid"));
+                                            tabMgr->setGroupExpanded(gridGid, true);
+                                            auto gridFor = [&]() -> QQuickItem* {
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTileGrid",
+                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, gridGid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            QQuickItem* gridItem = nullptr;
+                                            QElapsedTimer gridWait;
+                                            gridWait.start();
+                                            while (gridWait.elapsed() < 1500) {
+                                                if (curTabList) {
+                                                    QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                }
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                gridItem = gridFor();
+                                                if (gridItem && !gridItem->property("_morphing").toBool() && gridItem->property("count").toInt() == 3
+                                                    && std::abs(gridItem->height() - gridItem->property("targetHeight").toReal()) < 0.5)
+                                                    break;
+                                                QThread::msleep(10);
+                                            }
+                                            auto tileTab = [&](QQuickItem* g, int i) -> int {
+                                                QVariant v;
+                                                if (!g || !QMetaObject::invokeMethod(g, "tileInfoAt", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, i)))
+                                                    return -1;
+                                                QVariantMap const m = v.toMap();
+                                                return m.isEmpty() ? -1 : m.value(QStringLiteral("tabId")).toInt();
+                                            };
+                                            auto cellPoint = [&](int cell, qreal fx, qreal fy) -> QPointF {
+                                                QVariant cx, cy;
+                                                QMetaObject::invokeMethod(gridItem, "cellX", Q_RETURN_ARG(QVariant, cx), Q_ARG(QVariant, cell));
+                                                QMetaObject::invokeMethod(gridItem, "cellY", Q_RETURN_ARG(QVariant, cy), Q_ARG(QVariant, cell));
+                                                return gridItem->mapToGlobal(QPointF(
+                                                    cx.toReal() + gridItem->property("tileW").toReal() * fx,
+                                                    cy.toReal() + gridItem->property("tileH").toReal() * fy));
+                                            };
+                                            QQuickItem* looseRow = nullptr;
+                                            {
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, looseGridTab));
+                                                looseRow = qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            }
+                                            bool const gridReady = gridItem && dragModel && looseRow && looseGridTab >= 0
+                                                && tileTab(gridItem, 0) >= 0 && tileTab(gridItem, 1) >= 0 && tileTab(gridItem, 2) >= 0
+                                                && gridItem->property("cols").toInt() >= 2;
+                                            check(gridReady, "RAV-53: an open tile-grid folder holds three tiles, and a loose tab to drag");
+                                            if (gridReady) {
+                                                int const t1 = tileTab(gridItem, 1);
+                                                int const t2 = tileTab(gridItem, 2);
+                                                // The drag starts on the loose tab's own row, as a real one does.
+                                                QPointF const from = looseRow->mapToGlobal(QPointF(looseRow->width() * 0.5, looseRow->height() * 0.5));
+                                                QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, looseGridTab),
+                                                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, QStringLiteral("Slot in grid")), Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, from.x()), Q_ARG(QVariant, from.y()));
+                                                // The dragged row folds away when the drag starts and the rows below it
+                                                // move up: wait until the grid stands still before aiming at its tiles.
+                                                {
+                                                    QElapsedTimer still;
+                                                    still.start();
+                                                    QPointF last = gridItem->mapToGlobal(QPointF(0, 0));
+                                                    int stillFor = 0;
+                                                    while (still.elapsed() < 1500 && stillFor < 12) {
+                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                        QThread::msleep(10);
+                                                        QPointF const now = gridItem->mapToGlobal(QPointF(0, 0));
+                                                        stillFor = (now == last) ? stillFor + 1 : 0;
+                                                        last = now;
+                                                    }
+                                                }
+                                                // The ghost slot opens after the second tile, so that tile keeps its cell.
+                                                QPointF const overT1Right = cellPoint(1, 0.88, 0.5);
+                                                QPointF const overT1Middle = cellPoint(1, 0.5, 0.5);
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, overT1Right.x()), Q_ARG(QVariant, overT1Right.y()));
+                                                QCoreApplication::processEvents();
+                                                QString const owner = QStringLiteral("folder:") + gridGid;
+                                                bool const ghostOpen = dragModel->property("gridSlotOwner").toString() == owner
+                                                    && dragModel->property("gridSlotIndex").toInt() == 2;
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, overT1Middle.x()), Q_ARG(QVariant, overT1Middle.y()));
+                                                // No event loop here: the split's dwell timer must not arm before the release.
+                                                bool const gridWaiting = dragModel->property("dwellKind").toString() == QStringLiteral("splitTab")
+                                                    && !dragModel->property("dwellReady").toBool()
+                                                    && dragModel->property("gridSlotOwner").toString() == owner
+                                                    && dragModel->property("gridSlotIndex").toInt() == 2;
+                                                if (!ghostOpen || !gridWaiting)
+                                                    std::cerr << "  grid slot: owner " << dragModel->property("gridSlotOwner").toString().toStdString()
+                                                              << " slot " << dragModel->property("gridSlotIndex").toInt()
+                                                              << ", dwell " << dragModel->property("dwellKind").toString().toStdString()
+                                                              << " ready " << dragModel->property("dwellReady").toBool() << "\n";
+                                                check(ghostOpen && gridWaiting,
+                                                    "RAV-53: in a tile grid, a split dwell on the tile before the ghost slot keeps the ghost open");
+                                                QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                                    Q_ARG(QVariant, overT1Middle.x()), Q_ARG(QVariant, overT1Middle.y()));
+                                                QCoreApplication::processEvents();
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                QCoreApplication::processEvents();
+                                                QQuickItem* gridAfter = gridFor();
+                                                auto const* landed = tabMgr->tabById(looseGridTab);
+                                                bool const inGhost = landed && landed->groupId == gridGid && !tabMgr->activeTabIsSplit()
+                                                    && tileTab(gridAfter, 1) == t1 && tileTab(gridAfter, 2) == looseGridTab
+                                                    && tileTab(gridAfter, 3) == t2;
+                                                if (!inGhost)
+                                                    std::cerr << "  grid slot drop: tiles " << tileTab(gridAfter, 0) << " " << tileTab(gridAfter, 1)
+                                                              << " " << tileTab(gridAfter, 2) << " " << tileTab(gridAfter, 3)
+                                                              << " (dragged " << looseGridTab << ", hovered " << t1 << "), folder "
+                                                              << (landed ? landed->groupId.toStdString() : std::string("?")) << "\n";
+                                                check(inGhost, "RAV-53: letting go there before the split arms lands the tab in the grid's ghost slot, not before the hovered tile");
+                                            }
+                                            if (dragModel && dragModel->property("active").toBool())
+                                                QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+                                            tabMgr->closeGroup(gridGid);
+                                            tabMgr->closeTab(looseGridTab);
+                                            QCoreApplication::processEvents();
+                                            if (curTabList) {
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                curTabList->setProperty("contentY", gridPrevContentY);
+                                            }
+                                            QCoreApplication::processEvents();
+                                        }
+
+                                        // RAV-53 review: a tab drag survives its row going into the reuse pool
+                                        // (a long Space scrolled far mid-drag, as edge auto-scroll does). Real
+                                        // mouse events, so the row's own grab carries the drag; the list then
+                                        // scrolls to its end, the dragged row leaves the view and its cache,
+                                        // and the release over a row there still drops the tab.
+                                        {
+                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+                                            QString const poolPrevWs = tabMgr->activeWorkspaceId();
+                                            QString const poolWs = tabMgr->createWorkspace(QStringLiteral("Pool drag"), QStringLiteral("D"));
+                                            tabMgr->switchWorkspace(poolWs);
+                                            QCoreApplication::processEvents();
+                                            std::vector<int> longTabs;
+                                            for (int i = 0; i < 90; ++i)
+                                                longTabs.push_back(tabMgr->createTab(QStringLiteral("https://pool-drag-%1.example.com").arg(i), false));
+                                            QCoreApplication::processEvents();
+                                            auto settle = [&]() {
+                                                for (int i = 0; i < 6; ++i) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                    QThread::msleep(5);
+                                                }
+                                            };
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
+                                            settle();
+                                            std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
+                                                return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
+                                            });
+                                            int const dragged = longTabs.front();
+                                            int const draggedIdx0 = listModel->rowIndexForTab(dragged);
+                                            QVariant rv;
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, dragged));
+                                            QPointer<QQuickItem> src(qobject_cast<QQuickItem*>(rv.value<QObject*>()));
+                                            bool started = false;
+                                            if (src && dragModel) {
+                                                QPointF const p0 = src->mapToScene(QPointF(src->width() * 0.5, src->height() * 0.5));
+                                                auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
+                                                    QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(rootWindow, &ev);
+                                                    QCoreApplication::processEvents();
+                                                };
+                                                send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
+                                                started = dragModel->property("active").toBool() && dragModel->property("tabId").toInt() == dragged;
+                                                check(started, "RAV-53: a real mouse drag on a tab row starts a sidebar drag");
+                                                if (started) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+                                                    settle();
+                                                    bool const left = !src || src->property("pooled").toBool()
+                                                        || src->property("tabId").toInt() != dragged;
+                                                    std::cerr << "  pooled drag: source row "
+                                                              << (!src ? "destroyed" : (src->property("pooled").toBool() ? "pooled" : "reused or kept"))
+                                                              << ", drag active " << dragModel->property("active").toBool() << "\n";
+                                                    check(left, "RAV-53: scrolling to the end of a 90-tab Space takes the dragged row out of the view and its cache");
+                                                    // Let go over the row five above the last one, at its lower part.
+                                                    int const anchor = longTabs[longTabs.size() - 5];
+                                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, anchor));
+                                                    auto* anchorRow = qobject_cast<QQuickItem*>(rv.value<QObject*>());
+                                                    QPointF const p1 = anchorRow
+                                                        ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
+                                                        : p0;
+                                                    send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
+                                                    send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
+                                                    settle();
+                                                    bool const ended = !dragModel->property("active").toBool();
+                                                    int const draggedIdx1 = listModel->rowIndexForTab(dragged);
+                                                    bool const dropped = anchorRow && draggedIdx1 == listModel->rowIndexForTab(anchor) + 1;
+                                                    if (!ended || !dropped)
+                                                        std::cerr << "  pooled drag: active " << !ended << ", tab at " << draggedIdx0 << " -> " << draggedIdx1
+                                                                  << ", anchor at " << listModel->rowIndexForTab(anchor) << "\n";
+                                                    check(ended, "RAV-53: letting go ends a drag whose row went into the pool (no Escape needed)");
+                                                    check(dropped, "RAV-53: ...and the tab lands where it was let go, below the row under the pointer");
+                                                    if (!ended)
+                                                        QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+                                                }
+                                            } else {
+                                                check(false, "RAV-53: a real mouse drag on a tab row starts a sidebar drag");
+                                            }
+                                            tabMgr->switchWorkspace(poolPrevWs);
+                                            tabMgr->deleteWorkspace(poolWs);
+                                            QCoreApplication::processEvents();
+                                            settle();
+                                        }
+
+                                        // The folder was closed and opened again above: fetch its rows anew.
+                                        if (curTabList)
+                                            QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                        QCoreApplication::processEvents();
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                            Q_RETURN_ARG(QVariant, childAItemVar), Q_ARG(QVariant, childA));
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                            Q_RETURN_ARG(QVariant, outsideItemVar), Q_ARG(QVariant, outsideTab));
+                                        childARow = qobject_cast<QQuickItem*>(childAItemVar.value<QObject*>());
+                                        outsideRow = qobject_cast<QQuickItem*>(outsideItemVar.value<QObject*>());
 
                                         // 3. Hover-only "–" (unload) -> "×" (close) flow
                                         // Park cursor away on canvas so outsideRow (active tab) is strictly unhovered

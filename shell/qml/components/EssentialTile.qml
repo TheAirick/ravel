@@ -33,8 +33,9 @@ Item {
     // Popover / drag state driven by EssentialsGrid & Sidebar
     property bool stackOpen: false
     property bool dropTargetActive: false
-    property string reorderEdge: "" // "" | "left" | "right"
     property bool isBeingDragged: false
+    // RAV-53: dragged over its grid, the tile's place is the grid's ghost slot, so it isn't drawn.
+    property bool liftedOut: false
     property bool pointerOverPopover: false
 
     // focusPage false: opened on the press (RAV-53 item 2); focusPageRequested follows on a
@@ -58,7 +59,11 @@ Item {
     readonly property bool isHovered: tileHover.hovered || badgeMouse.containsMouse
 
     activeFocusOnTab: true
-    opacity: isBeingDragged ? 0.35 : 1.0
+    // RAV-53 item 8: hidden while a TravelGhost flies to this tile (fades in under Reduced).
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+    readonly property real travelOpacity: (travelHiddenTabId >= 0 && travelHiddenTabId === tabId) ? travelReveal : 1.0
+    opacity: liftedOut ? 0.0 : (isBeingDragged ? 0.35 : 1.0) * travelOpacity
 
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
@@ -70,9 +75,14 @@ Item {
     }
 
     PressSpring {
+        id: tilePressSpring
         target: tile
         pressed: tile.pressVisual
         pressedScale: Motion.pressScaleControl
+    }
+    // RAV-53: dropped into its grid's slot, the tile lets go from the drag's lift on the release spring.
+    function landFromDrag() {
+        tilePressSpring.land(Motion.dragLiftScale)
     }
 
     onDropTargetActiveChanged: {
@@ -154,20 +164,6 @@ Item {
             tile.activateRequested(tile.tabId, tile.stackId, tile.isStack, true)
             event.accepted = true
         }
-    }
-
-    // Vertical accent insertion indicator when dragging onto outer 25% left/right edge
-    Rectangle {
-        id: reorderIndicator
-        objectName: "essentialReorderIndicator"
-        visible: tile.reorderEdge === "left" || tile.reorderEdge === "right"
-        x: tile.reorderEdge === "right" ? (parent.width + 2) : -4
-        y: 3
-        width: 2
-        height: Math.max(8, parent.height - 6)
-        radius: 1
-        color: Theme.workspaceAccent
-        z: 10
     }
 
     // Outer 2px accent drop ring sitting in the 6px gap (§2.5 & §3.6)

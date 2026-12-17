@@ -206,6 +206,17 @@ QtObject {
     readonly property int rowFoldDelay: ms(60)
     readonly property int staggerStep: folderTileStagger      // 14
     readonly property int staggerMax: folderTileStaggerMax    // 84
+    // RAV-53 batch 2 (items 5, 6, 8, 12, 14): the parts of the spec that weren't tokens yet.
+    readonly property int folderChildIn: ms(160)    // item 5: a folder's children drop in (y and opacity, emil)
+    readonly property real folderChildDropPx: 6     // ... from 6 px above
+    readonly property int folderChildOut: ms(90)    // item 5: they fade out on easeIn while rising
+    readonly property real folderChildRisePx: 4
+    readonly property real rowSlideOutPx: 8         // item 6: a closed row slides 8 px left as it fades
+    readonly property real travelLift: 0.015        // item 8: the travelling tab's lift, peaking halfway
+    readonly property int travelTitleFade: ms(80)   // item 8: row <-> tile, the title fades in the first/last 80 ms
+    readonly property int insertLineGlide: ms(90)   // item 12: the insertion line glides (emil)
+    readonly property int dragLift: ms(120)         // item 12: lifting a row scales the drag ghost ...
+    readonly property real dragLiftScale: 1.02      // ... to 1.02, with its shadow
     readonly property real pressScaleRow: 0.985
     readonly property int sidebarDock: ms(160)      // replaces sidebarCollapse 220 / sidebarExpand 260
     readonly property int sidebarHide: ms(110)      // hover sidebar leaving

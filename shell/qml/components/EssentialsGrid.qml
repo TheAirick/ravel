@@ -1,6 +1,7 @@
 import QtQuick
 import Ravel.Shell
 import "SleepMenu.js" as SleepMenu
+import "TileReflow.js" as TileReflow
 
 // 3-column global Essentials tile grid (§2.5, §3.1–§3.4, §3.6).
 // Zero height when empty so clean initial sidebar stays unchanged.
@@ -12,12 +13,57 @@ Item {
     property bool pointerOverPopover: false
     property int draggingSlotIndex: -1
     property int dropTargetSlotIndex: -1
-    property int reorderTargetSlotIndex: -1
-    property string reorderTargetZone: "" // "" | "left" | "right"
+    // RAV-53 (Erik): while a tab or tile is dragged over the grid, the other tiles reflow around a
+    // ghost slot where it will land (TileReflow.js, DropSlot.qml). dropSlotIndex: that slot, as the
+    // tile's index after the drop (-1: none). The dragged Essential (draggingTabId / draggingStackId)
+    // is found by id, not by its starting index, so the tiles stay put while a drop rebuilds the grid.
+    property int dropSlotIndex: -1
+    property int draggingTabId: -1
+    property string draggingStackId: ""
+    property bool dragActive: false
+    // RAV-53 item 8: the tab a TravelGhost is flying to (its tile stays hidden until it lands).
+    property int travelHiddenTabId: -1
+    property real travelReveal: 1.0
+
+    // Travel hooks (RAV-53 item 8): a tile that leaves the grid reports where it was drawn, and a
+    // new tile reports its arrival, so the sidebar can fly the tab between its two homes.
+    // RAV-53 item 8: a tab leaves or joins the Essentials (TravelGhost). tile: { x, y, width, height,
+    // title, faviconSource, isActive, kind, fill } in grid coordinates, from just before the change.
+    signal tileDeparting(int tabId, var tile)
+    signal tileArrived(int tabId)
+
+    function tileForTab(tid) {
+        if (tid < 0)
+            return null
+        for (var i = 0; i < tileRepeater.count; ++i) {
+            var t = tileRepeater.itemAt(i)
+            if (t && !t.isStack && t.tabId === tid)
+                return t
+        }
+        return null
+    }
 
     readonly property int count: essentialsModel.count
     readonly property int columns: 3
-    readonly property int rows: count > 0 ? Math.ceil(count / columns) : 0
+    property int _modelRev: 0
+    readonly property int dragSourceIndex: {
+        if (_modelRev < 0 || (draggingTabId < 0 && draggingStackId.length === 0))
+            return -1
+        for (var i = 0; i < essentialsModel.count; ++i) {
+            var mi = essentialsModel.index(i, 0)
+            var stacked = Boolean(essentialsModel.data(mi, EssentialsModel.IsStackRole))
+            if (draggingStackId.length > 0) {
+                if (stacked && String(essentialsModel.data(mi, EssentialsModel.StackIdRole) || "") === draggingStackId)
+                    return i
+            } else if (!stacked && Number(essentialsModel.data(mi, EssentialsModel.TabIdRole)) === draggingTabId) {
+                return i
+            }
+        }
+        return -1
+    }
+    // Cells drawn: one more than the tiles while a tab from outside has a slot here.
+    readonly property int shownCount: TileReflow.shownCount(count, dragSourceIndex, dropSlotIndex)
+    readonly property int rows: shownCount > 0 ? Math.ceil(shownCount / columns) : 0
     readonly property int tileGap: Theme.tileGap
     readonly property int tileH: Theme.tileH
     readonly property int tileW: Math.max(24, Math.floor((width - (columns - 1) * tileGap) / columns))
@@ -37,26 +83,81 @@ Item {
     visible: count > 0
     implicitHeight: count > 0 ? (rows * tileH + Math.max(0, rows - 1) * tileGap) : 0
 
+    // A slot that needs a new row (or gives it back) grows the grid on the gap's timing. Only around
+    // a drag: tiles added or removed otherwise keep their own motion (item 8 travel).
+    property bool _heightGlide: false
+    onDragActiveChanged: {
+        if (dragActive) {
+            heightGlideTimer.stop()
+            _heightGlide = true
+        } else {
+            heightGlideTimer.restart()
+        }
+    }
+    Timer {
+        id: heightGlideTimer
+        interval: 400
+        onTriggered: gridRoot._heightGlide = false
+    }
+    Behavior on implicitHeight {
+        enabled: Motion.scale > 0.0 && gridRoot._heightGlide && !gridRoot._settling
+        NumberAnimation {
+            duration: Motion.gapSlide
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.outCubicCurve
+        }
+    }
+
+    // A drop into the slot (RAV-53): the tiles already stand where the drop puts them, so while the
+    // grid rebuilds they take their places at once (no glide back and forth) and the dropped tab
+    // flies into its tile (TravelGhost). A cancelled drag doesn't call this: the tiles glide back.
+    property bool _settling: false
+    function beginSettle() {
+        _settling = true
+        settleTimer.restart()
+    }
+    Timer {
+        id: settleTimer
+        interval: 100
+        onTriggered: gridRoot._settling = false
+    }
+
+    function cellX(cell) {
+        return Math.round((cell % columns) * (tileW + tileGap))
+    }
+    function cellY(cell) {
+        return Math.round(Math.floor(cell / columns) * (tileH + tileGap))
+    }
+
+    // Where a drag over the grid puts the slot: TileReflow.hit on what the pointer is over.
+    // prevSlot: the slot this grid has open now (-1: none yet).
+    function slotHit(eHit, prevSlot) {
+        return TileReflow.hit({ kind: eHit.shownKind, index: eHit.slotIndex }, eHit.zone,
+            count, dragSourceIndex, prevSlot)
+    }
+
     function tileAt(idx) {
         return tileRepeater.itemAt(idx)
     }
 
-    // Locate slot index and horizontal zone ("left" | "center" | "right" | "empty") for a point in grid coordinates.
+    // What is drawn under a point in grid coordinates (RAV-53: with the tiles where they are drawn
+    // now, around an open slot). slotIndex: the model index of the tile there (-1: none); zone:
+    // "left" | "center" | "right" over a tile (quarter, half, quarter), "slot" over the open slot,
+    // "empty" past the last cell; shownKind: "tile" | "slot" | "empty".
     function hitTestLocal(localX, localY) {
         if (count <= 0 || localX < 0 || localY < 0 || localX > width || localY > height)
-            return { inGrid: false, slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
+            return { inGrid: false, slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false, shownKind: "empty", cell: -1 }
 
         var col = Math.floor(localX / (tileW + tileGap))
         var row = Math.floor(localY / (tileH + tileGap))
-        if (col < 0 || col >= columns || row < 0 || row >= rows)
-            return { inGrid: true, slotIndex: -1, zone: "empty", tabId: -1, stackId: "", isStack: false }
+        var cell = (col < 0 || col >= columns || row < 0 || row >= rows) ? -1 : row * columns + col
+        var shown = TileReflow.shownAt(cell, count, dragSourceIndex, dropSlotIndex)
+        if (shown.kind !== "tile")
+            return { inGrid: true, slotIndex: -1, zone: shown.kind === "slot" ? "slot" : "empty", tabId: -1, stackId: "", isStack: false,
+                     shownKind: shown.kind, cell: cell }
 
-        var idx = row * columns + col
-        if (idx < 0 || idx >= count)
-            return { inGrid: true, slotIndex: -1, zone: "empty", tabId: -1, stackId: "", isStack: false }
-
-        var cellX = col * (tileW + tileGap)
-        var relX = (localX - cellX) / Math.max(1, tileW)
+        var idx = shown.index
+        var relX = (localX - col * (tileW + tileGap)) / Math.max(1, tileW)
         var zone = "center"
         if (relX < 0.25)
             zone = "left"
@@ -70,7 +171,9 @@ Item {
             zone: zone,
             tabId: Number(essentialsModel.data(modelIdx, EssentialsModel.TabIdRole)),
             stackId: String(essentialsModel.data(modelIdx, EssentialsModel.StackIdRole) || ""),
-            isStack: Boolean(essentialsModel.data(modelIdx, EssentialsModel.IsStackRole))
+            isStack: Boolean(essentialsModel.data(modelIdx, EssentialsModel.IsStackRole)),
+            shownKind: "tile",
+            cell: cell
         }
     }
 
@@ -133,6 +236,49 @@ Item {
         tabManager: gridRoot.tabManager
     }
 
+    // The model resets on every change of the Essentials, so compare the tabs before and after.
+    property var _beforeReset: []
+    Connections {
+        target: essentialsModel
+        function onModelAboutToBeReset() {
+            var snap = []
+            for (var i = 0; i < tileRepeater.count; ++i) {
+                var t = tileRepeater.itemAt(i)
+                if (!t || t.isStack || t.tabId < 0)
+                    continue
+                var at = t.mapToItem(gridRoot, 0, 0)
+                snap.push({ tabId: t.tabId, x: at.x, y: at.y, width: t.width, height: t.height,
+                            title: t.title, faviconSource: t.activeFavicon, isActive: t.isActive,
+                            kind: "tile", fill: t.fillA })
+            }
+            gridRoot._beforeReset = snap
+        }
+        function onModelReset() {
+            gridRoot._modelRev++
+            var before = gridRoot._beforeReset
+            gridRoot._beforeReset = []
+            var now = {}
+            for (var i = 0; i < essentialsModel.count; ++i) {
+                var mi = essentialsModel.index(i, 0)
+                if (Boolean(essentialsModel.data(mi, EssentialsModel.IsStackRole)))
+                    continue
+                var tid = Number(essentialsModel.data(mi, EssentialsModel.TabIdRole))
+                if (tid >= 0)
+                    now[tid] = true
+            }
+            var had = {}
+            for (var b = 0; b < before.length; ++b) {
+                had[before[b].tabId] = true
+                if (!now[before[b].tabId])
+                    gridRoot.tileDeparting(before[b].tabId, before[b])
+            }
+            for (var key in now) {
+                if (!had[key])
+                    gridRoot.tileArrived(Number(key))
+            }
+        }
+    }
+
     Repeater {
         id: tileRepeater
         model: essentialsModel
@@ -166,29 +312,36 @@ Item {
             required lightSilhouette
 
             slotIndex: index
+            travelHiddenTabId: gridRoot.travelHiddenTabId
+            travelReveal: gridRoot.travelReveal
             width: gridRoot.tileW
             height: gridRoot.tileH
-            x: Math.round((index % gridRoot.columns) * (gridRoot.tileW + gridRoot.tileGap))
-            y: Math.round(Math.floor(index / gridRoot.columns) * (gridRoot.tileH + gridRoot.tileGap))
+            readonly property int cell: TileReflow.cellOf(index, gridRoot.dragSourceIndex, gridRoot.dropSlotIndex)
+            x: gridRoot.cellX(cell)
+            y: gridRoot.cellY(cell)
 
             stackOpen: isStack && stackId.length > 0 && gridRoot.openStackId === stackId
             dropTargetActive: gridRoot.dropTargetSlotIndex === index
-            reorderEdge: gridRoot.reorderTargetSlotIndex === index ? gridRoot.reorderTargetZone : ""
-            isBeingDragged: gridRoot.draggingSlotIndex === index
+            isBeingDragged: gridRoot.dragSourceIndex === index
+            // Lifted out: its place is the ghost slot now.
+            liftedOut: isBeingDragged && gridRoot.dropSlotIndex >= 0
             pointerOverPopover: stackOpen && gridRoot.pointerOverPopover
 
+            // Tiles reflow around the slot on the gap's timing, like rows around the list's slot.
             Behavior on x {
+                enabled: Motion.scale > 0.0 && !gridRoot._settling
                 NumberAnimation {
-                    duration: Motion.quick
+                    duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    easing.bezierCurve: Motion.outCubicCurve
                 }
             }
             Behavior on y {
+                enabled: Motion.scale > 0.0 && !gridRoot._settling
                 NumberAnimation {
-                    duration: Motion.quick
+                    duration: Motion.gapSlide
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    easing.bezierCurve: Motion.outCubicCurve
                 }
             }
 
@@ -236,6 +389,21 @@ Item {
                 gridRoot.essentialDragEnded(gx, gy)
             }
         }
+    }
+
+    // The ghost slot: the tile's size and corners, under the tiles.
+    DropSlot {
+        id: dropSlot
+        objectName: "essentialDropSlot"
+        z: -1
+        shown: gridRoot.dropSlotIndex >= 0
+        dimmed: gridRoot.dropTargetSlotIndex >= 0
+        readonly property int cell: Math.max(0, gridRoot.dropSlotIndex)
+        slotX: gridRoot.cellX(cell)
+        slotY: gridRoot.cellY(cell)
+        width: gridRoot.tileW
+        height: gridRoot.tileH
+        radius: Theme.radiusControl
     }
 
     PopoverCard {
