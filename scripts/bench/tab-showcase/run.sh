@@ -111,15 +111,7 @@ for b in ${BROWSERS//,/ }; do
     echo "tab-showcase: $b already has results for $DATE (delete $CACHE/$b to run it again)" >&2
     continue
   fi
-  wait_for_window "$NEED" || { fail=1; break; }
-  take_lock || { fail=1; break; }
-  # Queued behind others: the window may have shrunk meanwhile.
-  if ! window_left_ok "$NEED"; then
-    release_lock
-    wait_for_window "$NEED" || { fail=1; break; }
-    take_lock || { fail=1; break; }
-  fi
-  connect || { release_lock; fail=1; break; }
+  if ! get_vm "$NEED"; then fail=1; break; fi
   if [ -z "$RAVEL" ]; then build_ravel || { release_lock; fail=1; break; }; fi
   prepare_tools || { release_lock; fail=1; break; }
   run_browser "$b" || fail=1
@@ -187,6 +179,31 @@ wait_for_window() {
   cloud_vm_start || { echo "tab-showcase: VM $CLOUD_VM could not start" >&2; return 69; }
   HOST=$CLOUD_HOST
   return 0
+}
+
+# Hold the lock with the VM running and at least $1 minutes of its run time left, reachable over SSH.
+# The VM may have stopped itself while we queued for the lock: then start it again (under the lock)
+# and check the window once more. Gives up after 6 rounds.
+get_vm() {
+  local need=$1 round
+  for round in 1 2 3 4 5 6; do
+    wait_for_window "$need" || return 1
+    take_lock || return 1
+    if cloud_vm_start; then
+      HOST=$CLOUD_HOST
+      if window_left_ok "$need"; then
+        connect && return 0
+        echo "tab-showcase: round $round: $HOST not reachable, trying again" >&2
+      else
+        echo "tab-showcase: round $round: only $(vm_minutes_left) min of VM time left after queueing, waiting for its next start" >&2
+      fi
+    else
+      echo "tab-showcase: round $round: VM $CLOUD_VM could not start" >&2
+    fi
+    release_lock
+    sleep 60
+  done
+  return 1
 }
 
 stop_keeper() {

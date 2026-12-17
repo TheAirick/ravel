@@ -289,6 +289,13 @@ def results_md(data: dict, s: dict, args) -> str:
                      f"{fmt(w.get('first_content_ms'))} | {fmt(w.get('settled_ms'))} | {fmt(w.get('same_view'), 2)} | "
                      + " | ".join(parts) + f" | {kept} |")
         L.append("")
+    L.append("## Where the idle CPU went\n")
+    L.append(f"CPU seconds in the {args.idle_min}-minute idle window, by process name (processes alive at both ends).\n")
+    for b in bs:
+        bp = data[b]["results"].get("final", {}).get("idle_cpu_s_by_process") or {}
+        items = ", ".join(f"{k} {v:.2f} s" for k, v in list(bp.items())[:8])
+        L.append(f"- **{NAMES[b]}**: " + (items or "not recorded"))
+    L.append("")
     L.append("## Sites that showed a blank page after opening\n")
     for b in bs:
         blank = [o["name"] for o in data[b]["opened"] if o.get("blank") == "1" and o.get("category") != "probe"]

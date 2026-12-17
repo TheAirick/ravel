@@ -177,6 +177,21 @@ class Run:
         self.cgroups_seen.update(cgs)
         return {cg: cg_usage_usec(Path(cg)) for cg in cgs}
 
+    def proc_cpu(self) -> dict[int, tuple[str, int]]:
+        """Each family process's name and CPU time so far (clock ticks), for the idle-CPU breakdown."""
+        out = {}
+        for p in self.family():
+            st = read(f"/proc/{p}/stat")
+            o, c = st.find("("), st.rfind(")")
+            if o < 0 or c < 0:
+                continue
+            f = st[c + 2:].split()
+            try:
+                out[p] = (st[o + 1:c], int(f[11]) + int(f[12]))
+            except (IndexError, ValueError):
+                continue
+        return out
+
     def cpu_pct(self, before: tuple[float, dict], after: tuple[float, dict]) -> float:
         dt = after[0] - before[0]
         if dt <= 0:
@@ -426,12 +441,21 @@ class Run:
         self.phase = "idle"
         self.quiet.set()
         c0 = (time.monotonic(), self.cpu_usage())
+        p0 = self.proc_cpu()
         mems = []
         while time.monotonic() < end:
             time.sleep(min(30, max(0.1, end - time.monotonic())))
             mems.append(self.memory())
         c1 = (time.monotonic(), self.cpu_usage())
+        p1 = self.proc_cpu()
         self.quiet.clear()
+        # Where the idle CPU went: by process name (processes alive at both ends) and by cgroup.
+        tick = os.sysconf("SC_CLK_TCK")
+        by_proc: dict[str, float] = {}
+        for pid, (name, t) in p1.items():
+            if pid in p0 and p0[pid][0] == name:
+                by_proc[name] = by_proc.get(name, 0.0) + (t - p0[pid][1]) / tick
+        by_cg = {k.split("/")[-1]: round((v - c0[1][k]) / 1e6, 3) for k, v in c1[1].items() if k in c0[1] and v > c0[1][k]}
         idle_cpu = self.cpu_pct(c0, c1)
         cpu_s = sum(max(0, v - c0[1][k]) for k, v in c1[1].items() if k in c0[1]) / 1e6
         try:
@@ -449,6 +473,9 @@ class Run:
             "pss_mb_last": last["pss"], "swap_pss_mb": last["swap_pss"], "rss_mb": last["rss"],
             "private_mb": last["private"], "procs": last["procs"],
             "idle_cpu_pct": idle_cpu, "idle_cpu_seconds": round(cpu_s, 3), "idle_window_s": round(c1[0] - c0[0], 1),
+            "idle_cpu_s_by_process": dict(sorted(((k, round(v, 2)) for k, v in by_proc.items() if v > 0),
+                                                 key=lambda kv: -kv[1])[:12]),
+            "idle_cpu_s_by_cgroup": dict(sorted(by_cg.items(), key=lambda kv: -kv[1])[:12]),
             "tabs": len(vals), "awake": sum(v in ("awake", "active") for v in vals),
             "frozen": vals.count("frozen"), "unloaded": vals.count("unloaded"), "states": st,
             "load1": read("/proc/loadavg").split()[0]}
@@ -456,6 +483,7 @@ class Run:
             f"idle CPU {idle_cpu}% ({cpu_s:.2f} CPU-s over {a.idle_min} min); "
             f"{self.results['final']['awake']} awake, {self.results['final']['frozen']} frozen, "
             f"{self.results['final']['unloaded']} unloaded")
+        log(f"idle CPU-s by process: {self.results['final']['idle_cpu_s_by_process']}")
         screen.save_png(self.disp.frame(), self.out / "shots" / "asleep.png")
 
     def wake_all(self) -> None:
