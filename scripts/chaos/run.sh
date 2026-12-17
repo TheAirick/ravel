@@ -196,7 +196,11 @@ BUS=/run/user/$(id -u)/bus
 if [ ! -S "$BUS" ] && systemctl --user cat dbus.socket >/dev/null 2>&1; then systemctl --user start dbus.socket >/dev/null 2>&1 || true; fi
 BUSARG=()
 [ -S "$BUS" ] && BUSARG=(--bus "unix:path=$BUS")
-ulimit -n 1024 2>/dev/null || true
+# A desktop's limits: soft 1024, hard as the machine gives (often 512K). Only the soft one: bash's
+# `ulimit -n` would lower the hard limit too, which no desktop does, and Ravel (which raises its soft
+# limit to the hard one at start, RAV-56) and its engine processes would then run out of descriptors
+# where they never do on a desktop (a page starting 200 downloads at once, RAV-57).
+ulimit -Sn 1024 2>/dev/null || true
 echo "[chaos] open-file soft limit $(ulimit -Sn), hard $(ulimit -Hn); session bus: ${BUSARG[*]:-none}"
 # shellcheck disable=SC2086 # CHAOS_ARGS_Q is a pre-quoted word list
 eval "set -- $CHAOS_ARGS_Q"
