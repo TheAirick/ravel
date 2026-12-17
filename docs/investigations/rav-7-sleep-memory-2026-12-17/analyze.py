@@ -3,11 +3,13 @@
 
 Reads only the clean numeric CSVs in raw/ and the committed RAV-48 soak data in
 docs/investigations/rav-48-cloud-soak/fix-A-14af9d0/ (no live process inspection,
-no personal data). Writes derived summary tables into raw/.
+no personal data). Prints derived summary JSON to stdout by default; pass
+--out <path> to write it to a file.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import gzip
 import json
@@ -221,6 +223,15 @@ def analyze_fix_a() -> dict:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Optional output path to write JSON (default: stdout only, leaves raw/summary.json untouched).",
+    )
+    args = parser.parse_args()
+
     out = {
         "showcase": {
             "local_ravel": summarize_showcase("local-2026-12-17/ravel", RAW / "local-2026-12-17-ravel-samples.csv"),
@@ -231,9 +242,11 @@ def main() -> None:
         "local_natural_experiment": analyze_local_natural_experiment(),
         "fix_a_breakdown": analyze_fix_a(),
     }
-    summary_path = RAW / "summary.json"
-    summary_path.write_text(json.dumps(out, indent=2) + "\n")
-    print(json.dumps(out, indent=2))
+    rendered = json.dumps(out, indent=2) + "\n"
+    if args.out is not None:
+        args.out.write_text(rendered)
+    else:
+        print(rendered, end="")
 
 
 if __name__ == "__main__":
