@@ -2157,8 +2157,19 @@ Budget budgetOf(QVector<double> v, bool syncSeen)
     return b;
 }
 
+// A JavaScript garbage collection takes a few milliseconds with a big session, and when one runs
+// depends on everything the shell allocated before, not on the scenario: the same animation
+// passed or failed its max-frame budget as other features added QML. Starting each run with a
+// collected heap measures the animation, not where the last collection happened to fall.
+void collectGarbage(Ctx& ctx)
+{
+    if (ctx.engine)
+        ctx.engine->collectGarbage();
+}
+
 bool runBudget(Ctx& ctx, Scenario const& s, QString const& tag)
 {
+    collectGarbage(ctx);
     runScenario(ctx, s, /*realClock=*/true); // warm-up (first-use allocations, glyph caches)
     // p95 is taken over the frames where something animated (idle frames would dilute it);
     // the max covers every frame.
@@ -2168,6 +2179,7 @@ bool runBudget(Ctx& ctx, Scenario const& s, QString const& tag)
     Sample worst;
     int worstRun = -1;
     for (int run = 0; run < kBudgetRuns; ++run) {
+        collectGarbage(ctx);
         RunResult const r = runScenario(ctx, s, /*realClock=*/true);
         for (Sample const& smp : r.samples) {
             all.append(smp.guiMs);
