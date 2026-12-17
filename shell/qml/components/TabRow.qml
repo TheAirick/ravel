@@ -164,6 +164,12 @@ Item {
             tabRow.pressHeldChanged(pressVisual)
     }
     Component.onDestruction: {
+        // The view let go of the row that holds a drag (its pool was drained): end the drag as a
+        // cancel, so it glides home instead of hanging with no row to report the release.
+        if (rowMouse.dragging) {
+            rowMouse.dragging = false
+            tabRow.dragEnded(-1, -1)
+        }
         if (tabRow.pooled)
             return
         if (pressVisual)
@@ -211,9 +217,14 @@ Item {
         hoverWakeOpacityAnim.stop()
         hoverWakePill.opacity = 0.0
         pressSpring.rest()
-        rowMouse.dragging = false
-        rowMouse.openedOnPress = false
-        rowMouse.focusOnRelease = false
+        // A drag under way keeps going: the pooled (or reused) row keeps its mouse grab, and its
+        // release ends the drag where the pointer lets go (FolderTile, SplitTabRow and the folder
+        // header do the same). Clearing it here dropped the grab with no dragEnded, and the drag
+        // hung until Escape (a far auto-scroll, a Space switch or a closed tab mid-drag).
+        if (!rowMouse.dragging) {
+            rowMouse.openedOnPress = false
+            rowMouse.focusOnRelease = false
+        }
         tabRow.stopListMotion()
     }
 

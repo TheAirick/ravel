@@ -68,6 +68,7 @@
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
+#include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScreen>
@@ -4392,6 +4393,95 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->closeTab(l3);
                                             QCoreApplication::processEvents();
                                         }
+                                        // RAV-53 review: a tab drag survives its row going into the reuse pool
+                                        // (a long Space scrolled far mid-drag, as edge auto-scroll does). Real
+                                        // mouse events, so the row's own grab carries the drag; the list then
+                                        // scrolls to its end, the dragged row leaves the view and its cache,
+                                        // and the release over a row there still drops the tab.
+                                        {
+                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+                                            QString const poolPrevWs = tabMgr->activeWorkspaceId();
+                                            QString const poolWs = tabMgr->createWorkspace(QStringLiteral("Pool drag"), QStringLiteral("D"));
+                                            tabMgr->switchWorkspace(poolWs);
+                                            QCoreApplication::processEvents();
+                                            std::vector<int> longTabs;
+                                            for (int i = 0; i < 90; ++i)
+                                                longTabs.push_back(tabMgr->createTab(QStringLiteral("https://pool-drag-%1.example.com").arg(i), false));
+                                            QCoreApplication::processEvents();
+                                            auto settle = [&]() {
+                                                for (int i = 0; i < 6; ++i) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                    QThread::msleep(5);
+                                                }
+                                            };
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
+                                            settle();
+                                            std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
+                                                return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
+                                            });
+                                            int const dragged = longTabs.front();
+                                            int const draggedIdx0 = listModel->rowIndexForTab(dragged);
+                                            QVariant rv;
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, dragged));
+                                            QPointer<QQuickItem> src(qobject_cast<QQuickItem*>(rv.value<QObject*>()));
+                                            bool started = false;
+                                            if (src && dragModel) {
+                                                QPointF const p0 = src->mapToScene(QPointF(src->width() * 0.5, src->height() * 0.5));
+                                                auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
+                                                    QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(rootWindow, &ev);
+                                                    QCoreApplication::processEvents();
+                                                };
+                                                send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
+                                                started = dragModel->property("active").toBool() && dragModel->property("tabId").toInt() == dragged;
+                                                check(started, "RAV-53: a real mouse drag on a tab row starts a sidebar drag");
+                                                if (started) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+                                                    settle();
+                                                    bool const left = !src || src->property("pooled").toBool()
+                                                        || src->property("tabId").toInt() != dragged;
+                                                    std::cerr << "  pooled drag: source row "
+                                                              << (!src ? "destroyed" : (src->property("pooled").toBool() ? "pooled" : "reused or kept"))
+                                                              << ", drag active " << dragModel->property("active").toBool() << "\n";
+                                                    check(left, "RAV-53: scrolling to the end of a 90-tab Space takes the dragged row out of the view and its cache");
+                                                    // Let go over the row five above the last one, at its lower part.
+                                                    int const anchor = longTabs[longTabs.size() - 5];
+                                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, anchor));
+                                                    auto* anchorRow = qobject_cast<QQuickItem*>(rv.value<QObject*>());
+                                                    QPointF const p1 = anchorRow
+                                                        ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
+                                                        : p0;
+                                                    send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
+                                                    send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
+                                                    settle();
+                                                    bool const ended = !dragModel->property("active").toBool();
+                                                    int const draggedIdx1 = listModel->rowIndexForTab(dragged);
+                                                    bool const dropped = anchorRow && draggedIdx1 == listModel->rowIndexForTab(anchor) + 1;
+                                                    if (!ended || !dropped)
+                                                        std::cerr << "  pooled drag: active " << !ended << ", tab at " << draggedIdx0 << " -> " << draggedIdx1
+                                                                  << ", anchor at " << listModel->rowIndexForTab(anchor) << "\n";
+                                                    check(ended, "RAV-53: letting go ends a drag whose row went into the pool (no Escape needed)");
+                                                    check(dropped, "RAV-53: ...and the tab lands where it was let go, below the row under the pointer");
+                                                    if (!ended)
+                                                        QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+                                                }
+                                            } else {
+                                                check(false, "RAV-53: a real mouse drag on a tab row starts a sidebar drag");
+                                            }
+                                            tabMgr->switchWorkspace(poolPrevWs);
+                                            tabMgr->deleteWorkspace(poolWs);
+                                            QCoreApplication::processEvents();
+                                            settle();
+                                        }
+
                                         // The folder was closed and opened again above: fetch its rows anew.
                                         if (curTabList)
                                             QMetaObject::invokeMethod(curTabList, "forceLayout");
