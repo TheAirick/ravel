@@ -1046,9 +1046,12 @@ Item {
         }
 
         // A stack or split dwell that hasn't armed yet drops into the slot it kept open, where the
-        // list shows the tab will go, in the loose list or in a folder (RAV-53).
+        // list shows the tab will go, in the loose list or in a folder (RAV-53). A tile-grid folder
+        // keeps its slot as the grid's ghost slot instead of a list index.
+        var gridSlotOpen = dragState.dragTargetFolderId.length > 0 && dragState.gridSlotIndex >= 0
+            && dragState.gridSlotOwner === "folder:" + dragState.dragTargetFolderId
         if (!dragState.dwellReady && (dragState.dwellKind === "splitTab" || dragState.dwellKind === "pinnedStack")
-            && dragState.dragFolderInsertIndex >= 0) {
+            && (dragState.dragFolderInsertIndex >= 0 || gridSlotOpen)) {
             if (dragState.dragTargetFolderId.length === 0) {
                 dragState.dwellKind = "listSlot"
             } else {

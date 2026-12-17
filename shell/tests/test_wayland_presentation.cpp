@@ -4477,6 +4477,146 @@ void test_hover_overlay_and_qml_policy()
                                             QCoreApplication::processEvents();
                                         }
 
+                                        // RAV-53 re-check: the same early release in a tile-grid folder. The
+                                        // right quarter of the second tile opens the ghost slot after it; its
+                                        // middle starts a split dwell and the dimmed ghost stays. Letting go
+                                        // before the split arms lands the tab in the ghost slot, not before the
+                                        // hovered tile.
+                                        {
+                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+                                            qreal const gridPrevContentY = curTabList ? curTabList->property("contentY").toReal() : 0.0;
+                                            QString const gridGid = tabMgr->createGroup(QStringLiteral("Grid slot"));
+                                            std::vector<int> gridTabs;
+                                            for (int i = 0; i < 3; ++i)
+                                                gridTabs.push_back(tabMgr->createTabInGroup(gridGid, QStringLiteral("https://grid-slot-%1.example.com").arg(i), false));
+                                            int const looseGridTab = tabMgr->createTab(QStringLiteral("https://slot-in-grid.example.com"), false);
+                                            tabMgr->setGroupViewMode(gridGid, QStringLiteral("grid"));
+                                            tabMgr->setGroupExpanded(gridGid, true);
+                                            auto gridFor = [&]() -> QQuickItem* {
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTileGrid",
+                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, gridGid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            QQuickItem* gridItem = nullptr;
+                                            QElapsedTimer gridWait;
+                                            gridWait.start();
+                                            while (gridWait.elapsed() < 1500) {
+                                                if (curTabList) {
+                                                    QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                }
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                gridItem = gridFor();
+                                                if (gridItem && !gridItem->property("_morphing").toBool() && gridItem->property("count").toInt() == 3
+                                                    && std::abs(gridItem->height() - gridItem->property("targetHeight").toReal()) < 0.5)
+                                                    break;
+                                                QThread::msleep(10);
+                                            }
+                                            auto tileTab = [&](QQuickItem* g, int i) -> int {
+                                                QVariant v;
+                                                if (!g || !QMetaObject::invokeMethod(g, "tileInfoAt", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, i)))
+                                                    return -1;
+                                                QVariantMap const m = v.toMap();
+                                                return m.isEmpty() ? -1 : m.value(QStringLiteral("tabId")).toInt();
+                                            };
+                                            auto cellPoint = [&](int cell, qreal fx, qreal fy) -> QPointF {
+                                                QVariant cx, cy;
+                                                QMetaObject::invokeMethod(gridItem, "cellX", Q_RETURN_ARG(QVariant, cx), Q_ARG(QVariant, cell));
+                                                QMetaObject::invokeMethod(gridItem, "cellY", Q_RETURN_ARG(QVariant, cy), Q_ARG(QVariant, cell));
+                                                return gridItem->mapToGlobal(QPointF(
+                                                    cx.toReal() + gridItem->property("tileW").toReal() * fx,
+                                                    cy.toReal() + gridItem->property("tileH").toReal() * fy));
+                                            };
+                                            QQuickItem* looseRow = nullptr;
+                                            {
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, looseGridTab));
+                                                looseRow = qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            }
+                                            bool const gridReady = gridItem && dragModel && looseRow && looseGridTab >= 0
+                                                && tileTab(gridItem, 0) >= 0 && tileTab(gridItem, 1) >= 0 && tileTab(gridItem, 2) >= 0
+                                                && gridItem->property("cols").toInt() >= 2;
+                                            check(gridReady, "RAV-53: an open tile-grid folder holds three tiles, and a loose tab to drag");
+                                            if (gridReady) {
+                                                int const t1 = tileTab(gridItem, 1);
+                                                int const t2 = tileTab(gridItem, 2);
+                                                // The drag starts on the loose tab's own row, as a real one does.
+                                                QPointF const from = looseRow->mapToGlobal(QPointF(looseRow->width() * 0.5, looseRow->height() * 0.5));
+                                                QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, looseGridTab),
+                                                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, QStringLiteral("Slot in grid")), Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, from.x()), Q_ARG(QVariant, from.y()));
+                                                // The dragged row folds away when the drag starts and the rows below it
+                                                // move up: wait until the grid stands still before aiming at its tiles.
+                                                {
+                                                    QElapsedTimer still;
+                                                    still.start();
+                                                    QPointF last = gridItem->mapToGlobal(QPointF(0, 0));
+                                                    int stillFor = 0;
+                                                    while (still.elapsed() < 1500 && stillFor < 12) {
+                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                        QThread::msleep(10);
+                                                        QPointF const now = gridItem->mapToGlobal(QPointF(0, 0));
+                                                        stillFor = (now == last) ? stillFor + 1 : 0;
+                                                        last = now;
+                                                    }
+                                                }
+                                                // The ghost slot opens after the second tile, so that tile keeps its cell.
+                                                QPointF const overT1Right = cellPoint(1, 0.88, 0.5);
+                                                QPointF const overT1Middle = cellPoint(1, 0.5, 0.5);
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, overT1Right.x()), Q_ARG(QVariant, overT1Right.y()));
+                                                QCoreApplication::processEvents();
+                                                QString const owner = QStringLiteral("folder:") + gridGid;
+                                                bool const ghostOpen = dragModel->property("gridSlotOwner").toString() == owner
+                                                    && dragModel->property("gridSlotIndex").toInt() == 2;
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, overT1Middle.x()), Q_ARG(QVariant, overT1Middle.y()));
+                                                // No event loop here: the split's dwell timer must not arm before the release.
+                                                bool const gridWaiting = dragModel->property("dwellKind").toString() == QStringLiteral("splitTab")
+                                                    && !dragModel->property("dwellReady").toBool()
+                                                    && dragModel->property("gridSlotOwner").toString() == owner
+                                                    && dragModel->property("gridSlotIndex").toInt() == 2;
+                                                if (!ghostOpen || !gridWaiting)
+                                                    std::cerr << "  grid slot: owner " << dragModel->property("gridSlotOwner").toString().toStdString()
+                                                              << " slot " << dragModel->property("gridSlotIndex").toInt()
+                                                              << ", dwell " << dragModel->property("dwellKind").toString().toStdString()
+                                                              << " ready " << dragModel->property("dwellReady").toBool() << "\n";
+                                                check(ghostOpen && gridWaiting,
+                                                    "RAV-53: in a tile grid, a split dwell on the tile before the ghost slot keeps the ghost open");
+                                                QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                                    Q_ARG(QVariant, overT1Middle.x()), Q_ARG(QVariant, overT1Middle.y()));
+                                                QCoreApplication::processEvents();
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                QCoreApplication::processEvents();
+                                                QQuickItem* gridAfter = gridFor();
+                                                auto const* landed = tabMgr->tabById(looseGridTab);
+                                                bool const inGhost = landed && landed->groupId == gridGid && !tabMgr->activeTabIsSplit()
+                                                    && tileTab(gridAfter, 1) == t1 && tileTab(gridAfter, 2) == looseGridTab
+                                                    && tileTab(gridAfter, 3) == t2;
+                                                if (!inGhost)
+                                                    std::cerr << "  grid slot drop: tiles " << tileTab(gridAfter, 0) << " " << tileTab(gridAfter, 1)
+                                                              << " " << tileTab(gridAfter, 2) << " " << tileTab(gridAfter, 3)
+                                                              << " (dragged " << looseGridTab << ", hovered " << t1 << "), folder "
+                                                              << (landed ? landed->groupId.toStdString() : std::string("?")) << "\n";
+                                                check(inGhost, "RAV-53: letting go there before the split arms lands the tab in the grid's ghost slot, not before the hovered tile");
+                                            }
+                                            if (dragModel && dragModel->property("active").toBool())
+                                                QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+                                            tabMgr->closeGroup(gridGid);
+                                            tabMgr->closeTab(looseGridTab);
+                                            QCoreApplication::processEvents();
+                                            if (curTabList) {
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                curTabList->setProperty("contentY", gridPrevContentY);
+                                            }
+                                            QCoreApplication::processEvents();
+                                        }
+
                                         // RAV-53 review: a tab drag survives its row going into the reuse pool
                                         // (a long Space scrolled far mid-drag, as edge auto-scroll does). Real
                                         // mouse events, so the row's own grab carries the drag; the list then
