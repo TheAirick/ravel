@@ -1041,11 +1041,17 @@ Item {
             return
         }
 
-        // A stack or split dwell that hasn't armed yet drops into the loose slot it kept open, where
-        // the list shows the tab will go (RAV-53).
+        // A stack or split dwell that hasn't armed yet drops into the slot it kept open, where the
+        // list shows the tab will go, in the loose list or in a folder (RAV-53).
         if (!dragState.dwellReady && (dragState.dwellKind === "splitTab" || dragState.dwellKind === "pinnedStack")
-            && dragState.dragFolderInsertIndex >= 0 && dragState.dragTargetFolderId.length === 0) {
-            dragState.dwellKind = "listSlot"
+            && dragState.dragFolderInsertIndex >= 0) {
+            if (dragState.dragTargetFolderId.length === 0) {
+                dragState.dwellKind = "listSlot"
+            } else {
+                // The slot is in a folder: the folder drop lands on the slot's anchor.
+                dragState.dwellKind = "folder"
+                dragState.dwellTargetGroupId = dragState.dragTargetFolderId
+            }
             dragState.dwellReady = true
         }
 
