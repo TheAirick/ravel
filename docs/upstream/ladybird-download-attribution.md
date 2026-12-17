@@ -50,7 +50,9 @@ Either of these:
    embedders that don't use it. An `ECANCELED` error skips the download silently (the code already
    treats `ECANCELED` that way). It would be called from `handle_as_a_download` (hyperlink downloads,
    navigation downloads, buffered and service-worker bodies) and from `ViewImplementation::download_url`.
-   A patch along these lines is about 45 lines, all in LibWebView, and we can share it.
+   A patch along these lines is about 45 lines, all in LibWebView, and we can share it. (Our patch
+   leaves extension downloads, `ExtensionDownloads.cpp`, on the old function; they would need the
+   hook too.)
 2. **Built-in protection.** A page's first download goes through; more downloads from the same page
    without a click wait for one "This site wants to download multiple files" question, with the answer
    remembered per site.
