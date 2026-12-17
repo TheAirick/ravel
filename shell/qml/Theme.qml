@@ -114,6 +114,9 @@ QtObject {
     readonly property int settingsRowPadX: pick(12, 14, 16)
     readonly property int settingsRowPadY: pick(8, 10, 12)
     readonly property int settingsRowGap: 12
+    // RAV-62: child rows (Sidebar player's options under Mini Player) and the NEW tag after a title.
+    readonly property int settingsRowIndent: pick(16, 18, 20)
+    readonly property int settingsNewTagRadius: 4
     readonly property int settingsGroupGap: pick(16, 20, 24)
     readonly property int settingsGroupLabelGap: 6
     readonly property int settingsGroupLabelSize: 12
@@ -199,6 +202,28 @@ QtObject {
     readonly property int organizerMinCanvasWidth: 420
     readonly property int favicon: 16
     readonly property int radiusControl: pick(8, 10, 12)
+    // RAV-62: the sidebar media card. Its corners and the funnel's fillets both bind to this one token.
+    readonly property int radiusMediaCard: 12
+    readonly property real mediaFunnelStem: 4
+    readonly property real mediaFunnelNeck: 2.5        // the round tip's width
+    readonly property real mediaFunnelRestGap: 7       // tip above the dot's top edge at rest
+    readonly property real mediaFunnelTint: 0.28       // Space colour at the tip (hover); 0.20 at rest
+    readonly property real mediaFunnelTintRest: 0.20
+    readonly property real mediaFunnelRim: 0.40        // rim at the tip (hover); 0.30 at rest
+    readonly property real mediaFunnelRimRest: 0.30
+    readonly property int mediaFunnelLift: 6           // extra tray-to-strip gap while the front card is from another Space
+    readonly property real mediaDotTint: dark ? 0.75 : 0.80
+    readonly property int mediaDotLit: 8               // a pointed-at dot
+    readonly property int mediaChipH: 18
+    readonly property int mediaChipMaxW: 96
+    readonly property int mediaChipDot: 6
+    readonly property real mediaChipFill: 0.07
+    readonly property int mediaChipCompactBelow: 240   // cards narrower than this show the dot-only chip
+    readonly property int mediaRowH: 34
+    readonly property int mediaRowArt: 22
+    readonly property int mediaPeekH: 4
+    readonly property real mediaSleepDimOpacity: 0.55
+    readonly property color mediaCardFill: dark ? Qt.rgba(1, 1, 1, 0.095) : Qt.rgba(0, 0, 0, 0.065)
     readonly property int radiusRow: pick(7, 8, 9)
     readonly property int radiusButton: 7
     readonly property int radiusClose: 5

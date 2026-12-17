@@ -232,6 +232,24 @@ QtObject {
     readonly property int loadHandoff: ms(180)
     readonly property int peekGrow: ms(205)
     readonly property int peekGrowHeight: ms(210)
+
+    // RAV-62 sidebar media player: the funnel, the stack and the strip's media dot (design §6).
+    readonly property int mediaFunnelMouth: quick              // emilEaseOut grow, easeInOutCurve close
+    readonly property int mediaFunnelNeckDelay: rowFadeDelay
+    readonly property int mediaFunnelNeck: peekGrow            // drawerCurve
+    readonly property int mediaFunnelRetract: rowFold          // hideCurve
+    readonly property int mediaFunnelMouthClose: quick
+    readonly property int mediaFunnelMouthCloseDelay: ms(120)
+    // How long a pause must last before the funnel retracts. Not scaled, like the dwell timers;
+    // MediaController::kPauseHoldMs holds the same 300 ms for the dot, the chip and the funnel.
+    readonly property int mediaFunnelPauseHold: 300
+    readonly property int mediaFunnelReach: quick
+    readonly property int mediaFunnelGlide: tabHoverGlide
+    readonly property int mediaFunnelFade: fade(150)           // reduced motion: the funnel only fades
+    readonly property int mediaSwitch: ms(160)                 // emilEaseOut
+    readonly property int mediaSwitchFade: fade(160)            // the swap's fade legs: a plain cross-fade under Reduced
+    readonly property int mediaSleepDim: fade(240)
+    readonly property int mediaDotTint: fade(240)
     readonly property int peekHeightLag: ms(12)
     readonly property int peekVeil: ms(180)
     readonly property int peekShrink: ms(160)

@@ -11,6 +11,14 @@ Item {
     property var tabManager: null
     property var mediaController: null
     property string chromeErrorMessage: ""
+    // RAV-62: the strip's Space dots, so the player's funnel can land on one.
+    property Item spaceSwitcher: null
+    property real funnelLayoutKey: 0
+    readonly property string funnelWorkspaceId: miniMediaPlayer.funnelWorkspaceId
+    readonly property bool funnelVisible: miniMediaPlayer.funnelVisible
+    readonly property string mediaPointedWorkspaceId: miniMediaPlayer.pointedWorkspaceId
+    readonly property bool mediaLifted: miniMediaPlayer.lifted
+    readonly property Item miniPlayer: miniMediaPlayer
 
     readonly property bool showArchiveBanner: tabManager !== null && tabManager.lastArchivedCount > 0
     readonly property bool showTidyBanner: tabManager !== null && tabManager.hasTidyUndo
@@ -330,6 +338,8 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
             mediaController: trayRoot.mediaController
+            spaceSwitcher: trayRoot.spaceSwitcher
+            layoutKey: trayRoot.funnelLayoutKey + trayColumn.height + y
         }
 
         // 5. Ardia-style "Update ready — Restart" pill directly above BottomStrip (RAV-36)

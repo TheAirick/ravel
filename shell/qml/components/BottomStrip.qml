@@ -19,6 +19,11 @@ Item {
     property string spaceDropBlockedReason: ""
     property bool dragActive: false
     property bool organizerOpen: false
+    // RAV-62: the sidebar media player's marks on the Space dots (see SpaceSwitcher).
+    property var mediaPlayingWorkspaceIds: []
+    property string mediaLitWorkspaceId: ""
+    property string funnelWorkspaceId: ""
+    readonly property Item spaceSwitcherItem: spaceSwitcher
 
     signal toggleOrganizerRequested()
 
@@ -351,6 +356,9 @@ Item {
             dropBlockedReason: bottomStrip.spaceDropBlockedReason
             dragActive: bottomStrip.dragActive
             suppressTooltips: workspaceEditorPopup.visible || downloadsPopup.visible
+            mediaPlayingWorkspaceIds: bottomStrip.mediaPlayingWorkspaceIds
+            mediaLitWorkspaceId: bottomStrip.mediaLitWorkspaceId
+            funnelWorkspaceId: bottomStrip.funnelWorkspaceId
             onEditWorkspaceRequested: function(wsId, wsName, wsIcon, wsAccent, anchor) {
                 bottomStrip.openEditWorkspacePopover(wsId, wsName, wsIcon, wsAccent, anchor)
             }

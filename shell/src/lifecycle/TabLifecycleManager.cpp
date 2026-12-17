@@ -274,6 +274,11 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
             [this]() {
                 enforceExemptionsNow();
             }));
+        // RAV-62: any item's play state, not only the sidebar's front card.
+        m_managerConns.append(connect(m_mediaController, &MediaController::playingTabsChanged, this,
+            [this]() {
+                enforceExemptionsNow();
+            }));
         m_managerConns.append(connect(m_mediaController, &MediaController::keepAwakeChanged, this,
             [this]() {
                 enforceExemptionsNow();
@@ -678,7 +683,7 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
     if (exemptAudio) {
         if (tab.isAudible)
             return true;
-        if (m_mediaController && m_mediaController->isPlaying() && m_mediaController->mediaTabId() == tab.id)
+        if (m_mediaController && m_mediaController->isTabPlaying(tab.id))
             return true;
     }
 
@@ -1746,7 +1751,7 @@ QString TabLifecycleManager::keptAwakeReason(int tabId) const
         return QStringLiteral("playing");
     auto* cfg = effectiveConfig();
     bool const exemptAudio = cfg ? cfg->lifecycleExemptAudio() : true;
-    if (exemptAudio && (tab->isAudible || (m_mediaController && m_mediaController->isPlaying() && m_mediaController->mediaTabId() == tabId)))
+    if (exemptAudio && (tab->isAudible || (m_mediaController && m_mediaController->isTabPlaying(tabId))))
         return QStringLiteral("playing sound");
     quint32 const kept = keptAwakeBlockers(*tab);
     if (kept & DiscardBlocker::CapturingVideo)

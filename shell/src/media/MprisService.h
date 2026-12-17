@@ -8,6 +8,8 @@
 #include <QTimer>
 #include <QVariantMap>
 
+#include "media/MediaController.h"
+
 Q_MOC_INCLUDE("config/RavelConfig.h")
 Q_MOC_INCLUDE("media/MediaController.h")
 
@@ -60,8 +62,11 @@ public:
     bool canControl() const { return true; }
 
     // Invoked by D-Bus adaptors
-    // False while there is no media, or the media is private (MediaController::primaryIsPrivate).
+    // RAV-62: MPRIS shows MediaController::mprisTabId (the audible item across Spaces, never
+    // private media). False while there is none.
     bool exposesMedia() const;
+    // The tab media keys and D-Bus commands control (-1: none).
+    int controlledTabId() const;
 
     void handleRaise();
     void handlePlay();
@@ -91,6 +96,7 @@ private:
     void schedulePropertyBroadcast();
     void broadcastChangedProperties();
     QVariantMap collectPlayerProperties() const;
+    MediaController::ItemView view() const;
 
     QPointer<MediaController> m_media;
     QPointer<RavelConfig> m_configOverride;
@@ -102,6 +108,7 @@ private:
     QString m_serviceName;
     QTimer m_broadcastTimer;
     QVariantMap m_lastBroadcastProps;
+    int m_lastMprisTabId { -1 };
 };
 
 }

@@ -14,6 +14,10 @@ Item {
     objectName: "miniMediaPlayer"
 
     property var mediaController: null
+    // RAV-62: the strip's SpaceSwitcher (its dots are where the funnel lands) and a value that changes
+    // whenever the sidebar's layout moves the tray or the strip, so the funnel's tip is re-mapped.
+    property Item spaceSwitcher: null
+    property real layoutKey: 0
 
     readonly property bool hasController: mediaController !== null
     readonly property bool showing: hasController && mediaController.visibleInTray
@@ -32,6 +36,145 @@ Item {
     // A wake in progress or Tap to resume outranks the LIVE badge in the compact readout.
     readonly property bool resumeNotice: resumeState === "tap-to-resume" || resumeState === "waking"
     readonly property bool hasOpenOverlay: autoPipPopup.visible
+
+    // ---- RAV-62: several media across Spaces (design §4) ----
+    readonly property int itemCount: hasController ? mediaController.itemCount : 0
+    readonly property string frontWorkspaceId: hasController ? String(mediaController.frontWorkspaceId) : ""
+    readonly property bool frontFromOtherSpace: hasController && mediaController.frontFromOtherSpace
+    readonly property bool frontIsEssential: hasController && mediaController.frontIsEssential
+    // Playing, held through a pause shorter than Motion.mediaFunnelPauseHold (the controller's hold).
+    readonly property bool frontPlayingHeld: hasController && mediaController.frontPlayingHeld
+    readonly property string frontSpaceName: hasController ? String(mediaController.frontSpaceName) : ""
+    readonly property color frontSpaceAccent: hasController ? mediaController.frontSpaceAccent : Theme.workspaceAccent
+    readonly property bool frontAsleep: resumeState === "asleep"
+    readonly property bool frontHasSpace: frontFromOtherSpace && !frontIsEssential && frontWorkspaceId.length > 0
+    // The tray sits Theme.mediaFunnelLift higher while the front card is from another Space, playing
+    // or not, so pausing never moves the tab list above.
+    readonly property bool lifted: showing && frontHasSpace
+    // The front card's Space, for the strip: its dot is where the funnel lands.
+    readonly property string funnelWorkspaceId: frontHasSpace ? frontWorkspaceId : ""
+    readonly property bool funnelDotOnScreen: spaceSwitcher !== null && spaceSwitcher.funnelDotOnScreen
+        && spaceSwitcher.funnelWorkspaceId === funnelWorkspaceId
+    // §4.1: only the front card, only media from another Space, only while it plays, only with its dot
+    // in view.
+    readonly property bool funnelVisible: showing && frontHasSpace && frontPlayingHeld && funnelDotOnScreen
+    // §4.2: paused or asleep media from another Space (or a dot scrolled out of view) carries the chip.
+    readonly property bool frontChipShown: showing && frontHasSpace && !funnelVisible && !expanded
+    readonly property bool chipCompact: itemCount >= 3 || card.width < Theme.mediaChipCompactBelow
+    readonly property bool showCount: itemCount >= 3
+    readonly property int upperCount: Math.max(0, Math.min(3, itemCount - 1))
+    readonly property int moreCount: Math.max(0, itemCount - 1 - 3)
+    readonly property int peekEdges: Math.max(0, Math.min(2, itemCount - 1))
+
+    // Pointing: an upper card lights its Space's dot; the front card (hovered while it funnels)
+    // reaches its tip into the dot. Only one dot is lit at a time. After a swap nothing lights until
+    // the pointer moves, so the card now under it doesn't flash its dot.
+    property string pointedUpperWorkspaceId: ""
+    property bool suppressLit: false
+    property point suppressLitAt: Qt.point(0, 0)
+    readonly property bool frontReaching: funnelVisible && frontHover.hovered && pointedUpperWorkspaceId.length === 0
+        && !suppressLit
+    readonly property string pointedWorkspaceId: suppressLit
+        ? ""
+        : (pointedUpperWorkspaceId.length > 0 ? pointedUpperWorkspaceId : (frontReaching ? frontWorkspaceId : ""))
+
+    // Funnel progress (§6.1): mouth first then neck on the way out, neck first then mouth on the way
+    // back; each animates from where it is, so a reversal mid-way never restarts.
+    property real funnelMouth: 0.0
+    property real funnelNeck: 0.0
+    property real funnelReach: 0.0
+    property real funnelExtOpacity: 1.0
+    property bool funnelGliding: false
+    property real funnelTipX: card.width / 2
+    property real funnelDotY: card.height + 24
+    readonly property real funnelRestTipY: funnelDotY - (spaceSwitcher ? spaceSwitcher.funnelDotHalf : 3) - Theme.mediaFunnelRestGap
+    readonly property real funnelTipY: funnelRestTipY + (funnelDotY - funnelRestTipY) * funnelReach
+    readonly property real funnelMouthX: funnelTipX
+    readonly property point funnelDotInCard: {
+        void playerRoot.layoutKey
+        void playerRoot.height
+        void playerRoot.width
+        void card.y
+        void card.height
+        if (!spaceSwitcher || !funnelDotOnScreen)
+            return Qt.point(NaN, NaN)
+        return spaceSwitcher.mapToItem(card, spaceSwitcher.funnelDotX, spaceSwitcher.funnelDotY)
+    }
+    onFunnelDotInCardChanged: {
+        if (isFinite(funnelDotInCard.x) && isFinite(funnelDotInCard.y)) {
+            funnelTipX = funnelDotInCard.x
+            funnelDotY = funnelDotInCard.y
+        }
+    }
+    onFunnelVisibleChanged: runFunnel()
+    Component.onCompleted: runFunnel()
+    onFrontReachingChanged: {
+        reachAnim.stop()
+        reachAnim.to = frontReaching ? 1.0 : 0.0
+        reachAnim.duration = frontReaching ? Motion.mediaFunnelReach : Motion.hoverOut
+        reachAnim.easing.bezierCurve = frontReaching ? Motion.emilEaseOut : Motion.leaveCurve
+        if (Motion.scale <= 0.0)
+            funnelReach = reachAnim.to
+        else
+            reachAnim.start()
+    }
+
+    function runFunnel() {
+        growAnim.stop()
+        retractAnim.stop()
+        fadeFunnelAnim.stop()
+        var show = playerRoot.funnelVisible
+        if (Motion.mode === "off") {
+            funnelMouth = show ? 1.0 : 0.0
+            funnelNeck = show ? 1.0 : 0.0
+            funnelExtOpacity = 1.0
+            return
+        }
+        if (Motion.reducedMotion) {
+            // Reduced: the funnel appears and leaves at full length with a fade, never grows.
+            if (show) {
+                if (funnelNeck < 1.0 || funnelMouth < 1.0)
+                    funnelExtOpacity = 0.0
+                funnelMouth = 1.0
+                funnelNeck = 1.0
+            }
+            fadeFunnelAnim.to = show ? 1.0 : 0.0
+            fadeFunnelAnim.start()
+            return
+        }
+        funnelExtOpacity = 1.0
+        if (show)
+            growAnim.start()
+        else
+            retractAnim.start()
+    }
+
+    // Swap (§4.4): the clicked upper card and the front card trade contents with a cross-fade and a
+    // 5 px slide past each other; the funnel glides to the new dot, grows or retracts.
+    property real swapFade: 0.0
+    property real swapShift: 0.0
+    property int swapTabId: -1
+    property int swapOldFrontTabId: -1
+
+    function bringToFront(tabId) {
+        if (!mediaController || tabId < 0)
+            return
+        suppressLit = true
+        suppressLitAt = cardHover.point.position
+        pointedUpperWorkspaceId = ""
+        swapTabId = tabId
+        swapOldFrontTabId = mediaController.mediaTabId
+        if (Motion.mode === "off") {
+            mediaController.bringForward(tabId)
+            return
+        }
+        swapAnim.restart()
+    }
+
+    function dismissTab(tabId) {
+        if (mediaController && tabId >= 0)
+            mediaController.dismissItem(tabId)
+    }
 
     readonly property int compactHeight: 40
     readonly property int expandedHeight: 124
@@ -57,8 +200,149 @@ Item {
         ? 0
         : (expanded ? expandedHeight : compactHeight)
 
+    // Above the front card: peek edges at rest, the fanned upper cards on hover.
+    property real fanProgress: 0.0
+    readonly property real upperRowsHeight: upperCount * (Theme.mediaRowH + 4) + (moreCount > 0 ? 18 : 0)
+    readonly property real peekHeight: peekEdges * Theme.mediaPeekH
+    readonly property real stackHeight: showing
+        ? Math.max(peekHeight * (1 - fanProgress), upperRowsHeight * fanProgress)
+        : 0
+
     visible: showing
-    implicitHeight: showing ? card.height : 0
+    implicitHeight: showing ? card.height + stackHeight : 0
+
+    Binding {
+        target: playerRoot.mediaController
+        property: "orderFrozen"
+        value: playerRoot.expanded && playerRoot.showing
+        when: playerRoot.hasController
+        restoreMode: Binding.RestoreNone
+    }
+
+    onExpandedChanged: {
+        fanAnim.stop()
+        fanAnim.to = expanded ? 1.0 : 0.0
+        fanAnim.duration = expanded ? Motion.listMove : Motion.rowFold
+        fanAnim.easing.bezierCurve = expanded ? Motion.snappyCurve : Motion.easeInOutCurve
+        if (Motion.scale <= 0.0)
+            fanProgress = fanAnim.to
+        else
+            fanAnim.start()
+        if (!expanded)
+            pointedUpperWorkspaceId = ""
+    }
+
+    NumberAnimation {
+        id: fanAnim
+        target: playerRoot
+        property: "fanProgress"
+        easing.type: Easing.BezierSpline
+    }
+
+    NumberAnimation {
+        id: reachAnim
+        target: playerRoot
+        property: "funnelReach"
+        easing.type: Easing.BezierSpline
+    }
+
+    // Grow: mouth (140, emilEaseOut) from 0; after 50 ms the neck (205, drawerCurve). Done at 255 ms.
+    ParallelAnimation {
+        id: growAnim
+        NumberAnimation {
+            target: playerRoot; property: "funnelMouth"; to: 1.0
+            duration: Motion.mediaFunnelMouth
+            easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
+        }
+        SequentialAnimation {
+            PauseAnimation { duration: playerRoot.funnelNeck > 0.0 ? 0 : Motion.mediaFunnelNeckDelay }
+            NumberAnimation {
+                target: playerRoot; property: "funnelNeck"; to: 1.0
+                duration: Motion.mediaFunnelNeck
+                easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.drawerCurve
+            }
+        }
+    }
+
+    // Retract (after the 300 ms hold): neck and tint (200, hideCurve); the mouth from 120 ms (140).
+    ParallelAnimation {
+        id: retractAnim
+        NumberAnimation {
+            target: playerRoot; property: "funnelNeck"; to: 0.0
+            duration: Motion.mediaFunnelRetract
+            easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.hideCurve
+        }
+        SequentialAnimation {
+            PauseAnimation { duration: Motion.mediaFunnelMouthCloseDelay }
+            NumberAnimation {
+                target: playerRoot; property: "funnelMouth"; to: 0.0
+                duration: Motion.mediaFunnelMouthClose
+                easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeInOutCurve
+            }
+        }
+    }
+
+    SequentialAnimation {
+        id: fadeFunnelAnim
+        property real to: 1.0
+        NumberAnimation {
+            target: playerRoot; property: "funnelExtOpacity"; to: fadeFunnelAnim.to
+            duration: Motion.mediaFunnelFade
+        }
+        ScriptAction {
+            script: {
+                if (!playerRoot.funnelVisible) {
+                    playerRoot.funnelMouth = 0.0
+                    playerRoot.funnelNeck = 0.0
+                    playerRoot.funnelExtOpacity = 1.0
+                }
+            }
+        }
+    }
+
+    SequentialAnimation {
+        id: swapAnim
+        ScriptAction { script: playerRoot.funnelGliding = true }
+        ParallelAnimation {
+            NumberAnimation {
+                target: playerRoot; property: "swapFade"; from: 0.0; to: 1.0
+                duration: Math.round(Motion.mediaSwitchFade / 2)
+                easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
+            }
+            NumberAnimation {
+                target: playerRoot; property: "swapShift"; from: 0.0; to: Motion.reducedMotion ? 0 : -5
+                duration: Math.round(Motion.mediaSwitch / 2)
+                easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+        ScriptAction {
+            script: {
+                if (playerRoot.mediaController)
+                    playerRoot.mediaController.bringForward(playerRoot.swapTabId)
+                playerRoot.swapShift = Motion.reducedMotion ? 0 : 5
+            }
+        }
+        ParallelAnimation {
+            NumberAnimation {
+                target: playerRoot; property: "swapFade"; to: 0.0
+                duration: Math.round(Motion.mediaSwitchFade / 2)
+                easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
+            }
+            NumberAnimation {
+                target: playerRoot; property: "swapShift"; to: 0.0
+                duration: Math.round(Motion.mediaSwitch / 2)
+                easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+        PauseAnimation { duration: Motion.mediaFunnelGlide }
+        ScriptAction {
+            script: {
+                playerRoot.funnelGliding = false
+                playerRoot.swapTabId = -1
+                playerRoot.swapOldFrontTabId = -1
+            }
+        }
+    }
 
     function formatTime(sec) {
         if (!isFinite(sec) || sec < 0)
@@ -123,6 +407,13 @@ Item {
 
     HoverHandler {
         id: cardHover
+        onPointChanged: {
+            if (!playerRoot.suppressLit)
+                return
+            var p = cardHover.point.position
+            if (Math.abs(p.x - playerRoot.suppressLitAt.x) + Math.abs(p.y - playerRoot.suppressLitAt.y) > 2)
+                playerRoot.suppressLit = false
+        }
         onHoveredChanged: {
             if (hovered) {
                 collapseDelayTimer.stop()
@@ -133,17 +424,164 @@ Item {
         }
     }
 
+    // Peek edges: up to two 4 px card edges above the front card while two or more media wait.
+    Repeater {
+        model: playerRoot.peekEdges
+        delegate: Rectangle {
+            required property int index
+            objectName: "miniPlayerPeekEdge_" + index
+            readonly property real inset: 8 * (index + 1)
+            x: inset
+            width: Math.max(0, card.width - 2 * inset)
+            height: Theme.mediaPeekH
+            y: card.y - Theme.mediaPeekH * (index + 1)
+            opacity: 1 - playerRoot.fanProgress
+            visible: playerRoot.showing && opacity > 0.01
+            topLeftRadius: Theme.radiusMediaCard - 4 * (index + 1)
+            topRightRadius: Theme.radiusMediaCard - 4 * (index + 1)
+            color: Theme.withA(Theme.mediaCardFill, Theme.mediaCardFill.a * (index === 0 ? 0.8 : 0.55))
+            border.width: Theme.borderWidth
+            border.color: Theme.withA(Theme.stroke, Theme.stroke.a * (index === 0 ? 0.8 : 0.55))
+        }
+    }
+
+    // The fanned upper cards (§4.4): at most three, nearest the front card at the bottom, then
+    // "N more". They rise from behind the front card on hover.
+    Item {
+        id: upperStack
+        objectName: "miniPlayerUpperStack"
+        x: 0
+        width: card.width
+        y: card.y - height
+        height: playerRoot.upperRowsHeight * playerRoot.fanProgress
+        clip: true
+        visible: playerRoot.showing && playerRoot.fanProgress > 0.001 && playerRoot.upperCount > 0
+        opacity: Motion.reducedMotion ? playerRoot.fanProgress : 1.0
+
+        Text {
+            objectName: "miniPlayerMoreCount"
+            visible: playerRoot.moreCount > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: parent.height - playerRoot.upperRowsHeight
+            height: 18
+            verticalAlignment: Text.AlignVCenter
+            text: qsTr("%n more", "", playerRoot.moreCount)
+            color: Theme.textTertiary
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+            font.weight: Theme.fontWeightMedium
+            font.hintingPreference: Font.PreferNoHinting
+        }
+
+        Repeater {
+            id: upperRepeater
+            model: playerRoot.hasController ? playerRoot.mediaController.visibleItems : null
+            delegate: MediaStackCard {
+                id: upperCard
+                required property int index
+                required property var model
+                readonly property string workspaceId: String(model.workspaceId)
+
+                readonly property bool shown: index >= 1 && index <= 3
+                readonly property int slot: index - 1     // 0 = nearest the front card
+                visible: shown
+                width: upperStack.width
+                y: upperStack.height - (slot + 1) * (Theme.mediaRowH + 4)
+                   + (1 - playerRoot.fanProgress) * (slot + 1) * Theme.mediaRowH * 0.25
+                opacity: (tabId === playerRoot.swapTabId || tabId === playerRoot.swapOldFrontTabId)
+                    ? 1 - playerRoot.swapFade
+                    : 1.0
+                transform: Translate {
+                    y: (upperCard.tabId === playerRoot.swapTabId || upperCard.tabId === playerRoot.swapOldFrontTabId)
+                        ? -playerRoot.swapShift : 0
+                }
+
+                tabId: model.tabId
+                title: String(model.title)
+                artworkUrl: String(model.artworkUrl)
+                faviconSource: String(model.faviconSource)
+                playing: Boolean(model.playingHeld)
+                spaceName: String(model.spaceName)
+                spaceAccent: model.spaceAccent
+                isEssential: Boolean(model.isEssential)
+                compactChip: upperStack.width < Theme.mediaChipCompactBelow
+
+                onPointedChanged: {
+                    if (pointed && shown)
+                        playerRoot.pointedUpperWorkspaceId = isEssential ? "" : workspaceId
+                    else if (!pointed && playerRoot.pointedUpperWorkspaceId === (isEssential ? "" : workspaceId))
+                        playerRoot.pointedUpperWorkspaceId = ""
+                }
+                onActivated: function(id) { playerRoot.bringToFront(id) }
+                onDismissed: function(id) { playerRoot.dismissTab(id) }
+            }
+        }
+    }
+
+    // The card's glass: a rounded rectangle whose bottom edge funnels into the Space's dot (§4.1).
+    MediaFunnelShape {
+        id: funnelShape
+        objectName: "miniPlayerFunnelShape"
+        x: card.x
+        y: card.y
+        width: card.width
+        height: card.height
+        visible: playerRoot.showing
+        radius: Theme.radiusMediaCard
+        mouth: playerRoot.funnelMouth
+        neck: playerRoot.funnelNeck
+        reach: playerRoot.funnelReach
+        extensionOpacity: playerRoot.funnelExtOpacity
+        tipX: playerRoot.funnelTipX
+        tipY: playerRoot.funnelTipY
+        mouthX: playerRoot.funnelMouthX
+        accent: playerRoot.frontSpaceAccent
+        fillColor: Theme.mediaCardFill
+        strokeColor: playerRoot.expanded ? Theme.strokeHover : Theme.stroke
+
+        Behavior on strokeColor {
+            enabled: Motion.scale > 0.0
+            ColorAnimation {
+                duration: Motion.fast
+            }
+        }
+
+        Behavior on tipX {
+            enabled: playerRoot.funnelGliding && Motion.scale > 0.0
+            NumberAnimation {
+                duration: Motion.mediaFunnelGlide
+                easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+        Behavior on mouthX {
+            enabled: playerRoot.funnelGliding && Motion.scale > 0.0
+            SequentialAnimation {
+                PauseAnimation { duration: Motion.staggerStep }
+                NumberAnimation {
+                    duration: Motion.mediaFunnelGlide
+                    easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+        }
+    }
+
     Rectangle {
         id: card
         objectName: "miniMediaPlayerCard"
         anchors.left: parent.left
         anchors.right: parent.right
+        y: playerRoot.stackHeight
         height: playerRoot.targetCardHeight
-        radius: 12
+        radius: Theme.radiusMediaCard
         clip: true
-        color: Theme.dark ? Qt.rgba(1, 1, 1, 0.095) : Qt.rgba(0, 0, 0, 0.065)
-        border.width: Theme.borderWidth
-        border.color: playerRoot.expanded ? Theme.strokeHover : Theme.stroke
+        // The glass and the rim are drawn by funnelShape underneath.
+        color: "transparent"
+        border.width: 0
+        readonly property color rimColor: playerRoot.expanded ? Theme.strokeHover : Theme.stroke
+
+        HoverHandler {
+            id: frontHover
+        }
 
         Behavior on height {
             enabled: Motion.scale > 0.0
@@ -154,24 +592,19 @@ Item {
             }
         }
 
-        Behavior on border.color {
-            enabled: Motion.scale > 0.0
-            ColorAnimation {
-                duration: Motion.fast
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
 
         // ---- Row 1: Header (40 px compact / 42 px expanded) ----
         // Compact: 28x28 video thumbnail + single-line bold FadeText title + right-aligned tabular remaining time.
         // Expanded: 28x28 video thumbnail + 2-line title & channel + top-right dismiss x.
         Item {
             id: headerRow
+            opacity: 1 - playerRoot.swapFade
             objectName: "miniPlayerHeaderRow"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
+            // The swap's 5 px slide; the rows below are anchored to this one and move with it.
+            anchors.topMargin: playerRoot.swapShift
             height: playerRoot.expanded ? 42 : playerRoot.compactHeight
 
             RowLayout {
@@ -203,6 +636,12 @@ Item {
                             color: Theme.fillMuted
                             border.width: 1
                             border.color: Theme.inkA(0.10)
+                            // RAV-62 §4.5: sleeping media is dimmed (no marker; the time stays).
+                            opacity: playerRoot.frontAsleep ? Theme.mediaSleepDimOpacity : 1.0
+                            Behavior on opacity {
+                                enabled: Motion.fadesAllowed
+                                NumberAnimation { duration: Motion.mediaSleepDim }
+                            }
 
                             Image {
                                 id: primaryArtwork
@@ -266,10 +705,46 @@ Item {
                                 width: parent.width
                                 height: 16
                                 text: playerRoot.hasController ? playerRoot.mediaController.title : ""
-                                color: Theme.textActive
+                                color: playerRoot.frontAsleep ? Theme.textSecondary : Theme.textActive
                                 fontPixelSize: 12
                                 fontWeight: Theme.fontWeightSemiBold
                                 fadeWidth: 20
+                            }
+
+                            // RAV-62: "● Test · Artist" while the front card is from another Space.
+                            Item {
+                                id: spaceLine
+                                objectName: "miniPlayerSpaceLine"
+                                width: parent.width
+                                height: visible ? 14 : 0
+                                visible: playerRoot.expanded && playerRoot.frontHasSpace
+                                    && playerRoot.resumeState !== "tap-to-resume"
+
+                                Rectangle {
+                                    id: spaceLineDot
+                                    width: Theme.mediaChipDot
+                                    height: Theme.mediaChipDot
+                                    radius: width / 2
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: playerRoot.frontSpaceAccent
+                                }
+
+                                FadeText {
+                                    objectName: "miniPlayerSpaceLineText"
+                                    anchors.left: spaceLineDot.right
+                                    anchors.leftMargin: 4
+                                    anchors.right: parent.right
+                                    height: parent.height
+                                    text: playerRoot.frontSpaceName
+                                    color: Theme.textSecondary
+                                    fontPixelSize: 11
+                                    fontWeight: Theme.fontWeightSemiBold
+                                    secondaryText: (playerRoot.hasController && String(playerRoot.mediaController.artist).length > 0)
+                                        ? "  \u00B7  " + playerRoot.mediaController.artist
+                                        : ""
+                                    secondaryColor: Theme.textSecondary
+                                    fadeWidth: 18
+                                }
                             }
 
                             FadeText {
@@ -277,7 +752,7 @@ Item {
                                 objectName: "miniPlayerArtist"
                                 width: parent.width
                                 height: visible ? 14 : 0
-                                visible: playerRoot.expanded
+                                visible: playerRoot.expanded && !spaceLine.visible
                                 text: playerRoot.resumeState === "tap-to-resume"
                                     ? qsTr("Tap to resume")
                                     : (playerRoot.hasController ? playerRoot.mediaController.artist : "")
@@ -298,6 +773,58 @@ Item {
                             if (playerRoot.mediaController)
                                 playerRoot.mediaController.focusMediaTab()
                         }
+                    }
+                }
+
+                // RAV-62 §4.2: paused or asleep media from another Space shows where it lives (no
+                // funnel then); compact (the dot alone) when the count shows or the card is narrow.
+                MediaSpaceChip {
+                    id: frontChip
+                    objectName: "miniPlayerFrontChip"
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: implicitWidth
+                    visible: opacity > 0.01
+                    spaceName: playerRoot.frontSpaceName
+                    accent: playerRoot.frontSpaceAccent
+                    compact: playerRoot.chipCompact
+                    readonly property bool wanted: playerRoot.frontChipShown
+                    opacity: wanted ? 1.0 : 0.0
+                    Behavior on opacity {
+                        enabled: Motion.fadesAllowed
+                        SequentialAnimation {
+                            // On pause the chip comes back once the funnel has retracted (260 ms).
+                            PauseAnimation {
+                                duration: (frontChip.wanted && !Motion.reducedMotion)
+                                    ? Motion.mediaFunnelMouthCloseDelay + Motion.mediaFunnelMouthClose : 0
+                            }
+                            NumberAnimation {
+                                duration: frontChip.wanted ? Motion.rowFadeIn : Motion.rowFadeOut
+                            }
+                        }
+                    }
+                }
+
+                // With three or more media, the stack's count.
+                Rectangle {
+                    id: countBadge
+                    objectName: "miniPlayerCount"
+                    visible: playerRoot.showCount && !playerRoot.expanded
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Math.max(Theme.mediaChipH, countText.implicitWidth + 10)
+                    Layout.preferredHeight: Theme.mediaChipH
+                    radius: Theme.mediaChipH / 2
+                    color: Theme.inkA(Theme.mediaChipFill)
+
+                    Text {
+                        id: countText
+                        anchors.centerIn: parent
+                        text: String(playerRoot.itemCount)
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Theme.fontWeightSemiBold
+                        font.features: ({ "tnum": 1 })
+                        font.hintingPreference: Font.PreferNoHinting
                     }
                 }
 
@@ -406,7 +933,8 @@ Item {
             anchors.leftMargin: 8
             anchors.rightMargin: 8
             height: 20
-            opacity: playerRoot.expanded ? 1.0 : 0.0
+            opacity: (playerRoot.expanded ? 1.0 : 0.0) * (1 - playerRoot.swapFade)
+            visible: opacity > 0.001
 
             Behavior on opacity {
                 enabled: Motion.scale > 0.0
@@ -581,7 +1109,8 @@ Item {
             anchors.leftMargin: 8
             anchors.rightMargin: 8
             height: 32
-            opacity: playerRoot.expanded ? 1.0 : 0.0
+            opacity: (playerRoot.expanded ? 1.0 : 0.0) * (1 - playerRoot.swapFade)
+            visible: opacity > 0.001
 
             Behavior on opacity {
                 enabled: Motion.scale > 0.0
@@ -831,7 +1360,8 @@ Item {
             anchors.leftMargin: 10
             anchors.rightMargin: 10
             height: 24
-            opacity: playerRoot.expanded ? 1.0 : 0.0
+            opacity: (playerRoot.expanded ? 1.0 : 0.0) * (1 - playerRoot.swapFade)
+            visible: opacity > 0.001
 
             Behavior on opacity {
                 enabled: Motion.scale > 0.0

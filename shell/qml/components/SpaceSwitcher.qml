@@ -14,8 +14,38 @@ Item {
     property string dropBlockedReason: ""
     property bool dragActive: false
     property bool suppressTooltips: false
+    // RAV-62 §4.3: Spaces where media plays (their dots wear the Space's colour), the one dot a
+    // media card points at (8 px, full colour, soft glow) and the dot the front card funnels to.
+    property var mediaPlayingWorkspaceIds: []
+    property string mediaLitWorkspaceId: ""
+    property string funnelWorkspaceId: ""
 
     readonly property int count: workspacesModel.count
+
+    // The funnel's dot, live: bound to the dot's own geometry and the strip's scroll, so the tip
+    // follows the dot while the pager or the active pill moves. In this item's coordinates.
+    readonly property Item funnelDotItem: {
+        void spaceRepeater.count
+        return dotItemFor(funnelWorkspaceId)
+    }
+    readonly property real funnelDotX: funnelDotItem
+        ? rowLayout.x + funnelDotItem.x + funnelDotItem.width * 0.5 - scrollHost.contentX
+        : NaN
+    readonly property real funnelDotY: funnelDotItem
+        ? rowLayout.y + funnelDotItem.y + funnelDotItem.height * 0.5 - scrollHost.contentY
+        : NaN
+    // Half the dot's resting height: the funnel stops Theme.mediaFunnelRestGap above its top edge.
+    readonly property real funnelDotHalf: 3
+    readonly property bool funnelDotOnScreen: funnelDotItem !== null && funnelDotItem.visible
+        && funnelDotX >= 0 && funnelDotX <= width
+
+    function dotCenterX(workspaceId) {
+        var item = dotItemFor(workspaceId)
+        if (!item)
+            return NaN
+        var cx = rowLayout.x + item.x + item.width * 0.5 - scrollHost.contentX
+        return (cx < 0 || cx > width) ? NaN : cx
+    }
     readonly property bool dragTargeting: dropTargetWorkspaceId.length > 0
 
     signal editWorkspaceRequested(string workspaceId, string name, string icon, color accent, Item anchorItem)
@@ -142,6 +172,25 @@ Item {
                     readonly property bool showAttention: RavelConfig.automationEnabled && !isActive && needsAttention
                     readonly property bool showBusyOnly: RavelConfig.automationEnabled && !isActive && agentBusy && !needsAttention
                     readonly property color agentColor: showAttention ? Theme.agentAttention : Theme.agentTint(accent)
+                    // RAV-62 §4.3: never on the current Space (its pill has the colour), a Sandboxed Space
+                    // (that would tell anyone watching that something plays there) or the Automation Space.
+                    readonly property bool mediaEligible: !isActive && !isSandboxed && !isAutomation
+                    readonly property bool mediaPlaying: mediaEligible
+                        && switcher.mediaPlayingWorkspaceIds !== undefined && switcher.mediaPlayingWorkspaceIds !== null
+                        && Array.prototype.indexOf.call(switcher.mediaPlayingWorkspaceIds, workspaceId) >= 0
+                    readonly property bool mediaLit: mediaEligible && switcher.mediaLitWorkspaceId.length > 0
+                        && switcher.mediaLitWorkspaceId === workspaceId
+                    readonly property bool mediaColoured: mediaPlaying || mediaLit
+                    property bool mediaFadeArmed: false
+                    onMediaColouredChanged: {
+                        mediaFadeArmed = true
+                        mediaFadeDisarm.restart()
+                    }
+                    Timer {
+                        id: mediaFadeDisarm
+                        interval: Math.max(1, Motion.mediaDotTint + 40)
+                        onTriggered: spaceBtn.mediaFadeArmed = false
+                    }
                     readonly property string tooltipText: {
                         var base = spaceBtn.name
                         if (base.length === 0)
@@ -189,7 +238,7 @@ Item {
                         visible: spaceBtn.hasIcon
                         anchors.fill: parent
                         radius: 6
-                        color: spaceBtn.localDropState === "accept"
+                        color: (spaceBtn.localDropState === "accept" || (spaceBtn.mediaLit && spaceBtn.localDropState === ""))
                             ? Theme.withA(spaceBtn.accent, 0.18)
                             : (spaceBtn.localDropState === "confirm"
                                 ? Theme.settingsWarningFill
@@ -210,14 +259,19 @@ Item {
                         anchors.centerIn: parent
                         text: spaceBtn.icon
                         textFormat: Text.PlainText
-                        color: Theme.textPrimary
+                        // RAV-62: an icon Space takes the media colour as the icon's tint.
+                        color: (spaceBtn.mediaPlaying && !spaceBtn.mediaLit && spaceBtn.localDropState === "" && !spaceBtn.showAgentIndicator)
+                            ? spaceBtn.accent
+                            : Theme.textPrimary
                         opacity: spaceBtn.localDropState === "blocked"
                             ? 0.35
                             : (spaceBtn.isActive
                                 ? 1.0
-                                : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm")
+                                : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm" || spaceBtn.mediaLit)
                                     ? 1.0
-                                    : (switcher.dragActive ? 0.70 : (spaceMouse.containsMouse ? 0.75 : 0.45))))
+                                    : ((spaceBtn.mediaPlaying && !spaceBtn.showAgentIndicator)
+                                        ? Theme.mediaDotTint
+                                        : (switcher.dragActive ? 0.70 : (spaceMouse.containsMouse ? 0.75 : 0.45)))))
                         font.family: Theme.fontFamily
                         font.pixelSize: 14
                         font.hintingPreference: Font.PreferNoHinting
@@ -318,15 +372,35 @@ Item {
                         }
                     }
 
+                    // RAV-62: the soft glow around a dot a media card points at.
+                    Rectangle {
+                        objectName: "spaceMediaGlow_" + spaceBtn.index
+                        visible: !spaceBtn.hasIcon && opacity > 0.01
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        radius: 8
+                        color: Theme.withA(spaceBtn.accent, 0.28)
+                        opacity: (spaceBtn.mediaLit && spaceBtn.localDropState === "" && !spaceBtn.showAgentIndicator) ? 1.0 : 0.0
+                        Behavior on opacity {
+                            enabled: Motion.fadesAllowed
+                            NumberAnimation { duration: Motion.fade(140) }
+                        }
+                    }
+
                     // Dot-space indicator: 6px dot -> 16x6 pill in workspaceAccent (§4.3 & RAV-47 §3.3)
                     Rectangle {
                         id: spaceDotIndicator
+                        objectName: "spaceDot_" + spaceBtn.index
                         visible: !spaceBtn.hasIcon
                         anchors.centerIn: parent
+                        readonly property bool litSize: spaceBtn.mediaLit && spaceBtn.localDropState === "" && !spaceBtn.showAgentIndicator
                         width: spaceBtn.isActive
                             ? 16
-                            : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 10 : 6)
-                        height: (spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 10 : 6
+                            : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 10
+                                : (litSize ? Theme.mediaDotLit : 6))
+                        height: (spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 10
+                            : (!spaceBtn.isActive && litSize ? Theme.mediaDotLit : 6)
                         radius: height * 0.5
                         color: spaceBtn.isActive
                             ? spaceBtn.accent
@@ -336,9 +410,13 @@ Item {
                                     ? Theme.inkA(0.25)
                                     : (spaceBtn.showAgentIndicator
                                         ? spaceBtn.agentColor
-                                        : (switcher.dragActive
-                                            ? Theme.inkA(0.55)
-                                            : (spaceMouse.containsMouse ? Theme.inkA(0.60) : Theme.inkA(0.35))))))
+                                        : (spaceBtn.mediaLit
+                                            ? spaceBtn.accent
+                                            : (spaceBtn.mediaPlaying
+                                                ? Theme.withA(spaceBtn.accent, Theme.mediaDotTint)
+                                                : (switcher.dragActive
+                                                    ? Theme.inkA(0.55)
+                                                    : (spaceMouse.containsMouse ? Theme.inkA(0.60) : Theme.inkA(0.35))))))))
 
                         SequentialAnimation {
                             id: absorbPulseAnim
@@ -371,9 +449,9 @@ Item {
                         }
 
                         Behavior on color {
-                            enabled: Motion.scale > 0.0
+                            enabled: Motion.scale > 0.0 || (spaceBtn.mediaFadeArmed && Motion.fadesAllowed)
                             ColorAnimation {
-                                duration: Motion.quick
+                                duration: spaceBtn.mediaFadeArmed ? Motion.mediaDotTint : Motion.quick
                                 easing.type: Easing.BezierSpline
                                 easing.bezierCurve: Motion.easeOutCurve
                             }

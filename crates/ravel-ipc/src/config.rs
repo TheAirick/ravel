@@ -577,7 +577,18 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
         &["enabled", "provider", "inline_popup", "fill_totp"],
     ),
     ("motion", &["mode", "bounce"]),
-    ("media", &["auto_pip", "mini_player", "mpris"]),
+    (
+        "media",
+        &[
+            "auto_pip",
+            "mini_player",
+            "mpris",
+            "hide_when_watching",
+            "playing_elsewhere",
+            "paused_elsewhere",
+            "keep_paused",
+        ],
+    ),
     ("peek", &["enabled", "open_external_links_in_peek"]),
     ("fallback", &["browser", "domains", "auto_redirect"]),
     (
@@ -626,6 +637,12 @@ const KNOWN_SLEEP_LEVELS: &[&str] = &["always-awake", "doze", "freeze", "unload"
 /// forward-compatible loading, which falls back to the defaults (`system`, `subtle`).
 const KNOWN_MOTION_MODES: &[&str] = &["system", "full", "reduced", "off"];
 const KNOWN_MOTION_BOUNCES: &[&str] = &["none", "subtle", "playful"];
+
+/// Known `[media]` string values (RAV-62). Unknown future values are dropped (with a warning) by
+/// forward-compatible loading, which falls back to the defaults (`follow`, `stay`, `dismissed`).
+const KNOWN_MEDIA_PLAYING_ELSEWHERE: &[&str] = &["follow", "stay", "pause"];
+const KNOWN_MEDIA_PAUSED_ELSEWHERE: &[&str] = &["stay", "follow"];
+const KNOWN_MEDIA_KEEP_PAUSED: &[&str] = &["dismissed", "1h", "1d", "off"];
 
 /// Known string values for `[automation.spaces.<id>] web`. Unknown future values are
 /// dropped (with a warning) by forward-compatible loading, which falls back to the
@@ -769,6 +786,24 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                 if unknown_value {
                     sub.remove(field);
                     warnings.push(format!("motion.{field}"));
+                }
+            }
+        }
+
+        if section == "media" {
+            // RAV-62: same rule as [motion]: a newer value keeps the default instead of failing.
+            for (field, known) in [
+                ("playing_elsewhere", KNOWN_MEDIA_PLAYING_ELSEWHERE),
+                ("paused_elsewhere", KNOWN_MEDIA_PAUSED_ELSEWHERE),
+                ("keep_paused", KNOWN_MEDIA_KEEP_PAUSED),
+            ] {
+                let unknown_value = matches!(
+                    sub.get(field),
+                    Some(toml::Value::String(v)) if !known.contains(&v.as_str())
+                );
+                if unknown_value {
+                    sub.remove(field);
+                    warnings.push(format!("media.{field}"));
                 }
             }
         }
@@ -1783,6 +1818,14 @@ pub struct MediaConfig {
     pub auto_pip: bool,
     pub mini_player: bool,
     pub mpris: bool,
+    /// Tuck the sidebar player away while its tab is on screen (RAV-62).
+    pub hide_when_watching: bool,
+    /// What playing media does when you switch to another Space (RAV-62).
+    pub playing_elsewhere: MediaPlayingElsewhere,
+    /// Whether paused media from another Space shows in the player (RAV-62).
+    pub paused_elsewhere: MediaPausedElsewhere,
+    /// How long paused media stays in the player (RAV-62).
+    pub keep_paused: MediaKeepPaused,
 }
 
 impl Default for MediaConfig {
@@ -1791,8 +1834,48 @@ impl Default for MediaConfig {
             auto_pip: true,
             mini_player: true,
             mpris: true,
+            hide_when_watching: true,
+            playing_elsewhere: MediaPlayingElsewhere::default(),
+            paused_elsewhere: MediaPausedElsewhere::default(),
+            keep_paused: MediaKeepPaused::default(),
         }
     }
+}
+
+/// `media.playing_elsewhere` (RAV-62).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaPlayingElsewhere {
+    /// Keeps playing; the player shows it in every Space.
+    #[default]
+    Follow,
+    /// Keeps playing; the player shows it only in its own Space.
+    Stay,
+    /// Leaving the Space pauses it (Picture-in-Picture keeps playing).
+    Pause,
+}
+
+/// `media.paused_elsewhere` (RAV-62).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaPausedElsewhere {
+    #[default]
+    Stay,
+    Follow,
+}
+
+/// `media.keep_paused` (RAV-62).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKeepPaused {
+    #[default]
+    #[serde(rename = "dismissed")]
+    UntilDismissed,
+    #[serde(rename = "1h")]
+    OneHour,
+    #[serde(rename = "1d")]
+    OneDay,
+    #[serde(rename = "off")]
+    Off,
 }
 
 /// Switches for the shared rules file (`[rules]`, RAV-48 step 5). They live in `config.toml`, never
@@ -2553,6 +2636,13 @@ mod tests {
         assert!(!media_cfg.media.auto_pip);
         assert!(!media_cfg.media.mini_player);
         assert!(media_cfg.media.mpris);
+        assert!(media_cfg.media.hide_when_watching);
+        assert_eq!(
+            media_cfg.media.playing_elsewhere,
+            MediaPlayingElsewhere::Follow
+        );
+        assert_eq!(media_cfg.media.paused_elsewhere, MediaPausedElsewhere::Stay);
+        assert_eq!(media_cfg.media.keep_paused, MediaKeepPaused::UntilDismissed);
 
         for (label, toml_str) in [
             ("uppercase peek section", "[Peek]\nenabled = false\n"),
@@ -4127,6 +4217,44 @@ mod tests {
         // Invalid values still fail the strict parser (raveld --check-config).
         assert!(RavelConfig::from_toml_str("[motion]\nbounce = \"wobbly\"\n").is_err());
         assert!(RavelConfig::from_toml_str("[motion]\nmode = \"fast\"\n").is_err());
+    }
+
+    #[test]
+    fn rav62_media_sidebar_player_keys_parse_strict_and_compat() {
+        let raw = "[media]\nhide_when_watching = false\nplaying_elsewhere = \"pause\"\npaused_elsewhere = \"follow\"\nkeep_paused = \"1h\"\n";
+        let strict = RavelConfig::from_toml_str(raw).expect("strict parses RAV-62 keys");
+        assert!(!strict.media.hide_when_watching);
+        assert_eq!(strict.media.playing_elsewhere, MediaPlayingElsewhere::Pause);
+        assert_eq!(strict.media.paused_elsewhere, MediaPausedElsewhere::Follow);
+        assert_eq!(strict.media.keep_paused, MediaKeepPaused::OneHour);
+        for (value, want) in [
+            ("dismissed", MediaKeepPaused::UntilDismissed),
+            ("1h", MediaKeepPaused::OneHour),
+            ("1d", MediaKeepPaused::OneDay),
+            ("off", MediaKeepPaused::Off),
+        ] {
+            let cfg = RavelConfig::from_toml_str(&format!("[media]\nkeep_paused = \"{value}\"\n"))
+                .expect("keep_paused value");
+            assert_eq!(cfg.media.keep_paused, want);
+        }
+        // A newer value keeps the default with a warning in the forward-compatible loader, and
+        // still fails the strict parser.
+        let raw =
+            "[media]\nplaying_elsewhere = \"teleport\"\nkeep_paused = \"1w\"\nmpris = false\n";
+        let (compat, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat");
+        assert_eq!(
+            compat.media.playing_elsewhere,
+            MediaPlayingElsewhere::Follow
+        );
+        assert_eq!(compat.media.keep_paused, MediaKeepPaused::UntilDismissed);
+        assert!(!compat.media.mpris);
+        assert!(warnings.contains(&"media.playing_elsewhere".to_string()));
+        assert!(warnings.contains(&"media.keep_paused".to_string()));
+        assert!(RavelConfig::from_toml_str(raw).is_err());
+        // A wrong type fails both.
+        assert!(
+            RavelConfig::from_toml_str_compat("[media]\nhide_when_watching = \"yes\"\n").is_err()
+        );
     }
 
     #[test]

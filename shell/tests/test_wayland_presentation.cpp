@@ -5044,6 +5044,10 @@ void test_hover_overlay_and_qml_policy()
                                             "RAV-30: Main.qml exposes mediaController, MiniMediaPlayer inside SidebarTray, and floating PipWindow");
 
                                         if (mediaCtrl && miniPlayer && miniCard && pipWin && pipVideoHost && tray) {
+                                            // RAV-62: these RAV-30 checks watch the video in its own (active) tab, which
+                                            // media.hide_when_watching (on by default) tucks away. Turn it off here.
+                                            bool const prevHideWhenWatching = Ravel::RavelConfig::instance()->mediaHideWhenWatching();
+                                            Ravel::RavelConfig::instance()->setMediaHideWhenWatching(false);
                                             QString const prevWsId2 = tabMgr->activeWorkspaceId();
                                             QString const mediaWsId = tabMgr->createWorkspace(QStringLiteral("MediaTest"), QStringLiteral("M"));
                                             tabMgr->switchWorkspace(mediaWsId);
@@ -5679,6 +5683,7 @@ void test_hover_overlay_and_qml_policy()
                                             mediaCtrl->clearMediaStateForTesting();
                                             tabMgr->switchWorkspace(prevWsId2);
                                             tabMgr->deleteWorkspace(mediaWsId);
+                                            Ravel::RavelConfig::instance()->setMediaHideWhenWatching(prevHideWhenWatching);
                                             QCoreApplication::processEvents();
                                             check(warnings.isEmpty(),
                                                 "RAV-30: MiniMediaPlayer, SidebarTray coexistence, and floating PipWindow emit 0 QML warnings");
