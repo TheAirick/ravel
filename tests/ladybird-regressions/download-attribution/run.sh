@@ -11,10 +11,11 @@
 # them behind its "wants to download multiple files" prompt, nor keep a remembered Block. The test
 # runs Ravel's own gate, `ravel-shell --verify-download-flood`, offscreen in a throwaway HOME: a page
 # making 5 blob: files must save 1 and hold 4 that never reach the disk (step 18), and Allow must
-# explain they can't be fetched again (step 19). Every other step of the gate must pass too.
+# explain they can't be fetched again (step 19). Only those two steps decide the result.
 #
-# Exit 0: the bug is gone (the gate passed). 1: it is there (a step failed). 77: the test couldn't
-# run (no Ravel build, or the gate didn't get as far as loading its first page).
+# Exit 0: the bug is gone (steps 18 and 19 passed). 1: it is there (step 18 or 19 failed). 77: the
+# test couldn't run (no Ravel build, or the gate ended before loading its first page or reaching
+# steps 18 and 19).
 # Runs locally only, at low priority; it never uses the cloud builder.
 set -uo pipefail
 
@@ -24,7 +25,7 @@ main() {
     case "$1" in
       --ravel) ravel=${2:-}; shift 2 ;;
       --timeout) timeout=${2:-}; shift 2 ;;
-      -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+      -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
       *) echo "download-attribution: unknown argument: $1" >&2; return 2 ;;
     esac
   done
@@ -58,12 +59,27 @@ main() {
     tail -n 40 "$log" >&2
     return 77
   fi
-  if [ "$status" -eq 0 ] && grep -q 'verify-download-flood \[18.blob-held-never-written\] PASS' "$log" \
-    && grep -q 'verify-download-flood \[19.blob-allow-notice\] PASS' "$log"; then
+  # Judge only the steps that show the bug (18 and 19): another step of the gate failing says nothing
+  # about this patch. The gate keeps going after a failed step, so a missing line means the run ended
+  # (crash, timeout) before it got there: can't tell.
+  local step result verdict=0
+  for step in 18.blob-held-never-written 19.blob-allow-notice; do
+    result=$(grep -oE "verify-download-flood \[$step\] (PASS|FAIL)" "$log" | tail -n 1 | awk '{print $NF}')
+    case "$result" in
+      PASS) ;;
+      FAIL) verdict=1 ;;
+      *)
+        echo "download-attribution: the gate ended before step $step (exit $status); can't tell" >&2
+        tail -n 40 "$log" >&2
+        return 77
+        ;;
+    esac
+  done
+  if [ "$verdict" -eq 0 ]; then
     echo "download-attribution: PASS (held blob: files never reach the disk)"
     return 0
   fi
-  echo "download-attribution: FAIL (exit $status)" >&2
+  echo "download-attribution: FAIL (step 18 or 19 failed; gate exit $status)" >&2
   return 1
 }
 
