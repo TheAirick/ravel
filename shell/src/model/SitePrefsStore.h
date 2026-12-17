@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QQmlEngine>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVariant>
 #include <QVariantMap>
@@ -57,6 +58,8 @@ public:
     Q_INVOKABLE bool saveNow();
     Q_INVOKABLE QVariant sitePref(QString const& siteKey, QString const& key, QVariant const& defaultValue = QVariant()) const;
     Q_INVOKABLE void setSitePref(QString const& siteKey, QString const& key, QVariant const& value);
+    Q_INVOKABLE void removeSitePref(QString const& siteKey, QString const& key);
+    Q_INVOKABLE QStringList sitePrefKeys(QString const& siteKey) const;
     Q_INVOKABLE double zoomForUrl(QString const& rawUrl) const;
     Q_INVOKABLE void setZoomForUrl(QString const& rawUrl, double zoomLevel);
     Q_INVOKABLE void syncActiveTabNow();

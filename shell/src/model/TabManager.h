@@ -485,6 +485,17 @@ public:
     // RAV-48 "Wake now": a woken tab starts its hidden timer again, so it isn't put back to sleep
     // on the next sweep.
     void restartTabIdleTimer(int tabId, qint64 nowMs);
+    // RAV-30: Play or PiP from the mini player, PiP, MPRIS or a media key wakes a sleeping tab
+    // where it is, without showing it or switching Space: a frozen tab thaws, an unloaded one loads
+    // again in its own view (its own Space's session, Sandboxed included) through smart resume.
+    // Its hidden timer starts again. False for a closed tab or an internal page.
+    Q_INVOKABLE bool wakeTabInBackground(int tabId);
+    // The media position (seconds) an unloaded tab's smart-resume point holds, or -1 when the tab
+    // is loaded or has none.
+    double tabResumeMediaSeconds(int tabId) const;
+    // Asks the unloaded tab's smart resume to play its media at the saved time (or not). `seq` comes
+    // back in the page's window.__ravelPlayResult. False when the tab has no resume point left.
+    bool setResumePlaybackOnRestore(int tabId, bool play, quint64 seq = 0);
     Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
 
     // Essentials & Stacks (§2.5, §3.1–§3.6)

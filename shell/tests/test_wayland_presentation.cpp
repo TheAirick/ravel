@@ -28,6 +28,7 @@
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
 #include "model/EssentialsModel.h"
 #include "model/HistoryStore.h"
@@ -838,6 +839,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabMemorySampler", Ravel::TabMemorySampler::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "DownloadsManager", Ravel::DownloadsManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "DownloadGuard", Ravel::DownloadGuard::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "HistoryStore", Ravel::HistoryStore::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
@@ -936,6 +938,7 @@ void test_hover_overlay_and_qml_policy()
                  "OnboardingWizard",
                  "PageProblemCard",
                  "PeekWindow",
+                 "PermissionPromptBar",
                  "PipWindow",
                  "PopoverCard",
                  "PopoverMenuRow",

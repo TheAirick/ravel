@@ -3325,6 +3325,43 @@ void TabManager::restartTabIdleTimer(int tabId, qint64 nowMs)
     m_tabs[row].lastIdleSinceMs = nowMs;
 }
 
+bool TabManager::wakeTabInBackground(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || !m_tabs[row].internalPage.isEmpty())
+        return false;
+    if (m_tabs[row].isLoaded) {
+        // Thaws a frozen (or dozing) tab at once (< 5 ms); nothing to do for an awake one.
+        notifyBeforeTabWake(tabId);
+    } else {
+        // Loads it again in the background, in its own view. The view's session is its Space's
+        // (WebCanvasFrame binds privateSession to the Space), so a Sandboxed tab never reloads
+        // through a shared-session view. setTabLoaded thaws first and keeps the smart-resume
+        // snapshot, which the next loadFinished applies.
+        setTabLoaded(tabId, true);
+    }
+    restartTabIdleTimer(tabId, QDateTime::currentMSecsSinceEpoch());
+    return true;
+}
+
+double TabManager::tabResumeMediaSeconds(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || tab->isLoaded || !tab->discardSnapshot.has_value())
+        return -1.0;
+    return tab->discardSnapshot->primaryMediaSeconds();
+}
+
+bool TabManager::setResumePlaybackOnRestore(int tabId, bool play, quint64 seq)
+{
+    auto* tab = mutableTabById(tabId);
+    if (!tab || !tab->discardSnapshot.has_value())
+        return false;
+    tab->discardSnapshot->resumePlayback = play;
+    tab->discardSnapshot->resumePlaybackSeq = play ? seq : 0;
+    return true;
+}
+
 // ============================================================================
 // Essentials & Stacks (§2.5, §3.1–§3.6)
 // ============================================================================

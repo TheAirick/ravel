@@ -2,11 +2,13 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "lifecycle/DiscardSnapshot.h"
 #include "model/TabManager.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QRandomGenerator>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -278,10 +280,14 @@ QString build_media_probe_script(
             return JSON.stringify({
                 __ravelMediaProbe: %1,
                 found: false,
-                rejectedVideoOnly: Boolean(sawRejectedPlayingVideo)
+                rejectedVideoOnly: Boolean(sawRejectedPlayingVideo),
+                playResult: (window.__ravelPlayResult && typeof window.__ravelPlayResult === 'object') ? window.__ravelPlayResult : null
             });
         }
 
+        // RAV-30: commands from the mini player, PiP and MPRIS act on the element the player shows.
+        // Not enumerable, so a page listing window's properties doesn't see it.
+        try { Object.defineProperty(window, '__ravelProbedMedia', { value: new WeakRef(best), writable: true, configurable: true, enumerable: false }); } catch (_) {}
         const isVideo = best.tagName === 'VIDEO';
         const vis = isVideo ? __ravelVisibleRect(best) : { ok: false, width: 0, height: 0, area: 0 };
         const vw = isVideo ? Math.round(Number(best.videoWidth || vis.width || 0)) : 0;
@@ -317,7 +323,8 @@ QString build_media_probe_script(
             canGoPrevious: Boolean(hasPrevBtn),
             title: title,
             artist: artist,
-            artworkUrl: artworkUrl
+            artworkUrl: artworkUrl,
+            playResult: (window.__ravelPlayResult && typeof window.__ravelPlayResult === 'object') ? window.__ravelPlayResult : null
         });
     } catch (_) {
         return JSON.stringify({ __ravelMediaProbe: %1, found: false });
@@ -342,6 +349,12 @@ const __ravelPickMedia = () => {
         if (el.tagName === 'VIDEO' && el.getAttribute && el.getAttribute('data-ravel-pip-video') === '1')
             return el;
     }
+    // RAV-30: the element the mini player shows (the last probe's pick), while it is in the page.
+    try {
+        const probed = window.__ravelProbedMedia ? window.__ravelProbedMedia.deref() : null;
+        if (probed && probed.isConnected && elems.includes(probed))
+            return probed;
+    } catch (_) {}
     let bestAuto = null;
     let bestAutoArea = -1;
     for (const el of elems) {
@@ -351,8 +364,11 @@ const __ravelPickMedia = () => {
     }
     if (bestAuto) return bestAuto;
 
+    // A paused video that isn't laid out at a useful size (a hidden tab, a narrow window) scores
+    // below zero but is still the right target when it is all the page has (RAV-30: Play on a
+    // sleeping tab in another Space did nothing because nothing was picked).
     let best = null;
-    let bestScore = -1;
+    let bestScore = -Infinity;
     for (const el of elems) {
         const playing = !el.paused && !el.ended;
         const ready = Number(el.readyState || 0);
@@ -668,12 +684,16 @@ MediaController::MediaController(QObject* parent)
     m_pipCssRestoreFallbackTimer.setSingleShot(true);
     m_pipCssRestoreFallbackTimer.setInterval(300);
     connect(&m_pipCssRestoreFallbackTimer, &QTimer::timeout, this, &MediaController::finishPipExitCssRestore);
+    m_wakeTimer.setSingleShot(false);
+    m_wakeTimer.setInterval(500);
+    connect(&m_wakeTimer, &QTimer::timeout, this, &MediaController::onWakeTimerTick);
     connectConfigSignals();
 }
 
 MediaController::~MediaController()
 {
     m_pollTimer.stop();
+    m_wakeTimer.stop();
     m_pipCssRestoreFallbackTimer.stop();
     if (m_pipActive && m_pipTabId >= 0) {
         applyPipVideoCss(m_pipTabId, false);
@@ -821,9 +841,17 @@ void MediaController::attachToWebView(int tabId, RavelWebViewItem* view)
 
     conns.append(connect(view, &RavelWebViewItem::navigationStarted, this, [this, tabId]() {
         cancelPendingAutoPip(tabId);
+        // RAV-30: a tab woken by reloading it navigates to its own page; it stays in the player
+        // (and in PiP) while smart resume brings the media back.
+        if (auto it = m_tabStates.constFind(tabId); it != m_tabStates.constEnd() && it->wakePending && it->wakeReloads)
+            return;
         if (m_pipActive && m_pipTabId == tabId)
             exitPip(false);
         removeTabState(tabId);
+    }));
+
+    conns.append(connect(view, &RavelWebViewItem::loadFinished, this, [this, tabId](QString const& loadedUrl) {
+        handleWakeLoadFinished(tabId, loadedUrl);
     }));
 
     conns.append(connect(view, &RavelWebViewItem::destroyed, this, [this, tabId]() {
@@ -883,8 +911,18 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
         || roles.contains(TabManager::TitleRole)
         || roles.contains(TabManager::UrlRole)
         || roles.contains(TabManager::FaviconSourceRole);
-    if (!relevant)
+    if (!relevant) {
+        // RAV-30: a tab froze or thawed: the player's "asleep" line follows. Nothing else changes.
+        if (roles.contains(TabManager::LifecycleStateRole)) {
+            for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
+                if (auto const* tab = m_tabManager->tabAt(row); tab && m_tabStates.contains(tab->id)) {
+                    recomputePrimaryMedia();
+                    break;
+                }
+            }
+        }
         return;
+    }
 
     bool changed = false;
     for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
@@ -894,8 +932,17 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
         if (!tab->isLoaded) {
             if (m_pipActive && m_pipTabId == tab->id)
                 exitPip(false);
-            if (m_tabStates.remove(tab->id) > 0)
+            if (keepWhileUnloaded(tab->id)) {
+                // RAV-30: unloaded with a media resume point: Play reloads it where it is.
+                keepUnloadedState(tab->id);
                 changed = true;
+            } else if (m_tabStates.contains(tab->id)) {
+                bool const kept = keepsTabAwake(tab->id);
+                m_tabStates.remove(tab->id);
+                if (kept)
+                    emit keepAwakeChanged();
+                changed = true;
+            }
             continue;
         }
         if (tab->isAudible) {
@@ -986,6 +1033,15 @@ void MediaController::handleActiveTabChanged()
         keepPolling(newId);
         updatePollTimer();
     }
+    // RAV-30: "Tap to resume" says something else on the tab itself (click in the page).
+    {
+        auto const tapOn = [this](int id) {
+            auto it = m_tabStates.constFind(id);
+            return it != m_tabStates.constEnd() && it->needsTap;
+        };
+        if (tapOn(oldId) || tapOn(newId))
+            recomputePrimaryMedia();
+    }
 
     // Cancel any earlier deferred Auto-PiP probe (especially if the user switched BACK to it!).
     cancelPendingAutoPip();
@@ -1072,14 +1128,25 @@ void MediaController::handleTabUnloaded(int tabId)
     }
     if (m_pipActive && m_pipTabId == tabId)
         exitPip(false);
+    if (keepWhileUnloaded(tabId)) {
+        keepUnloadedState(tabId);
+        recomputePrimaryMedia();
+        updatePollTimer();
+        updateWakeTimer();
+        return;
+    }
     removeTabState(tabId);
 }
 
 void MediaController::removeTabState(int tabId)
 {
+    bool const kept = keepsTabAwake(tabId);
     if (m_tabStates.remove(tabId) > 0) {
+        if (kept)
+            emit keepAwakeChanged();
         recomputePrimaryMedia();
         updatePollTimer();
+        updateWakeTimer();
     }
 }
 
@@ -1286,7 +1353,28 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         return;
     }
 
+    // RAV-30: how the page answered our last play request ({seq, state}, set by the play command
+    // or by smart resume's restore). A refusal means it wants a click: "Tap to resume".
+    QString playResultState;
+    if (QJsonObject const pr = obj.value(QStringLiteral("playResult")).toObject(); !pr.isEmpty()) {
+        quint64 const prSeq = static_cast<quint64>(pr.value(QStringLiteral("seq")).toDouble(0));
+        if (it->playSeq != 0 && prSeq == it->playSeq)
+            playResultState = pr.value(QStringLiteral("state")).toString();
+    }
+
     bool const found = obj.value(QStringLiteral("found")).toBool(false);
+    if (!found && it->wakePending) {
+        // The woken page is still loading or its player hasn't added the element yet.
+        if (playResultState == QStringLiteral("refused") && !it->needsTap)
+            failWake(*it, /*refused=*/true);
+        else if (playResultState == QStringLiteral("no-media") && !(it->wakeReloads && !it->wakeFallbackSent))
+            failWake(*it, /*refused=*/false); // nothing to play: say so now, not after the timeout
+        if (needReprobe)
+            probeTab(tabId, openPipIfVideoFound, false);
+        recomputePrimaryMedia();
+        updatePollTimer();
+        return;
+    }
     if (!found) {
         if (needReprobe) {
             probeTab(tabId, openPipIfVideoFound, false);
@@ -1319,6 +1407,23 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     it->hasMediaElement = true;
     it->suppressedAdOnly = false;
     it->isPlaying = obj.value(QStringLiteral("isPlaying")).toBool(false);
+    if (it->isPlaying) {
+        if (it->wakePending || it->needsTap)
+            finishWake(*it, /*playing=*/true);
+    } else if (playResultState == QStringLiteral("refused")) {
+        // Shown once: later probes see the same refusal until the next Play.
+        if (!it->needsTap)
+            failWake(*it, /*refused=*/true);
+    } else if (it->wakePending && playResultState == QStringLiteral("no-media") && !(it->wakeReloads && !it->wakeFallbackSent)) {
+        failWake(*it, /*refused=*/false);
+    } else if (it->wakePending) {
+        // Still starting: keep showing it as playing until it plays, is refused or times out.
+        it->isPlaying = true;
+    } else if (it->wokenForPlayback) {
+        // Paused again (in the page, PiP or the mini player): normal sleep rules apply.
+        it->wokenForPlayback = false;
+        emit keepAwakeChanged();
+    }
     bool const jsMuted = obj.value(QStringLiteral("isMuted")).toBool(false);
     auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
     bool const tabMuted = tab && (tab->isMuted || (tab->webView && tab->webView->isMuted()));
@@ -1561,6 +1666,29 @@ QString MediaController::resolvedFaviconForTab(int tabId) const
     return {};
 }
 
+quint64 MediaController::newPlaySeq()
+{
+    // RAV-30: a fresh random number per play request (53 bits, exact in JavaScript), so a page
+    // can't tell how many requests went to other tabs or guess the next one.
+    quint64 seq = 0;
+    while (seq == 0)
+        seq = QRandomGenerator::global()->generate64() & ((quint64 { 1 } << 53) - 1);
+    return seq;
+}
+
+bool MediaController::isPrivateMediaTab(int tabId) const
+{
+    if (!m_tabManager || tabId < 0)
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab)
+        return false;
+    return tab->agentOpened || tab->agentActive
+        || m_tabManager->isAutomationWorkspace(tab->workspaceId)
+        || m_tabManager->isTabInSandboxedSpace(tabId)
+        || (tab->webView && tab->webView->privateSession());
+}
+
 void MediaController::recomputePrimaryMedia()
 {
     int bestTabId = -1;
@@ -1571,7 +1699,11 @@ void MediaController::recomputePrimaryMedia()
     for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
         TabMediaState const& st = it.value();
         auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
-        if (m_tabManager && (!tab || !tab->isLoaded || tab->agentOpened || tab->agentActive))
+        if (m_tabManager && (!tab || tab->agentOpened || tab->agentActive))
+            continue;
+        // RAV-30: an unloaded tab stays in the player only with a media resume point (Play reloads
+        // it there); without one there is nothing Play could bring back.
+        if (m_tabManager && !tab->isLoaded && !st.wakePending && m_tabManager->tabResumeMediaSeconds(st.tabId) < 0.0)
             continue;
         if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
             continue;
@@ -1600,6 +1732,7 @@ void MediaController::recomputePrimaryMedia()
 
     bool nextHasMedia = (bestTabId >= 0);
     int nextTabId = bestTabId;
+    bool const nextIsPrivate = nextHasMedia && isPrivateMediaTab(bestTabId);
     QString nextTitle;
     QString nextArtist;
     QString nextArtwork;
@@ -1616,6 +1749,8 @@ void MediaController::recomputePrimaryMedia()
     int nextVH = 0;
     bool nextCanNext = false;
     bool nextCanPrev = false;
+    QString nextResumeState;
+    QString nextResumeHint;
 
     if (nextHasMedia) {
         TabMediaState const& st = m_tabStates[bestTabId];
@@ -1635,6 +1770,14 @@ void MediaController::recomputePrimaryMedia()
         nextVH = st.videoHeight;
         nextCanNext = st.canGoNext;
         nextCanPrev = st.canGoPrevious;
+        nextResumeState = resumeStateFor(st);
+        nextResumeHint = resumeHintFor(st);
+        if (tabSleep(bestTabId) == TabSleep::Unloaded) {
+            // No page to seek or skip in until Play reloads it.
+            nextCanSeek = false;
+            nextCanNext = false;
+            nextCanPrev = false;
+        }
     } else {
         m_dismissed = false;
     }
@@ -1648,7 +1791,9 @@ void MediaController::recomputePrimaryMedia()
     bool const generalChanged = playbackChanged || metaChanged || volChanged
         || m_hasVideo != nextHasVideo || m_canSeek != nextCanSeek
         || m_videoWidth != nextVW || m_videoHeight != nextVH
-        || m_canGoNext != nextCanNext || m_canGoPrevious != nextCanPrev;
+        || m_canGoNext != nextCanNext || m_canGoPrevious != nextCanPrev
+        || m_resumeState != nextResumeState || m_resumeHint != nextResumeHint
+        || m_primaryIsPrivate != nextIsPrivate;
 
     m_hasMedia = nextHasMedia;
     m_mediaTabId = nextTabId;
@@ -1668,6 +1813,9 @@ void MediaController::recomputePrimaryMedia()
     m_videoHeight = nextVH;
     m_canGoNext = nextCanNext;
     m_canGoPrevious = nextCanPrev;
+    m_resumeState = nextResumeState;
+    m_resumeHint = nextResumeHint;
+    m_primaryIsPrivate = nextIsPrivate;
 
     if (metaChanged)
         emit metadataChanged();
@@ -1713,7 +1861,14 @@ void MediaController::executeMediaCommandOnTab(int tabId, QString const& jsBody)
     if (!m_tabManager || tabId < 0)
         return;
     auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
+    if (!tab || !tab->isLoaded)
+        return;
+    // A frozen page runs the command when it thaws (the message waits for it); Play wakes it.
+    if (m_commandTransportForTesting) {
+        m_commandTransportForTesting(tabId, jsBody);
+        return;
+    }
+    if (!tab->webView || !tab->webView->hasLivePageView())
         return;
     QString const script = QStringLiteral("(() => { try { %1 %2 } catch (_) {} })();")
                                .arg(build_media_select_helper_js(), jsBody);
@@ -1724,39 +1879,54 @@ void MediaController::togglePlayPauseOnTab(int tabId)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
-    auto& st = m_tabStates[tabId];
-    bool const currentlyPlaying = st.isPlaying || st.isAudible;
-    bool const nextPlaying = !currentlyPlaying;
-    st.isPlaying = nextPlaying;
-    keepPolling(st);
-    if (!nextPlaying) {
-        st.isAudible = false;
-        st.hadAudibleVideo = false;
-    } else {
-        st.lastActiveStamp = ++m_monotonicStamp;
-        m_dismissed = false;
-    }
-    executeMediaCommandOnTab(
-        tabId,
-        QStringLiteral("const el = __ravelPickMedia(); if (!el) return; if (el.paused || el.ended) { el.play().catch(()=>{}); } else { el.pause(); }"));
-    recomputePrimaryMedia();
-    if (m_pipActive && m_pipTabId == tabId)
-        emit pipStateChanged();
-    updatePollTimer();
+    auto const& st = m_tabStates[tabId];
+    // A waking tab counts as playing: the second press cancels the wake.
+    if (st.isPlaying || st.isAudible || st.wakePending)
+        pauseOnTab(tabId);
+    else
+        playOnTab(tabId);
 }
 
 void MediaController::playOnTab(int tabId)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
-    auto& st = m_tabStates[tabId];
+    TabSleep const sleep = tabSleep(tabId);
+    if (sleep == TabSleep::Gone) {
+        removeTabState(tabId);
+        return;
+    }
+    auto it = m_tabStates.find(tabId);
+    if (it->wakePending)
+        return;
+    bool const isActiveTab = m_tabManager && m_tabManager->activeTabId() == tabId;
+    if (it->needsTap && !isActiveTab) {
+        // "Tap to resume": the page wants a click before it plays. Take the user to it.
+        openTabForTap(tabId);
+        return;
+    }
+    if (sleep == TabSleep::Frozen || sleep == TabSleep::Unloaded) {
+        // RAV-30: wake it where it is (no tab or Space switch) and play from where it was.
+        if (auto const* tab = m_tabManager->tabById(tabId); tab && (tab->agentOpened || tab->agentActive))
+            return;
+        startWake(tabId, sleep);
+        if (sleep == TabSleep::Frozen)
+            sendPlayCommand(tabId);
+        recomputePrimaryMedia();
+        if (m_pipActive && m_pipTabId == tabId)
+            emit pipStateChanged();
+        updatePollTimer();
+        return;
+    }
+    auto& st = it.value();
     st.isPlaying = true;
+    st.needsTap = false;
+    st.needsTapRefused = false;
     st.lastActiveStamp = ++m_monotonicStamp;
+    st.playSeq = newPlaySeq();
     keepPolling(st);
     m_dismissed = false;
-    executeMediaCommandOnTab(
-        tabId,
-        QStringLiteral("const el = __ravelPickMedia(); if (el) el.play().catch(()=>{});"));
+    sendPlayCommand(tabId);
     recomputePrimaryMedia();
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
@@ -1767,18 +1937,374 @@ void MediaController::pauseOnTab(int tabId)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
+    bool const keptBefore = keepsTabAwake(tabId);
     auto& st = m_tabStates[tabId];
+    if (st.wakePending)
+        cancelWake(st);
     st.isPlaying = false;
     st.isAudible = false;
     st.hadAudibleVideo = false;
+    st.wokenForPlayback = false;
+    st.needsTap = false;
+    st.needsTapRefused = false;
     keepPolling(st);
-    executeMediaCommandOnTab(
-        tabId,
-        QStringLiteral("const el = __ravelPickMedia(); if (el) el.pause();"));
+    // A frozen or unloaded tab isn't playing; only a live page needs the command. The flag stops
+    // a smart-resume restore that is still waiting for its video from playing after this pause.
+    if (tabSleep(tabId) == TabSleep::Awake) {
+        executeMediaCommandOnTab(
+            tabId,
+            QStringLiteral("try { Object.defineProperty(window, '__ravelPlayCancelled', { value: true, writable: true, configurable: true, enumerable: false }); } catch (_) {}"
+                           " const el = __ravelPickMedia(); if (el) el.pause();"));
+    }
+    if (keptBefore)
+        emit keepAwakeChanged();
     recomputePrimaryMedia();
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
     updatePollTimer();
+    updateWakeTimer();
+}
+
+// ---- RAV-30: waking a sleeping media tab from the mini player, PiP, MPRIS or media keys ----
+
+MediaController::TabSleep MediaController::tabSleep(int tabId) const
+{
+    if (!m_tabManager)
+        return TabSleep::Awake;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab)
+        return TabSleep::Gone;
+    if (!tab->isLoaded)
+        return TabSleep::Unloaded;
+    if (tab->lifecycleState == LifecycleState::Frozen)
+        return TabSleep::Frozen;
+    return TabSleep::Awake;
+}
+
+bool MediaController::keepWhileUnloaded(int tabId) const
+{
+    if (!m_tabManager)
+        return false;
+    auto it = m_tabStates.constFind(tabId);
+    if (it == m_tabStates.constEnd() || !(it->hasMediaElement || it->injectedForTesting))
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || tab->isLoaded || tab->agentOpened || tab->agentActive)
+        return false;
+    return m_tabManager->tabResumeMediaSeconds(tabId) >= 0.0;
+}
+
+void MediaController::keepUnloadedState(int tabId)
+{
+    auto it = m_tabStates.find(tabId);
+    if (it == m_tabStates.end())
+        return;
+    bool const keptBefore = keepsTabAwake(tabId);
+    it->wakePending = false;
+    it->wakeReloads = false;
+    it->wokenForPlayback = false;
+    it->needsTap = false;
+    it->needsTapRefused = false;
+    it->isPlaying = false;
+    it->isAudible = false;
+    it->autoPipEligible = false;
+    it->probeInFlight = false;
+    it->reprobeRequested = false;
+    it->pollUntilMs = 0;
+    double const sec = m_tabManager ? m_tabManager->tabResumeMediaSeconds(tabId) : -1.0;
+    if (sec >= 0.0)
+        it->positionSec = sec;
+    if (keptBefore)
+        emit keepAwakeChanged();
+}
+
+bool MediaController::keepsTabAwake(int tabId) const
+{
+    auto it = m_tabStates.constFind(tabId);
+    if (it == m_tabStates.constEnd())
+        return false;
+    return it->wakePending || (it->wokenForPlayback && (it->isPlaying || it->isAudible));
+}
+
+void MediaController::startWake(int tabId, TabSleep sleep)
+{
+    if (!m_tabManager || !m_tabStates.contains(tabId))
+        return;
+    bool const keptBefore = keepsTabAwake(tabId);
+    bool const reload = sleep == TabSleep::Unloaded;
+    quint64 const seq = newPlaySeq();
+    {
+        auto& st = m_tabStates[tabId];
+        st.wakePending = true;
+        st.wakeReloads = reload;
+        st.wokenForPlayback = false;
+        st.needsTap = false;
+        st.needsTapRefused = false;
+        st.wakeFallbackSent = false;
+        st.wakeStartedMs = nowMs();
+        st.wakeLoadedMs = 0;
+        st.playSeq = seq;
+        st.isPlaying = true;
+        st.lastActiveStamp = ++m_monotonicStamp;
+        st.wakeResumeSec = reload ? m_tabManager->tabResumeMediaSeconds(tabId) : -1.0;
+        auto const* tab = m_tabManager->tabById(tabId);
+        st.wakeUrl = (reload && tab) ? tab->url : QString();
+        st.wakeUrlMoved = false;
+        keepPolling(st);
+    }
+    m_dismissed = false;
+    if (reload)
+        m_tabManager->setResumePlaybackOnRestore(tabId, true, seq);
+    if (m_debugPoll)
+        std::cerr << "ravel-shell: media wake tab=" << tabId << (reload ? " reload" : " thaw") << " seq=" << seq << '\n';
+    // Signals from the wake may touch m_tabStates; nothing above is held across this call.
+    m_tabManager->wakeTabInBackground(tabId);
+    if (!keptBefore)
+        emit keepAwakeChanged();
+    updateWakeTimer();
+}
+
+void MediaController::finishWake(TabMediaState& st, bool playing)
+{
+    bool const wasWaking = st.wakePending;
+    bool const wasReload = st.wakeReloads;
+    int const tabId = st.tabId;
+    st.wakePending = false;
+    st.wakeReloads = false;
+    st.needsTap = false;
+    st.needsTapRefused = false;
+    st.wakeFallbackSent = false;
+    if (wasWaking && playing)
+        st.wokenForPlayback = true;
+    bool const applyVolume = st.volumeSetWhileUnloaded;
+    double const volume = st.volume;
+    st.volumeSetWhileUnloaded = false;
+    if (m_debugPoll && wasWaking)
+        std::cerr << "ravel-shell: media wake tab=" << tabId << " playing\n";
+    // The reloaded page's video gets PiP's styling now that it exists.
+    if (wasWaking && wasReload && m_pipActive && m_pipTabId == tabId)
+        applyPipVideoCss(tabId, true);
+    if (applyVolume) {
+        executeMediaCommandOnTab(
+            tabId,
+            QStringLiteral("const el = __ravelPickMedia(); if (el) { el.volume = %1; if (%1 > 0 && el.muted) el.muted = false; }")
+                .arg(volume, 0, 'f', 3));
+    }
+    emit keepAwakeChanged();
+    updateWakeTimer();
+}
+
+void MediaController::failWake(TabMediaState& st, bool refused)
+{
+    bool const keptBefore = keepsTabAwake(st.tabId);
+    bool const wasReload = st.wakePending && st.wakeReloads;
+    if (m_debugPoll)
+        std::cerr << "ravel-shell: media wake tab=" << st.tabId << (refused ? " refused" : " failed") << '\n';
+    st.wakePending = false;
+    st.wakeReloads = false;
+    st.wokenForPlayback = false;
+    st.needsTap = true;
+    st.needsTapRefused = refused;
+    st.isPlaying = false;
+    st.isAudible = false;
+    if (wasReload && m_tabManager)
+        m_tabManager->setResumePlaybackOnRestore(st.tabId, false);
+    if (keptBefore)
+        emit keepAwakeChanged();
+    updateWakeTimer();
+}
+
+void MediaController::cancelWake(TabMediaState& st)
+{
+    if (st.wakeReloads && m_tabManager)
+        m_tabManager->setResumePlaybackOnRestore(st.tabId, false);
+    st.wakePending = false;
+    st.wakeReloads = false;
+    st.wakeFallbackSent = false;
+    // A play the page may still start (the restore, a queued command) is reported under this
+    // sequence; a newer one makes the controller ignore it.
+    st.playSeq = newPlaySeq();
+}
+
+void MediaController::sendPlayCommand(int tabId, double resumeAtSec)
+{
+    auto it = m_tabStates.constFind(tabId);
+    if (it == m_tabStates.constEnd())
+        return;
+    QString const at = (std::isfinite(resumeAtSec) && resumeAtSec >= 1.0)
+        ? QString::number(resumeAtSec, 'f', 3)
+        : QStringLiteral("-1");
+    executeMediaCommandOnTab(
+        tabId,
+        QStringLiteral(
+            "const seq = %1;"
+            " try { if (window.__ravelPlayCancelled) window.__ravelPlayCancelled = false; } catch (_) {}"
+            " const report = (s, t) => { try { Object.defineProperty(window, '__ravelPlayResult', { value: { seq: seq, state: s, at: typeof t === 'number' ? t : null }, writable: true, configurable: true, enumerable: false }); } catch (_) {} };"
+            " const el = __ravelPickMedia(); if (!el) { report('no-media'); return; }"
+            " const at = %2;"
+            " if (at >= 1 && Math.abs((Number(el.currentTime) || 0) - at) > 1) { try { el.currentTime = at; } catch (_) {} }"
+            " report('pending');"
+            " let p = null; try { p = el.play(); } catch (e) { report('error'); return; }"
+            " if (p && typeof p.then === 'function')"
+            "  p.then(() => report('playing', Number(el.currentTime)), (e) => report(e && e.name === 'NotAllowedError' ? 'refused' : 'error'));"
+            " else report('playing', Number(el.currentTime));")
+            .arg(it->playSeq)
+            .arg(at));
+}
+
+void MediaController::handleWakeLoadFinished(int tabId, QString const& loadedUrl)
+{
+    auto it = m_tabStates.find(tabId);
+    if (it == m_tabStates.end() || !it->wakePending || !it->wakeReloads)
+        return;
+    // Landed on another address (a sign-in or consent page, a redirect): smart resume doesn't
+    // apply there, and the fallback mustn't play that page's media at the old time.
+    if (!loadedUrl.isEmpty() && loadedUrl != QStringLiteral("about:blank") && !it->wakeUrl.isEmpty()) {
+        DiscardSnapshot expected;
+        expected.valid = true;
+        expected.url = it->wakeUrl;
+        it->wakeUrlMoved = !expected.matchesUrl(loadedUrl);
+    }
+    if (it->wakeLoadedMs == 0)
+        it->wakeLoadedMs = nowMs();
+    keepPolling(it.value());
+    if (m_pipActive && m_pipTabId == tabId)
+        applyPipVideoCss(tabId, true);
+    if (!it->injectedForTesting)
+        probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
+    updatePollTimer();
+}
+
+void MediaController::openTabForTap(int tabId)
+{
+    if (!m_tabManager || tabId < 0)
+        return;
+    if (auto const* tab = m_tabManager->tabById(tabId); !tab || tab->agentOpened || tab->agentActive)
+        return;
+    if (m_pipActive && m_pipTabId == tabId) {
+        returnToPipTab();
+        return;
+    }
+    // The user is taken to the page, where a click plays it; the next Play from here tries again.
+    // A new sequence makes the controller ignore the refusal the page still holds, so "Tap to
+    // resume" doesn't come back by itself once the tab is open.
+    if (auto it = m_tabStates.find(tabId); it != m_tabStates.end()) {
+        it->needsTap = false;
+        it->needsTapRefused = false;
+        it->playSeq = newPlaySeq();
+    }
+    // In its own Space: the tab may live in another one.
+    m_tabManager->openTabInSpace(tabId);
+    recomputePrimaryMedia();
+    emit raiseWindowRequested();
+}
+
+void MediaController::updateWakeTimer()
+{
+    bool any = false;
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        if (it->wakePending) {
+            any = true;
+            break;
+        }
+    }
+    if (!any)
+        m_wakeTimer.stop();
+    else if (!m_wakeTimer.isActive())
+        m_wakeTimer.start();
+}
+
+void MediaController::onWakeTimerTick()
+{
+    qint64 const now = nowMs();
+    QVector<int> waking;
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        if (it->wakePending)
+            waking.append(it.key());
+    }
+    bool changed = false;
+    for (int tabId : waking) {
+        TabSleep const sleep = tabSleep(tabId);
+        if (sleep == TabSleep::Gone) {
+            removeTabState(tabId);
+            continue;
+        }
+        auto it = m_tabStates.find(tabId);
+        if (it == m_tabStates.end() || !it->wakePending)
+            continue;
+        if (sleep == TabSleep::Unloaded) {
+            // Unloaded again before it could play (it isn't, while waking; but never hang).
+            cancelWake(it.value());
+            it->isPlaying = false;
+            emit keepAwakeChanged();
+            changed = true;
+            continue;
+        }
+        keepPolling(it.value());
+        qint64 const limit = it->wakeReloads ? kReloadWakeTimeoutMs : kThawWakeTimeoutMs;
+        if (now - it->wakeStartedMs > limit) {
+            failWake(it.value(), /*refused=*/false);
+            changed = true;
+            continue;
+        }
+        if (it->wakeReloads && it->wakeLoadedMs > 0 && !it->wakeFallbackSent
+            && now - it->wakeLoadedMs > kReloadWakeFallbackMs) {
+            if (it->wakeUrlMoved) {
+                // Another page now: don't play whatever it has. The user goes to the tab instead.
+                failWake(it.value(), /*refused=*/false);
+                changed = true;
+                continue;
+            }
+            // Smart resume didn't start it (its player came late, or the restore missed it).
+            it->wakeFallbackSent = true;
+            double const at = it->wakeResumeSec;
+            sendPlayCommand(tabId, at);
+        }
+    }
+    if (changed) {
+        recomputePrimaryMedia();
+        if (m_pipActive)
+            emit pipStateChanged();
+    }
+    updatePollTimer();
+    updateWakeTimer();
+}
+
+QString MediaController::resumeStateFor(TabMediaState const& st) const
+{
+    if (st.needsTap)
+        return QStringLiteral("tap-to-resume");
+    if (st.wakePending)
+        return QStringLiteral("waking");
+    TabSleep const sleep = tabSleep(st.tabId);
+    if (sleep == TabSleep::Frozen || sleep == TabSleep::Unloaded)
+        return QStringLiteral("asleep");
+    return {};
+}
+
+QString MediaController::resumeHintFor(TabMediaState const& st) const
+{
+    if (st.needsTap && m_tabManager && m_tabManager->activeTabId() == st.tabId) {
+        // Already on the tab: only a click in the page itself counts for the site.
+        return st.needsTapRefused
+            ? tr("The site wants a click in the page before it plays sound. Click the video to start it.")
+            : tr("It didn't start. Click the video in the page to start it.");
+    }
+    if (st.needsTap) {
+        return st.needsTapRefused
+            ? tr("The site wants a click before it plays sound. Tap to go to the tab.")
+            : tr("It didn't start from here. Tap to go to the tab.");
+    }
+    if (st.wakePending)
+        return st.wakeReloads ? tr("Loading the tab again…") : tr("Waking the tab…");
+    switch (tabSleep(st.tabId)) {
+    case TabSleep::Frozen:
+        return tr("The tab is asleep. Play wakes it without leaving this Space.");
+    case TabSleep::Unloaded:
+        return tr("The tab was unloaded to save memory. Play loads it again and goes on where you left off.");
+    default:
+        return {};
+    }
 }
 
 void MediaController::seekByOnTab(int tabId, double deltaSec)
@@ -1801,7 +2327,7 @@ void MediaController::seekToOnTab(int tabId, double positionSec)
     if (tabId < 0 || !m_tabStates.contains(tabId) || !std::isfinite(positionSec))
         return;
     auto& st = m_tabStates[tabId];
-    if (st.isLiveStream)
+    if (st.isLiveStream || tabSleep(tabId) == TabSleep::Unloaded)
         return;
     double target = std::max(0.0, positionSec);
     if (st.durationSec > 0.0)
@@ -1913,6 +2439,9 @@ void MediaController::setVolume(double vol)
     double const clamped = std::clamp(vol, 0.0, 1.0);
     auto& st = m_tabStates[m_mediaTabId];
     st.volume = clamped;
+    // An unloaded page gets the volume when Play loads it again.
+    if (tabSleep(m_mediaTabId) == TabSleep::Unloaded)
+        st.volumeSetWhileUnloaded = true;
     if (clamped > 0.0 && st.isMuted) {
         st.isMuted = false;
         if (m_tabManager)
@@ -1978,7 +2507,8 @@ void MediaController::focusMediaTab()
         tab && (tab->agentOpened || tab->agentActive)) {
         return;
     }
-    m_tabManager->activateTab(m_mediaTabId);
+    // RAV-30: the media may play in another Space; go there, like any other "open this tab".
+    m_tabManager->openTabInSpace(m_mediaTabId);
     emit raiseWindowRequested();
 }
 
@@ -2034,6 +2564,21 @@ bool MediaController::enterPip(int tabId)
     }
 
     auto const* tab = m_tabManager->tabById(targetTabId);
+    if (!tab)
+        return false;
+    // RAV-30: PiP on a sleeping media tab wakes it the same way as Play and plays it inside PiP,
+    // from where it was.
+    if (TabSleep const sleep = tabSleep(targetTabId);
+        (sleep == TabSleep::Frozen || sleep == TabSleep::Unloaded) && m_tabStates.contains(targetTabId)
+        && !tab->agentOpened && !tab->agentActive) {
+        if (!m_tabStates[targetTabId].wakePending) {
+            startWake(targetTabId, sleep);
+            if (sleep == TabSleep::Frozen)
+                sendPlayCommand(targetTabId);
+            recomputePrimaryMedia();
+        }
+        tab = m_tabManager->tabById(targetTabId);
+    }
     if (!tab || !tab->isLoaded)
         return false;
 
@@ -2111,7 +2656,7 @@ void MediaController::exitPip(bool focusSourceTab)
     updatePollTimer();
 
     if (focusSourceTab && prevTabId >= 0 && m_tabManager) {
-        m_tabManager->activateTab(prevTabId);
+        m_tabManager->openTabInSpace(prevTabId); // RAV-30: its own Space
         emit raiseWindowRequested();
     }
 }
@@ -2252,6 +2797,24 @@ qreal MediaController::pipVideoAspectRatio() const
         }
     }
     return 16.0 / 9.0;
+}
+
+QString MediaController::pipResumeState() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return {};
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return resumeStateFor(it.value());
+    return {};
+}
+
+QString MediaController::pipResumeHint() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return {};
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return resumeHintFor(it.value());
+    return {};
 }
 
 void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& state)
