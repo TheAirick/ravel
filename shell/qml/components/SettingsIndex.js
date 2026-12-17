@@ -25,7 +25,8 @@ var pages = [
       intro: "How tabs sleep to save memory and battery. Memory here is what tabs really use, not the inflated total some tools show." },
     { slug: "passwords", title: "Passwords & Autofill", glyph: "key-round", group: "browsing" },
     { slug: "boosts", title: "Site Boosts", glyph: "paintbrush", group: "browsing" },
-    { slug: "media", title: "Media", glyph: "app-window-play", group: "browsing" },
+    { slug: "media", title: "Media", glyph: "app-window-play", group: "browsing",
+      intro: "Video and music, the sidebar player and Picture-in-Picture." },
     { slug: "fallback", title: "Fallback Browser", glyph: "external-link", group: "browsing",
       intro: "For the odd site that doesn't work in Ravel yet. Ctrl+Shift+F opens the current page there." },
     { slug: "shortcuts", title: "Shortcuts", glyph: "keyboard-shortcuts", group: "advanced" },
@@ -321,12 +322,24 @@ var entries = [
     { id: "media_auto_pip", page: "media", card: "Media", title: "Auto picture-in-picture",
       desc: "Pop playing video out when you switch tabs.", keywords: ["pip", "video"],
       key: "media.auto_pip", kind: "toggle" },
-    { id: "media_mini_player", page: "media", card: "Media", title: "Mini player in sidebar",
-      desc: "Show what's playing at the bottom of the sidebar.", keywords: ["music", "now playing"],
-      key: "media.mini_player", kind: "toggle" },
     { id: "media_mpris", page: "media", card: "Media", title: "System media controls",
       desc: "Use media keys and your desktop's player controls.", keywords: ["mpris", "media keys"],
       key: "media.mpris", kind: "toggle" },
+    { id: "media_mini_player", page: "media", card: "Sidebar Player", title: "Mini player in sidebar",
+      desc: "Show what's playing at the bottom of the sidebar.", keywords: ["music", "now playing"],
+      key: "media.mini_player", kind: "toggle" },
+    { id: "media_hide_when_watching", page: "media", card: "Sidebar Player", title: "Hide while you're watching it",
+      desc: "Tuck the player away while its tab is on screen.", keywords: ["mini player", "video", "hide"],
+      key: "media.hide_when_watching", kind: "toggle" },
+    { id: "media_playing_elsewhere", page: "media", card: "Sidebar Player", title: "Playing media",
+      desc: "When you switch to another Space.", keywords: ["spaces", "follow", "pause", "music", "mini player"],
+      key: "media.playing_elsewhere", kind: "dropdown" },
+    { id: "media_paused_elsewhere", page: "media", card: "Sidebar Player", title: "Paused media",
+      desc: "Videos you paused, even after their tab goes to sleep.", keywords: ["spaces", "follow", "mini player"],
+      key: "media.paused_elsewhere", kind: "segmented" },
+    { id: "media_keep_paused", page: "media", card: "Sidebar Player", title: "Keep paused media",
+      desc: "So you can pick up where you left off.", keywords: ["resume", "dismiss", "mini player"],
+      key: "media.keep_paused", kind: "dropdown" },
 
     // Fallback Browser
     { id: "fallback_browser", page: "fallback", card: "Browser", title: "Fallback browser",
@@ -758,6 +771,10 @@ function valueText(entry, cfg) {
     case "media_auto_pip": return onOff(cfg.mediaAutoPip)
     case "media_mini_player": return onOff(cfg.mediaMiniPlayer)
     case "media_mpris": return onOff(cfg.mediaMpris)
+    case "media_hide_when_watching": return onOff(cfg.mediaHideWhenWatching)
+    case "media_playing_elsewhere": return labelFor(cfg.mediaPlayingElsewhere, ["follow", "Follows me", "stay", "Stays in its Space", "pause", "Pauses"])
+    case "media_paused_elsewhere": return labelFor(cfg.mediaPausedElsewhere, ["stay", "Stays in its Space", "follow", "Follows me"])
+    case "media_keep_paused": return labelFor(cfg.mediaKeepPaused, ["dismissed", "Until dismissed", "1h", "For 1 hour", "1d", "For 1 day", "off", "Don't keep"])
     case "fallback_browser": return labelFor(cfg.fallbackBrowser, ["auto", "Auto"])
     case "fallback_auto_redirect": return onOff(cfg.fallbackAutoRedirect)
     case "vim_enabled": return onOff(cfg.vimEnabled)

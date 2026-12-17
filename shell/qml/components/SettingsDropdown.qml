@@ -17,6 +17,10 @@ Item {
     property Item clampContainer: null
     property real minButtonWidth: 160
     property real maxButtonWidth: 320
+    // RAV-62: a wider menu whose option details wrap onto a second line (Playing Media).
+    property real popupMinWidth: 210
+    property int detailLines: 1
+    readonly property real detailRowH: 44 + Math.max(0, detailLines - 1) * Math.ceil(Theme.fontSmall * 1.35)
 
     signal activated(var value)
     signal footerTriggered()
@@ -72,7 +76,7 @@ Item {
         for (var i = 0; i < count; ++i) {
             var entry = rows[i]
             var hasDetail = entry && entry.detail && String(entry.detail).length > 0
-            colH += hasDetail ? 44 : 30
+            colH += hasDetail ? dropdown.detailRowH : 30
             visibleItems += 1
         }
         if (hasFooter) {
@@ -91,7 +95,7 @@ Item {
         var mapped = dropdown.mapToItem(host, 0, 0)
         var margin = 6
         var maxAllowedW = Math.max(120, host.width - 2 * margin)
-        var desiredW = Math.min(maxAllowedW, Math.max(dropdown.width, 210))
+        var desiredW = Math.min(maxAllowedW, Math.max(dropdown.width, dropdown.popupMinWidth))
         var maxAllowedH = Math.max(80, host.height - 2 * margin)
         var pad = menuPopup.topPadding + menuPopup.bottomPadding + 4
         var estimatedH = estimatedContentHeight()
@@ -252,7 +256,7 @@ Item {
                         readonly property string detailText: modelData.detail ? String(modelData.detail) : ""
 
                         width: menuColumn.width
-                        height: detailText.length > 0 ? 44 : 30
+                        height: detailText.length > 0 ? dropdown.detailRowH : 30
                         radius: 6
                         color: (!isDisabled && optMouse.containsMouse)
                             ? Theme.fillRowHover
@@ -305,7 +309,9 @@ Item {
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSmall
                                     font.hintingPreference: Font.PreferNoHinting
-                                    elide: Text.ElideMiddle
+                                    wrapMode: dropdown.detailLines > 1 ? Text.WordWrap : Text.NoWrap
+                                    maximumLineCount: dropdown.detailLines
+                                    elide: dropdown.detailLines > 1 ? Text.ElideRight : Text.ElideMiddle
                                 }
                             }
                         }

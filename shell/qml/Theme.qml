@@ -114,6 +114,9 @@ QtObject {
     readonly property int settingsRowPadX: pick(12, 14, 16)
     readonly property int settingsRowPadY: pick(8, 10, 12)
     readonly property int settingsRowGap: 12
+    // RAV-62: child rows (Sidebar player's options under Mini Player) and the NEW tag after a title.
+    readonly property int settingsRowIndent: pick(16, 18, 20)
+    readonly property int settingsNewTagRadius: 4
     readonly property int settingsGroupGap: pick(16, 20, 24)
     readonly property int settingsGroupLabelGap: 6
     readonly property int settingsGroupLabelSize: 12

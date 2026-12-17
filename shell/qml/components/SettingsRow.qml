@@ -23,6 +23,10 @@ Item {
     property string kind: ""
     // Mono detail line under the label (paths, TOML keys).
     property string detail: ""
+    // RAV-62: a child row of the row above it (indented), and a NEW tag after the title.
+    property bool indent: false
+    property bool isNew: false
+    readonly property real indentX: indent ? Theme.settingsRowIndent : 0
     readonly property string rowId: objectName.indexOf("settingsRow_") === 0 ? objectName.slice(12) : ""
     readonly property string trailingGlyph: kind === "link" ? "arrow-up-right" : (kind === "page" ? "chevron-right" : "")
     default property alias controlData: controlSlot.data
@@ -137,8 +141,8 @@ Item {
     }
 
     readonly property real availableControlWidth: effectiveStacked
-        ? Math.max(40, width - 2 * Theme.settingsRowPadX)
-        : Math.min(maxControlWidth, Math.max(80, width - 2 * Theme.settingsRowPadX - 140))
+        ? Math.max(40, width - 2 * Theme.settingsRowPadX - indentX)
+        : Math.min(maxControlWidth, Math.max(80, width - 2 * Theme.settingsRowPadX - indentX - 140))
 
     readonly property real contentImplicitWidth: {
         var w = 0
@@ -260,7 +264,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        anchors.leftMargin: Theme.settingsRowPadX
+        anchors.leftMargin: Theme.settingsRowPadX + rowRoot.indentX
         anchors.rightMargin: Theme.settingsRowPadX
         spacing: Theme.settingsRowGap
 
@@ -271,17 +275,10 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             spacing: 2
 
-            Text {
-                objectName: "settingsRowLabel"
+            TitleLine {
+                row: rowRoot
+                labelName: "settingsRowLabel"
                 width: parent.width
-                text: rowRoot.title
-                textFormat: Text.PlainText
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                font.weight: Theme.fontWeightRegular
-                font.hintingPreference: Font.PreferNoHinting
-                wrapMode: Text.WordWrap
             }
 
             Text {
@@ -378,7 +375,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        anchors.leftMargin: Theme.settingsRowPadX
+        anchors.leftMargin: Theme.settingsRowPadX + rowRoot.indentX
         anchors.rightMargin: Theme.settingsRowPadX
         spacing: 8
 
@@ -386,16 +383,9 @@ Item {
             Layout.fillWidth: true
             spacing: 2
 
-            Text {
+            TitleLine {
+                row: rowRoot
                 width: parent.width
-                text: rowRoot.title
-                textFormat: Text.PlainText
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                font.weight: Theme.fontWeightRegular
-                font.hintingPreference: Font.PreferNoHinting
-                wrapMode: Text.WordWrap
             }
 
             Text {
@@ -482,5 +472,52 @@ Item {
         enabled: rowRoot.rowEnabled
         implicitWidth: rowRoot.contentImplicitWidth
         implicitHeight: rowRoot.contentImplicitHeight
+    }
+
+    // Title, then the NEW tag (RAV-62) right after it on the same line.
+    // Inline components don't see this file's ids, so the row comes in as a property.
+    component TitleLine: Item {
+        property string labelName: ""
+        property Item row: null
+        implicitHeight: titleText.implicitHeight
+        height: implicitHeight
+
+        Text {
+            id: titleText
+            objectName: parent.labelName
+            width: Math.min(implicitWidth, parent.width - (newTag.visible ? newTag.width + 8 : 0))
+            text: parent.row ? parent.row.title : ""
+            textFormat: Text.PlainText
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
+            font.weight: Theme.fontWeightRegular
+            font.hintingPreference: Font.PreferNoHinting
+            wrapMode: Text.WordWrap
+        }
+
+        Rectangle {
+            id: newTag
+            objectName: "settingsRowNewTag"
+            visible: parent.row ? parent.row.isNew : false
+            x: titleText.width + 8
+            y: Math.max(0, (Math.min(titleText.implicitHeight, titleText.font.pixelSize * 1.4) - height) / 2)
+            width: newText.implicitWidth + 10
+            height: newText.implicitHeight + 4
+            radius: Theme.settingsNewTagRadius
+            color: Theme.withA(Theme.workspaceAccent, 0.13)
+
+            Text {
+                id: newText
+                anchors.centerIn: parent
+                text: qsTr("NEW")
+                color: Theme.workspaceAccent
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall - 1
+                font.weight: Font.Bold
+                font.letterSpacing: 0.3
+                font.hintingPreference: Font.PreferNoHinting
+            }
+        }
     }
 }
