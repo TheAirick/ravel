@@ -19,7 +19,7 @@ The browsers ran one after another, never side by side: Ravel first, then Helium
 | Peak memory while opening (PSS) | 13.9 GB (17.4 GB with swapped-out memory) | 8.0 GB, nothing swapped |
 | After 130 min alone (PSS + swapped) | 0.94 GB + 0.69 GB, every tab unloaded | 0.73 GB + 0.22 GB, 98 tabs discarded |
 | Background CPU, 5 idle min (% of one core) | 0.074% | 0.116% |
-| Waking a sleeping tab | reloads; first paint 100 to 660 ms | not measured (harness bug, fixed afterwards) |
+| Waking a sleeping tab | reloads; first paint 22 to 656 ms (median 200 ms) | not measured (harness bug, fixed afterwards) |
 
 - **Ravel stopped at 35 sites.** The run keeps Erik's PC out of memory pressure: no new tab while less than 10 GB of RAM
   or 4 GB of swap is free, and after 10 minutes of that it opens no more sites. Ravel compresses frozen tabs
