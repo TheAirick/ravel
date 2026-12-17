@@ -22,6 +22,7 @@ import csv
 import json
 import shutil
 import statistics
+import subprocess
 from pathlib import Path
 
 import matplotlib
@@ -160,6 +161,25 @@ def contact_sheet(d: dict, b: str, out: Path) -> None:
     sheet.save(out / f"render-{b}.jpg", quality=80, optimize=True)
 
 
+def font(size, bold=True):
+    # fontconfig first: NixOS keeps DejaVu in the Nix store, not in a fixed directory.
+    try:
+        path = subprocess.run(["fc-match", "-f", "%{file}", "DejaVu Sans:bold" if bold else "DejaVu Sans"],
+                              capture_output=True, text=True, timeout=10).stdout.strip()
+        if path:
+            return ImageFont.truetype(path, size)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    names = ("DejaVuSans-Bold.ttf", "DejaVuSans.ttf")[0 if bold else 1:]
+    for d in ("/run/current-system/sw/share/X11/fonts/", "/usr/share/fonts/truetype/dejavu/", ""):
+        for n in names:
+            try:
+                return ImageFont.truetype(d + n, size)
+            except OSError:
+                continue
+    return ImageFont.load_default(size=size)
+
+
 def hero(data: dict, out: Path) -> None:
     """Ravel's sidebar as the screen showed it with every tab asleep, beside a memory readout."""
     b = "ravel" if "ravel" in data else next((x for x in data if x.startswith("ravel")), None)
@@ -174,16 +194,6 @@ def hero(data: dict, out: Path) -> None:
     W, H = 1280, shot.height
     img = Image.new("RGB", (W, H), "#101418")
     img.paste(side, (0, 0))
-
-    def font(size, bold=True):
-        names = ("DejaVuSans-Bold.ttf", "DejaVuSans.ttf")[0 if bold else 1:]
-        for d in ("/run/current-system/sw/share/X11/fonts/", "/usr/share/fonts/truetype/dejavu/", ""):
-            for n in names:
-                try:
-                    return ImageFont.truetype(d + n, size)
-                except OSError:
-                    continue
-        return ImageFont.load_default(size=size)
 
     draw = ImageDraw.Draw(img)
     x = side_w + 64
@@ -204,6 +214,68 @@ def hero(data: dict, out: Path) -> None:
     draw.text((x, H - 40), f"Measured {res.get('started', '')[:10]} on " + ("Erik's PC (real hardware)" if "PC" in res.get("where", "") else "a 16-core cloud machine") + "; see results.md",
               fill="#5c6b7a", font=font(18, bold=False))
     img.save(out / "hero.png", optimize=True)
+
+
+# Each browser's tab-sleeping setting, as the summary card states it.
+SETTING = {"ravel": "defaults: freeze after 2 min, unload after 30 min",
+           "ravel-aggressive": "most aggressive: freeze after 30 s, unload after 15 min",
+           "chromium": "Memory Saver Maximum: discard after 2 h unused",
+           "firefox": "tab unloading on (unloads only when memory runs low)",
+           "helium": "Memory Saver Maximum: discard after 2 h unused",
+           "zen": "tab unloading on (unloads only when memory runs low)"}
+
+
+def summary_card(groups: list[tuple[str, dict]], out: Path, bg_min) -> None:
+    """One screenshot-friendly image: every browser's numbers side by side, one block per machine."""
+    cols = [("Sites open", 150), ("Peak memory (PSS)", 170), (f"Memory after {bg_min} min idle", 300),
+            ("Background CPU", 190), ("Wake (median)", 180), ("Back where left", 230)]
+    name_w, pad, row_h = 470, 40, 74
+    W = pad * 2 + name_w + sum(w for _, w in cols)
+    rows = sum(len(s) for _, s in groups)
+    H = 150 + len(groups) * 110 + rows * row_h + 110
+    img = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(img)
+    d.text((pad, 36), "100 real sites open, then left alone: memory, CPU and waking", fill=TEXT, font=font(34))
+    d.text((pad, 86), "Lower is better for memory, CPU and wake time. Memory is PSS summed over every browser process; "
+           "\"+ swapped\" is memory the kernel moved to zram, which still exists.", fill=TEXT2, font=font(17, bold=False))
+    y = 140
+    gb = lambda v: "–" if v is None else f"{v:.2f} GB"
+    for title, s in groups:
+        d.text((pad, y), title, fill=TEXT, font=font(24))
+        y += 44
+        x = pad + name_w
+        for c, w in cols:
+            d.text((x, y), c, fill=TEXT2, font=font(16))
+            x += w
+        y += 30
+        d.line((pad, y, W - pad, y), fill=GRID, width=2)
+        for b in [b for b in ORDER if b in s]:
+            r = s[b]
+            d.rectangle((pad, y + 16, pad + 12, y + 46), fill=COLOR.get(b, "#999999"))
+            d.text((pad + 24, y + 12), NAMES[b].split(" (")[0] + ("" if r.get("ok") else "  (run incomplete)"),
+                   fill=TEXT, font=font(21))
+            d.text((pad + 24, y + 42), SETTING.get(b, ""), fill=TEXT2, font=font(15, bold=False))
+            wk = r.get("wakes") or 0
+            back = (f"{r['kept_true']} of {wk}" + (f" ({r['kept_unknown']} can't tell)" if r["kept_unknown"] else "")
+                    if wk else "not measured")
+            cpu = r.get("idle_cpu_pct")
+            wake = r.get("wake_first_content_median_ms")
+            cells = [f"{r.get('sites_opened', 0)} of 100", gb(r.get("peak_pss_gb")),
+                     f"{gb(r.get('pss_gb'))} + {gb(r.get('swap_pss_gb'))} swapped" if r.get("pss_gb") is not None else "–",
+                     "–" if cpu is None else f"{cpu:.3f}%", "not measured" if wake is None else f"{wake:,.0f} ms", back]
+            x = pad + name_w
+            for (c, w), v in zip(cols, cells):
+                d.text((x, y + 24), v, fill=TEXT, font=font(19, bold=False))
+                x += w
+            y += row_h
+            d.line((pad, y, W - pad, y), fill=GRID, width=1)
+        y += 36
+    d.text((pad, H - 80), "Background CPU: % of one core over the last 5 idle minutes. Wake: switch to the first painted frame "
+           "of a sleeping tab. Back where left: scroll, video time and typed text checked after waking.",
+           fill=TEXT2, font=font(15, bold=False))
+    d.text((pad, H - 52), "Every browser drew with software rendering in its own virtual display. Full method and tables: "
+           "results.md and the README beside this image.", fill=TEXT2, font=font(15, bold=False))
+    img.save(out / "summary.png", optimize=True)
 
 
 def fmt(x, nd=0, unit=""):
@@ -320,6 +392,7 @@ def main() -> int:
     p.add_argument("--dwell", default="8")
     p.add_argument("--ravel-rev", default="", help="the Ravel commit measured, for the version line")
     p.add_argument("--where", default="", help="the machine, shown in titles (e.g. a local PC run)")
+    p.add_argument("--pc-summary", type=Path, help="summary.json of a run on real hardware, added to summary.png")
     a = p.parse_args()
     a.sites_count = sum(1 for line in Path(a.sites).read_text().splitlines() if line.strip() and not line.startswith("#"))
     data = load(a.cache)
@@ -351,6 +424,12 @@ def main() -> int:
     s = summarise(data)
     (a.out / "summary.json").write_text(json.dumps(s, indent=1))
     (a.out / "results.md").write_text(results_md(data, s, a))
+    machine = a.where or "Cloud machine: 16-core AMD Zen 3, 32 GB, 8 GB zram"
+    groups = [(machine, s)]
+    if a.pc_summary and a.pc_summary.exists():
+        groups.append(("Erik's PC (real hardware): 16 cores, 30 GB, his own session running beside it",
+                       json.loads(a.pc_summary.read_text())))
+    summary_card(groups, a.out, a.background_min)
     print(json.dumps(s, indent=1))
     return 0
 
