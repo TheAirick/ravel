@@ -1,79 +1,77 @@
 # RAV-62 design: the sidebar media player across Spaces and for sleeping videos
 
 NullBee: [RAV-62](https://nullbee.com/f/RAV-62), under RAV-30 (bottom-tray Mini Media Player). Date: 2026-12-16.
-Status: **round 2, the revised design after Erik's answers.** No product code. The Play / PiP bug
-on a sleeping video is a separate builder lane (`TheAirick/rav-30-media-wake`); this doc only
-decides what the player shows and how it looks. Round 1 (options A, B and C) is kept in
-[`round-1/`](round-1/) for the record.
+Status: **round 3, with Erik's picks.** No product code. The Play / PiP bug on a sleeping video is a
+separate builder lane (`TheAirick/rav-30-media-wake`); this doc decides what the player shows and how
+it looks and moves. Earlier rounds are kept for the record: [`round-1/`](round-1/) (options A, B, C)
+and [`round-2/`](round-2/) (the funnel in three strengths, with strands on the stack).
 
 ## For Erik (one screen)
 
-**The look: the player funnels into its Space (your B + C).** When the player shows something from
-another Space, the card's own glass bottom edge narrows into a soft neck that runs down to that
-Space's dot in the bottom strip. It's one shape, not a separate droplet: same glass, same rounded
-corners, with a faint wash of the Space's colour along the neck.
-- **Only for other Spaces.** Media from the Space you're in looks exactly like today's player. No funnel.
-- **At rest** the neck stops just above the dot, and the dot itself doesn't change, so the strip stays clean.
-- **On hover** the card opens, the neck reaches down and plugs into the dot, and the dot lights up in
-  that Space's colour with a soft glow. The card's second line also names the Space ("● Test · Web Engines Weekly").
-- **Far-away dots:** the neck leans. Its mouth slides along the card's bottom edge toward the dot and the
-  neck bends the rest of the way, so it still lands on the 9th Space's dot.
+**Your picks are in:** the **subtle** funnel, and **Hide while you're watching it** on by default.
 
-**Pick a funnel strength** in [`funnel-variations.png`](funnel-variations.png) (the three side by side):
-- **Subtle:** a narrow hairline neck. The quietest, but easy to miss.
-- **Medium (my pick):** a clear glass neck with soft shoulders and a faint tint. Calm at rest, obvious on hover.
-- **Bold:** the mouth spans half the card and the card's rim takes the colour. The most "funnel",
-  but it touches the strip even at rest.
+**The funnel, refined.** When the player shows something **playing** in another Space, the card's bottom
+edge curves down into a thin glass neck that points at that Space's dot in the bottom strip.
+- **The shoulders are the card's own corner turned inside out:** the same 12 px radius the card's corners
+  use, curving the other way. The neck below them stays thin (4 px, narrowing to 2.5 px at the tip),
+  so the whole funnel is only 28 px wide where it leaves the card.
+- **At rest** it stops just above the dot. **On hover** it reaches into the dot, which lights up in the
+  Space's colour.
 
-**Two or more at once: C's stack.** The newest is the front card, the others peek out behind it, and a
-count shows when there are three or more. Hover fans the stack into cards, each naming its Space. The
-funnel always serves the card you point at; every other card from another Space gets a thin strand to
-its own dot. Music from the Space you're in gets none.
+**Only while it plays.** A paused video from another Space has **no funnel**. A small Space chip
+("● Test") on the card says where it's from instead.
+- **Press play:** the funnel grows out of the card. The mouth opens first, then the neck pours down
+  toward the dot. It takes a quarter of a second.
+- **Pause:** it draws back up, neck first, then the chip returns. It waits 300 ms first, so a seek or
+  a track change never makes it flicker.
 
-**Sleeping or paused media** waits in its own Space by default, dimmed (no sleep marker), with its
-spot saved. Play wakes the tab and carries on from the same second, even if the tab was unloaded.
+**Two or more at once: no more strands.**
+- **Only the front card** gets a funnel, and only when it's playing media from another Space.
+- **The cards above it** each carry a **Space chip** (the Space's colour dot and its name).
+- **In the strip**, a Space's dot wears its colour while something is playing there. The chip and the
+  dot together show where each thing comes from. At rest it's still just dots, so the strip stays
+  clean: no new controls, no rings, no motion.
+- **Pointing at a card above** highlights it and lights its Space's dot. **Clicking it** swaps it to the
+  front: the two cards trade places in a quick cross-fade and the funnel glides over to the new dot.
+- **The front card's chip:** it shows when its media is from another Space but paused (no funnel to
+  show the way). It doesn't show when the media is from the Space you're in, because that's home.
 
-**Settings → Media → "Sidebar player"** (defaults in bold):
-- **Hide while you're watching it**: **on**. The player tucks away while its tab is on screen, like
-  Ardia. (Today it stays visible; switch this off to keep that.)
-- **Playing media**, when you switch Spaces: **Follows me** · Stays in its Space · Pauses.
-- **Paused media**: **Stays in its Space** · Follows me.
-- **Keep paused media**: **Until dismissed** · For 1 hour · For 1 day · Don't keep.
+**Unchanged from round 2:**
+- The stack's look.
+- Sleeping media waits in its own Space, dimmed, and carries on from the same second.
+- The × pauses and hides something that's playing, and only hides something paused.
+- Sandboxed Space media never shows elsewhere or in your desktop's media controls.
+- The settings.
 
-That's your two toggles merged into one Playing media dropdown, plus the two new options you asked
-for. Nothing else.
+**Settings → Media → "Sidebar player"** (defaults in bold): **Hide while you're watching it: on** ·
+Playing media: **Follows me** · Paused media: **Stays in its Space** · Keep paused media: **Until dismissed**.
 
-**The × on the player:** on something **playing**, × pauses it and hides it. On something **paused or
-asleep**, × just hides it. It comes back only if that media plays again. (Today × only hides the
-player, and the audio keeps playing out of sight.)
+**Look at:** [`design.png`](design.png) (every state, dark and light), [`stacked.png`](stacked.png) (the
+stack, side by side in dark and light, the swap, and the strip's dot states) and
+[`funnel-motion.png`](funnel-motion.png) (grow and retract, frame by frame).
 
-**Private media stays private.** Media in a Sandboxed Space never shows in another Space and never
-appears in your desktop's media controls (the system media widget or Dynamic Island). The same goes
-for private windows, the Automation Space and anything an assistant opened.
-
-**Look at:** [`funnel-variations.png`](funnel-variations.png) to pick a strength, then
-[`design.png`](design.png) (every state, dark and light) and [`settings.png`](settings.png).
-
-**Two questions:** which funnel strength (I'd pick medium), and is hiding the player while you watch
-its tab the right default?
+**One small question:** should the cards above the front one show a chip even when they're from the
+Space you're in? I've shown it (it keeps the column even); it could be left off.
 
 ---
 
 ## Mockups
 
-Static HTML/CSS, rendered headless at 2× by `tools/render.sh` (a throwaway browser profile in `/tmp`,
-nothing on the desktop). Real default-density sizes: sidebar 308 px, 8 px padding, 34 px rows, the
-40 / 124 px player with radius 12, the 28 px strip, 6 px dots and the 16 × 6 active pill. Lucide icons.
+Static HTML/CSS. `tools/render-cloud.sh` renders them at 2× on the shared cloud builder, under the
+shared cloud lock, so nothing heavy runs on the desktop. `tools/render.sh` is the same render on the
+local machine. Real default-density sizes: sidebar 308 px, 8 px padding, 34 px rows, the 40 / 124 px
+player with radius 12, the 28 px strip, 6 px dots and the 16 × 6 active pill. Lucide icons.
 
 | Sheet | PNG | What's in it |
 |---|---|---|
-| **Funnel strengths, side by side** | [`funnel-variations.png`](funnel-variations.png) | Subtle / medium ★ / bold: dark rest, dark hover, dark hover leaning to a far dot, light rest, light hover |
-| **The design, every state** | [`design.png`](design.png) | Dark and light, 9 panels each: 1 rest (this Space, no funnel) · 2 other Space at rest · 3 other Space on hover · 4 leaning to a far dot · 5 two or more: the stack · 6 the stack fanned on hover · 7 sleeping, back home · 8 sleeping with "Paused media: Follows me" · 9 Picture-in-Picture. Funnel motion notes at the bottom. |
-| **Settings → Media** | [`settings.png`](settings.png) | Dark and light, closed and with the Playing media dropdown open |
-| Round 1 (archived) | [`round-1/compare.png`](round-1/compare.png) and the rest of `round-1/` | Options A, B and C, as first shown |
+| **The design** | [`design.png`](design.png) | Dark and light, 9 panels each: 1 rest (this Space) · 2 other Space, playing · 3 other Space, hover · 4 other Space, paused (chip, no funnel) · 5 a dot far to the side · 6 the stack · 7 sleeping, back home · 8 sleeping with "Paused media: Follows me" · 9 Picture-in-Picture. Motion in short at the bottom. |
+| **The stack** | [`stacked.png`](stacked.png) | Six states, each dark and light side by side: A rest · B hover · C pointing at an upper card · D after the click · E front card paused · F front card from this Space. Then the swap frame by frame (dark and light) and the strip's dot states at 3×. |
+| **Funnel motion** | [`funnel-motion.png`](funnel-motion.png) | Grow and retract frames in dark and light, a timing chart, and the reduced-motion fade |
+| Settings → Media | [`settings.png`](settings.png) | Unchanged from round 2: dark and light, closed and with the Playing media dropdown open |
+| Earlier rounds | [`round-2/`](round-2/), [`round-1/`](round-1/) | Round 2: funnel strengths and strands. Round 1: options A, B and C. |
 
-`tools/gen.py` writes the HTML (`VARIANTS` holds the funnel numbers). Change it and run
-`tools/render.sh` to regenerate the three sheets.
+`tools/gen.py` writes the HTML. `FUNNEL` holds the funnel's numbers; `grow_state` / `retract_state`
+hold the motion timings. Run `tools/render-cloud.sh` (or `tools/render.sh`) to regenerate.
 
 ## 1. House rules this respects
 
@@ -82,19 +80,19 @@ RAV-30 references:
 
 | Asset | What it fixes for this design |
 |---|---|
-| `01a26c13-a294-731f-8620-ec5ea118a677` Ardia Bottom Sidebar Media Player & Tray Reference | The card stays the Ardia card: 28 px art, title / channel, scrub, −15 / play / +15, PiP, volume, × in the header. Only its bottom edge changes. |
+| `01a26c13-a294-731f-8620-ec5ea118a677` Ardia Bottom Sidebar Media Player & Tray Reference | The card stays the Ardia card: 28 px art, title / channel, scrub, −15 / play / +15, PiP, volume, × in the header. Only its bottom edge changes, and only while it plays. |
 | `01a26956-7e27-7296-b8e7-2e916d326fee` Sidebar Layout Reference | Player sits in the SidebarTray slot directly above the strip; the funnel lives in the 12 px between them. |
-| `01a2695a-9b34-7195-bdb3-a840a0bb9afa` Gold-Standard Craft & Density (Mac Ardia) | Tight density: the stack's fanned cards are 34 px rows; the only extra height is the 6 px the card lifts while a funnel shows. |
-| `01a26c9e-53dd-7d26-a77e-a4b26b206337` Ardia Active Tab Ambient Glow & Hover-Only Action | The neck's glow and "hover reveals, rest stays quiet" come from here. |
+| `01a2695a-9b34-7195-bdb3-a840a0bb9afa` Gold-Standard Craft & Density (Mac Ardia) | Tight density: upper stack cards are 34 px rows, the chip is 18 px, the funnel 28 px wide at the card. |
+| `01a26c9e-53dd-7d26-a77e-a4b26b206337` Ardia Active Tab Ambient Glow & Hover-Only Action | "Hover reveals, rest stays quiet": the dot only lights on hover. |
 
 Memory rules:
-- **The bottom strip stays ultra-clean.** At rest nothing in the strip changes: the neck stops above
-  the dot (subtle 7 px, medium 3 px). Only on hover does a dot grow and light, the way RAV-42's
-  tooltips and drop states already change it. **Bold** touches the dot at rest, which bends this rule;
-  that's the main reason it isn't the pick.
+- **The bottom strip stays ultra-clean.** At rest the strip is still only dots. The one new state is
+  colour on a plain 6 px dot while media plays in that Space: no ring, no pulse, no new control, same
+  size. The funnel stops 7 px above the dot at rest. Lighting (8 px with a glow) happens on hover only.
 - **Sleeping tabs carry no markers.** Sleeping media is only dimmed (art α0.55 and desaturated, title in
-  `textSecondary`), and its funnel dims with it. No snowflake, no "asleep" word.
-- **Lucide icons, Motion.qml tokens, Ardia-grade micro-animation:** see §6.
+  `textSecondary`). Sleeping means paused, so it never has a funnel, and its Space's dot isn't coloured.
+- **Lucide icons** (`x`, `play`, `pause`, `picture-in-picture-2`, `volume`, `audio-lines`, `check`,
+  `chevron-down`), **Motion.qml tokens** (§6), **Ardia-grade micro-animation**.
 - **Plain words:** "Space", "follows me", "stays in its Space", "paused", "dismissed".
 
 ## 2. What happens today (code read on `main` at 177efcb)
@@ -112,94 +110,120 @@ Memory rules:
 - The player stays visible while its own tab is on screen.
 - `MprisService` publishes whatever `MediaController` picked, so a Sandboxed Space's video title shows
   in the desktop's media widget.
-- `MiniMediaPlayer.qml` shows exactly one card; `SidebarTray.qml` hosts it above `BottomStrip.qml`.
+- `MiniMediaPlayer.qml` shows exactly one card with a literal `radius: 12`; `SidebarTray.qml` hosts it
+  above `BottomStrip.qml`. `SpaceSwitcher.qml` colours a dot today only for the current Space (the
+  accent pill), drag-and-drop states and the assistant indicator (`agentTint(accent)` plus a pulsing
+  12 px ring).
 
 ## 3. References
 
-- **Ardia** (`crates/ardia-ui/src/media/sidebar_player.rs`, `session.rs`): media is scoped to its
-  profile by default (`playingNowAcrossProfiles = false`); a tab that was already paused when you left
-  doesn't get a player ("left paused"); asleep, frozen or discarded tabs never report media; the player
-  hides while the media tab is shown; private windows never share. Several media: up to two 40 px chips
-  and three 34 px stack rows. Card swap 160 ms, expand 220, collapse 180 after a 160 ms delay.
-- **Zen** (from memory; no assets copied): several sources stack as cards, one in front, the rest
-  behind; hover fans them out. Erik likes this; it's the stack here.
-- **Arc**: playing media follows you across Spaces in the sidebar footer; clicking it jumps to the tab.
-  No "where is this from" cue, which is Erik's problem.
+- **Ardia** (`crates/ardia-ui/src/media/sidebar_player.rs`, `session.rs`):
+  - Media is scoped to its profile by default (`playingNowAcrossProfiles = false`).
+  - A tab that was already paused when you left it doesn't get a player ("left paused").
+  - Asleep, frozen or discarded tabs never report media.
+  - The player hides while the media tab is shown.
+  - Private windows never share.
+  - Card swap 160 ms, expand 220, collapse 180 after a 160 ms delay.
+- **Zen** (from memory; no assets copied): several sources stack as cards, one in front and the rest
+  behind; hover fans them out. Erik likes this, and it's the stack here.
+- **Arc**: playing media follows you across Spaces in the sidebar footer, with no "where is this from" cue.
 
 ## 4. The design
 
-### 4.1 The funnel
+### 4.1 The funnel (subtle, with card-radius fillets)
 
-One glass shape: the card's rounded rectangle with a neck inserted into its bottom edge. The neck is
-two cubic curves from the mouth's shoulders down to a round tip (the tip is a half circle of the neck's
-width), so there's no seam between card and neck.
+One glass shape: the card's rounded rectangle with a neck inserted into its bottom edge.
 
-| | Subtle | **Medium ★** | Bold |
-|---|---|---|---|
-| Mouth width (along the card edge) | 30 px | **58 px** | 150 px |
-| Shoulder radius (where the edge turns down) | 8 | **13** | 18 |
-| Neck width at the tip | 2.5 | **5** | 7 |
-| Gap above the dot at rest | 7 px | **3 px** | 0 (touches) |
-| Accent tint at the tip (fill) | α0.28 | **α0.36** | α0.50 |
-| Accent rim (stroke) | α0.40 | **α0.70** | α0.90, from 55 % of the card's height down |
-| Hover glow | none | **α0.42** | α0.60 |
+| Part | Value |
+|---|---|
+| Fillets (shoulders) | Concave quarter circles, radius **= the card's corner radius** (12 at every density today; `Theme.radiusMediaCard`, §8.3). Each turns the bottom edge from horizontal to straight down. |
+| Stem | 4 px wide where the fillets end. The fillets need no wider mouth: the funnel is **28 px** wide at the card (4 + 2 × 12), narrower than round 2's subtle (46 px with its 8 px shoulders). |
+| Neck | Two cubic curves from the stem down to a round tip 2.5 px wide (a half circle). Control points at half the neck's length, so the stem leaves the fillets vertically and lands on the tip vertically. |
+| Rest | Tip 7 px above the dot's top edge (the dot itself unchanged except for its media colour, §4.3). |
+| Hover | Tip at the dot's centre; the dot grows 6 → 8 px with a soft glow in the Space's colour. |
+| Fill | Vertical gradient from the card's glass fill (dark white α0.095, light black α0.065) at the card edge to the Space colour α0.28 at the tip (α0.20 at rest). |
+| Rim | The card's 1 px stroke (α0.13, hover α0.16) blending into the Space colour α0.40 at the tip (α0.30 at rest). No glow. |
+| Position | The mouth's centre follows the dot's x, clamped so the fillets never reach into the card's rounded corners (`radius + 2 + 12 + 2` from each side). Within that range the funnel stands straight under the dot. A dot beyond it (only with very many Spaces) makes the neck **lean**: the cubic curves run from the clamped mouth to the dot. |
+| Lift | While the **front card is from another Space** (playing or not), the tray-to-strip gap is 12 px instead of 6 so the neck has room. The lift depends on the Space only, never on play / pause, so the tab list above never moves when you pause. |
 
-- **Fill:** a vertical gradient from the card's normal glass fill (dark white α0.095, light black
-  α0.065) at the mouth to the Space accent × tint at the tip. **Stroke:** the card's stroke (α0.13,
-  hover α0.16) blending into the accent rim along the neck. **Glow:** a blurred copy of the neck only,
-  in the accent, on hover only. At rest tint and rim run at 70–75 % and there's no glow.
-- **When it shows:** only when the front card's media isn't from the current Space (and isn't an
-  Essential, which has no Space). While it shows, the card lifts 6 px: the tray-to-strip gap goes from 6
-  to 12 so the neck has room.
-- **Rest:** the tip stops the variant's gap above the dot's top edge. The dot is unchanged (6 px, normal ink).
-- **Hover:** the card opens as today; the tip goes down to the dot's centre; the dot grows 6 → 8 px and
-  takes the Space's accent with a soft halo. Second line of the open card: `● Space · Artist`.
-- **Lean:** the mouth's centre follows the dot's x, clamped so the mouth never enters the card's rounded
-  corners (`R + mouth/2 + shoulder + 2` from each side). Past that, the neck bends: its curves run from
-  the clamped mouth to the dot, so a far dot gets a smooth diagonal neck.
-- **Icon Spaces:** if a Space shows an icon instead of a dot, the tip lands on the icon pill's centre and
-  the pill takes the accent α0.18 fill it already uses for drag-accept.
-- **The dot isn't on screen** (many Spaces, strip scrolled): no funnel; the open card still names the Space.
+**When it shows:** front card + from another Space + **playing** (buffering counts as playing) + its
+dot visible in the strip. Never for media from the current Space, Essentials (no Space), paused or
+sleeping media, upper stack cards, or when the strip is scrolled so the dot is out of view.
 
-### 4.2 Two or more media: the stack
+### 4.2 The Space chip
 
-- **Rest:** the front card as above; up to two 4 px card edges peek above it; with three or more, a small
-  count ("3") sits before the time. Only the front card funnels.
-- **Hover:** the stack fans upward into 34 px cards (22 px art, title, `● Space` at the right), with the
-  front card opening into the full player at the bottom. At most three fanned cards, then "N more".
-  Click a card to swap it into the front.
-- **Funnels in a fanned stack:** the one funnel stays on the bottom (open) card, because a neck can't
-  start from a card in the middle without crossing the cards below it. It serves the card you're
-  pointing at: point at a fanned card and the funnel glides to that card's dot. Every other card from
-  another Space gets a **strand**: a hairline neck (1.6 px, mouth 6 px) from the bottom card's edge to its
-  dot, fading in from under the card, with its dot tinted (accent α0.85, not lit). Pointing at a card
-  thickens its strand to the full neck. Media from the current Space and Essentials get no strand.
-- **Later, "Up next":** see §8.4; the stack has room for a queue card without a redesign.
+`● Test`: 18 px tall pill, ink α0.07 fill, 6 px dot in the Space's colour, name 10.5 px / 600 in
+`textSecondary`, 6 px left / 7 px right padding, at most 96 px wide (the name elides). **Compact form**
+is the dot alone in an 18 px circle. It's used when the card is narrower than 240 px, and on the front
+card when the stack's count is also shown.
 
-### 4.3 Sleeping media
+| Card | Chip |
+|---|---|
+| Front card, other Space, **playing** | none (the funnel shows the way) |
+| Front card, other Space, **paused or asleep** | chip before the time (compact if the count shows) |
+| Front card, current Space or Essential | none |
+| Front card, expanded (hover) | none; the second line already reads `● Test · Artist` |
+| Upper cards (fanned stack) | always, including the current Space's media (keeps the column even; see the question for Erik) |
 
-- Look: card and funnel dim together (art α0.55, title `textSecondary`), the time stays (`-24:08`), play
-  glyph. No marker.
-- With **Paused media: Stays in its Space** (default) it shows only back in its own Space, so it has no
-  funnel. With **Follows me** it shows everywhere and its funnel is dimmed too.
+On play, the chip fades out as the funnel grows. On pause, it fades back in after the funnel has
+retracted (§6.1).
+
+### 4.3 The strip: a dot wears its Space's colour while media plays there
+
+| State | Look | When |
+|---|---|---|
+| Idle | 6 px, ink α0.35 (today) | — |
+| **Media playing** (new) | 6 px, the Space's colour at α0.75 (dark) / α0.80 (light). No ring, no pulse, no size change | Something **playing** in that Space (not paused, not asleep). Not for the current Space (its pill already has the colour), Sandboxed Spaces or the Automation Space. |
+| Pointed at | 8 px, full colour, soft glow (round 2's "lit") | Hover only: the funnel's front card while expanded, or an upper card you point at |
+| Current Space | the 16 × 6 accent pill (today) | unchanged |
+| Assistant working / needs you | `agentTint(accent)` dot + pulsing 12 px ring (today) | **Wins over the media colour.** The ring keeps the two apart. |
+
+Precedence in `SpaceSwitcher`'s colour chain: drop states → blocked → current → assistant → **pointed
+at** → **media playing** → drag / hover / idle. The colour changes on `Motion.fade(240)`. Icon Spaces
+(a Space with an icon instead of a dot) take the media colour as the icon's tint at α0.75 / 0.80, and
+"pointed at" as the accent α0.18 pill fill they already use for drag-accept.
+
+### 4.4 The stack (two or more media)
+
+- **Rest:** the front card. Up to two 4 px card edges peek above it, plus a count with three or more.
+  Only the front card can funnel.
+- **Hover:** the stack fans upward into 34 px cards: 22 px art, title, a 12 px Lucide `audio-lines`
+  glyph if it's playing (paused ones are dimmed), and the Space chip at the right. The front card opens
+  into the full player. At most three upper cards, then "N more".
+- **Pointing at an upper card:** the card takes the hover fill and its Space's dot lights (8 px, glow),
+  so the chip and the dot pair up without any line. The front card's funnel steps back to its rest
+  length and its dot un-lights, so only one dot is lit at a time. Hover alone never reorders anything.
+- **Clicking an upper card swaps it with the front card.** Neither card slot moves; the contents trade
+  places:
+  - The two contents cross-fade and slide 5 px past each other (stacked.png, "Swap").
+  - If both have a funnel, it glides from the old dot to the new one.
+  - If only the new one has a funnel, it grows. If only the old one had one, it retracts.
+  - After the swap, nothing lights until the pointer moves, so the card now under it doesn't flash its dot.
+- A card you bring forward stays in front until you pick another, dismiss it, or close its tab.
+
+### 4.5 Sleeping media
+
+- Look: card dimmed (art α0.55, title `textSecondary`), time stays (`-24:08`), play glyph. No marker.
+- Paused, so no funnel and no coloured dot. From another Space (with **Paused media: Follows me**, or
+  paused from the player), it carries the chip.
 - **Play** wakes (frozen) or reloads (unloaded) the tab in the background without switching tabs, seeks
-  to the saved position and plays. **PiP** does the same, then PiP; the PiP button lights only once the
-  video is really in PiP. Scrub / ±15 on an unloaded item sets the resume position. (The wake itself is
-  the RAV-30 wake lane's job; this design needs the item to survive sleep.)
+  to the saved position and plays; then the funnel grows. **PiP** does the same, then PiP. Scrub / ±15 on
+  an unloaded item sets the resume position. (The wake itself is the RAV-30 wake lane's job.)
 
-### 4.4 Picture-in-Picture
+### 4.6 Picture-in-Picture
 
-A PiP'd video counts as playing. In another Space it follows (with its funnel) unless Playing media is
-"Stays in its Space"; "Pauses" never pauses it, since you popped it out on purpose. The PiP button is lit.
+A PiP'd video counts as playing, so in another Space it follows with its funnel unless Playing media is
+"Stays in its Space". "Pauses" never pauses it. The PiP button is lit while it's out.
 
 ## 5. Behaviour, exactly
 
 ### 5.1 Which media the player knows about
 
 A **media item** is a tab with a controllable media element and a title or artwork (today's rule),
-**except** (never listed, never in MPRIS): tabs an assistant opened or drives (`agentOpened`,
-`agentActive`), every tab in the **Automation Space** (`TabManager::isAutomationWorkspace`), and
-muted / ad-only suppressed media, as today.
+**except** (never listed, never in MPRIS, never colours a dot):
+- tabs an assistant opened or drives (`agentOpened`, `agentActive`);
+- every tab in the **Automation Space** (`TabManager::isAutomationWorkspace`);
+- muted / ad-only suppressed media, as today.
 
 Items survive sleep: a frozen or unloaded tab keeps its item (title, artist, artwork, favicon, duration,
 last position). Closing the tab removes it at once. A live stream is dropped once its tab unloads (no
@@ -208,20 +232,20 @@ position to go back to); while frozen it shows `LIVE` dimmed and Play rejoins li
 ### 5.2 Which items show in the current Space
 
 Always: items whose tab is in the **current Space** (any state), and **Essentials** (no Space, RAV-54;
-shown everywhere, never a funnel).
+shown everywhere, never a funnel or chip).
 
 Items from **other Spaces**:
 
 | | Playing | Paused or sleeping |
 |---|---|---|
-| **Playing media: Follows me** (default) | shown, with funnel | per Paused media |
-| **Playing media: Stays in its Space** | not shown (still audible; media keys reach it) | per Paused media |
+| **Playing media: Follows me** (default) | shown; funnel when it's the front card | per Paused media |
+| **Playing media: Stays in its Space** | not shown (still audible, its dot is coloured, media keys reach it) | per Paused media |
 | **Playing media: Pauses** | leaving the Space paused it, so it's now paused | per Paused media |
 | **Paused media: Stays in its Space** (default) | — | not shown ("left paused", like Ardia) |
-| **Paused media: Follows me** | — | shown, dimmed, with a dimmed funnel |
+| **Paused media: Follows me** | — | shown, dimmed, with a chip |
 
 - "Paused here": if you pause other-Space media **from the player** while you're elsewhere, it stays in
-  the Space you're in until you leave it, so you can resume it.
+  the Space you're in until you leave it, with a chip, so you can resume it.
 - **Pauses** pauses audible media in the Space you leave, except PiP and the Peek window. Coming back
   doesn't auto-resume.
 - **Never** in another Space, whatever the settings: items from a **Sandboxed Space**, and items from
@@ -229,18 +253,19 @@ Items from **other Spaces**:
 - **Keep paused media:** a paused or sleeping item stays listed until dismissed (default), for 1 hour /
   1 day after it last played, or not at all (Don't keep: it leaves the list the moment it pauses).
 
-### 5.3 Hide while you're watching it
+### 5.3 Hide while you're watching it (default on)
 
-With `hide_when_watching` on (default), an item is skipped while its tab is the tab on screen (the
-focused pane in Split View counts; a background pane doesn't). If it was the front card, the next item
-takes the front; if none, the player folds away (`rowFold`). It returns the moment you switch away. A
-video in PiP isn't "on screen", so the player shows it.
+An item is skipped while its tab is the tab on screen (the focused pane in Split View counts; a
+background pane doesn't). If it was the front card, the next item takes the front. If there's none, the
+player folds away (`rowFold`). It returns the moment you switch away. A video in PiP isn't "on screen",
+so the player shows it.
 
 ### 5.4 Which item is the front card
 
-Playing in the current Space → playing elsewhere (newest start first) → paused here → paused or
-sleeping (most recently played first). The first is the front card, the next three fan out, the rest
-are "N more". Nothing reorders while you hover or drag the scrubber; it waits until the stack folds.
+The order is: a card you brought forward (§4.4) → playing in the current Space → playing elsewhere
+(newest start first) → paused here → paused or sleeping (most recently played first). The first is the
+front card, the next three fan out, and the rest are "N more". Nothing reorders while you hover or drag
+the scrubber; it waits until the stack folds.
 
 ### 5.5 Dismiss (×)
 
@@ -249,42 +274,73 @@ only if it starts playing again (from the page, media keys or MPRIS). Hidden ite
 
 ## 6. Motion (Motion.qml tokens)
 
-### 6.1 The funnel
+### 6.1 The funnel grows and retracts
 
-| What | Token (duration, curve) | Detail |
+Two progress values drive the shape: **mouth** (0 → 1: the fillets turn from 0° to 90° of their 12 px
+radius, so the mouth widens from 4 to 28 px) and **neck** (0 → 1: the tip travels from the fillets'
+ends to its rest point while it narrows from 4 to 2.5 px, and the tint comes in with it).
+
+| Step | Token (duration, curve) | Detail |
 |---|---|---|
-| **Grows**: lift | `Motion.rowGrow` (180, `snappyCurve`) | Tray-to-strip gap 6 → 12 when the front card becomes other-Space media. |
-| **Grows**: pour | delay `Motion.rowFadeDelay` (50), then `Motion.peekGrow` (205, `drawerCurve`) | Mouth widens 0 → its width and the tip pours down to its rest point, the same curve as Peek's growth. |
-| **Grows**: tint | `Motion.rowFadeIn` (140) | Accent tint and rim fade in. |
-| **Reaches** (hover) | card opens on `Motion.ms(220)` `emilEaseOut`; tip `Motion.quick` (140, `emilEaseOut`) | The tip travels the last few px into the dot's centre. |
-| Dot lights | `Motion.quick` | 6 → 8 px and ink → accent; halo and neck glow on `Motion.fade(140)`. |
-| **Retracts** (leave) | after the 160 ms collapse delay: `Motion.hoverOut` (200, `leaveCurve`) | Tip back to rest, dot back on `Motion.quick`, glow out. A quick pass never flickers. |
-| **Retracts** (gone) | `Motion.rowFold` (200, `hideCurve`), then the lift reverses | When the media goes home, stops or is dismissed, the neck draws up into the card, then the gap closes. |
-| **Leans** (live) | bound, no animation of its own | The tip's x is bound to the live dot centre, so when the pager slides or the active pill changes width (`Motion.quick`), the tip simply follows. |
-| **Leans** (new target) | `Motion.hoverGlide` (95, `emilEaseOut`); mouth trails by `Motion.staggerStep` (14) | A new dot (pointing at another stack card, a tab moved to another Space): the tip glides, the mouth follows a beat later, so the neck bends, then straightens. |
-| Sleeping dim | `Motion.fade(240)` | Card and funnel together, the same length as `loadingFade`. |
+| **Grow** (play, or playing other-Space media becomes the front card) | | **Mouth first, then neck.** |
+| chip out | `Motion.rowFadeOut` (120) | When the front card had a chip. |
+| mouth 0 → 1 | `Motion.quick` (140, `emilEaseOut`) | Starts at 0. The edge visibly dips at once, so the press gets feedback. |
+| neck 0 → 1 | `Motion.rowFadeDelay` (50), then `Motion.peekGrow` (205, `drawerCurve`) | The same curve as Peek's growth. Done at 255 ms. |
+| tint and rim | `Motion.rowFadeIn` (140), with the neck | |
+| dot colour | `Motion.fade(240)` | Starts with the play. |
+| **Retract** (paused for `mediaFunnelPauseHold` = 300 ms) | | **Neck first, then mouth.** |
+| neck and tint 1 → 0 | `Motion.rowFold` (200, `hideCurve`) | |
+| mouth 1 → 0 | from 120 ms, `Motion.quick` (140, `easeInOutCurve`) | Done at 260 ms. |
+| chip in | from 260 ms, `Motion.rowFadeIn` (140) | |
+| dot colour off | `Motion.fade(240)` | |
+| **Reverse mid-way** | — | Each progress value is animated from where it is, never restarted. Playing again during a retract grows back from the current shape. |
+| **Reach** (hover while playing) | `Motion.quick` (140, `emilEaseOut`) | Tip from rest to the dot's centre; dot 6 → 8 px on `Motion.quick`, glow on `Motion.fade(140)`. |
+| **Leave** | after the 160 ms collapse delay: `Motion.hoverOut` (200, `leaveCurve`) | Tip back to rest, dot back on `Motion.quick`. |
+| **Lift** | `Motion.rowGrow` (180, `snappyCurve`) | The 6 → 12 px gap, only when the front card becomes / stops being other-Space media; the funnel grows after it lands. |
+| **Glide** (swap, tab moved to another Space, pager slides) | `Motion.tabHoverGlide` (95, `emilEaseOut`); mouth one `Motion.staggerStep` (14) behind | While the dot moves with the pager, the tip is simply bound to the live dot centre. |
 
-### 6.2 The stack and the card
+`mediaFunnelPauseHold` is a new delay, not scaled by motion mode, like `dwellDelay` and the other dwell
+timers. Buffering and seeking count as playing, so they never start it.
+
+### 6.2 The stack
 
 | What | Token | Detail |
 |---|---|---|
 | Fan out | `Motion.listMove` (220, `snappyCurve`) + `Motion.staggerStep` (14) per card | Cards rise from behind the front card. |
-| Strands | `Motion.rowGrow` + `staggerStep` per strand, after the cards land | Pointed-at strand thickens 1.6 → 5 px on `Motion.quick`. |
-| Fold back | `Motion.rowFold` (200) | Strands first, then cards. |
+| Fold back | `Motion.rowFold` (200) | |
 | Peek edge | 4 px slide on `Motion.quick` | When a second item arrives. |
-| Swap a card into the front | cross-fade `Motion.ms(160)` | Ardia SWITCH_MS 160. |
+| Pointed card | fill on `Motion.quick`; its dot lights on `Motion.quick` | The front funnel steps back to rest on `Motion.hoverOut`. |
+| Swap | content cross-fade + 5 px slide on `Motion.ms(160)` `emilEaseOut` (Ardia SWITCH_MS 160; name it `mediaSwitch`) | Funnel per §4.4: glide, grow or retract. |
+| Chip in / out | `Motion.rowFadeIn` / `Motion.rowFadeOut` | |
 | Card open / close | `Motion.ms(220)` `emilEaseOut` / `Motion.ms(180)` `easeInOutCurve` | Unchanged. |
-| Hide while watching | `Motion.rowFold` out, `Motion.rowGrow` back | Same as any item leaving or arriving. |
+| Sleeping dim | `Motion.fade(240)` | |
 | Press | `pressScaleControl` 0.97 / `pressScaleIcon` 0.92 with `springPress` | As today. |
 
-**Reduced motion:** the funnel and strands fade in and out at full length (`fade()`, ≤ 150 ms): no
-growth, no lean glide, no fan; the dot only changes colour. **Off:** instant.
+**Reduced motion:** no growth, glide or slide.
+- The funnel appears and disappears at full length with an opacity fade (`Motion.fade(150)`, ≤ 150 ms),
+  cross-fading with the chip.
+- A swap is a plain cross-fade.
+- Dots only change colour.
 
-New named tokens (all built from existing ones): `mediaFunnelLift: rowGrow`, `mediaFunnelDelay:
-rowFadeDelay`, `mediaFunnelPour: peekGrow`, `mediaFunnelReach: quick`, `mediaFunnelRetract: hoverOut`,
-`mediaFunnelFold: rowFold`, `mediaFunnelLean: hoverGlide`, `mediaSwitch: ms(160)`, `mediaSleepDim: fade(240)`.
+**Off:** everything is instant.
 
-## 7. Settings, exact wording
+New named tokens (built from existing ones, except the hold):
+
+| Token | Built from |
+|---|---|
+| `mediaFunnelMouth` | `quick` |
+| `mediaFunnelNeckDelay` | `rowFadeDelay` |
+| `mediaFunnelNeck` | `peekGrow` |
+| `mediaFunnelRetract` | `rowFold` |
+| `mediaFunnelMouthClose` | `quick`, delayed 120 |
+| `mediaFunnelPauseHold` | 300 (new, not scaled) |
+| `mediaFunnelReach` | `quick` |
+| `mediaFunnelGlide` | `tabHoverGlide` |
+| `mediaSwitch` | `ms(160)` |
+| `mediaSleepDim` | `fade(240)` |
+| `mediaDotTint` | `fade(240)` |
+
+## 7. Settings, exact wording (unchanged from round 2)
 
 Settings → Media. Two cards:
 
@@ -300,28 +356,24 @@ Settings → Media. Two cards:
 | Row | Description | Control | Default | Config |
 |---|---|---|---|---|
 | Mini player in sidebar | Show what's playing at the bottom of the sidebar. | toggle | on | `media.mini_player` (exists) |
-| ↳ **Hide while you're watching it** | Tuck the player away while its tab is on screen. | toggle | **on** | `media.hide_when_watching = true` |
+| ↳ **Hide while you're watching it** | Tuck the player away while its tab is on screen. | toggle | **on** (Erik confirmed) | `media.hide_when_watching = true` |
 | ↳ **Playing media** | When you switch to another Space. | dropdown | **Follows me** | `media.playing_elsewhere = "follow"` |
 | ↳ **Paused media** | Videos you paused, even after their tab goes to sleep. | two-way segmented | **Stays in its Space** | `media.paused_elsewhere = "stay"` |
 | ↳ **Keep paused media** | So you can pick up where you left off. | dropdown | **Until dismissed** | `media.keep_paused = "dismissed"` |
 
 Dropdown items:
-- Playing media: **Follows me** *(Keeps playing. The player shows it everywhere and funnels to its
-  Space.)* · **Stays in its Space** *(Keeps playing. The player shows it only in its own Space.)* ·
-  **Pauses** *(Leaving the Space pauses it. Picture-in-Picture keeps playing.)*
+- Playing media:
+  - **Follows me** *(Keeps playing. The player shows it everywhere and funnels to its Space.)*
+  - **Stays in its Space** *(Keeps playing. The player shows it only in its own Space.)*
+  - **Pauses** *(Leaving the Space pauses it. Picture-in-Picture keeps playing.)*
 - Keep paused media: **Until dismissed** · **For 1 hour** · **For 1 day** · **Don't keep**.
 
 Rules:
-- The four child rows are indented and dim when the mini player is off (`rowEnabled:
-  RavelConfig.mediaMiniPlayer`), **except Playing media**, because Pauses matters with or without the player.
-- **Paused media** dims when Keep paused media is Don't keep (nothing paused stays to place).
-- All four show `NEW` for the first release (RAV-51 badges), are in the Settings search index, and Reset
-  Media resets them.
-- What was merged: Erik's "Show media from other Spaces" + "Pause media when you switch Spaces" toggles
-  are the one **Playing media** dropdown (on = Follows me; off + unchecked = Stays in its Space; off +
-  checked = Pauses), so no toggle ever does nothing because another is off. "Paused media" is a
-  two-way segmented control rather than a dropdown, so both choices are visible.
-- Not a setting: the ×, and the funnel strength (Erik picks one; it ships as the only look).
+- The four child rows are indented and dim when the mini player is off, **except Playing media**,
+  because Pauses matters with or without the player.
+- **Paused media** dims when Keep paused media is Don't keep.
+- All four show `NEW` for the first release, are in the Settings search index, and Reset Media resets them.
+- Not settings: the ×, the funnel, the chip and the dot colour.
 
 ## 8. Builder notes
 
@@ -332,11 +384,12 @@ A per-item record in `MediaController`, kept across freeze and unload (today's `
 | Field | Source |
 |---|---|
 | `tabId` | as today |
-| `workspaceId` | `TabEntry::workspaceId`, read live (a tab moved to another Space moves its funnel) |
-| `isEssential` | `TabEntry::isEssential` (no Space; never a funnel; shown everywhere) |
+| `workspaceId` | `TabEntry::workspaceId`, read live (a tab moved to another Space moves its funnel / chip / dot colour) |
+| `isEssential` | `TabEntry::isEssential` (no Space; never a funnel, chip or dot colour; shown everywhere) |
 | `spaceSandboxed`, `spaceAutomation` | `TabManager::isWorkspaceSandboxed()` / `isAutomationWorkspace()` |
 | `lifecycle` | `TabEntry::lifecycleState` (Awake / Dozing / Frozen / Discarded): drives the dim, and "wake first" on Play |
-| `isPlaying`, `isInPip`, `pausedHereSpaceId` | for §5.2 (left paused, paused here, PiP never paused by a switch) |
+| `isPlaying` | playing or buffering; drives the funnel, the dot colour and the upper cards' glyph |
+| `isInPip`, `pausedHereSpaceId`, `broughtForward` | §5.2 and §4.4 |
 | `isOnScreen` | the tab is the focused tab (or focused Split View pane) of this window: for `hide_when_watching` |
 | `positionSec`, `durationSec`, `isLive` | live while loaded; on unload from `DiscardSnapshot::media` (smart resume, RAV-48) |
 | `title`, `artist`, `artworkUrl`, `faviconSource` | cached at the last good probe, so an unloaded item still looks right |
@@ -349,6 +402,13 @@ Expose a `QAbstractListModel` (`MediaItemsModel`: the roles above plus `spaceNam
 Keep today's single-item properties (`title`, `isPlaying`, …) bound to `visibleItems[0]` so existing
 tests keep working.
 
+Also expose **`playingWorkspaceIds`**: the set of Space ids with a playing item, for the strip.
+- It is built from **all** items of this window, whatever the Playing media setting, so it still works
+  under "Stays in its Space".
+- It leaves out Sandboxed Spaces, the Automation Space, assistant tabs and Essentials.
+- It changes only on play-state edges, after the same `mediaFunnelPauseHold` for pauses, so a seek
+  never blinks the dot.
+
 ### 8.2 System media controls (MPRIS / Dynamic Island): private media stays out
 
 `MprisService` must read its own pick, `mprisItem`, not the sidebar's front card:
@@ -357,76 +417,98 @@ tests keep working.
 - **never** an item from a **Sandboxed Space**, a **private window**, the **Automation Space** or an
   assistant's tab. Their title, artist, artwork and URL must never reach D-Bus. If the only media
   playing is sandboxed, MPRIS shows nothing (unregister, or publish `Stopped` with no metadata, as when
-  nothing plays today); media keys then don't reach it, and it's controlled from the player inside its
-  own Space.
+  nothing plays today). Media keys then don't reach it; it's controlled from the player inside its own Space.
 - This is independent of the "System media controls" toggle, which stays on/off for everything else.
 - RunicOS's Dynamic Island reads MPRIS, so it follows automatically; nothing Ravel-side is RunicOS-specific.
-- Add the rule to the Sandboxed Spaces docs: "Media in a Sandboxed Space stays in that Space: it never
-  appears in another Space's player or in your desktop's media controls."
+- Add to the Sandboxed Spaces docs: "Media in a Sandboxed Space stays in that Space: it never appears in
+  another Space's player or in your desktop's media controls."
 
 ### 8.3 QML
 
 | File | Change |
 |---|---|
-| `components/MiniMediaPlayer.qml` | Becomes the stack: the front card (today's card, plus sleeping dim, `● Space · Artist` second line when `fromOtherSpace`, per-item ×, count), peek edges, fanned 34 px cards, swap cross-fade. Exposes `funnelTargetWorkspaceId` (front card, or the pointed-at fanned card) and the list of strand targets. |
-| new `components/MediaStackCard.qml` | Fanned 34 px card: art 22, title 11.5/500, `● Space` 10/`textTertiary` at the right, state glyph (Lucide `audio-lines` / `pause`). |
-| new `components/MediaFunnelShape.qml` | The card's glass as one `QtQuick.Shapes` `Shape` (`preferredRendererType: Shape.CurveRenderer`): a `ShapePath` of the rounded rect with the neck inserted in the bottom edge (two `PathCubic`s + `PathArc` tip, as in `tools/gen.py` `card_outline` / `funnel_curves`), `LinearGradient` fill and stroke (§4.1). Properties: `tipX` (bound to the dot), `reach` (0 rest → 1 hover), `grow` (0 → 1), `variant` numbers, `accent`, `dimmed`. Glow: a second neck-only `ShapePath` under a `MultiEffect` blur, opacity = `reach × glow`. Strands: the same component with the strand numbers and no card body. Replaces round 1's `MediaSpaceThread`. Drawn in an overlay item spanning the tray's bottom edge and the strip, so the neck can cross into the strip without clipping. Draws nothing if the dot isn't visible. |
-| `components/SpaceSwitcher.qml` | `function dotCenterX(workspaceId)` (mapped to the overlay, `NaN` if off screen); `property string mediaLitWorkspaceId` → that dot 8 px accent with halo; `property var mediaTintedWorkspaceIds` → accent α0.85 (strands). Icon Spaces: accent α0.18 pill fill. Tooltip unchanged. |
-| `components/SidebarTray.qml`, `Sidebar.qml` | Host the funnel overlay between tray and strip (both in `sidebarColumn`); animate the tray-to-strip gap 6 ↔ 12 (`mediaFunnelLift`). |
+| `Theme.qml` | **`radiusMediaCard: 12`** (new; today the card's `radius: 12` is a literal). The card and both fillets bind to it, so they can never drift apart. (`radiusControl`, used by the other tray items, is 10 at default density; if Erik wants the card to match them, change this one token and the fillets follow.) Also `mediaFunnelStem 4`, `mediaFunnelNeck 2.5`, `mediaFunnelRestGap 7`, `mediaFunnelTint 0.28`, `mediaFunnelRim 0.40`, `mediaFunnelLift 6`, `mediaDotTint` = dark 0.75 / light 0.80, `mediaChipH 18`, `mediaChipMaxW 96`, `mediaRowH 34`, `mediaRowArt 22`, `mediaPeekH 4`, `mediaSleepDimOpacity 0.55`. |
+| `Motion.qml` | The tokens in §6. |
+| `components/MiniMediaPlayer.qml` | Becomes the stack. The front card is today's card plus: sleeping dim, `● Space · Artist` second line when `fromOtherSpace`, per-item ×, count, and the chip per §4.2. Also peek edges, fanned upper cards and the swap. Exposes `funnelWorkspaceId`, `funnelVisible` (front + other Space + playing), `pointedWorkspaceId`. |
+| new `components/MediaStackCard.qml` | Upper card, 34 px: art 22, title 11.5/500, Lucide `audio-lines` 12 px when playing, `MediaSpaceChip`; dimmed when paused. |
+| new `components/MediaSpaceChip.qml` | The chip; `compact` property (dot only); elides the name at `mediaChipMaxW`. |
+| new `components/MediaFunnelShape.qml` | The card's glass as one `QtQuick.Shapes` `Shape` (`preferredRendererType: Shape.CurveRenderer`). Path: rounded rect with the funnel in its bottom edge. Each fillet is a `PathArc` of radius `Theme.radiusMediaCard` whose end angle is `90° × mouth`. Then two `PathCubic`s and a `PathArc` tip (as `funnel_geom` / `funnel_curves` in `tools/gen.py`). `LinearGradient` fill and stroke (§4.1). Properties: `mouth`, `neck`, `reach` (0 rest → 1 hover), `tipX` (bound to the dot), `mouthX` (follows `tipX` one stagger behind), `accent`, `dimmed`. When `mouth` is 0 it draws the plain rounded rect, so it can replace the card's `Rectangle` outright. Drawn in an overlay spanning the tray's bottom edge and the strip, so the neck crosses into the strip without clipping. Replaces round 2's strands (dropped). |
+| `components/SpaceSwitcher.qml` | `function dotCenterX(workspaceId)` (mapped to the overlay, `NaN` if off screen); `property string mediaLitWorkspaceId` → that dot 8 px, full accent, halo; `property var mediaPlayingWorkspaceIds` (from `playingWorkspaceIds`) → `Theme.withA(accent, Theme.mediaDotTint)`, placed in the colour chain per §4.3 (below the assistant indicator). Tooltip unchanged. |
+| `components/SidebarTray.qml`, `Sidebar.qml` | Host the funnel overlay between tray and strip; animate the tray-to-strip gap 6 ↔ 12 (`mediaFunnelLift`) on "front card is from another Space" only. |
 | `components/SettingsMedia.qml` | "Sidebar player" card with the four child rows (§7); search index and Reset Media. |
-| `Theme.qml` / `Motion.qml` | Theme: `mediaFunnelMouth 58`, `mediaFunnelShoulder 13`, `mediaFunnelNeck 5`, `mediaFunnelRestGap 3`, `mediaFunnelTint 0.36`, `mediaFunnelRim 0.70`, `mediaFunnelGlow 0.42` (medium; swap for Erik's pick from §4.1), `mediaStrandNeck 1.6`, `mediaFunnelLift 6`, `mediaRowH 34`, `mediaRowArt 22`, `mediaPeekH 4`, `mediaSleepDimOpacity 0.55`. Motion: §6. |
-| `RavelConfig` | `media.hide_when_watching` (bool), `media.playing_elsewhere` ("follow" / "stay" / "pause"), `media.paused_elsewhere` ("stay" / "follow"), `media.keep_paused` ("dismissed" / "1h" / "1d" / "off"); hot-reloaded; invalid values warn and fall back to the defaults. |
+| `RavelConfig` | `media.hide_when_watching` (bool, default true), `media.playing_elsewhere` ("follow" / "stay" / "pause"), `media.paused_elsewhere` ("stay" / "follow"), `media.keep_paused` ("dismissed" / "1h" / "1d" / "off"); hot-reloaded; invalid values warn and fall back to the defaults. |
 
 ### 8.4 Room for "Up next" later
 
-Don't build it now, but keep the stack a plain list of cards fed by `visibleItems`, so a later "Up next"
-card (Erik's "Play this folder as a queue") can be one more item with `kind: queued` behind the front
-card, with no funnel and no redesign.
+Don't build it now, but keep the stack a plain list of cards fed by `visibleItems`. Then a later "Up
+next" card (Erik's "Play this folder as a queue") can be one more item with `kind: queued` behind the
+front card, with no funnel and no chip, and no redesign.
 
 ### 8.5 Edge cases
 
 - **Private windows:** their own player; never shown in a normal window or vice versa; never in MPRIS.
-- **Sandboxed Space:** never shown outside it, under any setting; never in MPRIS (§8.2); still paused by
-  a switch under "Pauses".
-- **Automation Space / assistant tabs:** never listed, never in MPRIS, never paused by a Space switch
-  (an assistant may be mid-task).
-- **Tab closed:** item removed now. If it was the front card, the next one swaps in; if none, the funnel
-  folds (`rowFold`), then the card.
-- **Tab moved to another Space:** `workspaceId` is live; the funnel leans to the new dot
-  (`mediaFunnelLean`), or folds if it's now the current Space.
-- **You switch to the media's Space:** it's no longer "other Space", so the funnel folds while the
-  pager slides; switching away grows it again.
-- **Space deleted or renamed:** deleted → its tabs and items go; renamed → the name updates live.
-- **Essentials:** no Space, so no funnel or strand; shown everywhere.
-- **Dot not on screen** (strip scrolled): no funnel or strand; the open card names the Space.
-- **Sidebar collapsed / hover-peek / Zero-Chrome:** no player, as today; the funnel only draws while the
-  strip is visible.
-- **Hide while watching + Split View:** only the focused pane hides its media; the other pane's media shows.
+- **Sandboxed Space:** never shown outside it, under any setting; never in MPRIS (§8.2); never colours
+  its dot (that would say "something plays here" to anyone watching the strip); still paused by a
+  switch under "Pauses".
+- **Automation Space / assistant tabs:** never listed, never in MPRIS, never colour a dot, never paused
+  by a Space switch.
+- **Assistant busy and media playing in the same Space:** the assistant indicator wins (§4.3).
+- **Tab closed:** item removed now. If it was the front card, its funnel retracts (§6.1), then the next
+  one swaps in; if there's none, the card folds.
+- **Tab moved to another Space:** `workspaceId` is live; the funnel glides to the new dot, or retracts
+  if it's now the current Space; the dot colour moves with it.
+- **You switch to the media's Space:** it's no longer "other Space", so the funnel retracts and the lift
+  reverses while the pager slides; switching away lifts, then grows it again.
+- **Space deleted or renamed:** deleted → its tabs and items go; renamed → the chip and second line update live.
+- **Essentials:** no Space: no funnel, chip or dot colour; shown everywhere.
+- **Dot not on screen** (strip scrolled): no funnel; the chip shows instead, as if paused.
+- **Sidebar collapsed / hover-peek / Zero-Chrome:** no player, as today; the dot colour still shows
+  wherever the strip is visible.
+- **Hide while watching + Split View:** only the focused pane hides its media.
 - **Two items in one tab** (rare): one item per tab, as today.
-- **Compact / comfortable density:** the funnel's numbers are in px of the default density; scale them
-  with the row height token, and keep the tip on the dot centre at every density.
+- **Compact / comfortable density:** the fillets follow `Theme.radiusMediaCard`; stem, neck and gaps
+  scale with the row height; the tip always lands on the dot's centre.
 
 ### 8.6 Tests to add
 
-`test_media_controller`: Space filter for every Playing × Paused combination; left paused vs paused here;
-PiP never paused by "Pauses"; Essentials everywhere; Sandboxed and Automation exclusions;
-`hide_when_watching` with Split View focus; frozen and unloaded items keep metadata and position (from a
-`DiscardSnapshot`); `keep_paused` 1h expiry with an injected clock; per-item dismiss and reappear on play;
-ordering §5.4. `test_mpris_service`: a sandboxed or private item is never published (metadata empty, not
-just hidden), and media keys go to the audible non-sandboxed item. QML: a `--verify-media-spaces`
-offscreen gate: the funnel tip x equals `dotCenterX` ±1 px at every density and for a far dot; the tip
-stops `restGap` above the dot at rest; nothing in BottomStrip changes at rest; no funnel for current-Space
-media or Essentials.
+- **`test_media_controller`:**
+  - the Space filter for every Playing × Paused combination;
+  - left paused vs paused here;
+  - PiP never paused by "Pauses";
+  - Essentials everywhere;
+  - Sandboxed and Automation exclusions (including `playingWorkspaceIds`);
+  - `hide_when_watching` with Split View focus;
+  - frozen and unloaded items keep metadata and position (from a `DiscardSnapshot`);
+  - `keep_paused` 1 h expiry with an injected clock;
+  - per-item dismiss, and reappearing on play;
+  - ordering §5.4, including a brought-forward card;
+  - `playingWorkspaceIds` ignores a pause shorter than the hold.
+- **`test_mpris_service`:**
+  - a sandboxed or private item is never published (metadata empty, not just hidden);
+  - media keys go to the audible non-sandboxed item.
+- **QML: a `--verify-media-spaces` offscreen gate:**
+  - the funnel's tip x equals `dotCenterX` ±1 px at every density;
+  - the fillet radius equals the card radius;
+  - the tip stops 7 px above the dot at rest;
+  - `funnelVisible` is false for paused, current-Space, Essential and upper-card media, and the chip
+    shows exactly per §4.2;
+  - a pause shorter than 300 ms doesn't retract the funnel;
+  - nothing in BottomStrip changes at rest except the media colour;
+  - the media colour never shows on a Sandboxed or Automation Space dot.
 
 ### 8.7 Suggested build steps
 
-1. Item model that survives sleep, Space filter, per-item dismiss and the × rule (fixes Erik's bug with
-   no visual change), plus the MPRIS private-media rule.
-2. Settings rows and config keys, including `hide_when_watching`.
-3. `MediaFunnelShape` and the SpaceSwitcher hook.
-4. The stack: peek edges, fan-out, strands, swap.
+1. **No visual change yet:** the item model that survives sleep, the Space filter, per-item dismiss, the
+   × rule and the MPRIS private-media rule. This alone fixes Erik's bug.
+2. The settings rows and config keys, including `hide_when_watching`.
+3. The chip, `playingWorkspaceIds` and the strip's media colour.
+4. `MediaFunnelShape`: grow, retract and reach, with the SpaceSwitcher hook.
+5. The stack: peek edges, fan-out, pointing and swap.
 
-## 9. Questions for Erik
+## 9. Open points
 
-1. **Funnel strength:** subtle, medium (recommended) or bold? See `funnel-variations.png`.
-2. **Hide while you're watching it** defaults to on (Ardia's way, a change from today). OK?
+1. **Chips on upper cards from the current Space:** shown in the mockups for an even column; they could
+   be left off.
+2. **Card radius token:** the mockups keep today's 12 px card. `Theme.radiusMediaCard` is a new token;
+   the alternative is moving the card to `Theme.radiusControl` (10 at default) to match the other tray
+   items, with the fillets following.

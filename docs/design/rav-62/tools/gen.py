@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""RAV-62 round 2 mockup generator: the player card funnels into its Space's dot (B + C hybrid).
+"""RAV-62 round 3 mockup generator: the subtle funnel (card-radius fillets) only while media plays,
+Space chips and coloured strip dots for the stack.
 
 Design tool only, not product code. Writes static HTML sheets into docs/design/rav-62/; render.sh
 turns them into 2x PNGs with a headless browser. Geometry and colours come from shell/qml/Theme.qml,
 MiniMediaPlayer.qml and SpaceSwitcher.qml at default density: sidebar 308, padding 8, rows 34,
 player 40 / 124 (radius 12), tray spacing 5, strip 28, dots 6 (active 16 x 6 in a 22 slot, others
-in 14 slots, slot spacing 4, centred). Round 1 lives in round-1/ with its own generator.
+in 14 slots, slot spacing 4, centred). Rounds 1 and 2 live in round-1/ and round-2/ with their own generators.
 """
 import html
+import math
 import os
 
 OUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -71,21 +73,20 @@ def hexa(hx, a):
     return f"rgba({int(hx[0:2],16)},{int(hx[2:4],16)},{int(hx[4:6],16)},{a})"
 
 
-# ---------------------------------------------------------------- funnel variants
-# open: width of the mouth along the card's bottom edge; fillet: the soft shoulder where the edge turns
-# down; neck: width at the tip; rest_gap: how far the tip stops above the dot at rest (hover touches);
-# tint: accent alpha the glass reaches at the tip; rim: accent alpha the 1 px rim reaches; glow: hover glow.
-VARIANTS = {
-    "subtle": dict(open=30, fillet=8, neck=2.5, rest_gap=7, tint=.28, rim=.40, glow=.0, label="Subtle"),
-    "medium": dict(open=58, fillet=13, neck=5, rest_gap=3, tint=.36, rim=.70, glow=.42, label="Medium"),
-    "bold": dict(open=150, fillet=18, neck=7, rest_gap=0, tint=.50, rim=.90, glow=.60, label="Bold"),
-    "strand": dict(open=6, fillet=5, neck=1.6, rest_gap=0, tint=.80, rim=.0, glow=.0, label="Strand"),
-}
+
+# ---------------------------------------------------------------- the funnel (round 3: Erik picked SUBTLE)
+# The shoulders are concave fillets with the card's own corner radius R (Theme: the player card's 12, the
+# card corner turned inside out): a quarter circle from the bottom edge down into a thin stem, which then
+# tapers to a round tip. stem: neck width where the fillets end; neck: width at the tip; rest_gap: how far
+# the tip stops above the dot's top edge at rest (hover reaches the dot's centre); tint / rim: accent alpha
+# the glass and the 1 px rim reach at the tip (at rest they run at 70 % / 75 %).
+FUNNEL = dict(stem=4.0, neck=2.5, sweep=90.0, rest_gap=7, tint=.28, rim=.40)
 W = 292           # card width (sidebar 308 - 2 x 8)
-R = 12            # card radius
+R = 12            # card radius, and the fillet radius
 GAP_PLAIN = 6     # tray -> strip, today
-GAP_FUNNEL = 12   # tray -> strip while a funnel shows (the card lifts 6 px to give the neck room)
+GAP_FUNNEL = 12   # tray -> strip while the front card is from another Space (the card lifts 6 px)
 DOT_Y = 14        # dot centre inside the 28 px strip
+MOUTH = FUNNEL["stem"] + 2 * R   # 28 px of the card's edge at full width
 
 _uid = [0]
 
@@ -95,23 +96,66 @@ def uid():
     return f"g{_uid[0]}"
 
 
-def funnel_geom(v, h, d, dot_x, reach):
-    """Return the funnel's control points. h = card height, d = card bottom -> dot centre."""
-    tip_bottom = h + d if reach == "hover" else h + d - 3 - v["rest_gap"]
-    n = v["neck"]
-    ty = tip_bottom - n / 2
-    lo = R + v["open"] / 2 + v["fillet"] + 2
-    cx = min(max(dot_x, lo), W - lo)
-    return dict(xa=cx - v["open"] / 2, xb=cx + v["open"] / 2, f=v["fillet"], tx=dot_x, ty=ty, n=n, h=h, dy=ty - h)
+def bezier(x1, y1, x2, y2):
+    """CSS / QML cubic-bezier easing as a function of t in [0, 1]."""
+    def at(t, a, b):
+        return 3 * a * t * (1 - t) ** 2 + 3 * b * t * t * (1 - t) + t ** 3
+    def f(x):
+        if x <= 0:
+            return 0.0
+        if x >= 1:
+            return 1.0
+        lo, hi = 0.0, 1.0
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if at(mid, x1, x2) < x:
+                lo = mid
+            else:
+                hi = mid
+        return at((lo + hi) / 2, y1, y2)
+    return f
+
+
+EASE = {
+    "emilEaseOut": bezier(0.22, 1.0, 0.36, 1.0), "drawerCurve": bezier(0.32, 0.72, 0.0, 1.0),
+    "hideCurve": bezier(0.14, 0.0, 0.53, 1.0), "easeInOutCurve": bezier(0.4, 0.0, 0.2, 1.0),
+    "leaveCurve": bezier(0.0, 0.0, 0.58, 1.0),
+}
+
+
+def seg(t, start, dur, curve):
+    return EASE[curve](min(max((t - start) / dur, 0.0), 1.0))
+
+
+def funnel_geom(h, d, dot_x, reach="rest", mouth=1.0, neck=1.0, mouth_x=None):
+    """Control points. h = card height, d = card bottom -> dot centre; mouth / neck = growth 0..1."""
+    F = FUNNEL
+    phi = math.radians(F["sweep"] * max(mouth, 0.001))
+    half = F["stem"] / 2
+    sx, sy = R * math.sin(phi), R * (1 - math.cos(phi))
+    lo = R + half + R + 2          # the mouth never reaches into the card's own corners
+    mx = dot_x if mouth_x is None else mouth_x
+    cx = min(max(mx, lo), W - lo)
+    ey = h + sy
+    full = h + d if reach == "hover" else h + d - 3 - F["rest_gap"]
+    ht = half + (F["neck"] / 2 - half) * neck          # tip half width: stem -> neck as it pours
+    bottom = ey + max(full - ey, 0.0) * neck
+    ty = max(ey, bottom - ht)
+    tx = cx + (dot_x - cx) * neck
+    return dict(cx=cx, half=half, sx=sx, ey=ey, phi=phi, tx=tx, ty=ty, ht=ht, h=h)
 
 
 def funnel_curves(g):
-    """Right side down, round tip, left side up (used inside the card outline and alone for glow)."""
-    xa, xb, f, tx, ty, n, h, dy = g["xa"], g["xb"], g["f"], g["tx"], g["ty"], g["n"], g["h"], g["dy"]
-    k = 0.42
-    return (f"L{xb+f:.2f},{h} C{xb:.2f},{h} {tx+n/2:.2f},{h+dy*k:.2f} {tx+n/2:.2f},{ty:.2f} "
-            f"A{n/2:.2f},{n/2:.2f} 0 0 1 {tx-n/2:.2f},{ty:.2f} "
-            f"C{tx-n/2:.2f},{h+dy*k:.2f} {xa:.2f},{h} {xa-f:.2f},{h} ")
+    """From the right fillet's start, down the right side, round tip, up the left side, to the left fillet's end."""
+    cx, half, sx, ey, phi, tx, ty, ht, h = (g[k] for k in ("cx", "half", "sx", "ey", "phi", "tx", "ty", "ht", "h"))
+    k = max(ty - ey, 0.0) * 0.5
+    c, s = math.cos(phi), math.sin(phi)
+    rx, lx = cx + half, cx - half
+    return (f"L{rx+sx:.2f},{h} A{R},{R} 0 0 0 {rx:.2f},{ey:.2f} "
+            f"C{rx-c*k:.2f},{ey+s*k:.2f} {tx+ht:.2f},{ty-k:.2f} {tx+ht:.2f},{ty:.2f} "
+            f"A{ht:.2f},{ht:.2f} 0 0 1 {tx-ht:.2f},{ty:.2f} "
+            f"C{tx-ht:.2f},{ty-k:.2f} {lx+c*k:.2f},{ey+s*k:.2f} {lx:.2f},{ey:.2f} "
+            f"A{R},{R} 0 0 0 {lx-sx:.2f},{h} ")
 
 
 def card_outline(h, g=None):
@@ -122,48 +166,42 @@ def card_outline(h, g=None):
     return p
 
 
-def funnel_svg(theme, h, d, dot_x, space, variant="medium", reach="rest", hovered=False, strands=()):
-    """The card's glass as one SVG shape: rounded rect + funnel neck, plus optional thin strands."""
-    v = VARIANTS[variant]
-    acc = ACCENT[theme][space] if space else None
-    g = funnel_geom(v, h, d, dot_x, reach) if space else None
-    fill, stroke = CARD_FILL[theme], (STROKE_HOVER if hovered else STROKE)[theme]
-    tip = (g["ty"] + g["n"] / 2) if g else h
-    total = max(h + d + 8, tip + 8)
-    tint = v["tint"] * (1.0 if reach == "hover" else 0.7)
-    rim = v["rim"] * (1.0 if reach == "hover" else 0.75)
-    a, b, c, s = uid(), uid(), uid(), uid()
-    out = [f'<svg class="glass" width="{W}" height="{total:.0f}" viewBox="0 0 {W} {total:.0f}"><defs>']
-    if g:
-        edge = h / tip
-        out.append(f'<linearGradient id="{a}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="{tip:.2f}">'
-                   f'<stop offset="0" stop-color="{rgba(fill)}"/><stop offset="{edge:.4f}" stop-color="{rgba(fill)}"/>'
-                   f'<stop offset="1" stop-color="{hexa(acc, tint)}"/></linearGradient>')
-        top_rim = 0.55 if variant == "bold" else 1.0  # bold tints the card's own bottom edge as well
-        out.append(f'<linearGradient id="{b}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="{tip:.2f}">'
-                   f'<stop offset="0" stop-color="{rgba(stroke)}"/><stop offset="{edge*top_rim:.4f}" stop-color="{rgba(stroke)}"/>'
-                   f'<stop offset="1" stop-color="{hexa(acc, rim)}"/></linearGradient>')
-        out.append(f'<linearGradient id="{c}" gradientUnits="userSpaceOnUse" x1="0" y1="{h}" x2="0" y2="{tip:.2f}">'
-                   f'<stop offset="0" stop-color="{hexa(acc, 0)}"/><stop offset="1" stop-color="{hexa(acc, v["glow"])}"/></linearGradient>')
-        out.append(f'<filter id="{s}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3.2"/></filter>')
-    out.append("</defs>")
-    # thin strands (fanned stack): separate necks from the stack's bottom edge to other Spaces' dots
-    for (sx, sspace) in strands:
-        sv = VARIANTS["strand"]
-        sg = funnel_geom(sv, h, d, sx, "hover")
-        sacc = ACCENT[theme][sspace]
-        sid = uid()
-        out.append(f'<defs><linearGradient id="{sid}" gradientUnits="userSpaceOnUse" x1="0" y1="{h}" x2="0" y2="{sg["ty"]:.2f}">'
-                   f'<stop offset="0" stop-color="{hexa(sacc, 0)}"/><stop offset=".35" stop-color="{hexa(sacc, .25)}"/><stop offset="1" stop-color="{hexa(sacc, sv["tint"])}"/></linearGradient></defs>')
-        out.append(f'<path d="M{sg["xa"]-sg["f"]:.2f},{h-0.5} {funnel_curves(sg)} Z" fill="url(#{sid})"/>')
-    if g and reach == "hover" and v["glow"] > 0:
-        out.append(f'<path d="M{g["xa"]-g["f"]:.2f},{h} {funnel_curves(g)} Z" fill="url(#{c})" filter="url(#{s})"/>')
-    if g:
-        out.append(f'<path d="{card_outline(h, g)}" fill="url(#{a})" stroke="url(#{b})" stroke-width="1" transform="translate(.5 .5) scale({(W-1)/W:.5f} 1)"/>')
-    else:
-        out.append(f'<path d="{card_outline(h)}" fill="{rgba(fill)}" stroke="{rgba(stroke)}" stroke-width="1" transform="translate(.5 .5) scale({(W-1)/W:.5f} {(h-1)/h:.5f})"/>')
-    out.append("</svg>")
-    return "".join(out)
+def funnel_svg(theme, h, f=None, hovered=False, fill_rgba=None):
+    """The card's glass as one SVG shape: rounded rect, plus the funnel neck when f is given.
+    f = dict(d, dot_x, space, reach, mouth, neck, mouth_x, alpha)."""
+    fill = fill_rgba or CARD_FILL[theme]
+    stroke = (STROKE_HOVER if hovered else STROKE)[theme]
+    if not f or f.get("mouth", 1) <= 0:
+        return (f'<svg class="glass" width="{W}" height="{h}" viewBox="0 0 {W} {h}"><path d="{card_outline(h)}" fill="{rgba(fill)}" '
+                f'stroke="{rgba(stroke)}" stroke-width="1" transform="translate(.5 .5) scale({(W-1)/W:.5f} {(h-1)/h:.5f})"/></svg>')
+    acc = ACCENT[theme][f["space"]]
+    g = funnel_geom(h, f["d"], f["dot_x"], f.get("reach", "rest"), f.get("mouth", 1.0), f.get("neck", 1.0), f.get("mouth_x"))
+    hover = f.get("reach") == "hover"
+    grown = f.get("neck", 1.0) * f.get("alpha", 1.0)
+    tint = FUNNEL["tint"] * (1.0 if hover else 0.7) * grown
+    rim = FUNNEL["rim"] * (1.0 if hover else 0.75) * grown
+    tip = g["ty"] + g["ht"]
+    total = max(h + f["d"] + 8, tip + 8)
+    a, b = uid(), uid()
+    edge = h / tip
+    if f.get("alpha", 1.0) < 1.0:   # reduced motion: the flat card, with the full-length neck faded over it
+        neck_only = "M" + funnel_curves(g)[1:] + "Z"
+        return (f'<svg class="glass" width="{W}" height="{total:.0f}" viewBox="0 0 {W} {total:.0f}"><defs>'
+                f'<linearGradient id="{a}" gradientUnits="userSpaceOnUse" x1="0" y1="{h}" x2="0" y2="{tip:.2f}">'
+                f'<stop offset="0" stop-color="{rgba(fill)}"/><stop offset="1" stop-color="{hexa(acc, FUNNEL["tint"]*.7)}"/></linearGradient></defs>'
+                f'<path d="{card_outline(h)}" fill="{rgba(fill)}" stroke="{rgba(stroke)}" stroke-width="1" '
+                f'transform="translate(.5 .5) scale({(W-1)/W:.5f} {(h-1)/h:.5f})"/>'
+                f'<g opacity="{f["alpha"]:.2f}"><path d="{neck_only}" fill="url(#{a})" transform="translate(.5 0)"/>'
+                f'<path d="{neck_only[:-1]}" fill="none" stroke="{hexa(acc, FUNNEL["rim"]*.75)}" stroke-width="1" transform="translate(.5 .5)"/></g></svg>')
+    return (f'<svg class="glass" width="{W}" height="{total:.0f}" viewBox="0 0 {W} {total:.0f}"><defs>'
+            f'<linearGradient id="{a}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="{tip:.2f}">'
+            f'<stop offset="0" stop-color="{rgba(fill)}"/><stop offset="{edge:.4f}" stop-color="{rgba(fill)}"/>'
+            f'<stop offset="1" stop-color="{hexa(acc, tint)}"/></linearGradient>'
+            f'<linearGradient id="{b}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="{tip:.2f}">'
+            f'<stop offset="0" stop-color="{rgba(stroke)}"/><stop offset="{edge:.4f}" stop-color="{rgba(stroke)}"/>'
+            f'<stop offset="1" stop-color="{hexa(acc, max(rim, stroke[3]))}"/></linearGradient></defs>'
+            f'<path d="{card_outline(h, g)}" fill="url(#{a})" stroke="url(#{b})" stroke-width="1" '
+            f'transform="translate(.5 .5) scale({(W-1)/W:.5f} 1)"/></svg>')
 
 
 # ---------------------------------------------------------------- CSS
@@ -306,6 +344,47 @@ body { display: inline-block; font-family: "Inter", sans-serif; font-feature-set
 .mi .ic { position: absolute; left: 9px; top: 9px; color: var(--wa); }
 .mi .h { font-size: 12px; font-weight: 500; color: var(--t1); }
 .mi .d { font-size: 11px; color: var(--t3); margin-top: 1px; }
+/* round 3 */
+.chip { height: 18px; border-radius: 9px; padding: 0 7px 0 6px; display: inline-flex; align-items: center; gap: 5px; flex: none;
+  background: rgba(var(--ink),.07); font-size: 10.5px; font-weight: 600; color: var(--t2); max-width: 96px; white-space: nowrap; overflow: hidden; }
+.chip i { width: 6px; height: 6px; border-radius: 3px; background: var(--sa); flex: none; }
+.chip.c { padding: 0; width: 18px; justify-content: center; }
+.ucard { height: 34px; border-radius: 10px; display: flex; align-items: center; gap: 8px; padding: 0 7px 0 6px; flex: none; position: relative;
+  background: var(--cardLo); box-shadow: inset 0 0 0 1px var(--stroke); overflow: hidden; }
+.ucard.hov { background: rgba(var(--ink),.11); box-shadow: inset 0 0 0 1px var(--strokeHover); }
+.ucard .art { width: 22px; height: 22px; border-radius: 5px; }
+.ucard .title { font-size: 11.5px; font-weight: 500; flex: 1; min-width: 0; }
+.ucard .eq { color: var(--t3); display: grid; place-items: center; flex: none; }
+.ucard.paused .title { color: var(--t2); }
+.ucard.paused .art { opacity: .7; }
+.layer { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 100%; }
+.ghost { position: absolute; left: 6px; right: 7px; top: 0; bottom: 0; }
+.cghost { position: absolute; left: 0; right: 0; top: 0; }
+.mini { position: relative; width: 308px; border-radius: 12px; overflow: hidden; background: var(--wall);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 14px 34px rgba(0,0,0,.45); }
+.mini .sbm { background: var(--glass); padding: 14px 8px 4px; }
+.frames { display: grid; gap: 14px 18px; margin-bottom: 22px; }
+.frame .lab { font-size: 11.5px; font-weight: 600; margin: 0 0 6px 2px; color: rgba(255,255,255,.88); }
+.frame .lab span { font-weight: 400; color: rgba(255,255,255,.5); margin-left: 5px; }
+.frame .sub { font-size: 10.5px; color: rgba(255,255,255,.5); margin: 6px 2px 0; line-height: 1.45; }
+.gantt { position: relative; width: 1000px; margin: 2px 0 26px 2px; font-size: 10.5px; color: rgba(255,255,255,.6); }
+.gantt .ln { position: relative; height: 22px; }
+.gantt .ln .nm { position: absolute; left: 0; top: 4px; width: 150px; color: rgba(255,255,255,.75); }
+.gantt .ln .bar { position: absolute; top: 3px; height: 15px; border-radius: 4px; padding: 0 6px; line-height: 15px; white-space: nowrap;
+  font-family: "JetBrains Mono","DejaVu Sans Mono",monospace; font-size: 9.5px; color: #0b0c10; }
+.gantt .axis { position: relative; height: 16px; border-top: 1px solid rgba(255,255,255,.12); margin-left: 150px; }
+.gantt .axis span { position: absolute; top: 3px; transform: translateX(-50%); font-variant-numeric: tabular-nums; color: rgba(255,255,255,.4); }
+.legend { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px 28px; margin: 4px 0 22px; }
+.lg { border-radius: 12px; padding: 14px 16px 12px; }
+.lg .sw { display: flex; gap: 14px; }
+.lg .it { width: 150px; }
+.lg .box { height: 64px; border-radius: 10px; background: var(--glass); position: relative; box-shadow: inset 0 0 0 1px var(--canvasRim); }
+.lg .box .z { position: absolute; left: 50%; top: 50%; width: 30px; height: 20px; margin: -10px 0 0 -15px; zoom: 3; }
+.lg .nm { font-size: 11.5px; font-weight: 600; margin-top: 7px; color: var(--t1); }
+.lg .ds { font-size: 10.5px; color: var(--t2); margin-top: 2px; line-height: 1.4; }
+.lg .z .dot { top: 7px; }
+.lg .z .dot.lit { top: 6px; }
+.ring { position: absolute; width: 12px; height: 12px; border-radius: 6px; border: 1.5px solid; box-sizing: border-box; }
 """
 
 # ---------------------------------------------------------------- layout helpers
@@ -322,6 +401,14 @@ def dot_layout(spaces, active):
     return centres
 
 
+# ---------------------------------------------------------------- strip: dot states
+
+
+def media_tint(theme, acc):
+    """Round 3: a Space with media playing in it. The Space's colour on the plain 6 px dot: no ring, no pulse."""
+    return hexa(acc, .75 if theme == "dark" else .80)
+
+
 def strip_html(theme, spaces, active, lit=(), tint=()):
     c = dot_layout(spaces, active)
     out = ['<div class="strip">']
@@ -329,10 +416,10 @@ def strip_html(theme, spaces, active, lit=(), tint=()):
         acc = ACCENT[theme][s]
         if s == active:
             out.append(f'<div class="dot on" style="--sa:{acc};left:{c[s]-8}px;width:16px"></div>')
-        elif s in tint:
-            out.append(f'<div class="dot" style="background:{hexa(acc, .85)};left:{c[s]-3}px;width:6px"></div>')
         elif s in lit:
             out.append(f'<div class="dot lit" style="--sa:{acc};left:{c[s]-4}px;width:8px"></div>')
+        elif s in tint:
+            out.append(f'<div class="dot" style="background:{media_tint(theme, acc)};left:{c[s]-3}px;width:6px"></div>')
         else:
             out.append(f'<div class="dot" style="left:{c[s]-3}px;width:6px"></div>')
     out.append("</div>")
@@ -368,40 +455,43 @@ def window(theme, tray, strip, gap, height=400, pip=None):
             f'{canvas(pip)}</div>')
 
 
-def panel(title, sub, body, note, star=False):
-    st = '<span class="star">★ recommended</span>' if star else ""
-    return (f'<div class="panel"><div class="cap">{esc(title)}<span>{esc(sub)}</span>{st}</div>{body}'
+def mini(theme, tray, strip, gap):
+    """Just the sidebar's bottom (tray + strip), for motion frames."""
+    return (f'<div class="mini t-{theme}"><div class="sbm"><div class="bottom" style="margin:0">'
+            f'<div class="tray">{tray}</div><div style="height:{gap}px"></div>{strip}</div></div></div>')
+
+
+def panel(title, sub, body, note):
+    return (f'<div class="panel"><div class="cap">{esc(title)}<span>{esc(sub)}</span></div>{body}'
             f'<div class="note">{note}</div></div>')
 
 
-# ---------------------------------------------------------------- the card
+# ---------------------------------------------------------------- cards
+
+LUCIDE["eq"] = ('<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/>'
+                '<path d="M18 5v13"/><path d="M22 10v3"/>')
 
 
-def card(theme, m, *, expanded=False, dim=False, playing=True, pip=False, trailing=None, space_line=False,
-         funnel=None, wa=None):
-    """funnel = dict(d, dot_x, space, variant, reach, strands) or None."""
-    acc = ACCENT[theme][m["space"]]
-    wa = wa or ACCENT[theme]["Personal"]
-    h = 124 if expanded else 40
-    hovered = expanded
-    if funnel:
-        svg = funnel_svg(theme, h, funnel["d"], funnel["dot_x"], funnel.get("space"), funnel.get("variant", "medium"),
-                         funnel.get("reach", "rest"), hovered, funnel.get("strands", ()))
-    else:
-        svg = funnel_svg(theme, h, 0, 0, None, hovered=hovered)
-    cls = "card" + (" exp" if expanded else "") + (" dim" if dim else "")
-    out = [f'<div class="{cls}" style="--sa:{acc};--wa:{wa}">{svg}<div class="hdr">',
-           f'<div class="art" style="background:{m["art"]}"></div><div class="tt"><div class="title">{esc(m["title"])}</div>']
+def chip(theme, m, compact=False, op=1.0):
+    st = f'--sa:{ACCENT[theme][m["space"]]}' + (f';opacity:{op:.2f}' if op < 1 else "")
+    if compact:
+        return f'<span class="chip c" style="{st}" title="{esc(m["space"])}"><i></i></span>'
+    return f'<span class="chip" style="{st}"><i></i>{esc(m["space"])}</span>'
+
+
+def time_of(m):
+    return f'<div class="time">-{fmt(m["dur"]-m["pos"])}</div>'
+
+
+def card_inner(theme, m, expanded, playing, pip, trailing, space_line):
+    out = [f'<div class="hdr"><div class="art" style="background:{m["art"]}"></div><div class="tt"><div class="title">{esc(m["title"])}</div>']
     if expanded:
         if space_line:
             out.append(f'<div class="artist"><i></i><span class="sp">{esc(m["space"])}</span><span>·</span><span>{esc(m["artist"])}</span></div>')
         else:
             out.append(f'<div class="artist">{esc(m["artist"])}</div>')
     out.append("</div>")
-    if expanded:
-        out.append(f'<div class="xbtn">{ic("x")}</div>')
-    else:
-        out.append(trailing if trailing is not None else f'<div class="time">-{fmt(m["dur"]-m["pos"])}</div>')
+    out.append(f'<div class="xbtn">{ic("x")}</div>' if expanded else (trailing if trailing is not None else time_of(m)))
     out.append("</div>")
     if expanded:
         frac = m["pos"] / m["dur"] * 100
@@ -410,128 +500,311 @@ def card(theme, m, *, expanded=False, dim=False, playing=True, pip=False, traili
         out.append(f'<div class="ctl"><div class="b l">{ic("vol")}</div><div class="b">-15</div><div class="pp">{ic("pause" if playing else "play")}</div>'
                    f'<div class="b">+15</div><div class="{"b r on" if pip else "b r"}">{ic("pip")}</div></div>')
         out.append(f'<div class="volr">{ic("vollow")}<div class="track"><i style="width:72%"></i></div>{ic("vol")}</div>')
-    out.append("</div>")
     return "".join(out)
 
 
-def cname(theme, m):
-    return f'<span class="cname" style="--sa:{ACCENT[theme][m["space"]]}"><i></i>{esc(m["space"])}</span>'
+def card(theme, m, *, expanded=False, dim=False, playing=True, pip=False, trailing=None, space_line=False,
+         funnel=None, wa=None, ghost=None):
+    """The front card. funnel = dict(d, dot_x, space, reach, mouth, neck, mouth_x, alpha) or None.
+    ghost = (m2, a, trailing2): m2's content cross-fading in over m's (a = 0..1), for swap frames."""
+    acc = ACCENT[theme][m["space"]]
+    wa = wa or ACCENT[theme]["Personal"]
+    h = 124 if expanded else 40
+    svg = funnel_svg(theme, h, funnel, hovered=expanded)
+    cls = "card" + (" exp" if expanded else "") + (" dim" if dim else "")
+    inner = card_inner(theme, m, expanded, playing, pip, trailing, space_line)
+    if ghost:
+        m2, a, tr2 = ghost
+        inner = (f'<div style="opacity:{1-a:.2f};transform:translateY({-5*a:.1f}px)">{inner}</div>'
+                 f'<div class="cghost" style="--sa:{ACCENT[theme][m2["space"]]};opacity:{a:.2f};transform:translateY({5*(1-a):.1f}px)">'
+                 f'{card_inner(theme, m2, expanded, True, False, tr2, space_line)}</div>')
+    return f'<div class="{cls}" style="--sa:{acc};--wa:{wa}">{svg}{inner}</div>'
 
 
-def time_of(m):
-    return f'<div class="time">-{fmt(m["dur"]-m["pos"])}</div>'
+def ucard_inner(theme, m, playing, compact_chip=False):
+    eq = f'<span class="eq">{ic("eq", 12)}</span>' if playing else ""
+    return (f'<div class="art" style="background:{m["art"]}"></div><div class="title">{esc(m["title"])}</div>'
+            f'{eq}{chip(theme, m, compact_chip)}')
+
+
+def ucard(theme, m, playing=True, hov=False, ghost=None):
+    """An upper card of the fanned stack: 34 px, art 22, title, a playing glyph, the Space chip. Never a funnel."""
+    cls = "ucard" + (" hov" if hov else "") + ("" if playing else " paused")
+    inner = ucard_inner(theme, m, playing)
+    if ghost:
+        m2, a, p2 = ghost
+        cls2 = "" if p2 else " paused"
+        return (f'<div class="{cls}"><div class="layer" style="opacity:{1-a:.2f};transform:translateY({5*a:.1f}px)">{inner}</div>'
+                f'<div class="ghost layer{cls2}" style="opacity:{a:.2f};transform:translateY({-5*(1-a):.1f}px)">{ucard_inner(theme, m2, p2)}</div></div>')
+    return f'<div class="{cls}">{inner}</div>'
+
+
+def peeks():
+    return '<div class="peek p2"></div><div class="peek"></div>'
+
+
+def count(n):
+    return f'<span class="count">{n}</span>'
 
 
 V, M, T, F = MEDIA["video"], MEDIA["music"], MEDIA["talk"], MEDIA["far"]
-D_FUNNEL = GAP_FUNNEL + DOT_Y   # front card bottom -> dot centre while a funnel shows
+D_FUNNEL = GAP_FUNNEL + DOT_Y   # front card bottom -> dot centre while the card is lifted
 
 
-def other_space_rest(theme, variant="medium", m=V, spaces=SPACES4, active="Personal", height=400):
+def fun(spaces, active, m, reach="rest", **kw):
     c = dot_layout(spaces, active)
-    f = dict(d=D_FUNNEL, dot_x=c[m["space"]], space=m["space"], variant=variant, reach="rest")
-    return window(theme, card(theme, m, funnel=f), strip_html(theme, spaces, active), GAP_FUNNEL, height)
+    return dict(d=D_FUNNEL, dot_x=c[m["space"]], space=m["space"], reach=reach, **kw)
 
 
-def other_space_hover(theme, variant="medium", m=V, spaces=SPACES4, active="Personal", height=400, pip=False):
-    c = dot_layout(spaces, active)
-    f = dict(d=D_FUNNEL, dot_x=c[m["space"]], space=m["space"], variant=variant, reach="hover")
-    return window(theme, card(theme, m, expanded=True, space_line=True, funnel=f, pip=pip),
-                  strip_html(theme, spaces, active, lit=(m["space"],)), GAP_FUNNEL, height, pip=m if pip else None)
-
-
-# ---------------------------------------------------------------- sheet 1: the design (medium funnel)
+# ---------------------------------------------------------------- sheet 1: the design
 
 
 def design_panels(theme):
-    c = dot_layout(SPACES4, "Personal")
     P = []
-    P.append(panel("1 · Rest", "music from this Space",
-        window(theme, card(theme, M), strip_html(theme, SPACES4, "Personal"), GAP_PLAIN),
-        "Media from the Space you're in looks exactly like today's player. <b>No funnel</b>, the strip untouched."))
-    P.append(panel("2 · Other Space, at rest", "a video plays in Test", other_space_rest(theme),
-        "The card's bottom edge <b>tapers into a glass neck</b> that stops just above Test's dot. The card lifts 6 px to give it room. The dot itself doesn't change."))
-    P.append(panel("3 · Other Space, hover", "the neck reaches the dot", other_space_hover(theme),
-        "On hover the card opens, the neck reaches down and <b>plugs into the dot</b>, which lights in Test's colour with a soft glow. The second line names the Space."))
-    c9 = dot_layout(SPACES9, "Personal")
-    P.append(panel("4 · Leans toward a far dot", "nine Spaces, the video lives in Studio",
-        other_space_hover(theme, m=F, spaces=SPACES9),
-        "The mouth of the funnel slides along the card's edge toward the dot and the neck <b>leans</b> the rest of the way. It never leaves the card's straight edge, so the corners stay round."))
-    stack_rest = ('<div class="peek p2"></div><div class="peek"></div>'
-                  + card(theme, V, trailing='<span class="count">3</span>' + time_of(V),
-                         funnel=dict(d=D_FUNNEL, dot_x=c["Test"], space="Test", reach="rest")))
-    P.append(panel("5 · Two or more: the stack", "three things playing or paused", window(theme, stack_rest, strip_html(theme, SPACES4, "Personal"), GAP_FUNNEL),
-        "C's stack: the newest is the front card, the others <b>peek</b> behind it, and a count says how many. Only the front card funnels."))
-    fanned = (card(theme, M, trailing=cname(theme, M)) + card(theme, T, trailing=cname(theme, T))
-              + card(theme, V, expanded=True, space_line=True,
-                     funnel=dict(d=D_FUNNEL, dot_x=c["Test"], space="Test", reach="hover", strands=[(c["Work"], "Work")])))
-    P.append(panel("6 · The stack, fanned on hover", "pointing at the Test video", window(theme, fanned, strip_html(theme, SPACES4, "Personal", lit=("Test",), tint=("Work",)), GAP_FUNNEL),
-        "Hover fans the stack into cards, each naming its Space. The stack's funnel serves the card you point at; every other card from another Space gets a <b>thin strand</b> to its dot. Music from this Space has none."))
+    S4, Pn = SPACES4, "Personal"
+    P.append(panel("1 · Rest", "music from this Space, playing",
+        window(theme, card(theme, M), strip_html(theme, S4, Pn), GAP_PLAIN),
+        "Media from the Space you're in looks exactly like today's player. <b>No funnel, no chip</b>, the strip untouched."))
+    P.append(panel("2 · Other Space, playing", "a video plays in Test",
+        window(theme, card(theme, V, funnel=fun(S4, Pn, V)), strip_html(theme, S4, Pn, tint=("Test",)), GAP_FUNNEL),
+        "The card's bottom edge curves down into a <b>thin glass neck</b> through two fillets with the card's own 12 px corner radius. "
+        "It stops 7 px above Test's dot, which wears <b>Test's colour</b> while something plays there."))
+    P.append(panel("3 · Other Space, hover", "the neck reaches the dot",
+        window(theme, card(theme, V, expanded=True, space_line=True, funnel=fun(S4, Pn, V, "hover")),
+               strip_html(theme, S4, Pn, lit=("Test",)), GAP_FUNNEL),
+        "On hover the card opens and the neck reaches down into the dot, which grows to 8 px with a soft glow. The second line names the Space."))
+    P.append(panel("4 · Other Space, paused", "you paused it from the player",
+        window(theme, card(theme, V, playing=False, trailing=chip(theme, V) + time_of(V)), strip_html(theme, S4, Pn), GAP_FUNNEL),
+        "<b>No funnel while paused.</b> A Space chip says where it's from, and Test's dot goes back to plain. "
+        "Press play and the funnel grows back out of the card (see funnel-motion.png)."))
+    P.append(panel("5 · A dot far to the side", "nine Spaces, the video lives in Studio",
+        window(theme, card(theme, F, expanded=True, space_line=True, funnel=fun(SPACES9, Pn, F, "hover")),
+               strip_html(theme, SPACES9, Pn, lit=("Studio",)), GAP_FUNNEL),
+        "The mouth slides along the card's edge until it sits over the dot. Only a dot beyond the card's rounded corner "
+        "makes the neck <b>lean</b> (the mouth never enters the corner)."))
+    P.append(panel("6 · Two or more: the stack", "three things playing or paused",
+        window(theme, peeks() + card(theme, V, trailing=count(3) + time_of(V), funnel=fun(S4, Pn, V)),
+               strip_html(theme, S4, Pn, tint=("Test", "Work")), GAP_FUNNEL),
+        "Only the front card funnels. The others peek behind it, with a count. Work's dot is coloured too: "
+        "a talk is playing there. Every stacked state is in <b>stacked.png</b>."))
     P.append(panel("7 · Sleeping", "back in Test an hour later (default)",
-        window(theme, card(theme, V, expanded=True, dim=True, playing=False, wa=ACCENT[theme]["Test"]), strip_html(theme, SPACES4, "Test"), GAP_PLAIN),
-        "Paused media <b>waits in its own Space</b>: dimmed (no sleep marker), spot saved. Play wakes the tab and carries on from 14:02. It's home, so no funnel."))
-    f = dict(d=D_FUNNEL, dot_x=c["Test"], space="Test", reach="rest")
+        window(theme, card(theme, V, expanded=True, dim=True, playing=False, wa=ACCENT[theme]["Test"]), strip_html(theme, S4, "Test"), GAP_PLAIN),
+        "Paused media <b>waits in its own Space</b>: dimmed (no sleep marker), spot saved. Play wakes the tab and carries on from 14:02. It's home, so no funnel and no chip."))
     P.append(panel("8 · Sleeping, \"Paused media: follows me\"", "the same video, seen from Personal",
-        window(theme, card(theme, V, dim=True, funnel=f), strip_html(theme, SPACES4, "Personal"), GAP_FUNNEL),
-        "With that setting on, paused and sleeping media follow you too. Card and funnel are <b>dimmed together</b>, so it reads as \"waiting over there\"."))
-    P.append(panel("9 · Picture-in-Picture", "the video is popped out, you stay in Personal", other_space_hover(theme, pip=True),
-        "PiP is lit while the video is out. The funnel still says where it lives. Choosing <b>Pauses</b> for Space switches never pauses PiP."))
+        window(theme, card(theme, V, dim=True, playing=False, trailing=chip(theme, V) + time_of(V)), strip_html(theme, S4, Pn), GAP_FUNNEL),
+        "With that setting, paused and sleeping media follow you too. Not playing, so <b>no funnel</b>: the dimmed card carries the chip."))
+    P.append(panel("9 · Picture-in-Picture", "the video is popped out, you stay in Personal",
+        window(theme, card(theme, V, expanded=True, space_line=True, pip=True, funnel=fun(S4, Pn, V, "hover")),
+               strip_html(theme, S4, Pn, lit=("Test",)), GAP_FUNNEL, pip=V),
+        "PiP is lit while the video is out. It's playing, so the funnel shows where it lives. <b>Pauses</b> for Space switches never pauses PiP."))
     return P
 
 
-MOTION_DESIGN = """<b>Motion: the funnel (Motion.qml tokens).</b>
-<b>Grows</b> when the front card becomes media from another Space: the card lifts 6 px (tray-to-strip gap 6 → 12) on <code>Motion.rowGrow</code> (180, <code>snappyCurve</code>);
-then, delayed by <code>Motion.rowFadeDelay</code> (50), the mouth widens from 0 to its width and the tip pours down to its rest point on <code>Motion.peekGrow</code> (205, <code>drawerCurve</code>), the same curve as Peek's growth. The accent tint fades in on <code>Motion.rowFadeIn</code> (140).
-<b>Reaches</b> on hover, as the card opens (<code>Motion.ms(220)</code> <code>emilEaseOut</code>): the tip travels the last 3 px into the dot over <code>Motion.quick</code> (140, <code>emilEaseOut</code>); the dot grows 6 → 8 px and takes the Space's colour on <code>Motion.quick</code>; the neck glow fades in on <code>Motion.fade(140)</code>.
-<b>Retracts</b> on leave after the 160 ms collapse delay: tip back to rest on <code>Motion.hoverOut</code> (200, <code>leaveCurve</code>), dot back on <code>Motion.quick</code>. When the media goes home, stops or is dismissed, the neck draws back up into the card on <code>Motion.rowFold</code> (200, <code>hideCurve</code>) and the gap closes after it.
-<b>Leans</b>: the tip's x is bound to the live dot centre, so when the Space pager slides or the active pill changes width (<code>Motion.quick</code>), the tip simply follows. A new target (the card you point at in a fanned stack, or a tab moved to another Space) glides the mouth and tip sideways on <code>Motion.hoverGlide</code> (95, <code>emilEaseOut</code>), the tab hover pill's glide. The mouth trails the tip by one <code>Motion.staggerStep</code> (14), so the neck bends, then straightens.
-<b>Stack</b>: fan-out on <code>Motion.listMove</code> (220, <code>snappyCurve</code>) with <code>staggerStep</code> 14 per card; strands grow after the cards land, <code>Motion.rowGrow</code> + <code>staggerStep</code> per strand; the pointed-at strand thickens 1.6 → 5 px on <code>Motion.quick</code>. Fold back on <code>Motion.rowFold</code>.
-<b>Sleeping</b> dims card and funnel together on <code>Motion.fade(240)</code>. <b>Reduced motion</b>: the funnel fades in and out at full length (<code>fade()</code>, ≤150 ms), no growth, no lean glide; the dot only changes colour. <b>Off</b>: instant."""
+MOTION_DESIGN = """<b>Motion in short</b> (every frame and the timing chart are in <b>funnel-motion.png</b>).
+<b>Grows</b> when the front card's media starts playing in another Space: the chip fades out (<code>Motion.rowFadeOut</code>, 120) while the <b>mouth opens first</b>: the two fillets sink from the flat edge into their full 12 px curve on <code>Motion.quick</code> (140, <code>emilEaseOut</code>).
+After <code>Motion.rowFadeDelay</code> (50) the <b>neck pours</b> down to its rest point on <code>Motion.peekGrow</code> (205, <code>drawerCurve</code>) and the Space's tint fades in on <code>Motion.rowFadeIn</code> (140). Done at 255 ms.
+<b>Retracts</b> 300 ms after a pause (so a seek or track change never flickers it): the <b>neck draws up first</b> on <code>Motion.rowFold</code> (200, <code>hideCurve</code>), the mouth flattens from 120 ms on <code>Motion.quick</code> (<code>easeInOutCurve</code>), the chip fades in after it on <code>Motion.rowFadeIn</code>. Done at 260 ms (chip at 400).
+<b>Reaches</b> on hover: the tip travels into the dot on <code>Motion.quick</code>; the dot grows 6 → 8 px. <b>Swaps</b> in a stack: the tip glides to the new dot on <code>Motion.tabHoverGlide</code> (95, <code>emilEaseOut</code>), the mouth one <code>Motion.staggerStep</code> (14) behind.
+<b>Dots</b> change colour on <code>Motion.fade(240)</code>. The card's 6 px lift happens only when other-Space media becomes the front card (<code>Motion.rowGrow</code>), never on play or pause, so nothing above it moves.
+<b>Reduced motion</b>: the neck appears and disappears at full length with a fade (<code>Motion.fade(150)</code>), no growth, no glide. <b>Off</b>: instant."""
 
 
 def sheet_design():
-    parts = ['<div class="sheethead"><span class="k">RAV-62 · ROUND 2</span><span class="t">The player funnels into its Space (B + C)</span></div>',
-             '<div class="sheetsub">When the player shows media from another Space, its <b>glass bottom edge tapers into a neck</b> that ends at that Space\'s dot. '
-             'At rest it stops just short of the dot; on hover it plugs in and the dot lights up. Two or more media sit in <b>C\'s stack</b>. Shown with the <b>medium</b> funnel; '
-             'see funnel-variations.png for subtle and bold. Default density, sidebar 308 px, 1×.</div>']
+    parts = ['<div class="sheethead"><span class="k">RAV-62 · ROUND 3</span><span class="t">The player funnels into its Space, only while it plays</span></div>',
+             '<div class="sheetsub">Erik\'s picks: the <b>subtle</b> funnel, with shoulders that are the card\'s own <b>12 px corner turned inside out</b>, '
+             'and a funnel <b>only while media plays</b> in another Space. Paused media from another Space carries a <b>Space chip</b> instead. '
+             'A Space\'s dot in the strip wears its colour while something plays there. Default density, sidebar 308 px, 1×.</div>']
     for theme in ("dark", "light"):
         P = design_panels(theme)
         parts.append(f'<div class="band">{theme}</div>')
         parts.append(f'<div class="grid">{"".join(P[0:3])}</div><div class="grid">{"".join(P[3:6])}</div><div class="grid">{"".join(P[6:9])}</div>')
     parts.append(f'<div class="motion">{MOTION_DESIGN}</div>')
-    return page("RAV-62 round 2 design", "".join(parts))
+    return page("RAV-62 round 3 design", "".join(parts))
 
 
-# ---------------------------------------------------------------- sheet 2: funnel variations side by side
+# ---------------------------------------------------------------- sheet 2: stacked cards
 
 
-def sheet_variations():
-    parts = ['<div class="sheethead"><span class="k">RAV-62 · PICK ONE</span><span class="t">Funnel variations: subtle, medium, bold</span></div>',
-             '<div class="sheetsub">Same moment in each column: you\'re in Personal and a video plays in Test (last row: in Studio, the 9th Space, to show the lean). '
-             '<b>Subtle</b>: a narrow 30 px mouth and a hairline neck that stops 7 px above the dot at rest. '
-             '<b>Medium</b> (recommended): a 58 px mouth with soft shoulders, a 5 px neck, a faint tint of the Space\'s colour, 3 px short of the dot at rest. '
-             '<b>Bold</b>: the mouth spans half the card, the card\'s own bottom rim takes the colour, and the neck touches the dot even at rest.</div>']
-    rows = [
-        ("dark", "Rest", lambda v: other_space_rest("dark", v, height=250)),
-        ("dark", "Hover", lambda v: other_space_hover("dark", v, height=330)),
-        ("dark", "Hover, far dot (leans)", lambda v: other_space_hover("dark", v, m=F, spaces=SPACES9, height=330)),
-        ("light", "Rest", lambda v: other_space_rest("light", v, height=250)),
-        ("light", "Hover", lambda v: other_space_hover("light", v, height=330)),
+def stacked_states(theme):
+    S4, Pn = SPACES4, "Personal"
+    st = []
+    st.append(("A · Rest", "front: Test video, playing",
+        window(theme, peeks() + card(theme, V, trailing=count(3) + time_of(V), funnel=fun(S4, Pn, V)),
+               strip_html(theme, S4, Pn, tint=("Test", "Work")), GAP_FUNNEL),
+        "Only the front card funnels. Test and Work wear their colour in the strip: both have something playing."))
+    st.append(("B · Hover", "pointing at the front card",
+        window(theme, ucard(theme, M, playing=False) + ucard(theme, T) + card(theme, V, expanded=True, space_line=True, funnel=fun(S4, Pn, V, "hover")),
+               strip_html(theme, S4, Pn, lit=("Test",), tint=("Work",)), GAP_FUNNEL),
+        "The stack fans upward. Upper cards are 34 px rows with a <b>Space chip</b>, never a funnel. Playing ones show a small sound glyph; paused ones are dimmed."))
+    st.append(("C · Pointing at an upper card", "the Work talk",
+        window(theme, ucard(theme, M, playing=False) + ucard(theme, T, hov=True) + card(theme, V, expanded=True, space_line=True, funnel=fun(S4, Pn, V)),
+               strip_html(theme, S4, Pn, lit=("Work",), tint=("Test",)), GAP_FUNNEL),
+        "The card highlights and <b>its Space's dot lights</b> (chip + dot, no line). The front funnel steps back to its rest length so only one dot is lit. Nothing moves until you click."))
+    st.append(("D · After the click", "the talk comes to the front",
+        window(theme, ucard(theme, M, playing=False) + ucard(theme, V) + card(theme, T, expanded=True, space_line=True, funnel=fun(S4, Pn, T)),
+               strip_html(theme, S4, Pn, tint=("Test", "Work")), GAP_FUNNEL),
+        "The two swap places: the talk takes the front and its funnel now runs to Work; the Test video moves up with its chip. Frames below."))
+    st.append(("E · Front card paused, other Space", "you paused the Test video from the player",
+        window(theme, peeks() + card(theme, V, playing=False, trailing=chip(theme, V, compact=True) + count(3) + time_of(V)),
+               strip_html(theme, S4, Pn, tint=("Work",)), GAP_FUNNEL),
+        "No funnel while paused, so the <b>front card shows the chip</b> (compact: just the dot, since the count is there too). Test's dot goes plain; Work's talk still plays."))
+    st.append(("F · Front card from this Space", "your music, with others fanned",
+        window(theme, ucard(theme, V) + ucard(theme, T) + card(theme, M, expanded=True),
+               strip_html(theme, S4, Pn, tint=("Test", "Work")), GAP_PLAIN),
+        "Your own Space's media gets <b>no funnel and no chip</b>; it's home. The others carry chips and their dots are coloured."))
+    return st
+
+
+def swap_frames(theme):
+    S4, Pn = SPACES4, "Personal"
+    c = dot_layout(S4, Pn)
+    fr = []
+    for t in (0, 20, 160):
+        a = seg(t, 0, 160, "emilEaseOut")                  # content cross-fade, Motion.ms(160) = mediaSwitch
+        tip = seg(t, 0, 95, "emilEaseOut")                 # tabHoverGlide
+        mth = seg(t, 14, 95, "emilEaseOut")                # mouth one staggerStep behind
+        tx = c["Test"] + (c["Work"] - c["Test"]) * tip
+        mx = c["Test"] + (c["Work"] - c["Test"]) * mth
+        f = dict(d=D_FUNNEL, dot_x=tx, mouth_x=mx, space="Work" if tip > .5 else "Test", reach="rest")
+        if t == 0:
+            tray = ucard(theme, M, playing=False) + ucard(theme, T, hov=True) + card(theme, V, expanded=True, space_line=True, funnel=f)
+            strip = strip_html(theme, S4, Pn, lit=("Work",), tint=("Test",))
+        elif t >= 160:
+            tray = ucard(theme, M, playing=False) + ucard(theme, V) + card(theme, T, expanded=True, space_line=True, funnel=f)
+            strip = strip_html(theme, S4, Pn, tint=("Test", "Work"))
+        else:
+            tray = (ucard(theme, M, playing=False) + ucard(theme, T, ghost=(V, a, True))
+                    + card(theme, V, expanded=True, space_line=True, funnel=f, ghost=(T, a, None)))
+            strip = strip_html(theme, S4, Pn, tint=("Test", "Work"))
+        lab = {0: "click", 20: "20 ms", 160: "160 ms · done"}[t]
+        sub = {0: "Pointing at the talk; Work's dot is lit.",
+               20: f"Contents cross-fade and slide 5 px past each other ({a*100:.0f} %); the funnel's tip glides toward Work ({tip*100:.0f} %), the mouth just behind.",
+               160: "Swapped. The pointer is still over the upper card, now the Test video: no dot lights until the pointer moves."}[t]
+        fr.append(f'<div class="frame"><div class="lab">{lab}</div>{mini(theme, tray, strip, GAP_FUNNEL)}<div class="sub">{sub}</div></div>')
+    return fr
+
+
+def dot_legend(theme):
+    acc, acc2 = ACCENT[theme]["Test"], ACCENT[theme]["Work"]
+    agent = f"color-mix(in srgb, {acc2} 78%, #38BDF8)"
+    items = [
+        ("Idle", "Today's dot: ink α0.35.", '<div class="dot" style="left:12px;width:6px"></div>'),
+        ("Media playing", f"The Space's colour, α{0.75 if theme == 'dark' else 0.80:.2f}. Same 6 px, no ring, no pulse.",
+         f'<div class="dot" style="background:{media_tint(theme, acc)};left:12px;width:6px"></div>'),
+        ("Pointed at", "Hover a card or its funnel: 8 px, full colour, soft glow. Hover only.",
+         f'<div class="dot lit" style="--sa:{acc};left:11px;width:8px"></div>'),
+        ("Current Space", "The 16 × 6 pill in its colour, as today. Never tinted further.",
+         f'<div class="dot on" style="--sa:{ACCENT[theme]["Personal"]};left:7px;width:16px"></div>'),
+        ("Assistant working (today)", "For contrast: tinted dot plus a pulsing 12 px ring. Wins over the media tint.",
+         f'<div class="ring" style="border-color:{agent};opacity:.55;left:9px;top:4px"></div><div class="dot" style="background:{agent};left:12px;width:6px"></div>'),
     ]
-    notes = {
-        "subtle": "Quietest. Reads as a hint more than a shape; at a glance it can be missed.",
-        "medium": "Clearly one glass shape flowing into the dot, still calm at rest. <b>My pick.</b>",
-        "bold": "Unmissable and most \"funnel\". Touches the strip even at rest, which bends the clean-strip rule.",
-    }
-    for theme, label, fn in rows:
-        parts.append(f'<div class="band">{theme} · {label}</div><div class="grid">')
-        for v in ("subtle", "medium", "bold"):
-            parts.append(panel(VARIANTS[v]["label"], f"{label.lower()}", fn(v), notes[v] if (theme, label) == ("dark", "Rest") else "", star=(v == "medium")))
+    cells = "".join(f'<div class="it"><div class="box"><div class="z">{z}</div></div><div class="nm">{n}</div><div class="ds">{d}</div></div>'
+                    for n, d, z in items)
+    return f'<div class="lg t-{theme}" style="background:var(--wall)"><div class="sw">{cells}</div></div>'
+
+
+def sheet_stacked():
+    parts = ['<div class="sheethead"><span class="k">RAV-62 · ROUND 3</span><span class="t">Two or more at once: the stack, with chips instead of strands</span></div>',
+             '<div class="sheetsub">Only the <b>front card</b> funnels, and only while it plays media from another Space. Upper cards carry a <b>Space chip</b> '
+             '(the Space\'s colour dot and name). In the strip, a Space\'s dot wears its colour while media plays there, so chip and dot point at the same place. '
+             'Pointing at a card lights its dot; clicking it swaps it to the front. Dark on the left of each pair, light on the right.</div>']
+    D, L = stacked_states("dark"), stacked_states("light")
+    for i in range(0, 6, 2):
+        parts.append('<div class="grid" style="grid-template-columns:repeat(4,448px)">')
+        for k in (i, i + 1):
+            for (cap, sub, body, note) in (D[k], L[k]):
+                parts.append(panel(cap, sub, body, note))
         parts.append("</div>")
-    parts.append('<div class="motion"><b>Numbers.</b> Subtle: mouth 30, shoulder 8, neck 2.5, rest gap 7, tint α0.28, rim α0.40, no glow. '
-                 'Medium: mouth 58, shoulder 13, neck 5, rest gap 3, tint α0.36, rim α0.70, glow α0.42. '
-                 'Bold: mouth 150, shoulder 18, neck 7, rest gap 0, tint α0.50, rim α0.90 (from 55 % of the card\'s height down), glow α0.60. '
-                 'At rest tint and rim run at 70–75 % and there is no glow. All three use the same motion (see design.png).</div>')
-    return page("RAV-62 funnel variations", "".join(parts))
+    parts.append('<div class="band">Swap: click an upper card (C → D)</div>')
+    parts.append('<div class="frames" style="grid-template-columns:repeat(6,308px)">' + "".join(swap_frames("dark") + swap_frames("light")) + "</div>")
+    parts.append('<div class="band">The strip\'s dot states, 3× (left dark, right light)</div>')
+    parts.append(f'<div class="legend">{dot_legend("dark")}{dot_legend("light")}</div>')
+    parts.append('<div class="motion"><b>Rules.</b> Front card: funnel when it\'s from another Space <i>and</i> playing; chip when it\'s from another Space and paused or asleep '
+                 '(compact dot-only chip when the count is shown); neither when it\'s from your Space or an Essential. Upper cards: always a chip (also for your own Space, so the column reads evenly), '
+                 'never a funnel. Chip: 18 px, ink α0.07, 6 px dot, name 10.5/600, at most 96 px wide (the name elides); just the dot when the card is narrower than 240 px. '
+                 'Dot colour: only while something in that Space is <b>playing</b> (not paused, not asleep), never for a Sandboxed or the Automation Space, never for the Space you\'re in (its pill already has the colour). '
+                 '<b>Motion:</b> fan-out <code>Motion.listMove</code> (220, <code>snappyCurve</code>) + <code>Motion.staggerStep</code>; pointed card fill <code>Motion.quick</code>; '
+                 'dot lights on <code>Motion.quick</code>, colour changes on <code>Motion.fade(240)</code>; swap: content cross-fade with a 5 px slide on <code>Motion.ms(160)</code> '
+                 '<code>emilEaseOut</code>, funnel tip glides on <code>Motion.tabHoverGlide</code> (95), mouth one <code>staggerStep</code> behind. '
+                 'If the new front card has no funnel (paused, or your Space), the old one retracts instead; if the old had none, the new one grows (funnel-motion.png). Reduced motion: cross-fade only, no slide, no glide.</div>')
+    return page("RAV-62 round 3 stacked", "".join(parts))
+
+
+# ---------------------------------------------------------------- sheet 3: funnel motion
+
+
+def grow_state(t):
+    return dict(mouth=seg(t, 0, 140, "emilEaseOut"), neck=seg(t, 50, 205, "drawerCurve"),
+                chip=1 - seg(t, 0, 120, "leaveCurve"))
+
+
+def retract_state(t):
+    return dict(neck=1 - seg(t, 0, 200, "hideCurve"), mouth=1 - seg(t, 120, 140, "easeInOutCurve"),
+                chip=seg(t, 260, 140, "emilEaseOut"))
+
+
+def motion_frame(theme, t, s, label, sub, playing):
+    S4, Pn = SPACES4, "Personal"
+    f = fun(S4, Pn, V, mouth=s["mouth"], neck=s["neck"]) if s["mouth"] > 0.001 else None
+    tr = (chip(theme, V, op=s["chip"]) if s["chip"] > 0.01 else "") + time_of(V)
+    lit = s["neck"] > 0.5 if playing else s["neck"] > 0.5
+    tint_on = ("Test",) if lit else ()
+    body = mini(theme, card(theme, V, funnel=f, trailing=tr, playing=playing), strip_html(theme, S4, Pn, tint=tint_on), GAP_FUNNEL)
+    return (f'<div class="frame"><div class="lab">{label}<span>{sub}</span></div>{body}'
+            f'<div class="sub">mouth {s["mouth"]*100:.0f} % · neck {s["neck"]*100:.0f} % · chip {s["chip"]*100:.0f} %</div></div>')
+
+
+def gantt(rows, total):
+    px = 850 / total
+    out = ['<div class="gantt">']
+    for nm, start, dur, label, col in rows:
+        out.append(f'<div class="ln"><span class="nm">{nm}</span><span class="bar" style="left:{150+start*px:.0f}px;width:{dur*px:.0f}px;background:{col}">{label}</span></div>')
+    out.append('<div class="axis">' + "".join(f'<span style="left:{t*px:.0f}px">{t}</span>' for t in range(0, total + 1, 50)) + "</div></div>")
+    return "".join(out)
+
+
+def sheet_motion():
+    parts = ['<div class="sheethead"><span class="k">RAV-62 · ROUND 3</span><span class="t">Funnel motion: grows when it plays, retracts when it pauses</span></div>',
+             '<div class="sheetsub">A video in Test, seen from Personal, compact card. <b>Grow:</b> the mouth opens first (the fillets sink into the card\'s 12 px curve), '
+             'then the neck pours down toward Test\'s dot, and the Space\'s tint comes with it. <b>Retract:</b> the reverse, neck first, then the mouth flattens and the chip returns. '
+             'Real sizes, frames at the times shown.</div>']
+    grow_t = [0, 40, 70, 100, 140, 255]
+    ret_t = [0, 60, 120, 170, 220, 400]
+    for theme in ("dark", "light"):
+        parts.append(f'<div class="band">{theme} · grow (press play)</div><div class="frames" style="grid-template-columns:repeat(6,308px)">')
+        for t in grow_t:
+            parts.append(motion_frame(theme, t, grow_state(t), f"{t} ms", "paused" if t == 0 else ("done" if t == 255 else ""), True))
+        parts.append("</div>")
+        parts.append(f'<div class="band">{theme} · retract (pause, then a 300 ms hold)</div><div class="frames" style="grid-template-columns:repeat(6,308px)">')
+        for t in ret_t:
+            parts.append(motion_frame(theme, t, retract_state(t), f"{t} ms", "after the hold" if t == 0 else ("chip back" if t == 400 else ""), False))
+        parts.append("</div>")
+        if theme == "dark":
+            parts.append(gantt([
+                ("Grow · chip", 0, 120, "rowFadeOut 120", "#8a93a6"),
+                ("Grow · mouth", 0, 140, "quick 140 emilEaseOut", "#7AA2F7"),
+                ("Grow · neck", 50, 205, "rowFadeDelay 50 → peekGrow 205 drawerCurve", "#BB9AF7"),
+                ("Grow · tint", 50, 140, "rowFadeIn 140", "#9ECE6A"),
+                ("Retract · neck + tint", 0, 200, "rowFold 200 hideCurve", "#BB9AF7"),
+                ("Retract · mouth", 120, 140, "quick 140 easeInOutCurve", "#7AA2F7"),
+                ("Retract · chip", 260, 140, "rowFadeIn 140", "#8a93a6"),
+            ], 400))
+    parts.append('<div class="band">reduced motion (dark): no growth, a fade at full length</div><div class="frames" style="grid-template-columns:repeat(6,308px)">')
+    for t, al in ((0, 0.0), (75, 0.5), (150, 1.0)):
+        f = fun(SPACES4, "Personal", V, alpha=max(al, 0.001))
+        body = mini("dark", card("dark", V, funnel=f if al > 0 else None, trailing=(chip("dark", V, op=1 - al) if al < 1 else "") + time_of(V)),
+                    strip_html("dark", SPACES4, "Personal", tint=("Test",) if al >= .5 else ()), GAP_FUNNEL)
+        parts.append(f'<div class="frame"><div class="lab">{t} ms<span>Motion.fade(150)</span></div>{body}<div class="sub">neck opacity {al*100:.0f} % · chip {100-al*100:.0f} %</div></div>')
+    parts.append("</div>")
+    parts.append('<div class="motion"><b>Spec.</b> <b>Grow</b> (media in another Space starts playing, or other-Space playing media becomes the front card): chip out on <code>Motion.rowFadeOut</code> (120); '
+                 'mouth 0 → 1 on <code>Motion.quick</code> (140, <code>emilEaseOut</code>): the fillets turn from 0° to 90° of the card\'s 12 px radius, so the mouth widens from 4 to 28 px; '
+                 'neck 0 → 1 after <code>Motion.rowFadeDelay</code> (50) on <code>Motion.peekGrow</code> (205, <code>drawerCurve</code>): the tip travels from the fillets\' ends to 7 px above the dot while it narrows from 4 to 2.5 px; '
+                 'tint on <code>Motion.rowFadeIn</code> (140) with the neck; the dot takes its colour on <code>Motion.fade(240)</code>. '
+                 '<b>Retract</b> (paused for 300 ms; a new named delay <code>mediaFunnelPauseHold</code>, not scaled, like the other dwell timers; buffering counts as playing): '
+                 'neck and tint 1 → 0 on <code>Motion.rowFold</code> (200, <code>hideCurve</code>); mouth 1 → 0 from 120 ms on <code>Motion.quick</code> (<code>easeInOutCurve</code>); '
+                 'chip in from 260 ms on <code>Motion.rowFadeIn</code>; dot back to plain on <code>Motion.fade(240)</code>. Playing again mid-retract reverses from where it is (one progress value per part, animated, never restarted). '
+                 '<b>Hover</b> while playing: the tip reaches into the dot on <code>Motion.quick</code>. <b>Reduced motion</b>: neck at full length, opacity on <code>Motion.fade(150)</code> (≤ 150 ms), chip cross-fades with it. <b>Off</b>: instant.</div>')
+    return page("RAV-62 round 3 funnel motion", "".join(parts))
 
 
 # ---------------------------------------------------------------- sheet 3: settings
@@ -580,7 +853,8 @@ def page(title, body):
 
 
 def main():
-    files = {"design.html": sheet_design(), "funnel-variations.html": sheet_variations(), "settings.html": sheet_settings()}
+    files = {"design.html": sheet_design(), "stacked.html": sheet_stacked(), "funnel-motion.html": sheet_motion(),
+             "settings.html": sheet_settings()}
     for name, text in files.items():
         with open(os.path.join(OUT, name), "w") as fh:
             fh.write(text)

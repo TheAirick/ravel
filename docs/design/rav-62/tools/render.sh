@@ -10,7 +10,7 @@ trap 'rm -rf "$profile"' EXIT
 python3 "$here/tools/gen.py"
 run() { env -u WAYLAND_DISPLAY -u DISPLAY timeout 90 "$browser" --headless=new --no-sandbox --disable-gpu \
           --user-data-dir="$profile" --hide-scrollbars --no-first-run "$@" 2>/dev/null; }
-for f in design funnel-variations settings; do
+for f in design stacked funnel-motion settings; do
   size="$(run --dump-dom "file://$here/$f.html" | grep -o 'data-size="[0-9]*x[0-9]*"' | head -1 | tr -dc '0-9x')"
   w="${size%x*}"; h="${size#*x}"
   run --force-device-scale-factor=2 --window-size="$w,$h" --screenshot="$here/$f.png" "file://$here/$f.html" >/dev/null
