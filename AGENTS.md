@@ -50,6 +50,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-lifecycle
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-resume
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-sleep-ui
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-media-spaces
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-palette
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-icons
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-context-actions

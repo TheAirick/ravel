@@ -533,6 +533,7 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/DiscardBridge.cpp
         src/lifecycle/SleepUiVerify.h
         src/lifecycle/SleepUiVerify.cpp
+        src/media/MediaSpacesVerify.cpp
         src/lifecycle/SmartResumeVerify.h
         src/lifecycle/SmartResumeVerify.cpp
         src/engine/PageProblemVerify.h
