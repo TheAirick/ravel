@@ -34,6 +34,7 @@
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/SleepUiVerify.h"
 #include "lifecycle/SmartResumeVerify.h"
+#include "engine/DownloadFloodVerify.h"
 #include "engine/PageProblemVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "rules/RulesManager.h"
@@ -41,6 +42,7 @@
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
@@ -1405,6 +1407,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyCrashOption(
         QStringLiteral("verify-crash"),
         QStringLiteral("Verify RAV-56 crash card and hang notice: kill the sandboxed page's renderer and expect the card, Reload brings it back; a while(true){} page shows \"not responding\" with Wait and Reload; a crash in Picture-in-Picture leaves PiP. Screenshots to $RAVEL_CRASH_SHOT_DIR."));
+    const QCommandLineOption verifyDownloadFloodOption(
+        QStringLiteral("verify-download-flood"),
+        QStringLiteral("Verify RAV-57 M6 multiple downloads: a page starting 12 downloads saves the first and holds the rest behind one prompt (nothing written); Allow saves all and is remembered, Block saves nothing more and is remembered, leaving the page drops held files, a click allows one more. Screenshots to $RAVEL_DOWNLOAD_SHOT_DIR."));
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
@@ -1487,6 +1492,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyReaderOption);
     parser.addOption(verifySpaceOrganizerOption);
     parser.addOption(verifyCrashOption);
+    parser.addOption(verifyDownloadFloodOption);
     parser.addOption(verifyMotionOption);
     parser.addOption(recordMotionOption);
     parser.addOption(recordMotionOutOption);
@@ -1565,6 +1571,7 @@ int main(int argc, char* argv[])
     const bool verifyReader = parser.isSet(verifyReaderOption);
     const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
     const bool verifyCrash = parser.isSet(verifyCrashOption);
+    const bool verifyDownloadFlood = parser.isSet(verifyDownloadFloodOption);
     const bool verifyMotion = parser.isSet(verifyMotionOption);
     const bool recordMotion = parser.isSet(recordMotionOption);
     const QString recordMotionScenario = parser.value(recordMotionOption).trimmed();
@@ -1586,7 +1593,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifyDownloadFlood
         || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -1801,7 +1808,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifyDownloadFlood || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1843,7 +1850,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifyDownloadFlood || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1999,7 +2006,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash && !verifyDownloadFlood && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -2402,6 +2409,16 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        // RAV-57 M6: the --verify-download-flood fixture sites (127.0.0.1 and 127.0.0.2).
+        Ravel::DownloadFloodFixtureServer downloadFloodSiteA;
+        Ravel::DownloadFloodFixtureServer downloadFloodSiteB;
+        if (verifyDownloadFlood)
+            qputenv("RAVEL_TRACE_DOWNLOADS", "1");
+        if (verifyDownloadFlood && (!downloadFloodSiteA.start(0x7f000001u) || !downloadFloodSiteB.start(0x7f000002u))) {
+            std::cerr << "ravel-shell: verify-download-flood fixture servers failed to start\n";
+            return 1;
+        }
+
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
@@ -2418,6 +2435,8 @@ int main(int argc, char* argv[])
             initialProps.insert(QStringLiteral("initialUrl"), verifyResumeLiveUrl);
         } else if (verifyCrash) {
             initialProps.insert(QStringLiteral("initialUrl"), pageProblemServer.baseUrl() + QStringLiteral("/crash-page"));
+        } else if (verifyDownloadFlood) {
+            initialProps.insert(QStringLiteral("initialUrl"), downloadFloodSiteA.baseUrl() + QStringLiteral("/flood?n=12&t=a"));
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
@@ -8766,6 +8785,12 @@ int main(int argc, char* argv[])
             });
         }
 
+        if (verifyDownloadFlood) {
+            QTimer::singleShot(0, &app, [&]() {
+                Ravel::runDownloadFloodVerify(engine, downloadFloodSiteA, downloadFloodSiteB, qmlWarnings);
+            });
+        }
+
         // RAV-53 §5.2 / §5.3: --record-motion and --verify-motion.
         if (motionHarness && !engine.rootObjects().isEmpty()) {
             QTimer::singleShot(0, &app, [&]() {
@@ -12858,6 +12883,50 @@ Window {
                         .arg(pngBytes.size())
                         .arg(rimAndPillVisible ? "true" : "false")
                         .arg(captchaBlocked ? "true" : "false"));
+
+                // Check 3b (RAV-57 M6): downloads the agent's page tried after its first one are
+                // reported in the agent's command results (downloads_blocked), for that tab only.
+                {
+                    auto* guard = Ravel::DownloadGuard::instance();
+                    int const viewKey = guard->viewKeyFor(tabMgr->webViewForTab(fullTabId));
+                    guard->gateForTesting().addAgentBlockedForTesting(viewKey, 3);
+                    QJsonObject const waitBlocked = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), fullTabId },
+                        { QStringLiteral("text"), QStringLiteral("saved:AdaLovelace!") },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    });
+                    QJsonObject const tabsBlocked = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") } });
+                    int listedForAgent = -1;
+                    int listedElsewhere = 0;
+                    for (QJsonValue const& v : tabsBlocked.value(QStringLiteral("tabs")).toArray()) {
+                        QJsonObject const item = v.toObject();
+                        if (item.value(QStringLiteral("tab_id")).toInt(-1) == fullTabId)
+                            listedForAgent = item.value(QStringLiteral("downloads_blocked")).toInt(0);
+                        else if (item.contains(QStringLiteral("downloads_blocked")))
+                            ++listedElsewhere;
+                    }
+                    guard->gateForTesting().noteUserNavigation(viewKey, 0);
+                    QJsonObject const waitClean = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), fullTabId },
+                        { QStringLiteral("text"), QStringLiteral("saved:AdaLovelace!") },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    });
+                    bool const check3bOk = viewKey > 0
+                        && waitBlocked.value(QStringLiteral("ok")).toBool(false)
+                        && waitBlocked.value(QStringLiteral("downloads_blocked")).toInt(0) == 3
+                        && listedForAgent == 3 && listedElsewhere == 0
+                        && waitClean.value(QStringLiteral("ok")).toBool(false)
+                        && !waitClean.contains(QStringLiteral("downloads_blocked"));
+                    reportStep(QStringLiteral("3b.downloads-blocked-in-agent-results"), check3bOk,
+                        QStringLiteral("view=%1 wait=%2 tabs=%3 elsewhere=%4 afterNewPage=%5")
+                            .arg(viewKey)
+                            .arg(waitBlocked.value(QStringLiteral("downloads_blocked")).toInt(0))
+                            .arg(listedForAgent)
+                            .arg(listedElsewhere)
+                            .arg(waitClean.contains(QStringLiteral("downloads_blocked")) ? "present" : "absent"));
+                }
 
                 // Check 4: 1-click Pause and Take Over
                 tabMgr->pauseAgentOnTab(fullTabId);
@@ -19008,7 +19077,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifyDownloadFlood || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

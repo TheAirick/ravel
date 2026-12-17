@@ -466,6 +466,24 @@ ErrorOr<LexicalPath> RavelWebApplication::default_path_for_downloaded_file(ByteS
 {
     if (m_auth_read_download_guard && m_auth_read_download_guard(file))
         return Error::from_errno(ECANCELED);
+    return resolve_download_path(file);
+}
+
+// A download a page (or the user, through "Download Link") started.
+// Not every engine download comes through here: Ladybird's extension downloads (ExtensionDownloads.cpp)
+// still call default_path_for_downloaded_file, which has no view and so no gate. Ravel has no
+// extensions today; if it gets them, those downloads need the gate too.
+ErrorOr<LexicalPath> RavelWebApplication::choose_download_destination(DownloadRequest const& request) const
+{
+    if (m_auth_read_download_guard && m_auth_read_download_guard(request.suggested_filename))
+        return Error::from_errno(ECANCELED);
+    if (m_download_gate && !m_download_gate(request))
+        return Error::from_errno(ECANCELED);
+    return resolve_download_path(request.suggested_filename);
+}
+
+ErrorOr<LexicalPath> RavelWebApplication::resolve_download_path(ByteString const& file) const
+{
     if (m_download_path_resolver) {
         auto resolved = m_download_path_resolver(file);
         if (!resolved.is_empty())

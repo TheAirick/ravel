@@ -287,6 +287,7 @@ foreach(_comp
     OnboardingWizard.qml
     PageProblemCard.qml
     PeekWindow.qml
+    PermissionPromptBar.qml
     PipWindow.qml
     PopoverCard.qml
     PopoverMenuRow.qml
@@ -506,6 +507,10 @@ qt_add_qml_module(ravel-shell
         src/credentials/SecretServiceClient.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
+        src/model/DownloadGate.h
+        src/model/DownloadGate.cpp
+        src/model/DownloadGuard.h
+        src/model/DownloadGuard.cpp
         src/engine/WindowPointerTracker.h
         src/engine/WindowPointerTracker.cpp
         src/importer/BookmarkParsers.h
@@ -534,6 +539,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/SmartResumeVerify.cpp
         src/engine/PageProblemVerify.h
         src/engine/PageProblemVerify.cpp
+        src/engine/DownloadFloodVerify.h
+        src/engine/DownloadFloodVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
@@ -637,6 +644,7 @@ qt_add_qml_module(ravel-shell
         qml/components/NewTabRow.qml
         qml/components/OnboardingWizard.qml
         qml/components/PeekWindow.qml
+        qml/components/PermissionPromptBar.qml
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/PopoverMenuRow.qml
@@ -991,6 +999,10 @@ add_executable(ravel-presentation-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/model/DownloadGate.h
+    src/model/DownloadGate.cpp
+    src/model/DownloadGuard.h
+    src/model/DownloadGuard.cpp
     src/vim/VimHintController.h
     src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
@@ -1226,6 +1238,10 @@ add_executable(ravel-tabmodel-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/model/DownloadGate.h
+    src/model/DownloadGate.cpp
+    src/model/DownloadGuard.h
+    src/model/DownloadGuard.cpp
     src/vim/VimHintController.h
     src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
@@ -1602,6 +1618,10 @@ add_executable(ravel-lifecycle-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/model/DownloadGate.h
+    src/model/DownloadGate.cpp
+    src/model/DownloadGuard.h
+    src/model/DownloadGuard.cpp
     src/vim/VimHintController.h
     src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
@@ -1802,6 +1822,10 @@ add_executable(ravel-palette-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/model/DownloadGate.h
+    src/model/DownloadGate.cpp
+    src/model/DownloadGuard.h
+    src/model/DownloadGuard.cpp
     src/vim/VimHintController.h
     src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
@@ -2113,6 +2137,10 @@ add_executable(ravel-essentials-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/model/DownloadGate.h
+    src/model/DownloadGate.cpp
+    src/model/DownloadGuard.h
+    src/model/DownloadGuard.cpp
     src/vim/VimHintController.h
     src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
@@ -2214,6 +2242,21 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-essentials-tests COMMAND ravel-essentials-tests)
+
+# RAV-57 M6: the multiple-downloads gate (DownloadGate, fake clock) and its shell glue
+# (DownloadGuard with a SitePrefsStore and fake views). Same sources and settings as
+# ravel-essentials-tests, so the two never drift apart.
+get_target_property(_ravel_download_gate_sources ravel-essentials-tests SOURCES)
+list(REMOVE_ITEM _ravel_download_gate_sources tests/test_essentials.cpp)
+add_executable(ravel-download-gate-tests tests/test_download_gate.cpp ${_ravel_download_gate_sources})
+set_target_properties(ravel-download-gate-tests PROPERTIES AUTOMOC ON)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-essentials-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-download-gate-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_test(NAME ravel-download-gate-tests COMMAND ravel-download-gate-tests)
 
 add_executable(ravel-auth-read-tests
     tests/test_auth_read.cpp
@@ -2326,6 +2369,10 @@ add_executable(ravel-boosts-vim-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/model/DownloadGate.h
+    src/model/DownloadGate.cpp
+    src/model/DownloadGuard.h
+    src/model/DownloadGuard.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
     src/engine/ViewportResizeCoalescer.h
