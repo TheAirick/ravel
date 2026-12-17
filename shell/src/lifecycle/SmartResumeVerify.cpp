@@ -565,6 +565,23 @@ WakeRead waitUntilPlaying(TabManager* tabs, int tabId, int timeoutMs)
     return out;
 }
 
+// Test setup, as a user would: click the page (sticky activation), then play the video. A click
+// sent before the page takes input is lost and play() is then refused, so it tries up to 3 times.
+WakeRead clickAndPlay(TabManager* tabs, int tabId)
+{
+    WakeRead r;
+    for (int attempt = 0; attempt < 3 && !r.playing; ++attempt) {
+        RavelWebViewItem* view = tabs->webViewForTab(tabId);
+        if (!view)
+            break;
+        view->sendSyntheticClickForTesting(40, 20);
+        Harness::pumpMs(250 + attempt * 500);
+        view->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
+        r = waitUntilPlaying(tabs, tabId, 4000);
+    }
+    return r;
+}
+
 bool advancesWhilePlaying(RavelWebViewItem* view, double from)
 {
     return Harness::pumpUntil([&]() {
@@ -628,12 +645,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
         return s.value(QStringLiteral("rs")).toInt(-1) >= 1 && s.value(QStringLiteral("dur")).toDouble(0) > 90.0;
     }, 15000);
     // The user clicks the page once and plays the video (sticky activation, like Erik on YouTube).
-    if (ready) {
-        view->sendSyntheticClickForTesting(40, 20);
-        Harness::pumpMs(200);
-        view->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
-    }
-    WakeRead const firstPlay = ready ? waitUntilPlaying(tabs, tab, 6000) : WakeRead {};
+    WakeRead const firstPlay = ready ? clickAndPlay(tabs, tab) : WakeRead {};
     media->probeTabNow(tab);
     bool const tracked = Harness::pumpUntil([&]() { return media->mediaTabId() == tab && media->isPlaying(); }, 5000);
     bool const parked = tracked && parkVideoAt(media, view, tab, 83.0);
@@ -741,12 +753,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     // ---- Unloaded with a resume point, muted in the mini player: Play reloads it and plays at the saved time ----
     // (The user is on the tab now: one click, play, mute it from the mini player, pause at 83 s, leave.)
     view = tabs->webViewForTab(tab);
-    if (view) {
-        view->sendSyntheticClickForTesting(40, 20);
-        Harness::pumpMs(150);
-        view->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
-    }
-    WakeRead const replay = waitUntilPlaying(tabs, tab, 6000);
+    WakeRead const replay = clickAndPlay(tabs, tab);
     media->probeTabNow(tab);
     Harness::pumpUntil([&]() { return media->mediaTabId() == tab && media->isPlaying(); }, 4000);
     media->setMuted(true);
@@ -801,12 +808,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     bool const privReady = pview && Harness::pumpUntil([&]() {
         return Harness::evalJson(pview, kWakeStateJs, 1000).value(QStringLiteral("rs")).toInt(-1) >= 1;
     }, 15000);
-    if (privReady) {
-        pview->sendSyntheticClickForTesting(40, 20);
-        Harness::pumpMs(150);
-        pview->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
-    }
-    WakeRead const pp = privReady ? waitUntilPlaying(tabs, priv, 6000) : WakeRead {};
+    WakeRead const pp = privReady ? clickAndPlay(tabs, priv) : WakeRead {};
     media->probeTabNow(priv);
     Harness::pumpUntil([&]() { return media->mediaTabId() == priv && media->isPlaying(); }, 4000);
     media->setMuted(true);
