@@ -1,12 +1,16 @@
 #pragma once
 
+#include <QAbstractListModel>
+#include <QColor>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
 #include <QVector>
@@ -21,6 +25,82 @@ namespace Ravel {
 class RavelConfig;
 class RavelWebViewItem;
 class TabManager;
+
+// RAV-62: one row of the sidebar player's stack (MediaController::visibleItems).
+struct MediaItemRow {
+    int tabId { -1 };
+    QString title;
+    QString artist;
+    QString artworkUrl;
+    QString faviconSource;
+    bool isPlaying { false };
+    // Playing, or paused less than MediaController::kPauseHoldMs ago (a seek or a track change).
+    bool playingHeld { false };
+    int state { 0 }; // MediaController::ItemState
+    double positionSec { 0.0 };
+    double durationSec { 0.0 };
+    bool isLiveStream { false };
+    bool hasVideo { false };
+    bool isInPip { false };
+    QString workspaceId; // "" for an Essential (no Space)
+    bool isEssential { false };
+    bool fromOtherSpace { false };
+    QString spaceName;
+    QColor spaceAccent;
+    QString spaceIcon;
+    QString resumeHint;
+
+    bool operator==(MediaItemRow const&) const = default;
+};
+
+// RAV-62: the items the window's sidebar player shows in the current Space, front card first
+// (§5.2-5.4 of docs/design/rav-62/options.md). Rows move, insert and remove in place so the stack
+// can animate; a value change is a dataChanged on that row only.
+class MediaItemsModel : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Roles {
+        TabIdRole = Qt::UserRole + 1,
+        TitleRole,
+        ArtistRole,
+        ArtworkUrlRole,
+        FaviconSourceRole,
+        IsPlayingRole,
+        PlayingHeldRole,
+        StateRole,
+        PositionSecRole,
+        DurationSecRole,
+        IsLiveStreamRole,
+        HasVideoRole,
+        IsInPipRole,
+        WorkspaceIdRole,
+        IsEssentialRole,
+        FromOtherSpaceRole,
+        SpaceNameRole,
+        SpaceAccentRole,
+        SpaceIconRole,
+        ResumeHintRole,
+    };
+
+    explicit MediaItemsModel(QObject* parent = nullptr);
+
+    int rowCount(QModelIndex const& parent = QModelIndex()) const override;
+    QVariant data(QModelIndex const& index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    int count() const { return static_cast<int>(m_rows.size()); }
+    QVector<MediaItemRow> const& rows() const { return m_rows; }
+    Q_INVOKABLE QVariantMap get(int row) const;
+    void setRows(QVector<MediaItemRow> const& rows);
+
+signals:
+    void countChanged();
+
+private:
+    QVector<MediaItemRow> m_rows;
+};
 
 // Engine-agnostic multi-tab media playback controller & Auto-PiP coordinator.
 // Observes audio/media activity across live tabs in TabManager without forking LibWeb:
@@ -61,6 +141,27 @@ class MediaController : public QObject {
     // Dynamic Island and media keys over D-Bus) sees no track and can't control it.
     Q_PROPERTY(bool primaryIsPrivate READ primaryIsPrivate NOTIFY mediaChanged)
 
+    // RAV-62: media across Spaces. The single-item properties above describe the primary item:
+    // the sidebar's front card when the player shows (visibleInTray), otherwise the most relevant
+    // item of this window (playing first, then the most recent). visibleItems is the stack, front
+    // card first; mprisTabId is what MPRIS and media keys control (never private media).
+    Q_PROPERTY(QAbstractItemModel* visibleItems READ visibleItems CONSTANT)
+    Q_PROPERTY(int itemCount READ itemCount NOTIFY itemsChanged)
+    Q_PROPERTY(QString frontWorkspaceId READ frontWorkspaceId NOTIFY frontChanged)
+    Q_PROPERTY(bool frontFromOtherSpace READ frontFromOtherSpace NOTIFY frontChanged)
+    Q_PROPERTY(bool frontIsEssential READ frontIsEssential NOTIFY frontChanged)
+    Q_PROPERTY(bool frontPlayingHeld READ frontPlayingHeld NOTIFY frontChanged)
+    Q_PROPERTY(QString frontSpaceName READ frontSpaceName NOTIFY frontChanged)
+    Q_PROPERTY(QColor frontSpaceAccent READ frontSpaceAccent NOTIFY frontChanged)
+    Q_PROPERTY(int frontState READ frontState NOTIFY frontChanged)
+    // Space ids with something playing in this window, from every item (whatever the Playing media
+    // setting), never Sandboxed or Automation Spaces, assistant tabs, private sessions or Essentials.
+    // A pause shorter than kPauseHoldMs doesn't change it.
+    Q_PROPERTY(QStringList playingWorkspaceIds READ playingWorkspaceIds NOTIFY playingWorkspaceIdsChanged)
+    Q_PROPERTY(int mprisTabId READ mprisTabId NOTIFY mprisChanged)
+    // While the stack is open (hovered) or the scrubber is dragged, nothing reorders (§5.4).
+    Q_PROPERTY(bool orderFrozen READ orderFrozen WRITE setOrderFrozen NOTIFY orderFrozenChanged)
+
     // Picture-in-Picture & Auto-PiP state
     Q_PROPERTY(bool pipActive READ pipActive NOTIFY pipStateChanged)
     Q_PROPERTY(int pipTabId READ pipTabId NOTIFY pipStateChanged)
@@ -79,6 +180,42 @@ class MediaController : public QObject {
     Q_PROPERTY(bool deferPipCssRestore READ deferPipCssRestore WRITE setDeferPipCssRestore NOTIFY deferPipCssRestoreChanged)
 
 public:
+    // RAV-62 (RAV-30 review follow-up): what a media item is doing, for the stack's cards.
+    enum class ItemState {
+        Playing,
+        Paused,
+        Asleep, // frozen or unloaded: Play wakes it where it is
+        Waking,
+        TapToResume,
+    };
+    Q_ENUM(ItemState)
+
+    // A pause has to last this long before the funnel retracts, the chip comes back and the
+    // Space's dot loses its media colour (Motion.mediaFunnelPauseHold).
+    static constexpr qint64 kPauseHoldMs = 300;
+    static constexpr qint64 kKeepPausedHourMs = 60LL * 60 * 1000;
+    static constexpr qint64 kKeepPausedDayMs = 24LL * 60 * 60 * 1000;
+    // After × on a playing item, its own late "still playing" reports don't bring it back.
+    static constexpr qint64 kDismissSettleMs = 1500;
+
+    // What MPRIS needs to know about one item.
+    struct ItemView {
+        int tabId { -1 };
+        QString title;
+        QString artist;
+        QString artworkUrl;
+        bool isPlaying { false };
+        bool isMuted { false };
+        double volume { 1.0 };
+        double positionSec { 0.0 };
+        double durationSec { 0.0 };
+        bool isLiveStream { false };
+        bool canSeek { false };
+        bool canGoNext { false };
+        bool canGoPrevious { false };
+        bool operator==(ItemView const&) const = default;
+    };
+
     explicit MediaController(QObject* parent = nullptr);
     ~MediaController() override;
 
@@ -111,6 +248,28 @@ public:
     QString resumeState() const { return m_resumeState; }
     QString resumeHint() const { return m_resumeHint; }
     bool primaryIsPrivate() const { return m_hasMedia && isPrivateMediaTab(m_mediaTabId); }
+
+    // RAV-62
+    QAbstractItemModel* visibleItems() const { return m_items; }
+    MediaItemsModel* itemsModel() const { return m_items; }
+    int itemCount() const { return m_items->count(); }
+    QString frontWorkspaceId() const { return m_front.workspaceId; }
+    bool frontFromOtherSpace() const { return m_front.fromOtherSpace; }
+    bool frontIsEssential() const { return m_front.isEssential; }
+    bool frontPlayingHeld() const { return m_front.playingHeld; }
+    QString frontSpaceName() const { return m_front.spaceName; }
+    QColor frontSpaceAccent() const { return m_front.spaceAccent; }
+    int frontState() const { return m_front.state; }
+    QStringList playingWorkspaceIds() const { return m_playingWorkspaceIds; }
+    int mprisTabId() const { return m_mprisTabId; }
+    bool orderFrozen() const { return m_orderFrozen; }
+    void setOrderFrozen(bool frozen);
+    // The front-to-back tab ids of the stack.
+    QVector<int> visibleTabIds() const;
+    // Whether this tab's media is playing (or waking to play), whichever card or Space it is in.
+    Q_INVOKABLE bool isTabPlaying(int tabId) const;
+    // MPRIS's view of a tab's media; false if the controller doesn't know it.
+    bool itemView(int tabId, ItemView& out) const;
     // Media in this tab never leaves Ravel's window (see primaryIsPrivate).
     Q_INVOKABLE bool isPrivateMediaTab(int tabId) const;
 
@@ -146,7 +305,30 @@ public:
     Q_INVOKABLE void previousTrack();
     Q_INVOKABLE void nextTrack();
     Q_INVOKABLE void focusMediaTab();
+    // × on the front card: dismissItem(front card).
     Q_INVOKABLE void dismissMiniPlayer();
+
+    // RAV-62: one item of the stack. × pauses and hides playing media and only hides paused media;
+    // a dismissed item comes back only when it starts playing again.
+    Q_INVOKABLE void dismissItem(int tabId);
+    // Clicking an upper card swaps it with the front card; it stays in front until another card
+    // is picked, it is dismissed or its tab closes.
+    Q_INVOKABLE void bringForward(int tabId);
+    Q_INVOKABLE void togglePlayPauseItem(int tabId);
+    Q_INVOKABLE void focusItem(int tabId);
+
+    // Transport for one tab, whichever card it is (MPRIS uses these for mprisTabId).
+    Q_INVOKABLE void playTab(int tabId) { playOnTab(tabId); }
+    Q_INVOKABLE void pauseTab(int tabId) { pauseOnTab(tabId, false); }
+    Q_INVOKABLE void togglePlayPauseTab(int tabId) { togglePlayPauseOnTab(tabId, false); }
+    Q_INVOKABLE void stopTab(int tabId);
+    Q_INVOKABLE void seekByTab(int tabId, double deltaSec) { seekByOnTab(tabId, deltaSec); }
+    Q_INVOKABLE void seekToTab(int tabId, double positionSec) { seekToOnTab(tabId, positionSec); }
+    Q_INVOKABLE void setVolumeTab(int tabId, double vol);
+    Q_INVOKABLE void setMutedTab(int tabId, bool muted) { setMutedOnTab(tabId, muted); }
+    Q_INVOKABLE void previousTrackTab(int tabId);
+    Q_INVOKABLE void nextTrackTab(int tabId);
+    Q_INVOKABLE void focusTab(int tabId);
 
     // Picture-in-Picture controls
     Q_INVOKABLE bool enterPip(int tabId = -1);
@@ -177,6 +359,9 @@ public:
     using CommandTransportForTesting = std::function<void(int tabId, QString const& js)>;
     void setCommandTransportForTesting(CommandTransportForTesting transport) { m_commandTransportForTesting = std::move(transport); }
     void runWakeTickForTesting() { onWakeTimerTick(); }
+    // RAV-62: the pause hold and Keep paused media timers run on the injected clock too.
+    void runHoldTickForTesting() { recomputePrimaryMedia(); }
+    bool holdTimerActiveForTesting() const { return m_holdTimer.isActive(); }
     bool wakeTimerActiveForTesting() const { return m_wakeTimer.isActive(); }
     // A woken tab's page finished loading (the web view's loadFinished, for tests without views).
     void notifyWakeLoadFinishedForTesting(int tabId, QString const& loadedUrl = QString()) { handleWakeLoadFinished(tabId, loadedUrl); }
@@ -233,6 +418,15 @@ signals:
     void raiseWindowRequested();
     // keepsTabAwake() changed for some tab.
     void keepAwakeChanged();
+    // RAV-62
+    void itemsChanged();
+    void frontChanged();
+    void playingWorkspaceIdsChanged();
+    void mprisChanged();
+    void mprisSeeked(double positionSec);
+    void orderFrozenChanged();
+    // isTabPlaying() changed for some tab.
+    void playingTabsChanged();
 
 private:
     struct TabMediaState {
@@ -279,6 +473,13 @@ private:
         double wakeResumeSec { -1.0 };
         QString wakeUrl; // the unloaded tab's address when Play reloaded it
         bool wakeUrlMoved { false }; // the reload landed somewhere else (no snapshot, no fallback seek)
+        // RAV-62 media items
+        bool dismissed { false };
+        qint64 dismissedAtMs { 0 };
+        bool lastSeenPlaying { false };
+        qint64 pausedAtMs { -1 }; // when it last went from playing to paused (m_clock); -1: not paused
+        qint64 lastPlayedMs { -1 }; // the last time it was seen playing (or first seen); -1: never seen
+        QString pausedHereSpaceId; // paused from the player while in this Space (§5.2 "paused here")
     };
 
     enum class TabSleep {
@@ -325,9 +526,9 @@ private:
     void recomputePrimaryMedia();
     void applyPipVideoCss(int tabId, bool enable);
     void executeMediaCommandOnTab(int tabId, QString const& jsBody);
-    void togglePlayPauseOnTab(int tabId);
+    void togglePlayPauseOnTab(int tabId, bool fromPlayer);
     void playOnTab(int tabId);
-    void pauseOnTab(int tabId);
+    void pauseOnTab(int tabId, bool fromPlayer);
     void seekByOnTab(int tabId, double deltaSec);
     void seekToOnTab(int tabId, double positionSec);
     void setMutedOnTab(int tabId, bool muted);
@@ -336,6 +537,21 @@ private:
     QString resolvedArtistForState(TabMediaState const& st) const;
     QString resolvedArtworkForState(TabMediaState const& st) const;
     QString resolvedFaviconForTab(int tabId) const;
+    // RAV-62
+    bool isListedItem(TabMediaState const& st) const;
+    bool holdActive(TabMediaState const& st, qint64 now) const;
+    bool playingHeld(TabMediaState const& st, qint64 now) const;
+    bool shownInCurrentSpace(TabMediaState const& st, qint64 now, bool ignoreHideAndDismiss) const;
+    QVector<int> computeVisibleOrder(qint64 now) const;
+    int computeFallbackPrimary() const;
+    int computeMprisTabId(qint64 now, int frontTabId) const;
+    MediaItemRow rowFor(TabMediaState const& st, qint64 now) const;
+    ItemState itemStateFor(TabMediaState const& st) const;
+    QString currentWorkspaceId() const;
+    void trackPlayEdges(qint64 now);
+    void scheduleHoldTimer(qint64 now);
+    void handleWorkspaceSwitched();
+    void markPlayStarted(TabMediaState& st);
 
     QPointer<TabManager> m_tabManager;
     QPointer<RavelConfig> m_configOverride;
@@ -375,6 +591,20 @@ private:
     bool m_canGoPrevious { false };
     bool m_dismissed { false };
     bool m_lastVisibleInTray { false };
+
+    // RAV-62 media items
+    MediaItemsModel* m_items { nullptr };
+    MediaItemRow m_front; // row 0 of m_items (or empty)
+    int m_frontTabId { -1 };
+    QVector<int> m_lastVisibleOrder;
+    bool m_orderFrozen { false };
+    int m_broughtForwardTabId { -1 };
+    QStringList m_playingWorkspaceIds;
+    QSet<int> m_playingTabIds;
+    int m_mprisTabId { -1 };
+    ItemView m_mprisView;
+    QString m_lastWorkspaceId;
+    QTimer m_holdTimer;
 
     // Picture-in-Picture state
     bool m_pipActive { false };

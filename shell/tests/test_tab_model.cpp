@@ -7,6 +7,7 @@
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebViewItem.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/DiscardSnapshot.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
@@ -2794,6 +2795,8 @@ void test_media_controller_mpris_and_pip_geometry()
             "RAV-30 security: normalizeArtworkUrl rejects file://, qrc:/, javascript:, relative paths, and non-image data URIs while allowing https/http/data:image/");
 
         Ravel::RavelConfig cfg(false);
+        // RAV-62: these RAV-30 checks watch the player while the media tab is on screen.
+        cfg.setMediaHideWhenWatching(false);
         Ravel::TabManager tabMgr;
         tabMgr.setConfigForTesting(&cfg);
 
@@ -3072,6 +3075,8 @@ void test_media_controller_mpris_and_pip_geometry()
         Ravel::RavelConfig cfg(false);
         cfg.setMediaAutoPip(true);
         cfg.setMediaMiniPlayer(true);
+        // RAV-62: these RAV-30 checks watch the player while the media tab is on screen.
+        cfg.setMediaHideWhenWatching(false);
         Ravel::TabManager tabMgr;
         tabMgr.setConfigForTesting(&cfg);
 
@@ -6993,6 +6998,495 @@ void test_rav55_media_poll_parks_paused_tabs()
         "RAV-55 media: an unloaded tab is never polled");
 }
 
+
+// ---- RAV-62: the sidebar player across Spaces (docs/design/rav-62/options.md §8.6) ----
+
+namespace {
+
+struct Rav62Fixture {
+    Ravel::RavelConfig cfg { false };
+    Ravel::TabManager tabs;
+    Ravel::MediaController media;
+    QString personal;
+    QString test;
+    QString sandboxed;
+    QString automation;
+    int home { -1 };
+
+    Rav62Fixture()
+    {
+        tabs.setConfigForTesting(&cfg);
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabs);
+        home = tabs.createTab(QStringLiteral("https://home.example/"), true);
+        personal = tabs.currentWorkspaceId();
+        test = tabs.createWorkspace(QStringLiteral("Test"), QString(), QColor(QStringLiteral("#9ECE6A")));
+        sandboxed = tabs.createWorkspace(QStringLiteral("Private"), QString(), QColor(QStringLiteral("#F7768E")));
+        cfg.setSpaceLoginsMode(sandboxed, QStringLiteral("sandboxed"));
+        automation = tabs.ensureAutomationSpace();
+        // Every Space has a plain page to be on, so "the tab on screen" is never the media tab.
+        homes.insert(test, tabs.createTabInWorkspace(test, QStringLiteral("https://test-home.example/"), false));
+        homes.insert(sandboxed, tabs.createTabInWorkspace(sandboxed, QStringLiteral("https://private-home.example/"), false));
+        homes.insert(automation, tabs.createTabInWorkspace(automation, QStringLiteral("https://auto-home.example/"), false));
+        homes.insert(personal, home);
+        goTo(personal);
+    }
+
+    void goTo(QString const& ws)
+    {
+        tabs.switchWorkspace(ws);
+        if (homes.contains(ws))
+            tabs.activateTab(homes.value(ws));
+    }
+
+    QHash<QString, int> homes;
+
+    int tabIn(QString const& ws, QString const& url) { return tabs.createTabInWorkspace(ws, url, false); }
+
+    void play(int tabId, QString const& title)
+    {
+        media.setMediaStateForTesting(tabId, {
+            { QStringLiteral("title"), title },
+            { QStringLiteral("artist"), QStringLiteral("Channel") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 30.0 },
+            { QStringLiteral("durationSec"), 600.0 },
+        });
+    }
+
+    // Paused in the page itself (not from the player).
+    void pauseInPage(int tabId, QString const& title)
+    {
+        media.setMediaStateForTesting(tabId, {
+            { QStringLiteral("title"), title },
+            { QStringLiteral("artist"), QStringLiteral("Channel") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 30.0 },
+            { QStringLiteral("durationSec"), 600.0 },
+        });
+    }
+
+    // Lets every pause hold run out (the injected clock; no sleeping).
+    void afterHold()
+    {
+        media.advanceClockForTesting(Ravel::MediaController::kPauseHoldMs + 50);
+        media.runHoldTickForTesting();
+    }
+
+    bool shows(int tabId) const { return media.visibleTabIds().contains(tabId); }
+};
+
+QString rav62Ids(QVector<int> const& ids)
+{
+    QStringList out;
+    for (int id : ids)
+        out.append(QString::number(id));
+    return out.join(QLatin1Char(','));
+}
+
+} // namespace
+
+void test_media_controller_rav62_spaces()
+{
+    // 1. The Space filter for every Playing media × Paused media combination (§5.2).
+    for (QString const playing : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
+        for (QString const paused : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+            Rav62Fixture f;
+            f.cfg.setMediaPlayingElsewhere(playing);
+            f.cfg.setMediaPausedElsewhere(paused);
+            int const local = f.tabIn(f.personal, QStringLiteral("https://local.example/v"));
+            int const other = f.tabIn(f.test, QStringLiteral("https://other.example/v"));
+            f.pauseInPage(local, QStringLiteral("Local"));
+            f.play(other, QStringLiteral("Other"));
+            bool const playingShown = f.shows(other);
+            bool const localShown = f.shows(local);
+            f.pauseInPage(other, QStringLiteral("Other"));
+            f.afterHold();
+            bool const pausedShown = f.shows(other);
+            // "Pauses" pauses media when you leave its Space; media started again elsewhere shows like Follows me.
+            bool const wantPlaying = playing != QStringLiteral("stay");
+            bool const wantPaused = paused == QStringLiteral("follow");
+            QString const label = QStringLiteral("RAV-62: Playing media %1 x Paused media %2: other-Space playing %3, paused %4; this Space's paused media shows")
+                                      .arg(playing, paused, wantPlaying ? QStringLiteral("shows") : QStringLiteral("hidden"),
+                                          wantPaused ? QStringLiteral("shows") : QStringLiteral("hidden"));
+            check(playingShown == wantPlaying && pausedShown == wantPaused && localShown, label.toUtf8().constData());
+            // Its Space's dot keeps its media colour whatever the setting (§8.1).
+            f.play(other, QStringLiteral("Other"));
+            check(f.media.playingWorkspaceIds() == QStringList { f.test },
+                QStringLiteral("RAV-62: playingWorkspaceIds has the playing Space under %1/%2").arg(playing, paused).toUtf8().constData());
+        }
+    }
+
+    // 2. Left paused vs paused here.
+    {
+        Rav62Fixture f;
+        int const other = f.tabIn(f.test, QStringLiteral("https://other.example/v"));
+        f.play(other, QStringLiteral("Talk"));
+        check(f.media.visibleInTray() && f.media.mediaTabId() == other && f.media.frontFromOtherSpace()
+                && f.media.frontWorkspaceId() == f.test && f.media.frontSpaceName() == QStringLiteral("Test"),
+            "RAV-62: playing media from another Space is the front card, from that Space");
+        f.media.pause(); // from the player, while in Personal
+        f.afterHold();
+        check(f.shows(other) && f.media.frontFromOtherSpace() && !f.media.frontPlayingHeld()
+                && f.media.frontState() == static_cast<int>(Ravel::MediaController::ItemState::Paused),
+            "RAV-62: paused here from the player, it stays in this Space (paused, with its chip)");
+        f.goTo(f.test);
+        f.goTo(f.personal);
+        check(!f.shows(other) && !f.media.visibleInTray(),
+            "RAV-62: once you leave the Space you paused it in, it's left paused in its own Space");
+        f.play(other, QStringLiteral("Talk"));
+        f.pauseInPage(other, QStringLiteral("Talk"));
+        f.afterHold();
+        check(!f.shows(other), "RAV-62: paused in its own page, other-Space media is left paused (not shown)");
+        f.goTo(f.test);
+        check(f.shows(other) && !f.media.frontFromOtherSpace(), "RAV-62: in its own Space, paused media shows, without a chip");
+    }
+
+    // 3. Playing media: Pauses. Leaving a Space pauses its audible media, never PiP, Essentials,
+    // the Automation Space or assistant tabs.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaPlayingElsewhere(QStringLiteral("pause"));
+        f.goTo(f.test);
+        int const music = f.tabIn(f.test, QStringLiteral("https://music.example/a"));
+        int const pip = f.tabIn(f.test, QStringLiteral("https://video.example/pip"));
+        int const agent = f.tabIn(f.test, QStringLiteral("https://agent.example/v"));
+        int const ess = f.tabs.createTab(QStringLiteral("https://radio.example/"), false);
+        f.tabs.setTabEssential(ess, true);
+        f.play(music, QStringLiteral("Music"));
+        f.play(pip, QStringLiteral("PiP"));
+        f.play(agent, QStringLiteral("Agent"));
+        f.play(ess, QStringLiteral("Radio"));
+        f.tabs.setTabAgentOpened(agent, true);
+        check(f.media.enterPip(pip) && f.media.pipActive(), "RAV-62 setup: a video is in Picture-in-Picture");
+        f.goTo(f.personal);
+        check(!f.media.isTabPlaying(music) && f.media.isTabPlaying(pip) && f.media.isTabPlaying(ess) && f.media.isTabPlaying(agent),
+            "RAV-62: Pauses pauses the Space's media on leaving, but never PiP, Essentials or assistant tabs");
+        f.afterHold();
+        check(f.shows(pip) && !f.shows(music),
+            "RAV-62: under Pauses, the PiP video follows you (it's playing); the paused one stays in its Space");
+        f.media.exitPip(false);
+    }
+
+    // 4. Essentials everywhere; 5. Sandboxed and Automation exclusions (and playingWorkspaceIds).
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaPausedElsewhere(QStringLiteral("follow"));
+        int const ess = f.tabs.createTab(QStringLiteral("https://radio.example/"), false);
+        f.tabs.setTabEssential(ess, true);
+        int const sand = f.tabIn(f.sandboxed, QStringLiteral("https://secret.example/v"));
+        int const autoTab = f.tabIn(f.automation, QStringLiteral("https://bot.example/v"));
+        int const agent = f.tabIn(f.personal, QStringLiteral("https://agent.example/v"));
+        f.tabs.setTabAgentActive(agent, true);
+        f.play(ess, QStringLiteral("Radio"));
+        f.play(sand, QStringLiteral("Secret"));
+        f.play(autoTab, QStringLiteral("Bot"));
+        f.play(agent, QStringLiteral("Agent"));
+        auto essRow = [&]() {
+            for (auto const& r : f.media.itemsModel()->rows())
+                if (r.tabId == ess)
+                    return r;
+            return Ravel::MediaItemRow {};
+        };
+        bool const inPersonal = f.shows(ess) && !essRow().fromOtherSpace && essRow().workspaceId.isEmpty() && essRow().isEssential;
+        f.goTo(f.test);
+        bool const inTest = f.shows(ess) && !essRow().fromOtherSpace;
+        check(inPersonal && inTest, "RAV-62: an Essential shows in every Space, with no Space (no chip, no funnel)");
+        check(!f.media.playingWorkspaceIds().contains(f.sandboxed) && !f.media.playingWorkspaceIds().contains(f.automation)
+                && !f.media.playingWorkspaceIds().contains(f.personal) && !f.media.playingWorkspaceIds().contains(QString()),
+            "RAV-62: playingWorkspaceIds leaves out Sandboxed and Automation Spaces, assistant tabs and Essentials");
+        check(!f.shows(sand) && !f.shows(autoTab) && !f.shows(agent),
+            "RAV-62: Sandboxed, Automation and assistant media never show in another Space, even with Follows me");
+        f.pauseInPage(sand, QStringLiteral("Secret"));
+        f.afterHold();
+        check(!f.shows(sand), "RAV-62: paused Sandboxed media doesn't follow either, even with Paused media: Follows me");
+        f.goTo(f.sandboxed);
+        check(f.shows(sand), "RAV-62: Sandboxed media shows inside its own Space");
+        f.goTo(f.automation);
+        check(!f.shows(autoTab), "RAV-62: Automation Space media is never listed, even there");
+    }
+
+    // 6. Hide while you're watching it, with Split View focus.
+    {
+        Rav62Fixture f;
+        int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/split"));
+        int const side = f.tabs.createSplitWithNewTab(vid, QStringLiteral("https://notes.example/"));
+        f.tabs.activateTab(vid);
+        f.play(vid, QStringLiteral("Split video"));
+        bool const hiddenWhenFocused = !f.shows(vid) && !f.media.visibleInTray() && f.media.mediaTabId() == vid;
+        f.tabs.activateTab(side);
+        bool const shownWhenOtherPaneFocused = f.shows(vid) && f.media.visibleInTray();
+        f.tabs.activateTab(vid);
+        f.cfg.setMediaHideWhenWatching(false);
+        bool const shownWhenSettingOff = f.shows(vid);
+        check(hiddenWhenFocused && shownWhenOtherPaneFocused && shownWhenSettingOff,
+            "RAV-62: Hide while you're watching it hides the focused pane's media only, and only while on");
+        f.cfg.setMediaHideWhenWatching(true);
+        f.media.enterPip(vid);
+        check(!f.media.pipActive() || f.shows(vid), "RAV-62: a video in PiP isn't on screen, so the player shows it");
+        f.media.exitPip(false);
+    }
+
+    // 7. Frozen and unloaded items keep their metadata and position (from a DiscardSnapshot).
+    {
+        Rav62Fixture f;
+        int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/lecture"));
+        f.media.setMediaStateForTesting(vid, {
+            { QStringLiteral("title"), QStringLiteral("Lecture 4") },
+            { QStringLiteral("artist"), QStringLiteral("Uni") },
+            { QStringLiteral("artworkUrl"), QStringLiteral("https://cdn.example/lecture.jpg") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 100.0 },
+            { QStringLiteral("durationSec"), 3600.0 },
+        });
+        f.tabs.setTabLifecycleState(vid, Ravel::LifecycleState::Frozen);
+        auto row = [&]() {
+            auto const& rows = f.media.itemsModel()->rows();
+            return rows.isEmpty() ? Ravel::MediaItemRow {} : rows.first();
+        };
+        bool const frozenKept = row().tabId == vid && row().title == QStringLiteral("Lecture 4")
+            && row().artist == QStringLiteral("Uni") && std::abs(row().positionSec - 100.0) < 0.01
+            && row().state == static_cast<int>(Ravel::MediaController::ItemState::Asleep);
+        Ravel::DiscardSnapshot snap;
+        snap.url = QStringLiteral("https://video.example/lecture");
+        snap.valid = true;
+        Ravel::CapturedMedia m;
+        m.tag = QStringLiteral("video");
+        m.index = 0;
+        m.currentTime = 123.0;
+        m.duration = 3600.0;
+        snap.media.append(m);
+        bool const unloaded = f.tabs.discardTabWithSnapshot(vid, snap);
+        check(frozenKept && unloaded && row().tabId == vid && row().title == QStringLiteral("Lecture 4")
+                && row().artworkUrl == QStringLiteral("https://cdn.example/lecture.jpg")
+                && std::abs(row().positionSec - 123.0) < 0.01
+                && row().state == static_cast<int>(Ravel::MediaController::ItemState::Asleep),
+            "RAV-62: a frozen, then unloaded item keeps its title, artist, artwork and the snapshot's position");
+    }
+
+    // 8. Keep paused media: 1 hour expiry on the injected clock; Don't keep.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaKeepPaused(QStringLiteral("1h"));
+        int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/k"));
+        f.play(vid, QStringLiteral("Kept"));
+        f.pauseInPage(vid, QStringLiteral("Kept"));
+        f.afterHold();
+        bool const timerArmed = f.media.holdTimerActiveForTesting();
+        f.media.advanceClockForTesting(59LL * 60 * 1000);
+        f.media.runHoldTickForTesting();
+        bool const at59 = f.shows(vid);
+        f.media.advanceClockForTesting(2LL * 60 * 1000);
+        f.media.runHoldTickForTesting();
+        bool const at61 = f.shows(vid);
+        check(timerArmed && at59 && !at61, "RAV-62: Keep paused media For 1 hour: listed at 59 min, gone at 61 min");
+        f.play(vid, QStringLiteral("Kept"));
+        check(f.shows(vid), "RAV-62: an expired item comes back when it plays again");
+
+        f.cfg.setMediaKeepPaused(QStringLiteral("off"));
+        f.pauseInPage(vid, QStringLiteral("Kept"));
+        bool const heldThroughHold = f.shows(vid);
+        f.afterHold();
+        bool const goneAfterHold = !f.shows(vid);
+        f.play(vid, QStringLiteral("Kept"));
+        f.media.pause();
+        f.afterHold();
+        bool const pausedFromPlayerStays = f.shows(vid);
+        check(heldThroughHold && goneAfterHold && pausedFromPlayerStays,
+            "RAV-62: Don't keep drops media the moment it pauses, except what you paused from the player");
+    }
+
+    // 9. Per-item dismiss, and reappearing on play.
+    {
+        Rav62Fixture f;
+        QVector<QPair<int, QString>> commands;
+        f.media.setCommandTransportForTesting([&commands](int tabId, QString const& js) { commands.append({ tabId, js }); });
+        int const a = f.tabIn(f.personal, QStringLiteral("https://a.example/v"));
+        int const b = f.tabIn(f.personal, QStringLiteral("https://b.example/v"));
+        f.pauseInPage(b, QStringLiteral("B"));
+        f.play(a, QStringLiteral("A"));
+        commands.clear();
+        f.media.dismissItem(a);
+        bool const pausedA = !f.media.isTabPlaying(a) && !commands.isEmpty() && commands.last().first == a
+            && commands.last().second.contains(QStringLiteral("pause()"));
+        check(pausedA && !f.shows(a) && f.shows(b) && f.media.mediaTabId() == b,
+            "RAV-62: × on playing media pauses and hides it; the next item takes the front");
+        commands.clear();
+        f.media.dismissMiniPlayer(); // × on B, paused
+        check(commands.isEmpty() && !f.shows(b) && !f.media.visibleInTray(), "RAV-62: × on paused media only hides it");
+        f.media.simulateAudioPlayStateForTesting(a, true);
+        bool const lateReportIgnored = !f.shows(a);
+        f.media.advanceClockForTesting(Ravel::MediaController::kDismissSettleMs + 100);
+        f.media.simulateAudioPlayStateForTesting(a, false);
+        f.media.simulateAudioPlayStateForTesting(a, true);
+        check(lateReportIgnored && f.shows(a) && !f.shows(b),
+            "RAV-62: a dismissed item comes back only when it starts playing again (not from × 's own late report)");
+    }
+
+    // 10. Ordering (§5.4), including a brought-forward card and a frozen (open) stack.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaHideWhenWatching(false);
+        int const l1 = f.tabIn(f.personal, QStringLiteral("https://l1.example/"));
+        int const l2 = f.tabIn(f.personal, QStringLiteral("https://l2.example/"));
+        int const e1 = f.tabIn(f.test, QStringLiteral("https://e1.example/"));
+        int const p1 = f.tabIn(f.personal, QStringLiteral("https://p1.example/"));
+        int const p2 = f.tabIn(f.personal, QStringLiteral("https://p2.example/"));
+        f.pauseInPage(l1, QStringLiteral("L1"));
+        f.pauseInPage(l2, QStringLiteral("L2"));
+        f.play(e1, QStringLiteral("E1"));
+        f.play(p1, QStringLiteral("P1"));
+        f.play(p2, QStringLiteral("P2"));
+        QVector<int> const want { p2, p1, e1, l2, l1 };
+        check(f.media.visibleTabIds() == want,
+            QStringLiteral("RAV-62: order is playing here, playing elsewhere, paused (newest first): got %1 want %2")
+                .arg(rav62Ids(f.media.visibleTabIds()), rav62Ids(want)).toUtf8().constData());
+        f.media.bringForward(l1);
+        check(f.media.visibleTabIds().first() == l1 && f.media.mediaTabId() == l1,
+            "RAV-62: a card brought forward is the front card");
+        f.play(p1, QStringLiteral("P1"));
+        check(f.media.visibleTabIds().first() == l1, "RAV-62: it stays in front while others play");
+        f.media.setOrderFrozen(true);
+        QVector<int> const before = f.media.visibleTabIds();
+        int const third = before.at(3);
+        f.media.bringForward(third);
+        QVector<int> after = before;
+        after.swapItemsAt(0, 3);
+        f.play(l2, QStringLiteral("L2"));
+        check(f.media.visibleTabIds() == after,
+            QStringLiteral("RAV-62: while the stack is open, a click swaps two cards and nothing else reorders: got %1 want %2")
+                .arg(rav62Ids(f.media.visibleTabIds()), rav62Ids(after)).toUtf8().constData());
+        f.media.setOrderFrozen(false);
+        check(f.media.visibleTabIds().first() == third && f.media.visibleTabIds().at(1) == l2,
+            "RAV-62: when the stack folds, the order settles (the picked card stays in front)");
+        f.media.dismissItem(third);
+        check(f.media.visibleTabIds().first() == l2, "RAV-62: dismissing the brought-forward card lets the order take over");
+    }
+
+    // 11. playingWorkspaceIds (and the front card's funnel state) ignore a pause shorter than the hold.
+    {
+        Rav62Fixture f;
+        int const other = f.tabIn(f.test, QStringLiteral("https://other.example/v"));
+        f.play(other, QStringLiteral("Talk"));
+        bool const lit = f.media.playingWorkspaceIds() == QStringList { f.test } && f.media.frontPlayingHeld();
+        int dotSignals = 0;
+        auto const conn = QObject::connect(&f.media, &Ravel::MediaController::playingWorkspaceIdsChanged, [&]() { ++dotSignals; });
+        f.pauseInPage(other, QStringLiteral("Talk")); // a seek or track change
+        bool const heldNow = f.media.playingWorkspaceIds() == QStringList { f.test } && f.media.frontPlayingHeld()
+            && f.media.holdTimerActiveForTesting();
+        f.media.advanceClockForTesting(200);
+        f.media.runHoldTickForTesting();
+        bool const heldAt200 = f.media.playingWorkspaceIds() == QStringList { f.test } && f.media.frontPlayingHeld();
+        f.play(other, QStringLiteral("Talk"));
+        bool const noBlink = dotSignals == 0;
+        f.pauseInPage(other, QStringLiteral("Talk"));
+        f.media.advanceClockForTesting(Ravel::MediaController::kPauseHoldMs + 1);
+        f.media.runHoldTickForTesting();
+        QObject::disconnect(conn);
+        check(lit && heldNow && heldAt200 && noBlink && f.media.playingWorkspaceIds().isEmpty() && !f.media.frontPlayingHeld(),
+            "RAV-62: a pause shorter than 300 ms never changes the dot or the funnel; a real pause does after the hold");
+    }
+
+    // 12. RAV-30 follow-up: media that becomes private in place leaves MPRIS at once.
+    {
+        Rav62Fixture f;
+        int const other = f.tabIn(f.test, QStringLiteral("https://other.example/v"));
+        f.play(other, QStringLiteral("Talk"));
+        bool const published = f.media.mprisTabId() == other;
+        f.tabs.setTabAgentActive(other, true);
+        bool const goneOnAgent = f.media.mprisTabId() == -1 && !f.shows(other);
+        f.tabs.setTabAgentActive(other, false);
+        bool const back = f.media.mprisTabId() == other;
+        f.cfg.setSpaceLoginsMode(f.test, QStringLiteral("sandboxed"));
+        bool const goneOnSandboxed = f.media.mprisTabId() == -1 && !f.media.playingWorkspaceIds().contains(f.test);
+        check(published && goneOnAgent && back && goneOnSandboxed,
+            "RAV-62: playing media taken over by an assistant, or whose Space turns Sandboxed, leaves MPRIS and the dot at once");
+    }
+}
+
+void test_mpris_service_rav62_private_media()
+{
+    // A Sandboxed (or assistant) item is never published: the metadata is empty, not just hidden.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaMpris(false); // the snapshot helpers only; nothing goes on the bus
+        Ravel::MprisService mpris;
+        mpris.setConfigForTesting(&f.cfg);
+        mpris.setMediaController(&f.media);
+        int const sand = f.tabIn(f.sandboxed, QStringLiteral("https://secret.example/v"));
+        f.goTo(f.sandboxed);
+        f.play(sand, QStringLiteral("Secret talk"));
+        QVariantMap const meta = mpris.metadata();
+        bool const blind = f.media.visibleInTray() && f.media.mediaTabId() == sand && !mpris.exposesMedia()
+            && mpris.playbackStatus() == QStringLiteral("Stopped") && meta.size() == 1
+            && !meta.contains(QStringLiteral("xesam:title")) && !meta.contains(QStringLiteral("mpris:artUrl"))
+            && !mpris.canPlay() && mpris.controlledTabId() == -1;
+        check(blind, "RAV-62 MPRIS: only Sandboxed media playing: MPRIS publishes no track (trackid only), even with it on the front card");
+
+        int const pub = f.tabIn(f.test, QStringLiteral("https://public.example/v"));
+        f.play(pub, QStringLiteral("Public talk"));
+        f.play(sand, QStringLiteral("Secret talk")); // newer
+        QVariantMap const meta2 = mpris.metadata();
+        check(mpris.exposesMedia() && mpris.controlledTabId() == pub
+                && meta2.value(QStringLiteral("xesam:title")).toString() == QStringLiteral("Public talk")
+                && mpris.playbackStatus() == QStringLiteral("Playing"),
+            "RAV-62 MPRIS: with Sandboxed media in front, MPRIS shows the public item from another Space instead");
+
+        int const agent = f.tabIn(f.personal, QStringLiteral("https://agent.example/v"));
+        f.tabs.setTabAgentOpened(agent, true);
+        f.play(agent, QStringLiteral("Assistant video"));
+        check(mpris.controlledTabId() == pub, "RAV-62 MPRIS: an assistant's tab is never MPRIS's pick");
+    }
+
+    // Media keys go to the audible, non-Sandboxed item, even under Stays in its Space.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaMpris(false);
+        f.cfg.setMediaPlayingElsewhere(QStringLiteral("stay"));
+        Ravel::MprisService mpris;
+        mpris.setConfigForTesting(&f.cfg);
+        mpris.setMediaController(&f.media);
+        int const local = f.tabIn(f.personal, QStringLiteral("https://local.example/v"));
+        int const music = f.tabIn(f.test, QStringLiteral("https://music.example/a"));
+        int const sand = f.tabIn(f.sandboxed, QStringLiteral("https://secret.example/v"));
+        f.pauseInPage(local, QStringLiteral("Local"));
+        f.play(music, QStringLiteral("Music"));
+        f.play(sand, QStringLiteral("Secret"));
+        bool const setup = f.media.mediaTabId() == local && !f.shows(music) && mpris.controlledTabId() == music;
+        mpris.handlePlayPause();
+        bool const pausedMusic = !f.media.isTabPlaying(music) && !f.media.isTabPlaying(local) && f.media.isTabPlaying(sand);
+        mpris.handlePlayPause();
+        check(setup && pausedMusic && f.media.isTabPlaying(music) && !f.media.isTabPlaying(local),
+            "RAV-62 MPRIS: media keys reach the audible item you hear (not the front card, never Sandboxed media)");
+    }
+}
+
+void test_rav62_media_config_keys()
+{
+    Ravel::RavelConfig cfg(false);
+    check(cfg.mediaHideWhenWatching() && cfg.mediaPlayingElsewhere() == QStringLiteral("follow")
+            && cfg.mediaPausedElsewhere() == QStringLiteral("stay") && cfg.mediaKeepPaused() == QStringLiteral("dismissed"),
+        "RAV-62: Sidebar player defaults: hide while watching on, Follows me, Stays in its Space, Until dismissed");
+    bool const ok = cfg.loadFromTomlStrings(QStringLiteral(
+        "[media]\nhide_when_watching = false\nplaying_elsewhere = \"pause\"\npaused_elsewhere = \"follow\"\nkeep_paused = \"1d\"\n"));
+    check(ok && !cfg.mediaHideWhenWatching() && cfg.mediaPlayingElsewhere() == QStringLiteral("pause")
+            && cfg.mediaPausedElsewhere() == QStringLiteral("follow") && cfg.mediaKeepPaused() == QStringLiteral("1d"),
+        "RAV-62: the four [media] keys load");
+    Ravel::RavelConfig cfg2(false);
+    bool const ok2 = cfg2.loadFromTomlStrings(QStringLiteral(
+        "[media]\nplaying_elsewhere = \"teleport\"\nkeep_paused = \"1w\"\nmpris = false\n"));
+    check(ok2 && cfg2.mediaPlayingElsewhere() == QStringLiteral("follow") && cfg2.mediaKeepPaused() == QStringLiteral("dismissed")
+            && !cfg2.mediaMpris(),
+        "RAV-62: an unknown value warns and keeps the default, and the rest of the file still loads");
+    Ravel::RavelConfig cfg3(false);
+    check(!cfg3.loadFromTomlStrings(QStringLiteral("[media]\nhide_when_watching = \"yes\"\n")),
+        "RAV-62: a wrong type fails the file, as for every other key");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -7023,6 +7517,9 @@ int main(int argc, char* argv[])
     test_qml_singleton_members_exist();
     test_html5_fullscreen_tab_lifecycle();
     test_media_controller_mpris_and_pip_geometry();
+    test_media_controller_rav62_spaces();
+    test_mpris_service_rav62_private_media();
+    test_rav62_media_config_keys();
     test_split_view_model_and_persistence();
     test_tab_unloading_and_session_persistence();
     test_split_sleeping_pane_collapse_and_site_prefs();

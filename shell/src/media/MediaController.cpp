@@ -673,10 +673,163 @@ QString build_pip_css_script(bool enable)
 
 }
 
+// ---- RAV-62: MediaItemsModel ----
+
+MediaItemsModel::MediaItemsModel(QObject* parent)
+    : QAbstractListModel(parent)
+{
+}
+
+int MediaItemsModel::rowCount(QModelIndex const& parent) const
+{
+    return parent.isValid() ? 0 : static_cast<int>(m_rows.size());
+}
+
+QVariant MediaItemsModel::data(QModelIndex const& index, int role) const
+{
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
+        return {};
+    MediaItemRow const& r = m_rows.at(index.row());
+    switch (role) {
+    case TabIdRole:
+        return r.tabId;
+    case TitleRole:
+    case Qt::DisplayRole:
+        return r.title;
+    case ArtistRole:
+        return r.artist;
+    case ArtworkUrlRole:
+        return r.artworkUrl;
+    case FaviconSourceRole:
+        return r.faviconSource;
+    case IsPlayingRole:
+        return r.isPlaying;
+    case PlayingHeldRole:
+        return r.playingHeld;
+    case StateRole:
+        return r.state;
+    case PositionSecRole:
+        return r.positionSec;
+    case DurationSecRole:
+        return r.durationSec;
+    case IsLiveStreamRole:
+        return r.isLiveStream;
+    case HasVideoRole:
+        return r.hasVideo;
+    case IsInPipRole:
+        return r.isInPip;
+    case WorkspaceIdRole:
+        return r.workspaceId;
+    case IsEssentialRole:
+        return r.isEssential;
+    case FromOtherSpaceRole:
+        return r.fromOtherSpace;
+    case SpaceNameRole:
+        return r.spaceName;
+    case SpaceAccentRole:
+        return r.spaceAccent;
+    case SpaceIconRole:
+        return r.spaceIcon;
+    case ResumeHintRole:
+        return r.resumeHint;
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> MediaItemsModel::roleNames() const
+{
+    return {
+        { TabIdRole, "tabId" },
+        { TitleRole, "title" },
+        { ArtistRole, "artist" },
+        { ArtworkUrlRole, "artworkUrl" },
+        { FaviconSourceRole, "faviconSource" },
+        { IsPlayingRole, "isPlaying" },
+        { PlayingHeldRole, "playingHeld" },
+        { StateRole, "itemState" },
+        { PositionSecRole, "positionSec" },
+        { DurationSecRole, "durationSec" },
+        { IsLiveStreamRole, "isLiveStream" },
+        { HasVideoRole, "hasVideo" },
+        { IsInPipRole, "isInPip" },
+        { WorkspaceIdRole, "workspaceId" },
+        { IsEssentialRole, "isEssential" },
+        { FromOtherSpaceRole, "fromOtherSpace" },
+        { SpaceNameRole, "spaceName" },
+        { SpaceAccentRole, "spaceAccent" },
+        { SpaceIconRole, "spaceIcon" },
+        { ResumeHintRole, "resumeHint" },
+    };
+}
+
+QVariantMap MediaItemsModel::get(int row) const
+{
+    QVariantMap out;
+    if (row < 0 || row >= m_rows.size())
+        return out;
+    QModelIndex const idx = index(row, 0);
+    auto const names = roleNames();
+    for (auto it = names.constBegin(); it != names.constEnd(); ++it)
+        out.insert(QString::fromUtf8(it.value()), data(idx, it.key()));
+    return out;
+}
+
+void MediaItemsModel::setRows(QVector<MediaItemRow> const& next)
+{
+    int const before = static_cast<int>(m_rows.size());
+    // 1. Rows whose tab left the list, from the back.
+    for (int i = static_cast<int>(m_rows.size()) - 1; i >= 0; --i) {
+        int const id = m_rows.at(i).tabId;
+        bool const kept = std::any_of(next.cbegin(), next.cend(), [id](MediaItemRow const& r) { return r.tabId == id; });
+        if (!kept) {
+            beginRemoveRows(QModelIndex(), i, i);
+            m_rows.removeAt(i);
+            endRemoveRows();
+        }
+    }
+    // 2. Walk the new order: move rows up into place, or insert new ones.
+    for (int i = 0; i < next.size(); ++i) {
+        MediaItemRow const& want = next.at(i);
+        if (i < m_rows.size() && m_rows.at(i).tabId == want.tabId) {
+            if (!(m_rows.at(i) == want)) {
+                m_rows[i] = want;
+                emit dataChanged(index(i, 0), index(i, 0));
+            }
+            continue;
+        }
+        int found = -1;
+        for (int j = i + 1; j < m_rows.size(); ++j) {
+            if (m_rows.at(j).tabId == want.tabId) {
+                found = j;
+                break;
+            }
+        }
+        if (found >= 0) {
+            beginMoveRows(QModelIndex(), found, found, QModelIndex(), i);
+            m_rows.move(found, i);
+            endMoveRows();
+            if (!(m_rows.at(i) == want)) {
+                m_rows[i] = want;
+                emit dataChanged(index(i, 0), index(i, 0));
+            }
+        } else {
+            beginInsertRows(QModelIndex(), i, i);
+            m_rows.insert(i, want);
+            endInsertRows();
+        }
+    }
+    if (m_rows.size() != before)
+        emit countChanged();
+}
+
 MediaController::MediaController(QObject* parent)
     : QObject(parent)
+    , m_items(new MediaItemsModel(this))
 {
     m_clock.start();
+    m_holdTimer.setSingleShot(true);
+    connect(&m_holdTimer, &QTimer::timeout, this, &MediaController::recomputePrimaryMedia);
     m_debugPoll = qEnvironmentVariableIntValue("RAVEL_DEBUG_MEDIA_POLL") > 0;
     m_pollTimer.setSingleShot(false);
     m_pollTimer.setInterval(kPlayingPollIntervalMs);
@@ -694,6 +847,7 @@ MediaController::~MediaController()
 {
     m_pollTimer.stop();
     m_wakeTimer.stop();
+    m_holdTimer.stop();
     m_pipCssRestoreFallbackTimer.stop();
     if (m_pipActive && m_pipTabId >= 0) {
         applyPipVideoCss(m_pipTabId, false);
@@ -739,11 +893,8 @@ void MediaController::connectConfigSignals()
             if (!autoPipEnabled())
                 cancelPendingAutoPip();
             emit autoPipEnabledChanged();
-            bool const nowVisible = visibleInTray();
-            if (nowVisible != m_lastVisibleInTray) {
-                m_lastVisibleInTray = nowVisible;
-                emit visibleInTrayChanged();
-            }
+            // RAV-62: the Sidebar player settings change what the stack shows.
+            recomputePrimaryMedia();
         });
     }
 }
@@ -775,8 +926,11 @@ void MediaController::setTabManager(TabManager* manager)
     m_pipTabId = -1;
     m_autoPipSuppressedTabId = -1;
     m_pendingAutoPipTabId = -1;
+    m_broughtForwardTabId = -1;
+    m_lastVisibleOrder.clear();
 
     m_tabManager = manager;
+    m_lastWorkspaceId = currentWorkspaceId();
     connectTabManagerSignals();
     if (m_tabManager) {
         m_previousActiveTabId = m_tabManager->activeTabId();
@@ -803,6 +957,13 @@ void MediaController::connectTabManagerSignals()
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabLifecycleStateChanged, this, [this](int tabId, QString const&) {
         if (m_tabStates.contains(tabId))
             updatePollTimer();
+    }));
+    // RAV-62: a Space switch changes what the stack shows (and may pause media under "Pauses");
+    // a renamed, recoloured, Sandboxed or deleted Space changes chips, dots and MPRIS.
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::activeWorkspaceChanged, this, &MediaController::handleWorkspaceSwitched));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::workspacesChanged, this, [this]() {
+        if (!m_tabStates.isEmpty())
+            recomputePrimaryMedia();
     }));
 }
 
@@ -874,12 +1035,14 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
     if (audible) {
         auto& st = m_tabStates[tabId];
         st.tabId = tabId;
+        bool const edge = !st.isAudible;
         st.isAudible = true;
         st.isPlaying = true;
         st.isMuted = muted;
         st.lastActiveStamp = ++m_monotonicStamp;
         keepPolling(st);
-        m_dismissed = false;
+        if (edge)
+            markPlayStarted(st);
         recomputePrimaryMedia();
         if (!st.injectedForTesting) {
             // Cancel any pending poll delay and probe immediately so hasVideo/title/artist/duration
@@ -913,7 +1076,11 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
         || roles.contains(TabManager::FaviconSourceRole);
     if (!relevant) {
         // RAV-30: a tab froze or thawed: the player's "asleep" line follows. Nothing else changes.
-        if (roles.contains(TabManager::LifecycleStateRole)) {
+        // RAV-62: a tab moved to another Space, became an Essential, was taken over by an assistant
+        // or its Space was made Sandboxed: its card, chip, dot colour and MPRIS follow at once.
+        if (roles.contains(TabManager::LifecycleStateRole) || roles.contains(TabManager::WorkspaceIdRole)
+            || roles.contains(TabManager::IsEssentialRole) || roles.contains(TabManager::AgentActiveRole)
+            || roles.contains(TabManager::AgentOpenedRole) || roles.contains(TabManager::WorkspaceSandboxedRole)) {
             for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
                 if (auto const* tab = m_tabManager->tabAt(row); tab && m_tabStates.contains(tab->id)) {
                     recomputePrimaryMedia();
@@ -953,7 +1120,7 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
                 st.isPlaying = true;
                 st.lastActiveStamp = ++m_monotonicStamp;
                 keepPolling(st);
-                m_dismissed = false;
+                markPlayStarted(st);
                 if (!st.injectedForTesting) {
                     m_pollTimer.stop();
                     probeTab(tab->id, /*openPipIfVideoFound=*/false, /*urgent=*/true);
@@ -1026,6 +1193,10 @@ void MediaController::handleActiveTabChanged()
 
     if (oldId == newId)
         return;
+
+    // RAV-62: Hide while you're watching it follows the tab on screen.
+    if (!m_tabStates.isEmpty())
+        recomputePrimaryMedia();
 
     // Coming back to a tab with media: poll it for a while, so play/pause done in the page
     // itself (muted, or before the engine reports audio) shows in the mini player.
@@ -1140,6 +1311,8 @@ void MediaController::handleTabUnloaded(int tabId)
 
 void MediaController::removeTabState(int tabId)
 {
+    if (m_broughtForwardTabId == tabId)
+        m_broughtForwardTabId = -1;
     bool const kept = keepsTabAwake(tabId);
     if (m_tabStates.remove(tabId) > 0) {
         if (kept)
@@ -1477,7 +1650,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         keepPolling(*it);
     if (it->isPlaying && !wasPlaying) {
         it->lastActiveStamp = ++m_monotonicStamp;
-        m_dismissed = false;
+        markPlayStarted(*it);
     } else if (it->lastActiveStamp == 0) {
         it->lastActiveStamp = ++m_monotonicStamp;
     }
@@ -1689,44 +1862,407 @@ bool MediaController::isPrivateMediaTab(int tabId) const
         || (tab->webView && tab->webView->privateSession());
 }
 
-void MediaController::recomputePrimaryMedia()
+// ---- RAV-62: media items across Spaces ----
+
+QString MediaController::currentWorkspaceId() const
 {
+    return m_tabManager ? m_tabManager->currentWorkspaceId() : QString();
+}
+
+void MediaController::markPlayStarted(TabMediaState& st)
+{
+    // A dismissed item comes back when it starts playing again, but not from its own late
+    // "still playing" reports right after × paused it.
+    if (st.dismissed && nowMs() - st.dismissedAtMs >= kDismissSettleMs)
+        st.dismissed = false;
+}
+
+bool MediaController::isListedItem(TabMediaState const& st) const
+{
+    if (m_tabManager) {
+        auto const* tab = m_tabManager->tabById(st.tabId);
+        // Assistant tabs and the Automation Space are never listed (§5.1).
+        if (!tab || tab->agentOpened || tab->agentActive)
+            return false;
+        if (!tab->isEssential && m_tabManager->isAutomationWorkspace(tab->workspaceId))
+            return false;
+        // RAV-30: an unloaded tab stays in the player only with a media resume point (Play reloads
+        // it there); without one there is nothing Play could bring back.
+        if (!tab->isLoaded && !st.wakePending && m_tabManager->tabResumeMediaSeconds(st.tabId) < 0.0)
+            return false;
+    }
+    if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
+        return false;
+    if (st.suppressedAdOnly && !st.isAudible && !st.hasMediaElement && !st.injectedForTesting)
+        return false;
+    return true;
+}
+
+bool MediaController::holdActive(TabMediaState const& st, qint64 now) const
+{
+    return st.pausedAtMs >= 0 && now - st.pausedAtMs < kPauseHoldMs;
+}
+
+bool MediaController::playingHeld(TabMediaState const& st, qint64 now) const
+{
+    bool const playing = st.isPlaying || st.isAudible || st.wakePending;
+    return playing || holdActive(st, now);
+}
+
+void MediaController::trackPlayEdges(qint64 now)
+{
+    bool playingSetChanged = false;
+    QSet<int> playingIds;
+    for (auto it = m_tabStates.begin(); it != m_tabStates.end(); ++it) {
+        TabMediaState& st = it.value();
+        bool const playing = st.isPlaying || st.isAudible || st.wakePending;
+        if (playing) {
+            st.lastPlayedMs = now;
+            st.pausedAtMs = -1;
+            playingIds.insert(it.key());
+        } else if (st.lastSeenPlaying) {
+            st.pausedAtMs = now;
+        }
+        if (st.lastPlayedMs < 0)
+            st.lastPlayedMs = now; // first seen paused: Keep paused media counts from here
+        st.lastSeenPlaying = playing;
+    }
+    if (playingIds != m_playingTabIds) {
+        m_playingTabIds = playingIds;
+        playingSetChanged = true;
+    }
+    if (playingSetChanged)
+        emit playingTabsChanged();
+}
+
+bool MediaController::shownInCurrentSpace(TabMediaState const& st, qint64 now, bool ignoreHideAndDismiss) const
+{
+    auto* cfg = effectiveConfig();
+    if (!ignoreHideAndDismiss && st.dismissed)
+        return false;
+    auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
+    QString const current = currentWorkspaceId();
+    bool const held = playingHeld(st, now);
+
+    // §5.3: skipped while its tab is the tab on screen (the focused pane; PiP isn't on screen).
+    if (!ignoreHideAndDismiss && tab && (!cfg || cfg->mediaHideWhenWatching())
+        && m_tabManager->activeTabId() == st.tabId && !(m_pipActive && m_pipTabId == st.tabId)) {
+        return false;
+    }
+
+    bool const here = !tab || tab->isEssential || tab->workspaceId == current;
+    bool const pausedHere = !st.pausedHereSpaceId.isEmpty() && st.pausedHereSpaceId == current;
+    if (!here) {
+        // §5.2: never in another Space, whatever the settings: Sandboxed Spaces and private sessions.
+        if (isPrivateMediaTab(st.tabId))
+            return false;
+        if (held) {
+            if (cfg && cfg->mediaPlayingElsewhere() == QStringLiteral("stay"))
+                return false;
+        } else if (!pausedHere && !(cfg && cfg->mediaPausedElsewhere() == QStringLiteral("follow"))) {
+            return false; // "left paused" (Ardia): it waits in its own Space
+        }
+    }
+
+    if (!held) {
+        QString const keep = cfg ? cfg->mediaKeepPaused() : QStringLiteral("dismissed");
+        if (keep == QStringLiteral("off"))
+            return pausedHere; // only what you just paused from the player, until you leave
+        if (keep == QStringLiteral("1h") && now - st.lastPlayedMs > kKeepPausedHourMs)
+            return false;
+        if (keep == QStringLiteral("1d") && now - st.lastPlayedMs > kKeepPausedDayMs)
+            return false;
+    }
+    return true;
+}
+
+QVector<int> MediaController::computeVisibleOrder(qint64 now) const
+{
+    QString const current = currentWorkspaceId();
+    struct Candidate {
+        int tabId;
+        int rank;
+        qint64 key; // playing: the start order; paused: when it last played
+        qint64 stamp;
+    };
+    QVector<Candidate> list;
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        TabMediaState const& st = it.value();
+        if (!isListedItem(st) || !shownInCurrentSpace(st, now, false))
+            continue;
+        auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
+        bool const here = !tab || tab->isEssential || tab->workspaceId == current;
+        // The real play state (not the pause hold): pausing hands the front to what still plays.
+        bool const playing = st.isPlaying || st.isAudible || st.wakePending;
+        bool const pausedHere = !st.pausedHereSpaceId.isEmpty() && st.pausedHereSpaceId == current;
+        // §5.4: brought forward, playing here, playing elsewhere (newest first), paused here,
+        // paused or asleep (most recently played first).
+        int rank = 4;
+        if (st.tabId == m_broughtForwardTabId)
+            rank = 0;
+        else if (playing && here)
+            rank = 1;
+        else if (playing)
+            rank = 2;
+        else if (here || pausedHere)
+            rank = 3;
+        list.append({ st.tabId, rank, playing ? st.lastActiveStamp : st.lastPlayedMs, st.lastActiveStamp });
+    }
+    std::sort(list.begin(), list.end(), [](Candidate const& a, Candidate const& b) {
+        if (a.rank != b.rank)
+            return a.rank < b.rank;
+        if (a.key != b.key)
+            return a.key > b.key;
+        if (a.stamp != b.stamp)
+            return a.stamp > b.stamp;
+        return a.tabId < b.tabId;
+    });
+    QVector<int> order;
+    order.reserve(list.size());
+    for (auto const& c : list)
+        order.append(c.tabId);
+    if (!m_orderFrozen)
+        return order;
+    // Frozen while the stack is open: cards keep their places; new ones join at the back.
+    QVector<int> frozen;
+    for (int id : m_lastVisibleOrder) {
+        if (order.contains(id))
+            frozen.append(id);
+    }
+    for (int id : order) {
+        if (!frozen.contains(id))
+            frozen.append(id);
+    }
+    return frozen;
+}
+
+int MediaController::computeFallbackPrimary() const
+{
+    // The window's most relevant item when the player doesn't show (hidden while watching,
+    // dismissed, or from another Space): playing beats paused, then the most recent.
     int bestTabId = -1;
     bool bestPlaying = false;
     qint64 bestStamp = -1;
     int const activeId = m_tabManager ? m_tabManager->activeTabId() : -1;
-
     for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
         TabMediaState const& st = it.value();
-        auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
-        if (m_tabManager && (!tab || tab->agentOpened || tab->agentActive))
+        if (!isListedItem(st))
             continue;
-        // RAV-30: an unloaded tab stays in the player only with a media resume point (Play reloads
-        // it there); without one there is nothing Play could bring back.
-        if (m_tabManager && !tab->isLoaded && !st.wakePending && m_tabManager->tabResumeMediaSeconds(st.tabId) < 0.0)
-            continue;
-        if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
-            continue;
-        if (st.suppressedAdOnly && !st.isAudible && !st.hasMediaElement && !st.injectedForTesting)
-            continue;
-
         bool const playing = st.isPlaying || st.isAudible;
         bool take = false;
-        if (bestTabId < 0) {
+        if (bestTabId < 0)
             take = true;
-        } else if (playing && !bestPlaying) {
+        else if (playing && !bestPlaying)
             take = true;
-        } else if (playing == bestPlaying) {
-            if (st.lastActiveStamp > bestStamp) {
-                take = true;
-            } else if (st.lastActiveStamp == bestStamp && st.tabId == activeId) {
-                take = true;
-            }
-        }
+        else if (playing == bestPlaying)
+            take = st.lastActiveStamp > bestStamp || (st.lastActiveStamp == bestStamp && st.tabId == activeId);
         if (take) {
             bestTabId = st.tabId;
             bestPlaying = playing;
             bestStamp = st.lastActiveStamp;
+        }
+    }
+    return bestTabId;
+}
+
+int MediaController::computeMprisTabId(qint64 now, int frontTabId) const
+{
+    // §8.2: the most relevant audible item across all Spaces of this window, then the most recent
+    // paused one. Never private media (Sandboxed or Automation Space, private session, assistant
+    // tab): its title, artist, artwork and address never reach D-Bus.
+    Q_UNUSED(now);
+    int best = -1;
+    int bestRank = 99;
+    qint64 bestKey = -2;
+    qint64 bestStamp = -1;
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        TabMediaState const& st = it.value();
+        if (!isListedItem(st) || isPrivateMediaTab(st.tabId))
+            continue;
+        bool const playing = st.isPlaying || st.isAudible || st.wakePending;
+        if (st.dismissed && !playing)
+            continue;
+        // Playing: the front card first, then the newest start. Paused: the most recently played,
+        // so a second press of the play key resumes what the first one paused.
+        bool const front = st.tabId == frontTabId;
+        int const rank = playing ? (front ? 0 : 1) : 2;
+        qint64 const key = playing ? st.lastActiveStamp : st.lastPlayedMs;
+        if (rank < bestRank || (rank == bestRank && (key > bestKey || (key == bestKey && st.lastActiveStamp > bestStamp)))) {
+            best = st.tabId;
+            bestRank = rank;
+            bestKey = key;
+            bestStamp = st.lastActiveStamp;
+        }
+    }
+    return best;
+}
+
+MediaController::ItemState MediaController::itemStateFor(TabMediaState const& st) const
+{
+    if (st.needsTap)
+        return ItemState::TapToResume;
+    if (st.wakePending)
+        return ItemState::Waking;
+    TabSleep const sleep = tabSleep(st.tabId);
+    if (sleep == TabSleep::Frozen || sleep == TabSleep::Unloaded)
+        return ItemState::Asleep;
+    return (st.isPlaying || st.isAudible) ? ItemState::Playing : ItemState::Paused;
+}
+
+MediaItemRow MediaController::rowFor(TabMediaState const& st, qint64 now) const
+{
+    MediaItemRow r;
+    r.tabId = st.tabId;
+    r.title = resolvedTitleForState(st);
+    r.artist = resolvedArtistForState(st);
+    r.artworkUrl = resolvedArtworkForState(st);
+    r.faviconSource = resolvedFaviconForTab(st.tabId);
+    r.isPlaying = st.isPlaying || st.isAudible;
+    r.playingHeld = playingHeld(st, now);
+    r.state = static_cast<int>(itemStateFor(st));
+    r.positionSec = st.positionSec;
+    r.durationSec = st.durationSec;
+    r.isLiveStream = st.isLiveStream;
+    r.hasVideo = st.hasVideo;
+    r.isInPip = m_pipActive && m_pipTabId == st.tabId;
+    r.resumeHint = resumeHintFor(st);
+    if (auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr) {
+        r.isEssential = tab->isEssential;
+        if (!tab->isEssential) {
+            r.workspaceId = tab->workspaceId;
+            r.fromOtherSpace = tab->workspaceId != currentWorkspaceId();
+            if (auto const* ws = m_tabManager->workspaceById(tab->workspaceId)) {
+                r.spaceName = ws->name;
+                r.spaceIcon = ws->icon;
+            }
+            r.spaceAccent = m_tabManager->workspaceAccentForId(tab->workspaceId);
+        }
+    }
+    return r;
+}
+
+void MediaController::scheduleHoldTimer(qint64 now)
+{
+    // The next moment a hold ends or a paused item's Keep paused media time runs out.
+    auto* cfg = effectiveConfig();
+    QString const keep = cfg ? cfg->mediaKeepPaused() : QStringLiteral("dismissed");
+    qint64 const keepMs = keep == QStringLiteral("1h") ? kKeepPausedHourMs
+        : (keep == QStringLiteral("1d") ? kKeepPausedDayMs : -1);
+    qint64 next = -1;
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        TabMediaState const& st = it.value();
+        if (st.isPlaying || st.isAudible || st.wakePending)
+            continue;
+        if (holdActive(st, now)) {
+            qint64 const at = st.pausedAtMs + kPauseHoldMs;
+            next = next < 0 ? at : std::min(next, at);
+        }
+        if (keepMs > 0 && !st.dismissed && now - st.lastPlayedMs <= keepMs) {
+            qint64 const at = st.lastPlayedMs + keepMs + 1;
+            next = next < 0 ? at : std::min(next, at);
+        }
+    }
+    if (next < 0) {
+        m_holdTimer.stop();
+        return;
+    }
+    m_holdTimer.start(static_cast<int>(std::clamp<qint64>(next - now, 1, 24LL * 60 * 60 * 1000)));
+}
+
+void MediaController::handleWorkspaceSwitched()
+{
+    QString const prev = m_lastWorkspaceId;
+    QString const current = currentWorkspaceId();
+    m_lastWorkspaceId = current;
+    if (prev == current) {
+        recomputePrimaryMedia();
+        return;
+    }
+    // "Paused here" lasts until you leave the Space you paused it in.
+    for (auto it = m_tabStates.begin(); it != m_tabStates.end(); ++it) {
+        if (!it->pausedHereSpaceId.isEmpty() && it->pausedHereSpaceId != current)
+            it->pausedHereSpaceId.clear();
+    }
+    // Playing media: Pauses. Audible media in the Space you leave pauses, except PiP, Essentials
+    // (no Space), the Automation Space and assistant tabs. Sandboxed media pauses too.
+    auto* cfg = effectiveConfig();
+    if (m_tabManager && cfg && cfg->mediaPlayingElsewhere() == QStringLiteral("pause") && !prev.isEmpty()) {
+        QVector<int> toPause;
+        for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+            auto const* tab = m_tabManager->tabById(it.key());
+            if (!tab || tab->isEssential || tab->workspaceId != prev)
+                continue;
+            if (tab->agentOpened || tab->agentActive || m_tabManager->isAutomationWorkspace(tab->workspaceId))
+                continue;
+            if (m_pipActive && m_pipTabId == it.key())
+                continue;
+            if (it->isPlaying || it->isAudible || it->wakePending)
+                toPause.append(it.key());
+        }
+        for (int id : toPause)
+            pauseOnTab(id, false);
+    }
+    recomputePrimaryMedia();
+}
+
+void MediaController::recomputePrimaryMedia()
+{
+    qint64 const now = nowMs();
+    trackPlayEdges(now);
+
+    QVector<int> const order = computeVisibleOrder(now);
+    m_lastVisibleOrder = order;
+    int const frontTabId = order.isEmpty() ? -1 : order.first();
+    int const bestTabId = frontTabId >= 0 ? frontTabId : computeFallbackPrimary();
+
+    // The stack (§4.4).
+    {
+        QVector<MediaItemRow> rows;
+        rows.reserve(order.size());
+        for (int id : order)
+            rows.append(rowFor(m_tabStates[id], now));
+        int const countBefore = m_items->count();
+        m_items->setRows(rows);
+        MediaItemRow const nextFront = rows.isEmpty() ? MediaItemRow {} : rows.first();
+        bool const frontDiffers = !(nextFront == m_front);
+        m_front = nextFront;
+        m_frontTabId = frontTabId;
+        if (frontDiffers)
+            emit frontChanged();
+        if (countBefore != m_items->count())
+            emit itemsChanged();
+    }
+
+    // The strip's dot colours (§4.3, §8.1).
+    {
+        QStringList ids;
+        for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+            TabMediaState const& st = it.value();
+            if (!isListedItem(st) || isPrivateMediaTab(st.tabId) || !playingHeld(st, now))
+                continue;
+            auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
+            if (!tab || tab->isEssential || tab->workspaceId.isEmpty())
+                continue;
+            if (!ids.contains(tab->workspaceId))
+                ids.append(tab->workspaceId);
+        }
+        ids.sort();
+        if (ids != m_playingWorkspaceIds) {
+            m_playingWorkspaceIds = ids;
+            emit playingWorkspaceIdsChanged();
+        }
+    }
+
+    // MPRIS's own pick (§8.2).
+    {
+        int const mprisId = computeMprisTabId(now, frontTabId);
+        ItemView view;
+        if (mprisId >= 0)
+            itemView(mprisId, view);
+        if (mprisId != m_mprisTabId || !(view == m_mprisView)) {
+            m_mprisTabId = mprisId;
+            m_mprisView = view;
+            emit mprisChanged();
         }
     }
 
@@ -1751,6 +2287,7 @@ void MediaController::recomputePrimaryMedia()
     bool nextCanPrev = false;
     QString nextResumeState;
     QString nextResumeHint;
+    bool nextDismissed = false;
 
     if (nextHasMedia) {
         TabMediaState const& st = m_tabStates[bestTabId];
@@ -1772,14 +2309,13 @@ void MediaController::recomputePrimaryMedia()
         nextCanPrev = st.canGoPrevious;
         nextResumeState = resumeStateFor(st);
         nextResumeHint = resumeHintFor(st);
+        nextDismissed = st.dismissed;
         if (tabSleep(bestTabId) == TabSleep::Unloaded) {
             // No page to seek or skip in until Play reloads it.
             nextCanSeek = false;
             nextCanNext = false;
             nextCanPrev = false;
         }
-    } else {
-        m_dismissed = false;
     }
 
     bool const playbackChanged = (m_hasMedia != nextHasMedia || m_mediaTabId != nextTabId || m_isPlaying != nextPlaying);
@@ -1816,6 +2352,7 @@ void MediaController::recomputePrimaryMedia()
     m_resumeState = nextResumeState;
     m_resumeHint = nextResumeHint;
     m_primaryIsPrivate = nextIsPrivate;
+    m_dismissed = nextDismissed;
 
     if (metaChanged)
         emit metadataChanged();
@@ -1833,13 +2370,15 @@ void MediaController::recomputePrimaryMedia()
         m_lastVisibleInTray = nextVisibleInTray;
         emit visibleInTrayChanged();
     }
+
+    scheduleHoldTimer(now);
 }
 
 bool MediaController::visibleInTray() const
 {
     auto* cfg = effectiveConfig();
     bool const enabled = cfg ? cfg->mediaMiniPlayer() : true;
-    return enabled && m_hasMedia && !m_dismissed;
+    return enabled && m_frontTabId >= 0;
 }
 
 bool MediaController::autoPipEnabled() const
@@ -1875,14 +2414,14 @@ void MediaController::executeMediaCommandOnTab(int tabId, QString const& jsBody)
     tab->webView->runJavaScript(script);
 }
 
-void MediaController::togglePlayPauseOnTab(int tabId)
+void MediaController::togglePlayPauseOnTab(int tabId, bool fromPlayer)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
     auto const& st = m_tabStates[tabId];
     // A waking tab counts as playing: the second press cancels the wake.
     if (st.isPlaying || st.isAudible || st.wakePending)
-        pauseOnTab(tabId);
+        pauseOnTab(tabId, fromPlayer);
     else
         playOnTab(tabId);
 }
@@ -1925,7 +2464,7 @@ void MediaController::playOnTab(int tabId)
     st.lastActiveStamp = ++m_monotonicStamp;
     st.playSeq = newPlaySeq();
     keepPolling(st);
-    m_dismissed = false;
+    st.dismissed = false;
     sendPlayCommand(tabId);
     recomputePrimaryMedia();
     if (m_pipActive && m_pipTabId == tabId)
@@ -1933,12 +2472,16 @@ void MediaController::playOnTab(int tabId)
     updatePollTimer();
 }
 
-void MediaController::pauseOnTab(int tabId)
+void MediaController::pauseOnTab(int tabId, bool fromPlayer)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
     bool const keptBefore = keepsTabAwake(tabId);
     auto& st = m_tabStates[tabId];
+    // RAV-62 §5.2 "paused here": paused from the sidebar player, it stays in the Space you are in
+    // (with its chip) until you leave that Space, so you can resume it.
+    if (fromPlayer)
+        st.pausedHereSpaceId = currentWorkspaceId();
     if (st.wakePending)
         cancelWake(st);
     st.isPlaying = false;
@@ -2051,8 +2594,8 @@ void MediaController::startWake(int tabId, TabSleep sleep)
         st.wakeUrl = (reload && tab) ? tab->url : QString();
         st.wakeUrlMoved = false;
         keepPolling(st);
+        st.dismissed = false;
     }
-    m_dismissed = false;
     if (reload)
         m_tabManager->setResumePlaybackOnRestore(tabId, true, seq);
     if (m_debugPoll)
@@ -2341,6 +2884,8 @@ void MediaController::seekToOnTab(int tabId, double positionSec)
     recomputePrimaryMedia();
     if (tabId == m_mediaTabId)
         emit seeked(target);
+    if (tabId == m_mprisTabId)
+        emit mprisSeeked(target);
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
     updatePollTimer();
@@ -2377,7 +2922,7 @@ void MediaController::setMutedOnTab(int tabId, bool muted)
 
 void MediaController::togglePlayPause()
 {
-    togglePlayPauseOnTab(m_mediaTabId);
+    togglePlayPauseOnTab(m_mediaTabId, true);
 }
 
 void MediaController::play()
@@ -2387,14 +2932,19 @@ void MediaController::play()
 
 void MediaController::pause()
 {
-    pauseOnTab(m_mediaTabId);
+    pauseOnTab(m_mediaTabId, true);
 }
 
 void MediaController::stop()
 {
-    if (m_mediaTabId < 0 || !m_tabStates.contains(m_mediaTabId))
+    stopTab(m_mediaTabId);
+}
+
+void MediaController::stopTab(int tabId)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
-    int const tid = m_mediaTabId;
+    int const tid = tabId;
     auto& st = m_tabStates[tid];
     st.isPlaying = false;
     st.isAudible = false;
@@ -2434,44 +2984,54 @@ void MediaController::setMuted(bool muted)
 
 void MediaController::setVolume(double vol)
 {
-    if (m_mediaTabId < 0 || !m_tabStates.contains(m_mediaTabId) || !std::isfinite(vol))
+    setVolumeTab(m_mediaTabId, vol);
+}
+
+void MediaController::setVolumeTab(int tabId, double vol)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId) || !std::isfinite(vol))
         return;
     double const clamped = std::clamp(vol, 0.0, 1.0);
-    auto& st = m_tabStates[m_mediaTabId];
+    auto& st = m_tabStates[tabId];
     st.volume = clamped;
     // An unloaded page gets the volume when Play loads it again.
-    if (tabSleep(m_mediaTabId) == TabSleep::Unloaded)
+    if (tabSleep(tabId) == TabSleep::Unloaded)
         st.volumeSetWhileUnloaded = true;
     if (clamped > 0.0 && st.isMuted) {
         st.isMuted = false;
         if (m_tabManager)
-            m_tabManager->setTabMuted(m_mediaTabId, false);
+            m_tabManager->setTabMuted(tabId, false);
     }
     if (clamped <= 0.01) {
         st.autoPipEligible = false;
-        cancelPendingAutoPip(m_mediaTabId);
+        cancelPendingAutoPip(tabId);
     } else if (st.injectedForTesting && !st.isMuted) {
         st.autoPipEligible = st.hasVideo && st.isPlaying
             && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
             && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
     }
     executeMediaCommandOnTab(
-        m_mediaTabId,
+        tabId,
         QStringLiteral("const el = __ravelPickMedia(); if (el) { el.volume = %1; if (%1 > 0 && el.muted) el.muted = false; }")
             .arg(clamped, 0, 'f', 3));
     keepPolling(st);
     recomputePrimaryMedia();
-    if (m_pipActive && m_pipTabId == m_mediaTabId)
+    if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
     updatePollTimer();
 }
 
 void MediaController::previousTrack()
 {
-    if (m_mediaTabId < 0)
+    previousTrackTab(m_mediaTabId);
+}
+
+void MediaController::previousTrackTab(int tabId)
+{
+    if (tabId < 0)
         return;
     executeMediaCommandOnTab(
-        m_mediaTabId,
+        tabId,
         QStringLiteral(R"RAVEL_JS(
             const prevBtn = document.querySelector('.ytp-prev-button, [data-testid="control-button-skip-back"], button[aria-label*="Previous" i]');
             if (prevBtn && !prevBtn.disabled) {
@@ -2481,47 +3041,141 @@ void MediaController::previousTrack()
                 if (el && Number.isFinite(el.currentTime)) el.currentTime = 0;
             }
         )RAVEL_JS"));
-    keepPolling(m_mediaTabId);
+    keepPolling(tabId);
     updatePollTimer();
 }
 
 void MediaController::nextTrack()
 {
-    if (m_mediaTabId < 0)
+    nextTrackTab(m_mediaTabId);
+}
+
+void MediaController::nextTrackTab(int tabId)
+{
+    if (tabId < 0)
         return;
     executeMediaCommandOnTab(
-        m_mediaTabId,
+        tabId,
         QStringLiteral(R"RAVEL_JS(
             const nextBtn = document.querySelector('.ytp-next-button, [data-testid="control-button-skip-forward"], button[aria-label*="Next" i]');
             if (nextBtn && !nextBtn.disabled) nextBtn.click();
         )RAVEL_JS"));
-    keepPolling(m_mediaTabId);
+    keepPolling(tabId);
     updatePollTimer();
 }
 
 void MediaController::focusMediaTab()
 {
-    if (!m_tabManager || m_mediaTabId < 0)
+    focusTab(m_mediaTabId);
+}
+
+void MediaController::focusTab(int tabId)
+{
+    if (!m_tabManager || tabId < 0)
         return;
-    if (auto const* tab = m_tabManager->tabById(m_mediaTabId);
-        tab && (tab->agentOpened || tab->agentActive)) {
+    if (auto const* tab = m_tabManager->tabById(tabId);
+        !tab || tab->agentOpened || tab->agentActive) {
         return;
     }
     // RAV-30: the media may play in another Space; go there, like any other "open this tab".
-    m_tabManager->openTabInSpace(m_mediaTabId);
+    m_tabManager->openTabInSpace(tabId);
     emit raiseWindowRequested();
+}
+
+void MediaController::focusItem(int tabId)
+{
+    focusTab(tabId);
 }
 
 void MediaController::dismissMiniPlayer()
 {
-    if (m_dismissed)
+    dismissItem(m_mediaTabId);
+}
+
+void MediaController::dismissItem(int tabId)
+{
+    auto it = m_tabStates.find(tabId);
+    if (it == m_tabStates.end() || it->dismissed)
         return;
-    m_dismissed = true;
-    bool const nowVisible = visibleInTray();
-    if (nowVisible != m_lastVisibleInTray) {
-        m_lastVisibleInTray = nowVisible;
-        emit visibleInTrayChanged();
+    // Playing: pause, then hide. Paused or asleep: hide (§5.5).
+    if (it->isPlaying || it->isAudible || it->wakePending)
+        pauseOnTab(tabId, false);
+    it = m_tabStates.find(tabId);
+    if (it == m_tabStates.end())
+        return;
+    it->dismissed = true;
+    it->dismissedAtMs = nowMs();
+    it->pausedHereSpaceId.clear();
+    if (m_broughtForwardTabId == tabId)
+        m_broughtForwardTabId = -1;
+    recomputePrimaryMedia();
+}
+
+void MediaController::bringForward(int tabId)
+{
+    if (!m_tabStates.contains(tabId))
+        return;
+    m_broughtForwardTabId = tabId;
+    if (m_orderFrozen) {
+        // The two cards trade places; nothing else in the open stack moves.
+        int const at = static_cast<int>(m_lastVisibleOrder.indexOf(tabId));
+        if (at > 0)
+            m_lastVisibleOrder.swapItemsAt(0, at);
     }
+    recomputePrimaryMedia();
+}
+
+void MediaController::togglePlayPauseItem(int tabId)
+{
+    togglePlayPauseOnTab(tabId, true);
+}
+
+void MediaController::setOrderFrozen(bool frozen)
+{
+    if (m_orderFrozen == frozen)
+        return;
+    m_orderFrozen = frozen;
+    emit orderFrozenChanged();
+    if (!frozen)
+        recomputePrimaryMedia();
+}
+
+QVector<int> MediaController::visibleTabIds() const
+{
+    QVector<int> out;
+    for (auto const& r : m_items->rows())
+        out.append(r.tabId);
+    return out;
+}
+
+bool MediaController::isTabPlaying(int tabId) const
+{
+    auto it = m_tabStates.constFind(tabId);
+    return it != m_tabStates.constEnd() && (it->isPlaying || it->isAudible || it->wakePending);
+}
+
+bool MediaController::itemView(int tabId, ItemView& out) const
+{
+    auto it = m_tabStates.constFind(tabId);
+    if (it == m_tabStates.constEnd())
+        return false;
+    TabMediaState const& st = it.value();
+    out = ItemView {};
+    out.tabId = tabId;
+    out.title = resolvedTitleForState(st);
+    out.artist = resolvedArtistForState(st);
+    out.artworkUrl = resolvedArtworkForState(st);
+    out.isPlaying = st.isPlaying || st.isAudible;
+    out.isMuted = st.isMuted;
+    out.volume = st.volume;
+    out.positionSec = st.positionSec;
+    out.durationSec = st.durationSec;
+    out.isLiveStream = st.isLiveStream;
+    bool const unloaded = tabSleep(tabId) == TabSleep::Unloaded;
+    out.canSeek = st.canSeek && !unloaded;
+    out.canGoNext = st.canGoNext && !unloaded;
+    out.canGoPrevious = st.canGoPrevious && !unloaded;
+    return true;
 }
 
 void MediaController::applyPipVideoCss(int tabId, bool enable)
@@ -2607,6 +3261,7 @@ bool MediaController::enterPip(int tabId)
 
     applyPipVideoCss(targetTabId, true);
     emit pipStateChanged();
+    recomputePrimaryMedia();
     updatePollTimer();
     return true;
 }
@@ -2650,6 +3305,7 @@ void MediaController::exitPip(bool focusSourceTab)
         }
     }
     emit pipStateChanged();
+    recomputePrimaryMedia();
     // The PiP tab was polled because PiP was open; let it settle, then park it if paused.
     if (prevTabId >= 0)
         keepPolling(prevTabId);
@@ -2691,7 +3347,7 @@ void MediaController::returnToPipTab()
 void MediaController::pipTogglePlayPause()
 {
     if (m_pipActive && m_pipTabId >= 0)
-        togglePlayPauseOnTab(m_pipTabId);
+        togglePlayPauseOnTab(m_pipTabId, false);
 }
 
 void MediaController::pipSeekBy(double deltaSec)
@@ -2863,7 +3519,7 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
     st.mediaArtworkUrl = state.value(QStringLiteral("artworkUrl")).toString();
     st.lastActiveStamp = ++m_monotonicStamp;
     if (st.isPlaying)
-        m_dismissed = false;
+        st.dismissed = false;
     recomputePrimaryMedia();
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
@@ -2893,6 +3549,8 @@ void MediaController::clearMediaStateForTesting()
     m_tabStates.clear();
     m_dismissed = false;
     m_autoPipSuppressedTabId = -1;
+    m_broughtForwardTabId = -1;
+    m_lastVisibleOrder.clear();
     recomputePrimaryMedia();
 }
 
