@@ -3934,13 +3934,13 @@ void testRav30MediaWakeFromAnotherSpace()
     }
     media.play();
     expect(!tabs.isTabUnloaded(priv) && tabs.tabById(priv)->workspaceId == sandboxed && tabs.isTabInSandboxedSpace(priv)
-            && tabs.sessionJarForWorkspace(tabs.tabById(priv)->workspaceId) == tabs.sessionJarForWorkspace(sandboxed)
+            && tabs.sessionJarForWorkspace(tabs.tabById(priv)->workspaceId) == QStringLiteral("sandbox")
             && stillInPersonal(),
         QStringLiteral("RAV-30 sandboxed: Play reloads it in its own Sandboxed Space and session, from the Personal Space: unloaded=%1 sb=%2 personal=%3 mediaTab=%4/%5 state=%6")
             .arg(tabs.isTabUnloaded(priv)).arg(tabs.isTabInSandboxedSpace(priv)).arg(stillInPersonal()).arg(media.mediaTabId()).arg(priv).arg(media.resumeState()));
     {
         QString const session = QString::fromUtf8(QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact));
-        expect(!session.contains(QStringLiteral("rav30private")) || !session.contains(QStringLiteral("\"play\"")),
+        expect(!session.contains(QStringLiteral("\"play\"")),
             QStringLiteral("RAV-30 sandboxed: no play request or resume point reaches session.json"));
     }
     media.notifyWakeLoadFinishedForTesting(priv);

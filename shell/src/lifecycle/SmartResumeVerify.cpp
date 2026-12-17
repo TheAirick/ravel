@@ -532,6 +532,7 @@ QString const kWakeStateJs = QStringLiteral(
     " return JSON.stringify({ t: v ? v.currentTime : -1, paused: v ? v.paused : null, muted: v ? v.muted : null,"
     "  rs: v ? v.readyState : -1, dur: v ? v.duration : -1,"
     "  pr: window.__ravelPlayResult ? window.__ravelPlayResult.state : '',"
+    "  ps: window.__ravelPlayResult ? String(window.__ravelPlayResult.seq) : '',"
     "  from: window.__ravelPlayResult && typeof window.__ravelPlayResult.at === 'number' ? window.__ravelPlayResult.at : -1 }); })()");
 
 struct WakeRead {
@@ -540,29 +541,44 @@ struct WakeRead {
     QJsonObject state;
 };
 
-// Polls the page until its video plays; returns the first position seen playing.
-WakeRead waitUntilPlaying(TabManager* tabs, int tabId, int timeoutMs)
+// Polls the page until its video plays. With `seq` (Ravel's play request), the start position is
+// the one the page reported for that request (waiting up to 3 s more for it), so a slow poll
+// doesn't count as a late start; without it, or if no report comes, the first position seen.
+WakeRead waitUntilPlaying(TabManager* tabs, int tabId, int timeoutMs, quint64 seq = 0)
 {
     WakeRead out;
-    Harness::pumpUntil([&]() {
+    auto read = [&]() {
         RavelWebViewItem* view = tabs->webViewForTab(tabId);
         if (!view || !view->hasLivePageView())
-            return false;
-        QJsonObject const s = Harness::evalJson(view, kWakeStateJs, 800);
-        if (s.isEmpty())
+            return QJsonObject {};
+        return Harness::evalJson(view, kWakeStateJs, 800);
+    };
+    auto reported = [&](QJsonObject const& s) {
+        return seq != 0 && s.value(QStringLiteral("ps")).toString() == QString::number(seq)
+            && s.value(QStringLiteral("pr")).toString() == QStringLiteral("playing")
+            && s.value(QStringLiteral("from")).toDouble(-1.0) >= 0;
+    };
+    Harness::pumpUntil([&]() {
+        QJsonObject const s = read();
+        if (s.isEmpty() || s.value(QStringLiteral("paused")).toBool(true))
             return false;
         out.state = s;
-        if (s.value(QStringLiteral("paused")).toBool(true))
-            return false;
         out.playing = true;
-        // Where Ravel's Play started it (the page reports it), so a slow poll doesn't count as a
-        // late start; falls back to the position seen.
-        double const from = s.value(QStringLiteral("pr")).toString() == QStringLiteral("playing")
-            ? s.value(QStringLiteral("from")).toDouble(-1.0)
-            : -1.0;
-        out.t = from >= 0 ? from : s.value(QStringLiteral("t")).toDouble(-1.0);
+        out.t = s.value(QStringLiteral("t")).toDouble(-1.0);
         return true;
     }, timeoutMs);
+    if (out.playing && seq != 0) {
+        Harness::pumpUntil([&]() {
+            QJsonObject const s = read();
+            if (!reported(s))
+                return false;
+            out.state = s;
+            out.t = s.value(QStringLiteral("from")).toDouble(-1.0);
+            return true;
+        }, reported(out.state) ? 0 : 3000);
+        if (reported(out.state))
+            out.t = out.state.value(QStringLiteral("from")).toDouble(-1.0);
+    }
     return out;
 }
 
@@ -677,7 +693,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
                 .arg(tabs->tabLifecycleState(tab), media->resumeState(), yesNo(canFreeze), yesNo(asked), reasonBefore,
                     yesNo(tabs->tabById(tab) && tabs->tabById(tab)->isAudible), yesNo(media->isPlaying())));
         media->play();
-        WakeRead const r = waitUntilPlaying(tabs, tab, 6000);
+        WakeRead const r = waitUntilPlaying(tabs, tab, 6000, media->lastPlaySeqForTesting(tab));
         h.step(QStringLiteral("18c.frozen-play-resumes-at-saved-time"),
             r.playing && std::abs(r.t - 83.0) <= 1.0 && inPersonal() && tabs->tabLifecycleState(tab) != QStringLiteral("frozen"),
             wakeDetail(media, tabs, tab, r));
@@ -707,7 +723,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
 
         // ---- PiP on the frozen tab: wakes it and plays inside PiP ----
         bool const pipOpened = media->togglePip() && media->pipActive() && media->pipTabId() == tab;
-        WakeRead const pr = waitUntilPlaying(tabs, tab, 6000);
+        WakeRead const pr = waitUntilPlaying(tabs, tab, 6000, media->lastPlaySeqForTesting(tab));
         bool const pipPlaying = Harness::pumpUntil([&]() { return media->pipIsPlaying(); }, 4000);
         h.step(QStringLiteral("18g.frozen-pip-wakes-and-plays-in-pip"),
             pipOpened && pr.playing && pipPlaying && std::abs(pr.t - pipFrom) <= 1.0 && inPersonal(),
@@ -770,7 +786,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     bool const unloaded2 = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
     Harness::pumpMs(100);
     media->play();
-    WakeRead const ur = waitUntilPlaying(tabs, tab, 15000);
+    WakeRead const ur = waitUntilPlaying(tabs, tab, 15000, media->lastPlaySeqForTesting(tab));
     bool const urSettled = ur.playing && Harness::pumpUntil([&]() { return media->isPlaying() && media->resumeState().isEmpty(); }, 6000);
     h.step(QStringLiteral("18k.unloaded-play-reloads-and-resumes-at-saved-time"),
         mutedParked && unloaded2 && ur.playing && std::abs(ur.t - 83.0) <= 1.0 && urSettled && inPersonal()
@@ -785,7 +801,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     bool const unloaded3 = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
     Harness::pumpMs(100);
     bool const pipOpened = media->togglePip() && media->pipActive() && media->pipTabId() == tab;
-    WakeRead const upr = waitUntilPlaying(tabs, tab, 15000);
+    WakeRead const upr = waitUntilPlaying(tabs, tab, 15000, media->lastPlaySeqForTesting(tab));
     bool const upPlaying = upr.playing && Harness::pumpUntil([&]() { return media->pipIsPlaying() && media->pipResumeState().isEmpty(); }, 6000);
     h.step(QStringLiteral("18l.unloaded-pip-reloads-and-plays-in-pip"),
         pipParked && unloaded3 && pipOpened && upPlaying && std::abs(upr.t - 83.0) <= 1.0 && inPersonal(),
@@ -842,7 +858,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     }
     h.step(QStringLiteral("18o.sandboxed-media-never-reaches-mpris"), privUnloaded && mprisBlind, mprisDetail);
     media->play();
-    WakeRead const psr = waitUntilPlaying(tabs, priv, 15000);
+    WakeRead const psr = waitUntilPlaying(tabs, priv, 15000, media->lastPlaySeqForTesting(priv));
     RavelWebViewItem* pviewAfter = tabs->webViewForTab(priv);
     bool const ownView = pviewAfter && pviewAfter->privateSession() && tabs->isTabInSandboxedSpace(priv)
         && tabs->tabById(priv) && tabs->tabById(priv)->workspaceId == sandboxed;
