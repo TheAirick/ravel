@@ -3675,6 +3675,32 @@ void testRav30MediaWakeFromAnotherSpace()
     expect(tabs.activeTabId() == video && tabs.currentWorkspaceId() == testSpace && raised == 1,
         QStringLiteral("RAV-30 refused: Play then takes the user to the tab (where a click plays it): active=%1/%2 raised=%3 state=%4")
             .arg(tabs.activeTabId()).arg(video).arg(raised).arg(media.resumeState()));
+    // Review must-fix 2: the page still holds the old refusal; once on the tab it is ignored, so
+    // "Tap to resume" doesn't come back by itself.
+    probes.clear();
+    media.probeTabNow(video);
+    answer(true, false, 42.6, refusedSeq, QStringLiteral("refused"));
+    expect(media.lastPlaySeqForTesting(video) != refusedSeq && media.resumeState() != QStringLiteral("tap-to-resume"),
+        QStringLiteral("RAV-30 refused: on the tab, the stale refusal doesn't bring Tap to resume back (state='%1')").arg(media.resumeState()));
+    // Play from the player while on the tab: the page refuses again (still no click in the page).
+    media.play();
+    quint64 const onTabSeq = media.lastPlaySeqForTesting(video);
+    probes.clear();
+    media.probeTabNow(video);
+    answer(true, false, 42.6, onTabSeq, QStringLiteral("refused"));
+    expect(media.resumeState() == QStringLiteral("tap-to-resume") && media.resumeHint().contains(QStringLiteral("Click the video")),
+        QStringLiteral("RAV-30 refused: on the tab, the hint says to click in the page: '%1'").arg(media.resumeHint()));
+    {
+        int keepAwakeSignals = 0;
+        auto const conn = QObject::connect(&media, &MediaController::keepAwakeChanged, [&]() { ++keepAwakeSignals; });
+        probes.clear();
+        media.probeTabNow(video);
+        answer(true, false, 42.6, onTabSeq, QStringLiteral("refused"));
+        QObject::disconnect(conn);
+        expect(keepAwakeSignals == 0 && media.resumeState() == QStringLiteral("tap-to-resume"),
+            QStringLiteral("RAV-30 refused: a refusal already shown isn't handled again on every probe (signals=%1)").arg(keepAwakeSignals));
+    }
+    media.pause();
     tabs.switchWorkspace(personal);
     tabs.activateTab(home);
     media.play();

@@ -748,8 +748,12 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
         QStringLiteral("reloaded=%1 resumeState='%2' hint='%3' page=%4").arg(yesNo(reloaded), media->resumeState(), media->resumeHint(), describe(afterRefuse)));
     media->play();
     bool const openedTab = Harness::pumpUntil([&]() { return tabs->activeTabId() == tab; }, 2000);
-    h.step(QStringLiteral("18j.tap-to-resume-play-opens-the-tab"), openedTab && tabs->currentWorkspaceId() == testSpace,
-        QStringLiteral("active=%1 space=%2").arg(tabs->activeTabId()).arg(tabs->currentWorkspaceId()));
+    // Once there, the page's old refusal doesn't bring "Tap to resume" back (polls keep running).
+    media->probeTabNow(tab);
+    Harness::pumpMs(1500);
+    h.step(QStringLiteral("18j.tap-to-resume-play-opens-the-tab"),
+        openedTab && tabs->currentWorkspaceId() == testSpace && media->resumeState() != QStringLiteral("tap-to-resume"),
+        QStringLiteral("active=%1 space=%2 resumeState='%3'").arg(tabs->activeTabId()).arg(tabs->currentWorkspaceId(), media->resumeState()));
 
     // ---- Unloaded with a resume point, muted in the mini player: Play reloads it and plays at the saved time ----
     // (The user is on the tab now: one click, play, mute it from the mini player, pause at 83 s, leave.)

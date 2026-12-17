@@ -1030,6 +1030,15 @@ void MediaController::handleActiveTabChanged()
         keepPolling(newId);
         updatePollTimer();
     }
+    // RAV-30: "Tap to resume" says something else on the tab itself (click in the page).
+    {
+        auto const tapOn = [this](int id) {
+            auto it = m_tabStates.constFind(id);
+            return it != m_tabStates.constEnd() && it->needsTap;
+        };
+        if (tapOn(oldId) || tapOn(newId))
+            recomputePrimaryMedia();
+    }
 
     // Cancel any earlier deferred Auto-PiP probe (especially if the user switched BACK to it!).
     cancelPendingAutoPip();
@@ -1353,7 +1362,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     bool const found = obj.value(QStringLiteral("found")).toBool(false);
     if (!found && it->wakePending) {
         // The woken page is still loading or its player hasn't added the element yet.
-        if (playResultState == QStringLiteral("refused"))
+        if (playResultState == QStringLiteral("refused") && !it->needsTap)
             failWake(*it, /*refused=*/true);
         if (needReprobe)
             probeTab(tabId, openPipIfVideoFound, false);
@@ -1397,7 +1406,9 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         if (it->wakePending || it->needsTap)
             finishWake(*it, /*playing=*/true);
     } else if (playResultState == QStringLiteral("refused")) {
-        failWake(*it, /*refused=*/true);
+        // Shown once: later probes see the same refusal until the next Play.
+        if (!it->needsTap)
+            failWake(*it, /*refused=*/true);
     } else if (it->wakePending) {
         // Still starting: keep showing it as playing until it plays, is refused or times out.
         it->isPlaying = true;
@@ -2063,6 +2074,7 @@ void MediaController::finishWake(TabMediaState& st, bool playing)
 
 void MediaController::failWake(TabMediaState& st, bool refused)
 {
+    bool const keptBefore = keepsTabAwake(st.tabId);
     bool const wasReload = st.wakePending && st.wakeReloads;
     if (m_debugPoll)
         std::cerr << "ravel-shell: media wake tab=" << st.tabId << (refused ? " refused" : " failed") << '\n';
@@ -2075,7 +2087,8 @@ void MediaController::failWake(TabMediaState& st, bool refused)
     st.isAudible = false;
     if (wasReload && m_tabManager)
         m_tabManager->setResumePlaybackOnRestore(st.tabId, false);
-    emit keepAwakeChanged();
+    if (keptBefore)
+        emit keepAwakeChanged();
     updateWakeTimer();
 }
 
@@ -2142,9 +2155,12 @@ void MediaController::openTabForTap(int tabId)
         return;
     }
     // The user is taken to the page, where a click plays it; the next Play from here tries again.
+    // A new sequence makes the controller ignore the refusal the page still holds, so "Tap to
+    // resume" doesn't come back by itself once the tab is open.
     if (auto it = m_tabStates.find(tabId); it != m_tabStates.end()) {
         it->needsTap = false;
         it->needsTapRefused = false;
+        it->playSeq = m_nextPlaySeq++;
     }
     // In its own Space: the tab may live in another one.
     m_tabManager->openTabInSpace(tabId);
@@ -2231,6 +2247,12 @@ QString MediaController::resumeStateFor(TabMediaState const& st) const
 
 QString MediaController::resumeHintFor(TabMediaState const& st) const
 {
+    if (st.needsTap && m_tabManager && m_tabManager->activeTabId() == st.tabId) {
+        // Already on the tab: only a click in the page itself counts for the site.
+        return st.needsTapRefused
+            ? tr("The site wants a click in the page before it plays sound. Click the video to start it.")
+            : tr("It didn't start. Click the video in the page to start it.");
+    }
     if (st.needsTap) {
         return st.needsTapRefused
             ? tr("The site wants a click before it plays sound. Tap to go to the tab.")
