@@ -16,6 +16,9 @@ Item {
     property int depth: 0
     property bool isActive: false
     property bool isLoaded: true
+    // RAV-56: SidebarListModel's canUnload (TabManager::canUnloadEntry). False for a tab that can
+    // never be unloaded (a Ravel page such as Settings): its button is then the close ×, not −.
+    property bool canUnload: true
     property bool isLoading: false
     property string lifecycleState: "awake"
     property bool agentActive: false
@@ -104,7 +107,7 @@ Item {
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || audioMouse.containsMouse
     readonly property bool showClose: tabRow.rowHovered || (RavelConfig.showCloseOnActive && tabRow.isActive)
-    readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded
+    readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded && tabRow.canUnload
         && RavelConfig.closeButtonBehavior === "unload-then-close"
     readonly property bool showStackChip: tabRow.isStack && tabRow.stackCount > 1 && !tabRow.rowHovered
     readonly property bool showAudio: !tabRow.isStack && (tabRow.isAudible || tabRow.isMuted)

@@ -27,6 +27,9 @@ struct SidebarRow {
     int depth { 0 };
     bool isActive { false };
     bool isLoaded { true };
+    // RAV-56: TabManager::canUnloadEntry() for this row's tab (false for Ravel pages like Settings,
+    // and for unloaded tabs). The row's trailing button shows − (unload) only when this is true.
+    bool canUnload { true };
     bool isLoading { false };
     QString lifecycleState { QStringLiteral("awake") };
     bool agentActive { false };
@@ -118,6 +121,7 @@ public:
         AgentTakenOverRole,
         ViewModeRole,
         TileCountRole,
+        CanUnloadRole,
     };
     Q_ENUM(Roles)
 

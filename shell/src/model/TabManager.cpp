@@ -3092,10 +3092,16 @@ bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
     return true;
 }
 
+bool TabManager::canUnloadTab(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && canUnloadEntry(*tab);
+}
+
 bool TabManager::unloadTab(int tabId)
 {
     int const row = findIndexById(tabId);
-    if (row < 0 || !m_tabs[row].isLoaded || !m_tabs[row].internalPage.isEmpty())
+    if (row < 0 || !canUnloadEntry(m_tabs[row]))
         return false;
 
     notifyBeforeTabWake(tabId);

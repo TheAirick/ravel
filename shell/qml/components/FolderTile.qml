@@ -19,6 +19,8 @@ Item {
     property string faviconSource: ""
     property bool isActive: false
     property bool isLoaded: true
+    // RAV-56: SidebarListModel's canUnload; false for a tab that can never be unloaded (Settings).
+    property bool canUnload: true
     property bool isLoading: false
     property string lifecycleState: "awake"
     property bool agentActive: false
@@ -99,8 +101,7 @@ Item {
     readonly property color tileBaseColor: hasGroupColor ? groupColor : Theme.workspaceAccent
     readonly property color surfaceFill: Theme.withA(tileBaseColor, Theme.dark ? 0.22 : 0.16)
     readonly property color surfaceRing: Theme.withA(tileBaseColor, 0.92)
-    readonly property bool isInternalTab: url.toLowerCase().indexOf("ravel://") === 0
-    readonly property bool unloadActionActive: !isStack && !isSplit && isLoaded && !isInternalTab
+    readonly property bool unloadActionActive: !isStack && !isSplit && isLoaded && canUnload
         && RavelConfig.closeButtonBehavior === "unload-then-close"
     readonly property bool showCloseButton: isHovered
         && !isPeek

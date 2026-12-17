@@ -4777,6 +4777,132 @@ void test_hover_overlay_and_qml_policy()
                                             }
                                         }
 
+                                        // 3a. RAV-56 (bug 01a283d9): a tab that can never be unloaded (a Ravel page such as Settings)
+                                        // shows the close ×, never the unload −, and clicking it closes the tab. Tabs that can be unloaded
+                                        // keep the RAV-32 − (a loaded Today tab, a pinned tab, a tab in a folder). Runs in a Space of its
+                                        // own so every row sits near the top of the list.
+                                        {
+                                            QString const r56PrevWs = tabMgr->activeWorkspaceId();
+                                            QString const r56Ws = tabMgr->createWorkspace(QStringLiteral("Close x"), QStringLiteral("C"));
+                                            tabMgr->switchWorkspace(r56Ws);
+                                            QCoreApplication::processEvents();
+                                            auto* r56Model = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            int const r56Active = tabMgr->createTab(QStringLiteral("https://active-rav56.example.com"), true);
+                                            int const r56Settings = tabMgr->createTab(QStringLiteral("ravel://settings"), false);
+                                            int const r56Plain = tabMgr->createTab(QStringLiteral("https://plain-rav56.example.com"), false);
+                                            int const r56Pinned = tabMgr->createTab(QStringLiteral("https://pinned-rav56.example.com"), false);
+                                            tabMgr->setTabPinned(r56Pinned, true);
+                                            QString const r56Folder = tabMgr->createGroup(QStringLiteral("Kept"), false);
+                                            int const r56FolderWeb = tabMgr->createTabInGroup(r56Folder, QStringLiteral("https://folder-rav56.example.com"), false);
+                                            int const r56FolderSettings = tabMgr->createTabInGroup(r56Folder, QStringLiteral("about:settings"), false);
+                                            tabMgr->setGroupExpanded(r56Folder, true);
+                                            QCoreApplication::processEvents();
+                                            (void)r56Active;
+
+                                            auto r56Row = [&](int tid) -> QQuickItem* {
+                                                if (curTabList && r56Model) {
+                                                    int const idx = r56Model->rowIndexForTab(tid);
+                                                    if (idx >= 0)
+                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtIndex", Q_ARG(int, idx), Q_ARG(int, 1 /* ListView.Contain */));
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                }
+                                                QCoreApplication::processEvents();
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            auto r56Move = [&](QPointF const& pt) {
+                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &mv);
+                                                QCoreApplication::processEvents();
+                                            };
+                                            // Hover the row; returns its button's "actionKind|glyph" (empty when the row is missing).
+                                            auto r56Hover = [&](int tid) -> QString {
+                                                QQuickItem* row = r56Row(tid);
+                                                if (!row)
+                                                    return {};
+                                                r56Move(row->mapToScene(QPointF(row->width() * 0.5, row->height() * 0.5)));
+                                                auto* btn = row->findChild<QQuickItem*>(QStringLiteral("tabCloseButton"));
+                                                auto* glyph = row->findChild<QQuickItem*>(QStringLiteral("tabActionGlyph"));
+                                                if (!btn || !glyph || !row->property("showClose").toBool())
+                                                    return QStringLiteral("hidden");
+                                                return btn->property("actionKind").toString() + QLatin1Char('|') + glyph->property("text").toString();
+                                            };
+                                            auto r56ClickButton = [&](int tid) -> bool {
+                                                QQuickItem* row = r56Row(tid);
+                                                auto* btn = row ? row->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
+                                                if (!btn)
+                                                    return false;
+                                                r56Move(row->mapToScene(QPointF(row->width() * 0.5, row->height() * 0.5)));
+                                                QPointF const c = btn->mapToScene(QPointF(btn->width() * 0.5, btn->height() * 0.5));
+                                                r56Move(c);
+                                                QMouseEvent press(QEvent::MouseButtonPress, c, rootWindow->mapToGlobal(c), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent release(QEvent::MouseButtonRelease, c, rootWindow->mapToGlobal(c), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &press);
+                                                QCoreApplication::sendEvent(rootWindow, &release);
+                                                QCoreApplication::processEvents();
+                                                return true;
+                                            };
+                                            QString const closeGlyph = QStringLiteral("close|\u00D7");
+                                            QString const unloadGlyph = QStringLiteral("unload|\u2013");
+
+                                            QString const settingsLook = r56Hover(r56Settings);
+                                            std::cerr << "  RAV-56 Settings row button: " << settingsLook.toStdString() << "\n";
+                                            // Optional screenshot of the hovered Settings row (RAVEL_RAV56_SHOT_DIR=/some/dir).
+                                            if (QString const shotDir = qEnvironmentVariable("RAVEL_RAV56_SHOT_DIR"); !shotDir.isEmpty()) {
+                                                QDir().mkpath(shotDir);
+                                                QImage const shot = rootWindow->grabWindow();
+                                                QRectF const sidebarRect = curSidebar->mapRectToScene(QRectF(0, 0, curSidebar->width(), curSidebar->height()));
+                                                qreal const dpr = shot.devicePixelRatio() > 0 ? shot.devicePixelRatio() : 1.0;
+                                                shot.copy(QRectF(sidebarRect.x() * dpr, sidebarRect.y() * dpr, sidebarRect.width() * dpr, sidebarRect.height() * dpr).toAlignedRect())
+                                                    .save(QDir(shotDir).filePath(QStringLiteral("settings-row-hover.png")));
+                                            }
+                                            check(settingsLook == closeGlyph,
+                                                "RAV-56: hovering a Settings tab row (ravel://settings) shows the close \u00D7, not the unload \u2013");
+                                            check(r56Hover(r56FolderSettings) == closeGlyph,
+                                                "RAV-56: a Settings tab in a folder (about:settings) also shows the close \u00D7");
+                                            check(r56Hover(r56Plain) == unloadGlyph,
+                                                "RAV-56: an ordinary loaded tab keeps the RAV-32 unload \u2013");
+                                            check(r56Hover(r56Pinned) == unloadGlyph && r56Hover(r56FolderWeb) == unloadGlyph,
+                                                "RAV-56: pinned and folder tabs that can be unloaded keep their unload \u2013");
+
+                                            check(r56ClickButton(r56Settings) && tabMgr->tabById(r56Settings) == nullptr,
+                                                "RAV-56: clicking the Settings row's \u00D7 closes the tab (one click, no right-click needed)");
+                                            check(r56ClickButton(r56FolderSettings) && tabMgr->tabById(r56FolderSettings) == nullptr,
+                                                "RAV-56: clicking the \u00D7 on a Settings tab in a folder closes it");
+                                            // Middle-click on a Settings row still closes it.
+                                            int const r56Middle = tabMgr->createTab(QStringLiteral("ravel://settings"), false);
+                                            QCoreApplication::processEvents();
+                                            if (QQuickItem* mrow = r56Row(r56Middle)) {
+                                                QPointF const c = mrow->mapToScene(QPointF(mrow->width() * 0.3, mrow->height() * 0.5));
+                                                r56Move(c);
+                                                QMouseEvent press(QEvent::MouseButtonPress, c, rootWindow->mapToGlobal(c), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+                                                QMouseEvent release(QEvent::MouseButtonRelease, c, rootWindow->mapToGlobal(c), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &press);
+                                                QCoreApplication::sendEvent(rootWindow, &release);
+                                                QCoreApplication::processEvents();
+                                            }
+                                            check(tabMgr->tabById(r56Middle) == nullptr,
+                                                "RAV-56: middle-clicking a Settings row still closes it");
+                                            check(r56ClickButton(r56Plain) && tabMgr->tabById(r56Plain) != nullptr && tabMgr->isTabUnloaded(r56Plain)
+                                                    && r56Hover(r56Plain) == closeGlyph,
+                                                "RAV-56: an ordinary tab's \u2013 still unloads it first, then its button is the \u00D7");
+
+                                            r56Move(QPointF(rootWindow->width() * 0.75, rootWindow->height() * 0.5));
+                                            tabMgr->switchWorkspace(r56PrevWs);
+                                            tabMgr->deleteWorkspace(r56Ws);
+                                            QCoreApplication::processEvents();
+                                            // The rows used below were fetched before this block: fetch them anew.
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                Q_RETURN_ARG(QVariant, outsideItemVar), Q_ARG(QVariant, outsideTab));
+                                            outsideRow = qobject_cast<QQuickItem*>(outsideItemVar.value<QObject*>());
+                                            closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
+                                        }
+
                                         // 3b. Verify close_button_behavior = "close" + show_close_on_active = true config parity in QML
                                         Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                             QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"close\"\nshow_close_on_active = true\n"));
