@@ -55,7 +55,11 @@ requests"). Bounce = Subtle, motion = Full.
 | `06-tab-close.mp4`, `-slow.mp4`, `.gif` | A tab is closed at 400 ms: it fades out (120 ms) while sliding 8 px left; 60 ms later the rows below close the gap over 200 ms emil |
 | `08-pin.mp4`, `-slow.mp4`, `.gif` | The travelling tab is pinned at 400 ms: a stand-in flies from its row to its new place above the divider, 220 ms snappy, lifting 1.5 % with a shadow halfway; the divider and the rows between move 220 ms snappy |
 | `08-to-essentials.mp4`, `-slow.mp4`, `.gif` | The same tab goes to Essentials at 400 ms (row to tile: the title fades out in the first 80 ms, the favicon moves to the tile's centre) and back to the list at 1000 ms (tile to row) |
-| `12-drag-drop.mp4`, `-slow.mp4`, `.gif` | The tab is pressed at 200 ms and lifted (ghost to 1.02 with its shadow over 120 ms), dragged under t2 at 500 ms (the insertion line shows; t2 and t3 step 3 px apart over 125 ms), under t1 at 900 ms (the line glides 90 ms emil) and dropped at 1300 ms: it lands from where it was let go, 220 ms snappy |
+| `12-drag-drop.mp4`, `-slow.mp4`, `.gif` | The tab is pressed at 200 ms and lifted (ghost to 1.02 with its shadow over 120 ms), dragged under t2 at 500 ms (a row-sized drop slot opens there and the rows below slide down a row, 125 ms outCubic), under t1 at 900 ms (the slot moves up, t2 slides down) and dropped at 1300 ms: it lands in the slot from where it was let go (220 ms snappy) and the rows the slot pushed don't move again. Re-recorded for Erik's additions; it used to show an insertion line |
+| `05-folder-header.mp4`, `-slow.mp4`, `.gif` | The pointer rests on the closed folder's header at 200 ms (hover fill, 50 ms); the folder opens at 500 ms and the fill fades out over 200 ms (an open header has none), closes at 1000 ms and the fill comes back; the pointer leaves at 1400 ms |
+| `12-drag-into-folder.mp4`, `-slow.mp4`, `.gif` | A loose tab dragged over the open folder's first tab at 500 ms and its third at 900 ms: the slot opens inside the folder, indented like its tabs, the tabs below slide aside; dropped at 1300 ms it joins the folder there |
+| `12-essentials-reflow.mp4`, `-slow.mp4`, `.gif` | Mail is lifted out of Essentials, held over Music's right edge at 500 ms (the tiles slide aside around a tile-sized ghost slot), Notes's middle at 800 ms (the ghost dims, Notes shows the stack outline), Maps's right edge at 1100 ms (the ghost moves, the tiles reflow across rows) and dropped at 1400 ms: Mail lands from the lift on the release spring (Bounce) |
+| `12-tab-into-essentials.mp4`, `-slow.mp4`, `.gif` | A list tab dragged over Calendar's left edge at 500 ms: a ghost slot opens before Calendar and the tiles after it shift a cell; dropped at 900 ms it becomes an Essential there |
 | `14-reveal-row.mp4`, `-slow.mp4`, `.gif` | With 24 more rows below, the last one becomes active at 300 ms: the list scrolls just enough to show it (220 ms snappy); t1 at 1100 ms scrolls back up; t2 at 1900 ms is already in view, so nothing scrolls |
 
 The mockups play several events on one timeline (mockup 05 opens at 600 ms and closes at 2200 ms;
@@ -71,4 +75,6 @@ QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --record-motion folder-open 
 ```
 
 Scenarios: `folder-open`, `folder-close`, `tab-new`, `tab-close`, `pin`, `to-essentials`,
-`drag-drop`, `reveal-row`.
+`drag-drop`, `reveal-row`, and for Erik's additions `folder-header`, `drag-into-folder`,
+`essentials-reflow`, `tab-into-essentials`. Before/after captures of the additions in light and
+dark are in `../additions/`.
