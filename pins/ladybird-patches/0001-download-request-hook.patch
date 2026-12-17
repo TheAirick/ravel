@@ -1,7 +1,7 @@
 Why: A page can save files the user never sees and a remembered Block can't stop (security): the engine writes a blob:, data: or fully read download before Ravel learns which page started it. This hook asks the embedder first, with the page's view and whether it was a GET.
 Upstream: not filed yet (draft: docs/upstream/ladybird-download-attribution.md)
 Test: tests/ladybird-regressions/download-attribution/run.sh
-Drop-when: upstream lets the embedder decide a download before it is written, knowing the view that started it (or ships its own "site wants to download multiple files" protection); move RavelWebApplication to that and delete this patch.
+Drop-when: upstream lets the embedder decide a download before it is written, knowing the view that started it (or ships its own "site wants to download multiple files" protection); move RavelWebApplication to that and delete this patch. Dropping it is manual: the shell uses this API, so it won't build without the patch and the nightly stops with build-broke instead of dropping it.
 
 diff --git a/Libraries/LibWebView/Application.h b/Libraries/LibWebView/Application.h
 index 2d5740e..010e7c5 100644

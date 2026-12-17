@@ -3,7 +3,10 @@
 Ravel pins upstream Ladybird and never forks it. Ladybird doesn't take pull requests from
 non-maintainers (its `CONTRIBUTING.md`), so when an engine bug hurts Ravel users before upstream
 fixes it, the fix can live here **for a while**, as a small patch applied on top of the pinned
-source. Each patch drops away by itself once upstream fixes the bug.
+source. A patch that only fixes a bug drops away by itself once upstream fixes it. A patch that adds
+an API Ravel uses (like `0001-download-request-hook.patch`) doesn't: without it Ravel doesn't build,
+so the nightly stops with `build-broke`, and someone moves Ravel to upstream's way and deletes the
+patch by hand.
 
 Today the queue holds one patch, `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel
 before it writes a download a page started, naming the view, so a flood of files can be held behind
