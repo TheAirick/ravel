@@ -536,6 +536,8 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
             && notice.startsWith(QStringLiteral("4 files from this page couldn't be saved"))
             && notice.endsWith(QStringLiteral("Start them again from the page.")),
         QStringLiteral("saved=%1 notice=\"%2\"").arg(saved(QStringLiteral("g"))).arg(notice));
+    if (noticeShown)
+        shoot(QStringLiteral("download-notice"));
     if (auto* nb = findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeBar")))
         QMetaObject::invokeMethod(nb, "allowClicked");
     Harness::pumpUntil([&]() { return !findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeBar")); }, 3000);
