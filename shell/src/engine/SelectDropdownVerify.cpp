@@ -22,6 +22,7 @@
 #include <QStringList>
 #include <QThread>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <iostream>
@@ -53,6 +54,7 @@ select,input{font:14px sans-serif}
 #blank{position:absolute;left:420px;top:240px;width:160px;height:60px;background:#e2e8f0}
 #deep{left:200px;top:1500px;width:200px}
 #edge{position:fixed;right:6px;bottom:6px;width:200px}
+#offleft{left:-350px;top:420px;width:480px}
 </style></head><body>
 <h1>Dropdown menus</h1>
 <select id="plain" class="s"><option value="apple">Apple</option><option value="banana">Banana</option>
@@ -72,6 +74,8 @@ select,input{font:14px sans-serif}
 <select id="deep" class="s"><option value="one">One</option><option value="two">Two</option><option value="three">Three</option></select>
 <select id="edge"><option value="north">North</option><option value="south">South</option><option value="east">East</option>
 <option value="west">West</option></select>
+<select id="offleft" class="s"><option value="wide">A wide select that hangs off the left edge</option>
+<option value="second">Second</option></select>
 <script>
 window.__log=[];
 var L=document.getElementById('long');
@@ -187,14 +191,31 @@ private:
             view = m_tabs->webViewForTab(tabId);
             return view && view->hasLivePageView();
         }, 15000);
+        return loadFixtureInto(view) ? view : nullptr;
+    }
+
+    bool loadFixtureInto(RavelWebViewItem* view)
+    {
         if (!view)
-            return nullptr;
+            return false;
         view->loadHtml(QString::fromUtf8(kSelectPage));
-        bool const ready = Harness::pumpUntil([&]() {
+        return Harness::pumpUntil([&]() {
             return !view->isLoading() && view->hasFrame()
                 && Harness::evalJs(view, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("select-page");
         }, 20000);
-        return ready ? view : nullptr;
+    }
+
+    // Waits for a view's place in the window to stop moving (panes and windows animate in).
+    void waitViewSettled(RavelWebViewItem* view)
+    {
+        QRectF last;
+        int stableFor = 0;
+        Harness::pumpUntil([&] {
+            QRectF const now = view->mapRectToScene(QRectF(0, 0, view->width(), view->height()));
+            stableFor = (now == last) ? stableFor + 1 : 0;
+            last = now;
+            return stableFor >= 10;
+        }, 5000);
     }
 
     // Ravel evaluates one expression and hands back string results only, so statements go in a
@@ -307,6 +328,23 @@ private:
         return waitOpen(view);
     }
 
+    // #offleft hangs 350 CSS px off the view's left edge: click the part of it that shows. *where is
+    // its rect in the window once scrolled into view, for placementProblem().
+    bool openOffLeft(QRectF* where, RavelWebViewItem* view = nullptr)
+    {
+        RavelWebViewItem* v = view ? view : m_view;
+        run(QStringLiteral("var e=document.getElementById('offleft'); var r=e.getBoundingClientRect();"
+                           "if (r.top < 0 || r.bottom > window.innerHeight) e.scrollIntoView({block:'nearest'})"), v);
+        Harness::pumpMs(80);
+        QRectF const r = sceneRect(QStringLiteral("offleft"), false, v);
+        QRectF const vr = viewRect(v);
+        *where = r;
+        if (r.height() < 2 || r.right() < vr.left() + 30)
+            return false;
+        click(QPointF(std::max(r.left(), vr.left()) + 20.0, r.center().y()));
+        return waitOpen(v);
+    }
+
     bool clickRow(int index)
     {
         QMetaObject::invokeMethod(m_popup, "setHighlight", Q_ARG(QVariant, index));
@@ -319,34 +357,44 @@ private:
         return true;
     }
 
+    // The web view's rect in the window: the list must stay inside it.
+    QRectF viewRect(RavelWebViewItem* view = nullptr) const
+    {
+        RavelWebViewItem* v = view ? view : m_view;
+        QRectF const r = v->mapRectToScene(QRectF(0, 0, v->width(), v->height()));
+        return r.intersected(QRectF(0, 0, m_window->width(), m_window->height()));
+    }
+
     // The popup hangs from the select (below it, or above it when there's no room below), as wide
-    // as it at least, inside the window, and its anchor is where the page draws the select.
-    QString placementProblem(QRectF const& expected)
+    // as it at least, inside the select's web view (so never over the sidebar, Peek's bar or the
+    // other Split View pane), and its anchor is where the page draws the select.
+    QString placementProblem(QRectF const& expected, RavelWebViewItem* view = nullptr)
     {
         QRectF const a = m_popup->property("anchorRect").toRectF();
         QRectF const p = popupRect();
         bool const above = m_popup->property("placedAbove").toBool();
-        double const w = m_window->width();
-        double const hgt = m_window->height();
+        QRectF const vr = viewRect(view);
         QStringList problems;
         if (!near(a.x(), expected.x(), 1.5) || !near(a.y(), expected.y(), 1.5) || !near(a.width(), expected.width(), 1.5)
             || !near(a.height(), expected.height(), 1.5))
             problems << QStringLiteral("anchor %1 != select %2").arg(fmtRect(a), fmtRect(expected));
-        if (p.left() < -0.5 || p.top() < -0.5 || p.right() > w + 0.5 || p.bottom() > hgt + 0.5)
-            problems << QStringLiteral("popup %1 outside window %2x%3").arg(fmtRect(p)).arg(w).arg(hgt);
+        if (p.left() < vr.left() - 0.5 || p.top() < vr.top() - 0.5 || p.right() > vr.right() + 0.5 || p.bottom() > vr.bottom() + 0.5)
+            problems << QStringLiteral("popup %1 outside its view %2").arg(fmtRect(p), fmtRect(vr));
         if (above) {
             if (p.bottom() > expected.top() + 1.5 || expected.top() - p.bottom() > 6)
                 problems << QStringLiteral("above: popup bottom %1, select top %2").arg(p.bottom()).arg(expected.top());
         } else if (p.top() < expected.bottom() - 1.5 || p.top() - expected.bottom() > 6) {
             problems << QStringLiteral("below: popup top %1, select bottom %2").arg(p.top()).arg(expected.bottom());
         }
-        double const wantX = std::max(6.0, std::min(expected.x(), w - p.width() - 6.0));
+        double const wantX = std::max(vr.left() + 6.0, std::min(expected.x(), vr.right() - p.width() - 6.0));
         if (!near(p.x(), wantX, 1.5))
             problems << QStringLiteral("x %1, want %2").arg(p.x()).arg(wantX);
-        if (p.width() + 1.0 < std::min(expected.width(), w - 12.0))
+        if (p.width() + 1.0 < std::min({ expected.width(), vr.width() - 12.0, 480.0 }))
             problems << QStringLiteral("narrower (%1) than the select (%2)").arg(p.width()).arg(expected.width());
         return problems.join(QStringLiteral("; "));
     }
+
+    void runReviewSteps(int tab);
 
     void shoot(QString const& name)
     {
@@ -751,17 +799,10 @@ void SelectVerify::run(QList<QQmlError> const& qmlWarnings)
         QString problem = QStringLiteral("no split pane");
         if (paneView) {
             // The panes animate to their split widths; the list closes if its view resizes.
-            QRectF last;
-            int stableFor = 0;
-            Harness::pumpUntil([&] {
-                QRectF const now = paneView->mapRectToScene(QRectF(0, 0, paneView->width(), paneView->height()));
-                stableFor = (now == last) ? stableFor + 1 : 0;
-                last = now;
-                return stableFor >= 10;
-            }, 5000);
+            waitViewSettled(paneView);
             QRectF const expected = sceneRect(QStringLiteral("plain"), false, paneView);
             opened = openByClick(QStringLiteral("plain"), false, paneView);
-            problem = opened ? placementProblem(expected) : QStringLiteral("did not open");
+            problem = opened ? placementProblem(expected, paneView) : QStringLiteral("did not open");
             if (opened)
                 shoot(QStringLiteral("split-view"));
             if (opened) {
@@ -771,8 +812,21 @@ void SelectVerify::run(QList<QQmlError> const& qmlWarnings)
         }
         bool const closed = opened && waitClosed(paneView);
         QString const v = paneView ? value(QStringLiteral("plain"), paneView) : QString();
-        h.step(QStringLiteral("18.split-view-pane"), opened && problem.isEmpty() && closed && v == QStringLiteral("banana"),
-            QStringLiteral("splitTab=%1 %2 closed=%3 value=%4").arg(splitTab).arg(problem).arg(closed).arg(v));
+        // A select hanging off the pane's left edge: its list stays inside the pane.
+        bool offOpened = false;
+        QString offProblem = QStringLiteral("no split pane");
+        if (paneView) {
+            QRectF expected;
+            offOpened = openOffLeft(&expected, paneView);
+            offProblem = offOpened ? placementProblem(expected, paneView) : QStringLiteral("did not open");
+            if (offOpened)
+                key(Qt::Key_Escape);
+            waitClosed(paneView);
+        }
+        h.step(QStringLiteral("18.split-view-pane"),
+            opened && problem.isEmpty() && closed && v == QStringLiteral("banana") && offOpened && offProblem.isEmpty(),
+            QStringLiteral("splitTab=%1 %2 closed=%3 value=%4 offLeft: %5 pane=%6").arg(splitTab).arg(problem).arg(closed).arg(v, offProblem,
+                paneView ? fmtRect(viewRect(paneView)) : QString()));
         if (splitTab >= 0) {
             m_tabs->unsplitTab(splitTab);
             m_tabs->closeTab(splitTab);
@@ -781,9 +835,265 @@ void SelectVerify::run(QList<QQmlError> const& qmlWarnings)
         Harness::pumpMs(300);
     }
 
+    runReviewSteps(tab);
+
     h.step(QStringLiteral("19.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
     for (auto const& w : qmlWarnings)
         std::cerr << "  QML warning: " << w.toString().toStdString() << "\n";
+}
+
+// The review's cases (RAV-64): select to select, the list kept inside its view, huge lists, a
+// select changed or removed while open, Peek, closing the tab and leaving the page while open.
+void SelectVerify::runReviewSteps(int tab)
+{
+    m_tabs->activateTab(tab);
+    Harness::pumpUntil([&] { return m_view->isVisible(); }, 3000);
+    run(QStringLiteral("window.scrollTo(0,0)"));
+    Harness::pumpMs(300);
+    auto popupInt = [&](char const* name) { return m_popup->property(name).toInt(); };
+
+    // ---- 21. A click straight from one open select onto another opens the second ----
+    // Ladybird opens a select on mousedown, so the second request arrives while the first list is
+    // still fading out.
+    {
+        clearLog();
+        int const exitsBefore = popupInt("openedDuringExit");
+        bool const opened = openByClick(QStringLiteral("plain"));
+        QString const before = value(QStringLiteral("plain"));
+        if (opened)
+            click(sceneRect(QStringLiteral("styled")).center());
+        bool const second = opened && Harness::pumpUntil([&] {
+            return m_view->selectDropdownOpen() && popupVisible() && m_popup->property("opened").toBool()
+                && rowIndex(QStringLiteral("Employee only")) >= 0;
+        }, 5000);
+        Harness::pumpMs(400);
+        bool const stays = second && m_view->selectDropdownOpen() && popupVisible();
+        QString const v = value(QStringLiteral("plain"));
+        QString const l = log();
+        if (stays)
+            key(Qt::Key_Escape);
+        bool const closed = waitClosed();
+        h.step(QStringLiteral("21.click-from-one-select-onto-another"),
+            opened && second && stays && closed && v == before && l.isEmpty(),
+            QStringLiteral("opened=%1 secondOpens=%2 staysOpen=%3 closed=%4 plain=%5 log=%6 duringFade=%7")
+                .arg(opened).arg(second).arg(stays).arg(closed).arg(v, l).arg(popupInt("openedDuringExit") - exitsBefore));
+    }
+
+    // ---- 21b. The same with a click on a select while the last list is still fading out ----
+    {
+        clearLog();
+        auto* config = RavelConfig::instance();
+        QString const motionBefore = config->motionMode();
+        if (config->effectiveMotionMode() != QStringLiteral("full")) {
+            config->setMotionMode(QStringLiteral("full"));
+            Harness::pumpMs(100);
+        }
+        m_popup->setProperty("exitDurationOverride", 1500);
+        int const exitsBefore = popupInt("openedDuringExit");
+        QString const before = value(QStringLiteral("plain"));
+        bool const opened = openByClick(QStringLiteral("plain"));
+        if (opened)
+            click(sceneRect(QStringLiteral("blank")).center());
+        Harness::pumpMs(60);
+        bool const fading = opened && popupVisible() && !m_popup->property("opened").toBool() && !m_view->selectDropdownOpen();
+        if (fading)
+            click(sceneRect(QStringLiteral("styled")).center());
+        bool const second = fading && Harness::pumpUntil([&] {
+            return m_view->selectDropdownOpen() && popupVisible() && m_popup->property("opened").toBool()
+                && rowIndex(QStringLiteral("Employee only")) >= 0;
+        }, 5000);
+        int const duringFade = popupInt("openedDuringExit") - exitsBefore;
+        m_popup->setProperty("exitDurationOverride", -1);
+        Harness::pumpMs(1600); // past where the old fade would have ended
+        bool const stays = second && m_view->selectDropdownOpen() && popupVisible();
+        QString const l = log();
+        if (stays)
+            key(Qt::Key_Escape);
+        bool const closed = waitClosed();
+        if (config->motionMode() != motionBefore)
+            config->setMotionMode(motionBefore);
+        h.step(QStringLiteral("21b.click-on-a-select-while-the-last-list-fades"),
+            fading && second && duringFade == 1 && stays && closed && l.isEmpty() && value(QStringLiteral("plain")) == before,
+            QStringLiteral("fading=%1 secondOpens=%2 duringFade=%3 staysOpen=%4 closed=%5 log=%6 plain=%7")
+                .arg(fading).arg(second).arg(duringFade).arg(stays).arg(closed).arg(l, value(QStringLiteral("plain"))));
+    }
+
+    // ---- 22. A select hanging off the view's left edge: its list stays over the page ----
+    {
+        QRectF expected;
+        bool const opened = openOffLeft(&expected);
+        QString const problem = opened ? placementProblem(expected) : QStringLiteral("did not open");
+        if (opened)
+            shoot(QStringLiteral("off-left"));
+        if (opened)
+            key(Qt::Key_Escape);
+        bool const closed = opened && waitClosed();
+        h.step(QStringLiteral("22.list-stays-inside-its-view"), opened && problem.isEmpty() && closed,
+            QStringLiteral("%1 closed=%2 popup=%3 view=%4 select=%5").arg(problem).arg(closed).arg(fmtRect(popupRect()), fmtRect(viewRect()), fmtRect(expected)));
+    }
+
+    // ---- 23. 10,000 options and a 1 MB label: capped text, quick to open and to refresh ----
+    {
+        clearLog();
+        run(QStringLiteral(
+            "var s=document.createElement('select'); s.id='huge'; s.className='s';"
+            "s.style.cssText='left:640px;top:420px;width:200px';"
+            "for (var i=0;i<10000;i++){ var o=document.createElement('option'); o.value='h'+i;"
+            " o.textContent = i==3 ? 'W'.repeat(1048576) : (i==2 ? 'Two\\u2028lines' : 'Huge '+i); s.appendChild(o); }"
+            "['input','change'].forEach(function(t){ s.addEventListener(t,function(){ window.__log.push(t+':huge='+s.value) }) });"
+            "document.body.appendChild(s)"));
+        Harness::pumpMs(300);
+        QElapsedTimer clickToOpen;
+        clickToOpen.start();
+        bool const opened = openByClick(QStringLiteral("huge"));
+        qint64 const openedAfter = clickToOpen.elapsed();
+        int const openMs = popupInt("lastOpenMs");
+        int const count = popupInt("rowCount");
+        QVariantList const r = opened ? rows() : QVariantList();
+        QString const twoLines = r.value(2).toMap().value(QStringLiteral("label")).toString();
+        QString const wide = r.value(3).toMap().value(QStringLiteral("label")).toString();
+        bool const capped = wide.size() == 513 && wide.endsWith(QChar(0x2026)) && wide.startsWith(QStringLiteral("WWWW"));
+        double const width = popupRect().width();
+
+        // ---- 24. The page adds an option while the list is open: rows refresh, highlight stays ----
+        QString const requestBefore = m_view->selectDropdownRequestId();
+        if (opened) {
+            key(Qt::Key_Down);
+            key(Qt::Key_Down);
+        }
+        int const highlightBefore = highlighted();
+        run(QStringLiteral("var s=document.getElementById('huge'); var o=document.createElement('option'); o.value='extra'; o.textContent='Extra'; s.appendChild(o)"));
+        bool const refreshed = opened && Harness::pumpUntil([&] { return popupInt("rowCount") == 10001; }, 5000);
+        int const refreshMs = popupInt("lastOpenMs");
+        bool const sameRequest = m_view->selectDropdownRequestId() == requestBefore && popupVisible();
+        int const highlightAfter = highlighted();
+        if (opened) {
+            key(Qt::Key_End);
+            key(Qt::Key_Return);
+        }
+        bool const closed = opened && waitClosed();
+        QString const v = value(QStringLiteral("huge"));
+        h.step(QStringLiteral("23.huge-list-and-long-labels-capped"),
+            opened && count == 10000 && twoLines == QStringLiteral("Two lines") && capped && width <= 480.5 && closed && v == QStringLiteral("extra"),
+            QStringLiteral("opened=%1 rows=%2 row2=%3 row3Length=%4 capped=%5 width=%6 closed=%7 value=%8 clickToOpenMs=%9")
+                .arg(opened).arg(count).arg(twoLines).arg(wide.size()).arg(capped).arg(width).arg(closed).arg(v).arg(openedAfter));
+        h.step(QStringLiteral("23b.huge-list-opens-within-150ms"), opened && openMs <= 150,
+            QStringLiteral("shellOpenMs=%1 clickToOpenMs=%2").arg(openMs).arg(openedAfter));
+        h.step(QStringLiteral("24.options-change-while-open-keep-the-highlight"),
+            refreshed && sameRequest && highlightBefore == 2 && highlightAfter == 2,
+            QStringLiteral("refreshed=%1 sameRequest=%2 highlight %3 -> %4").arg(refreshed).arg(sameRequest).arg(highlightBefore).arg(highlightAfter));
+        h.step(QStringLiteral("24b.huge-list-refresh-within-150ms"), refreshed && refreshMs <= 150,
+            QStringLiteral("shellRefreshMs=%1").arg(refreshMs));
+        run(QStringLiteral("document.getElementById('huge').remove()"));
+        Harness::pumpMs(200);
+    }
+
+    // ---- 25. The page removes the select while its list is open ----
+    {
+        run(QStringLiteral("var s=document.createElement('select'); s.id='temp'; s.className='s'; s.style.cssText='left:640px;top:470px;width:160px';"
+                           "s.innerHTML='<option>One</option><option>Two</option>'; document.body.appendChild(s)"));
+        Harness::pumpMs(200);
+        bool const opened = openByClick(QStringLiteral("temp"));
+        if (opened)
+            run(QStringLiteral("document.getElementById('temp').remove()"));
+        bool const closed = opened && waitClosed();
+        bool const next = openByClick(QStringLiteral("plain"));
+        if (next)
+            key(Qt::Key_Escape);
+        waitClosed();
+        h.step(QStringLiteral("25.select-removed-while-open"), opened && closed && next,
+            QStringLiteral("opened=%1 closed=%2 nextSelectOpens=%3").arg(opened).arg(closed).arg(next));
+    }
+
+    // ---- 26. Peek: the list opens at the select, stays inside Peek's page, keyboard works ----
+    {
+        auto* peekWin = m_root->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+        auto* peekPopup = m_root->findChild<QObject*>(QStringLiteral("peekSelectPopup"));
+        RavelWebViewItem* peekView = nullptr;
+        if (peekWin && peekPopup) {
+            QMetaObject::invokeMethod(peekWin, "openPeek", Q_ARG(QVariant, QVariant(QStringLiteral("about:blank"))), Q_ARG(QVariant, QVariant(false)));
+            Harness::pumpUntil([&] {
+                peekView = peekWin->findChild<RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                return peekWin->isVisible() && peekView && peekView->hasLivePageView();
+            }, 15000);
+        }
+        bool const loaded = peekView && loadFixtureInto(peekView);
+        bool opened = false, chose = false, offOpened = false, vimBlocked = false;
+        QString problem = QStringLiteral("no Peek window"), offProblem;
+        QString v;
+        if (loaded) {
+            auto* const window = m_window;
+            auto* const popup = m_popup;
+            auto* const view = m_view;
+            m_window = peekWin;
+            m_popup = peekPopup;
+            m_view = peekView;
+            m_window->requestActivate();
+            waitViewSettled(peekView);
+            Harness::pumpMs(200);
+            QRectF const expected = sceneRect(QStringLiteral("plain"));
+            opened = openByClick(QStringLiteral("plain"));
+            problem = opened ? placementProblem(expected) : QStringLiteral("did not open");
+            vimBlocked = opened && peekView->vimInputBlocked();
+            if (opened) {
+                shoot(QStringLiteral("peek"));
+                key(Qt::Key_Down);
+                key(Qt::Key_Return);
+            }
+            chose = opened && waitClosed();
+            v = value(QStringLiteral("plain"));
+            QRectF offExpected;
+            offOpened = openOffLeft(&offExpected);
+            offProblem = offOpened ? placementProblem(offExpected) : QStringLiteral("did not open");
+            if (offOpened)
+                key(Qt::Key_Escape);
+            waitClosed();
+            m_window = window;
+            m_popup = popup;
+            m_view = view;
+        }
+        if (peekWin) {
+            QMetaObject::invokeMethod(m_root, "dismissPeekWindow");
+            Harness::pumpUntil([&] { return !peekWin->isVisible(); }, 3000);
+        }
+        m_window->requestActivate();
+        Harness::pumpMs(300);
+        h.step(QStringLiteral("26.peek-window"),
+            loaded && opened && problem.isEmpty() && vimBlocked && chose && v == QStringLiteral("banana") && offOpened && offProblem.isEmpty(),
+            QStringLiteral("loaded=%1 %2 vimBlocked=%3 chose=%4 value=%5 offLeft: %6").arg(loaded).arg(problem).arg(vimBlocked).arg(chose).arg(v, offProblem));
+    }
+
+    // ---- 27. Closing a tab whose list is open ----
+    {
+        int const other = m_tabs->createTab(QString(), true, -1, true);
+        RavelWebViewItem* otherView = loadFixture(other);
+        bool const opened = otherView && openByClick(QStringLiteral("plain"), false, otherView);
+        if (otherView)
+            m_tabs->closeTab(other);
+        bool const closed = opened && Harness::pumpUntil([&] { return !popupVisible(); }, 3000);
+        m_tabs->activateTab(tab);
+        Harness::pumpUntil([&] { return m_view->isVisible(); }, 3000);
+        Harness::pumpMs(400);
+        bool const next = openByClick(QStringLiteral("plain"));
+        if (next)
+            key(Qt::Key_Escape);
+        waitClosed();
+        h.step(QStringLiteral("27.tab-closed-while-open"), opened && closed && next,
+            QStringLiteral("opened=%1 listClosed=%2 selectsStillOpen=%3").arg(opened).arg(closed).arg(next));
+    }
+
+    // ---- 28. Leaving the page while its list is open closes it ----
+    {
+        bool const opened = openByClick(QStringLiteral("plain"));
+        if (opened)
+            m_view->loadHtml(QStringLiteral("<!DOCTYPE html><title>Next page</title><p>next</p>"));
+        bool const closed = opened && waitClosed();
+        bool const arrived = Harness::pumpUntil([&] {
+            return !m_view->isLoading() && Harness::evalJs(m_view, QStringLiteral("document.title"), 800) == QStringLiteral("Next page");
+        }, 10000);
+        h.step(QStringLiteral("28.leaving-the-page-closes-the-list"), opened && closed && arrived && !popupVisible(),
+            QStringLiteral("opened=%1 closed=%2 newPage=%3").arg(opened).arg(closed).arg(arrived));
+    }
 }
 
 // Runs this gate again in a child shell at QT_SCALE_FACTOR=1.33, passing its lines on. Answers the
@@ -873,7 +1183,8 @@ void runSelectDropdownVerify(QQmlApplicationEngine& engine, QList<QQmlError> con
     std::cout << "ravel-shell: verify-select OK (opens at the select at scale "
               << (isChild ? "1.33" : "1.0 and 1.33")
               << ", mouse and keyboard choice fire input and change, Escape and outside click change nothing, "
-                 "groups, long list, edges, iframe, zoom, input list, tab switch, Split View)\n"
+                 "groups, long list, edges, iframe, zoom, input list, tab switch, Split View, select to select, "
+                 "inside its view, 10,000 options, Peek)\n"
               << std::flush;
     QCoreApplication::exit(0);
 }
