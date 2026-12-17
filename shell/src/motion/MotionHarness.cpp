@@ -4604,9 +4604,12 @@ int verifyMotion(QQuickWindow* window)
     checkReuseSpaceSwitch(ctx);
 
     // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space. The press
-    // springs run on their real ScaleAnimators here.
+    // springs run on their real ScaleAnimators here. The list scenarios (batch 2 and Erik's
+    // additions) run only in the 200-tab Space: their rows are the same fixture in both, with 200
+    // more rows in the list there, so it is the heavier case, and playing each one six times in real
+    // time for both fixtures took the gate past the 600 s a cloud-test step gets.
     setTrace(ctx, false);
-    auto budgets = [&](QString const& fixture) {
+    auto budgets = [&](QString const& fixture, bool listScenarios) {
         for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
             ctx.config->setMotionBounce(level);
             pump();
@@ -4619,6 +4622,8 @@ int verifyMotion(QQuickWindow* window)
             }
             // Batch 2: list motion is the same at every level; tab-new's press spring isn't.
             for (QString const& name : kListScenarios) {
+                if (!listScenarios)
+                    break;
                 if (level != QStringLiteral("subtle") && name != QStringLiteral("tab-new"))
                     continue;
                 runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1, bounce=%2]").arg(fixture, level));
@@ -4627,7 +4632,7 @@ int verifyMotion(QQuickWindow* window)
         ctx.config->setMotionBounce(QStringLiteral("subtle"));
         pump();
     };
-    budgets(QStringLiteral("default session"));
+    budgets(QStringLiteral("default session"), false);
 
     QVector<ImportPlanItem> items;
     items.reserve(kFixtureTabs);
@@ -4643,7 +4648,7 @@ int verifyMotion(QQuickWindow* window)
         pump();
     ctx.report(QStringLiteral("fixture %1-tab Space").arg(kFixtureTabs), applied.addedTabs == kFixtureTabs,
         QStringLiteral("%1 unloaded tabs added, %2 tabs in the window").arg(applied.addedTabs).arg(ctx.tabs->rowCount()));
-    budgets(QStringLiteral("%1 tabs").arg(kFixtureTabs));
+    budgets(QStringLiteral("%1 tabs").arg(kFixtureTabs), true);
 
     if (ctx.failures == 0)
         std::cout << "verify-motion: all checks passed\n";

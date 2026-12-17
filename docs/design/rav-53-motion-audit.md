@@ -1040,8 +1040,9 @@ reviewed by someone else.
   with five tabs, a "travelling" tab, six rows): curve checks at all three Bounce levels, each also
   held to a curve it must reject (the old 140 ms easeInOut, a fold without its delay, a cascade
   without its stagger, emil instead of snappy for travel), the travel lift peak, the drop's place,
-  the reveal rules, Reduced and Off, the reuse check, and the budget (default session and 200
-  tabs). Two harness changes: list scenarios read their watches after the frame is rendered
+  the reveal rules, Reduced and Off, the reuse check, and the budget (the list scenarios on the
+  200-tab Space, the heavier of the two fixtures, so the gate fits a cloud-test step's 600 s; the
+  batch 1 scenarios on both). Two harness changes: list scenarios read their watches after the frame is rendered
   (ListView transitions start in that frame's layout), and their curves may start up to 3 frames
   late (`startSlackMs`: the transition starts in the layout after the model change and ticks from
   the frame after).
