@@ -1300,8 +1300,23 @@ Item {
             objectName: "sidebarTray"
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
+            // RAV-62 §4.1: while the front card is from another Space the tray sits
+            // Theme.mediaFunnelLift higher so the funnel's neck has room. The neck draws past the
+            // tray's bottom into the strip, under the dots (the strip has no fill of its own).
+            Layout.bottomMargin: mediaLiftAmount
+            property real mediaLiftAmount: mediaLifted ? Theme.mediaFunnelLift : 0
+            Behavior on mediaLiftAmount {
+                enabled: Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.rowGrow
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.snappyCurve
+                }
+            }
             tabManager: sidebar.tabManager
             mediaController: sidebar.mediaController
+            spaceSwitcher: bottomStrip.spaceSwitcherItem
+            funnelLayoutKey: y + height + bottomStrip.y + bottomStrip.height + sidebar.width
         }
 
         // Minimal Bottom Strip: centered SpaceSwitcher dots with hover-reveal Downloads & New Workspace (§2.10, §4.3 & RAV-36)
@@ -1313,6 +1328,9 @@ Item {
             dragActive: dragState.active
             organizerOpen: sidebar.organizerOpen
             onToggleOrganizerRequested: sidebar.toggleOrganizerRequested()
+            mediaPlayingWorkspaceIds: sidebar.mediaController ? sidebar.mediaController.playingWorkspaceIds : []
+            mediaLitWorkspaceId: sidebarTray.mediaPointedWorkspaceId
+            funnelWorkspaceId: sidebarTray.funnelWorkspaceId
         }
     }
 

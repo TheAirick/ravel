@@ -282,6 +282,9 @@ foreach(_comp
     LoadingLine.qml
     MicroFolderGlyph.qml
     MicroSplitGlyph.qml
+    MediaFunnelShape.qml
+    MediaSpaceChip.qml
+    MediaStackCard.qml
     MiniMediaPlayer.qml
     NewTabRow.qml
     OnboardingWizard.qml
@@ -633,6 +636,9 @@ qt_add_qml_module(ravel-shell
         qml/components/LoadingLine.qml
         qml/components/MicroFolderGlyph.qml
         qml/components/MicroSplitGlyph.qml
+        qml/components/MediaFunnelShape.qml
+        qml/components/MediaSpaceChip.qml
+        qml/components/MediaStackCard.qml
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
         qml/components/OnboardingWizard.qml
