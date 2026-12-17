@@ -528,7 +528,9 @@ private:
     void executeMediaCommandOnTab(int tabId, QString const& jsBody);
     void togglePlayPauseOnTab(int tabId, bool fromPlayer);
     void playOnTab(int tabId);
-    void pauseOnTab(int tabId, bool fromPlayer);
+    // noHold: the pause isn't a seek or a track change (a Space switch under "Playing media:
+    // Pauses"), so the item is paused at once, with no 300 ms hold.
+    void pauseOnTab(int tabId, bool fromPlayer, bool noHold = false);
     void seekByOnTab(int tabId, double deltaSec);
     void seekToOnTab(int tabId, double positionSec);
     void setMutedOnTab(int tabId, bool muted);
@@ -541,6 +543,7 @@ private:
     bool isListedItem(TabMediaState const& st) const;
     bool holdActive(TabMediaState const& st, qint64 now) const;
     bool playingHeld(TabMediaState const& st, qint64 now) const;
+    void notePlayStart(TabMediaState& st, bool wasPlaying);
     bool shownInCurrentSpace(TabMediaState const& st, qint64 now, bool ignoreHideAndDismiss) const;
     QVector<int> computeVisibleOrder(qint64 now) const;
     int computeFallbackPrimary() const;

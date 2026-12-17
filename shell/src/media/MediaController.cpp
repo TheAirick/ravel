@@ -1036,10 +1036,11 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
         auto& st = m_tabStates[tabId];
         st.tabId = tabId;
         bool const edge = !st.isAudible;
+        bool const wasPlaying = st.isPlaying || st.isAudible || st.wakePending;
         st.isAudible = true;
         st.isPlaying = true;
         st.isMuted = muted;
-        st.lastActiveStamp = ++m_monotonicStamp;
+        notePlayStart(st, wasPlaying);
         keepPolling(st);
         if (edge)
             markPlayStarted(st);
@@ -1116,9 +1117,10 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
             auto& st = m_tabStates[tab->id];
             st.tabId = tab->id;
             if (!st.isAudible) {
+                bool const wasPlaying = st.isPlaying || st.wakePending;
                 st.isAudible = true;
                 st.isPlaying = true;
-                st.lastActiveStamp = ++m_monotonicStamp;
+                notePlayStart(st, wasPlaying);
                 keepPolling(st);
                 markPlayStarted(st);
                 if (!st.injectedForTesting) {
@@ -1577,6 +1579,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     }
 
     bool const wasPlaying = it->isPlaying;
+    bool const wasPlayingAny = it->isPlaying || it->isAudible || it->wakePending;
     it->hasMediaElement = true;
     it->suppressedAdOnly = false;
     it->isPlaying = obj.value(QStringLiteral("isPlaying")).toBool(false);
@@ -1649,7 +1652,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     if (it->isPlaying)
         keepPolling(*it);
     if (it->isPlaying && !wasPlaying) {
-        it->lastActiveStamp = ++m_monotonicStamp;
+        notePlayStart(*it, wasPlayingAny);
         markPlayStarted(*it);
     } else if (it->lastActiveStamp == 0) {
         it->lastActiveStamp = ++m_monotonicStamp;
@@ -1909,6 +1912,16 @@ bool MediaController::playingHeld(TabMediaState const& st, qint64 now) const
     return playing || holdActive(st, now);
 }
 
+void MediaController::notePlayStart(TabMediaState& st, bool wasPlaying)
+{
+    // The newest start goes in front (§5.4). Playing again within the pause hold (a seek or a track
+    // change) is the same play, so the item keeps its place and nothing reorders.
+    if (!wasPlaying && !holdActive(st, nowMs()))
+        st.lastActiveStamp = ++m_monotonicStamp;
+    else if (st.lastActiveStamp == 0)
+        st.lastActiveStamp = ++m_monotonicStamp;
+}
+
 void MediaController::trackPlayEdges(qint64 now)
 {
     bool playingSetChanged = false;
@@ -1992,8 +2005,9 @@ QVector<int> MediaController::computeVisibleOrder(qint64 now) const
             continue;
         auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
         bool const here = !tab || tab->isEssential || tab->workspaceId == current;
-        // The real play state (not the pause hold): pausing hands the front to what still plays.
-        bool const playing = st.isPlaying || st.isAudible || st.wakePending;
+        // The held play state: a pause shorter than the hold (a seek or a track change) never moves
+        // a card; a real pause hands the front to what still plays once the hold ends.
+        bool const playing = playingHeld(st, now);
         bool const pausedHere = !st.pausedHereSpaceId.isEmpty() && st.pausedHereSpaceId == current;
         // §5.4: brought forward, playing here, playing elsewhere (newest first), paused here,
         // paused or asleep (most recently played first).
@@ -2070,7 +2084,6 @@ int MediaController::computeMprisTabId(qint64 now, int frontTabId) const
     // §8.2: the most relevant audible item across all Spaces of this window, then the most recent
     // paused one. Never private media (Sandboxed or Automation Space, private session, assistant
     // tab): its title, artist, artwork and address never reach D-Bus.
-    Q_UNUSED(now);
     int best = -1;
     int bestRank = 99;
     qint64 bestKey = -2;
@@ -2079,9 +2092,11 @@ int MediaController::computeMprisTabId(qint64 now, int frontTabId) const
         TabMediaState const& st = it.value();
         if (!isListedItem(st) || isPrivateMediaTab(st.tabId))
             continue;
-        bool const playing = st.isPlaying || st.isAudible || st.wakePending;
-        if (st.dismissed && !playing)
+        bool const reallyPlaying = st.isPlaying || st.isAudible || st.wakePending;
+        if (st.dismissed && !reallyPlaying)
             continue;
+        // Held like the front card, so a seek or a track change never flips the pick.
+        bool const playing = playingHeld(st, now);
         // Playing: the front card first, then the newest start. Paused: the most recently played,
         // so a second press of the play key resumes what the first one paused.
         bool const front = st.tabId == frontTabId;
@@ -2199,8 +2214,9 @@ void MediaController::handleWorkspaceSwitched()
             if (it->isPlaying || it->isAudible || it->wakePending)
                 toPause.append(it.key());
         }
+        // This pause is the switch's own, not a seek: no hold, so it never shows here for 300 ms.
         for (int id : toPause)
-            pauseOnTab(id, false);
+            pauseOnTab(id, false, /*noHold=*/true);
     }
     recomputePrimaryMedia();
 }
@@ -2472,7 +2488,7 @@ void MediaController::playOnTab(int tabId)
     updatePollTimer();
 }
 
-void MediaController::pauseOnTab(int tabId, bool fromPlayer)
+void MediaController::pauseOnTab(int tabId, bool fromPlayer, bool noHold)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
@@ -2490,6 +2506,11 @@ void MediaController::pauseOnTab(int tabId, bool fromPlayer)
     st.wokenForPlayback = false;
     st.needsTap = false;
     st.needsTapRefused = false;
+    if (noHold) {
+        // trackPlayEdges sees no pause edge, so the item is paused at once (no 300 ms hold).
+        st.lastSeenPlaying = false;
+        st.pausedAtMs = -1;
+    }
     keepPolling(st);
     // A frozen or unloaded tab isn't playing; only a live page needs the command. The flag stops
     // a smart-resume restore that is still waiting for its video from playing after this pause.
@@ -3480,6 +3501,7 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
     auto& st = m_tabStates[tabId];
     st.tabId = tabId;
     st.injectedForTesting = true;
+    bool const wasPlaying = st.isPlaying || st.isAudible || st.wakePending;
     st.hasMediaElement = state.value(QStringLiteral("hasMediaElement"), true).toBool();
     st.isPlaying = state.value(QStringLiteral("isPlaying"), true).toBool();
     st.isAudible = state.value(QStringLiteral("isAudible"), st.isPlaying).toBool();
@@ -3517,7 +3539,14 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
     st.mediaTitle = state.value(QStringLiteral("title")).toString();
     st.mediaArtist = state.value(QStringLiteral("artist")).toString();
     st.mediaArtworkUrl = state.value(QStringLiteral("artworkUrl")).toString();
-    st.lastActiveStamp = ++m_monotonicStamp;
+    // Like a real page, a pause keeps the item's place in the start order and playing again goes
+    // through notePlayStart (within the pause hold it keeps its place too). Any other update
+    // counts as the newest, as before.
+    bool const playingNow = st.isPlaying || st.isAudible || st.wakePending;
+    if (playingNow && !wasPlaying)
+        notePlayStart(st, false);
+    else if (playingNow || !wasPlaying)
+        st.lastActiveStamp = ++m_monotonicStamp;
     if (st.isPlaying)
         st.dismissed = false;
     recomputePrimaryMedia();

@@ -2844,7 +2844,12 @@ void test_media_controller_mpris_and_pip_geometry()
             "RAV-30: newly playing audio tab takes primary focus in MediaController");
 
         media.pause();
-        check(media.mediaTabId() == tabVideo && media.isPlaying(),
+        // RAV-62: the paused card keeps the front through the 300 ms pause hold (a seek or a track
+        // change never reorders), then hands it to what still plays.
+        bool const heldFront = media.mediaTabId() == tabAudio;
+        media.advanceClockForTesting(Ravel::MediaController::kPauseHoldMs + 50);
+        media.runHoldTickForTesting();
+        check(heldFront && media.mediaTabId() == tabVideo && media.isPlaying(),
             "RAV-30: pausing secondary tab falls back to still-playing video tab");
 
         double lastSeekPos = -1.0;
@@ -7405,6 +7410,59 @@ void test_media_controller_rav62_spaces()
         bool const goneOnSandboxed = f.media.mprisTabId() == -1 && !f.media.playingWorkspaceIds().contains(f.test);
         check(published && goneOnAgent && back && goneOnSandboxed,
             "RAV-62: playing media taken over by an assistant, or whose Space turns Sandboxed, leaves MPRIS and the dot at once");
+    }
+
+    // 13. Playing media: Pauses. The switch's own pause gets no hold, so the media you just left never
+    // shows in the Space you enter, not even for 300 ms (checked at once, with no settling).
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaPlayingElsewhere(QStringLiteral("pause"));
+        f.goTo(f.test);
+        int const music = f.tabIn(f.test, QStringLiteral("https://music.example/a"));
+        f.tabs.activateTab(music); // on screen, so Hide while you're watching it hides it in Test
+        f.play(music, QStringLiteral("Music"));
+        bool const hiddenWhileWatching = !f.shows(music) && f.media.isTabPlaying(music);
+        f.tabs.switchWorkspace(f.personal);
+        bool const atSwitch = !f.shows(music) && !f.media.visibleInTray() && !f.media.isTabPlaying(music)
+            && !f.media.frontPlayingHeld() && !f.media.playingWorkspaceIds().contains(f.test);
+        f.tabs.activateTab(f.homes.value(f.personal));
+        bool const afterActivate = !f.shows(music) && !f.media.visibleInTray();
+        check(hiddenWhileWatching && atSwitch && afterActivate,
+            "RAV-62: under Pauses, the media you leave is paused at once and never shows in the new Space (no 300 ms flash)");
+    }
+
+    // 14. Two items playing: a seek or a track change (a pause shorter than the hold) never moves a card
+    // or the MPRIS pick; a real pause hands the front over once the hold ends.
+    {
+        Rav62Fixture f;
+        int const a = f.tabIn(f.personal, QStringLiteral("https://a.example/v"));
+        int const b = f.tabIn(f.personal, QStringLiteral("https://b.example/v"));
+        f.play(b, QStringLiteral("B"));
+        f.play(a, QStringLiteral("A")); // the newest start: the front card
+        QVector<int> const both { a, b };
+        bool const setup = f.media.visibleTabIds() == both && f.media.mprisTabId() == a;
+        f.pauseInPage(a, QStringLiteral("A")); // the front card's track change
+        f.media.advanceClockForTesting(100);
+        f.media.runHoldTickForTesting();
+        bool const frontKept = f.media.visibleTabIds() == both && f.media.mediaTabId() == a
+            && f.media.mprisTabId() == a && f.media.frontPlayingHeld();
+        f.play(a, QStringLiteral("A"));
+        bool const frontAfterResume = f.media.visibleTabIds() == both && f.media.mprisTabId() == a;
+        f.pauseInPage(b, QStringLiteral("B")); // a seek on the card behind
+        f.media.advanceClockForTesting(100);
+        f.media.runHoldTickForTesting();
+        f.play(b, QStringLiteral("B"));
+        bool const backKept = f.media.visibleTabIds() == both && f.media.mprisTabId() == a;
+        f.pauseInPage(a, QStringLiteral("A")); // a real pause
+        bool const heldFirst = f.media.visibleTabIds().first() == a;
+        f.afterHold();
+        bool const handedOver = f.media.visibleTabIds().first() == b && f.media.mprisTabId() == b;
+        check(setup && frontKept && frontAfterResume && backKept && heldFirst && handedOver,
+            QStringLiteral("RAV-62: with two playing, a short pause never reorders the stack or MPRIS; a real pause hands over after the hold "
+                           "(setup %1, front kept %2, after resume %3, back kept %4, held %5, handed over %6: %7)")
+                .arg(setup).arg(frontKept).arg(frontAfterResume).arg(backKept).arg(heldFirst).arg(handedOver)
+                .arg(rav62Ids(f.media.visibleTabIds()))
+                .toUtf8().constData());
     }
 }
 
