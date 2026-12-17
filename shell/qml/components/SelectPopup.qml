@@ -358,7 +358,9 @@ Popup {
         if (!viewItem)
             return
         if (!viewItem.selectDropdownOpen) {
-            if (visible && view === viewItem)
+            // The page closed the box itself (or the view answered for us: wheel, resize, hide,
+            // leaving the page). When this popup answered, it is already closing with its fade.
+            if (visible && view === viewItem && !_answered)
                 closeQuietly()
             return
         }
