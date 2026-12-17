@@ -3740,7 +3740,7 @@ void testRav30MediaWakeFromAnotherSpace()
     {
         QString const restore = DiscardSnapshot::buildRestoreScript(*entry->discardSnapshot);
         expect(restore.contains(QStringLiteral("\"play\":{")) && restore.contains(QStringLiteral("\"slot\":0"))
-                && restore.contains(QStringLiteral("window.__ravelPlayResult")),
+                && restore.contains(QStringLiteral("__ravelPlayResult")) && restore.contains(QStringLiteral("__ravelPlayCancelled")),
             QStringLiteral("RAV-30 unloaded: the restore script plays the saved video and reports how it went"));
         DiscardSnapshot plain = *entry->discardSnapshot;
         plain.resumePlayback = false;
@@ -3762,7 +3762,7 @@ void testRav30MediaWakeFromAnotherSpace()
     media.pause();
     answer(true, false, 84.0);
 
-    // Unloaded + the restore didn't run (the address changed): the controller's own play, with a seek.
+    // Unloaded + the restore didn't start it (its player came late): the controller's own play, with a seek.
     tabs.setTabLastActivatedMsForTesting(video, fakeNow - 10 * kMin);
     expect(tabs.discardTabWithSnapshot(video, rav30Snapshot(url, 120.0)), QStringLiteral("RAV-30 fallback: unloaded at 120 s"));
     media.play();
@@ -3787,6 +3787,34 @@ void testRav30MediaWakeFromAnotherSpace()
     expect(media.resumeState() == QStringLiteral("tap-to-resume") && !media.isPlaying() && !media.keepsTabAwake(video)
             && stillInPersonal(),
         QStringLiteral("RAV-30 reload refused: Tap to resume, kept in the current Space until the user taps"));
+    media.pause();
+
+    // Unloaded + the reload landed on another address (a sign-in or consent page): no fallback play
+    // of that page's media at the old time; it says so instead.
+    expect(tabs.discardTabWithSnapshot(video, rav30Snapshot(url, 150.0)), QStringLiteral("RAV-30 moved: unloaded"));
+    media.play();
+    media.notifyWakeLoadFinishedForTesting(video, QStringLiteral("https://accounts.example/consent?continue=watch"));
+    answer(true, false, 0.0);
+    commands.clear();
+    media.advanceClockForTesting(MediaController::kReloadWakeFallbackMs + 600);
+    media.runWakeTickForTesting();
+    expect(!lastCommandHas(video, QStringLiteral("el.play()")) && media.resumeState() == QStringLiteral("tap-to-resume")
+            && !media.keepsTabAwake(video) && !media.isPlaying(),
+        QStringLiteral("RAV-30 moved: a reload that lands elsewhere gets no fallback play, and ends as Tap to resume (state='%1')")
+            .arg(media.resumeState()));
+    media.pause();
+
+    // Unloaded + the woken page has nothing to play: it says so at once, not after the 25 s timeout.
+    expect(tabs.discardTabWithSnapshot(video, rav30Snapshot(url, 160.0)), QStringLiteral("RAV-30 no media: unloaded"));
+    media.play();
+    media.notifyWakeLoadFinishedForTesting(video, url);
+    answer(true, false, 0.0);
+    media.advanceClockForTesting(MediaController::kReloadWakeFallbackMs + 600);
+    media.runWakeTickForTesting(); // the fallback goes out
+    media.runPollTickForTesting();
+    answer(false, false, 0.0, media.lastPlaySeqForTesting(video), QStringLiteral("no-media"));
+    expect(media.resumeState() == QStringLiteral("tap-to-resume") && !media.keepsTabAwake(video) && !media.wakeTimerActiveForTesting(),
+        QStringLiteral("RAV-30 no media: the wake ends at once with Tap to resume (state='%1')").arg(media.resumeState()));
     media.pause();
 
     // ---- 3. PiP on a sleeping tab: wakes it the same way and plays inside PiP ----

@@ -179,7 +179,7 @@ public:
     void runWakeTickForTesting() { onWakeTimerTick(); }
     bool wakeTimerActiveForTesting() const { return m_wakeTimer.isActive(); }
     // A woken tab's page finished loading (the web view's loadFinished, for tests without views).
-    void notifyWakeLoadFinishedForTesting(int tabId) { handleWakeLoadFinished(tabId); }
+    void notifyWakeLoadFinishedForTesting(int tabId, QString const& loadedUrl = QString()) { handleWakeLoadFinished(tabId, loadedUrl); }
     quint64 lastPlaySeqForTesting(int tabId) const
     {
         auto it = m_tabStates.constFind(tabId);
@@ -277,6 +277,8 @@ private:
         qint64 wakeStartedMs { 0 };
         qint64 wakeLoadedMs { 0 };
         double wakeResumeSec { -1.0 };
+        QString wakeUrl; // the unloaded tab's address when Play reloaded it
+        bool wakeUrlMoved { false }; // the reload landed somewhere else (no snapshot, no fallback seek)
     };
 
     enum class TabSleep {
@@ -304,7 +306,8 @@ private:
     void failWake(TabMediaState& st, bool refused);
     void cancelWake(TabMediaState& st);
     void sendPlayCommand(int tabId, double resumeAtSec = -1.0);
-    void handleWakeLoadFinished(int tabId);
+    static quint64 newPlaySeq();
+    void handleWakeLoadFinished(int tabId, QString const& loadedUrl);
     void openTabForTap(int tabId);
     void updateWakeTimer();
     QString resumeStateFor(TabMediaState const& st) const;
@@ -386,7 +389,6 @@ private:
 
     // RAV-30 media wake
     QTimer m_wakeTimer;
-    quint64 m_nextPlaySeq { 1 };
     QString m_resumeState;
     QString m_resumeHint;
     bool m_primaryIsPrivate { false };
