@@ -723,10 +723,12 @@ class Ravel(Driver):
 
     def open_tab(self, url: str) -> str:
         # The session already holds the tab (restored, not loaded yet): showing it loads it.
-        self.next_url += 1
+        # Tabs are opened in session order; sites skipped by the memory guard are passed over.
+        nxt = next((i for i in range(self.next_url, len(self.tabs)) if self.tabs[i]["url"] == url), None)
+        if nxt is None:
+            raise RuntimeError(f"tab not in the session after tab {self.next_url}: {url}")
+        self.next_url = nxt + 1
         tid = str(self.next_url)
-        if self.tabs[self.next_url - 1]["url"] != url:
-            raise RuntimeError(f"tab order mismatch: {url}")
         self.activate(tid)
         return tid
 
