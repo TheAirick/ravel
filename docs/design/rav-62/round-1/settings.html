@@ -1,0 +1,187 @@
+<!doctype html><html><head><meta charset='utf-8'><title>RAV-62 settings</title><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #0a0b0f; }
+body { display: inline-block; font-family: "Inter", sans-serif; font-feature-settings: "cv11" 1;
+  -webkit-font-smoothing: antialiased; color: rgba(255,255,255,.92); font-size: 13px; padding: 28px 32px 30px; }
+.ic { display: inline-block; flex: none; overflow: visible; }
+.tnum { font-variant-numeric: tabular-nums; }
+.sheethead { display: flex; align-items: baseline; gap: 12px; margin: 0 0 6px 2px; }
+.sheethead .k { font-size: 11px; font-weight: 600; letter-spacing: .3px; color: #7AA2F7; }
+.sheethead .t { font-size: 17px; font-weight: 600; }
+.sheetsub { font-size: 12px; color: rgba(255,255,255,.55); margin: 0 0 20px 2px; max-width: 1380px; line-height: 1.5; }
+.sheetsub b { color: rgba(255,255,255,.8); font-weight: 600; }
+.band { font-size: 11px; font-weight: 600; letter-spacing: .4px; color: rgba(255,255,255,.45);
+  text-transform: uppercase; margin: 8px 0 10px 2px; }
+.grid { display: grid; grid-template-columns: repeat(3, 448px); gap: 22px 28px; margin-bottom: 26px; }
+.grid.g4 { grid-template-columns: repeat(4, 448px); }
+.panel .cap { margin: 0 0 8px 2px; font-size: 13px; font-weight: 600; color: rgba(255,255,255,.92); }
+.panel .cap span { font-weight: 400; color: rgba(255,255,255,.5); margin-left: 6px; font-size: 12px; }
+.panel .note { margin: 9px 2px 0; font-size: 11.5px; line-height: 1.5; color: rgba(255,255,255,.55); }
+.panel .note b { color: rgba(255,255,255,.8); font-weight: 600; }
+.motion { font-size: 11.5px; line-height: 1.6; color: rgba(255,255,255,.55); max-width: 1400px; margin-top: 4px;
+  border-top: 1px solid rgba(255,255,255,.08); padding-top: 12px; }
+.motion b { color: rgba(255,255,255,.82); font-weight: 600; }
+.motion code { font-family: "JetBrains Mono","DejaVu Sans Mono",monospace; font-size: 10.5px; color: #9ECE6A; }
+
+/* ---- theme variables ---- */
+.t-dark { --ink: 255,255,255; --glass: rgba(30,29,34,.78); --canvas: #111318; --canvasRim: rgba(255,255,255,.07);
+  --card: rgba(255,255,255,.095); --cardLo: rgba(255,255,255,.065); --stroke: rgba(255,255,255,.13); --strokeHover: rgba(255,255,255,.16);
+  --fillMuted: rgba(255,255,255,.09); --fillRowHover: rgba(255,255,255,.088); --fillBtn: rgba(255,255,255,.08);
+  --tabActiveFill: rgba(255,255,255,.12); --tabActiveBorder: rgba(255,255,255,.22);
+  --t1: rgba(255,255,255,.92); --tA: rgba(255,255,255,.95); --tRow: rgba(255,255,255,.86); --t2: rgba(255,255,255,.62);
+  --t3: rgba(255,255,255,.42); --icon1: rgba(255,255,255,.78); --icon2: rgba(255,255,255,.58); --icon3: rgba(255,255,255,.45);
+  --dot: rgba(255,255,255,.35); --popover: rgba(38,38,39,.985); --popStroke: rgba(255,255,255,.12);
+  --wall: radial-gradient(520px 380px at 10% 8%, #23324a 0%, transparent 62%), radial-gradient(460px 420px at 40% 100%, #2c2238 0%, transparent 60%), linear-gradient(160deg,#161a24,#0d0f15);
+  color: rgba(255,255,255,.92); }
+.t-light { --ink: 0,0,0; --glass: rgba(243,242,245,.80); --canvas: #FFFFFF; --canvasRim: rgba(0,0,0,.08);
+  --card: rgba(0,0,0,.065); --cardLo: rgba(0,0,0,.045); --stroke: rgba(0,0,0,.13); --strokeHover: rgba(0,0,0,.16);
+  --fillMuted: rgba(0,0,0,.09); --fillRowHover: rgba(0,0,0,.065); --fillBtn: rgba(0,0,0,.08);
+  --tabActiveFill: rgba(255,255,255,.84); --tabActiveBorder: rgba(0,0,0,.12);
+  --t1: rgba(0,0,0,.88); --tA: rgba(0,0,0,.94); --tRow: rgba(0,0,0,.82); --t2: rgba(0,0,0,.60);
+  --t3: rgba(0,0,0,.42); --icon1: rgba(0,0,0,.78); --icon2: rgba(0,0,0,.58); --icon3: rgba(0,0,0,.45);
+  --dot: rgba(0,0,0,.35); --popover: rgba(251,251,252,.99); --popStroke: rgba(0,0,0,.12);
+  --wall: radial-gradient(520px 380px at 10% 8%, #c9d7f2 0%, transparent 62%), radial-gradient(460px 420px at 40% 100%, #ead7ec 0%, transparent 60%), linear-gradient(160deg,#e9ecf3,#dfe3ec);
+  color: rgba(0,0,0,.88); }
+
+/* ---- window: wallpaper + glass sidebar + canvas slice ---- */
+.win { position: relative; width: 448px; height: 400px; overflow: hidden; border-radius: 12px; background: var(--wall);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 24px 60px rgba(0,0,0,.5); }
+.sb { position: absolute; left: 0; top: 0; bottom: 0; width: 308px; background: var(--glass); backdrop-filter: blur(28px) saturate(1.15);
+  display: flex; flex-direction: column; padding: 8px; }
+.cv { position: absolute; left: 316px; top: 8px; right: 8px; bottom: 8px; border-radius: 10px; background: var(--canvas);
+  box-shadow: inset 0 0 0 1px var(--canvasRim); overflow: hidden; }
+.cv .bar { height: 9px; border-radius: 5px; background: rgba(var(--ink),.06); margin: 0 0 11px; }
+.cv .pg { position: absolute; inset: 0; padding: 30px 16px; }
+.cv .hero { height: 70px; border-radius: 8px; background: rgba(var(--ink),.05); margin: 16px 0; }
+
+/* sidebar list context (top, fades out) */
+.ctx { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 3px;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 46px); }
+.row { height: 34px; border-radius: 8px; display: flex; align-items: center; padding-left: 9px; gap: 7px; color: var(--tRow);
+  font-weight: 500; white-space: nowrap; overflow: hidden; flex: none; }
+.row .ttl { flex: 1; overflow: hidden; -webkit-mask-image: linear-gradient(90deg,#000 calc(100% - 24px),transparent); }
+.row.active { background: var(--tabActiveFill); box-shadow: inset 0 0 0 1px var(--tabActiveBorder); color: var(--tA); }
+.row.folder { font-weight: 600; color: var(--t1); }
+.row.dim .ttl { color: var(--t2); } .row.dim .fav { opacity: .55; }
+.fav { width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; font-size: 10px; font-weight: 700;
+  color: #fff; flex: none; }
+
+/* bottom block: tray + strip */
+.bottom { position: relative; margin-top: 6px; flex: none; }
+.tray { display: flex; flex-direction: column; gap: 5px; position: relative; }
+.strip { height: 28px; margin-top: 6px; position: relative; }
+.dot { position: absolute; top: 11px; height: 6px; border-radius: 3px; background: var(--dot); }
+.dot.on { background: var(--sa); }
+.dot.lit { top: 10px; height: 8px; border-radius: 4px; background: var(--sa);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sa) 20%, transparent), 0 0 12px color-mix(in srgb, var(--sa) 55%, transparent); }
+.dot.hov { background: rgba(var(--ink),.60); }
+
+/* ---- the player card (MiniMediaPlayer.qml) ---- */
+.card { position: relative; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--stroke); flex: none; }
+.card.exp { box-shadow: inset 0 0 0 1px var(--strokeHover); }
+.hdr { height: 40px; display: flex; align-items: center; padding: 0 8px 0 6px; gap: 8px; }
+.card.exp .hdr { height: 42px; }
+.art { width: 28px; height: 28px; border-radius: 6px; flex: none; position: relative;
+  box-shadow: inset 0 0 0 1px rgba(var(--ink),.14); }
+.art.sm { width: 22px; height: 22px; border-radius: 5px; }
+.dim .art, .dim .chipart { opacity: .55; filter: saturate(.7); }
+.dim .title { color: var(--t2) !important; }
+.tt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.title { font-size: 12px; font-weight: 600; color: var(--tA); white-space: nowrap; overflow: hidden; line-height: 16px;
+  -webkit-mask-image: linear-gradient(90deg,#000 calc(100% - 20px),transparent); }
+.artist { font-size: 11px; color: var(--t2); white-space: nowrap; overflow: hidden; line-height: 14px; display: flex; align-items: center; gap: 5px;
+  -webkit-mask-image: linear-gradient(90deg,#000 calc(100% - 18px),transparent); }
+.artist i { width: 6px; height: 6px; border-radius: 3px; background: var(--sa); flex: none; }
+.artist .sp { color: var(--t1); font-weight: 500; }
+.time { font-size: 11px; font-weight: 500; color: var(--t2); font-variant-numeric: tabular-nums; flex: none; }
+.xbtn { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--icon2); flex: none; }
+.seek { height: 20px; margin: 0 8px; display: flex; align-items: center; gap: 6px; }
+.seek .tm { font-size: 10px; font-weight: 500; color: var(--t2); font-variant-numeric: tabular-nums; min-width: 28px; }
+.seek .tm.r { text-align: right; }
+.track { flex: 1; height: 4px; border-radius: 2px; background: rgba(var(--ink),.18); position: relative; }
+.track i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: rgba(var(--ink),.78); }
+.track b { position: absolute; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 3px; background: var(--tA); }
+.ctl { height: 32px; margin: 0 8px; position: relative; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.ctl .b { width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--icon1);
+  font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ctl .pp { width: 28px; height: 28px; border-radius: 14px; display: grid; place-items: center; color: var(--tA); }
+.ctl .l { position: absolute; left: 0; top: 3px; } .ctl .r { position: absolute; right: 0; top: 3px; color: var(--icon2); }
+.ctl .r.on { background: color-mix(in srgb, var(--wa) 24%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wa) 55%, transparent); color: var(--wa); }
+.volr { height: 24px; margin: 0 10px; display: flex; align-items: center; gap: 8px; color: var(--icon3); }
+.volr .track { height: 5px; } .volr .track i { background: rgba(var(--ink),.76); }
+
+/* Option A: Space chip */
+.schip { height: 18px; border-radius: 9px; padding: 0 7px 0 6px; display: inline-flex; align-items: center; gap: 5px; flex: none;
+  background: rgba(var(--ink),.08); font-size: 10.5px; font-weight: 600; color: var(--t1); }
+.schip i { width: 6px; height: 6px; border-radius: 3px; background: var(--sa); }
+.rowwrap { display: flex; gap: 8px; align-items: flex-end; }
+.rowwrap .card { flex: 1; min-width: 0; }
+.mchip { width: 40px; height: 40px; border-radius: 20px; background: var(--card); box-shadow: inset 0 0 0 1px var(--stroke);
+  display: grid; place-items: center; position: relative; flex: none; }
+.mchip .chipart { width: 28px; height: 28px; border-radius: 14px; }
+.mchip .bd { position: absolute; right: 3px; bottom: 3px; width: 10px; height: 10px; border-radius: 5px; background: var(--sa);
+  box-shadow: 0 0 0 2px var(--glassSolid, rgba(30,29,34,1)); }
+.t-light .mchip .bd { box-shadow: 0 0 0 2px #EEEDF1; }
+.chiprow { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* Option B: droplet + thread */
+.drop { position: absolute; width: 8px; height: 8px; background: var(--sa); border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg); opacity: .92; }
+.edge { position: absolute; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--sa) 85%, transparent), transparent); }
+.thread { position: absolute; width: 2px; border-radius: 1px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sa) 95%, transparent), var(--sa));
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--sa) 50%, transparent); }
+.neck { position: absolute; width: 22px; height: 8px; border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--sa) 55%, transparent), transparent 70%); }
+.peek { height: 4px; margin: 0 9px -5px; border-radius: 6px 6px 0 0; background: var(--cardLo);
+  box-shadow: inset 0 1px 0 0 var(--stroke), inset 1px 0 0 0 var(--stroke), inset -1px 0 0 0 var(--stroke); flex: none; }
+.peek.p2 { margin: 0 18px -5px; opacity: .7; }
+.srow { height: 34px; border-radius: 10px; background: var(--cardLo); box-shadow: inset 0 0 0 1px var(--stroke); display: flex;
+  align-items: center; gap: 8px; padding: 0 8px 0 6px; flex: none; position: relative; }
+.srow.hov { background: var(--card); box-shadow: inset 0 0 0 1px var(--strokeHover); }
+.srow .tt { gap: 0; }
+.srow .title { font-size: 11.5px; font-weight: 500; line-height: 14px; color: var(--t1); }
+.srow .sub { font-size: 10px; color: var(--t3); line-height: 12px; display: flex; align-items: center; gap: 4px; }
+.srow .sub i { width: 5px; height: 5px; border-radius: 3px; background: var(--sa); }
+.srow .st { color: var(--icon3); }
+
+/* Option C: stripe + count */
+.stripe { position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 0 2px 2px 0; background: var(--sa); }
+.card.exp .stripe { top: 12px; bottom: auto; height: 18px; }
+.count { height: 18px; min-width: 22px; border-radius: 9px; padding: 0 6px; display: inline-grid; place-items: center; flex: none;
+  background: rgba(var(--ink),.08); font-size: 10.5px; font-weight: 600; color: var(--t2); font-variant-numeric: tabular-nums; }
+.cname { font-size: 10.5px; font-weight: 600; color: var(--t2); display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.cname i { width: 6px; height: 6px; border-radius: 3px; background: var(--sa); }
+
+/* PiP window over the canvas */
+.pipw { position: absolute; right: 10px; bottom: 12px; width: 100px; height: 58px; border-radius: 9px;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 10px 30px rgba(0,0,0,.45); overflow: hidden; }
+
+/* settings sheet */
+.sframe { width: 640px; border-radius: 12px; padding: 22px 24px 24px; background: var(--canvas); box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 24px 60px rgba(0,0,0,.5); position: relative; }
+.sframe h2 { font-size: 15px; font-weight: 600; color: var(--t1); margin: 0 0 4px; }
+.sframe .lead { font-size: 12px; color: var(--t2); margin-bottom: 16px; }
+.glabel { font-size: 12px; font-weight: 600; color: var(--t2); margin: 0 0 6px 2px; }
+.scard { border-radius: 12px; background: rgba(var(--ink),.045); box-shadow: inset 0 0 0 1px rgba(var(--ink),.07); }
+.t-light .scard { background: rgba(0,0,0,.03); box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+.srw { min-height: 44px; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid rgba(var(--ink),.07); }
+.srw:first-child { border-top: 0; }
+.srw.child { padding-left: 34px; }
+.srw .tx { flex: 1; }
+.srw .h { font-size: 13px; font-weight: 500; color: var(--t1); }
+.srw .d { font-size: 12px; color: var(--t2); margin-top: 2px; line-height: 1.4; }
+.srw.new .h::after { content: "NEW"; margin-left: 8px; font-size: 9.5px; font-weight: 700; letter-spacing: .4px; color: var(--wa);
+  background: color-mix(in srgb, var(--wa) 16%, transparent); padding: 2px 5px; border-radius: 4px; vertical-align: 1px; }
+.tog { width: 36px; height: 20px; border-radius: 10px; background: var(--wa); position: relative; flex: none; }
+.tog::after { content: ""; position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; border-radius: 8px; background: #fff; }
+.dd { height: 26px; border-radius: 7px; padding: 0 8px 0 10px; display: inline-flex; align-items: center; gap: 6px; flex: none;
+  background: rgba(var(--ink),.08); box-shadow: inset 0 0 0 1px rgba(var(--ink),.09); font-size: 12px; font-weight: 500; color: var(--t1); }
+.dd .ic { color: var(--icon2); }
+.menu { position: absolute; background: var(--popover); backdrop-filter: blur(24px) saturate(1.2); border-radius: 10px; padding: 4px; width: 296px; z-index: 5;
+  box-shadow: inset 0 0 0 1px var(--popStroke), 0 8px 30px rgba(0,0,0,.45); }
+.mi { border-radius: 6px; padding: 7px 10px 7px 30px; position: relative; }
+.mi.sel { background: rgba(var(--ink),.07); }
+.mi .ic { position: absolute; left: 9px; top: 9px; color: var(--wa); }
+.mi .h { font-size: 12px; font-weight: 500; color: var(--t1); }
+.mi .d { font-size: 11px; color: var(--t3); margin-top: 1px; }
+</style></head><body><div class="sheethead"><span class="k">RAV-62 · SETTINGS</span><span class="t">Settings → Media, with the two new choices</span></div><div class="sheetsub">Two new rows, set under <b>Mini player in sidebar</b>. Both are dropdowns, so there is no switch that only matters when another one is off. The <b>×</b> on the player needs no setting. Left: the page. Right: the first dropdown open.</div><div style="display:grid;grid-template-columns:repeat(2,640px);gap:26px 28px"><div><div class="sframe t-dark" style="--wa:#7AA2F7"><h2>Media</h2><div class="lead">Video and music, the sidebar player and Picture-in-Picture.</div><div class="glabel">Media</div><div class="scard"><div class="srw"><div class="tx"><div class="h">Auto picture-in-picture</div><div class="d">Pop playing video out when you switch tabs.</div></div><div class="tog"></div></div><div class="srw"><div class="tx"><div class="h">Mini player in sidebar</div><div class="d">Show what's playing at the bottom of the sidebar.</div></div><div class="tog"></div></div><div class="srw child new"><div class="tx"><div class="h">When you switch Spaces</div><div class="d">What a playing video or song does when you leave its Space.</div></div><div class="dd">Keep playing, follow me <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw child new"><div class="tx"><div class="h">Keep paused media in the player</div><div class="d">So you can pick up where you left off, even after its tab<br>goes to sleep. It waits in its own Space.</div></div><div class="dd">Until dismissed <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw"><div class="tx"><div class="h">System media controls</div><div class="d">Use media keys and your desktop's player controls.</div></div><div class="tog"></div></div></div></div></div><div><div class="sframe t-dark" style="--wa:#7AA2F7"><h2>Media</h2><div class="lead">Video and music, the sidebar player and Picture-in-Picture.</div><div class="glabel">Media</div><div class="scard"><div class="srw"><div class="tx"><div class="h">Auto picture-in-picture</div><div class="d">Pop playing video out when you switch tabs.</div></div><div class="tog"></div></div><div class="srw"><div class="tx"><div class="h">Mini player in sidebar</div><div class="d">Show what's playing at the bottom of the sidebar.</div></div><div class="tog"></div></div><div class="srw child new"><div class="tx"><div class="h">When you switch Spaces</div><div class="d">What a playing video or song does when you leave its Space.</div></div><div class="dd">Keep playing, follow me <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw child new"><div class="tx"><div class="h">Keep paused media in the player</div><div class="d">So you can pick up where you left off, even after its tab<br>goes to sleep. It waits in its own Space.</div></div><div class="dd">Until dismissed <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw"><div class="tx"><div class="h">System media controls</div><div class="d">Use media keys and your desktop's player controls.</div></div><div class="tog"></div></div></div><div class="menu" style="right:24px;top:252px"><div class="mi sel"><svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><div class="h">Keep playing, follow me</div><div class="d">The player shows it in every Space, pointing at its home.</div></div><div class="mi"><div class="h">Keep playing, stay in its Space</div><div class="d">You hear it everywhere; the player shows it only at home.</div></div><div class="mi"><div class="h">Pause</div><div class="d">Leaving the Space pauses it. Picture-in-Picture keeps playing.</div></div></div></div></div><div><div class="sframe t-light" style="--wa:#3D6FE0"><h2>Media</h2><div class="lead">Video and music, the sidebar player and Picture-in-Picture.</div><div class="glabel">Media</div><div class="scard"><div class="srw"><div class="tx"><div class="h">Auto picture-in-picture</div><div class="d">Pop playing video out when you switch tabs.</div></div><div class="tog"></div></div><div class="srw"><div class="tx"><div class="h">Mini player in sidebar</div><div class="d">Show what's playing at the bottom of the sidebar.</div></div><div class="tog"></div></div><div class="srw child new"><div class="tx"><div class="h">When you switch Spaces</div><div class="d">What a playing video or song does when you leave its Space.</div></div><div class="dd">Keep playing, follow me <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw child new"><div class="tx"><div class="h">Keep paused media in the player</div><div class="d">So you can pick up where you left off, even after its tab<br>goes to sleep. It waits in its own Space.</div></div><div class="dd">Until dismissed <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw"><div class="tx"><div class="h">System media controls</div><div class="d">Use media keys and your desktop's player controls.</div></div><div class="tog"></div></div></div></div></div><div><div class="sframe t-light" style="--wa:#3D6FE0"><h2>Media</h2><div class="lead">Video and music, the sidebar player and Picture-in-Picture.</div><div class="glabel">Media</div><div class="scard"><div class="srw"><div class="tx"><div class="h">Auto picture-in-picture</div><div class="d">Pop playing video out when you switch tabs.</div></div><div class="tog"></div></div><div class="srw"><div class="tx"><div class="h">Mini player in sidebar</div><div class="d">Show what's playing at the bottom of the sidebar.</div></div><div class="tog"></div></div><div class="srw child new"><div class="tx"><div class="h">When you switch Spaces</div><div class="d">What a playing video or song does when you leave its Space.</div></div><div class="dd">Keep playing, follow me <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw child new"><div class="tx"><div class="h">Keep paused media in the player</div><div class="d">So you can pick up where you left off, even after its tab<br>goes to sleep. It waits in its own Space.</div></div><div class="dd">Until dismissed <svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></div></div><div class="srw"><div class="tx"><div class="h">System media controls</div><div class="d">Use media keys and your desktop's player controls.</div></div><div class="tog"></div></div></div><div class="menu" style="right:24px;top:252px"><div class="mi sel"><svg class="ic " width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><div class="h">Keep playing, follow me</div><div class="d">The player shows it in every Space, pointing at its home.</div></div><div class="mi"><div class="h">Keep playing, stay in its Space</div><div class="d">You hear it everywhere; the player shows it only at home.</div></div><div class="mi"><div class="h">Pause</div><div class="d">Leaving the Space pauses it. Picture-in-Picture keeps playing.</div></div></div></div></div></div><div class="motion"><b>Second dropdown:</b> Until dismissed (default) · For 1 hour · For 1 day · Don't keep. <b>Config keys:</b> <code>[media] other_spaces = "follow" | "stay" | "pause"</code> (default "follow"), <code>[media] keep_paused = "dismissed" | "1h" | "1d" | "off"</code> (default "dismissed"). "Keep paused media" dims with <code>rowEnabled: RavelConfig.mediaMiniPlayer</code>, like the Mini Ravel child row. "When you switch Spaces" stays live with the player off, because Pause still matters then.</div><script>document.documentElement.dataset.size=document.body.offsetWidth+'x'+document.body.offsetHeight</script></body></html>
