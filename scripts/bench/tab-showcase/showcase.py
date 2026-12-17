@@ -308,7 +308,7 @@ class Run:
         self.disp = screen.Display(Path(a.tools_dir) / "xvfb" / "bin" / "Xvfb", a.display, self.out / "x")
         self.disp.start()
         tools = {"chromium": f"{a.tools_dir}/chromium", "firefox": f"{a.tools_dir}/firefox", "ravel": a.ravel,
-                 "helium": a.helium_bin, "zen": a.zen_app}
+                 "helium": a.helium_bin}
         base_env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ", "DBUS_SESSION_BUS_ADDRESS",
                                                                   "XDG_RUNTIME_DIR")}
         base_env.setdefault("LANG", "C.UTF-8")
@@ -676,9 +676,9 @@ class StoppedError(Exception):
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "chromium", "firefox", "helium", "zen"])
+    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "chromium", "firefox", "helium"])
     p.add_argument("--helium-bin", default="", help="Helium's executable (--browser helium)")
-    p.add_argument("--zen-app", default="app.zen_browser.zen", help="Zen's Flatpak app id (--browser zen)")
+    p.add_argument("--zen-app", default="", help=argparse.SUPPRESS)  # accepted and ignored (Zen was left out)
     p.add_argument("--tools-dir", required=True, help="directory with chromium, firefox, xvfb links")
     p.add_argument("--ravel", default="", help="the .#ravel store path (also the fonts every browser gets)")
     p.add_argument("--sites", required=True)

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # RAV-63 tab showcase on this PC (real hardware), next to the cloud comparison that run.sh makes.
 #
-#   scripts/bench/tab-showcase/local.sh --ravel /nix/store/...-ravel-0.1.0 --browsers ravel,helium+zen \
+#   scripts/bench/tab-showcase/local.sh --ravel /nix/store/...-ravel-0.1.0 --browsers ravel,helium \
 #       --deadline 13:45 --date 2026-12-17
 #
 # Options:
 #   --browsers LIST     comma-separated groups, run one group after another; a group of several browsers
 #                       joined with "+" runs at the same time (only when memory clearly allows it)
-#                       Browsers: ravel, ravel-aggressive, helium, zen, chromium, firefox
+#                       Browsers: ravel, ravel-aggressive, helium, chromium, firefox. Zen was tried and left
+#                       out: its Flatpak sandbox writes caches into the user's own ~/.var/app folder.
 #   --ravel PATH        the Ravel build to test (its own sandboxed HOME and XDG dirs, never the user's)
 #   --ravel-rev REV     the commit it was built from, for the report
 #   --helium PATH       Helium's executable (default: helium on PATH)
-#   --zen APP           Zen's Flatpak app id (default app.zen_browser.zen)
 #   --date D            results under ~/.cache/ravel/tab-showcase/D-local/ (default today)
 #   --deadline HH:MM    every run is stopped cleanly at this time today (its browser and profile go too)
 #   --sites, --limit, --dwell, --background-min, --idle-min   as for run.sh (defaults the same)
@@ -33,7 +33,6 @@ BROWSERS=ravel,helium
 RAVEL=""
 RAVEL_REV=""
 HELIUM=$(command -v helium || true)
-ZEN=app.zen_browser.zen
 DATE=$(date +%Y-%m-%d)
 DEADLINE=""
 SITES=$HERE/sites-100.tsv
@@ -50,7 +49,6 @@ while [ $# -gt 0 ]; do
     --ravel) RAVEL=$(readlink -f "$2"); shift 2 ;;
     --ravel-rev) RAVEL_REV=$2; shift 2 ;;
     --helium) HELIUM=$(readlink -f "$2"); shift 2 ;;
-    --zen) ZEN=$2; shift 2 ;;
     --date) DATE=$2; shift 2 ;;
     --deadline) DEADLINE=$2; shift 2 ;;
     --sites) SITES=$(readlink -f "$2"); shift 2 ;;
@@ -61,7 +59,7 @@ while [ $# -gt 0 ]; do
     --min-available-gb) MINAVAIL=$2; shift 2 ;;
     --min-swap-free-gb) MINSWAP=$2; shift 2 ;;
     --report) REPORT=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "local-showcase: unknown argument: $1" >&2; return 2 ;;
   esac
 done
@@ -87,8 +85,13 @@ echo "local-showcase: tools from $NIXPKGS" >&2
   || return 70
 VIDEO=$CACHE/video.webm
 if [ ! -s "$VIDEO" ]; then
-  ls "$TOOLS"/ffmpeg*/bin/ffmpeg >/dev/null 2>&1 || nix build "$NIXPKGS#ffmpeg-headless" --out-link "$TOOLS/ffmpeg" || return 70
-  "$(ls "$TOOLS"/ffmpeg*/bin/ffmpeg | head -n1)" -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=25 -t 1800 \
+  local ff
+  ff=$(find -L "$TOOLS" -maxdepth 3 -path '*/bin/ffmpeg' 2>/dev/null | head -n1)
+  if [ -z "$ff" ]; then
+    nix build "$NIXPKGS#ffmpeg-headless" --out-link "$TOOLS/ffmpeg" || return 70
+    ff=$(find -L "$TOOLS" -maxdepth 3 -path '*/bin/ffmpeg' | head -n1)
+  fi
+  "$ff" -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=25 -t 1800 \
     -c:v libvpx -b:v 300k -deadline realtime -cpu-used 8 -an "$CACHE/video.tmp.webm" && mv "$CACHE/video.tmp.webm" "$VIDEO" \
     || return 70
 fi
@@ -112,7 +115,7 @@ return "$fail"
 
 start_one() {
   local b=$1 d=$2 out unit rmax=""
-  case "$b" in ravel|ravel-aggressive|helium|zen|chromium|firefox) ;; *) echo "local-showcase: unknown browser $b" >&2; return 2 ;; esac
+  case "$b" in ravel|ravel-aggressive|helium|chromium|firefox) ;; *) echo "local-showcase: unknown browser $b" >&2; return 2 ;; esac
   out=$CACHE/$b
   if [ -f "$out/results.json" ] && grep -q '"ok": true' "$out/results.json"; then
     echo "local-showcase: $b already has results ($out)" >&2; return 0
@@ -123,7 +126,7 @@ start_one() {
   cat > "$out/cmd.sh" <<EOC
 cd "$out" || exit 70
 "$TOOLS/py/bin/python3" -u "$HERE/showcase.py" --browser $b --where "Erik's PC (real hardware)" \\
-  --tools-dir "$TOOLS" --ravel "$RAVEL" --helium-bin "$HELIUM" --zen-app "$ZEN" \\
+  --tools-dir "$TOOLS" --ravel "$RAVEL" --helium-bin "$HELIUM" \\
   --sites "$SITES" --video "$VIDEO" --out "$out" --display $d --run-id $(date +%H%M%S) \\
   --limit $LIMIT --dwell $DWELL --background-min $BG --idle-min $IDLE \\
   --min-available-gb $MINAVAIL --min-swap-free-gb $MINSWAP --guard-max-wait 600 --guard-stop > run.log 2>&1
@@ -155,7 +158,7 @@ wait_group() {
     echo "local-showcase: $b finished with exit $rc" >&2
     [ "$rc" = 0 ] || ok=1
     # The profiles held the visited sites' cookies and caches: delete them.
-    rm -rf "${CACHE:?}/${b:?}/"*-profile "${CACHE:?}/${b:?}/"{zen-root,ravel-sandbox,home,x}
+    rm -rf "${CACHE:?}/${b:?}/"*-profile "${CACHE:?}/${b:?}/"{ravel-sandbox,home,x}
   done
   UNITS=()
   return "$ok"
