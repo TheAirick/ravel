@@ -963,6 +963,10 @@ Item {
         folderExpandTimer.stop()
 
         if (!sidebar.tabManager || (gx < 0 && gy < 0)) {
+            // A drag the system cancelled (the window lost focus, the row went away) glides home
+            // like Escape (RAV-53).
+            if (sidebar.tabManager)
+                sidebar.noteDropDeparture()
             dragState.reset()
             return
         }

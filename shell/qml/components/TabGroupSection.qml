@@ -126,6 +126,14 @@ Item {
         groupHoverWakePill.opacity = 0.0
         viewTogglePopAnim.stop()
         viewToggle.scale = 1.0
+        // A drop-target lift caught mid-way snaps to its rest: the Behavior is off while pooled, so
+        // this write stops its animation too.
+        groupRow.scale = Qt.binding(function() { return (groupRow.dropTargetActive && !groupRow.isExpanded) ? 1.015 : 1.0 })
+        // Focus belongs to the folder the row showed: a reused header must not ring another one.
+        if (groupRow.activeFocus)
+            groupRow.focus = false
+        groupRow.keyboardFocus = false
+        groupRow._pointerFocus = false
         groupRow.stopListMotion()
     }
 
