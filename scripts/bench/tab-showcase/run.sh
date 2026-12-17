@@ -152,12 +152,19 @@ vm_minutes_left() {
     --zone="$CLOUD_ZONE" --format='value(lastStartTimestamp)' 2>/dev/null)
   max=$(cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" \
     --zone="$CLOUD_ZONE" --format='value(scheduling.maxRunDuration.seconds)' 2>/dev/null)
+  # Unknown start time (gcloud failed): say 0, so a run waits and asks again rather than starting blind.
+  [ -n "$started" ] || { echo 0; return; }
   if [ -z "$max" ] || [ "$max" = 0 ]; then echo 9999; return; fi
-  echo $(( ($(date -d "$started" +%s) + max - $(date +%s)) / 60 ))
+  local t0
+  t0=$(date -d "$started" +%s 2>/dev/null) || { echo 0; return; }
+  echo $(( (t0 + max - $(date +%s)) / 60 ))
 }
 
 window_left_ok() {
-  [ "$(cloud_vm_status)" = RUNNING ] || return 0   # a VM that is not running starts with a full window
+  local st
+  st=$(cloud_vm_status)
+  # A stopped VM starts with a full window; any other answer (or none: gcloud failed) needs the check.
+  case "$st" in TERMINATED|STOPPED) return 0 ;; esac
   [ "$(vm_minutes_left)" -ge "$1" ]
 }
 
