@@ -177,6 +177,9 @@ class Chromium(Driver):
         self.cdp: CDP | None = None
         self.order: list[str] = []
         self.saver: dict = {}
+        self.known_url: dict[str, str] = {}  # tab (its first target id) -> its last known address
+        self.current: dict[str, str] = {}  # tab -> the target id it has now, after a discard
+        self.alias: dict[str, str] = {}  # a later target id -> the tab it belongs to
 
     def binary(self) -> str:
         return str(Path(self.tools["chromium"]) / "bin" / "chromium")
@@ -230,8 +233,32 @@ class Chromium(Driver):
     def page_targets(self) -> list[dict]:
         return [t for t in self.cdp.send("Target.getTargets").get("targetInfos", []) if t.get("type") == "page"]
 
+    def remember_urls(self) -> list[dict]:
+        """Note each live tab's address: a tab Memory Saver discarded comes back under a new target id."""
+        ts = self.page_targets()
+        for t in ts:
+            tid = self.alias.get(t["targetId"], t["targetId"])
+            if t.get("url"):
+                self.known_url[tid] = t["url"]
+        return ts
+
+    def _resolve(self, tab: str) -> str:
+        """The target that is this tab now (the same id, or after a discard the target at its address)."""
+        cur = self.current.get(tab, tab)
+        ts = self.page_targets()
+        if any(t["targetId"] == cur for t in ts):
+            return cur
+        url = self.known_url.get(tab)
+        taken = set(self.current.values())
+        for t in ts:
+            if url and t.get("url") == url and t["targetId"] not in taken:
+                self.current[tab] = t["targetId"]
+                self.alias[t["targetId"]] = tab
+                return t["targetId"]
+        return cur
+
     def _session(self, tab: str) -> str:
-        return self.cdp.send("Target.attachToTarget", {"targetId": tab, "flatten": True})["sessionId"]
+        return self.cdp.send("Target.attachToTarget", {"targetId": self._resolve(tab), "flatten": True})["sessionId"]
 
     def _detach(self, sid: str) -> None:
         with contextlib.suppress(Exception):
@@ -240,10 +267,11 @@ class Chromium(Driver):
     def open_tab(self, url: str) -> str:
         tid = self.cdp.send("Target.createTarget", {"url": url, "background": False})["targetId"]
         self.order.append(tid)
+        self.known_url[tid] = url
         return tid
 
     def activate(self, tab: str) -> None:
-        self.cdp.send("Target.activateTarget", {"targetId": tab})
+        self.cdp.send("Target.activateTarget", {"targetId": self._resolve(tab)})
 
     def eval(self, tab: str, js: str):
         sid = self._session(tab)
@@ -301,8 +329,9 @@ class Chromium(Driver):
             self._detach(sid)
 
     def tab_title(self, tab: str) -> str:
+        cur = self._resolve(tab)
         for t in self.page_targets():
-            if t["targetId"] == tab:
+            if t["targetId"] == cur:
                 return t.get("title", "")
         return ""
 
@@ -343,6 +372,8 @@ class Chromium(Driver):
 
     def tab_states(self) -> dict[str, str]:
         """chrome://discards, read in a temporary background tab: each tab's lifecycle state."""
+        with contextlib.suppress(Exception):
+            self.remember_urls()
         tid = self.cdp.send("Target.createTarget", {"url": "chrome://discards", "background": True})["targetId"]
         out: dict[str, str] = {}
         try:
