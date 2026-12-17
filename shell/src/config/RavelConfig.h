@@ -121,6 +121,11 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool mediaAutoPip READ mediaAutoPip WRITE setMediaAutoPip NOTIFY configChanged)
     Q_PROPERTY(bool mediaMiniPlayer READ mediaMiniPlayer WRITE setMediaMiniPlayer NOTIFY configChanged)
     Q_PROPERTY(bool mediaMpris READ mediaMpris WRITE setMediaMpris NOTIFY configChanged)
+    // RAV-62: the sidebar player across Spaces.
+    Q_PROPERTY(bool mediaHideWhenWatching READ mediaHideWhenWatching WRITE setMediaHideWhenWatching NOTIFY configChanged)
+    Q_PROPERTY(QString mediaPlayingElsewhere READ mediaPlayingElsewhere WRITE setMediaPlayingElsewhere NOTIFY configChanged)
+    Q_PROPERTY(QString mediaPausedElsewhere READ mediaPausedElsewhere WRITE setMediaPausedElsewhere NOTIFY configChanged)
+    Q_PROPERTY(QString mediaKeepPaused READ mediaKeepPaused WRITE setMediaKeepPaused NOTIFY configChanged)
     Q_PROPERTY(bool peekEnabled READ peekEnabled WRITE setPeekEnabled NOTIFY configChanged)
     Q_PROPERTY(bool peekOpenExternalLinks READ peekOpenExternalLinks WRITE setPeekOpenExternalLinks NOTIFY configChanged)
 
@@ -250,6 +255,11 @@ public:
     std::optional<bool> osAnimationsEnabled() const { return m_osAnimationsEnabled; }
     static bool isValidMotionMode(QString const& mode);
     static bool isValidMotionBounce(QString const& bounce);
+    // RAV-62: media.playing_elsewhere "follow" | "stay" | "pause"; media.paused_elsewhere "stay" |
+    // "follow"; media.keep_paused "dismissed" | "1h" | "1d" | "off".
+    static bool isValidMediaPlayingElsewhere(QString const& v);
+    static bool isValidMediaPausedElsewhere(QString const& v);
+    static bool isValidMediaKeepPaused(QString const& v);
     // Updates the top auto-detected external OS launcher ID used when `[palette] provider = "auto"`.
     void setTopDetectedPaletteLauncher(QString const& launcherId);
     static bool isValidPaletteProvider(QString const& provider);
@@ -423,6 +433,14 @@ public:
     bool mediaMiniPlayer() const { return m_state.mediaMiniPlayer; }
     Q_INVOKABLE void setMediaMiniPlayer(bool enabled);
     bool mediaMpris() const { return m_state.mediaMpris; }
+    bool mediaHideWhenWatching() const { return m_state.mediaHideWhenWatching; }
+    Q_INVOKABLE void setMediaHideWhenWatching(bool enabled);
+    QString mediaPlayingElsewhere() const { return m_state.mediaPlayingElsewhere; }
+    Q_INVOKABLE void setMediaPlayingElsewhere(QString const& value);
+    QString mediaPausedElsewhere() const { return m_state.mediaPausedElsewhere; }
+    Q_INVOKABLE void setMediaPausedElsewhere(QString const& value);
+    QString mediaKeepPaused() const { return m_state.mediaKeepPaused; }
+    Q_INVOKABLE void setMediaKeepPaused(QString const& value);
     Q_INVOKABLE void setMediaMpris(bool enabled);
     bool peekEnabled() const { return m_state.peekEnabled; }
     Q_INVOKABLE void setPeekEnabled(bool enabled);
@@ -652,6 +670,10 @@ private:
         bool mediaAutoPip { true };
         bool mediaMiniPlayer { true };
         bool mediaMpris { true };
+        bool mediaHideWhenWatching { true };
+        QString mediaPlayingElsewhere { QStringLiteral("follow") };
+        QString mediaPausedElsewhere { QStringLiteral("stay") };
+        QString mediaKeepPaused { QStringLiteral("dismissed") };
         bool peekEnabled { true };
         bool peekOpenExternalLinks { true };
 

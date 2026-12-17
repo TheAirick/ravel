@@ -2686,6 +2686,66 @@ void RavelConfig::setMediaMiniPlayer(bool enabled)
         [enabled](ConfigState& s) { s.mediaMiniPlayer = enabled; });
 }
 
+bool RavelConfig::isValidMediaPlayingElsewhere(QString const& v)
+{
+    return v == QStringLiteral("follow") || v == QStringLiteral("stay") || v == QStringLiteral("pause");
+}
+
+bool RavelConfig::isValidMediaPausedElsewhere(QString const& v)
+{
+    return v == QStringLiteral("stay") || v == QStringLiteral("follow");
+}
+
+bool RavelConfig::isValidMediaKeepPaused(QString const& v)
+{
+    return v == QStringLiteral("dismissed") || v == QStringLiteral("1h") || v == QStringLiteral("1d")
+        || v == QStringLiteral("off");
+}
+
+void RavelConfig::setMediaHideWhenWatching(bool enabled)
+{
+    if (m_state.mediaHideWhenWatching == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("hide_when_watching"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.mediaHideWhenWatching = enabled; });
+}
+
+void RavelConfig::setMediaPlayingElsewhere(QString const& value)
+{
+    if (!isValidMediaPlayingElsewhere(value) || m_state.mediaPlayingElsewhere == value)
+        return;
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("playing_elsewhere"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.mediaPlayingElsewhere = value; });
+}
+
+void RavelConfig::setMediaPausedElsewhere(QString const& value)
+{
+    if (!isValidMediaPausedElsewhere(value) || m_state.mediaPausedElsewhere == value)
+        return;
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("paused_elsewhere"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.mediaPausedElsewhere = value; });
+}
+
+void RavelConfig::setMediaKeepPaused(QString const& value)
+{
+    if (!isValidMediaKeepPaused(value) || m_state.mediaKeepPaused == value)
+        return;
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("keep_paused"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.mediaKeepPaused = value; });
+}
+
 void RavelConfig::setMediaMpris(bool enabled)
 {
     if (m_state.mediaMpris == enabled)
@@ -3927,6 +3987,22 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.mediaMpris = true;
             return true;
         }
+        if (key == QStringLiteral("hide_when_watching")) {
+            s.mediaHideWhenWatching = true;
+            return true;
+        }
+        if (key == QStringLiteral("playing_elsewhere")) {
+            s.mediaPlayingElsewhere = QStringLiteral("follow");
+            return true;
+        }
+        if (key == QStringLiteral("paused_elsewhere")) {
+            s.mediaPausedElsewhere = QStringLiteral("stay");
+            return true;
+        }
+        if (key == QStringLiteral("keep_paused")) {
+            s.mediaKeepPaused = QStringLiteral("dismissed");
+            return true;
+        }
         return false;
     }
     if (section == QStringLiteral("peek")) {
@@ -4134,6 +4210,10 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("media"), QStringLiteral("auto_pip") },
             { QStringLiteral("media"), QStringLiteral("mini_player") },
             { QStringLiteral("media"), QStringLiteral("mpris") },
+            { QStringLiteral("media"), QStringLiteral("hide_when_watching") },
+            { QStringLiteral("media"), QStringLiteral("playing_elsewhere") },
+            { QStringLiteral("media"), QStringLiteral("paused_elsewhere") },
+            { QStringLiteral("media"), QStringLiteral("keep_paused") },
             { QStringLiteral("peek"), QStringLiteral("enabled") },
             { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
         };
@@ -4183,6 +4263,10 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("media"), QStringLiteral("auto_pip") },
             { QStringLiteral("media"), QStringLiteral("mini_player") },
             { QStringLiteral("media"), QStringLiteral("mpris") },
+            { QStringLiteral("media"), QStringLiteral("hide_when_watching") },
+            { QStringLiteral("media"), QStringLiteral("playing_elsewhere") },
+            { QStringLiteral("media"), QStringLiteral("paused_elsewhere") },
+            { QStringLiteral("media"), QStringLiteral("keep_paused") },
         };
     } else if (category == QStringLiteral("page:shortcuts")) {
         keys = {
@@ -4865,6 +4949,29 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("media.mpris must be a boolean"));
                     else
                         target.mediaMpris = enabled;
+                } else if (key == QStringLiteral("hide_when_watching")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("media.hide_when_watching must be a boolean"));
+                    else
+                        target.mediaHideWhenWatching = enabled;
+                } else if (key == QStringLiteral("playing_elsewhere") || key == QStringLiteral("paused_elsewhere")
+                    || key == QStringLiteral("keep_paused")) {
+                    // RAV-62: a value this version doesn't know (a newer Ravel's, or a typo) keeps the
+                    // default with a warning, like the Rust loader; a non-string fails as usual.
+                    if (!rawValue.isString()) {
+                        fail(QStringLiteral("media.%1 must be a string").arg(key));
+                    } else {
+                        QString const v = unquote_toml_string(rawValue);
+                        if (key == QStringLiteral("playing_elsewhere") && isValidMediaPlayingElsewhere(v))
+                            target.mediaPlayingElsewhere = v;
+                        else if (key == QStringLiteral("paused_elsewhere") && isValidMediaPausedElsewhere(v))
+                            target.mediaPausedElsewhere = v;
+                        else if (key == QStringLiteral("keep_paused") && isValidMediaKeepPaused(v))
+                            target.mediaKeepPaused = v;
+                        else
+                            unknown(QStringLiteral("media.") + key);
+                    }
                 } else {
                     unknown(QStringLiteral("media.") + key);
                 }
