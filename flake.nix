@@ -547,6 +547,8 @@ EOF
                 ./Cargo.lock
                 ./crates
                 ./tests
+                # RAV-60: `ravel launchers connect` embeds the launcher recipes.
+                ./integrations/launchers
               ];
             };
 
@@ -572,6 +574,10 @@ EOF
             install -Dm644 ${./packaging/icons/variants/ravel-vapor.png} "$out/share/ravel/icons/ravel-vapor.png"
             install -Dm644 ${./packaging/icons/variants/ravel-slate.png} "$out/share/ravel/icons/ravel-slate.png"
             install -Dm644 ${./packaging/icons/variants/ravel-indigo.png} "$out/share/ravel/icons/ravel-indigo.png"
+            # RAV-60: the launcher recipes, to read or copy by hand (`ravel launchers connect` has
+            # its own copy). Plain text, about 30 KB.
+            mkdir -p "$out/share/ravel"
+            cp -r ${./integrations/launchers} "$out/share/ravel/launchers"
           '';
 
           # The shell built with RAVEL_BUILD_TESTS=ON: the C++ test binaries in libexec/ravel-tests and

@@ -68,6 +68,17 @@ public:
     // Freeze compression: 60 s after freezing, unless the tab was woken in the last 5 minutes.
     static constexpr qint64 kCompressDelayMs = 60LL * 1000LL;
     static constexpr qint64 kCompressSkipIfWokenWithinMs = 5LL * 60LL * 1000LL;
+    // Soak bug 6: memory drifts back into a long-frozen tab's scope (pages swapped back in are
+    // charged there). While it stays frozen, compress again every 10 min, if at least 4 MB is
+    // charged to its scopes again.
+    static constexpr qint64 kRecompressIntervalMs = 10LL * 60LL * 1000LL;
+    static constexpr quint64 kMinRecompressBytes = 4ULL * 1024ULL * 1024ULL;
+    // Counted from what reclaim can reach (anon + file in memory.stat), not memory.current, which
+    // also holds kernel memory reclaim never frees. A re-compress that finds the same amount as the
+    // last one (within 1 MB: nothing came back and the last one freed nothing) is futile; after
+    // kMaxFutileRecompress of those in a row the tab isn't compressed again until it is woken.
+    static constexpr quint64 kFutileRecompressSlackBytes = 1024ULL * 1024ULL;
+    static constexpr int kMaxFutileRecompress = 3;
     // Doze squeeze: 2 min after dozing starts, then every 10 min; the interval doubles (up to
     // 40 min) and the amount halves when more than 25% of what was pushed out came straight back.
     static constexpr qint64 kDozeFirstSqueezeMs = 2LL * 60LL * 1000LL;
@@ -84,6 +95,10 @@ public:
     // were waiting to be uploaded, a blocker appeared) isn't tried again for this long, so a
     // frozen tab isn't thawed every sweep only to be refrozen.
     static constexpr qint64 kDiscardDeclinedRetryMs = 5LL * 60LL * 1000LL;
+    // A tab due to unload whose load was stopped but which still says it is loading (the stop has to
+    // reach the renderer, or the page keeps loading): frozen again and tried after this. A tab whose
+    // load was already stopped, still hidden and still only "loading", then unloads anyway.
+    static constexpr qint64 kStuckLoadingRetryMs = 60LL * 1000LL;
     // An unload request that never finished (its view went away) is forgotten after this long.
     static constexpr qint64 kDiscardInFlightStaleMs = 15LL * 1000LL;
 
@@ -91,6 +106,10 @@ public:
         qint64 frozenSinceMs { 0 };
         qint64 lastWokeMs { 0 };
         bool compressed { false };
+        qint64 lastCompressMs { 0 };
+        int compressCount { 0 };
+        quint64 lastRecompressBytes { 0 }; // reclaimable bytes at the last re-compress
+        int futileRecompress { 0 };
         qint64 dozeSinceMs { 0 };
         qint64 nextSqueezeMs { 0 };
         qint64 squeezeIntervalMs { kDozeSqueezeIntervalMs };
@@ -167,7 +186,12 @@ public:
     Q_INVOKABLE void thawAllAndShutdown();
 
     bool isTabExempt(int tabId, bool forFreeze) const;
+    // Memory pressure: which tab to unload next. Tabs whose unload ends a process first, then the
+    // biggest (resident plus swapped memory of its processes), then the longest hidden.
     int selectPsiDiscardCandidate(bool allowFreezeLastResort = false) const;
+    // Resident plus swapped anonymous memory of the tab's processes, in bytes (0 when unknown).
+    quint64 tabMemoryBytes(int tabId) const;
+    void setTabMemoryProviderForTesting(std::function<quint64(int tabId)> provider) { m_tabMemoryForTesting = std::move(provider); }
 
     ResolvedSleep resolvedSleepForTab(int tabId) const;
     // RAV-48 step 5: the rules file's sleep level for a tab (position 2 in the order). main.cpp
@@ -187,6 +211,9 @@ public:
     SleepRuntime sleepRuntime(int tabId) const { return m_sleepRuntime.value(tabId); }
     // Every process hosting the tab's pages (for the memory/CPU meter, step 4).
     QList<qint64> tabProcessIds(int tabId) const;
+    // Re-collects the process sets of the tabs `renderer` hosts pages of (a helper of it started:
+    // RAV-48 soak bug 3, the helper belongs to those tabs too).
+    void resyncTabsHostedBy(pid_t renderer);
 
     // RAV-48 step 1: upstream discard signals. Only the blockers that mean "the page would lose
     // something" count (DiscardBlocker::relevant); visibility/pinning are Ravel's own policy.
@@ -194,6 +221,16 @@ public:
     bool discardingEndsAProcessForTab(int tabId) const;
     // Last relevant blockers that kept an automatic unload from happening (0 = none).
     quint32 lastDiscardBlockers(int tabId) const { return m_lastDiscardBlockers.value(tabId, 0); }
+    // Why a tab that is due to unload stays loaded, in plain words ("still loading", "unsaved text",
+    // "spot not saved"), or empty. For the hover meter, the palette socket and `ravel status`.
+    QString keptLoadedReason(int tabId) const;
+    // Why an unloaded tab was unloaded when it's worth saying (a form result unloaded for memory),
+    // else empty. For the hover meter, the palette socket and `ravel status --verbose`.
+    QString unloadedReason(int tabId) const;
+    static constexpr char kFormResultUnloadedReason[] = "form result unloaded for memory; reopens by its address, the form isn't sent again";
+    // The blockers an automatic unload for `reason` respects: discardBlockersForTab, except that
+    // memory pressure may unload a form result (Erik's rule; it reopens by a plain GET).
+    quint32 automaticDiscardBlockers(int tabId, DiscardReason reason) const;
     // How the last unload request of a tab was prepared (DiscardPreparation), or -1.
     int lastDiscardPreparation(int tabId) const { return m_lastDiscardPreparation.value(tabId, -1); }
     // When the last declined automatic unload of a tab may be tried again (0 = no back-off).
@@ -202,6 +239,8 @@ public:
     void setDiscardSignalsForTesting(
         std::function<quint32(int tabId, DiscardReason reason)> blockers,
         std::function<bool(int tabId)> endsAProcess);
+    // Tests without RavelWebViewItems: every tab has a live page, and stopping its load calls this.
+    void setStopLoadingForTesting(std::function<void(int tabId)> stop) { m_stopLoadingForTesting = std::move(stop); }
     // Tabs the user can see right now (active tab, visible Split View panes, Picture-in-Picture),
     // plus every web view that isn't a tab (Peek, ...) under its id >= kFirstNonTabViewId.
     QSet<int> visibleTabIds() const;
@@ -226,6 +265,8 @@ public:
     static qint64 discardThresholdMs(QString const& setting);
 
     void setClockForTesting(std::function<qint64()> clockMs);
+    // Verify gates: the next memory-pressure pulse may act at once (one unload per 30 s otherwise).
+    void resetPsiCooldownForTesting() { m_lastPsiAttemptMs = 0; }
 
 signals:
     void statsChanged();
@@ -269,7 +310,12 @@ private:
     void finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot);
     // A declined automatic unload: the tab stays loaded, is frozen again if its level says so,
     // and isn't tried again for kDiscardDeclinedRetryMs.
+    // Freezes a tab again after an unload thawed it and then didn't happen, if its level says so.
+    bool refreezeAfterDeclinedDiscard(int tabId);
     void declineDiscard(int tabId, DiscardReason reason, quint32 why);
+    // An unload that is due waits for these blockers (logged once per change).
+    void noteKeptLoaded(int tabId, quint32 blockers);
+    quint32 keptLoadedBlockers(int tabId, qint64 now) const;
     void recomputeStats();
     void disconnectAllBindings();
 
@@ -283,6 +329,7 @@ private:
     QHash<int, int> m_lastDiscardPreparation;
     std::function<quint32(int, DiscardReason)> m_discardBlockersForTesting;
     std::function<bool(int)> m_endsAProcessForTesting;
+    std::function<quint64(int)> m_tabMemoryForTesting;
 
     CgroupFreezer m_freezer;
     PsiMemoryMonitor m_psiMonitor;
@@ -290,6 +337,9 @@ private:
     QSet<int> m_discardInFlightTabs;
     QHash<int, qint64> m_discardInFlightSinceMs;
     QHash<int, qint64> m_discardRetryAfterMs;
+    QHash<int, QString> m_unloadedReason; // see unloadedReason()
+    QHash<int, qint64> m_loadStoppedAtMs; // when an unload stopped a stuck tab's load (see kStuckLoadingRetryMs)
+    std::function<void(int)> m_stopLoadingForTesting;
 
     int m_frozenTabCount { 0 };
     int m_dozingTabCount { 0 };

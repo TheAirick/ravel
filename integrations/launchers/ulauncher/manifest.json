@@ -1,0 +1,20 @@
+{
+  "_ravel": "Ravel launcher recipe (ulauncher). Installed by: ravel launchers connect ulauncher",
+  "required_api_version": "^2.0.0",
+  "name": "Ravel Tabs",
+  "description": "Search and switch Ravel tabs, Spaces and actions",
+  "developer_name": "Ravel",
+  "icon": "images/icon.svg",
+  "options": {
+    "query_debounce": 0.05
+  },
+  "preferences": [
+    {
+      "id": "ravel_kw",
+      "type": "keyword",
+      "name": "Ravel tabs",
+      "description": "Type this, a space, then what you're looking for",
+      "default_value": "rt"
+    }
+  ]
+}

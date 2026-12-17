@@ -24,8 +24,9 @@
 #     --host U@H     any SSH machine with Nix (flakes on) instead of the cloud VM; no start/stop.
 #     --key FILE     SSH key for --host; that host's key is then kept next to FILE (known_hosts),
 #                    not in ~/.ssh/known_hosts (for throwaway VMs)
-#     --no-lock      with --host: don't wait for ~/.cache/ravel/cloud-build.lock (a machine of
-#                    your own, such as the nightly's Spot VM, is not the shared builder)
+#     --no-lock      with --host and --key: don't wait for ~/.cache/ravel/cloud-build.lock (a
+#                    machine of your own, such as the nightly's Spot VM, is not the shared
+#                    builder). Refused without --host, or with the shared builder's key.
 #     --copy-back    copy the built .#ravel closure (engine, SDK, shell) back to the local store,
 #                    rooted at ~/.cache/ravel/gc-roots/cloud-test-last.
 #     --out FILE     also write the results table to FILE.
@@ -55,10 +56,17 @@ while [ $# -gt 0 ]; do
     --copy-back) COPY_BACK=1; shift ;;
     --out) OUT=$2; shift 2 ;;
     --skip-cargo) SKIP_CARGO=1; shift ;;
-    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cloud-test: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+# --no-lock is only for a machine of one's own: never the shared builder, which every Ravel run
+# shares under the lock.
+if [ "$NO_LOCK" = 1 ]; then
+  [ -n "$HOST" ] || { echo "cloud-test: --no-lock needs --host (the shared builder is always used under the lock)" >&2; exit 2; }
+  [ -n "$HOST_KEY" ] || { echo "cloud-test: --no-lock needs --key: the throwaway machine's own SSH key" >&2; exit 2; }
+fi
 
 cd "$ROOT" || exit 2
 if [ "$WORKTREE" = 1 ]; then
@@ -99,6 +107,9 @@ if [ -z "$HOST" ]; then
   HOST=$CLOUD_HOST
 elif [ "$NO_LOCK" = 0 ]; then
   cloud_vm_lock
+elif [ "$(readlink -f "$HOST_KEY")" = "$(readlink -f "$CLOUD_KEY")" ]; then
+  echo "cloud-test: --no-lock with the shared builder's key: that is the shared builder; drop --no-lock" >&2
+  exit 2
 fi
 SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
 ok=0

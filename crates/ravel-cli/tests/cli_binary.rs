@@ -640,3 +640,40 @@ fn cli_rules_read_only_lower_case_toml_drop_ins_and_escape_control_characters() 
     assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
     assert!(stdout.contains("\\u001b[31mRED"), "{stdout}");
 }
+
+#[test]
+fn launchers_connect_refuses_a_linked_file_and_exits_non_zero() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("home");
+    let menus = home.join(".config/elephant/menus");
+    fs::create_dir_all(&menus).expect("menus");
+    let dotfile = dir.path().join("dotfiles-ravel.lua");
+    fs::write(&dotfile, "-- mine\n").expect("dotfile");
+    let link = menus.join("ravel.lua");
+    std::os::unix::fs::symlink(&dotfile, &link).expect("symlink");
+
+    let output = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(dir.path().join("config.toml"))
+        .args(["launchers", "connect", "walker"])
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .expect("run ravel launchers connect");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("managed elsewhere"), "{stderr}");
+    assert!(stderr.contains("Home Manager"), "{stderr}");
+    assert!(
+        stderr.contains("xdg.configFile.\"elephant/menus/ravel.lua\""),
+        "{stderr}"
+    );
+    assert!(fs::symlink_metadata(&link)
+        .expect("link")
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_to_string(&dotfile).expect("read"), "-- mine\n");
+    assert_eq!(fs::read_dir(&menus).expect("menus").count(), 1);
+}

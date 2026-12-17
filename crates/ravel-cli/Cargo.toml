@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+libc.workspace = true
 ravel-ipc.workspace = true
 raveld.workspace = true
 serde.workspace = true

@@ -104,6 +104,8 @@ QVariantMap PaletteItemResult::toVariantMap() const
         { QStringLiteral("shortcut"), shortcut },
         { QStringLiteral("badges"), badges },
         { QStringLiteral("score"), score },
+        { QStringLiteral("keptLoaded"), keptLoaded },
+        { QStringLiteral("unloadedReason"), unloadedReason },
     };
 }
 
@@ -123,6 +125,10 @@ QJsonObject PaletteItemResult::toJsonObject() const
         badgeArr.append(b);
     obj.insert(QStringLiteral("badges"), badgeArr);
     obj.insert(QStringLiteral("score"), score);
+    if (!keptLoaded.isEmpty())
+        obj.insert(QStringLiteral("kept_loaded"), keptLoaded);
+    if (!unloadedReason.isEmpty())
+        obj.insert(QStringLiteral("unloaded_reason"), unloadedReason);
     return obj;
 }
 
@@ -473,6 +479,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 .shortcut = QString(),
                 .badges = badges,
                 .score = score,
+                .keptLoaded = m_lifecycleManager ? m_lifecycleManager->keptLoadedReason(tab.id) : QString(),
+                .unloadedReason = m_lifecycleManager ? m_lifecycleManager->unloadedReason(tab.id) : QString(),
             });
         }
     }

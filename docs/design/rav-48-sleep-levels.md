@@ -441,9 +441,9 @@ tab memory = Σ over the tab's processes P of  (Private_Clean + Private_Dirty)(P
   non-tab rows on the Performance page, never in a tab's number.
 - Unloaded tabs are 0 MB, because their processes are gone.
 
-**Why not `memory.current` of the tab's cgroup?** Only dozing and frozen tabs have their own scope,
-and a process that hosts pages of two tabs can live in only one cgroup, so it can't be the number for
-every tab. It also includes page cache and kernel memory charged on first touch, so it jumps around
+**Why not `memory.current` of the tab's cgroup?** Scopes belong to renderer processes, not tabs
+(§3.1, "Where a tab's memory is charged"), and a process that hosts pages of two tabs can live in only
+one cgroup, so it can't be the number for every tab. It also includes page cache and kernel memory charged on first touch, so it jumps around
 in ways that don't match what the tab owns. It stays useful as a cross-check: `ravel status
 --verbose` prints it next to the private number for scoped tabs.
 
@@ -482,11 +482,12 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   any state ── shown / activated / kept-awake reason ──▶ Awake (Unloaded → reload + resume)
 ```
 
-- **Always awake:** never leaves Awake. Not even PSI touches it.
+- **Always awake:** never leaves Awake. Not even PSI touches it, nor automation: `ravel sleep-tab`
+  on such a tab answers `denied: always_awake`.
 - **Doze** (fix #4's tools, used on a running tab):
-  - When the tab has been hidden for `freeze_after`, Ravel moves all of its processes into its own
-    `ravel-tab-<shell>-<tab>.scope` (the fix #2 machinery) **without freezing**, and sets
-    `cpu.weight = 25` (the default is 100). That's a priority, not a cap: the tab still gets all the
+  - When the tab has been hidden for `freeze_after`, Ravel sets `cpu.weight = 25` (the default is
+    100) on the scopes of its renderers (each renderer has its own scope from the moment it starts;
+    see "Where a tab's memory is charged" below), **without freezing** them. That's a priority, not a cap: the tab still gets all the
     CPU it wants when nothing else needs it, so calls and sockets keep working.
   - **Memory squeeze:** 2 minutes after dozing starts, and then every 10 minutes, Ravel writes to the
     scope's `memory.reclaim` half of the scope's anonymous memory. It then watches
@@ -504,25 +505,135 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
     sooner, and for heavy tabs too.
 - **Freeze:** at `freeze_after`, freeze every process of the tab (fix #2). 60 s later, if the tab is
   still frozen and wasn't woken in the last 5 minutes, write the scope's `memory.current` to
-  `memory.reclaim` (fix #4). Frozen tasks don't need to run for this. Expected wake cost: under 5 ms
+  `memory.reclaim` (fix #4). Frozen tasks don't need to run for this. While it stays frozen, it
+  is compressed again every 10 minutes if at least 4 MB is charged to its scopes again (cloud soak:
+  memory swapped back in is charged to the frozen scope, 0 → 170-211 MB within 10-15 minutes). Expected wake cost: under 5 ms
   to thaw, plus 50–300 ms of page-ins spread over the first seconds for a 100–250 MB tab.
-- **Where a tab's memory is charged (review fix):** cgroup v2 charges a page to the cgroup its process
-  was in when the page was allocated, and never moves the charge when the process moves. So Ravel
-  puts each renderer into its tab's scope as soon as it knows the process, even while the tab is
-  awake (the scope just isn't frozen then). `memory.reclaim` on the scope then reaches the tab's
-  memory; placed only at sleep time, the scope would hold almost nothing and compression would do
-  nothing. (`process_madvise(MADV_PAGEOUT)` works wherever memory is charged, but needs
-  `CAP_SYS_NICE`, so Ravel can't use it.) A process whose tab closes moves to another tab that still
-  uses it. Every `memory.reclaim` write runs on one worker thread, never the GUI thread, and a sweep
-  starts at most one compress or squeeze.
+- **Where a tab's memory is charged (cloud soak fix):** one scope per renderer process, from the
+  moment it starts, never moved. See "What cgroup v2 allows" below for why.
+  - Ladybird tells the shell about every process it starts (`ProcessManager::on_process_added`,
+    public LibWebView API, called right after the spawn). The shell puts each renderer (WebContent)
+    straight into its own transient systemd scope, `ravel-tab-process-<shell>-<n>.scope`, before it
+    loads anything, spare renderers included. All the memory the renderer ever allocates is charged
+    there.
+  - A process is never moved to another scope afterwards. Tabs come and go around it: a renderer
+    shared by two same-site tabs stays in its one scope while either tab sleeps or wakes.
+  - A tab's sleep acts on the scopes of its processes. A scope freezes only when every tab with
+    pages in it is due to freeze; it dozes (`cpu.weight` 25) only when every such tab dozes;
+    `memory.reclaim` for a tab goes to the scopes of its sleeping processes, split by their size.
+  - A renderer's media decoding process (`.ladybird-media`, one per renderer, 80-100 MB; its
+    `owner_child_id` names the renderer) joins the renderer's own scope when it starts, and is in
+    the renderer's tabs' process sets. So it is frozen, dozed and compressed exactly when the
+    renderer is, counts in the tab's memory, and can never be frozen while its renderer runs (the
+    shell asks it things synchronously on the renderer's behalf). Its hardware video decoder
+    (`.ladybird-video`, one per media process, also owned by the renderer) does the same: only its
+    media process ever asks it anything. Shared helpers (network, image, GPU) stay in the shell's
+    cgroup, and so does the per-renderer audio process (`.ladybird-audio`): the shell asks it
+    things synchronously at any time (a site's microphone permission changing), which a frozen
+    process would never answer.
+  - Each scope carries the tabs it serves (comma-separated tab ids) in the extended attribute
+    `user.ravel.tabs` on its cgroup directory, for tools such as `scripts/soak/`. It is updated as
+    tabs come and go; `?` while unknown.
+  - An empty scope (its process exited) is stopped by the next reconcile pass.
+  - Every `memory.reclaim` write runs on one worker thread, never the GUI thread, and a sweep starts
+    at most one compress or squeeze.
+- **What cgroup v2 allows (and why scopes belong to processes):**
+  - A page is charged to the memory cgroup of the process that first touched it. Moving the process
+    later does not move the charge: cgroup v1 had `memory.move_charge_at_immigrate`, cgroup v2 has
+    no equivalent. Charges stay with the old cgroup until the page is freed.
+  - `memory.reclaim` (Linux 5.19+) and `memory.current` only reach the pages charged to that cgroup
+    (and its children). Pages a process left behind in another cgroup are out of reach.
+  - Swapped-out pages that come back in are charged to the cgroup that owned them when they were
+    swapped out, if it still exists, not to the process's current one.
+  - `cgroup.freeze` freezes whatever processes are in the cgroup now, wherever their memory is
+    charged.
+  - `process_madvise(MADV_PAGEOUT)` works wherever memory is charged, but needs `CAP_SYS_NICE` over
+    the target, so Ravel can't use it.
+  - So the only way to have all of a renderer's memory where freezing and compressing reach it is to
+    put the renderer in its scope before it allocates, and never move it. The old design (one scope
+    per tab, renderers moved in at sleep time or moved between tabs' scopes) left 70-260 MB of a
+    frozen tab's renderer charged elsewhere in the cloud soak: the scope that was frozen and
+    compressed held almost none of it.
+  - Direct placement closes the gap between a renderer's spawn and its scope. Placing through
+    systemd (StartTransientUnit) takes a D-Bus round trip, and what the renderer touched meanwhile
+    stayed in the shell's cgroup: 1-13 MB per renderer on a desktop, 15-26 MB on the busy cloud
+    builder. Now the shell keeps four scopes ready, each held by a placeholder process, and moves a new
+    renderer into one by writing its pid to the scope's `cgroup.procs` inside `on_process_added`,
+    microseconds after the spawn: 0.3-1 MB is left outside (up to about 6 MB when the shell is
+    descheduled right after the spawn). A media helper joins its renderer's scope the same way.
+    - The placeholder shares the shell's memory and file table (`clone(CLONE_VM | CLONE_FILES)`), so
+      it costs no memory, holds no socket open and causes no copy-on-write. It blocks every signal,
+      dies with the shell (`PR_SET_PDEATHSIG`) and is killed once its renderer is inside. It is
+      named `ravel-scopehold`, and everything that adds up memory leaves it out: the tab meter
+      (`TabMemorySampler`, by the freezer's placeholder pids and, on the real `/proc`, by
+      `kcmp(KCMP_VM)` against the shell), `ravel status` and the soak scripts (by name or `kcmp`).
+      Counted as a child, each placeholder would add the shell's whole private memory again.
+    - The kernel lets us move a process between two cgroups only if we may write `cgroup.procs` of
+      their common parent. A shell in a login session's scope (an SSH or TTY login, Hyprland started
+      without a session manager) shares only root-owned `user-<uid>.slice` with its tab scopes, so it
+      first moves itself into `ravel-shell-<pid>.scope` under the user manager, as
+      `systemd-run --user --scope` does. If any step is refused, the shell says so once and places
+      through systemd as before.
+    - **The helper launcher.** Microseconds were not enough on the cloud builder (Debian 12,
+      Linux 6.1, 4 busy vCPUs): a renderer had touched 16-21 MB before the shell's write landed,
+      71-79 MB over 4b's five renderers, against 0.4-2 MB per renderer on the desktop (Linux 6.18).
+      So the renderer, media and video helpers no longer run their own code before they are placed.
+      Ladybird looks for its helpers in the libexec directory the shell hands
+      `WebView::Application` (public API, no engine patch). At start the shell makes
+      `$XDG_RUNTIME_DIR/ravel/helpers-<pid>/`, a copy of the engine's prefix made of symlinks, whose
+      `libexec/ladybird-render`, `ladybird-media` and `ladybird-video` point to
+      `ravel-helper-launcher` (`shell/tools/ravel-helper-launcher.c`, plain C, about 250 KB
+      resident) and everything else to the real files. The launcher runs as the helper's pid,
+      waits until `/proc/self/cgroup` names a `ravel-tab-process-*` scope (at most 250 ms), then
+      executes the real helper from `helpers-<pid>/real-libexec/`. Every page the helper ever
+      touches is charged to its scope.
+      - **The helper always matches the shell.** Ladybird pins its helpers by file descriptor, so
+        an in-place upgrade (a distro package or a tarball, not Nix) can't start new helpers for an
+        old shell. Executing a path would undo that, so the shell opens each real helper once at
+        start (`O_PATH`) and `real-libexec/<name>` points to `/proc/<shell pid>/fd/<n>`: the launcher
+        executes the file the shell started with, even after it was replaced on disk
+        (`testHelperLauncherPinsWaitsAndCleansUp` swaps it and checks). Only if that fails does it
+        fall back to `real-path/<name>`, the real directory, and say so on stderr.
+      - **No waiting for nothing.** A process the shell won't place (a worker's media helper, or
+        any process whose placement wasn't asked for) gets `go/<pid>`, and the launcher stops
+        waiting at once; the file is removed 10 s later.
+      - Ladybird gives helpers only an allowlisted environment, so the launcher learns everything
+        from its own path: the real helper from `real-libexec`, and whether to wait from
+        `wait-for-placement`, a file present only while the shell places processes directly. When
+        direct placement is off or given up, the launcher runs the helper at once.
+      - The directory is removed at exit; a shell that is gone leaves its directory to the next
+        shell, which removes it. A shell holds an `flock` on `helpers-<pid>/lock` while it runs, so
+        "gone" means the lock is free (a reused pid can't keep a stale directory). Removal never
+        follows a symlink: only directories this user owns are entered, and the symlinks in them
+        are removed, not what they point to. `RAVEL_NO_HELPER_LAUNCHER=1` turns the launcher off. The package
+        installs it in `lib/ravel/`, out of reach of the Qt wrapper hook, so the helpers never see
+        the shell's Qt environment.
+      - The AudioServer, the network, image and GPU helpers run directly, as before: they stay in
+        the shell's cgroup.
+    - The shell records each process's RssAnon when its placement is confirmed
+      (`CgroupFreezer::rssAnonAtPlacementKb`; with the launcher about 230 KB). `--verify-lifecycle`
+      4b reports the kernel, the total charged outside the renderers' scopes, how many processes
+      were placed directly, and whether the launcher is on. It checks each scope: the RssAnon of
+      the processes in it (placeholders left out) minus the scope's own `anon` is what they left
+      charged elsewhere. A directly placed process may leave at most 1 MB and must have held at most
+      1 MB when it was placed; a process placed through systemd may leave nothing. So 4b fails
+      without the launcher on any kernel: on the desktop (Linux 6.18) with
+      `RAVEL_NO_HELPER_LAUNCHER=1`, renderers held 1148-1460 KB when placed and 4b failed with
+      5204 KB outside; with the launcher it reports 0 KB across 5 processes.
+  - `memory.reclaim` stops (EAGAIN) after a few passes that make little progress; on a busy machine
+    one compress can fall short. The periodic re-compress of a frozen tab that is still big catches
+    that; 4b compresses again (at most twice) for the same reason. Re-compress measures what
+    reclaim can reach (`memory.stat` anon + file, not `memory.current`, which includes kernel
+    memory reclaim can't touch) and stops after three tries in a row that left the same amount
+    (within 1 MB); a new freeze starts the count again.
 - **Visible guard inputs (review fix):** Ladybird reports nothing when a visible page gains a frame
   after it finished loading, or when the Peek window's page is put in an existing renderer. So the
   process sets of what the user sees (visible tabs, and every web view that isn't a tab: Peek and any
   later one) are collected fresh from upstream right before anything freezes, at every wake, and
   every 1 s while anything is frozen. A process one of them uses is thawed within that poll.
 - **After a crash (review #8):** a tab frozen by a shell that crashed (or was killed) can never be
-  woken again. At start-up Ravel looks in this user's `app.slice` for `ravel-tab-<shell>-<tab>.scope`
-  units whose shell process is gone. It thaws each one first, then stops the unit, so the renderers
+  woken again. At start-up Ravel looks in this user's `app.slice` for `ravel-tab-process-<shell>-<n>.scope`
+  (and the older `ravel-tab-<shell>-<tab>.scope`) units whose shell process is gone. It thaws each one first, then stops the unit, so the renderers
   and helpers left inside exit. **Stopping kills what is inside, so the unit name is never enough
   proof:**
   - Nothing runs at all from a nested PID namespace (`/proc/self/status` `NSpid` with more than one
@@ -545,6 +656,23 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
 - **Unload after X:** behaves like Freeze, then at X hidden (measured from when it was hidden, not from
   when it froze) it asks Ladybird to discard it (§5). If a discard blocker says no, it stays frozen
   and the meter says why. The sweep retries every 15 s.
+  - **"Loading" alone never keeps a due tab loaded (cloud soak fix):** a tab frozen while its page
+    was still loading would otherwise never unload (a frozen page never finishes loading; the soak's
+    1.9 GB Stack Overflow tab stayed frozen for the whole hour). Ravel thaws it, stops the load and
+    asks again. If it still says loading, it is frozen again and left alone for 60 s
+    (`kStuckLoadingRetryMs`); if it is still loading then, and stayed hidden all along, it unloads
+    anyway. Both steps are logged. Any other blocker is logged once each time the reasons change
+    (`tab N is due to unload but stays loaded (...)`).
+  - **Under memory pressure (PSI) the biggest tab goes first:** within each PSI tier (frozen tabs due
+    to unload, then other unload-level tabs, then freeze-level tabs; in each, tabs whose unload lets
+    a renderer exit before the rest), the tab whose renderers hold the most memory (RssAnon + swap)
+    goes first, then the one hidden longest.
+  - **Form results under memory pressure (Erik's rule):** a tab held only by `post-result` (§5.2)
+    may be unloaded by memory pressure, never by the Unload-after timer. In each tier it comes after
+    the other tabs of that level (unload level: after every other unload-level tab; freeze level,
+    critical pressure only: after the other freeze-level tabs), biggest first. It comes back by a
+    plain GET of its address, typed text comes back through smart resume, and the unload says why
+    (`unloadedReason`, the palette's `unloaded_reason`, `ravel status --verbose`).
 
 ### 3.2 Config keys (`config.toml`)
 
@@ -883,7 +1011,7 @@ overrides the user's levels.
 | Anything inside **cross-origin iframes**: an embedded YouTube player on a blog, a payment form, a comments widget | **No** | Ravel's script can only read the top document and same-origin frames. Embedded players start from the beginning. |
 | Text in rich editors (`contenteditable`: Gmail compose, Google Docs, Notion, Discord's message box) | **No** | Not a form field. This is why Ladybird's `UserEdits` blocker stops automatic unloads of such tabs: they stay frozen until you're done. |
 | In-memory app state (an open dialog, a draft only in JS memory, an infinite-scroll feed past its first page, a player queue) | **No** | Gone with the process. Single-page apps that keep state in the URL, `history.state` or `sessionStorage` come back; others reload to their start screen. |
-| Pages reached by submitting a form (POST) | **Not unloaded automatically** | Reloading could submit the form again, or GET a different page. Ravel sees the POST in the tab's current history entry (blocker `post-result`); such tabs stay frozen. A manual unload still works (asks first, Step 4). |
+| Pages reached by submitting a form (POST) | **Not unloaded by the Unload-after timer; unloaded under memory pressure** | Reloading could submit the form again, or GET a different page. Ravel sees the POST in the tab's current history entry (blocker `post-result`); such tabs stay frozen. Under real memory pressure (Erik's rule) a tab held only by this blocker unloads after the other tabs, biggest first, and comes back by a plain GET of its address: its history isn't kept, so the POST body is never sent again. Typed text comes back as on any page. A manual unload still works (asks first, Step 4). |
 | Earlier back/forward entries reached by a form POST | Come back, **loaded by address** | Upstream keeps the form body in each entry, so Back after a restore would send it again. Ravel drops those bodies from the kept history (`DiscardBridge`); Back loads the page by its address instead. |
 | Files chosen in a file input (an upload not sent yet) | **Not unloaded automatically** | Chosen files can't be restored. Ravel notes the choice when the file picker returns files (blocker `file-selected`) until the page is left; the tab stays frozen. |
 | `file://` pages with granted permissions | Reloaded, permissions not kept | Upstream behaviour. |

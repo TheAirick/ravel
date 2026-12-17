@@ -1,3 +1,4 @@
+pub mod launchers;
 pub mod mcp;
 pub mod memory;
 mod public_read;
@@ -12,12 +13,12 @@ use ravel_ipc::{
     AutomationLogins, AutomationTrust, ClickRequest, CloseTabRequest, Command, ConfigError,
     ConsoleRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LiveTabsRequest,
     NavigateRequest, OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse,
-    PaletteExecRequest, PaletteItem, PaletteListRequest, PathError, ProtocolVersionError,
-    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload,
-    ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest,
-    SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UrlValidationError,
-    WaitRequest, AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME,
-    PROTOCOL_VERSION,
+    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError,
+    ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
+    ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement,
+    SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent,
+    UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES,
+    PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -28,6 +29,9 @@ use std::time::Duration;
 use thiserror::Error;
 
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(35);
+/// `palette list` / `palette exec` run from a launcher's key binding: a stuck browser must not leave
+/// the launcher hanging, so these give up after 3 s (exit code 5, "Ravel didn't answer").
+const PALETTE_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Command-line interface for the `ravel` client.
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
@@ -60,7 +64,8 @@ pub enum CliCommand {
     /// memory Ravel really uses (private memory counted once, the same numbers as Settings →
     /// Performance).
     Status {
-        /// Also list every process and the sleeping tabs' cgroup scopes.
+        /// Also list every process, the renderer cgroup scopes, and the tabs kept loaded past
+        /// their unload time and why (asked of the running Ravel window).
         #[arg(long)]
         verbose: bool,
     },
@@ -365,6 +370,33 @@ pub enum CliCommand {
         #[command(subcommand)]
         command: RulesCommand,
     },
+
+    /// Hook your own desktop launcher (Walker, Rofi, Fuzzel, KRunner, ...) up to Ravel's tabs.
+    /// Nothing is written until you run `connect`.
+    Launchers {
+        #[command(subcommand)]
+        command: LaunchersCommand,
+    },
+}
+
+/// Subcommands under `ravel launchers` (RAV-60). They read and write only that launcher's files
+/// under ~/.config and ~/.local/share; nothing needs Ravel running.
+#[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
+pub enum LaunchersCommand {
+    /// Which launchers are installed and which are connected to Ravel.
+    Status,
+
+    /// Add Ravel's recipe to one launcher's user config (backs up anything it would replace).
+    Connect {
+        /// walker, rofi, fuzzel, wofi, vicinae, krunner, ulauncher, tofi, bemenu or anyrun.
+        launcher: String,
+    },
+
+    /// Remove exactly what `connect` added (and put back a file it had moved aside).
+    Disconnect {
+        /// The launcher to disconnect.
+        launcher: String,
+    },
 }
 
 /// Subcommands under `ravel rules`. Both read the files directly; nothing needs Ravel running.
@@ -488,6 +520,103 @@ pub struct StatusReport {
     /// What running Ravel windows use (RAV-48), read from /proc.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory: Option<memory::MemoryReport>,
+    /// With `--verbose`: tabs the running Ravel window keeps loaded past their unload time, and
+    /// why (asked over its palette socket).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_loaded: Vec<KeptLoadedTab>,
+    /// With `--verbose`: unloaded tabs whose unload is worth explaining (a form result unloaded for
+    /// memory, which reopens by its address), and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unloaded: Vec<KeptLoadedTab>,
+}
+
+/// A tab kept loaded past its unload time, and why ("still loading", "unsaved text", ...).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeptLoadedTab {
+    pub id: String,
+    pub title: String,
+    pub reason: String,
+}
+
+/// The tabs among `items` that are kept loaded past their unload time.
+pub fn kept_loaded_tabs(items: &[PaletteItem]) -> Vec<KeptLoadedTab> {
+    items
+        .iter()
+        .filter(|it| it.kind == PaletteItemKind::Tab && !it.kept_loaded.trim().is_empty())
+        .map(|it| KeptLoadedTab {
+            id: it.id.clone(),
+            title: it.title.clone(),
+            reason: it.kept_loaded.trim().to_owned(),
+        })
+        .collect()
+}
+
+/// The unloaded tabs among `items` whose unload Ravel explains (`unloaded_reason`).
+pub fn unloaded_tabs_with_reason(items: &[PaletteItem]) -> Vec<KeptLoadedTab> {
+    items
+        .iter()
+        .filter(|it| it.kind == PaletteItemKind::Tab && !it.unloaded_reason.trim().is_empty())
+        .map(|it| KeptLoadedTab {
+            id: it.id.clone(),
+            title: it.title.clone(),
+            reason: it.unloaded_reason.trim().to_owned(),
+        })
+        .collect()
+}
+
+/// `ravel status --verbose`'s lines for unloaded tabs whose unload Ravel explains.
+pub fn render_unloaded(tabs: &[KeptLoadedTab]) -> String {
+    if tabs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n  unloaded, and why:");
+    for t in tabs {
+        out.push_str(&format!(
+            "\n    {:<8} {} ({})",
+            sanitize_terminal_single_line(&t.id),
+            sanitize_terminal_single_line(&t.title),
+            sanitize_terminal_single_line(&t.reason)
+        ));
+    }
+    out
+}
+
+/// `ravel status --verbose`'s lines for tabs kept loaded past their unload time.
+pub fn render_kept_loaded(tabs: &[KeptLoadedTab]) -> String {
+    if tabs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n  kept loaded past their unload time:");
+    for t in tabs {
+        out.push_str(&format!(
+            "\n    {:<8} {} ({})",
+            sanitize_terminal_single_line(&t.id),
+            sanitize_terminal_single_line(&t.title),
+            sanitize_terminal_single_line(&t.reason)
+        ));
+    }
+    out
+}
+
+// Asks the running Ravel window (palette socket, read-only listing) for its tabs, to tell which it
+// keeps loaded past their unload time and why some were unloaded. Best effort: nothing when no
+// window answers.
+fn query_tab_items() -> Vec<PaletteItem> {
+    let envelope = RequestEnvelope::new(
+        1,
+        Command::PaletteList(PaletteListRequest {
+            query: String::new(),
+            kind: "tab".to_owned(),
+            limit: 500,
+        }),
+    );
+    let Ok(resp) = send_palette_request(None, None, &envelope) else {
+        return Vec::new();
+    };
+    match unwrap_response(resp) {
+        Ok(ResponsePayload::PaletteItems { items }) => items,
+        _ => Vec::new(),
+    }
 }
 
 fn socket_peer_label(socket_path: &Path) -> &'static str {
@@ -515,11 +644,20 @@ pub enum CliError {
     )]
     AutomationDisabled { config_path: PathBuf },
     #[error(
-        "palette provider is disabled in {config_path} ([palette] enabled = false).\nEnable `Allow Desktop Launcher Search` in Settings -> Shortcuts or set `enabled = true` under `[palette]`."
+        "desktop launcher search is off ([palette] enabled = false in {config_path}).\nTurn on Settings > General > Command Palette > \"Let your desktop launcher search Ravel\", or set `enabled = true` under `[palette]`."
     )]
     PaletteDisabled { config_path: PathBuf },
-    #[error("could not connect to Ravel palette socket at '{socket_path}': Ravel is not running.")]
+    #[error(
+        "Ravel isn't running (no palette socket at '{socket_path}'). Open Ravel, then try again."
+    )]
     PaletteNotRunning { socket_path: PathBuf },
+    #[error(
+        "Ravel didn't answer within {} seconds (palette socket '{socket_path}'). It may be busy; try again in a moment, or restart Ravel.",
+        PALETTE_IO_TIMEOUT.as_secs()
+    )]
+    PaletteNoAnswer { socket_path: PathBuf },
+    #[error(transparent)]
+    Launchers(#[from] launchers::LaunchersError),
     #[error("unknown launcher '{launcher}' (supported: {supported})")]
     UnknownLauncher { launcher: String, supported: String },
     #[error(
@@ -805,6 +943,12 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 "`ravel rules` reads files directly and sends nothing to Ravel".to_owned(),
             ))
         }
+        CliCommand::Launchers { .. } => {
+            return Err(CliError::InvalidArgument(
+                "`ravel launchers` writes launcher files directly and sends nothing to Ravel"
+                    .to_owned(),
+            ))
+        }
         CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
             tab_id: tab_id.clone(),
             space: None,
@@ -855,6 +999,10 @@ pub(crate) fn run_with_socket_overrides(
     daemon_socket_override: Option<PathBuf>,
     automation_socket_override: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    // Needs no config (a broken config.toml must not stop someone disconnecting a launcher).
+    if let CliCommand::Launchers { command } = &args.command {
+        return run_launchers(command, args.json);
+    }
     let config_path = match args.config {
         Some(custom) => custom,
         None => resolve_config_path()?,
@@ -1733,6 +1881,13 @@ fn run_status(
     verbose: bool,
 ) -> Result<String, CliError> {
     let memory_report = memory::sample(Path::new("/proc"), Path::new("/sys"), verbose);
+    let tab_items = if verbose {
+        query_tab_items()
+    } else {
+        Vec::new()
+    };
+    let kept_loaded = kept_loaded_tabs(&tab_items);
+    let unloaded = unloaded_tabs_with_reason(&tab_items);
     let live_status = socket_path.and_then(|path| {
         let req = RequestEnvelope::new(1, Command::Status);
         let resp = send_request_raw(path, &req).ok()?;
@@ -1763,6 +1918,8 @@ fn run_status(
             active_tabs: Some(active_tabs),
             shell_connected: Some(shell_connected),
             memory: Some(memory_report.clone()),
+            kept_loaded: kept_loaded.clone(),
+            unloaded: unloaded.clone(),
         },
         None => StatusReport {
             ok: false,
@@ -1778,6 +1935,8 @@ fn run_status(
             active_tabs: None,
             shell_connected: None,
             memory: Some(memory_report.clone()),
+            kept_loaded: kept_loaded.clone(),
+            unloaded: unloaded.clone(),
         },
     };
 
@@ -1821,8 +1980,10 @@ fn run_status(
         )
     };
     Ok(format!(
-        "{base}\n{}",
-        memory::render(&memory_report, verbose)
+        "{base}\n{}{}{}",
+        memory::render(&memory_report, verbose),
+        render_kept_loaded(&kept_loaded),
+        render_unloaded(&unloaded)
     ))
 }
 
@@ -1858,12 +2019,20 @@ pub(crate) fn send_request_raw(
     socket_path: &Path,
     envelope: &RequestEnvelope,
 ) -> Result<ResponseEnvelope, CliError> {
+    send_request_with_timeout(socket_path, envelope, CLIENT_IO_TIMEOUT)
+}
+
+fn send_request_with_timeout(
+    socket_path: &Path,
+    envelope: &RequestEnvelope,
+    timeout: Duration,
+) -> Result<ResponseEnvelope, CliError> {
     let stream = UnixStream::connect(socket_path).map_err(|source| CliError::SocketConnect {
         socket_path: socket_path.to_path_buf(),
         source,
     })?;
-    let _ = stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     let write_stream = stream
         .try_clone()
@@ -2058,6 +2227,57 @@ struct AdapterReport {
     adapter: String,
 }
 
+fn run_launchers(command: &LaunchersCommand, json: bool) -> Result<String, CliError> {
+    let dirs = launchers::LauncherDirs::from_env()?;
+    match command {
+        LaunchersCommand::Status => {
+            let reports = launchers::status(&dirs)?;
+            if json {
+                return Ok(serde_json::to_string_pretty(&reports)?);
+            }
+            Ok(launchers::format_status(&reports, &dirs))
+        }
+        LaunchersCommand::Connect { launcher } | LaunchersCommand::Disconnect { launcher } => {
+            let connecting = matches!(command, LaunchersCommand::Connect { .. });
+            let report = if connecting {
+                launchers::connect(launcher, &dirs)?
+            } else {
+                launchers::disconnect(launcher, &dirs)?
+            };
+            if json {
+                return Ok(serde_json::to_string_pretty(&report)?);
+            }
+            Ok(launchers::format_change(&report, &dirs, connecting))
+        }
+    }
+}
+
+/// Ravel's own refusals (launcher switch off, no browser running) as the CLI's friendly errors.
+fn palette_response(
+    response: ResponseEnvelope,
+    config_path: &Path,
+    socket_hint: Option<&Path>,
+) -> Result<ResponsePayload, CliError> {
+    match unwrap_response(response) {
+        Err(CliError::DaemonError {
+            code: ErrorCode::PaletteDisabled,
+            ..
+        }) => Err(CliError::PaletteDisabled {
+            config_path: config_path.to_path_buf(),
+        }),
+        Err(CliError::DaemonError {
+            code: ErrorCode::ShellNotRunning,
+            ..
+        }) => Err(CliError::PaletteNotRunning {
+            socket_path: socket_hint
+                .map(Path::to_path_buf)
+                .or_else(|| resolve_palette_socket_path().ok())
+                .unwrap_or_default(),
+        }),
+        other => other,
+    }
+}
+
 fn run_palette(
     command: PaletteCommand,
     config: &RavelConfig,
@@ -2123,7 +2343,7 @@ fn run_palette(
                 daemon_socket_path.as_deref(),
                 &envelope,
             )?;
-            let payload = unwrap_response(response)?;
+            let payload = palette_response(response, config_path, palette_socket.as_deref())?;
             if json {
                 return Ok(serde_json::to_string_pretty(&payload)?);
             }
@@ -2151,12 +2371,29 @@ fn run_palette(
                 daemon_socket_path.as_deref(),
                 &envelope,
             )?;
-            let payload = unwrap_response(response)?;
+            let payload = palette_response(response, config_path, palette_socket.as_deref())?;
             if json {
                 return Ok(serde_json::to_string_pretty(&payload)?);
             }
             format_payload(&payload)
         }
+    }
+}
+
+/// One palette request with the short launcher timeout; a timeout becomes `PaletteNoAnswer`.
+fn send_palette_once(
+    socket_path: &Path,
+    envelope: &RequestEnvelope,
+) -> Result<ResponseEnvelope, CliError> {
+    match send_request_with_timeout(socket_path, envelope, PALETTE_IO_TIMEOUT) {
+        Err(CliError::Frame(FrameError::Io(err)))
+            if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+        {
+            Err(CliError::PaletteNoAnswer {
+                socket_path: socket_path.to_path_buf(),
+            })
+        }
+        other => other,
     }
 }
 
@@ -2171,7 +2408,7 @@ fn send_palette_request(
     };
 
     if let Ok(ref palette_path) = palette_path_res {
-        match send_request_raw(palette_path, envelope) {
+        match send_palette_once(palette_path, envelope) {
             Ok(resp) => return Ok(resp),
             Err(CliError::SocketConnect { source, .. })
                 if matches!(
@@ -2182,7 +2419,7 @@ fn send_palette_request(
                 // Fall back to raveld socket when live palette.sock is unavailable.
                 if explicit_palette_socket.is_none() {
                     if let Some(daemon_path) = daemon_socket_path {
-                        if let Ok(resp) = send_request_raw(daemon_path, envelope) {
+                        if let Ok(resp) = send_palette_once(daemon_path, envelope) {
                             return Ok(resp);
                         }
                     }
@@ -2196,7 +2433,7 @@ fn send_palette_request(
     }
 
     if let Some(daemon_path) = daemon_socket_path {
-        match send_request_raw(daemon_path, envelope) {
+        match send_palette_once(daemon_path, envelope) {
             Ok(resp) => return Ok(resp),
             Err(CliError::SocketConnect { source, .. })
                 if matches!(
@@ -2693,6 +2930,94 @@ mod tests {
     }
 
     #[test]
+    fn kept_loaded_tabs_are_listed_with_their_reason() {
+        let item = |id: &str, kind: PaletteItemKind, kept: &str| PaletteItem {
+            id: id.to_owned(),
+            kind,
+            title: format!("title {id}"),
+            subtitle: String::new(),
+            workspace: String::new(),
+            workspace_accent: String::new(),
+            favicon: String::new(),
+            shortcut: String::new(),
+            badges: vec!["Frozen".to_owned()],
+            score: 1,
+            kept_loaded: kept.to_owned(),
+            unloaded_reason: String::new(),
+        };
+        let items = vec![
+            item("tab:39", PaletteItemKind::Tab, "still loading"),
+            item("tab:2", PaletteItemKind::Tab, ""),
+            item("action:x", PaletteItemKind::Action, "ignored"),
+        ];
+        let kept = kept_loaded_tabs(&items);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "tab:39");
+        let text = render_kept_loaded(&kept);
+        assert!(
+            text.contains("kept loaded past their unload time"),
+            "{text}"
+        );
+        assert!(
+            text.contains("tab:39") && text.contains("(still loading)"),
+            "{text}"
+        );
+        assert_eq!(render_kept_loaded(&[]), "");
+        // The field is optional on the wire both ways.
+        let json = serde_json::to_value(&items[1]).expect("json");
+        assert!(json.get("kept_loaded").is_none());
+        let parsed: PaletteItem = serde_json::from_value(serde_json::json!({
+            "id": "tab:5", "kind": "tab", "title": "t", "kept_loaded": "unsaved text"
+        }))
+        .expect("parse");
+        assert_eq!(parsed.kept_loaded, "unsaved text");
+        assert!(parsed.unloaded_reason.is_empty());
+    }
+
+    #[test]
+    fn unloaded_form_results_are_listed_with_their_reason() {
+        let item = |id: &str, kind: PaletteItemKind, why: &str| PaletteItem {
+            id: id.to_owned(),
+            kind,
+            title: format!("title {id}"),
+            subtitle: String::new(),
+            workspace: String::new(),
+            workspace_accent: String::new(),
+            favicon: String::new(),
+            shortcut: String::new(),
+            badges: Vec::new(),
+            score: 1,
+            kept_loaded: String::new(),
+            unloaded_reason: why.to_owned(),
+        };
+        let why =
+            "form result unloaded for memory; reopens by its address, the form isn't sent again";
+        let items = vec![
+            item("tab:7", PaletteItemKind::Tab, why),
+            item("tab:8", PaletteItemKind::Tab, ""),
+            item("action:y", PaletteItemKind::Action, "ignored"),
+        ];
+        let tabs = unloaded_tabs_with_reason(&items);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, "tab:7");
+        let text = render_unloaded(&tabs);
+        assert!(text.contains("unloaded, and why"), "{text}");
+        assert!(
+            text.contains("tab:7") && text.contains("the form isn't sent again"),
+            "{text}"
+        );
+        assert_eq!(render_unloaded(&[]), "");
+        assert!(kept_loaded_tabs(&items).is_empty());
+        let json = serde_json::to_value(&items[1]).expect("json");
+        assert!(json.get("unloaded_reason").is_none());
+        let parsed: PaletteItem = serde_json::from_value(serde_json::json!({
+            "id": "tab:7", "kind": "tab", "title": "t", "unloaded_reason": why
+        }))
+        .expect("parse");
+        assert_eq!(parsed.unloaded_reason, why);
+    }
+
+    #[test]
     fn status_command_reports_disabled_automation_by_default() {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing_cfg = dir.path().join("config.toml");
@@ -2902,6 +3227,101 @@ mod tests {
     }
 
     #[test]
+    fn palette_refusals_become_the_friendly_launcher_errors() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let sock_path = dir.path().join("palette.sock");
+        let list = |sock: &Path| {
+            run(CliArgs {
+                config: Some(cfg_path.clone()),
+                socket: Some(dir.path().join("no-daemon.sock")),
+                json: false,
+                command: CliCommand::Palette {
+                    command: PaletteCommand::List {
+                        query: String::new(),
+                        kind: "all".to_owned(),
+                        limit: 40,
+                        dmenu: true,
+                        palette_socket: Some(sock.to_path_buf()),
+                    },
+                },
+            })
+        };
+
+        // No socket: Ravel isn't running (exit 3 in main).
+        let err = list(&sock_path).expect_err("nothing listens");
+        assert!(matches!(err, CliError::PaletteNotRunning { .. }), "{err:?}");
+        assert!(err.to_string().contains("Ravel isn't running"));
+
+        // Ravel answers palette_disabled (the switch was turned off while it runs): exit 4.
+        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut writer = BufWriter::new(stream);
+            let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+                .expect("read")
+                .expect("line");
+            let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+            let resp = ResponseEnvelope::error(req.id, ErrorCode::PaletteDisabled, "off");
+            write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write");
+        });
+        let err = list(&sock_path).expect_err("switch is off");
+        assert!(matches!(err, CliError::PaletteDisabled { .. }), "{err:?}");
+        server.join().expect("join");
+
+        // The switch off in config.toml: refused before any socket is tried.
+        fs::write(&cfg_path, "[palette]\nenabled = false\n").expect("write config");
+        let err = list(&sock_path).expect_err("switch is off in config");
+        assert!(matches!(err, CliError::PaletteDisabled { .. }), "{err:?}");
+        assert!(err
+            .to_string()
+            .contains("Let your desktop launcher search Ravel"));
+    }
+
+    #[test]
+    fn a_ravel_that_never_answers_gives_up_after_three_seconds() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("palette.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        // Accepts and reads the request, then says nothing (a stuck browser).
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let _ = read_bounded_line(&mut reader, MAX_FRAME_BYTES);
+            let _ = done_rx.recv();
+        });
+        let started = Instant::now();
+        let err = run(CliArgs {
+            config: Some(dir.path().join("config.toml")),
+            socket: Some(dir.path().join("no-daemon.sock")),
+            json: false,
+            command: CliCommand::Palette {
+                command: PaletteCommand::Exec {
+                    item_id: "tab:1".to_owned(),
+                    palette_socket: Some(sock_path),
+                },
+            },
+        })
+        .expect_err("no answer");
+        let waited = started.elapsed();
+        let _ = done_tx.send(());
+        server.join().expect("join");
+        assert!(matches!(err, CliError::PaletteNoAnswer { .. }), "{err:?}");
+        assert!(err.to_string().contains("Ravel didn't answer"), "{err}");
+        assert!(waited >= PALETTE_IO_TIMEOUT, "{waited:?}");
+        assert!(waited < Duration::from_secs(20), "{waited:?}");
+    }
+
+    #[test]
     fn palette_list_and_exec_work_directly_over_palette_socket() {
         use ravel_ipc::PaletteItemKind;
         use std::os::unix::net::UnixListener;
@@ -2937,6 +3357,8 @@ mod tests {
                                     shortcut: String::new(),
                                     badges: vec!["Active".to_owned()],
                                     score: 950,
+                                    kept_loaded: String::new(),
+                                    unloaded_reason: String::new(),
                                 },
                                 PaletteItem {
                                     id: "action:settings".to_owned(),
@@ -2949,6 +3371,8 @@ mod tests {
                                     shortcut: "Ctrl+,".to_owned(),
                                     badges: vec![],
                                     score: 500,
+                                    kept_loaded: String::new(),
+                                    unloaded_reason: String::new(),
                                 },
                             ],
                         },
