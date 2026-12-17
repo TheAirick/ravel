@@ -5443,7 +5443,10 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() != Qt::NoButton) {
         emit activateRequested();
-        emit userGesture();
+        // RAV-57: only a left click lets the page start a download; a right or middle click could be
+        // used to unlock one (a page sees those buttons too).
+        if (event->button() == Qt::LeftButton)
+            emit userGesture();
     }
     m_lastHoverMoveTimer.restart();
     resetHiddenCursor();

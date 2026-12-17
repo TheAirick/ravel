@@ -438,9 +438,20 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     bool const firstF = loadedF && Harness::pumpUntil([&]() { return saved(QStringLiteral("f")) == 1; }, 20000);
     Harness::pumpMs(400);
     bool clicked = false;
+    int gestures = 0;
+    int middleGestures = -1;
+    QMetaObject::Connection gestureCount;
     if (view) {
+        gestureCount = QObject::connect(view, &RavelWebViewItem::userGesture, view, [&gestures]() { ++gestures; });
         QPointF const centre = view->mapToScene(QPointF(view->width() * 0.5, view->height() * 0.6));
         QPointF const global = window->mapToGlobal(centre);
+        // A middle click is not a download gesture (only a left click is).
+        QMouseEvent middlePress(QEvent::MouseButtonPress, centre, centre, global, Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+        QMouseEvent middleRelease(QEvent::MouseButtonRelease, centre, centre, global, Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &middlePress);
+        QCoreApplication::sendEvent(window, &middleRelease);
+        Harness::pumpMs(200);
+        middleGestures = gestures;
         QMouseEvent press(QEvent::MouseButtonPress, centre, centre, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QMouseEvent release(QEvent::MouseButtonRelease, centre, centre, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
         QCoreApplication::sendEvent(window, &press);
@@ -449,8 +460,10 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     }
     bool const gestureSaved = clicked && Harness::pumpUntil([&]() { return saved(QStringLiteral("f")) == 2; }, 20000);
     Harness::pumpMs(500);
-    h.step(QStringLiteral("13.click-allows-one-more"), firstF && gestureSaved && !pending(),
-        QStringLiteral("clicked=%1 saved=%2 pending=%3").arg(clicked).arg(saved(QStringLiteral("f"))).arg(pending()));
+    QObject::disconnect(gestureCount);
+    h.step(QStringLiteral("13.click-allows-one-more"), firstF && gestureSaved && !pending() && middleGestures == 0 && gestures >= 1,
+        QStringLiteral("clicked=%1 saved=%2 pending=%3 gestures middle=%4 total=%5")
+            .arg(clicked).arg(saved(QStringLiteral("f"))).arg(pending()).arg(middleGestures).arg(gestures));
     bool const scriptedHeld = Harness::pumpUntil([&]() { return heldCount() == 1 && bar() != nullptr; }, 20000);
     Harness::pumpMs(500);
     h.step(QStringLiteral("14.scripted-download-held"), scriptedHeld && saved(QStringLiteral("f")) == 2 && partials() == 0,
