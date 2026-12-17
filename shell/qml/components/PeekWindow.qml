@@ -403,6 +403,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (peekSelectPopup.visible) {
+            peekSelectPopup.dismissByKeyboard()
+            return
+        }
         if (peekWin.spacePickerOpen) {
             peekWin.spacePickerOpen = false
             return
@@ -1185,10 +1189,13 @@ Window {
                     workspaceProfileKey: peekWin.tabManager
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
                         : "space-default"
-                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible) && usesWaylandSubsurface
+                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekSelectPopup.visible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }
+                    // Vim keys stay out of the page while its select list has the keyboard.
+                    vimInputBlocked: peekSelectPopup.visible
+                    onSelectDropdownChanged: peekSelectPopup.syncFromView(peekWebView)
                 }
             }
 
@@ -1592,6 +1599,12 @@ Window {
                 ContextActionsManager.executeAction(actId, basePayload)
             }
         }
+    }
+
+    // The list of a web page's <select> (and an <input list>'s suggestions) in Peek.
+    SelectPopup {
+        id: peekSelectPopup
+        objectName: "peekSelectPopup"
     }
 
     PopoverCard {

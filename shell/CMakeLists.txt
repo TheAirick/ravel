@@ -301,6 +301,7 @@ foreach(_comp
     ReaderPalette.js
     ReaderToolbar.qml
     SectionDivider.qml
+    SelectPopup.qml
     SettingsAbout.qml
     SettingsAppearance.qml
     SettingsAutomation.qml
@@ -542,6 +543,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/SmartResumeVerify.cpp
         src/engine/PageProblemVerify.h
         src/engine/PageProblemVerify.cpp
+        src/engine/SelectDropdownVerify.h
+        src/engine/SelectDropdownVerify.cpp
         src/engine/DownloadFloodVerify.h
         src/engine/DownloadFloodVerify.cpp
         src/lifecycle/SleepPolicy.h
@@ -659,6 +662,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ReaderOverlay.qml
         qml/components/ReaderToolbar.qml
         qml/components/SectionDivider.qml
+        qml/components/SelectPopup.qml
         qml/components/SettingsAbout.qml
         qml/components/SettingsAppearance.qml
         qml/components/SettingsAutomation.qml

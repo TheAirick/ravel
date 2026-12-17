@@ -30,6 +30,7 @@ struct FileFilter;
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
+#include <QRectF>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QSize>
@@ -115,6 +116,13 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(int findMatchCount READ findMatchCount NOTIFY findInPageChanged)
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
+    // The page asks for the list of a <select> (or the suggestions of an <input list>) that it doesn't
+    // draw itself. QML shows SelectPopup from this and answers with chooseSelectDropdownItem() or
+    // dismissSelectDropdown(); until it answers, the page keeps that select open and refuses others.
+    Q_PROPERTY(bool selectDropdownOpen READ selectDropdownOpen NOTIFY selectDropdownChanged)
+    Q_PROPERTY(QVariantMap selectDropdown READ selectDropdown NOTIFY selectDropdownChanged)
+    // The open request's id alone, so QML can check it without copying every row.
+    Q_PROPERTY(QString selectDropdownRequestId READ selectDropdownRequestId NOTIFY selectDropdownChanged)
     Q_PROPERTY(bool vimInputBlocked READ vimInputBlocked WRITE setVimInputBlocked NOTIFY vimInputBlockedChanged)
     // RAV-56: the page's renderer crashed (upstream's crash overlay state) or stopped answering.
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashStateChanged)
@@ -310,6 +318,16 @@ public:
     Q_INVOKABLE void selectAll();
     bool pasteConfirmationPending() const { return m_pasteConfirmationPending; }
     Q_INVOKABLE void answerPasteConfirmation(bool allow);
+    bool selectDropdownOpen() const { return m_selectDropdownRequestId.has_value(); }
+    QVariantMap selectDropdown() const { return m_selectDropdown; }
+    QString selectDropdownRequestId() const
+    {
+        return m_selectDropdownRequestId.has_value() ? QString::number(*m_selectDropdownRequestId) : QString();
+    }
+    // Answers the open request with the item whose id is itemId (the page sets the select's value and
+    // fires input and change), or with no choice when itemId < 0.
+    Q_INVOKABLE void chooseSelectDropdownItem(int itemId);
+    Q_INVOKABLE void dismissSelectDropdown() { chooseSelectDropdownItem(-1); }
     Q_INVOKABLE void copyContextMenuImage();
     Q_INVOKABLE bool downloadContextUrl(QString const& rawUrl);
     Q_INVOKABLE void toggleContextMediaPlay();
@@ -439,6 +457,7 @@ signals:
     void autofillFieldDetected(QVariantMap context);
     void inlineAutofillDismissRequested();
     void pasteConfirmationChanged();
+    void selectDropdownChanged();
     void vimInputBlockedChanged();
 
 protected:
@@ -727,6 +746,15 @@ private:
     std::optional<QStringList> m_filePickerOverrideForTesting;
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
+    std::optional<u64> m_selectDropdownRequestId;
+    QVariantMap m_selectDropdown;
+    int m_selectDropdownSerial { 0 };
+    QRectF m_selectDropdownLastAnchor;
+    bool m_selectDropdownJustDismissed { false };
+    bool m_selectDropdownIsDataList { false };
+    bool m_swallowSelectAnchorRelease { false };
+    void showSelectDropdown(u64 requestId, QVariantMap request);
+    void clearSelectDropdown();
     std::deque<ConsoleEntry> m_consoleEntries;
     bool m_consoleCaptureActive { false };
     bool m_consoleCaptureAllowed { false };

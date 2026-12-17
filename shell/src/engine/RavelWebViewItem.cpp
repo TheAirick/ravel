@@ -30,6 +30,7 @@
 #include <LibWebCommon/CSS/PreferredColorScheme.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/HTML/FileFilter.h>
+#include <LibWebCommon/HTML/SelectItem.h>
 #include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/Page/ViewportIsFullscreen.h>
@@ -761,6 +762,78 @@ WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
 Function<String(int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
 
+// A select's option text as one line of at most kSelectRowTextLimit UTF-16 units. The answer is the
+// option's id, so nothing needs the full text, and a page can't make the shell measure or draw a
+// megabyte-long label. Line breaks (which datalist values keep) become spaces, so one row can't
+// paint over its neighbours.
+constexpr qsizetype kSelectRowTextLimit = 512;
+
+QString select_row_text(Utf16String const& value)
+{
+    auto view = value.utf16_view();
+    bool const cut = view.length_in_code_units() > static_cast<size_t>(kSelectRowTextLimit);
+    QString text = qstring_from_utf16_view(cut ? view.substring_view(0, static_cast<size_t>(kSelectRowTextLimit)) : view);
+    if (cut && !text.isEmpty() && text.back().isHighSurrogate())
+        text.chop(1);
+    for (QChar& ch : text) {
+        char16_t const c = ch.unicode();
+        if (c == u'\n' || c == u'\r' || c == u'\t' || c == u'\v' || c == u'\f' || c == 0x2028 || c == 0x2029 || c == 0x85)
+            ch = QLatin1Char(' ');
+    }
+    if (cut)
+        text.append(QChar(0x2026));
+    return text;
+}
+
+QVariantMap select_option_to_variant(Web::HTML::SelectItemOption const& option, bool grouped)
+{
+    QVariantMap row;
+    row.insert(QStringLiteral("type"), QStringLiteral("option"));
+    row.insert(QStringLiteral("id"), static_cast<int>(option.id));
+    row.insert(QStringLiteral("label"), select_row_text(option.label));
+    row.insert(QStringLiteral("value"), select_row_text(option.value));
+    row.insert(QStringLiteral("selected"), option.selected);
+    row.insert(QStringLiteral("disabled"), option.disabled);
+    row.insert(QStringLiteral("grouped"), grouped);
+    return row;
+}
+
+// The rows of a select's drop-down box for SelectPopup.qml, flat: an option group is a "group"
+// heading row followed by its options (grouped: true).
+QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& items)
+{
+    QVariantList rows;
+    for (auto const& item : items) {
+        item.visit(
+            [&](Web::HTML::SelectItemOption const& option) {
+                rows.append(select_option_to_variant(option, false));
+            },
+            [&](Web::HTML::SelectItemOptionGroup const& group) {
+                QVariantMap heading;
+                heading.insert(QStringLiteral("type"), QStringLiteral("group"));
+                heading.insert(QStringLiteral("label"), select_row_text(group.label));
+                rows.append(heading);
+                for (auto const& option : group.items)
+                    rows.append(select_option_to_variant(option, true));
+            },
+            [&](Web::HTML::SelectItemSeparator const&) {
+                QVariantMap separator;
+                separator.insert(QStringLiteral("type"), QStringLiteral("separator"));
+                rows.append(separator);
+            },
+            [&](Web::HTML::DataListSuggestion const& suggestion) {
+                QVariantMap row;
+                row.insert(QStringLiteral("type"), QStringLiteral("suggestion"));
+                row.insert(QStringLiteral("id"), static_cast<int>(suggestion.id));
+                row.insert(QStringLiteral("label"), select_row_text(suggestion.label));
+                row.insert(QStringLiteral("value"), select_row_text(suggestion.value));
+                row.insert(QStringLiteral("highlighted"), suggestion.highlighted);
+                rows.append(row);
+            });
+    }
+    return rows;
+}
+
 QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
 {
     if (bitmap.width() <= 0 || bitmap.height() <= 0)
@@ -992,7 +1065,10 @@ void RavelWebViewItem::unloadPageView()
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
         m_pageView->on_console_message = nullptr;
+        m_pageView->on_request_select_dropdown = nullptr;
+        m_pageView->on_close_select_dropdown = nullptr;
         cancelPendingPasteConfirmation(false);
+        clearSelectDropdown();
         m_consoleCaptureActive = false;
         m_consoleEntries.clear();
         m_lastConsoleOrigin.clear();
@@ -1359,7 +1435,10 @@ void RavelWebViewItem::shutdown()
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
         m_pageView->on_console_message = nullptr;
+        m_pageView->on_request_select_dropdown = nullptr;
+        m_pageView->on_close_select_dropdown = nullptr;
         cancelPendingPasteConfirmation(false);
+        clearSelectDropdown();
         m_consoleCaptureActive = false;
         m_consoleEntries.clear();
         m_lastConsoleOrigin.clear();
@@ -2023,6 +2102,13 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_load_start = [this]() {
         // A new document: files chosen on the previous one are gone (or were just submitted).
         m_filesSelected = false;
+        // An open select list belongs to the page being left. Answer it (the engine sends the
+        // answer to the page that asked, or drops it if that page is gone) rather than leave the
+        // old page's options over the new one; no press is being delivered, so none is swallowed.
+        if (selectDropdownOpen()) {
+            dismissSelectDropdown();
+            m_selectDropdownJustDismissed = false;
+        }
         m_autofillFocusProbeTimer.stop();
         cancelPendingVimProbe(/*replayKeys=*/false);
         if (VimHintController::instance()->isActiveForView(this))
@@ -2298,6 +2384,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
         if (!safeThis)
             return;
+        safeThis->clearSelectDropdown();
         safeThis->resetHangProbe();
         safeThis->updateWebContentPid();
     };
@@ -2342,6 +2429,34 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis)
             return;
         safeThis->cancelPendingPasteConfirmation(false);
+    };
+
+    // A <select> drawn as a drop-down box (and an <input list>'s suggestions) asks the browser to
+    // show its options. The page keeps that select open, and refuses every other select of the tab,
+    // until select_dropdown_closed() answers, so a request must always get an answer.
+    m_pageView->on_request_select_dropdown = [safeThis](u64 request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items) {
+        if (!safeThis || !safeThis->m_pageView)
+            return;
+        // The rect is in the page's device pixels, relative to this item (iframe and scroll offsets
+        // already applied by the engine); QML wants item coordinates.
+        double const dpr = safeThis->m_pageView->device_pixel_ratio() > 0.0 ? safeThis->m_pageView->device_pixel_ratio() : 1.0;
+        QVariantMap request;
+        request.insert(QStringLiteral("x"), select_rect.x() / dpr);
+        request.insert(QStringLiteral("y"), select_rect.y() / dpr);
+        request.insert(QStringLiteral("width"), select_rect.width() / dpr);
+        request.insert(QStringLiteral("height"), select_rect.height() / dpr);
+        request.insert(QStringLiteral("fontSize"), static_cast<double>(item_font_size));
+        request.insert(QStringLiteral("items"), selectDropdownItemsToVariant(items));
+        bool const isDataList = !items.is_empty() && items.first().has<Web::HTML::DataListSuggestion>();
+        request.insert(QStringLiteral("kind"), isDataList ? QStringLiteral("datalist") : QStringLiteral("select"));
+        safeThis->showSelectDropdown(request_id, move(request));
+    };
+
+    // The page closed the box itself (the select went away, the page navigated, script blurred it).
+    m_pageView->on_close_select_dropdown = [safeThis]() {
+        if (!safeThis)
+            return;
+        safeThis->clearSelectDropdown();
     };
 
     m_pageView->on_request_file_picker = [safeThis](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
@@ -3623,6 +3738,53 @@ void RavelWebViewItem::cancelPendingPasteConfirmation(bool answerDeny)
     }
     if (answerDeny && callback)
         callback(false);
+}
+
+void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)
+{
+    // A new request id is a new box; the same id again is the open box with options script changed.
+    bool const refresh = m_selectDropdownRequestId == requestId;
+    m_selectDropdownRequestId = requestId;
+    m_selectDropdownIsDataList = request.value(QStringLiteral("kind")).toString() == QStringLiteral("datalist");
+    request.insert(QStringLiteral("requestId"), QString::number(requestId));
+    request.insert(QStringLiteral("refresh"), refresh);
+    request.insert(QStringLiteral("serial"), ++m_selectDropdownSerial);
+    m_selectDropdown = move(request);
+    emit selectDropdownChanged();
+}
+
+void RavelWebViewItem::clearSelectDropdown()
+{
+    if (!m_selectDropdownRequestId.has_value() && m_selectDropdown.isEmpty())
+        return;
+    m_selectDropdownRequestId.reset();
+    m_selectDropdown.clear();
+    emit selectDropdownChanged();
+}
+
+void RavelWebViewItem::chooseSelectDropdownItem(int itemId)
+{
+    if (!m_selectDropdownRequestId.has_value())
+        return;
+    u64 const requestId = *m_selectDropdownRequestId;
+    m_selectDropdownLastAnchor = QRectF(
+        m_selectDropdown.value(QStringLiteral("x")).toDouble(),
+        m_selectDropdown.value(QStringLiteral("y")).toDouble(),
+        m_selectDropdown.value(QStringLiteral("width")).toDouble(),
+        m_selectDropdown.value(QStringLiteral("height")).toDouble());
+    // Only the press being delivered right now can be the one that closed the box. An <input list>
+    // keeps its clicks: one in the input while its suggestions show moves the caret.
+    if (itemId < 0 && !m_selectDropdownIsDataList) {
+        m_selectDropdownJustDismissed = true;
+        QTimer::singleShot(0, this, [this]() { m_selectDropdownJustDismissed = false; });
+    }
+    clearSelectDropdown();
+    if (!m_pageView)
+        return;
+    Optional<u32> choice;
+    if (itemId >= 0)
+        choice = static_cast<u32>(itemId);
+    m_pageView->select_dropdown_closed(requestId, choice);
 }
 
 void RavelWebViewItem::copyContextMenuImage()
@@ -5387,6 +5549,10 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
 void RavelWebViewItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry)
 {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
+    // The list of an open <select> hangs from where the select was; once the view moves or
+    // resizes, it would hang in the wrong place, so it closes (as other browsers do).
+    if (newGeometry != oldGeometry && selectDropdownOpen())
+        dismissSelectDropdown();
     if (newGeometry.size() != oldGeometry.size()) {
         syncViewportGeometry();
         if (m_pageSurface && m_pageSurface->is_showing())
@@ -5432,11 +5598,25 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
         syncHoverOverlay();
     } else if (change == ItemVisibleHasChanged) {
         syncHangProbeTimer();
+        // A hidden tab can't show its select's box; answering keeps the page's other selects working.
+        if (!value.boolValue && !m_pipHosted && selectDropdownOpen())
+            dismissSelectDropdown();
     }
 }
 
 void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
 {
+    // A click on the select whose box this same press just closed (SelectPopup closes on a press
+    // outside it, then the press comes here) closes it, as in other browsers, instead of opening
+    // it again.
+    if (m_selectDropdownJustDismissed && event->button() == Qt::LeftButton
+        && m_selectDropdownLastAnchor.contains(event->position())) {
+        m_selectDropdownJustDismissed = false;
+        m_swallowSelectAnchorRelease = true;
+        forceActiveFocus(Qt::MouseFocusReason);
+        event->accept();
+        return;
+    }
     cancelPendingVimProbe(/*replayKeys=*/false);
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
@@ -5513,6 +5693,11 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
 
 void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (m_swallowSelectAnchorRelease && event->button() == Qt::LeftButton) {
+        m_swallowSelectAnchorRelease = false;
+        event->accept();
+        return;
+    }
     m_mouseButtonsPressed = event->buttons();
     if (m_mouseButtonsPressed == Qt::NoButton)
         setKeepMouseGrab(false);
@@ -5753,6 +5938,9 @@ void RavelWebViewItem::hoverLeaveEvent(QHoverEvent* event)
 
 void RavelWebViewItem::wheelEvent(QWheelEvent* event)
 {
+    // Scrolling the page moves the select away from its open list, so the list closes first.
+    if (selectDropdownOpen())
+        dismissSelectDropdown();
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
     if (!m_pageView) {
