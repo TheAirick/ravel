@@ -11,7 +11,9 @@ const repo = resolve(here, "../../../..");
 const lucide = join(repo, "shell/qml/icons/wonder/lucide");
 const fromShell = ["search", "info", "globe", "plus", "sidebar", "arrow-left", "arrow-right", "refresh",
   "more", "minus", "close", "chevron-down", "chevron-right", "pin", "folder", "folder-open", "settings",
-  "arrow-up-right", "star", "lock", "check", "external-link", "moon", "sun", "window-maximize"];
+  "arrow-up-right", "star", "lock", "check", "external-link", "moon", "sun", "window-maximize",
+  "chevron-left", "theme-system", "collapsed-tabs", "gauge", "key-round", "paintbrush", "app-window-play",
+  "keyboard-shortcuts", "sparkle", "file-code", "list"];
 const S = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 const extra = {
   "history": `<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" ${S}/><path d="M3 3v5h5" ${S}/><path d="M12 7v5l4 2" ${S}/>`,

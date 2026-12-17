@@ -1,0 +1,124 @@
+<!doctype html><html><head><meta charset="utf-8"><title>RAV-67 Settings row</title>
+<meta name="shot" content="1500x1040">
+<link rel="stylesheet" href="kit/mock.css">
+<style>
+body { width: 1500px; }
+/* Settings page (SettingsPage.qml / Theme.settings*) */
+.spage { position: absolute; inset: 0; display: flex; background: var(--canvas); }
+.rail { width: 216px; padding: 12px; border-right: 1px solid rgba(var(--ink), .08); display: flex; flex-direction: column; gap: 2px; }
+.rsearch { height: 30px; border-radius: 9px; background: rgba(var(--ink), .07); display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--t3); margin-bottom: 10px; }
+.ri { height: 32px; border-radius: 8px; display: flex; align-items: center; gap: 10px; padding: 0 8px; font-weight: 500; color: var(--t1); }
+.ri .tl { width: 22px; height: 22px; border-radius: 6px; background: rgba(var(--ink), .08); display: grid; place-items: center; color: rgba(var(--ink), .74); }
+.ri.sel { background: rgba(var(--ink), .10); }
+.rh { font-size: 11px; font-weight: 600; color: var(--t3); padding: 14px 8px 4px; }
+.content { flex: 1; overflow: hidden; }
+.inner { width: 680px; margin: 0 auto; padding-top: 12px; }
+.hdr { height: 40px; display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.navpill { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: rgba(var(--ink), .06); color: var(--icon2); }
+.navpill span { width: 24px; height: 22px; display: grid; place-items: center; }
+.hdr .ttl { font-size: 15px; font-weight: 600; }
+.glabel { font-size: 12px; font-weight: 600; color: var(--t2); margin: 18px 2px 6px 14px; }
+.card { border-radius: 12px; background: rgba(var(--ink), .045); box-shadow: inset 0 0 0 1px rgba(var(--ink), .07); }
+.srow { min-height: 52px; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid rgba(var(--ink), .07); position: relative; }
+.srow:first-child { border-top: 0; }
+.srow .lab { flex: 1; min-width: 0; }
+.srow .t { font-weight: 500; color: var(--t1); display: flex; align-items: center; gap: 6px; }
+.srow .s { font-size: 12px; color: var(--t2); margin-top: 2px; }
+.srow.child { padding-left: 32px; }
+.srow.hl { background: rgb(var(--space-rgb) / .06); }
+.new { font-size: 9.5px; font-weight: 700; letter-spacing: .4px; color: rgb(var(--space-rgb)); background: rgb(var(--space-rgb) / .14); border-radius: 4px; padding: 2px 5px; }
+.info { width: 18px; height: 18px; border-radius: 9px; display: grid; place-items: center; color: var(--icon2); }
+.info.on { color: var(--icon1); background: rgba(var(--ink), .10); }
+.seg { display: flex; padding: 2px; border-radius: 8px; background: rgba(var(--ink), .08); box-shadow: inset 0 0 0 1px rgba(var(--ink), .09); }
+.seg span { height: 22px; padding: 0 10px; display: grid; place-items: center; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--t2); white-space: nowrap; }
+.seg span.on { background: rgba(var(--ink), .14); color: var(--t1); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.tog { width: 36px; height: 20px; border-radius: 10px; background: rgb(var(--space-rgb)); position: relative; }
+.tog::after { content: ""; position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; border-radius: 8px; background: #fff; }
+.field { width: 280px; height: 28px; border-radius: 7px; background: rgba(var(--ink), .06); display: flex; align-items: center; gap: 8px; padding: 0 9px;
+  box-shadow: inset 0 0 0 1px rgb(var(--space-rgb) / .6), 0 0 0 3px rgb(var(--space-rgb) / .15); }
+.field .v { color: var(--t1); }
+.field .ok { margin-left: auto; color: #9ECE6A; }
+.cap { font-size: 11.5px; color: var(--t3); margin-top: 3px; }
+.mono { font-size: 11px; color: var(--t3); }
+/* the shared (i) pop-over: PopoverCard look, 300 wide */
+.pop { position: absolute; z-index: 6; width: 372px; border-radius: 12px; padding: 12px 14px 13px; background: var(--popover);
+  backdrop-filter: blur(24px) saturate(1.2); box-shadow: inset 0 0 0 1px rgba(var(--ink), .12), 0 10px 34px rgba(0,0,0,.5);
+  font-size: 12.5px; line-height: 1.5; color: var(--t1); }
+.pop p { color: var(--t2); margin-top: 7px; }
+.pop p b { color: var(--t1); font-weight: 600; }
+.pop .arrow { position: absolute; left: 22px; bottom: -6px; width: 12px; height: 12px; transform: rotate(45deg); background: var(--popover);
+  box-shadow: inset -1px -1px 0 rgba(var(--ink), .12); }
+</style>
+</head><body>
+<script src="kit/icons.js"></script>
+<div class="caption"><span class="k">RAV-67 · e</span><span class="t">Settings → Tabs → New Tabs Open</span><span class="s">Three choices, an address field for "A Website", and the shared (i) button</span></div>
+<div class="window" style="--space-rgb:122 162 247">
+  <aside class="sidebar"></aside>
+  <main class="canvas"><div class="spage">
+    <div class="rail" id="rail"></div>
+    <div class="content"><div class="inner" id="inner"></div></div>
+  </div></main>
+</div>
+<div class="note">The new row sits in the <b>Opening</b> card under New Tab Position. "A Website" is picked, so an indented <b>Website Address</b> row appears below it (it slides open with the same row grow as a folder, 180 ms); it checks the address as you type and shows a green tick once it is a real address. Picking Start Page or Search Box folds that row away but keeps what you typed. The <b>(i)</b> opens a small card that explains the choices in plain words; it is the shared info button other rows can use. Config key: <span class="mono">[tabs] new_tab_page = "start-page" | "website" | "search-box"</span> and <span class="mono">[tabs] new_tab_url</span>.</div>
+<script>
+// sidebar: the Settings tab is active
+const F = (l, bg) => `<span class="fav" style="background:${bg}">${l}</span>`;
+document.querySelector(".sidebar").innerHTML = `
+  <div class="util"><span class="b">${ic("more", 18)}</span><span class="b">${ic("sidebar", 18)}</span><span class="sp"></span>
+    <span class="b">${ic("arrow-left", 18)}</span><span class="b dim">${ic("arrow-right", 18)}</span><span class="b">${ic("refresh", 17)}</span>
+    <span class="b">${ic("minus", 16)}</span><span class="b">${ic("square", 14)}</span><span class="b">${ic("close", 16)}</span></div>
+  <div class="url">${ic("settings", 14)}<span style="margin-left:8px">Settings</span><span class="path">&nbsp;/ Tabs</span><span class="more">${ic("more", 16)}</span></div>
+  <div class="ess">${[["M","#EA4335"],["C","#4285F4"],["K","#FFB319"],["▶","#FF0033"],["G","#2b3137"],["D","#5865F2"]].map(e => `<div class="tile asleep">${F(e[0], e[1])}</div>`).join("")}</div>
+  <div class="list">
+    <div class="row folder">${ic("folder-open", 16)}<span>Daily</span><span class="chev">${ic("chevron-down", 14)}</span></div>
+    <div class="row indent asleep">${F("Y", "#FF6600")}<span class="ttl">Hacker News</span></div>
+    <div class="row indent asleep">${F("r", "#FF4500")}<span class="ttl">r/linux · Wayland 2.0 is here</span></div>
+    <div class="row asleep">${F("K", "#2E7D32")}<span class="ttl">Kernel Newbies</span></div>
+    <div class="row asleep">${F("A", "#1793D1")}<span class="ttl">ArchWiki</span></div>
+    <div class="divider"><i></i></div>
+    <div class="row active"><span class="ic" style="color:var(--icon2)">${ic("settings", 16)}</span><span class="ttl">Settings</span></div>
+    <div class="row newtab">${ic("plus", 18)}<span>New Tab</span><span class="chev2">${ic("chevron-down", 14)}</span></div>
+  </div>
+  <div class="spacebar"><span class="d on"></span><span class="d"></span><span class="d"></span></div>`;
+
+const rail = [["General","settings"],["Appearance","theme-system"],["Tabs","collapsed-tabs"],["Performance","gauge"],0,["Passwords & Autofill","key-round"],["Site Boosts","paintbrush"],["Media","app-window-play"],["Fallback Browser","external-link"],1,["Shortcuts","keyboard-shortcuts"],["Automation","sparkle"],["Rules","file-code"],2,["About","info"]];
+const heads = ["Browsing", "Advanced", "Ravel"];
+document.getElementById("rail").innerHTML = `<div class="rsearch">${ic("search", 13)}Search Settings…</div>` + rail.map(r =>
+  typeof r === "number" ? `<div class="rh">${heads[r]}</div>` :
+  `<div class="ri ${r[0] === "Tabs" ? "sel" : ""}"><span class="tl">${ic(r[1], 13)}</span>${r[0]}</div>`).join("");
+
+document.getElementById("inner").innerHTML = `
+  <div class="hdr"><span class="navpill"><span>${ic("chevron-left", 15)}</span><span>${ic("chevron-right", 15)}</span></span><span class="ttl">Tabs</span></div>
+  <div class="glabel">Opening</div>
+  <div class="card">
+    <div class="srow"><div class="lab"><div class="t">Middle-Click Links Open</div><div class="s">Where new tabs from links appear.</div></div>
+      <div class="seg"><span class="on">Below Active Tab</span><span>Bottom of List</span><span>Top of List</span></div></div>
+    <div class="srow"><div class="lab"><div class="t">Keep Folder Links in Their Folder</div><div class="s">Links from a tab in a folder open in that folder.</div></div><div class="tog"></div></div>
+    <div class="srow"><div class="lab"><div class="t">New Tab Position</div></div><div class="seg"><span class="on">Bottom</span><span>Top</span></div></div>
+    <div class="srow hl" id="ntrow"><div class="lab"><div class="t">New Tabs Open <span class="info on" id="ibtn">${ic("info", 14)}</span><span class="new">NEW</span></div>
+      <div class="s">Also what you see after closing your last tab.</div></div>
+      <div class="seg"><span>Start Page</span><span class="on">A Website</span><span>Search Box</span></div></div>
+    <div class="srow child hl"><div class="lab"><div class="t">Website Address</div><div class="s">Opens as a new tab. It stays a draft until you use it.</div></div>
+      <div><div class="field">${ic("globe", 14)}<span class="v">kagi.com</span><span class="ok">${ic("check", 14)}</span></div></div></div>
+  </div>
+  <div class="glabel">Tidying</div>
+  <div class="card">
+    <div class="srow"><div class="lab"><div class="t">Auto-Archive Idle Tabs</div><div class="s">Unused Today tabs move to the Archive.</div></div><div class="seg"><span>Off</span><span class="on">12 hours</span><span>1 day</span><span>1 week</span></div></div>
+    <div class="srow"><div class="lab"><div class="t">Collapsed Folder Shows</div><div class="s">Which tabs stay visible when a folder is closed.</div></div><div class="seg"><span>Active and Awake</span><span class="on">Active</span><span>None</span></div></div>
+  </div>`;
+
+// place the info card under the (i)
+requestAnimationFrame(() => {
+  const w = document.querySelector(".window").getBoundingClientRect();
+  const b = document.getElementById("ibtn").getBoundingClientRect();
+  const pop = document.createElement("div"); pop.className = "pop";
+  pop.innerHTML = `<span class="arrow"></span><b style="font-weight:600">What New Tab shows</b>
+    <p><b>Start Page:</b> Ravel's own quiet page with search, your Essentials and recently closed tabs. It uses no web memory.</p>
+    <p><b>A Website:</b> opens the address you choose, like a search engine or your dashboard.</p>
+    <p><b>Search Box:</b> only the search pop-up, no page behind it.</p>
+    <p>Closing your last tab shows the same thing. Ravel never wakes a sleeping tab to fill the space.</p>`;
+  document.querySelector(".window").appendChild(pop);
+  pop.style.left = (b.left - w.left - 20) + "px"; pop.style.top = (b.top - w.top - 10 - pop.offsetHeight) + "px";
+});
+</script>
+</body></html>
