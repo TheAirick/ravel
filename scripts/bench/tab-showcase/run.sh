@@ -337,7 +337,8 @@ report() {
   # Light on this machine: two cores at most, lowest priority.
   nice -n 19 taskset -c 14,15 nix shell --impure --expr "(builtins.getFlake \"$NIXPKGS\").legacyPackages.\${builtins.currentSystem}.python3.withPackages (p: [ p.matplotlib p.numpy p.pillow ])" \
     --command python3 "$HERE/report.py" --cache "$CACHE" --out "$DOCS" --sites "$SITES" \
-      --background-min "$BG" --idle-min "$IDLE" --dwell "$DWELL"
+      --background-min "$BG" --idle-min "$IDLE" --dwell "$DWELL" \
+      --ravel-rev "$(git -C "$ROOT" rev-parse --short "$REV" 2>/dev/null || echo "$REV")"
 }
 
 main "$@"; exit $?
