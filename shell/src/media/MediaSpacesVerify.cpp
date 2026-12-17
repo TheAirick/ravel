@@ -596,7 +596,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             return category != nullptr;
         }, 3000);
         pumpMs(500);
-        shooter.shot(name, { category }, 16);
+        shooter.shot(name, { category }, 4);
         tabs->closeTab(settingsTab);
         tabs->activateTab(personalHome);
         pumpMs(250);
