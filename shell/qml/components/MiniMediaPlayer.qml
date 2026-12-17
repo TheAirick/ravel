@@ -306,7 +306,7 @@ Item {
         ParallelAnimation {
             NumberAnimation {
                 target: playerRoot; property: "swapFade"; from: 0.0; to: 1.0
-                duration: Math.round(Motion.mediaSwitch / 2)
+                duration: Math.round(Motion.mediaSwitchFade / 2)
                 easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
             }
             NumberAnimation {
@@ -325,7 +325,7 @@ Item {
         ParallelAnimation {
             NumberAnimation {
                 target: playerRoot; property: "swapFade"; to: 0.0
-                duration: Math.round(Motion.mediaSwitch / 2)
+                duration: Math.round(Motion.mediaSwitchFade / 2)
                 easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emilEaseOut
             }
             NumberAnimation {
@@ -538,6 +538,13 @@ Item {
         accent: playerRoot.frontSpaceAccent
         fillColor: Theme.mediaCardFill
         strokeColor: playerRoot.expanded ? Theme.strokeHover : Theme.stroke
+
+        Behavior on strokeColor {
+            enabled: Motion.scale > 0.0
+            ColorAnimation {
+                duration: Motion.fast
+            }
+        }
 
         Behavior on tipX {
             enabled: playerRoot.funnelGliding && Motion.scale > 0.0

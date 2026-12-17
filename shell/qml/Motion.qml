@@ -247,6 +247,7 @@ QtObject {
     readonly property int mediaFunnelGlide: tabHoverGlide
     readonly property int mediaFunnelFade: fade(150)           // reduced motion: the funnel only fades
     readonly property int mediaSwitch: ms(160)                 // emilEaseOut
+    readonly property int mediaSwitchFade: fade(160)            // the swap's fade legs: a plain cross-fade under Reduced
     readonly property int mediaSleepDim: fade(240)
     readonly property int mediaDotTint: fade(240)
     readonly property int peekHeightLag: ms(12)
