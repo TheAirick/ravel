@@ -440,6 +440,22 @@ Popup {
         hoverCard._lastSampleY = py
     }
 
+    // A sidebar row went into the list's reuse pool (RAV-53 step 0): it will come back showing
+    // another tab, so a card shown or arming for it (or a tile inside it) closes at once.
+    function forgetRow(rowItem: var): void {
+        if (!rowItem)
+            return
+        const within = function(item) {
+            for (let it = item; it; it = it.parent) {
+                if (it === rowItem)
+                    return true
+            }
+            return false
+        }
+        if (within(hoverCard.targetRowItem) || within(hoverCard._pendingRowItem) || within(hoverCard._pendingRetarget))
+            hoverCard.dismiss(true)
+    }
+
     function dismiss(immediate: bool): void {
         openTimer.stop()
         retargetTimer.stop()

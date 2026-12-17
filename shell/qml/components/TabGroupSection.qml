@@ -20,10 +20,18 @@ Item {
     property bool renaming: false
     property bool dropTargetActive: false
     property real dragDisplacementY: 0.0
+    // RAV-53: true while a drop settles for a row the drop slot already pushed to its new place:
+    // the slot closes on it at once, in the same frame the list moves it, so it stays still.
+    property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
     property bool isBeingDragged: false
     property color accentOverride: "transparent"
+    // RAV-53 items 5 and 6 (see TabRow): list motion and delegate reuse.
+    property real listFade: 1.0
+    property real listShiftX: 0.0
+    property real listShiftY: 0.0
+    property bool pooled: false
 
     readonly property color effectiveAccent: (accentOverride !== undefined && accentOverride.a > 0.01)
         ? accentOverride
@@ -36,6 +44,8 @@ Item {
     signal contextMenuRequested(string groupId, real localX, real localY, Item anchorItem)
     signal focusedGroupChanged(string groupId)
     signal hoverStateChanged(bool hovered)
+    // Came back from the reuse pool with (possibly) another folder's data.
+    signal reusedFromPool()
     signal groupDragStarted(string groupId, bool isPinned, string title, color groupColor, int childCount, real globalX, real globalY)
     signal groupDragMoved(real globalX, real globalY)
     signal groupDragEnded(real globalX, real globalY)
@@ -52,11 +62,11 @@ Item {
 
     height: Theme.rowH
     activeFocusOnTab: true
-    opacity: isBeingDragged ? 0.35 : 1.0
+    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade
     scale: (dropTargetActive && !isExpanded) ? 1.015 : 1.0
 
     Behavior on scale {
-        enabled: Motion.scale > 0.0
+        enabled: Motion.scale > 0.0 && !groupRow.pooled
         ScaleAnimator {
             duration: Motion.quick
             easing.type: Easing.BezierSpline
@@ -64,22 +74,73 @@ Item {
         }
     }
 
-    transform: Translate {
-        y: groupRow.dragDisplacementY
-        Behavior on y {
-            enabled: Motion.scale > 0.0
-            NumberAnimation {
-                duration: Motion.folderDisplacementMs
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
+    transform: [
+        Translate {
+            y: groupRow.dragDisplacementY
+            Behavior on y {
+                enabled: Motion.scale > 0.0 && !groupRow.pooled && !groupRow.dragDisplacementSnap
+                NumberAnimation {
+                    duration: Motion.gapSlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.outCubicCurve
+                }
             }
+        },
+        Translate {
+            x: groupRow.listShiftX
+            y: groupRow.listShiftY
         }
+    ]
+
+    onRowHoveredChanged: {
+        if (!groupRow.pooled)
+            groupRow.hoverStateChanged(rowHovered)
+    }
+    Component.onDestruction: {
+        if (rowHovered && !groupRow.pooled)
+            groupRow.hoverStateChanged(false)
     }
 
-    onRowHoveredChanged: groupRow.hoverStateChanged(rowHovered)
-    Component.onDestruction: {
+    // RAV-53 step 0: reused delegates (see TabRow). A rename in progress ends quietly when the row
+    // is pooled; SidebarList starts it again if the row comes back for the folder being renamed.
+    ListView.onPooled: {
+        if (groupRow.pooled)
+            return
         if (rowHovered)
             groupRow.hoverStateChanged(false)
+        groupRow.pooled = true
+        groupRow.renaming = false
+        groupRow.resetTransientState()
+    }
+    ListView.onReused: {
+        groupRow.resetTransientState()
+        groupRow.pooled = false
+        groupHoverWakePill.opacity = groupHoverWakePill.activeHover ? 1.0 : 0.0
+        if (rowHovered)
+            groupRow.hoverStateChanged(true)
+        groupRow.reusedFromPool()
+    }
+
+    function resetTransientState() {
+        groupHoverWakeAnim.stop()
+        groupHoverWakePill.opacity = 0.0
+        viewTogglePopAnim.stop()
+        viewToggle.scale = 1.0
+        // A drop-target lift caught mid-way snaps to its rest: the Behavior is off while pooled, so
+        // this write stops its animation too.
+        groupRow.scale = Qt.binding(function() { return (groupRow.dropTargetActive && !groupRow.isExpanded) ? 1.015 : 1.0 })
+        // Focus belongs to the folder the row showed: a reused header must not ring another one.
+        if (groupRow.activeFocus)
+            groupRow.focus = false
+        groupRow.keyboardFocus = false
+        groupRow._pointerFocus = false
+        groupRow.stopListMotion()
+    }
+
+    function stopListMotion() {
+        groupRow.listFade = 1.0
+        groupRow.listShiftX = 0.0
+        groupRow.listShiftY = 0.0
     }
 
     function startRename() {
@@ -107,7 +168,15 @@ Item {
         groupRow.renameCancelled(groupRow.groupId)
     }
 
+    // Keyboard-only focus ring: a plain Item has no focusReason (only Controls do), so a pointer
+    // press on the row marks the focus that follows it as the pointer's; any other focus (Tab,
+    // Shift+Tab) shows the ring.
+    property bool _pointerFocus: false
+    property bool keyboardFocus: false
+
     onActiveFocusChanged: {
+        groupRow.keyboardFocus = activeFocus && !groupRow._pointerFocus
+        groupRow._pointerFocus = false
         if (activeFocus)
             groupRow.focusedGroupChanged(groupRow.groupId)
     }
@@ -119,11 +188,16 @@ Item {
         }
     }
 
-    // Per-row Ardia velvety hover wake pill for folder headers (50ms OutCubic in / 200ms OutCubic out, RAV-32)
+    // Per-row Ardia velvety hover wake pill for folder headers (50ms OutCubic in / 200ms OutCubic out, RAV-32).
+    // RAV-53: only a collapsed folder's header takes the hover fill. An open folder's header is the
+    // folder's title, not a row: moving down through its tabs, the fill goes tab to tab and never
+    // jumps up to the header (as in Arc). Opening or closing under the pointer fades the fill on the
+    // same hover tokens, so it doesn't pop.
     Rectangle {
         id: groupHoverWakePill
         objectName: "groupRowHoverPill"
         readonly property bool activeHover: groupRow.rowHovered
+            && !groupRow.isExpanded
             && !groupRow.suppressHoverHighlight
             && !groupRow.dropTargetActive
 
@@ -151,7 +225,10 @@ Item {
         }
 
         Component.onCompleted: opacity = activeHover ? 1.0 : 0.0
-        onActiveHoverChanged: syncHoverWake()
+        onActiveHoverChanged: {
+            if (!groupRow.pooled)
+                syncHoverWake()
+        }
 
         NumberAnimation {
             id: groupHoverWakeAnim
@@ -159,6 +236,20 @@ Item {
             property: "opacity"
             easing.type: Easing.OutCubic
         }
+    }
+
+    // Keyboard-only focus ring (§2.12): Tab onto a folder header shows where focus is; a click or hover never does.
+    Rectangle {
+        objectName: "groupRowFocusRing"
+        x: groupRow.pillX + 1
+        y: 1
+        width: Math.max(0, groupRow.pillWidth - 2)
+        height: parent.height - 2
+        radius: Theme.radiusRow - 1
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.focusRing
+        visible: groupRow.activeFocus && groupRow.keyboardFocus && !groupRow.renaming
     }
 
     // Collapsed folder drop highlight (expanded folders use SidebarList's unified whole-folder drop halo, RAV-32)
@@ -183,7 +274,7 @@ Item {
         id: groupHeaderMouse
         objectName: "tabGroupMouse_" + groupRow.groupId
         anchors.fill: parent
-        enabled: !groupRow.renaming
+        enabled: (!groupRow.renaming) && (!groupRow.pooled || dragging)
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         preventStealing: true
         cursorShape: Qt.PointingHandCursor
@@ -199,6 +290,10 @@ Item {
         }
 
         onPressed: function(mouse) {
+            if (groupRow.pooled && !dragging)
+                return
+            groupRow._pointerFocus = !groupRow.activeFocus
+            groupRow.keyboardFocus = false
             dragging = false
             dragEligible = (mouse.button === Qt.LeftButton) && !_isOverChevron(mouse.x, mouse.y)
             pressX = mouse.x
@@ -206,6 +301,8 @@ Item {
         }
 
         onPositionChanged: function(mouse) {
+            if (groupRow.pooled && !dragging)
+                return
             if (!dragEligible || !(mouse.buttons & Qt.LeftButton))
                 return
             var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
@@ -227,6 +324,8 @@ Item {
         }
 
         onReleased: function(mouse) {
+            if (groupRow.pooled && !dragging)
+                return
             if (dragging) {
                 dragging = false
                 dragEligible = false
@@ -287,7 +386,7 @@ Item {
         rotation: groupRow.isExpanded ? 90 : 0
 
         Behavior on rotation {
-            enabled: Motion.scale > 0.0
+            enabled: Motion.scale > 0.0 && !groupRow.pooled
             RotationAnimator {
                 duration: Motion.base
                 easing.type: Easing.BezierSpline
@@ -326,7 +425,7 @@ Item {
         opacity: (groupRow.rowHovered || activeFocus) && !groupRow.renaming && !groupRow.suppressHoverHighlight ? 1.0 : 0.0
 
         Behavior on opacity {
-            enabled: Motion.scale > 0.0
+            enabled: Motion.scale > 0.0 && !groupRow.pooled
             OpacityAnimator {
                 duration: viewToggle.opacity < 0.5 ? Motion.hoverInMs : Motion.hoverOutMs
                 easing.type: Easing.OutCubic
@@ -346,7 +445,7 @@ Item {
         Connections {
             target: groupRow
             function onViewModeChanged() {
-                if (Motion.scale > 0.0 && viewToggle.visible)
+                if (Motion.scale > 0.0 && viewToggle.visible && !groupRow.pooled)
                     viewTogglePopAnim.restart()
             }
         }

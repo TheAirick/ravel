@@ -951,6 +951,112 @@ reviewed by someone else.
   variant of item 6 is used if the height variant fails; clips attached; existing
   `--verify-tile-folders` and `--verify-essentials` still pass.
 
+#### Built in batch 2 (items 5, 6, 8, 12, 14): what was decided while building
+
+- **Step 0: the sidebar reuses its rows** (RAV-55 finding 3). `SidebarList`'s view has
+  `reuseItems: true`. Every row delegate (`TabRow`, `SplitTabRow`, `TabGroupSection`,
+  `FolderTileGrid` and its tiles, the divider and New Tab rows) resets on `ListView.onPooled` /
+  `onReused` whatever isn't bound to model data: the held press and its spring, hover, the hover
+  card (`TabHoverPopover.forgetRow`), drag displacement, list-motion values, landing glow, a running
+  rename; then it reports its state again and looks the active pill up afresh. Behaviors and mouse
+  areas are off while a row sits in the pool, and the click handlers ignore a press the row held
+  when it went there (a pooled row stays in the scene and keeps its grab); without that, letting go
+  after a Space switch under the pointer clicked the old Space's tab from the new Space's list. A
+  drag already under way keeps going.
+  **What reuse buys on a Space switch** (`scripts/bench/shell_audit.py spaces --tabs 200
+  --switches 20`, medians of 20): first frame after the switch 28.7 → 5.4 ms, longest GUI polish
+  25 → 2 ms, settled 205 → 182 ms. The same batch-2 build with `reuseItems: false` measures like
+  the old one (28.7 ms, 25 ms), so the gain is the reuse setting. It is not rows being reused:
+  Qt builds the new Space's rows before it releases the old ones, so the new rows are still made
+  fresh; what's gone is destroying every old row inside the switch frame (they go to the pool and
+  are let go later, outside it). Rows scrolled out of view are reused as usual.
+  `--verify-motion` checks it ("reuse"): with a row hovered, held down and a folder being renamed,
+  a switch to a 30-tab Space and back leaves no row pressed, hovered or renaming, the hover card
+  closed, the pill on the active row, and the held press clicks nothing when let go.
+- **Item 6 uses the `displaced` variant.** Rows keep their height; the room opens and closes by
+  moving the rows below (`addDisplaced` / `removeDisplaced`), and the ListView footer (the "+ New
+  Tab" row when tabs open at the bottom) glides the same way. The height variant was not
+  budget-tested: animating a row's height in a ListView moves its vertically centred content and
+  leaves a `rowGap` jump when the fold ends, so it looks worse before it costs anything.
+- **One classifier per model burst.** `SidebarListModel` changes arrive as one synchronous burst
+  (removes, header `dataChanged`, inserts). `SidebarList` classifies each row in the burst:
+  children of a folder that opened (**cascade in**, staggered `min(i × 14, 84)` ms), of one that
+  closed (**cascade out**), a tab that a `TravelGhost` claims (**travel**, hidden at once), and any
+  other single row (**grow** / **fold**). Model resets and Space switches are **bulk**: no list
+  motion at all, as before.
+- **Item 8, travel.** `TravelGhost.qml` (one item over the sidebar, no FBO, no `MultiEffect`) pairs a
+  departure and an arrival of the same tab in one burst: pin and unpin (a row move across the
+  divider), add to and take out of Essentials (`EssentialsGrid` diffs its model reset), and a drop
+  after a drag (`Sidebar.noteDropDeparture`, which lands from where the pointer let go, also when
+  the drop changed nothing). Tabs moving in or out of a **tile-grid folder** don't travel (the grid
+  rebuilds its tiles); nor do stacks, splits and folders when dragged. The destination is looked up
+  again on every frame, so a list that moves under the flight moves the landing spot.
+- **Item 12, drag.** The ghost lifts to `dragLiftScale` with its shadow over `dragLift` (120 ms
+  emil). The drag gap and the nudges slide on `gapSlide` (125 ms outCubic). A same-Space reorder
+  first showed the insertion line; Erik's additions below replace it with the drop slot. The line
+  stays for cross-Space drops and for folder drags, and glides there (it remembers where it was
+  drawn across the instant every pointer move clears and sets the drop target).
+- **Item 14, reveal.** When the active tab changes to a row outside the view, the list scrolls just
+  enough to show it (`listMove` 220 ms snappy); farther than two viewports it jumps to one viewport
+  away first; a row already in view never scrolls; a flick or drag stops it. Not during bulk
+  changes, drags or the Space organizer.
+- **Erik's additions (16 Dec), built in the same batch.**
+  - **One drop slot for every list drag.** Loose tabs drag like tabs in a folder: a row-sized slot
+    (`DropSlot.qml`, accent at 10–12 % with a 1 px rim) opens where the tab will land, the rows below
+    it slide down one row on `gapSlide` (125 ms outCubic), and the drop settles into the slot. The
+    folder code path does it all (`dragFolderInsertIndex` with no folder means the loose list), so
+    there is one copy: into a folder, out of one into the loose list, and across the divider into
+    Pinned. Over a row, its top 30 % puts the slot before it and its bottom 30 % after it; the
+    middle stays the split (or pinned stack) target. While the slot is open, hit tests read rows
+    where they are drawn, so the row a slot pushed down is still the row under the pointer, and
+    over the middle of that row the slot waits there, dimmed, instead of closing (closing it would
+    slide the row back out from under the pointer). On drop, the rows the slot already pushed to
+    their final place don't move again: `beginSlotSettle` marks them just before the model change,
+    so their slot offset drops to 0 in the same frame as their list move (no dip); the rest glide.
+    Escape (or a drop outside) closes the slot and everything glides back.
+  - **Essentials and tile-grid folders reflow.** While a tab or tile is dragged over a grid, the
+    tiles slide aside and reflow across rows (3 columns) around a ghost slot the size and corner
+    radius of a tile (`TileReflow.js` lays out the cells with the slot in them; the tiles move on
+    `gapSlide` outCubic). The middle of a tile stacks onto it (the ghost dims; the tile shows its
+    stack outline); its left or right edge moves the slot before or after it. The dropped tile lands
+    from the drag's lift (1.02) on the release spring, so it follows Bounce. The blue insertion line
+    in the grid is gone.
+  - **An open folder's header has no hover fill.** A closed one keeps it; the fill fades on the
+    hover tokens as the folder opens or closes under the pointer. A 2 px focus ring shows for
+    keyboard focus (Tab / Backtab) only.
+  - **The active pill is never cut at the sides.** The list's view clipped at its own edges, and
+    the active pill's glow (and, in the inset layout, its rim's antialiasing) reaches past them,
+    so it was cut flat at left and right. The view now sits in a clip host that clips only above
+    and below and reaches the sidebar's own edges at the sides; the glow's reach is capped to the
+    sidebar's side padding (`Theme.sidebarPadX`), so nothing is drawn past the sidebar either.
+    Essentials and folder tiles are not clipped; the hover sidebar is the same sidebar; Peek has
+    no pill.
+- **Reduced and Off.** Reduced: arriving and leaving rows only fade (120 ms), rows below jump (after
+  the fade when something leaves), travel is a 120 ms fade-in at the destination, no lift, nudge or
+  line glide, the reveal jumps, the drop slot and the grid ghost appear and go in place and the
+  rows and tiles beside them jump. Off: everything is instant.
+- **Checks.** `--verify-motion` adds the eight scenarios `folder-open`, `folder-close`, `tab-new`,
+  `tab-close`, `pin`, `to-essentials`, `drag-drop` and `reveal-row` on a fixture (a pinned folder
+  with five tabs, a "travelling" tab, six rows): curve checks at all three Bounce levels, each also
+  held to a curve it must reject (the old 140 ms easeInOut, a fold without its delay, a cascade
+  without its stagger, emil instead of snappy for travel), the travel lift peak, the drop's place,
+  the reveal rules, Reduced and Off, the reuse check, and the budget (the list scenarios on the
+  200-tab Space, the heavier of the two fixtures, so the gate fits a cloud-test step's 600 s; the
+  batch 1 scenarios on both). Two harness changes: list scenarios read their watches after the frame is rendered
+  (ListView transitions start in that frame's layout), and their curves may start up to 3 frames
+  late (`startSlackMs`: the transition starts in the layout after the model change and ticks from
+  the frame after).
+  For Erik's additions: `drag-drop` now checks the slot (it opens flush, the rows below move one
+  row, the rows above stay, the pushed rows stay still on drop); new scenarios `folder-header`,
+  `drag-into-folder`, `essentials-reflow` and `tab-into-essentials` with curve checks at all three
+  Bounce levels (the landing spring is held to its spring and tells the levels apart); drag paths
+  (folder to loose list, across the divider, Escape, a tile-grid folder); the keyboard-only focus
+  ring; and a clip check: the active pill with its rim and glow lies inside every clipping ancestor
+  and the sidebar, at every density and several widths, for loose and folder rows, in the hover
+  sidebar, and for tiles. The presentation tests check the header fill and a loose-tab slot drag.
+  Clips: `rav-53/built/05-*`, `06-*`, `08-*`, `12-*` and `14-*`; before/after captures of the
+  additions, light and dark, in `rav-53/additions/`.
+
 ### Batch 3: Spaces and the palette (items 4, 7, 16)
 
 Item 4 is built as **B, Arc's full-width pager** (Q7, decided), with the artifact rules in item 4.
