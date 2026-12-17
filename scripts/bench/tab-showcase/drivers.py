@@ -493,6 +493,14 @@ FF_PREFS = {
 }
 
 
+FF_ADDONS_JS = """
+const {AddonManager} = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+return AddonManager.getAllAddons().then(all => all.filter(a => a.isActive).map(a =>
+  ({id: a.id, type: a.type, builtin: !!a.isBuiltin, system: !!a.isSystem})));
+"""
+FF_ETP_JS = 'return Services.prefs.getStringPref("browser.contentblocking.category", "standard");'
+
+
 def _locked(fn):
     """One Marionette conversation at a time: the sampler thread and the scenario share it."""
     def wrapper(self, *a, **kw):
@@ -544,7 +552,15 @@ class Firefox(Driver):
         return f"Firefox {self.ver}"
 
     def settings_note(self) -> str:
-        return json.dumps({k: v for k, v in FF_PREFS.items() if k.startswith("browser.tabs.")})
+        note: dict = {k: v for k, v in FF_PREFS.items() if k.startswith("browser.tabs.")}
+        # Anything else that could block content: every active add-on (Firefox's built-in ones too) and
+        # the tracking-protection level. A failed read is recorded and never stops the run.
+        for key, script in (("active_addons", FF_ADDONS_JS), ("contentblocking_category", FF_ETP_JS)):
+            try:
+                note[key] = self.chrome(script)
+            except Exception as e:  # noqa: BLE001
+                note[key] = f"unread: {e!r}"[:200]
+        return json.dumps(note)
 
     @_locked
     def chrome(self, script: str, args: list | None = None):

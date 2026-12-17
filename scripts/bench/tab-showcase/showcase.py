@@ -68,7 +68,7 @@ def meminfo() -> dict:
 
 
 def smaps(pid: int) -> dict:
-    out = {"pss": 0, "swap_pss": 0, "rss": 0, "private": 0}
+    out = {"pss": 0, "swap_pss": 0, "rss": 0, "private": 0, "lazyfree": 0}
     for line in read(f"/proc/{pid}/smaps_rollup").splitlines():
         k, _, rest = line.partition(":")
         parts = rest.split()
@@ -83,6 +83,19 @@ def smaps(pid: int) -> dict:
             out["rss"] = kb
         elif k in ("Private_Clean", "Private_Dirty"):
             out["private"] += kb
+        elif k == "LazyFree":
+            out["lazyfree"] = kb
+    return out
+
+
+def memory_pressure() -> dict:
+    """/proc/pressure/memory, the whole machine: avg10 (%) and total stall time (us) for some and full."""
+    out = {}
+    for line in read("/proc/pressure/memory").splitlines():
+        kind, *fields = line.split()
+        kv = dict(f.split("=", 1) for f in fields if "=" in f)
+        out[f"psi_mem_{kind}_avg10"] = kv.get("avg10", "")
+        out[f"psi_mem_{kind}_total_us"] = kv.get("total", "")
     return out
 
 
@@ -113,7 +126,9 @@ class Run:
         self.samples_f = open(self.out / "samples.csv", "w", newline="", buffering=1)  # noqa: SIM115
         self.samples_w = csv.DictWriter(self.samples_f, [
             "run_s", "wall", "phase", "procs", "pss_mb", "swap_pss_mb", "rss_mb", "private_mb", "cpu_pct",
-            "tabs", "awake", "frozen", "unloaded", "mem_available_mb", "swap_used_mb", "load1"])
+            "tabs", "awake", "frozen", "unloaded", "mem_available_mb", "swap_used_mb", "load1",
+            "lazyfree_mb", "psi_mem_some_avg10", "psi_mem_full_avg10", "psi_mem_some_total_us",
+            "psi_mem_full_total_us"], extrasaction="ignore")
         self.samples_w.writeheader()
         self.stop = threading.Event()
         self.quiet = threading.Event()  # set during the idle window: ask the browser nothing
@@ -203,7 +218,7 @@ class Run:
 
     def memory(self) -> dict:
         fam = self.family()
-        tot = {"pss": 0, "swap_pss": 0, "rss": 0, "private": 0}
+        tot = {"pss": 0, "swap_pss": 0, "rss": 0, "private": 0, "lazyfree": 0}
         for p in fam:
             m = smaps(p)
             for k in tot:
@@ -237,7 +252,8 @@ class Run:
                "unloaded": vals.count("unloaded"),
                "mem_available_mb": round(mi.get("MemAvailable", 0) / 1024),
                "swap_used_mb": round((mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) / 1024),
-               "load1": read("/proc/loadavg").split()[0] if read("/proc/loadavg") else ""}
+               "load1": read("/proc/loadavg").split()[0] if read("/proc/loadavg") else "",
+               "lazyfree_mb": m["lazyfree"], **memory_pressure()}
         self.samples_w.writerow(row)
         return row
 
@@ -499,7 +515,7 @@ class Run:
         self.results["final"] = {
             "pss_mb": round(sum(m["pss"] for m in mems) / max(1, len(mems)), 1),
             "pss_mb_last": last["pss"], "swap_pss_mb": last["swap_pss"], "rss_mb": last["rss"],
-            "private_mb": last["private"], "procs": last["procs"],
+            "private_mb": last["private"], "procs": last["procs"], "lazyfree_mb": last["lazyfree"], **memory_pressure(),
             "idle_cpu_pct": idle_cpu, "idle_cpu_seconds": round(cpu_s, 3), "idle_window_s": round(c1[0] - c0[0], 1),
             "idle_cpu_s_by_process": dict(sorted(((k, round(v, 2)) for k, v in by_proc.items() if v > 0),
                                                  key=lambda kv: -kv[1])[:12]),
