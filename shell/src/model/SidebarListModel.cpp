@@ -117,6 +117,8 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.viewMode;
     case TileCountRole:
         return row.tileCount;
+    case CanUnloadRole:
+        return row.canUnload;
     default:
         return {};
     }
@@ -161,6 +163,7 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { AgentTakenOverRole, QByteArrayLiteral("agentTakenOver") },
         { ViewModeRole, QByteArrayLiteral("viewMode") },
         { TileCountRole, QByteArrayLiteral("tileCount") },
+        { CanUnloadRole, QByteArrayLiteral("canUnload") },
     };
 }
 
@@ -430,6 +433,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.depth = depth;
         row.isActive = tab.isActive;
         row.isLoaded = tab.isLoaded;
+        row.canUnload = TabManager::canUnloadEntry(tab);
         row.isLoading = tab.isLoading;
         row.lifecycleState = lifecycleStateToString(tab.lifecycleState);
         row.agentActive = tab.agentActive;
@@ -453,6 +457,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         TabEntry const* rep = nullptr;
         TabEntry const* activeMember = nullptr;
         bool anyLoaded = false;
+        bool anyCanUnload = false;
         bool anyLoading = false;
         bool anyAudible = false;
         bool anyInPip = false;
@@ -477,6 +482,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 activeMember = m;
             if (m->isLoaded)
                 anyLoaded = true;
+            if (TabManager::canUnloadEntry(*m))
+                anyCanUnload = true;
             if (m->isLoading)
                 anyLoading = true;
             if (m->isAudible)
@@ -504,6 +511,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.depth = depth;
         row.isActive = (activeMember != nullptr);
         row.isLoaded = anyLoaded;
+        row.canUnload = anyCanUnload;
         row.isLoading = anyLoading;
         row.lifecycleState = activeMember
             ? QStringLiteral("active")
@@ -527,6 +535,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         TabEntry const* firstPane = nullptr;
         TabEntry const* activePane = nullptr;
         bool anyLoaded = false;
+        bool anyCanUnload = false;
         bool anyLoading = false;
         bool anyAudible = false;
         bool anyInPip = false;
@@ -545,6 +554,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 activePane = p;
             if (p->isLoaded)
                 anyLoaded = true;
+            if (TabManager::canUnloadEntry(*p))
+                anyCanUnload = true;
             if (p->isLoading)
                 anyLoading = true;
             if (p->isAudible)
@@ -566,6 +577,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             m.insert(QStringLiteral("isActive"), p->isActive);
             m.insert(QStringLiteral("isLoading"), p->isLoading);
             m.insert(QStringLiteral("isLoaded"), p->isLoaded);
+            m.insert(QStringLiteral("canUnload"), TabManager::canUnloadEntry(*p));
             m.insert(QStringLiteral("lifecycleState"), lifecycleStateToString(p->lifecycleState));
             m.insert(QStringLiteral("agentActive"), p->agentActive);
             m.insert(QStringLiteral("agentPaused"), p->agentPaused);
@@ -588,6 +600,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.depth = depth;
         row.isActive = (activePane != nullptr);
         row.isLoaded = anyLoaded;
+        row.canUnload = anyCanUnload;
         row.isLoading = anyLoading;
         row.lifecycleState = activePane
             ? QStringLiteral("active")
@@ -927,6 +940,8 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(IsActiveRole);
     if (a.isLoaded != b.isLoaded)
         roles.append(IsLoadedRole);
+    if (a.canUnload != b.canUnload)
+        roles.append(CanUnloadRole);
     if (a.isLoading != b.isLoading)
         roles.append(IsLoadingRole);
     if (a.isAudible != b.isAudible)

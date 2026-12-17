@@ -418,6 +418,7 @@ Item {
             required faviconSource
             required isActive
             required isLoaded
+            required canUnload
             required isLoading
             required lifecycleState
             required agentActive

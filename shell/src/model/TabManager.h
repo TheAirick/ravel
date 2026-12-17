@@ -440,6 +440,12 @@ public:
     Q_INVOKABLE void setTabGroup(int tabId, QString const& groupId);
     Q_INVOKABLE void setTabLoaded(int tabId, bool loaded);
     Q_INVOKABLE bool unloadTab(int tabId);
+    // RAV-56: the one rule for "can this tab be unloaded by hand?" (loaded, and not a Ravel page
+    // such as Settings). unloadTab() refuses exactly the tabs this says no to, and the sidebar's
+    // − / × button reads it through SidebarListModel's canUnload role, so a tab that can't be
+    // unloaded always shows the close ×.
+    static bool canUnloadEntry(TabEntry const& tab) { return tab.isLoaded && tab.internalPage.isEmpty(); }
+    Q_INVOKABLE bool canUnloadTab(int tabId) const;
     Q_INVOKABLE bool isTabUnloaded(int tabId) const;
     Q_INVOKABLE void setTabAgentActive(int tabId, bool active);
     Q_INVOKABLE bool isTabAgentActive(int tabId) const;

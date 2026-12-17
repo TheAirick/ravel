@@ -292,7 +292,9 @@ Item {
                     readonly property bool paneAgentActive: Boolean(modelData.agentActive)
                     readonly property bool paneAgentPaused: Boolean(modelData.agentPaused)
                     readonly property bool pillHovered: pillHover.hovered || closeBtnMouse.containsMouse
-                    readonly property bool paneUnloadActive: paneLoaded && RavelConfig.closeButtonBehavior === "unload-then-close"
+                    // RAV-56: a pane that can never be unloaded (Settings) shows the close ×.
+                    readonly property bool paneCanUnload: modelData.canUnload !== undefined ? Boolean(modelData.canUnload) : paneLoaded
+                    readonly property bool paneUnloadActive: paneLoaded && paneCanUnload && RavelConfig.closeButtonBehavior === "unload-then-close"
                     readonly property bool showPaneAction: pillHovered || (RavelConfig.showCloseOnActive && paneActive)
 
                     readonly property bool isIntraDragged: splitRow.intraDragPaneIndex === index

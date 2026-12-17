@@ -2152,6 +2152,7 @@ Item {
                         required depth
                         required isActive
                         required isLoaded
+                        required canUnload
                         required isLoading
                         required lifecycleState
                         required agentActive

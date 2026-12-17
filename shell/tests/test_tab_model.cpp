@@ -2045,6 +2045,64 @@ void test_rav56_folder_kind_and_active_tab()
 
 }
 
+// RAV-56 bug 01a283d9: a tab that can never be unloaded (a Ravel page such as Settings) must
+// say so in SidebarListModel's canUnload role, which the row's − / × button reads; unloadTab()
+// and canUnloadTab() give the same answer.
+void test_rav56_cant_unload_rows()
+{
+    Ravel::TabManager mgr;
+    mgr.setAutoSaveEnabled(false);
+    Ravel::RavelConfig cfg(false);
+    mgr.setConfigForTesting(&cfg);
+    Ravel::SidebarListModel sidebar;
+    sidebar.setConfig(&cfg);
+    sidebar.setTabManager(&mgr);
+
+    int const web = mgr.createTab(QStringLiteral("https://web.example.com"), true);
+    int const settings = mgr.createTab(QStringLiteral("ravel://settings"), false);
+    int const aliasSettings = mgr.createTab(QStringLiteral("about:preferences"), false);
+    QString const folder = mgr.createGroup(QStringLiteral("Folder"), /*isPinned=*/true);
+    int const folderWeb = mgr.createTabInGroup(folder, QStringLiteral("https://folder.example.com"), false);
+    int const folderSettings = mgr.createTabInGroup(folder, QStringLiteral("ravel://settings#tabs"), false);
+
+    auto canUnloadRow = [&](int tabId) -> QVariant {
+        int const idx = sidebar.rowIndexForTab(tabId);
+        return idx < 0 ? QVariant() : sidebar.data(sidebar.index(idx, 0), Ravel::SidebarListModel::CanUnloadRole);
+    };
+    check(sidebar.roleNames().value(Ravel::SidebarListModel::CanUnloadRole) == QByteArrayLiteral("canUnload"),
+        "RAV-56: SidebarListModel exposes the canUnload role to QML");
+    check(mgr.tabById(settings) && !mgr.tabById(settings)->internalPage.isEmpty()
+            && mgr.tabById(aliasSettings) && !mgr.tabById(aliasSettings)->internalPage.isEmpty(),
+        "RAV-56: ravel://settings and its about:preferences alias open as the Settings page");
+    check(canUnloadRow(web) == QVariant(true) && canUnloadRow(folderWeb) == QVariant(true),
+        "RAV-56: a loaded web tab (Today or in a folder) can be unloaded");
+    check(canUnloadRow(settings) == QVariant(false) && canUnloadRow(aliasSettings) == QVariant(false)
+            && canUnloadRow(folderSettings) == QVariant(false),
+        "RAV-56: a Settings tab (Today, alias URL, or in a folder) can never be unloaded");
+    check(!mgr.canUnloadTab(settings) && !mgr.unloadTab(settings) && !mgr.isTabUnloaded(settings),
+        "RAV-56: canUnloadTab and unloadTab agree that Settings stays loaded");
+    check(mgr.canUnloadTab(folderWeb) && mgr.unloadTab(folderWeb) && canUnloadRow(folderWeb) == QVariant(false)
+            && !mgr.canUnloadTab(folderWeb),
+        "RAV-56: once a web tab is unloaded its row says it can't be unloaded again (the button becomes ×)");
+
+    // Settings as a split pane: its pane says canUnload=false, the web pane true.
+    QString const sg = mgr.splitTabs(web, settings);
+    int const splitIdx = sidebar.rowIndexForSplitGroup(sg);
+    QVariantList const panes = splitIdx < 0 ? QVariantList()
+        : sidebar.data(sidebar.index(splitIdx, 0), Ravel::SidebarListModel::SplitPanesRole).toList();
+    bool webPaneCan = false;
+    bool settingsPaneCan = true;
+    for (QVariant const& p : panes) {
+        QVariantMap const m = p.toMap();
+        if (m.value(QStringLiteral("tabId")).toInt() == web)
+            webPaneCan = m.value(QStringLiteral("canUnload")).toBool();
+        if (m.value(QStringLiteral("tabId")).toInt() == settings)
+            settingsPaneCan = m.value(QStringLiteral("canUnload")).toBool();
+    }
+    check(!sg.isEmpty() && panes.size() == 2 && webPaneCan && !settingsPaneCan,
+        "RAV-56: in a split, the Settings pane can't be unloaded and the web pane can");
+}
+
 // RAV-56 note 11 (found by the ravel-known-bugs-tests structure fuzzer).
 void test_rav56_stack_moves_and_off_screen_tabs()
 {
@@ -7020,6 +7078,7 @@ int main(int argc, char* argv[])
     test_session_persistence_and_lazy_restore();
     test_rav56_folder_kind_and_active_tab();
     test_rav56_stack_moves_and_off_screen_tabs();
+    test_rav56_cant_unload_rows();
     test_qml_singleton_members_exist();
     test_html5_fullscreen_tab_lifecycle();
     test_media_controller_mpris_and_pip_geometry();
