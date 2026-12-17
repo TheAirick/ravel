@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+# RAV-63 tab showcase: Ravel vs Chromium vs Firefox with 100 real sites open, on the cloud builder.
+#
+#   scripts/bench/tab-showcase/run.sh                       # the whole comparison (about 11 h of VM time)
+#   scripts/bench/tab-showcase/run.sh --browsers chromium   # one browser (results join the same date)
+#   scripts/bench/tab-showcase/run.sh --quick               # a 6-site, 3-minute check of the harness
+#   scripts/bench/tab-showcase/run.sh --report-only         # charts and tables from fetched results
+#
+# Options:
+#   --browsers LIST     comma-separated, run in this order (default ravel,chromium,firefox,ravel-aggressive)
+#   --sites FILE        site list (default sites-100.tsv next to this script; sites-300.tsv for the big run)
+#   --rev REV           Ravel commit to build and measure (default a6adec2, the RAV-48 sleeping-tab fixes)
+#   --background-min N  minutes every browser is left alone after the tabs are used (default 130:
+#                       Chromium's Memory Saver "Maximum" discards a tab after 2 h unused)
+#   --idle-min N        the idle-CPU window, the last N of those minutes (default 5)
+#   --dwell S           whole seconds each new tab is shown while opening (default 8)
+#   --date D            results folder date (default today): docs/investigations/rav-63-tab-showcase/D
+#   --limit N           open only the first N sites
+#   --quick             --limit 6 --background-min 3 --idle-min 1 --dwell 4, results under a "quick-" date
+#   --report-only       skip the runs; rebuild the report from results already fetched
+#
+# What happens (nothing runs on this machine's browsers or display):
+#   1. Counts itself as a user of the shared cloud builder (runic-builder) so the VM stays up, and
+#      takes ~/.cache/ravel/cloud-build.lock for every step that uses the VM: other Ravel builds and
+#      tests queue meanwhile. Between browsers the lock is released, so queued work can go in between.
+#   2. Builds .#ravel of --rev through scripts/cloud-build.sh (it reuses the lock handed down on fd 9).
+#   3. Gets Chromium, Firefox, Xvfb, ffmpeg and a Python with numpy/matplotlib/Pillow from the Nix
+#      binary cache at one pinned nixpkgs (NIXPKGS below), user level, in ~/ravel-showcase/tools.
+#      Nothing in the builder's system configuration changes.
+#   4. Runs scripts/bench/tab-showcase/showcase.py once per browser, one after another (never two at
+#      once), as a transient user service. The builder is a Spot VM that Compute Engine stops 4 h
+#      after each start: a browser's run only starts when the VM has enough time left for it, and
+#      otherwise waits (without the lock) for the VM's next start.
+#   5. Copies each run's results back to ~/.cache/ravel/tab-showcase/<date>/<browser>, then
+#      report.py writes the tables, charts, hero image and summary into the results folder.
+# Ctrl-C stops the current browser's run on the VM too.
+set -uo pipefail
+
+# Chromium and Firefox come from this nixpkgs (nixos-unstable of 2026-12-14): Chromium 159.0.8154.58,
+# Firefox 162.0. Change it only together with the report's versions.
+NIXPKGS=github:NixOS/nixpkgs/0e38b80e89954d74990f056730ca713b6d95cdd6
+
+main() {
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+ROOT=$(cd "$HERE/../../.." && pwd)
+BROWSERS=ravel,chromium,firefox,ravel-aggressive
+SITES=$HERE/sites-100.tsv
+REV=a6adec2
+BG=130
+IDLE=5
+DWELL=8
+DATE=$(date +%Y-%m-%d)
+LIMIT=0
+QUICK=0
+REPORT_ONLY=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --browsers) BROWSERS=$2; shift 2 ;;
+    --sites) SITES=$(readlink -f "$2"); shift 2 ;;
+    --rev) REV=$2; shift 2 ;;
+    --background-min) BG=$2; shift 2 ;;
+    --idle-min) IDLE=$2; shift 2 ;;
+    --dwell) DWELL=$2; shift 2 ;;
+    --date) DATE=$2; shift 2 ;;
+    --limit) LIMIT=$2; shift 2 ;;
+    --quick) QUICK=1; shift ;;
+    --report-only) REPORT_ONLY=1; shift ;;
+    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    *) echo "tab-showcase: unknown argument: $1" >&2; return 2 ;;
+  esac
+done
+if [ "$QUICK" = 1 ]; then
+  LIMIT=6; BG=3; IDLE=1; DWELL=4; DATE=quick-$DATE
+fi
+case "$DATE" in *[!A-Za-z0-9._-]*|'') echo "tab-showcase: bad --date '$DATE'" >&2; return 2 ;; esac
+for b in ${BROWSERS//,/ }; do
+  case "$b" in ravel|ravel-aggressive|chromium|firefox) ;; *) echo "tab-showcase: unknown browser $b" >&2; return 2 ;; esac
+done
+[ -r "$SITES" ] || { echo "tab-showcase: no site list $SITES" >&2; return 2; }
+CACHE=${RAVEL_SHOWCASE_CACHE:-$HOME/.cache/ravel/tab-showcase}/$DATE
+DOCS=$ROOT/docs/investigations/rav-63-tab-showcase/$DATE
+mkdir -p "$CACHE" "$DOCS" || return 70
+[ "$REPORT_ONLY" = 1 ] && { report; return $?; }
+
+# shellcheck source=scripts/lib/cloud-vm.sh
+. "$ROOT/scripts/lib/cloud-vm.sh"
+cloud_vm_config
+cloud_vm_configured || { echo "tab-showcase: no cloud VM configured (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
+SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30)
+[ -f "$CLOUD_KEY" ] && SSH_OPTS+=(-i "$CLOUD_KEY")
+KEEPER=""
+WORKTREE=""
+UNIT=""
+SSH=()
+HAVE_LOCK=0
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+cloud_vm_register "ravel-tab-showcase $DATE" || { echo "tab-showcase: could not register as a VM user" >&2; return 70; }
+
+SHA=$(git -C "$ROOT" rev-parse --verify "$REV^{commit}") || { echo "tab-showcase: unknown revision $REV" >&2; return 2; }
+RAVEL=""
+# Minutes one browser's run needs on the VM: setup, opening every tab, the background time, waking.
+NSITES=$(grep -vc '^#' "$SITES")
+[ "$LIMIT" -gt 0 ] && [ "$LIMIT" -lt "$NSITES" ] && NSITES=$LIMIT
+NEED=$(( 20 + (NSITES + 3) * (${DWELL%.*} + 4) / 60 + BG + 15 ))
+fail=0
+for b in ${BROWSERS//,/ }; do
+  if [ -f "$CACHE/$b/results.json" ] && grep -q '"ok": true' "$CACHE/$b/results.json"; then
+    echo "tab-showcase: $b already has results for $DATE (delete $CACHE/$b to run it again)" >&2
+    continue
+  fi
+  wait_for_window "$NEED" || { fail=1; break; }
+  take_lock || { fail=1; break; }
+  # Queued behind others: the window may have shrunk meanwhile.
+  if ! window_left_ok "$NEED"; then
+    release_lock
+    wait_for_window "$NEED" || { fail=1; break; }
+    take_lock || { fail=1; break; }
+  fi
+  connect || { release_lock; fail=1; break; }
+  if [ -z "$RAVEL" ]; then build_ravel || { release_lock; fail=1; break; }; fi
+  prepare_tools || { release_lock; fail=1; break; }
+  run_browser "$b" || fail=1
+  release_lock
+done
+report || fail=1
+return "$fail"
+}
+
+# shellcheck disable=SC2329 # run by the EXIT trap
+cleanup() {
+  [ -n "$UNIT" ] && [ "${#SSH[@]}" -gt 0 ] && "${SSH[@]}" "systemctl --user stop $UNIT" >/dev/null 2>&1
+  stop_keeper
+  [ -n "$WORKTREE" ] && git -C "$ROOT" worktree remove --force "$WORKTREE" 2>/dev/null
+  cloud_vm_release
+}
+
+take_lock() {
+  # cloud_vm_lock exits the script (75) if it can't really get the lock.
+  cloud_vm_lock
+  HAVE_LOCK=1
+  echo "tab-showcase: holding $CLOUD_LOCK" >&2
+}
+
+release_lock() {
+  [ "$HAVE_LOCK" = 1 ] || return 0
+  flock -u 9 2>/dev/null
+  exec 9>&-
+  HAVE_LOCK=0
+  echo "tab-showcase: released $CLOUD_LOCK" >&2
+}
+
+# Minutes until Compute Engine stops the VM (its maximum run duration), or 9999 if it has none.
+vm_minutes_left() {
+  local started max
+  started=$(cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" \
+    --zone="$CLOUD_ZONE" --format='value(lastStartTimestamp)' 2>/dev/null)
+  max=$(cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" \
+    --zone="$CLOUD_ZONE" --format='value(scheduling.maxRunDuration.seconds)' 2>/dev/null)
+  if [ -z "$max" ] || [ "$max" = 0 ]; then echo 9999; return; fi
+  echo $(( ($(date -d "$started" +%s) + max - $(date +%s)) / 60 ))
+}
+
+window_left_ok() {
+  [ "$(cloud_vm_status)" = RUNNING ] || return 0   # a VM that is not running starts with a full window
+  [ "$(vm_minutes_left)" -ge "$1" ]
+}
+
+# Wait (without the lock) until the VM is stopped or has at least $1 minutes left; then start it.
+wait_for_window() {
+  local need=$1 said=0 st
+  while true; do
+    st=$(cloud_vm_status)
+    if [ "$st" = RUNNING ]; then
+      [ "$(vm_minutes_left)" -ge "$need" ] && break
+      [ "$said" = 0 ] && echo "tab-showcase: the VM stops itself in $(vm_minutes_left) min, too soon for a $need-min run; waiting for its next start" >&2
+      said=1
+      sleep 120
+    elif [ "$st" = TERMINATED ] || [ "$st" = STOPPED ]; then
+      break
+    else
+      sleep 30
+    fi
+  done
+  cloud_vm_start || { echo "tab-showcase: VM $CLOUD_VM could not start" >&2; return 69; }
+  HOST=$CLOUD_HOST
+  return 0
+}
+
+stop_keeper() {
+  [ -n "$KEEPER" ] || return 0
+  kill "$KEEPER" 2>/dev/null
+  wait "$KEEPER" 2>/dev/null
+  KEEPER=""
+}
+
+# One open SSH session keeps the builder's systemd user manager (which runs the showcase unit and
+# owns Ravel's tab scopes) alive; see scripts/soak/cloud-soak.sh.
+connect() {
+  SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
+  local ok=0
+  for _ in $(seq 1 30); do
+    if "${SSH[@]}" true 2>/dev/null; then ok=1; break; fi
+    sleep 5
+  done
+  [ "$ok" = 1 ] || { echo "tab-showcase: $HOST not reachable over SSH" >&2; return 69; }
+  stop_keeper
+  ( kp=""
+    trap '[ -n "$kp" ] && kill "$kp" 2>/dev/null; exit 0' TERM INT HUP
+    while true; do
+      ssh -N "${SSH_OPTS[@]}" "$HOST" >/dev/null 2>&1 9>&- </dev/null &
+      kp=$!
+      wait "$kp"
+      sleep 1
+    done ) &
+  KEEPER=$!
+  return 0
+}
+
+build_ravel() {
+  WORKTREE=$(mktemp -d "${TMPDIR:-/tmp}/ravel-showcase-src-XXXXXX")
+  rmdir "$WORKTREE"
+  git -C "$ROOT" worktree add --detach "$WORKTREE" "$SHA" >/dev/null 2>&1 || { echo "tab-showcase: worktree failed" >&2; return 70; }
+  echo "tab-showcase: building .#ravel of $(git -C "$ROOT" rev-parse --short "$SHA") on the cloud builder" >&2
+  RAVEL=$(RAVEL_CLOUD_LOCK_HELD=1 RUNIC_CLOUD_NO_COPY=1 "$ROOT/scripts/cloud-build.sh" "$WORKTREE" ravel | grep '^/nix/store/' | tail -n1)
+  git -C "$ROOT" worktree remove --force "$WORKTREE" 2>/dev/null
+  WORKTREE=""
+  [ -n "$RAVEL" ] || { echo "tab-showcase: the Ravel build failed" >&2; return 1; }
+  echo "tab-showcase: built $RAVEL" >&2
+  # Keep it in the VM's store for the whole comparison (it may span several VM starts).
+  # shellcheck disable=SC2029 # expanded here on purpose
+  "${SSH[@]}" "mkdir -p ravel-showcase/gcroots && nix-store --add-root ravel-showcase/gcroots/ravel-$DATE -r $RAVEL >/dev/null" \
+    || echo "tab-showcase: could not GC-root $RAVEL on the VM (it may still be there)" >&2
+  return 0
+}
+
+prepare_tools() {
+  echo "tab-showcase: getting browsers and tools on $HOST (binary cache)" >&2
+  # shellcheck disable=SC2029
+  "${SSH[@]}" "set -e; export NIX_CONFIG='experimental-features = nix-command flakes'; mkdir -p ravel-showcase/tools ravel-showcase/assets; cd ravel-showcase
+    [ -x tools/chromium/bin/chromium ] && [ \"\$(cat tools/nixpkgs 2>/dev/null)\" = '$NIXPKGS' ] || {
+      nice -n 10 nix build '$NIXPKGS#chromium' --out-link tools/chromium
+      nice -n 10 nix build '$NIXPKGS#firefox' --out-link tools/firefox
+      nice -n 10 nix build '$NIXPKGS#xvfb' --out-link tools/xvfb
+      nice -n 10 nix build '$NIXPKGS#ffmpeg-headless' --out-link tools/ffmpeg
+      nice -n 10 nix build --impure --out-link tools/py --expr \
+        '(builtins.getFlake \"$NIXPKGS\").legacyPackages.x86_64-linux.python3.withPackages (p: [ p.matplotlib p.numpy p.pillow ])'
+      echo '$NIXPKGS' > tools/nixpkgs; }
+    if [ ! -s assets/video.webm ]; then
+      nice -n 10 \$(ls tools/ffmpeg*/bin/ffmpeg | head -n1) -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=25 -t 1800 \
+        -c:v libvpx -b:v 300k -deadline realtime -cpu-used 8 -an assets/video.tmp.webm
+      mv assets/video.tmp.webm assets/video.webm
+    fi
+    tools/chromium/bin/chromium --version; tools/firefox/bin/firefox --version 2>/dev/null || true" > "$CACHE/tools.txt" 2>&1 \
+    || { cat "$CACHE/tools.txt" >&2; echo "tab-showcase: tool setup failed" >&2; return 70; }
+  return 0
+}
+
+run_browser() {
+  local b=$1 rdir rc shown chunk body misses
+  rdir=ravel-showcase/runs/$DATE/$b
+  UNIT=ravel-showcase-$(printf '%s-%s' "$DATE" "$b" | tr -c 'a-zA-Z0-9-' '-')
+  echo "tab-showcase: $b: starting ($(grep -vc '^#' "$SITES") sites listed, limit ${LIMIT}, ${BG} min background)" >&2
+  # shellcheck disable=SC2029
+  "${SSH[@]}" "systemctl --user stop $UNIT 2>/dev/null; rm -rf $rdir && mkdir -p $rdir/scripts" || return 70
+  tar -C "$HERE" -cf - showcase.py drivers.py probes.py screen.py sites.py "$(basename "$SITES")" \
+    | "${SSH[@]}" "tar -C $rdir/scripts -xf -" || return 70
+  # The command goes in a file: systemd-run would expand $VARS in an inline command line itself.
+  # shellcheck disable=SC2029
+  "${SSH[@]}" "cat > $rdir/cmd.sh" <<EOC || return 70
+cd \$HOME/$rdir || exit 70
+\$HOME/ravel-showcase/tools/py/bin/python3 -u scripts/showcase.py --browser $b \\
+  --tools-dir \$HOME/ravel-showcase/tools --ravel $RAVEL --sites scripts/$(basename "$SITES") \\
+  --video \$HOME/ravel-showcase/assets/video.webm --out \$HOME/$rdir/out --run-id $(date +%H%M%S) \\
+  --limit $LIMIT --dwell $DWELL --background-min $BG --idle-min $IDLE > run.log 2>&1
+echo \$? > run.rc
+EOC
+  # shellcheck disable=SC2029
+  "${SSH[@]}" "cd $rdir && : > run.log && systemd-run --user --quiet --collect --unit=$UNIT --same-dir \
+      -p LimitNOFILE=65536:1048576 \
+      --setenv=PATH=/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin --setenv=LANG=C.UTF-8 \
+      --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$(id -u)/bus --setenv=XDG_RUNTIME_DIR=/run/user/\$(id -u) \
+      /bin/bash cmd.sh" \
+    || { echo "tab-showcase: starting $b failed" >&2; return 70; }
+  shown=0; rc=""; misses=0
+  while [ -z "$rc" ]; do
+    sleep 20
+    if chunk=$("${SSH[@]}" "tail -n +$((shown + 1)) $rdir/run.log; echo '@@RC@@'; cat $rdir/run.rc 2>/dev/null || true" 2>/dev/null); then
+      misses=0
+      body=${chunk%@@RC@@*}
+      rc=$(printf '%s' "${chunk##*@@RC@@}" | tr -d '[:space:]')
+      if [ -z "$rc" ] && [ -n "$body" ] && [ "${body: -1}" != $'\n' ]; then
+        case "$body" in *$'\n'*) body=${body%$'\n'*}$'\n' ;; *) body="" ;; esac
+      fi
+      if [ -n "$body" ]; then
+        printf '%s' "$body"
+        shown=$((shown + $(printf '%s' "$body" | grep -c '')))
+      fi
+    else
+      misses=$((misses + 1))
+      [ "$misses" -ge 30 ] && { echo "tab-showcase: lost contact with $HOST for 10 minutes during $b" >&2; return 71; }
+    fi
+  done
+  UNIT=""
+  echo "tab-showcase: $b finished with exit $rc" >&2
+  mkdir -p "$CACHE/$b"
+  # Everything but the throwaway profiles.
+  "${SSH[@]}" "tar -C $rdir/out --exclude='*-profile' --exclude=ravel-sandbox --exclude=home --exclude=x -cf - ." \
+    | tar -C "$CACHE/$b" -xf - || { echo "tab-showcase: copying $b's results back failed" >&2; return 70; }
+  "${SSH[@]}" "cat $rdir/run.log" > "$CACHE/$b/run.log" 2>/dev/null
+  # shellcheck disable=SC2029
+  "${SSH[@]}" "rm -rf $rdir/out/*-profile $rdir/out/ravel-sandbox $rdir/out/home" || true
+  [ "$rc" = 0 ]
+}
+
+report() {
+  echo "tab-showcase: writing the report into $DOCS" >&2
+  # Light on this machine: two cores at most, lowest priority.
+  nice -n 19 taskset -c 14,15 nix shell --impure --expr "(builtins.getFlake \"$NIXPKGS\").legacyPackages.\${builtins.currentSystem}.python3.withPackages (p: [ p.matplotlib p.numpy p.pillow ])" \
+    --command python3 "$HERE/report.py" --cache "$CACHE" --out "$DOCS" --sites "$SITES" \
+      --background-min "$BG" --idle-min "$IDLE" --dwell "$DWELL"
+}
+
+main "$@"; exit $?

@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""RAV-63 tab showcase: one browser, one run of the scenario (on the cloud builder, never a desktop).
+
+Started by scripts/bench/tab-showcase/run.sh, once per browser, with the same site list, the same
+order and the same timings. The scenario:
+
+  1. start the browser headful in its own Xvfb, with a throwaway profile and the sleep setting under
+     test (Chromium: Memory Saver "Maximum"; Firefox: tab unloading on; Ravel: defaults, or the most
+     aggressive presets);
+  2. open every site in the list in order, each in a new foreground tab shown for --dwell seconds
+     (and photograph it for the render check), then the local probe page;
+  3. use 10 tabs: scroll (Space key, three times), play and pause a video, type into a text field,
+     through the browser's own automation; photograph each as it was left;
+  4. go to the home tab and leave everything alone for --background-min minutes; the last
+     --idle-min minutes of that are the idle-CPU window (nothing at all is asked of the browser then);
+  5. wake the 10 used tabs one at a time: time from the switch to the first paint (read off the
+     virtual screen), and check each came back where it was left (scroll, video time, typed text).
+
+Every 30 s it records the browser's total memory (PSS, and SwapPss, over every process in its
+cgroups) and CPU. Writes results.json, samples.csv, opened.csv, wakes.csv and PNGs to --out.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import csv
+import json
+import os
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import drivers
+import probes
+import screen
+import sites as site_list
+
+TYPED = "Ravel showcase 63: typed text survives sleep"
+PLACEHOLDER_COMM = "ravel-scopehold"
+
+
+def log(msg: str) -> None:
+    print(f"[showcase {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def read(p, default=""):
+    try:
+        with open(p, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def meminfo() -> dict:
+    out = {}
+    for line in read("/proc/meminfo").splitlines():
+        k, _, rest = line.partition(":")
+        try:
+            out[k] = int(rest.split()[0])
+        except (IndexError, ValueError):
+            pass
+    return out
+
+
+def smaps(pid: int) -> dict:
+    out = {"pss": 0, "swap_pss": 0, "rss": 0, "private": 0}
+    for line in read(f"/proc/{pid}/smaps_rollup").splitlines():
+        k, _, rest = line.partition(":")
+        parts = rest.split()
+        if not parts or not parts[0].isdigit():
+            continue
+        kb = int(parts[0])
+        if k == "Pss":
+            out["pss"] = kb
+        elif k == "SwapPss":
+            out["swap_pss"] = kb
+        elif k == "Rss":
+            out["rss"] = kb
+        elif k in ("Private_Clean", "Private_Dirty"):
+            out["private"] += kb
+    return out
+
+
+def cg_usage_usec(cg: Path) -> int:
+    for line in read(cg / "cpu.stat").splitlines():
+        if line.startswith("usage_usec"):
+            return int(line.split()[1])
+    return 0
+
+
+def cg_procs(cg: Path) -> list[int]:
+    return [int(x) for x in read(cg / "cgroup.procs").split() if x.isdigit()]
+
+
+def comm(pid: int) -> str:
+    return read(f"/proc/{pid}/comm").strip()
+
+
+class Run:
+    def __init__(self, a):
+        self.a = a
+        self.out: Path = a.out
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "shots").mkdir(exist_ok=True)
+        self.t0 = time.monotonic()
+        self.phase = "setup"
+        self.events = open(self.out / "events.jsonl", "a", buffering=1)  # noqa: SIM115 (open for the whole run)
+        self.samples_f = open(self.out / "samples.csv", "w", newline="", buffering=1)  # noqa: SIM115
+        self.samples_w = csv.DictWriter(self.samples_f, [
+            "run_s", "wall", "phase", "procs", "pss_mb", "swap_pss_mb", "rss_mb", "private_mb", "cpu_pct",
+            "tabs", "awake", "frozen", "unloaded", "mem_available_mb", "swap_used_mb", "load1"])
+        self.samples_w.writeheader()
+        self.stop = threading.Event()
+        self.quiet = threading.Event()  # set during the idle window: ask the browser nothing
+        self.states: dict[str, str] = {}
+        self.states_t = 0.0
+        self.cgroups_seen: set[str] = set()
+        self.prev_cpu: tuple[float, dict] | None = None
+        self.lock = threading.Lock()
+        self.results: dict = {"browser": a.browser, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                              "args": {k: str(v) for k, v in vars(a).items()}}
+
+    def now(self) -> float:
+        return round(time.monotonic() - self.t0, 1)
+
+    def event(self, kind: str, **kw) -> None:
+        self.events.write(json.dumps({"run_s": self.now(), "phase": self.phase, "event": kind, **kw}) + "\n")
+
+    # ------------------------------------------------------------------ measuring
+    def family(self) -> list[int]:
+        """Every process of the browser: what is in its cgroups (its launch scope; for Ravel also the
+        per-tab scopes) and all their descendants (Chromium moves itself into a scope of its own)."""
+        parent: dict[int, int] = {}
+        for d in os.listdir("/proc"):
+            if d.isdigit():
+                st = read(f"/proc/{d}/stat")
+                c = st.rfind(")")
+                if c > 0:
+                    try:
+                        parent[int(d)] = int(st[c + 2:].split()[1])
+                    except (IndexError, ValueError):
+                        pass
+        children: dict[int, list[int]] = {}
+        for pid, pp in parent.items():
+            children.setdefault(pp, []).append(pid)
+        seen: list[int] = []
+        stack = [p for cg in self.d.cgroups() for p in cg_procs(cg)]
+        if self.d.proc and self.d.proc.poll() is None:
+            stack.append(self.d.proc.pid)  # the browser's main process, wherever it moved itself
+        while stack:
+            p = stack.pop()
+            if p in seen:
+                continue
+            seen.append(p)
+            stack.extend(children.get(p, []))
+        shell = getattr(self.d, "shell_pid", 0)
+        out = []
+        for p in seen:
+            if comm(p) == PLACEHOLDER_COMM:  # shares the shell's address space: never counted
+                continue
+            if shell and p != shell and drivers_shares_memory(shell, p):
+                continue
+            out.append(p)
+        return out
+
+    def cpu_usage(self) -> dict:
+        """usage_usec of every cgroup the browser's processes are in (exited processes count too)."""
+        cgs = {str(cg) for cg in self.d.cgroups()}
+        for p in self.family():
+            rel = read(f"/proc/{p}/cgroup").strip().split("::")[-1]
+            if rel:
+                cgs.add("/sys/fs/cgroup" + rel)
+        self.cgroups_seen.update(cgs)
+        return {cg: cg_usage_usec(Path(cg)) for cg in cgs}
+
+    def cpu_pct(self, before: tuple[float, dict], after: tuple[float, dict]) -> float:
+        dt = after[0] - before[0]
+        if dt <= 0:
+            return 0.0
+        # Only cgroups seen at both ends: a cgroup first seen later may hold usage from before.
+        used = sum(max(0, v - before[1][k]) for k, v in after[1].items() if k in before[1])
+        return round(used / 1e6 / dt * 100.0, 3)
+
+    def memory(self) -> dict:
+        fam = self.family()
+        tot = {"pss": 0, "swap_pss": 0, "rss": 0, "private": 0}
+        for p in fam:
+            m = smaps(p)
+            for k in tot:
+                tot[k] += m[k]
+        return {"procs": len(fam), **{k: round(v / 1024, 1) for k, v in tot.items()}}
+
+    def sample(self) -> dict:
+        m = self.memory()
+        cur = (time.monotonic(), self.cpu_usage())
+        cpu = self.cpu_pct(self.prev_cpu, cur) if self.prev_cpu else ""
+        self.prev_cpu = cur
+        slow = isinstance(self.d, drivers.Chromium)  # its states cost a chrome://discards tab
+        if not self.quiet.is_set() and (not slow or time.monotonic() - self.states_t >= 300):
+            self.states_t = time.monotonic()
+            try:
+                st = self.d.tab_states()
+                if not st and getattr(self.d, "discards_rows", None) is not None:
+                    self.event("tab_states_unparsed", rows=self.d.discards_rows[:6])
+                with self.lock:
+                    self.states = st
+            except Exception as e:  # noqa: BLE001
+                self.event("tab_states_failed", error=repr(e)[:300])
+        with self.lock:
+            st = dict(self.states)
+        vals = list(st.values())
+        mi = meminfo()
+        row = {"run_s": self.now(), "wall": time.strftime("%Y-%m-%dT%H:%M:%S"), "phase": self.phase,
+               "procs": m["procs"], "pss_mb": m["pss"], "swap_pss_mb": m["swap_pss"], "rss_mb": m["rss"],
+               "private_mb": m["private"], "cpu_pct": cpu, "tabs": len(vals),
+               "awake": sum(v in ("awake", "active") for v in vals), "frozen": vals.count("frozen"),
+               "unloaded": vals.count("unloaded"),
+               "mem_available_mb": round(mi.get("MemAvailable", 0) / 1024),
+               "swap_used_mb": round((mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) / 1024),
+               "load1": read("/proc/loadavg").split()[0] if read("/proc/loadavg") else ""}
+        self.samples_w.writerow(row)
+        return row
+
+    def sampler(self) -> None:
+        nxt = time.monotonic()
+        while not self.stop.is_set():
+            try:
+                self.sample()
+            except Exception as e:  # noqa: BLE001
+                self.event("sampler_error", error=repr(e)[:300])
+            nxt += self.a.interval
+            self.stop.wait(max(0.0, nxt - time.monotonic()))
+
+    # ------------------------------------------------------------------ helpers
+    def content(self):
+        return self.disp.frame(self.box)
+
+    def go_home(self, wait: float = 3.0) -> bool:
+        self.d.activate(self.home)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+            if screen.frac_color(self.content()) > 0.97:
+                time.sleep(wait if wait > 0.5 else 0)
+                return True
+        return False
+
+    def mem_guard(self) -> None:
+        waited = 0
+        while meminfo().get("MemAvailable", 0) < self.a.min_available_gb * 1048576 and waited < 1800:
+            if waited == 0:
+                self.event("memory_guard_wait", mem_available_mb=meminfo().get("MemAvailable", 0) // 1024)
+                log("memory guard: waiting for other work on the VM to free memory")
+            time.sleep(15)
+            waited += 15
+
+    def js_state(self, tab: str, u: dict):
+        """The page's own view of the state (Chromium and Firefox only; Ravel has no page scripting)."""
+        sel = json.dumps(u.get("field") or "textarea")
+        js = ("(function(){var v=document.querySelector('video'),f=document.querySelector(" + sel + ");"
+              "return {y:Math.round(window.scrollY),vt:v?v.currentTime:-1,paused:v?v.paused:null,"
+              "text:f?f.value:null};})()")
+        try:
+            return self.d.eval(tab, js)
+        except Exception as e:  # noqa: BLE001
+            return {"error": repr(e)[:200]}
+
+    # ------------------------------------------------------------------ the scenario
+    def setup(self) -> None:
+        a = self.a
+        self.servers, self.probe, self.purls = probes.start(self.out / "beacons.jsonl", Path(a.video))
+        self.sites = site_list.load(Path(a.sites))[: a.limit or None]
+        self.results["sites_file"] = str(a.sites)
+        self.results["sites"] = len(self.sites)
+        self.disp = screen.Display(Path(a.tools_dir) / "xvfb" / "bin" / "Xvfb", a.display, self.out / "x")
+        self.disp.start()
+        tools = {"chromium": f"{a.tools_dir}/chromium", "firefox": f"{a.tools_dir}/firefox", "ravel": a.ravel}
+        base_env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ", "DBUS_SESSION_BUS_ADDRESS",
+                                                                  "XDG_RUNTIME_DIR")}
+        base_env.setdefault("LANG", "C.UTF-8")
+        # Every browser gets the same fonts: the fonts.conf the Ravel package sets for itself (Inter,
+        # DejaVu and the system's fonts). Chromium and Firefox from Nix find none on Debian otherwise.
+        fonts = self.ravel_fonts_conf()
+        if fonts:
+            base_env["FONTCONFIG_FILE"] = fonts
+        self.results["fonts_conf"] = fonts
+        base_env["HOME"] = str(self.out / "home")
+        (self.out / "home").mkdir(exist_ok=True)
+        self.d = drivers.make(a.browser, tools, self.out, self.disp.env(), base_env, a.run_id)
+        self.used = site_list.used_tabs(self.sites, self.purls)
+        if isinstance(self.d, drivers.Ravel):
+            urls = [s["url"] for s in self.sites] + [self.purls["probe"]]
+            doms = site_list.domains(self.sites) + ["127.0.0.1"]
+            self.d.prepare(self.purls["home"], urls, doms)
+
+    def ravel_fonts_conf(self) -> str:
+        if not self.a.ravel:
+            return ""
+        try:
+            data = (Path(self.a.ravel) / "bin" / "ravel-shell").read_bytes()
+        except OSError:
+            return ""
+        m = re.search(rb"/nix/store/[a-z0-9]{32}-fonts\.conf", data)
+        return m.group(0).decode() if m else ""
+
+    def start_browser(self) -> None:
+        self.phase = "start"
+        self.d.start(self.purls["home"])
+        time.sleep(5)
+        if isinstance(self.d, drivers.Chromium):
+            saver = self.d.set_memory_saver(2)
+            self.event("memory_saver", **saver)
+            log(f"chromium memory saver: {saver.get('after')}")
+            self.d.order = [t["targetId"] for t in self.d.page_targets()]
+        if isinstance(self.d, drivers.Ravel):
+            self.home = "1"
+        elif isinstance(self.d, drivers.Chromium):
+            self.home = self.d.order[0]
+        else:
+            self.home = self.d.handles[0]
+        self.d.activate(self.home)
+        time.sleep(3)
+        full = self.disp.frame()
+        screen.save_png(full, self.out / "shots" / "start.png")
+        self.box = screen.find_color_box(full)
+        if not self.box:
+            raise RuntimeError("could not find the home page (magenta) on the screen")
+        self.results["content_box"] = self.box
+        self.results["version"] = self.d.version()
+        self.results["settings"] = self.d.settings_note()
+        log(f"{self.results['version']} up; web content at {self.box}")
+
+    def open_all(self) -> None:
+        self.phase = "open"
+        self.tab_of: dict[str, str] = {}
+        rows = []
+        targets = [(s["url"], s) for s in self.sites]
+        targets.append((self.purls["probe"], {"url": self.purls["probe"], "name": "Probe page", "category": "probe"}))
+        for i, (url, s) in enumerate(targets, start=1):
+            self.mem_guard()
+            t0 = time.monotonic()
+            err = ""
+            try:
+                tab = self.d.open_tab(url)
+            except Exception as e:  # noqa: BLE001
+                err, tab = repr(e)[:200], ""
+            self.tab_of[url] = tab
+            time.sleep(self.a.dwell)
+            img = self.content()
+            shot = self.out / "shots" / f"open-{i:03d}.png"
+            screen.save_png(img, shot, max_w=480)
+            title = ""
+            if tab:
+                try:
+                    title = self.d.tab_title(tab)
+                except Exception:  # noqa: BLE001
+                    title = ""
+            blank = screen.is_blank(img)
+            rows.append({"n": i, "name": s.get("name", ""), "category": s.get("category", ""), "url": url, "tab": tab,
+                         "title": title[:120], "blank": int(blank), "magenta": round(screen.frac_color(img), 3),
+                         "error": err, "secs": round(time.monotonic() - t0, 1)})
+            log(f"opened {i}/{len(targets)} {url} -> {'BLANK' if blank else 'content'} {title[:50]!r} {err}")
+            if not self.d.alive():
+                raise RuntimeError("the browser exited while opening tabs")
+        with open(self.out / "opened.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+        self.opened = rows
+
+    def use_tabs(self) -> None:
+        self.phase = "use"
+        self.left: dict[str, dict] = {}
+        for u in self.used:
+            tab = self.tab_of.get(u["url"])
+            if not tab:
+                continue
+            self.d.activate(tab)
+            time.sleep(4)
+            ok = {}
+            for act in u["actions"]:
+                if act == "scroll":
+                    ok[act] = all([self.d.key(tab, "Space"), time.sleep(0.7) is None,
+                                   self.d.key(tab, "Space"), time.sleep(0.7) is None,
+                                   self.d.key(tab, "Space")])
+                elif act == "video":
+                    ok[act] = self.d.click(tab, u["play"])
+                    time.sleep(10)
+                    ok[act] = self.d.click(tab, u["pause"]) and ok[act]
+                elif act == "type":
+                    ok[act] = self.d.type_text(tab, u["field"], TYPED)
+                time.sleep(0.7)
+            t_done = time.time()
+            time.sleep(3)
+            js = self.js_state(tab, u)
+            probe = self.probe.last(u["probe"], since=t_done + 1.2) if u.get("probe") else None
+            img = self.content()
+            screen.save_png(img, self.out / "shots" / f"left-{u['key']}.png", max_w=800)
+            self.left[u["key"]] = {"img": img, "js": js, "probe": probe, "action_ok": ok, "tab": tab,
+                                   "left_at": time.time()}
+            self.event("used", key=u["key"], url=u["url"], actions=u["actions"], ok=ok, js=js, probe=probe)
+            log(f"used {u['key']}: {'+'.join(u['actions'])} ok={ok} js={js} "
+                f"probe={probe and {k: probe.get(k) for k in ('y', 'vt', 'paused', 'text')}}")
+        self.go_home()
+
+    def background(self) -> None:
+        self.phase = "background"
+        a = self.a
+        end = time.monotonic() + a.background_min * 60
+        idle_start = end - a.idle_min * 60
+        log(f"leaving everything alone for {a.background_min} min (idle-CPU window: the last {a.idle_min} min)")
+        while time.monotonic() < idle_start:
+            time.sleep(min(30, max(0.1, idle_start - time.monotonic())))
+            if not self.d.alive():
+                raise RuntimeError("the browser exited in the background phase")
+        # A fresh state read just before the window, then nothing is asked of the browser.
+        try:
+            self.states = self.d.tab_states()
+        except Exception as e:  # noqa: BLE001
+            self.event("tab_states_failed", error=repr(e)[:300])
+        time.sleep(20)  # let the chrome://discards tab (Chromium) close and settle
+        self.phase = "idle"
+        self.quiet.set()
+        c0 = (time.monotonic(), self.cpu_usage())
+        mems = []
+        while time.monotonic() < end:
+            time.sleep(min(30, max(0.1, end - time.monotonic())))
+            mems.append(self.memory())
+        c1 = (time.monotonic(), self.cpu_usage())
+        self.quiet.clear()
+        idle_cpu = self.cpu_pct(c0, c1)
+        cpu_s = sum(max(0, v - c0[1][k]) for k, v in c1[1].items() if k in c0[1]) / 1e6
+        try:
+            st = self.d.tab_states()
+            self.states = st
+        except Exception as e:  # noqa: BLE001
+            st = dict(self.states)
+            self.event("tab_states_failed", error=repr(e)[:300])
+        vals = list(st.values())
+        if getattr(self.d, "discards_rows", None):
+            self.results["chrome_discards_table"] = self.d.discards_rows  # each tab's state and why
+        last = mems[-1] if mems else self.memory()
+        self.results["final"] = {
+            "pss_mb": round(sum(m["pss"] for m in mems) / max(1, len(mems)), 1),
+            "pss_mb_last": last["pss"], "swap_pss_mb": last["swap_pss"], "rss_mb": last["rss"],
+            "private_mb": last["private"], "procs": last["procs"],
+            "idle_cpu_pct": idle_cpu, "idle_cpu_seconds": round(cpu_s, 3), "idle_window_s": round(c1[0] - c0[0], 1),
+            "tabs": len(vals), "awake": sum(v in ("awake", "active") for v in vals),
+            "frozen": vals.count("frozen"), "unloaded": vals.count("unloaded"), "states": st,
+            "load1": read("/proc/loadavg").split()[0]}
+        log(f"after {a.background_min} min: PSS {self.results['final']['pss_mb']} MB (+{last['swap_pss']} MB swapped), "
+            f"idle CPU {idle_cpu}% ({cpu_s:.2f} CPU-s over {a.idle_min} min); "
+            f"{self.results['final']['awake']} awake, {self.results['final']['frozen']} frozen, "
+            f"{self.results['final']['unloaded']} unloaded")
+        screen.save_png(self.disp.frame(), self.out / "shots" / "asleep.png")
+
+    def wake_all(self) -> None:
+        self.phase = "wake"
+        rows = []
+        for u in self.used:
+            k = u["key"]
+            left = self.left.get(k)
+            if not left:
+                continue
+            tab = left["tab"]
+            self.go_home(wait=2.0)
+            state_before = self.states.get(tab, "?")
+            before = self.content()
+            load_before = self.probe.current_load(u["probe"]) if u.get("probe") else 0
+            t_wall = time.time()
+            t_send = time.monotonic()
+            self.d.activate(tab)
+            paint = screen.watch_paint(self.disp, self.box, before, t_send, timeout=self.a.wake_timeout)
+            time.sleep(2)
+            after = self.content()
+            screen.save_png(after, self.out / "shots" / f"woken-{k}.png", max_w=800)
+            sim = screen.similarity(after, left["img"])
+            js = self.js_state(tab, u)
+            row = {"key": k, "url": u["url"], "action": "+".join(u["actions"]), "state_before": state_before,
+                   "action_ok": all(left["action_ok"].values()), **paint, "same_view": round(sim, 3),
+                   "js_left": json.dumps(left["js"]), "js_woken": json.dumps(js)}
+            if u.get("probe"):
+                row.update(self.probe_check(u["probe"], left["probe"], load_before, t_wall))
+            checks = self.kept(u, row, left["js"], js)
+            for act in ("scroll", "video", "type"):
+                row[f"kept_{act}"] = checks.get(act, "")
+            known = [v for v in checks.values() if v is not None]
+            row["kept"] = None if not known else all(known)
+            rows.append(row)
+            self.event("wake", **row)
+            log(f"woke {k} ({state_before}): first content {paint['first_content_ms']} ms, settled {paint['settled_ms']} ms, "
+                f"same view {sim:.2f}, kept={row['kept']}")
+        self.go_home()
+        with open(self.out / "wakes.csv", "w", newline="") as f:
+            keys = []
+            for r in rows:
+                keys += [x for x in r if x not in keys]
+            w = csv.DictWriter(f, keys)
+            w.writeheader()
+            w.writerows(rows)
+        self.results["wakes"] = rows
+
+    def probe_check(self, name: str, before: dict | None, load_before: int, t_wall: float) -> dict:
+        out = {"probe_reloaded": None, "probe_left": json.dumps(before)}
+        deadline = time.monotonic() + 30
+        after = None
+        while time.monotonic() < deadline:
+            bs = [b for b in self.probe.after(name, t_wall) if b.get("vis") == "visible"]
+            reloaded = self.probe.current_load(name) > load_before
+            # After a reload give the browser's own restore 3 s to happen.
+            good = [b for b in bs if not reloaded or b.get("since_load_ms", 0) >= 3000]
+            if good:
+                after = good[0]
+                break
+            time.sleep(0.25)
+        out["probe_reloaded"] = self.probe.current_load(name) > load_before
+        out["probe_woken"] = json.dumps(after)
+        return out
+
+    @staticmethod
+    def kept(u: dict, row: dict, js_left, js_woken) -> dict:
+        """Per action: did the tab come back as it was left? True, False, or None (can't tell).
+        The probe page answers from its own reports (every browser the same way); real sites from
+        page scripting where the browser has it (Chromium, Firefox; not Ravel)."""
+        def num(x, k):
+            try:
+                return float(x[k])
+            except (TypeError, KeyError, ValueError):
+                return None
+        if u.get("probe"):
+            try:
+                b, a = json.loads(row["probe_left"]), json.loads(row["probe_woken"])
+            except (TypeError, ValueError):
+                b = a = None
+        else:
+            ok = isinstance(js_left, dict) and isinstance(js_woken, dict) and "error" not in js_left \
+                and "error" not in js_woken
+            b, a = (js_left, js_woken) if ok else (None, None)
+        out = {}
+        for act in u["actions"]:
+            if not b or not a:
+                out[act] = None
+            elif act == "scroll":
+                yb, ya = num(b, "y"), num(a, "y")
+                out[act] = None if yb is None or ya is None or yb <= 0 else abs(ya - yb) <= 8
+            elif act == "video":
+                vb, va = num(b, "vt"), num(a, "vt")
+                out[act] = None if vb is None or va is None or vb <= 1 else abs(va - vb) <= 2.0
+            elif act == "type":
+                out[act] = None if not b.get("text") else a.get("text") == b.get("text")
+        return out
+
+    def run(self) -> int:
+        self.setup()
+        try:
+            self.start_browser()
+            th = threading.Thread(target=self.sampler, daemon=True)
+            th.start()
+            self.open_all()
+            self.use_tabs()
+            self.background()
+            self.wake_all()
+            self.phase = "done"
+            self.sample()
+            self.results["ended"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            self.results["cgroups_counted"] = sorted(c.split("app.slice/")[-1] for c in self.cgroups_seen)
+            self.results["ok"] = True
+        except Exception as e:  # noqa: BLE001
+            self.results["ok"] = False
+            self.results["error"] = repr(e)
+            log(f"run failed: {e!r}")
+            with contextlib.suppress(Exception):
+                screen.save_png(self.disp.frame(), self.out / "shots" / "failed.png")
+        finally:
+            self.stop.set()
+            (self.out / "results.json").write_text(json.dumps(self.results, indent=1, default=str))
+            with contextlib.suppress(Exception):
+                self.d.stop()
+            self.disp.stop()
+            for s in self.servers:
+                s.shutdown()
+        return 0 if self.results.get("ok") else 1
+
+
+_KCMP = {"x86_64": 312, "aarch64": 272}.get(os.uname().machine)
+_libc = None
+
+
+def drivers_shares_memory(a: int, b: int) -> bool:
+    global _libc
+    if _KCMP is None:
+        return False
+    if _libc is None:
+        import ctypes
+        _libc = ctypes.CDLL(None, use_errno=True)
+    return _libc.syscall(_KCMP, a, b, 1, 0, 0) == 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "chromium", "firefox"])
+    p.add_argument("--tools-dir", required=True, help="directory with chromium, firefox, xvfb links")
+    p.add_argument("--ravel", default="", help="the .#ravel store path (also the fonts every browser gets)")
+    p.add_argument("--sites", required=True)
+    p.add_argument("--video", required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--display", type=int, default=63)
+    p.add_argument("--run-id", default=time.strftime("%H%M%S"))
+    p.add_argument("--limit", type=int, default=0, help="open only the first N sites (a quick check)")
+    p.add_argument("--dwell", type=float, default=8.0, help="seconds each new tab is shown")
+    p.add_argument("--background-min", type=float, default=130.0)
+    p.add_argument("--idle-min", type=float, default=5.0)
+    p.add_argument("--interval", type=float, default=30.0)
+    p.add_argument("--wake-timeout", type=float, default=30.0)
+    p.add_argument("--min-available-gb", type=float, default=8.0)
+    a = p.parse_args()
+    if not a.ravel:
+        p.error("--ravel is required (Ravel's build, and the fonts every browser gets)")
+    if a.idle_min >= a.background_min:
+        p.error("--idle-min must be shorter than --background-min")
+    return Run(a).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

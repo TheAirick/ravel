@@ -1,0 +1,303 @@
+# RAV-63 tab showcase: 300 real, popular, mostly no-login sites, for a later, bigger run. The first
+# 100 are sites-100.tsv in the same order; then 200 more. Format: category <TAB> name <TAB> URL.
+# Page content changes over time: each run records its date. Do not reorder; add a new list instead.
+news	Wikipedia: Main Page	https://en.wikipedia.org/wiki/Main_Page
+search	Google	https://www.google.com/
+news	BBC News	https://www.bbc.com/news
+code	GitHub: Ladybird	https://github.com/LadybirdBrowser/ladybird
+video	YouTube: Big Buck Bunny	https://www.youtube.com/watch?v=aqz-KE-bpKQ
+social	Reddit: r/linux	https://www.reddit.com/r/linux/
+docs	MDN: JavaScript	https://developer.mozilla.org/en-US/docs/Web/JavaScript
+shopping	Amazon	https://www.amazon.com/
+maps	OpenStreetMap	https://www.openstreetmap.org/
+news	Hacker News	https://news.ycombinator.com/
+reference	Wikipedia: Linux	https://en.wikipedia.org/wiki/Linux
+search	DuckDuckGo	https://duckduckgo.com/
+news	The Guardian	https://www.theguardian.com/international
+docs	Python docs	https://docs.python.org/3/
+shopping	eBay	https://www.ebay.com/
+news	CNN	https://www.cnn.com/
+code	GitHub: Linux kernel	https://github.com/torvalds/linux
+news	Reuters	https://www.reuters.com/
+docs	Rust Book	https://doc.rust-lang.org/book/
+video	Vimeo	https://vimeo.com/
+news	AP News	https://apnews.com/
+reference	IMDb	https://www.imdb.com/
+shopping	Etsy	https://www.etsy.com/
+news	NPR	https://www.npr.org/
+docs	Stack Overflow: Questions	https://stackoverflow.com/questions
+tech	The Verge	https://www.theverge.com/
+search	Bing	https://www.bing.com/
+reference	Internet Archive	https://archive.org/
+news	Al Jazeera	https://www.aljazeera.com/
+code	GitHub: Trending	https://github.com/trending
+weather	Weather.com	https://weather.com/
+tech	Ars Technica	https://arstechnica.com/
+shopping	Best Buy	https://www.bestbuy.com/
+docs	Go docs	https://go.dev/doc/
+social	Old Reddit: r/programming	https://old.reddit.com/r/programming/
+news	The New York Times	https://www.nytimes.com/
+reference	Britannica	https://www.britannica.com/
+maps	Google Maps	https://www.google.com/maps
+tech	Wired	https://www.wired.com/
+docs	React	https://react.dev/
+shopping	IKEA	https://www.ikea.com/us/en/
+news	The Washington Post	https://www.washingtonpost.com/
+sports	ESPN	https://www.espn.com/
+video	Twitch	https://www.twitch.tv/
+docs	Arch Wiki	https://wiki.archlinux.org/title/Main_page
+tech	TechCrunch	https://techcrunch.com/
+reference	Wiktionary	https://en.wiktionary.org/wiki/Wiktionary:Main_Page
+code	GitLab: GNOME	https://gitlab.gnome.org/explore/projects
+shopping	Target	https://www.target.com/
+news	Bloomberg	https://www.bloomberg.com/
+docs	Node.js	https://nodejs.org/en
+social	Lobsters	https://lobste.rs/
+travel	Booking.com	https://www.booking.com/
+tech	CNET	https://www.cnet.com/
+docs	Kubernetes docs	https://kubernetes.io/docs/home/
+reference	NASA	https://www.nasa.gov/
+news	Yahoo	https://www.yahoo.com/
+shopping	Newegg	https://www.newegg.com/
+food	Allrecipes	https://www.allrecipes.com/
+docs	NixOS	https://nixos.org/
+social	Mastodon: Explore	https://mastodon.social/explore
+tech	Phoronix	https://www.phoronix.com/
+travel	Tripadvisor	https://www.tripadvisor.com/
+code	Codeberg	https://codeberg.org/explore/repos
+news	MSN	https://www.msn.com/
+health	Mayo Clinic	https://www.mayoclinic.org/
+docs	TypeScript docs	https://www.typescriptlang.org/docs/
+video	Dailymotion	https://www.dailymotion.com/
+shopping	Walmart	https://www.walmart.com/
+reference	National Geographic	https://www.nationalgeographic.com/
+tech	LWN.net	https://lwn.net/
+docs	Docker docs	https://docs.docker.com/
+music	SoundCloud	https://soundcloud.com/
+news	Forbes	https://www.forbes.com/
+weather	National Weather Service	https://www.weather.gov/
+blog	Medium	https://medium.com/
+tech	Tom's Hardware	https://www.tomshardware.com/
+shopping	AliExpress	https://www.aliexpress.com/
+docs	Kernel docs	https://docs.kernel.org/
+travel	Airbnb	https://www.airbnb.com/
+reference	Wikimedia Commons	https://commons.wikimedia.org/wiki/Main_Page
+blog	DEV Community	https://dev.to/
+news	Fox News	https://www.foxnews.com/
+tools	Excalidraw	https://excalidraw.com/
+health	WebMD	https://www.webmd.com/
+tech	How-To Geek	https://www.howtogeek.com/
+code	CodePen	https://codepen.io/
+sports	NBA	https://www.nba.com/
+docs	W3Schools	https://www.w3schools.com/
+shopping	Craigslist	https://www.craigslist.org/
+tech	Mozilla	https://www.mozilla.org/en-US/
+reference	Goodreads	https://www.goodreads.com/
+news	USA Today	https://www.usatoday.com/
+tools	Speedtest	https://www.speedtest.net/
+docs	Ubuntu	https://ubuntu.com/
+blog	Substack	https://substack.com/
+food	Serious Eats	https://www.seriouseats.com/
+tech	Apple	https://www.apple.com/
+tools	Photopea	https://www.photopea.com/
+news	Le Monde	https://www.lemonde.fr/
+reference	Wikipedia: Web browser	https://en.wikipedia.org/wiki/Web_browser
+news	The Atlantic	https://www.theatlantic.com/
+docs	MDN: CSS	https://developer.mozilla.org/en-US/docs/Web/CSS
+code	GitHub: Rust	https://github.com/rust-lang/rust
+video	YouTube: Trending	https://www.youtube.com/feed/trending
+shopping	Home Depot	https://www.homedepot.com/
+news	CBS News	https://www.cbsnews.com/
+docs	Django docs	https://docs.djangoproject.com/en/stable/
+tech	9to5Linux	https://9to5linux.com/
+reference	Wikipedia: Maurice Ravel	https://en.wikipedia.org/wiki/Maurice_Ravel
+news	NBC News	https://www.nbcnews.com/
+docs	PostgreSQL docs	https://www.postgresql.org/docs/current/
+shopping	Costco	https://www.costco.com/
+tech	Engadget	https://www.engadget.com/
+code	GitHub: VS Code	https://github.com/microsoft/vscode
+news	ABC News	https://abcnews.go.com/
+social	Hacker News: Newest	https://news.ycombinator.com/newest
+docs	Vue.js	https://vuejs.org/
+travel	Expedia	https://www.expedia.com/
+reference	Stanford Encyclopedia of Philosophy	https://plato.stanford.edu/
+news	The Economist	https://www.economist.com/
+tech	ZDNET	https://www.zdnet.com/
+shopping	Wayfair	https://www.wayfair.com/
+docs	Svelte	https://svelte.dev/
+sports	BBC Sport	https://www.bbc.com/sport
+news	Politico	https://www.politico.com/
+docs	Fedora docs	https://docs.fedoraproject.org/en-US/docs/
+tech	The Register	https://www.theregister.com/
+reference	Project Gutenberg	https://www.gutenberg.org/
+code	SourceHut	https://sr.ht/
+news	Axios	https://www.axios.com/
+docs	Debian	https://www.debian.org/
+shopping	Macy's	https://www.macys.com/
+music	Bandcamp	https://bandcamp.com/
+news	The Independent	https://www.independent.co.uk/
+tech	Android Authority	https://www.androidauthority.com/
+docs	Tailwind CSS	https://tailwindcss.com/docs
+food	Food Network	https://www.foodnetwork.com/
+reference	Merriam-Webster	https://www.merriam-webster.com/
+news	Vox	https://www.vox.com/
+docs	Angular	https://angular.dev/
+tech	XDA Developers	https://www.xda-developers.com/
+shopping	Zappos	https://www.zappos.com/
+sports	NFL	https://www.nfl.com/
+news	Time	https://time.com/
+docs	Ruby	https://www.ruby-lang.org/en/
+tech	Slashdot	https://slashdot.org/
+travel	Kayak	https://www.kayak.com/
+code	npm	https://www.npmjs.com/
+news	Deutsche Welle	https://www.dw.com/en/
+docs	Java docs	https://docs.oracle.com/en/java/
+shopping	Chewy	https://www.chewy.com/
+reference	Dictionary.com	https://www.dictionary.com/
+tech	Gizmodo	https://gizmodo.com/
+news	The Hill	https://thehill.com/
+docs	Gentoo Wiki	https://wiki.gentoo.org/wiki/Main_Page
+health	Healthline	https://www.healthline.com/
+video	TED	https://www.ted.com/talks
+code	PyPI	https://pypi.org/
+news	CNBC	https://www.cnbc.com/
+docs	Electron	https://www.electronjs.org/docs/latest/
+shopping	Kohl's	https://www.kohls.com/
+tech	PCWorld	https://www.pcworld.com/
+reference	Wolfram MathWorld	https://mathworld.wolfram.com/
+news	Euronews	https://www.euronews.com/
+docs	Flutter	https://docs.flutter.dev/
+sports	MLB	https://www.mlb.com/
+tech	It's FOSS	https://itsfoss.com/
+code	crates.io	https://crates.io/
+news	Los Angeles Times	https://www.latimes.com/
+docs	Mozilla Hacks	https://hacks.mozilla.org/
+shopping	Lowe's	https://www.lowes.com/
+blog	Hashnode	https://hashnode.com/
+news	The Times of India	https://timesofindia.indiatimes.com/
+docs	SQLite	https://www.sqlite.org/docs.html
+reference	OpenLibrary	https://openlibrary.org/
+tech	MakeUseOf	https://www.makeuseof.com/
+travel	Lonely Planet	https://www.lonelyplanet.com/
+news	South China Morning Post	https://www.scmp.com/
+docs	Deno	https://docs.deno.com/
+shopping	REI	https://www.rei.com/
+tech	AnandTech forums	https://forums.anandtech.com/
+code	Docker Hub	https://hub.docker.com/
+news	ProPublica	https://www.propublica.org/
+docs	GNOME developer	https://developer.gnome.org/
+health	Cleveland Clinic	https://my.clevelandclinic.org/
+music	Last.fm	https://www.last.fm/
+news	Nature	https://www.nature.com/
+docs	KDE	https://kde.org/
+reference	Smithsonian Magazine	https://www.smithsonianmag.com/
+tech	Hackaday	https://hackaday.com/
+shopping	B&H Photo	https://www.bhphotovideo.com/
+news	Science	https://www.science.org/
+docs	Qt docs	https://doc.qt.io/
+sports	FIFA	https://www.fifa.com/
+code	Gitea	https://about.gitea.com/
+news	New Scientist	https://www.newscientist.com/
+docs	Haskell	https://www.haskell.org/
+tech	Linux Journal	https://www.linuxjournal.com/
+food	Bon Appetit	https://www.bonappetit.com/
+reference	WikiHow	https://www.wikihow.com/
+news	Scientific American	https://www.scientificamerican.com/
+docs	Julia	https://julialang.org/
+shopping	Overstock	https://www.overstock.com/
+tech	Linux.com	https://www.linux.com/
+travel	Skyscanner	https://www.skyscanner.com/
+news	Quartz	https://qz.com/
+docs	Zig	https://ziglang.org/
+code	Read the Docs	https://about.readthedocs.com/
+reference	Our World in Data	https://ourworldindata.org/
+news	The Conversation	https://theconversation.com/
+docs	Elixir	https://elixir-lang.org/
+tech	Liliputing	https://liliputing.com/
+shopping	Sweetwater	https://www.sweetwater.com/
+sports	Formula 1	https://www.formula1.com/
+news	Mother Jones	https://www.motherjones.com/
+docs	Kotlin	https://kotlinlang.org/docs/home.html
+health	NHS	https://www.nhs.uk/
+video	PeerTube: Framatube	https://framatube.org/
+news	The Intercept	https://theintercept.com/
+docs	OpenBSD	https://www.openbsd.org/
+tech	OMG! Ubuntu	https://www.omgubuntu.co.uk/
+reference	Wolfram Alpha	https://www.wolframalpha.com/
+shopping	Patagonia	https://www.patagonia.com/
+news	Associated Press: World	https://apnews.com/world-news
+docs	FreeBSD handbook	https://docs.freebsd.org/en/books/handbook/
+code	Hugging Face	https://huggingface.co/
+tech	Neowin	https://www.neowin.net/
+news	Sky News	https://news.sky.com/
+docs	Matplotlib	https://matplotlib.org/
+travel	Rome2Rio	https://www.rome2rio.com/
+food	Epicurious	https://www.epicurious.com/
+news	The Japan Times	https://www.japantimes.co.jp/
+docs	NumPy	https://numpy.org/doc/stable/
+reference	USGS Earthquakes	https://earthquake.usgs.gov/earthquakes/map/
+tech	VentureBeat	https://venturebeat.com/
+shopping	Uniqlo	https://www.uniqlo.com/us/en/
+sports	The Athletic	https://www.nytimes.com/athletic/
+news	ABC Australia	https://www.abc.net.au/news
+docs	Pandas	https://pandas.pydata.org/docs/
+code	JSFiddle	https://jsfiddle.net/
+tech	Digital Trends	https://www.digitaltrends.com/
+reference	Library of Congress	https://www.loc.gov/
+news	CBC	https://www.cbc.ca/news
+docs	Godot docs	https://docs.godotengine.org/en/stable/
+health	CDC	https://www.cdc.gov/
+music	Genius	https://genius.com/
+news	El País	https://elpais.com/
+docs	Blender manual	https://docs.blender.org/manual/en/latest/
+shopping	Nike	https://www.nike.com/
+tech	Notebookcheck	https://www.notebookcheck.net/
+reference	Imgur	https://imgur.com/
+news	Der Spiegel	https://www.spiegel.de/
+docs	Hyprland wiki	https://wiki.hypr.land/
+travel	Hotels.com	https://www.hotels.com/
+code	Replit	https://replit.com/
+news	The Irish Times	https://www.irishtimes.com/
+docs	Wayland	https://wayland.freedesktop.org/
+tech	Tom's Guide	https://www.tomsguide.com/
+reference	Snopes	https://www.snopes.com/
+shopping	Adidas	https://www.adidas.com/us
+news	NOS	https://nos.nl/
+docs	systemd	https://systemd.io/
+sports	Strava	https://www.strava.com/
+blog	WordPress.com	https://wordpress.com/
+news	Corriere della Sera	https://www.corriere.it/
+docs	freedesktop.org	https://www.freedesktop.org/wiki/
+tech	Ubuntu Discourse	https://discourse.ubuntu.com/
+health	MedlinePlus	https://medlineplus.gov/
+news	ANSA	https://www.ansa.it/
+docs	Mesa	https://docs.mesa3d.org/
+reference	Bureau of Labor Statistics	https://www.bls.gov/
+shopping	Steam store	https://store.steampowered.com/
+video	Internet Archive: Movies	https://archive.org/details/movies
+news	Haaretz	https://www.haaretz.com/
+docs	PipeWire	https://docs.pipewire.org/
+tech	Linuxiac	https://linuxiac.com/
+travel	Google Flights	https://www.google.com/travel/flights
+code	Exercism	https://exercism.org/
+news	The Hindu	https://www.thehindu.com/
+docs	Nix manual	https://nix.dev/manual/nix/stable/
+reference	Atlas Obscura	https://www.atlasobscura.com/
+shopping	IKEA UK	https://www.ikea.com/gb/en/
+news	Straits Times	https://www.straitstimes.com/
+docs	Firefox source docs	https://firefox-source-docs.mozilla.org/
+tech	Chromium blog	https://blog.chromium.org/
+food	King Arthur Baking	https://www.kingarthurbaking.com/
+news	Kyiv Independent	https://kyivindependent.com/
+docs	WebKit	https://webkit.org/
+reference	Wikipedia: Ladybird	https://en.wikipedia.org/wiki/Ladybird_(web_browser)
+code	Ladybird	https://ladybird.org/
+news	Bloomberg Technology	https://www.bloomberg.com/technology
+docs	GTK docs	https://docs.gtk.org/
+tech	TechSpot	https://www.techspot.com/
+shopping	Etsy: Gifts	https://www.etsy.com/featured/hub/gifts
+reference	Wikivoyage	https://en.wikivoyage.org/wiki/Main_Page
+news	France 24	https://www.france24.com/en/
+docs	LLVM docs	https://llvm.org/docs/
+music	Pitchfork	https://pitchfork.com/
+sports	Olympics	https://www.olympics.com/en/
