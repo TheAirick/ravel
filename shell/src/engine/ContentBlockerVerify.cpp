@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QMetaObject>
 #include <QProcess>
 #include <QQmlContext>
@@ -346,14 +347,17 @@ void runContentBlockerVerify(
     PageProbeState const defState = waitReadyProbe(mainView);
     VerifyHarness::pumpMs(150);
     int const initialBlockedCount = mainView ? mainView->blockedResourceCount() : 0;
+    int const initialBlockedSites = mainView ? mainView->blockedSiteCount() : 0;
+    bool const initialSitesCapped = mainView && mainView->blockedSitesCapped();
     bool const step1Ok = defState.valid && defState.app && !defState.ad && !defState.tracker
         && defState.cookieHidden
         && server.appHits() >= 1 && server.adHits() == 0 && server.trackerHits() == 0
-        && initialBlockedCount >= 2;
+        && initialBlockedCount >= 2 && initialBlockedSites == 1 && !initialSitesCapped;
     h.step(QStringLiteral("1.default-blocked"), step1Ok,
-        QStringLiteral("app=%1 ad=%2 tracker=%3 cookieHidden=%4 hits=(%5,%6,%7) blockedCount=%8")
+        QStringLiteral("app=%1 ad=%2 tracker=%3 cookieHidden=%4 hits=(%5,%6,%7) blockedSites=%8 pairs=%9 capped=%10")
             .arg(defState.app).arg(defState.ad).arg(defState.tracker).arg(defState.cookieHidden)
-            .arg(server.appHits()).arg(server.adHits()).arg(server.trackerHits()).arg(initialBlockedCount));
+            .arg(server.appHits()).arg(server.adHits()).arg(server.trackerHits())
+            .arg(initialBlockedSites).arg(initialBlockedCount).arg(initialSitesCapped));
 
     // ---- 2. Zero network updates by default; daily switch is opt-in and never enables engine update checks ----
     auto& engineSettings = WebView::Application::settings();
@@ -432,6 +436,8 @@ void runContentBlockerVerify(
     bool const scRowVisible = inSiteControls(QStringLiteral("contentBlockerRow.visible")).toBool();
     QString const scOnSub = inSiteControls(QStringLiteral("contentBlockerRow.subtitle")).toString();
     bool const scOnChecked = inSiteControls(QStringLiteral("contentBlockerToggle.currentValue")).toBool();
+    QQuickItem* scInfoBtn = findVisibleItem(window->contentItem(), QStringLiteral("siteControlsContentBlockerInfoButton"));
+    bool const scInfoBtnOk = scInfoBtn && scInfoBtn->activeFocusOnTab();
     if (scOpen)
         shoot(QStringLiteral("site-controls"));
 
@@ -451,14 +457,15 @@ void runContentBlockerVerify(
     VerifyHarness::pumpMs(200);
 
     h.step(QStringLiteral("5.site-controls-allow-and-reload"),
-        scOpen && scRowVisible && scOnChecked && scOnSub.contains(QStringLiteral("blocked"))
+        scOpen && scRowVisible && scOnChecked && scOnSub == QStringLiteral("Blocked from 1 site")
+            && scInfoBtnOk
             && siteAddedToConfig
             && siteAllowedState.valid && siteAllowedState.ad && siteAllowedState.tracker && !siteAllowedState.cookieHidden
             && scOffSub == QStringLiteral("Off for 127.0.0.2")
             && siteRemovedFromConfig
             && siteReblockedState.valid && !siteReblockedState.ad && !siteReblockedState.tracker && siteReblockedState.cookieHidden,
-        QStringLiteral("open=%1 vis=%2 onSub='%3' added=%4 allowed=(%5,%6) offSub='%7' removed=%8 reblocked=(%9,%10)")
-            .arg(scOpen).arg(scRowVisible).arg(scOnSub).arg(siteAddedToConfig)
+        QStringLiteral("open=%1 vis=%2 onSub='%3' infoBtn=%4 added=%5 allowed=(%6,%7) offSub='%8' removed=%9 reblocked=(%10,%11)")
+            .arg(scOpen).arg(scRowVisible).arg(scOnSub).arg(scInfoBtnOk).arg(siteAddedToConfig)
             .arg(siteAllowedState.ad).arg(siteAllowedState.tracker)
             .arg(scOffSub).arg(siteRemovedFromConfig)
             .arg(siteReblockedState.ad).arg(siteReblockedState.tracker));
@@ -479,6 +486,34 @@ void runContentBlockerVerify(
         infoBtn = findVisibleItem(ci, QStringLiteral("settingsInfoButton_privacy_block_ads_and_trackers"));
         return adsRow && cookieRow && dailyRow && sitesRow && infoBtn;
     }, 3000);
+    bool infoBtnKbdOk = false;
+    QString kbdDiag;
+    if (privacyUiLoaded && infoBtn) {
+        auto sendWinKey = [&](Qt::Key key) {
+            QKeyEvent kp(QEvent::KeyPress, key, Qt::NoModifier);
+            QKeyEvent kr(QEvent::KeyRelease, key, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &kp);
+            QCoreApplication::sendEvent(window, &kr);
+            VerifyHarness::pumpMs(40);
+        };
+        window->requestActivate();
+        VerifyHarness::pumpMs(60);
+        infoBtn->forceActiveFocus(Qt::TabFocusReason);
+        VerifyHarness::pumpMs(40);
+        bool const openFocus = infoBtn->activeFocusOnTab() && infoBtn->hasActiveFocus() && infoBtn->property("tipOpen").toBool();
+        sendWinKey(Qt::Key_Escape);
+        bool const escClosed = !infoBtn->property("tipOpen").toBool();
+        sendWinKey(Qt::Key_Space);
+        bool const spaceOpened = infoBtn->property("tipOpen").toBool();
+        sendWinKey(Qt::Key_Escape);
+        bool const escClosedAgain = !infoBtn->property("tipOpen").toBool();
+        infoBtn->setFocus(false);
+        VerifyHarness::pumpMs(40);
+        infoBtnKbdOk = openFocus && escClosed && spaceOpened && escClosedAgain;
+        kbdDiag = QStringLiteral("act=%1/%2 openF=%3 esc1=%4 spc=%5 esc2=%6")
+                      .arg(window->isActive()).arg(infoBtn->hasActiveFocus())
+                      .arg(openFocus).arg(escClosed).arg(spaceOpened).arg(escClosedAgain);
+    }
     bool const chipAdded = config->setPrivacySiteAllowed(QStringLiteral("news.example.com"), true);
     VerifyHarness::pumpMs(150);
     if (privacyUiLoaded)
@@ -487,8 +522,9 @@ void runContentBlockerVerify(
     tabs->closeTab(settingsTab);
     tabs->activateTab(mainTab);
     VerifyHarness::pumpMs(100);
-    h.step(QStringLiteral("6.settings-privacy-ui"), privacyUiLoaded && chipAdded && chipRemoved,
-        QStringLiteral("loaded=%1 chipAdd=%2 chipRemove=%3").arg(privacyUiLoaded).arg(chipAdded).arg(chipRemoved));
+    h.step(QStringLiteral("6.settings-privacy-ui"), privacyUiLoaded && infoBtnKbdOk && chipAdded && chipRemoved,
+        QStringLiteral("loaded=%1 kbdTip=%2 (%3) chipAdd=%4 chipRemove=%5")
+            .arg(privacyUiLoaded).arg(infoBtnKbdOk).arg(kbdDiag).arg(chipAdded).arg(chipRemoved));
 
     // ---- 7. Private window / Sandboxed Space enforces the same blocking ----
     QString const origSpaceId = tabs->activeWorkspaceId();

@@ -20,7 +20,7 @@ Column {
         SettingsRow {
             objectName: "settingsRow_privacy_block_ads_and_trackers"
             title: qsTr("Block ads and trackers")
-            subtitle: qsTr("Blocks ads and tracking scripts as pages load. Applies right away to open and new pages.")
+            subtitle: qsTr("Blocks ads and tracking scripts as pages load. Reload an open page to update it.")
             infoTip: qsTr("Uses built-in block lists stored offline on your device. No requests leave your computer.")
             stacked: privacyRoot.stacked
             showDivider: false

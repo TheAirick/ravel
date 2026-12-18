@@ -112,6 +112,11 @@ Popup {
     readonly property int blockedResourceCount: (siteControls.tabManager && siteControls.tabManager.activeWebView)
         ? Number(siteControls.tabManager.activeWebView.blockedResourceCount || 0)
         : 0
+    readonly property int blockedSiteCount: (siteControls.tabManager && siteControls.tabManager.activeWebView)
+        ? Number(siteControls.tabManager.activeWebView.blockedSiteCount || 0)
+        : 0
+    readonly property bool blockedSitesCapped: Boolean(siteControls.tabManager && siteControls.tabManager.activeWebView
+        && siteControls.tabManager.activeWebView.blockedSitesCapped)
 
     function toggleSiteContentBlocker(): void {
         if (siteControls.privacyHost.length === 0)
@@ -1020,15 +1025,20 @@ Popup {
                         iconName: "shield-check"
                         active: siteControls.contentBlockerOnHere
                         title: qsTr("Block ads on this site")
+                        infoTip: qsTr("Blocks ads, trackers, and cookie pop-ups on this site. Turning it off reloads the page and saves it to Allowed sites.")
+                        infoTipObjectName: "siteControlsContentBlockerInfoButton"
                         subtitle: {
                             if (!siteControls.contentBlockerGlobalOn)
                                 return qsTr("Turned off in Settings")
                             if (siteControls.contentBlockerSiteAllowed)
                                 return qsTr("Off for %1").arg(siteControls.privacyHost)
-                            if (siteControls.blockedResourceCount > 0)
-                                return siteControls.blockedResourceCount === 1
-                                    ? qsTr("1 item blocked")
-                                    : qsTr("%1 items blocked").arg(siteControls.blockedResourceCount)
+                            if (siteControls.blockedSiteCount > 0) {
+                                if (siteControls.blockedSitesCapped)
+                                    return qsTr("Blocked from %1+ sites").arg(siteControls.blockedSiteCount)
+                                return siteControls.blockedSiteCount === 1
+                                    ? qsTr("Blocked from 1 site")
+                                    : qsTr("Blocked from %1 sites").arg(siteControls.blockedSiteCount)
+                            }
                             return qsTr("On for %1").arg(siteControls.privacyHost)
                         }
                         clickableRow: true

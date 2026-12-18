@@ -488,9 +488,10 @@ Item {
             objectName: parent.labelName
             width: Math.min(
                 implicitWidth,
-                parent.width
-                    - (newTag.visible ? newTag.width + 8 : 0)
-                    - (infoBtn.visible ? infoBtn.width + 6 : 0))
+                Math.max(40,
+                    parent.width
+                        - (newTag.visible ? newTag.width + 8 : 0)
+                        - (infoBtn.visible ? infoBtn.width + 6 : 0)))
             text: parent.row ? parent.row.title : ""
             textFormat: Text.PlainText
             color: Theme.textPrimary
@@ -525,56 +526,18 @@ Item {
             }
         }
 
-        Item {
+        InfoTip {
             id: infoBtn
             objectName: parent.row && parent.row.rowId.length > 0
                 ? ("settingsInfoButton_" + parent.row.rowId)
-                : ""
-            readonly property bool hasTip: Boolean(parent.row && parent.row.infoTip && parent.row.infoTip.length > 0)
-            property bool pinned: false
-            visible: hasTip
+                : (parent.labelName.length > 0 ? "settingsRowInfoButton" : "")
+            text: parent.row ? parent.row.infoTip : ""
+            accessibleName: parent.row && parent.row.title.length > 0
+                ? qsTr("More information about %1").arg(parent.row.title)
+                : qsTr("More information")
+            enabled: parent.row ? parent.row.rowEnabled : true
             x: titleText.width + (newTag.visible ? newTag.width + 8 : 0) + 6
             y: Math.max(0, (Math.min(titleText.implicitHeight, titleText.font.pixelSize * 1.4) - height) / 2)
-            width: 18
-            height: 18
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: 18
-                height: 18
-                radius: 9
-                color: (infoMouse.containsMouse || infoBtn.pinned)
-                    ? Theme.inkA(0.09)
-                    : "transparent"
-
-                WonderIcon {
-                    anchors.centerIn: parent
-                    name: "info"
-                    opticalSize: 13
-                    color: (infoMouse.containsMouse || infoBtn.pinned)
-                        ? Theme.textSecondary
-                        : Theme.textTertiary
-                }
-            }
-
-            MouseArea {
-                id: infoMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: function(mouse) {
-                    mouse.accepted = true
-                    infoBtn.pinned = !infoBtn.pinned
-                }
-                onExited: infoBtn.pinned = false
-            }
-
-            RavelToolTip {
-                id: infoTooltip
-                visible: infoBtn.hasTip && (infoMouse.containsMouse || infoBtn.pinned)
-                text: infoBtn.parent && infoBtn.parent.row ? infoBtn.parent.row.infoTip : ""
-                timeout: 0
-            }
         }
     }
 }

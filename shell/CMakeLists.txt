@@ -280,6 +280,7 @@ foreach(_comp
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
+    InfoTip.qml
     LoadingLine.qml
     MicroFolderGlyph.qml
     MicroSplitGlyph.qml
@@ -653,6 +654,7 @@ qt_add_qml_module(ravel-shell
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
+        qml/components/InfoTip.qml
         qml/components/LoadingLine.qml
         qml/components/MicroFolderGlyph.qml
         qml/components/MicroSplitGlyph.qml
