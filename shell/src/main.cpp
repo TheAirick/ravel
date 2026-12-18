@@ -2989,17 +2989,24 @@ int main(int argc, char* argv[])
                             continue;
                         seen.insert(pid);
                         ++childProcs;
+                        QByteArray cmdlineBytes;
+                        {
+                            QFile cmdFile(QStringLiteral("/proc/%1/cmdline").arg(pid));
+                            if (cmdFile.open(QIODevice::ReadOnly))
+                                cmdlineBytes = cmdFile.readAll();
+                        }
                         QString const comm = procComm.value(pid);
-                        if (comm.contains(QStringLiteral("WebContent")) || comm.contains(QStringLiteral("ladybird-render")))
+                        if (cmdlineBytes.contains("WebContent") || cmdlineBytes.contains("ladybird-render")
+                            || comm.contains(QStringLiteral("WebContent")) || comm.contains(QStringLiteral("ladybird-rende")))
                             ++webContentProcs;
                         for (pid_t const grandChild : childrenMap.value(pid)) {
                             if (!seen.contains(grandChild))
                                 queue.append(grandChild);
                         }
+                        // procfs files report st_size == 0, so QFile::atEnd() returns true before reading.
                         QFile statusFile(QStringLiteral("/proc/%1/status").arg(pid));
                         if (statusFile.open(QIODevice::ReadOnly)) {
-                            while (!statusFile.atEnd()) {
-                                QByteArray const line = statusFile.readLine();
+                            for (QByteArray const& line : statusFile.readAll().split('\n')) {
                                 if (line.startsWith("VmRSS:")) {
                                     QList<QByteArray> const toks = line.simplified().split(' ');
                                     if (toks.size() >= 2)
@@ -3010,8 +3017,7 @@ int main(int argc, char* argv[])
                         }
                         QFile smapsFile(QStringLiteral("/proc/%1/smaps_rollup").arg(pid));
                         if (smapsFile.open(QIODevice::ReadOnly)) {
-                            while (!smapsFile.atEnd()) {
-                                QByteArray const line = smapsFile.readLine();
+                            for (QByteArray const& line : smapsFile.readAll().split('\n')) {
                                 if (line.startsWith("Pss:")) {
                                     QList<QByteArray> const toks = line.simplified().split(' ');
                                     if (toks.size() >= 2)
