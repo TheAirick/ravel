@@ -5441,6 +5441,14 @@ int main(int argc, char* argv[])
                             QStringLiteral("playful"), QStringLiteral("bounce = \"playful\""), QStringLiteral("\"none\""), QStringLiteral("none") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_essential_glow"), QStringLiteral("tabs"), QStringLiteral("essential_glow"),
                             QStringLiteral("workspace"), QStringLiteral("essential_glow = \"workspace\""), QStringLiteral("\"os-theme\""), QStringLiteral("os-theme") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_new_tab_page"), QStringLiteral("tabs"), QStringLiteral("new_tab_page"),
+                            QStringLiteral("website"), QStringLiteral("new_tab_page = \"website\""), QStringLiteral("\"start-page\""), QStringLiteral("start-page") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_start_page_layout"), QStringLiteral("tabs"), QStringLiteral("start_page_layout"),
+                            QStringLiteral("search-only"), QStringLiteral("start_page_layout = \"search-only\""), QStringLiteral("\"full\""), QStringLiteral("full") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_start_page_shortcut_labels"), QStringLiteral("tabs"), QStringLiteral("start_page_shortcut_labels"),
+                            true, QStringLiteral("start_page_shortcut_labels = true"), QStringLiteral("false"), false },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_start_page_shortcuts"), QStringLiteral("tabs"), QStringLiteral("start_page_shortcuts"),
+                            QStringLiteral("both"), QStringLiteral("start_page_shortcuts = \"both\""), QStringLiteral("\"essentials\""), QStringLiteral("essentials") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_close_button_behavior"), QStringLiteral("tabs"), QStringLiteral("close_button_behavior"),
                             QStringLiteral("close"), QStringLiteral("close_button_behavior = \"close\""), QStringLiteral("\"unload-then-close\""), QStringLiteral("unload-then-close") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_show_close_on_active"), QStringLiteral("tabs"), QStringLiteral("show_close_on_active"),
@@ -5662,6 +5670,79 @@ int main(int argc, char* argv[])
                             bounceFailure.isEmpty()
                                 ? QStringLiteral("None/Playful/Subtle write motion.bounce and switch springPop live; disabled under Reduced and a reducing desktop; invalid value keeps Subtle")
                                 : bounceFailure);
+                    }
+
+                    // ---- Step 2c (RAV-67): Start page group collapsible Website Address, live check, and (i) popover ----
+                    {
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
+                        QQuickItem* urlRow = nullptr;
+                        QQuickItem* urlCtrl = nullptr;
+                        QQuickItem* infoBtn = nullptr;
+                        pumpUntil([&]() {
+                            urlRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_tabs_new_tab_url"));
+                            urlCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_tabs_new_tab_url"));
+                            infoBtn = findQuickItem(settingsPage, QStringLiteral("settingsInfoBtn_tabs_new_tab_page"));
+                            return urlRow && urlCtrl && infoBtn;
+                        }, 800);
+
+                        bool collapsedInitially = false;
+                        bool expandedOnWebsite = false;
+                        bool validSaved = false;
+                        bool invalidRejected = false;
+                        bool keptOnCollapse = false;
+                        bool infoOpenedAndClosed = false;
+
+                        if (urlRow && urlCtrl && infoBtn) {
+                            config->setNewTabPage(QStringLiteral("start-page"));
+                            config->flushPendingWrites();
+                            collapsedInitially = pumpUntil([&]() { return urlRow->height() <= 0.5 && !urlRow->isVisible(); }, 500);
+
+                            config->setNewTabPage(QStringLiteral("website"));
+                            config->flushPendingWrites();
+                            expandedOnWebsite = pumpUntil([&]() { return urlRow->height() > 40.0 && urlRow->isVisible(); }, 500);
+
+                            auto* tabsCategory = findQuickItem(settingsPage, QStringLiteral("settingsCategory_tabs"));
+                            if (tabsCategory) {
+                                urlCtrl->setProperty("text", QStringLiteral("kagi.com"));
+                                QMetaObject::invokeMethod(tabsCategory, "applyNewTabUrlText", Q_ARG(QVariant, QStringLiteral("kagi.com")));
+                                config->flushPendingWrites();
+                                auto* validIcon = findQuickItem(settingsPage, QStringLiteral("settingsNewTabUrlValidIcon"));
+                                validSaved = (config->newTabUrl() == QStringLiteral("https://kagi.com"))
+                                    && urlRow->property("caption").toString().isEmpty()
+                                    && (validIcon && validIcon->isVisible());
+
+                                urlCtrl->setProperty("text", QStringLiteral("javascript:alert(1)"));
+                                QMetaObject::invokeMethod(tabsCategory, "applyNewTabUrlText", Q_ARG(QVariant, QStringLiteral("javascript:alert(1)")));
+                                pumpMs(30);
+                                invalidRejected = !urlRow->property("caption").toString().isEmpty()
+                                    && urlRow->property("captionDanger").toBool()
+                                    && (!validIcon || !validIcon->isVisible())
+                                    && (config->newTabUrl() == QStringLiteral("https://kagi.com"));
+                            }
+
+                            config->setNewTabPage(QStringLiteral("start-page"));
+                            config->flushPendingWrites();
+                            keptOnCollapse = pumpUntil([&]() { return urlRow->height() <= 0.5 && !urlRow->isVisible(); }, 500)
+                                && (config->newTabUrl() == QStringLiteral("https://kagi.com"));
+
+                            QMetaObject::invokeMethod(infoBtn, "openInfo");
+                            pumpMs(60);
+                            bool const opened = infoBtn->property("popupOpen").toBool();
+                            QMetaObject::invokeMethod(infoBtn, "closeInfo");
+                            pumpMs(60);
+                            bool const closed = !infoBtn->property("popupOpen").toBool();
+                            infoOpenedAndClosed = opened && closed;
+                        }
+                        config->setNewTabPage(QStringLiteral("start-page"));
+                        config->setNewTabUrl(QString());
+                        config->flushPendingWrites();
+
+                        bool const step2cOk = collapsedInitially && expandedOnWebsite && validSaved
+                            && invalidRejected && keptOnCollapse && infoOpenedAndClosed;
+                        reportStep(QStringLiteral("2c.start-page-group"), step2cOk,
+                            QStringLiteral("collapsed=%1 expanded=%2 valid=%3 invalid=%4 kept=%5 info=%6")
+                                .arg(collapsedInitially).arg(expandedOnWebsite).arg(validSaved)
+                                .arg(invalidRejected).arg(keptOnCollapse).arg(infoOpenedAndClosed));
                     }
                 }
 

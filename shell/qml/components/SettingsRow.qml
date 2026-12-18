@@ -27,6 +27,8 @@ Item {
     property bool indent: false
     property bool isNew: false
     property string infoTip: ""
+    property bool rowExpanded: true
+    property bool _motionReady: false
     readonly property real indentX: indent ? Theme.settingsRowIndent : 0
     readonly property string rowId: objectName.indexOf("settingsRow_") === 0 ? objectName.slice(12) : ""
     readonly property string trailingGlyph: kind === "link" ? "arrow-up-right" : (kind === "page" ? "chevron-right" : "")
@@ -165,11 +167,25 @@ Item {
     }
 
     width: parent ? parent.width : 0
-    implicitHeight: Math.max(
+    readonly property real naturalRowHeight: Math.max(
         (subtitle.length > 0 || caption.length > 0 || detail.length > 0) ? Theme.settingsRowMinHSub : Theme.settingsRowMinHPlain,
         (effectiveStacked ? stackedLayout.implicitHeight : wideLayout.implicitHeight) + 2 * Theme.settingsRowPadY)
+    implicitHeight: rowExpanded ? naturalRowHeight : 0
     height: implicitHeight
-    opacity: rowEnabled ? 1.0 : 0.45
+    visible: rowExpanded || height > 0.5
+    opacity: rowExpanded ? (rowEnabled ? 1.0 : 0.45) : 0.0
+    clip: !rowExpanded || height < naturalRowHeight - 0.5
+
+    Component.onCompleted: _motionReady = true
+
+    Behavior on height {
+        enabled: !Motion.reducedMotion && rowRoot.indent && rowRoot._motionReady
+        NumberAnimation {
+            duration: rowRoot.rowExpanded ? Motion.rowGrow : Motion.rowFold
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.emilEaseOut
+        }
+    }
 
     // Cards don't clip (§4.1), so the first and last rows round their own hover/press fill.
     readonly property bool firstInCard: !showDivider
@@ -475,7 +491,7 @@ Item {
         implicitHeight: rowRoot.contentImplicitHeight
     }
 
-    // Title, then the NEW tag (RAV-62) right after it on the same line.
+    // Title, then the NEW tag (RAV-62) and optional InfoTip (RAV-71) right after it on the same line.
     // Inline components don't see this file's ids, so the row comes in as a property.
     component TitleLine: Item {
         property string labelName: ""

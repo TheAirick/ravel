@@ -9,7 +9,31 @@ Column {
     property bool controlsEnabled: true
     property Item clampContainer: null
     property var pageHost: null
+    property string newTabUrlError: ""
     property bool confirmReset: false
+
+    function applyNewTabUrlText(rawText) {
+        var trimmed = String(rawText || "").trim()
+        if (trimmed.length === 0) {
+            newTabUrlError = ""
+            RavelConfig.setNewTabUrl("")
+            return
+        }
+        var err = RavelConfig.validateNewTabUrl(trimmed)
+        newTabUrlError = err
+        if (err.length === 0)
+            RavelConfig.setNewTabUrl(trimmed)
+    }
+
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() {
+            if (!newTabUrlInput.activeFocus && newTabUrlInput.text !== RavelConfig.newTabUrl) {
+                newTabUrlInput.text = RavelConfig.newTabUrl
+                tabsRoot.newTabUrlError = RavelConfig.newTabUrlError
+            }
+        }
+    }
     Timer {
         id: resetConfirmTimer
         interval: 3000
@@ -43,6 +67,186 @@ Column {
                     { value: "none", label: qsTr("None") }
                 ]
                 onActivated: function(v) { RavelConfig.setEssentialGlow(String(v)) }
+            }
+        }
+    }
+
+    // ---- Start page (RAV-67) ----
+    SettingsCard {
+        objectName: "settingsCard_tabs_start_page"
+        groupTitle: qsTr("Start page")
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_new_tab_page"
+            title: qsTr("New tabs open")
+            subtitle: qsTr("Also used when closing your last tab.")
+            infoTitle: qsTr("What New Tab shows")
+            infoText: qsTr("Start page: Ravel's own quiet page with search, your shortcuts and recently closed tabs. It uses no web memory.\n\nA website: opens the address you choose, like a search engine or your dashboard.\n\nJust the search box: only the search pop-up, no page behind it.\n\nClosing your last tab follows the same choice. Ravel never wakes a sleeping tab to fill the space.")
+            infoAccessibleName: qsTr("About New tabs open")
+            infoClampContainer: tabsRoot.clampContainer
+            stacked: tabsRoot.stacked
+            showDivider: false
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_tabs_new_tab_page"
+                clampContainer: tabsRoot.clampContainer
+                currentValue: RavelConfig.newTabPage
+                model: [
+                    { value: "start-page", label: qsTr("Start page") },
+                    { value: "website", label: qsTr("A website") },
+                    { value: "search-box", label: qsTr("Just the search box") }
+                ]
+                onActivated: function(v) { RavelConfig.setNewTabPage(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_new_tab_url"
+            title: qsTr("Website address")
+            subtitle: qsTr("Opens as a draft until you interact with it.")
+            caption: tabsRoot.newTabUrlError.length > 0 ? qsTr("That doesn't look like a web address.") : ""
+            captionDanger: tabsRoot.newTabUrlError.length > 0
+            indent: true
+            rowExpanded: RavelConfig.newTabPage === "website"
+            stacked: tabsRoot.stacked
+            rowEnabled: tabsRoot.controlsEnabled
+
+            Rectangle {
+                implicitWidth: Math.min(280, parent && parent.availableWidth !== undefined ? parent.availableWidth : (parent ? parent.width : 280))
+                implicitHeight: 30
+                width: implicitWidth
+                height: implicitHeight
+                radius: Theme.radiusControl
+                color: Theme.fillMuted
+                border.width: newTabUrlInput.activeFocus || tabsRoot.newTabUrlError.length > 0 ? 1.5 : 1
+                border.color: tabsRoot.newTabUrlError.length > 0
+                    ? Theme.danger
+                    : (newTabUrlInput.activeFocus ? Theme.focusRing : Theme.stroke)
+
+                WonderIcon {
+                    id: newTabUrlGlobe
+                    anchors.left: parent.left
+                    anchors.leftMargin: 9
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "globe"
+                    opticalSize: 14
+                    color: Theme.textSecondary
+                }
+
+                WonderIcon {
+                    id: newTabUrlValidIcon
+                    objectName: "settingsNewTabUrlValidIcon"
+                    visible: tabsRoot.newTabUrlError.length === 0
+                        && RavelConfig.newTabUrlValid
+                        && newTabUrlInput.text.trim().length > 0
+                    anchors.right: parent.right
+                    anchors.rightMargin: 9
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "check"
+                    opticalSize: 14
+                    color: "#9ECE6A"
+                }
+
+                Text {
+                    visible: newTabUrlInput.text.length === 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: newTabUrlGlobe.right
+                    anchors.right: newTabUrlValidIcon.visible ? newTabUrlValidIcon.left : parent.right
+                    anchors.leftMargin: 7
+                    anchors.rightMargin: 8
+                    text: qsTr("kagi.com or https://example.com")
+                    color: Theme.textTertiary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.hintingPreference: Font.PreferNoHinting
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                }
+
+                TextInput {
+                    id: newTabUrlInput
+                    objectName: "settingsControl_tabs_new_tab_url"
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.left: newTabUrlGlobe.right
+                    anchors.right: newTabUrlValidIcon.visible ? newTabUrlValidIcon.left : parent.right
+                    anchors.leftMargin: 7
+                    anchors.rightMargin: 8
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.textPrimary
+                    selectionColor: Theme.workspaceAccent
+                    selectedTextColor: Theme.accentText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.hintingPreference: Font.PreferNoHinting
+                    clip: true
+                    selectByMouse: true
+                    text: RavelConfig.newTabUrl
+
+                    onTextEdited: tabsRoot.applyNewTabUrlText(text)
+                    onAccepted: tabsRoot.applyNewTabUrlText(text)
+                }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_start_page_layout"
+            title: qsTr("Start page layout")
+            subtitle: qsTr("Choose what appears on your start page.")
+            stacked: tabsRoot.stacked
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsDropdown {
+                objectName: "settingsControl_tabs_start_page_layout"
+                clampContainer: tabsRoot.clampContainer
+                currentValue: RavelConfig.startPageLayout
+                model: [
+                    { value: "search-only", label: qsTr("Search only") },
+                    { value: "search-and-shortcuts", label: qsTr("Search and shortcuts") },
+                    { value: "full", label: qsTr("Search, shortcuts and recently closed") }
+                ]
+                onActivated: function(v) { RavelConfig.setStartPageLayout(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_start_page_shortcut_labels"
+            title: qsTr("Shortcut labels")
+            subtitle: qsTr("Show site names under shortcut icons.")
+            stacked: tabsRoot.stacked
+            clickableRow: true
+            rowEnabled: tabsRoot.controlsEnabled
+            onRowClicked: RavelConfig.setStartPageShortcutLabels(!RavelConfig.startPageShortcutLabels)
+
+            SettingsToggle {
+                objectName: "settingsControl_tabs_start_page_shortcut_labels"
+                currentValue: RavelConfig.startPageShortcutLabels
+                onActivated: function(v) { RavelConfig.setStartPageShortcutLabels(Boolean(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_start_page_shortcuts"
+            title: qsTr("Shortcuts show")
+            subtitle: qsTr("Which shortcut tiles appear below the search box.")
+            infoTitle: qsTr("Start page shortcuts")
+            infoText: qsTr("Your Essentials: mirrors your sidebar Essentials.\n\nYour own: a separate set stored per Space. Add tiles with the + button or right-click a tab and pick Add to start page.\n\nBoth: shows your Essentials first, then your own shortcuts for this Space.")
+            infoAccessibleName: qsTr("About Shortcuts show")
+            infoClampContainer: tabsRoot.clampContainer
+            stacked: tabsRoot.stacked
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_tabs_start_page_shortcuts"
+                clampContainer: tabsRoot.clampContainer
+                currentValue: RavelConfig.startPageShortcuts
+                model: [
+                    { value: "essentials", label: qsTr("Your Essentials") },
+                    { value: "custom", label: qsTr("Your own") },
+                    { value: "both", label: qsTr("Both") }
+                ]
+                onActivated: function(v) { RavelConfig.setStartPageShortcuts(String(v)) }
             }
         }
     }

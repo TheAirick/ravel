@@ -972,6 +972,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsGeneral",
                  "SettingsHeader",
                  "SettingsImport",
+                 "SettingsInfoButton",
                  "SettingsKeyCaps",
                  "SettingsLicenses",
                  "SettingsMedia",
