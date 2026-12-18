@@ -5,19 +5,44 @@
 namespace Ravel {
 
 // Shared page-injected media discovery and visibility helpers used by MediaController.
-// Light-DOM media is queried first so pages like YouTube watch (thousands of DOM nodes and
-// Polymer shadow roots) skip the whole-document '*' walk on every 500 ms probe. Shadow-DOM
-// media (up to 2 levels deep) is still discovered whenever light DOM has no matching elements.
+// Queries light-DOM media first and skips the whole-document '*' shadow-DOM walk ONLY when
+// light DOM already contains an actionable media element (audible playing media, a PiP-tagged
+// video, or the currently probed media element). Otherwise walks shadow roots (up to 2 levels
+// deep) and appends them to the light-DOM matches so a paused decoy or muted ad in light DOM
+// never hides a real shadow-DOM player from the sidebar card, MPRIS, or PiP.
 inline QString media_filter_helpers_js()
 {
     return QStringLiteral(R"RAVEL_JS(
+const __ravelIsElementAudible = (el) => {
+    const vol = Number.isFinite(el.volume) ? Number(el.volume) : 1;
+    return !Boolean(el.muted) && vol > 0.01;
+};
+
 const __ravelCollectMedia = (selector, maxCount) => {
     const elems = [];
     try {
         const list = document.querySelectorAll(selector);
         for (let i = 0; i < list.length && elems.length < maxCount; ++i) elems.push(list[i]);
     } catch (_) {}
-    if (elems.length > 0) return elems;
+    if (elems.length > 0) {
+        let probed = null;
+        try {
+            if (typeof window !== 'undefined' && window.__ravelProbedMedia
+                && typeof window.__ravelProbedMedia.deref === 'function') {
+                probed = window.__ravelProbedMedia.deref();
+            }
+        } catch (_) {}
+        for (let i = 0; i < elems.length; ++i) {
+            const el = elems[i];
+            if (!el) continue;
+            const playingAudible = el.paused === false && !el.ended && __ravelIsElementAudible(el);
+            const pipTagged = typeof el.getAttribute === 'function'
+                && el.getAttribute('data-ravel-pip-video') === '1';
+            const isProbed = Boolean(probed && probed.isConnected && probed === el);
+            if (playingAudible || pipTagged || isProbed)
+                return elems;
+        }
+    }
     const collectShadow = (root, depth) => {
         if (!root || depth > 2 || elems.length >= maxCount) return;
         if (depth > 0) {
@@ -73,11 +98,6 @@ const __ravelNaturalVideoSizeOk = (v) => {
     if (vw > 0 || vh > 0)
         return vw >= 240 && vh >= 140;
     return true;
-};
-
-const __ravelIsElementAudible = (el) => {
-    const vol = Number.isFinite(el.volume) ? Number(el.volume) : 1;
-    return !Boolean(el.muted) && vol > 0.01;
 };
 
 const __ravelIsAutoPipEligibleVideo = (v) => {

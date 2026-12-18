@@ -41,6 +41,7 @@ QJSValue eval_case(QJSEngine& engine, QString const& testBody)
     });
     const counters = { starWalks: 0, calls: [] };
     let document = null;
+    const window = {};
     %1
     %2
 })();
@@ -49,14 +50,12 @@ QJSValue eval_case(QJSEngine& engine, QString const& testBody)
     return engine.evaluate(script);
 }
 
-void test_light_dom_video_skips_star_walk()
+void test_playing_light_dom_video_skips_star_walk()
 {
     QJSEngine engine;
     auto const res = eval_case(engine, QStringLiteral(R"JS(
-        const lightVideo = { id: 'main-video', tagName: 'VIDEO' };
-        const shadowVideo = { id: 'shadow-video', tagName: 'VIDEO' };
-        const shadowRoot = makeRoot('shadow1', [shadowVideo], [shadowVideo], counters);
-        const shadowHost = { tagName: 'YTD-COMPONENT', shadowRoot };
+        const lightVideo = { id: 'main-video', tagName: 'VIDEO', paused: false, ended: false, muted: false, volume: 1 };
+        const shadowHost = { tagName: 'YTD-COMPONENT', shadowRoot: makeRoot('shadow1', [], [], counters) };
         document = makeRoot('doc', [lightVideo], [lightVideo, shadowHost], counters);
 
         const found = __ravelCollectMedia('video, audio', 64);
@@ -65,20 +64,20 @@ void test_light_dom_video_skips_star_walk()
             starWalks: counters.starWalks,
         };
     )JS"));
-    check(!res.isError(), "light-DOM video script evaluated without error", res.toString());
+    check(!res.isError(), "playing light-DOM video script evaluated without error", res.toString());
     check(res.property(QStringLiteral("ids")).toString() == QStringLiteral("main-video"),
-        "light-DOM video is returned",
+        "playing light-DOM video is returned",
         res.property(QStringLiteral("ids")).toString());
     check(res.property(QStringLiteral("starWalks")).toInt() == 0,
-        "light-DOM video early-outs and skips document.querySelectorAll('*')",
+        "playing light-DOM video early-outs and skips document.querySelectorAll('*')",
         QStringLiteral("starWalks=%1").arg(res.property(QStringLiteral("starWalks")).toInt()));
 }
 
-void test_light_dom_audio_skips_star_walk()
+void test_playing_light_dom_audio_skips_star_walk()
 {
     QJSEngine engine;
     auto const res = eval_case(engine, QStringLiteral(R"JS(
-        const lightAudio = { id: 'podcast-audio', tagName: 'AUDIO' };
+        const lightAudio = { id: 'podcast-audio', tagName: 'AUDIO', paused: false, ended: false, muted: false, volume: 1 };
         document = makeRoot('doc', [lightAudio], [lightAudio], counters);
 
         const found = __ravelCollectMedia('video, audio', 64);
@@ -87,19 +86,112 @@ void test_light_dom_audio_skips_star_walk()
             starWalks: counters.starWalks,
         };
     )JS"));
-    check(!res.isError(), "light-DOM audio script evaluated without error", res.toString());
+    check(!res.isError(), "playing light-DOM audio script evaluated without error", res.toString());
     check(res.property(QStringLiteral("ids")).toString() == QStringLiteral("podcast-audio"),
-        "light-DOM audio is returned");
+        "playing light-DOM audio is returned");
     check(res.property(QStringLiteral("starWalks")).toInt() == 0,
-        "light-DOM audio early-outs and skips document.querySelectorAll('*')",
+        "playing light-DOM audio early-outs and skips document.querySelectorAll('*')",
         QStringLiteral("starWalks=%1").arg(res.property(QStringLiteral("starWalks")).toInt()));
+}
+
+void test_probed_and_pip_light_dom_media_skip_star_walk()
+{
+    QJSEngine engine;
+    auto const res = eval_case(engine, QStringLiteral(R"JS(
+        // A paused light-DOM video that is already the probed media (e.g. user paused YouTube) still early-outs.
+        const probedVideo = { id: 'probed-v', tagName: 'VIDEO', paused: true, ended: false, isConnected: true };
+        window.__ravelProbedMedia = { deref: () => probedVideo };
+        document = makeRoot('doc', [probedVideo], [probedVideo], counters);
+        const foundProbed = __ravelCollectMedia('video, audio', 64);
+        const walksAfterProbed = counters.starWalks;
+
+        // A paused, muted PiP-tagged light-DOM video also early-outs.
+        window.__ravelProbedMedia = null;
+        const pipVideo = {
+            id: 'pip-v',
+            tagName: 'VIDEO',
+            paused: true,
+            ended: false,
+            muted: true,
+            getAttribute: (k) => (k === 'data-ravel-pip-video' ? '1' : null),
+        };
+        document = makeRoot('doc2', [pipVideo], [pipVideo], counters);
+        const foundPip = __ravelCollectMedia('video, audio', 64);
+        return {
+            probedIds: foundProbed.map(e => e.id).join(','),
+            walksAfterProbed,
+            pipIds: foundPip.map(e => e.id).join(','),
+            totalWalks: counters.starWalks,
+        };
+    )JS"));
+    check(!res.isError(), "probed/PiP light-DOM script evaluated without error", res.toString());
+    check(res.property(QStringLiteral("probedIds")).toString() == QStringLiteral("probed-v")
+            && res.property(QStringLiteral("walksAfterProbed")).toInt() == 0,
+        "currently probed paused light-DOM video early-outs with 0 star walks");
+    check(res.property(QStringLiteral("pipIds")).toString() == QStringLiteral("pip-v")
+            && res.property(QStringLiteral("totalWalks")).toInt() == 0,
+        "PiP-tagged light-DOM video early-outs with 0 star walks");
+}
+
+void test_paused_light_dom_decoy_does_not_hide_playing_shadow_video()
+{
+    QJSEngine engine;
+    auto const res = eval_case(engine, QStringLiteral(R"JS(
+        const decoyAudio = { id: 'decoy-audio', tagName: 'AUDIO', paused: true, ended: false, muted: false, volume: 1 };
+        const shadowVideo = { id: 'shadow-player', tagName: 'VIDEO', paused: false, ended: false, muted: false, volume: 1 };
+        const shadowRoot = makeRoot('shadow1', [shadowVideo], [shadowVideo], counters);
+        const host = { tagName: 'SHREDDIT-PLAYER', shadowRoot };
+        document = makeRoot('doc', [decoyAudio], [decoyAudio, host], counters);
+
+        const found = __ravelCollectMedia('video, audio', 64);
+        return {
+            ids: found.map(e => e.id).join(','),
+            starWalks: counters.starWalks,
+        };
+    )JS"));
+    check(!res.isError(), "paused decoy + playing shadow video script evaluated without error", res.toString());
+    check(res.property(QStringLiteral("ids")).toString() == QStringLiteral("decoy-audio,shadow-player"),
+        "paused light-DOM decoy does not hide playing shadow-DOM video (both returned)",
+        res.property(QStringLiteral("ids")).toString());
+    check(res.property(QStringLiteral("starWalks")).toInt() > 0,
+        "paused light-DOM decoy falls through to shadow-DOM walk");
+}
+
+void test_muted_light_dom_ad_does_not_hide_pip_shadow_video()
+{
+    QJSEngine engine;
+    auto const res = eval_case(engine, QStringLiteral(R"JS(
+        const adVideo = { id: 'muted-ad', tagName: 'VIDEO', paused: false, ended: false, muted: true, volume: 0 };
+        const pipShadowVideo = {
+            id: 'pip-shadow-video',
+            tagName: 'VIDEO',
+            paused: true,
+            ended: false,
+            getAttribute: (k) => (k === 'data-ravel-pip-video' ? '1' : null),
+        };
+        const shadowRoot = makeRoot('shadow1', [pipShadowVideo], [pipShadowVideo], counters);
+        const host = { tagName: 'MUX-PLAYER', shadowRoot };
+        document = makeRoot('doc', [adVideo], [adVideo, host], counters);
+
+        const found = __ravelCollectMedia('video', 64);
+        return {
+            ids: found.map(e => e.id).join(','),
+            starWalks: counters.starWalks,
+        };
+    )JS"));
+    check(!res.isError(), "muted light-DOM ad + PiP shadow video script evaluated without error", res.toString());
+    check(res.property(QStringLiteral("ids")).toString() == QStringLiteral("muted-ad,pip-shadow-video"),
+        "muted light-DOM ad does not hide PiP-tagged shadow-DOM video (both returned)",
+        res.property(QStringLiteral("ids")).toString());
+    check(res.property(QStringLiteral("starWalks")).toInt() > 0,
+        "muted light-DOM ad falls through to shadow-DOM walk");
 }
 
 void test_shadow_dom_depth1_found_when_no_light_dom_media()
 {
     QJSEngine engine;
     auto const res = eval_case(engine, QStringLiteral(R"JS(
-        const shadowVideo = { id: 'shadow-v1', tagName: 'VIDEO' };
+        const shadowVideo = { id: 'shadow-v1', tagName: 'VIDEO', paused: false, ended: false };
         const shadowRoot = makeRoot('shadow1', [shadowVideo], [shadowVideo], counters);
         const host = { tagName: 'CUSTOM-PLAYER', shadowRoot };
         document = makeRoot('doc', [], [host], counters);
@@ -120,7 +212,7 @@ void test_shadow_dom_depth2_found_and_no_depth2_star_walk()
 {
     QJSEngine engine;
     auto const res = eval_case(engine, QStringLiteral(R"JS(
-        const deepAudio = { id: 'deep-a2', tagName: 'AUDIO' };
+        const deepAudio = { id: 'deep-a2', tagName: 'AUDIO', paused: false, ended: false };
         const shadow2 = makeRoot('shadow2', [deepAudio], [deepAudio], counters);
         const innerHost = { tagName: 'INNER-HOST', shadowRoot: shadow2 };
         const shadow1 = makeRoot('shadow1', [], [innerHost], counters);
@@ -146,9 +238,9 @@ void test_max_count_and_empty_document()
     QJSEngine engine;
     auto const res = eval_case(engine, QStringLiteral(R"JS(
         const vids = [
-            { id: 'v1', tagName: 'VIDEO' },
-            { id: 'v2', tagName: 'VIDEO' },
-            { id: 'v3', tagName: 'VIDEO' },
+            { id: 'v1', tagName: 'VIDEO', paused: false, ended: false },
+            { id: 'v2', tagName: 'VIDEO', paused: true, ended: false },
+            { id: 'v3', tagName: 'VIDEO', paused: true, ended: false },
         ];
         document = makeRoot('doc', vids, vids, counters);
         const capped = __ravelCollectMedia('video, audio', 2);
@@ -173,8 +265,11 @@ int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
 
-    test_light_dom_video_skips_star_walk();
-    test_light_dom_audio_skips_star_walk();
+    test_playing_light_dom_video_skips_star_walk();
+    test_playing_light_dom_audio_skips_star_walk();
+    test_probed_and_pip_light_dom_media_skip_star_walk();
+    test_paused_light_dom_decoy_does_not_hide_playing_shadow_video();
+    test_muted_light_dom_ad_does_not_hide_pip_shadow_video();
     test_shadow_dom_depth1_found_when_no_light_dom_media();
     test_shadow_dom_depth2_found_and_no_depth2_star_walk();
     test_max_count_and_empty_document();
