@@ -24,6 +24,8 @@ var pages = [
     { slug: "performance", title: "Performance", glyph: "gauge", group: "main", isNew: true,
       intro: "How tabs sleep to save memory and battery. Memory here is what tabs really use, not the inflated total some tools show." },
     { slug: "passwords", title: "Passwords & Autofill", glyph: "key-round", group: "browsing" },
+    { slug: "privacy", title: "Privacy", glyph: "shield-check", group: "browsing",
+      intro: "Built-in ad, tracker, and cookie-banner blocking that stays offline on your device by default." },
     { slug: "boosts", title: "Site Boosts", glyph: "paintbrush", group: "browsing" },
     { slug: "media", title: "Media", glyph: "app-window-play", group: "browsing",
       intro: "Video and music, the sidebar player and Picture-in-Picture." },
@@ -307,6 +309,20 @@ var entries = [
       desc: "Ravel never stores your passwords.", keywords: ["privacy", "security"],
       key: "", kind: "info" },
 
+    // Privacy
+    { id: "privacy_block_ads_and_trackers", page: "privacy", card: "Blocking", title: "Block ads and trackers",
+      desc: "Block ads and tracking scripts as pages load.", keywords: ["ads", "trackers", "tracking", "blocking", "privacy", "shield"],
+      key: "privacy.block_ads_and_trackers", kind: "toggle" },
+    { id: "privacy_hide_cookie_popups", page: "privacy", card: "Blocking", title: "Hide cookie pop-ups",
+      desc: "Hide cookie consent banners on websites.", keywords: ["cookie", "cookies", "consent", "banner", "popups", "notices"],
+      key: "privacy.hide_cookie_popups", kind: "toggle" },
+    { id: "privacy_update_lists_daily", page: "privacy", card: "Blocking", title: "Update block lists daily",
+      desc: "Check for updated block lists once a day.", keywords: ["updates", "daily", "lists", "refresh", "offline"],
+      key: "privacy.update_lists_daily", kind: "toggle" },
+    { id: "privacy_allowed_sites", page: "privacy", card: "Allowed sites", title: "Allowed sites",
+      desc: "Websites where ad and cookie blocking stays off.", keywords: ["allowlist", "exceptions", "sites", "per-site", "ads"],
+      key: "privacy.allowed_sites", kind: "text" },
+
     // Site Boosts
     { id: "boosts_enabled", page: "boosts", card: "Site Boosts", title: "Enable Site Boosts",
       desc: "Apply your own per-site styles, with live reload.", keywords: ["css", "userstyles", "custom style"],
@@ -437,6 +453,9 @@ var entries = [
       key: "", kind: "info" },
     { id: "license_tomlplusplus", page: "about", sub: "licenses", card: "Open-source licenses", title: "toml++",
       desc: "Settings file reader · MIT", keywords: ["license", "credits", "toml", "config"],
+      key: "", kind: "info" },
+    { id: "license_easylist", page: "about", sub: "licenses", card: "Open-source licenses", title: "EasyList",
+      desc: "Ad, tracker, and cookie-notice block lists · GPL-3.0-or-later / CC-BY-SA-3.0", keywords: ["easylist", "easyprivacy", "cookie", "license", "credits", "gpl", "cc-by-sa"],
       key: "", kind: "info" },
 
     // "Where is it" entries (Q5): not rows, they explain where a setting lives.

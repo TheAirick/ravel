@@ -801,6 +801,7 @@ Rectangle {
         "tabs": tabsPage,
         "performance": performancePage,
         "passwords": passwordsPage,
+        "privacy": privacyPage,
         "boosts": boostsPage,
         "media": mediaPage,
         "fallback": fallbackPage,
@@ -878,6 +879,15 @@ Rectangle {
         id: passwordsPage
         SettingsPasswords {
             objectName: "settingsCategory_passwords"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+        }
+    }
+    Component {
+        id: privacyPage
+        SettingsPrivacy {
+            objectName: "settingsCategory_privacy"
             stacked: settingsPage.isNarrow
             controlsEnabled: settingsPage.controlsEditable
             clampContainer: settingsPage

@@ -156,7 +156,7 @@ QtObject {
     // hue so the glyph keeps contrast on the light tile.
     readonly property var settingsTileHues: ({
         "general": "#A0A8B8", "appearance": "#BB9AF7", "tabs": "#7AA2F7", "performance": "#9ECE6A",
-        "passwords": "#E0AF68", "boosts": "#F7768E", "media": "#FF9E64", "fallback": "#7DCFFF",
+        "passwords": "#E0AF68", "privacy": "#73DACA", "boosts": "#F7768E", "media": "#FF9E64", "fallback": "#7DCFFF",
         "shortcuts": "#A0A8B8", "automation": "#73DACA", "rules": "#E0AF68", "about": "#A0A8B8"
     })
     function settingsTileSelGlyph(slug: string): color {

@@ -149,6 +149,7 @@ QString BuildInfo::licenseText(QString const& key)
         QStringLiteral("inter"),
         QStringLiteral("lucide"),
         QStringLiteral("tomlplusplus"),
+        QStringLiteral("easylist"),
     };
     if (!known.contains(key))
         return {};
