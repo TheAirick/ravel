@@ -132,7 +132,11 @@ Item {
     }
 
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
-    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity
+    // Qt 6.12 ListView with reuseItems + a remove Transition can leave pooled delegates unculled
+    // (e.g. multi-range Space-switch diffs or an interrupted remove fade). Hide pooled rows
+    // outright; keep visible only while a live drag grab rides the row (RAV-53) with opacity 0.
+    visible: !pooled || rowMouse.dragging
+    opacity: pooled ? 0.0 : ((isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity)
 
     transform: [
         Translate {
@@ -484,6 +488,7 @@ Item {
 
     HoverHandler {
         id: rowHover
+        enabled: !tabRow.pooled
     }
 
     MouseArea {

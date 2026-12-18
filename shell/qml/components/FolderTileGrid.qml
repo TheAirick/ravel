@@ -113,8 +113,11 @@ Item {
     property real listShiftX: 0.0
     property real listShiftY: 0.0
     property bool pooled: false
+    property int _activeDragCount: 0
+    readonly property bool holdingDrag: _activeDragCount > 0
 
-    opacity: listFade
+    visible: !pooled || holdingDrag
+    opacity: pooled ? 0.0 : listFade
 
     height: _displayHeight
 
@@ -407,6 +410,20 @@ Item {
             travelHiddenTabId: grid.travelHiddenTabId
             travelReveal: grid.travelReveal
             pooled: grid.pooled
+            property bool _countedDrag: false
+            onHoldingDragChanged: {
+                if (holdingDrag !== _countedDrag) {
+                    _countedDrag = holdingDrag
+                    grid._activeDragCount = Math.max(0, grid._activeDragCount + (holdingDrag ? 1 : -1))
+                }
+            }
+            Component.onDestruction: {
+                if (_countedDrag) {
+                    _countedDrag = false
+                    if (grid)
+                        grid._activeDragCount = Math.max(0, grid._activeDragCount - 1)
+                }
+            }
 
             required property int index
             required kind

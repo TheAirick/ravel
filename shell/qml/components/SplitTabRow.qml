@@ -39,6 +39,8 @@ Item {
     property real listShiftX: 0.0
     property real listShiftY: 0.0
     property bool pooled: false
+    property int _activeDragCount: 0
+    readonly property bool holdingDrag: _activeDragCount > 0
     readonly property real travelOpacity: {
         if (travelHiddenTabId < 0 || !splitPanes)
             return 1.0
@@ -68,7 +70,8 @@ Item {
     readonly property bool rowHovered: forceHoverForTesting || splitRowHover.hovered
 
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
-    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity
+    visible: !pooled || holdingDrag
+    opacity: pooled ? 0.0 : ((isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity)
 
     transform: [
         Translate {
@@ -141,6 +144,7 @@ Item {
 
     HoverHandler {
         id: splitRowHover
+        enabled: !splitRow.pooled
     }
 
     onSplitDropTargetActiveChanged: {
@@ -343,6 +347,7 @@ Item {
 
                     HoverHandler {
                         id: pillHover
+                        enabled: !splitRow.pooled
                     }
 
                     MouseArea {
@@ -360,6 +365,7 @@ Item {
                         property real pressY: 0
                         property real pressCapsuleX: 0
                         property string dragMode: "none" // "none" | "intraSwap" | "external"
+                        property bool _countedDrag: false
 
                         function resetIntraSwap() {
                             splitRow.intraDragPaneIndex = -1
@@ -380,8 +386,20 @@ Item {
                         }
                         // A press that becomes a drag (swap or move) springs back at once.
                         onDragModeChanged: {
-                            if (dragMode !== "none")
+                            var active = dragMode !== "none"
+                            if (active)
                                 splitRow.panePressed = false
+                            if (active !== _countedDrag) {
+                                _countedDrag = active
+                                splitRow._activeDragCount = Math.max(0, splitRow._activeDragCount + (active ? 1 : -1))
+                            }
+                        }
+                        Component.onDestruction: {
+                            if (_countedDrag) {
+                                _countedDrag = false
+                                if (splitRow)
+                                    splitRow._activeDragCount = Math.max(0, splitRow._activeDragCount - 1)
+                            }
                         }
 
                         onPositionChanged: function(mouse) {
