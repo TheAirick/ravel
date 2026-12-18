@@ -1,6 +1,7 @@
 #include "lifecycle/CgroupFreezer.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -1939,6 +1940,17 @@ std::optional<quint64> CgroupFreezer::readTabMemoryBytes(int tabId) const
             continue;
         bool okCur = false;
         quint64 const cur = readSmallProcOrSysFile(curPath).trimmed().toULongLong(&okCur);
+        if (!okCur)
+            continue;
+        // Subtract reclaimable disk page cache (active_file + inactive_file) so file reads/writes
+        // never inflate a tab's memory footprint; shmem sits on anon lists and stays counted.
+        quint64 fileCache = 0;
+        QString const statPath = scopeFilePath(it.value(), QStringLiteral("memory.stat"));
+        if (!statPath.isEmpty()) {
+            QHash<QString, quint64> const stat = parseMemoryStat(readSmallProcOrSysFile(statPath));
+            fileCache = stat.value(QStringLiteral("active_file"), 0) + stat.value(QStringLiteral("inactive_file"), 0);
+        }
+        quint64 const resident = cur > fileCache ? (cur - fileCache) : 0;
         quint64 swap = 0;
         QString const swapPath = scopeFilePath(it.value(), QStringLiteral("memory.swap.current"));
         if (!swapPath.isEmpty()) {
@@ -1947,8 +1959,7 @@ std::optional<quint64> CgroupFreezer::readTabMemoryBytes(int tabId) const
             if (okSwap)
                 swap = s;
         }
-        if (okCur)
-            total = total.value_or(0) + cur + swap;
+        total = total.value_or(0) + resident + swap;
     }
     return total;
 }
@@ -1959,12 +1970,17 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
     if (m_backendKind == Backend::Hooks)
         return out;
 
+    // Count only memory that unloading can actually free: subtract reclaimable disk page cache
+    // (active_file + inactive_file from memory.stat) from memory.current. shmem stays on anon
+    // lists so renderer and GPU shared bitmaps remain counted.
     auto readCgroupPair = [](QString const& dir, quint64& resident, quint64& swap) -> bool {
         bool okCur = false;
         quint64 const cur = readSmallProcOrSysFile(dir + QStringLiteral("/memory.current")).trimmed().toULongLong(&okCur);
         if (!okCur)
             return false;
-        resident += cur;
+        QHash<QString, quint64> const stat = parseMemoryStat(readSmallProcOrSysFile(dir + QStringLiteral("/memory.stat")));
+        quint64 const fileCache = stat.value(QStringLiteral("active_file"), 0) + stat.value(QStringLiteral("inactive_file"), 0);
+        resident += (cur > fileCache) ? (cur - fileCache) : 0;
         bool okSwap = false;
         quint64 const sw = readSmallProcOrSysFile(dir + QStringLiteral("/memory.swap.current")).trimmed().toULongLong(&okSwap);
         if (okSwap)
@@ -1989,38 +2005,71 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
     // 2. Shell cgroup (holds ravel-shell, GPU, network, image and audio helpers).
     if (m_backendKind == Backend::FakeTree) {
         QString const fakeShellDir = m_cgroupRoot + QStringLiteral("/app.slice/ravel-shell-%1.scope").arg(static_cast<qint64>(m_shellPid));
-        if (!countedDirs.contains(fakeShellDir) && readCgroupPair(fakeShellDir, out.residentBytes, out.swapBytes))
+        if (!countedDirs.contains(fakeShellDir)
+            && readCgroupPair(fakeShellDir, out.shellResidentBytes, out.shellSwapBytes)) {
+            out.residentBytes += out.shellResidentBytes;
+            out.swapBytes += out.shellSwapBytes;
             out.valid = true;
+        }
         return out;
     }
 
-    QString const relPath = parseCgroupV2RelativePath(readSmallProcOrSysFile(QStringLiteral("/proc/self/cgroup")));
-    if (relPath.isEmpty())
-        return out;
-    QString const shellDir = QFileInfo(m_cgroupRoot + relPath).canonicalFilePath();
-    if (shellDir.isEmpty() || !shellDir.startsWith(m_cgroupRoot + QLatin1Char('/')) || countedDirs.contains(shellDir))
+    static constexpr qint64 kShellCgroupCacheTtlMs = 60LL * 1000LL;
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    bool const cacheFresh = !m_cachedShellCgroupDir.isEmpty() && (nowMs - m_cachedShellCgroupAtMs) < kShellCgroupCacheTtlMs;
+
+    QString shellDir = cacheFresh ? m_cachedShellCgroupDir : QString();
+    if (shellDir.isEmpty()) {
+        QString const relPath = parseCgroupV2RelativePath(readSmallProcOrSysFile(QStringLiteral("/proc/self/cgroup")));
+        if (relPath.isEmpty())
+            return out;
+        shellDir = QFileInfo(m_cgroupRoot + relPath).canonicalFilePath();
+        if (shellDir.isEmpty() || !shellDir.startsWith(m_cgroupRoot + QLatin1Char('/')))
+            return out;
+    }
+    if (countedDirs.contains(shellDir))
         return out;
 
     // Only read the shell cgroup's memory.current directly when it contains exclusively this
     // Ravel shell and its descendants. If Ravel was started inside a shared scope (e.g. a
     // terminal, desktop session, or test runner), summing that scope would bill unrelated apps
     // to Ravel; fall back to /proc/<pid>/status only for Ravel's own unscoped processes there.
-    QSet<pid_t> const procs = parsePidList(readSmallProcOrSysFile(shellDir + QStringLiteral("/cgroup.procs")));
-    QSet<pid_t> const placeholders = placeholderPids();
-    bool dedicated = !procs.isEmpty();
+    bool dedicated = false;
     QList<pid_t> ravelShellProcs;
-    for (pid_t pid : procs) {
-        if (placeholders.contains(pid))
-            continue;
-        if (pid == m_shellPid || isProcessOwnedByShell(pid, m_shellPid))
-            ravelShellProcs.append(pid);
-        else
-            dedicated = false;
+    if (cacheFresh && m_cachedShellCgroupDedicated) {
+        dedicated = true;
+    } else {
+        QSet<pid_t> const procs = parsePidList(readSmallProcOrSysFile(shellDir + QStringLiteral("/cgroup.procs")));
+        QSet<pid_t> const placeholders = placeholderPids();
+        dedicated = !procs.isEmpty();
+        QSet<pid_t> foreignPids;
+        for (pid_t pid : procs) {
+            if (placeholders.contains(pid))
+                continue;
+            if (cacheFresh && m_cachedForeignShellPids.contains(pid)) {
+                dedicated = false;
+                foreignPids.insert(pid);
+                continue;
+            }
+            if (pid == m_shellPid || isProcessOwnedByShell(pid, m_shellPid)) {
+                ravelShellProcs.append(pid);
+            } else {
+                dedicated = false;
+                foreignPids.insert(pid);
+            }
+        }
+        m_cachedShellCgroupDir = shellDir;
+        m_cachedShellCgroupDedicated = dedicated;
+        m_cachedForeignShellPids = std::move(foreignPids);
+        m_cachedShellCgroupAtMs = nowMs;
     }
 
     if (dedicated) {
-        if (readCgroupPair(shellDir, out.residentBytes, out.swapBytes))
+        if (readCgroupPair(shellDir, out.shellResidentBytes, out.shellSwapBytes)) {
+            out.residentBytes += out.shellResidentBytes;
+            out.swapBytes += out.shellSwapBytes;
             out.valid = true;
+        }
     } else {
         for (pid_t pid : ravelShellProcs) {
             QByteArray const status = readSmallProcOrSysFile(QStringLiteral("/proc/%1/status").arg(static_cast<qint64>(pid)));
@@ -2032,14 +2081,14 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
                     bool ok = false;
                     quint64 const kb = line.mid(8).trimmed().split(' ').value(0).toULongLong(&ok);
                     if (ok) {
-                        out.residentBytes += kb * 1024ULL;
+                        out.shellResidentBytes += kb * 1024ULL;
                         sawAny = true;
                     }
                 } else if (line.startsWith("VmSwap:")) {
                     bool ok = false;
                     quint64 const kb = line.mid(7).trimmed().split(' ').value(0).toULongLong(&ok);
                     if (ok) {
-                        out.swapBytes += kb * 1024ULL;
+                        out.shellSwapBytes += kb * 1024ULL;
                         sawAny = true;
                     }
                 }
@@ -2047,6 +2096,8 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
             if (sawAny)
                 out.valid = true;
         }
+        out.residentBytes += out.shellResidentBytes;
+        out.swapBytes += out.shellSwapBytes;
     }
     return out;
 }
@@ -2525,6 +2576,8 @@ void CgroupFreezer::prepareDirectPlacement()
         disableDirectPlacement(QStringLiteral("the shell is outside the user manager's cgroup tree"));
         return;
     }
+    m_cachedShellCgroupDir.clear();
+    m_cachedShellCgroupAtMs = 0;
     m_directPlacement = true;
     if (m_directPlacementListener)
         m_directPlacementListener(true);

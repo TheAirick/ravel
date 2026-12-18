@@ -72,6 +72,11 @@ public:
     // Swap guard: trigger when SwapFree < 20% of SwapTotal while Ravel holds > 1 GiB in swap.
     static constexpr double kSwapLowFreeFraction = 0.20;
     static constexpr quint64 kSwapTriggerMinRavelBytes = 1ULL * 1024ULL * 1024ULL * 1024ULL;
+    // Budget no-progress guard (RAV-70 review): if budget-only unloads stop lowering the footprint
+    // by at least 16 MiB twice in a row (with no new loaded tabs), pause budget-only unloads for 5 min.
+    static constexpr quint64 kMinBudgetProgressBytes = 16ULL * 1024ULL * 1024ULL;
+    static constexpr int kMaxBudgetNoProgressUnloads = 2;
+    static constexpr qint64 kBudgetNoProgressBackoffMs = 5LL * 60LL * 1000LL;
     // Fast squeeze queue (RAV-70): compress 20 s after freezing (was 60 s), unless woken in the last 5 min.
     static constexpr qint64 kCompressDelayMs = 20LL * 1000LL;
     static constexpr qint64 kCompressSkipIfWokenWithinMs = 5LL * 60LL * 1000LL;
@@ -197,6 +202,9 @@ public:
     struct DiscardCandidateOptions {
         bool allowFreezeLastResort { false };
         bool frozenOnly { false };
+        // Under soft budget/swap-only pressure, unload ordinary Today/Global tabs before
+        // Pinned, Folder, Rule, or per-tab Unload-level tabs (RAV-70 review).
+        bool preferTodayFirst { false };
         qint64 minHiddenMs { kMinPressureHiddenMs };
     };
     int selectPressureDiscardCandidate(DiscardCandidateOptions const& opts) const;
@@ -290,8 +298,17 @@ public:
     static qint64 discardThresholdMs(QString const& setting);
 
     void setClockForTesting(std::function<qint64()> clockMs);
-    // Verify gates: the next memory-pressure pulse may act at once (one unload per 30 s otherwise).
-    void resetPsiCooldownForTesting() { m_lastPsiAttemptMs = 0; }
+    // Verify gates: the next memory-pressure pulse may act at once (one unload per cooldown otherwise).
+    void resetPsiCooldownForTesting()
+    {
+        m_lastPsiAttemptMs = 0;
+        m_budgetLastFootprintBytes = 0;
+        m_budgetLastLoadedTabs = 0;
+        m_budgetNoProgressCount = 0;
+        m_budgetBackoffUntilMs = 0;
+        m_budgetLoggedNoProgress = false;
+        m_budgetLoggedShellOver = false;
+    }
 
 signals:
     void statsChanged();
@@ -324,7 +341,8 @@ private:
     void handleTabFrozenChanged(int tabId, bool frozen);
     void handleMemoryPressure(QString const& level, double avg10);
     bool evaluateAndUnloadUnderPressure(qint64 now, QString const& psiLevel = {}, double psiAvg10 = -1.0);
-    void armPressureBurstTimer();
+    void armPressureBurstTimer(int delayMs = -1);
+    void resetBudgetProgressState();
     void scheduleNextReclaim();
     bool pumpNextReclaim(qint64 nowMs = -1);
     quint32 rawDiscardBlockers(int tabId, DiscardReason reason) const;
@@ -377,6 +395,12 @@ private:
     int m_frozenTabCount { 0 };
     int m_dozingTabCount { 0 };
     qint64 m_lastPsiAttemptMs { 0 };
+    quint64 m_budgetLastFootprintBytes { 0 };
+    int m_budgetLastLoadedTabs { 0 };
+    int m_budgetNoProgressCount { 0 };
+    qint64 m_budgetBackoffUntilMs { 0 };
+    bool m_budgetLoggedNoProgress { false };
+    bool m_budgetLoggedShellOver { false };
     QHash<int, SleepRuntime> m_sleepRuntime;
     std::optional<SleepDefaults> m_sleepDefaultsForTesting;
     SleepRuleProvider m_sleepRuleProvider;

@@ -205,16 +205,20 @@ public:
     std::optional<quint64> readMemoryCurrent(int tabId) const;
     QHash<QString, quint64> readMemoryStat(int tabId) const;
     // RAV-70: Ravel's own memory footprint measured from its cgroups (shell cgroup + all tab
-    // scopes, including swap). Never polls smaps_rollup.
+    // scopes, including swap, excluding reclaimable disk page cache). Never polls smaps_rollup.
     struct CgroupMemoryFootprint {
-        quint64 residentBytes { 0 };
-        quint64 swapBytes { 0 };
+        quint64 residentBytes { 0 }; // shell + tab scopes (memory.current - active_file - inactive_file)
+        quint64 swapBytes { 0 }; // shell + tab scopes (memory.swap.current)
+        quint64 shellResidentBytes { 0 };
+        quint64 shellSwapBytes { 0 };
         bool valid { false };
 
         quint64 totalBytes() const { return residentBytes + swapBytes; }
+        quint64 shellTotalBytes() const { return shellResidentBytes + shellSwapBytes; }
+        quint64 tabTotalBytes() const { return totalBytes() > shellTotalBytes() ? totalBytes() - shellTotalBytes() : 0; }
     };
     CgroupMemoryFootprint readBrowserMemoryFootprint() const;
-    // Resident + swap bytes from every cgroup scope hosting `tabId` (nullopt when no scope exists).
+    // Resident (minus disk page cache) + swap bytes from every cgroup scope hosting `tabId` (nullopt when no scope exists).
     std::optional<quint64> readTabMemoryBytes(int tabId) const;
     // The CPU weight of the tab's main process's scope (100 unless the tab dozes).
     int appliedCpuWeight(int tabId) const;
@@ -432,6 +436,13 @@ private:
     QThreadPool m_reclaimPool;
     int m_reclaimsInFlight { 0 };
     std::function<bool(QString const&, QByteArray const&)> m_reclaimWriterForTesting;
+
+    // Cache for shell cgroup dedicated/shared detection (60 s TTL) to avoid walking /proc/<pid>/stat
+    // for unrelated processes in a shared terminal/session scope on every 2.5 s pressure check.
+    mutable QString m_cachedShellCgroupDir;
+    mutable bool m_cachedShellCgroupDedicated { false };
+    mutable QSet<pid_t> m_cachedForeignShellPids;
+    mutable qint64 m_cachedShellCgroupAtMs { 0 };
 };
 
 }
