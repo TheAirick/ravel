@@ -425,8 +425,16 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
         QT_RESOURCE_ALIAS icons/wonder/WonderPaths.js
 )
 
+# RAV-77: extracted built-in --verify-* / --smoke-test harness sources (kept in one block
+# to avoid merge friction with feature branches editing QML or src/motion/).
+set(RAVEL_VERIFY_SOURCES
+    src/verify/LoopbackVerifyHttpServer.h
+    src/verify/LoopbackVerifyHttpServer.cpp
+)
+
 qt_add_executable(ravel-shell
     src/main.cpp
+    ${RAVEL_VERIFY_SOURCES}
     src/automation/AgentBridgeService.h
     src/automation/AgentBridgeService.cpp
     src/automation/AuthReadPolicy.h
@@ -803,6 +811,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/rules"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/verify"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
