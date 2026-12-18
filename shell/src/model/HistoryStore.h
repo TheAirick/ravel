@@ -47,6 +47,8 @@ class HistoryStore : public QObject {
 
     Q_PROPERTY(int count READ count NOTIFY historyChanged)
     Q_PROPERTY(bool persistenceEnabled READ persistenceEnabled WRITE setPersistenceEnabled NOTIFY persistenceEnabledChanged)
+    Q_PROPERTY(bool restoredFromBackup READ restoredFromBackup NOTIFY historyChanged)
+    Q_PROPERTY(bool writeProtectedForNewerVersion READ writeProtectedForNewerVersion NOTIFY historyChanged)
 
 public:
     static constexpr int kSchemaVersion = 1;
@@ -73,6 +75,8 @@ public:
     int hostFaviconCount() const { return static_cast<int>(m_hostFavicons.size()); }
     bool persistenceEnabled() const { return m_persistenceEnabled; }
     void setPersistenceEnabled(bool enabled);
+    bool restoredFromBackup() const { return m_restoredFromBackup; }
+    bool writeProtectedForNewerVersion() const { return m_writeProtectedForNewerVersion; }
 
     Q_INVOKABLE QString historyPath() const;
     Q_INVOKABLE void setHistoryPathForTesting(QString const& path);
@@ -109,11 +113,16 @@ private:
     void attachToWebView(int tabId, RavelWebViewItem* view);
     void handleTabClosed(int tabId);
     void updateMetadataForUrl(QString const& url, QString const& title, QString const& faviconSource);
+    void loadFromJsonObject(QJsonObject const& root);
     void markDirty();
 
     QString m_pathOverride;
     bool m_persistenceEnabled { false };
     bool m_dirty { false };
+    bool m_restoredFromBackup { false };
+    bool m_writeProtectedForNewerVersion { false };
+    bool m_loadFailedNoBackup { false };
+    bool m_explicitlyCleared { false };
     QVector<HistoryEntry> m_entries;
     QHash<QString, QString> m_hostFavicons;
     QStringList m_hostFaviconOrder;

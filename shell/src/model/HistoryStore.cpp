@@ -7,6 +7,8 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJSEngine>
@@ -14,6 +16,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <iostream>
 
 namespace Ravel {
 
@@ -260,6 +263,9 @@ void HistoryStore::recordVisit(
     if (normalizedUrl.isEmpty())
         return;
 
+    m_loadFailedNoBackup = false;
+    m_explicitlyCleared = false;
+
     qint64 const stamp = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
     QString const host = displayHostForUrl(normalizedUrl);
     QString cleanTitle = title.trimmed();
@@ -314,6 +320,9 @@ void HistoryStore::updateMetadataForUrl(QString const& url, QString const& title
     QString const normalizedUrl = sanitizeUrlForHistory(url);
     if (normalizedUrl.isEmpty())
         return;
+
+    m_loadFailedNoBackup = false;
+    m_explicitlyCleared = false;
 
     QString const host = displayHostForUrl(normalizedUrl);
     bool changed = false;
@@ -409,6 +418,8 @@ bool HistoryStore::removeEntry(QString const& url)
     if (idx < 0)
         return false;
     m_entries.removeAt(idx);
+    if (m_entries.isEmpty())
+        m_explicitlyCleared = true;
     emit historyChanged();
     markDirty();
     return true;
@@ -416,11 +427,15 @@ bool HistoryStore::removeEntry(QString const& url)
 
 void HistoryStore::clearHistory()
 {
-    if (m_entries.isEmpty() && m_hostFavicons.isEmpty())
+    if (m_entries.isEmpty() && m_hostFavicons.isEmpty()
+        && !QFileInfo::exists(SessionStore::lastGoodBackupPath(historyPath()))) {
         return;
+    }
     m_entries.clear();
     m_hostFavicons.clear();
     m_hostFaviconOrder.clear();
+    m_loadFailedNoBackup = false;
+    m_explicitlyCleared = true;
     emit historyChanged();
     markDirty();
 }
@@ -443,15 +458,8 @@ QString HistoryStore::urlForStableId(QString const& stableId) const
     return {};
 }
 
-bool HistoryStore::load()
+void HistoryStore::loadFromJsonObject(QJsonObject const& root)
 {
-    if (!m_persistenceEnabled && m_pathOverride.isEmpty())
-        return false;
-
-    QJsonObject root;
-    if (!SessionStore::loadJsonFromFile(historyPath(), root))
-        return false;
-
     m_hostFavicons.clear();
     m_hostFaviconOrder.clear();
     QJsonObject const favMapObj = root.value(QStringLiteral("hostFavicons")).toObject();
@@ -508,7 +516,70 @@ bool HistoryStore::load()
     m_entries = std::move(loaded);
     m_dirty = false;
     emit historyChanged();
-    return true;
+}
+
+bool HistoryStore::load()
+{
+    if (!m_persistenceEnabled && m_pathOverride.isEmpty())
+        return false;
+
+    m_restoredFromBackup = false;
+    m_writeProtectedForNewerVersion = false;
+    m_loadFailedNoBackup = false;
+    m_explicitlyCleared = false;
+
+    QString const path = historyPath();
+    SessionStore::LoadResult const res = SessionStore::inspectJsonFile(path, kSchemaVersion);
+    if (res.status == SessionStore::LoadStatus::Missing)
+        return false;
+
+    if (res.status == SessionStore::LoadStatus::Ok) {
+        loadFromJsonObject(res.root);
+        if (!m_entries.isEmpty() && !QFileInfo::exists(SessionStore::lastGoodBackupPath(path))) {
+            QFile rawFile(path);
+            if (rawFile.open(QIODevice::ReadOnly))
+                SessionStore::saveBackupBytesToFile(SessionStore::lastGoodBackupPath(path), rawFile.readAll());
+        }
+        return true;
+    }
+
+    if (res.status == SessionStore::LoadStatus::NewerVersion) {
+        m_writeProtectedForNewerVersion = true;
+        std::cerr << "ravel-shell: history file uses newer schema version " << res.schemaVersion
+                  << "; keeping file untouched on disk\n";
+        if (res.root.value(QStringLiteral("entries")).isArray()) {
+            loadFromJsonObject(res.root);
+            return true;
+        }
+        emit historyChanged();
+        return false;
+    }
+
+    // Damaged or unreadable history.json: move it aside and restore from .last-good when available.
+    QString damagedPath;
+    bool const quarantined = SessionStore::quarantineDamagedFile(path, &damagedPath);
+    std::cerr << "ravel-shell: ignoring damaged history file (" << res.error.toStdString() << ")";
+    if (quarantined)
+        std::cerr << " — moved aside to " << damagedPath.toStdString();
+
+    QString const backupPath = SessionStore::lastGoodBackupPath(path);
+    SessionStore::LoadResult const cand = SessionStore::inspectJsonFile(backupPath, kSchemaVersion);
+    if (cand.status == SessionStore::LoadStatus::Ok) {
+        QFile candFile(backupPath);
+        if (candFile.open(QIODevice::ReadOnly)) {
+            QByteArray const candBytes = candFile.readAll();
+            m_restoredFromBackup = true;
+            loadFromJsonObject(cand.root);
+            SessionStore::saveBytesToFile(path, candBytes, nullptr, SessionStore::DirSync::No);
+            std::cerr << "; restored from backup " << backupPath.toStdString() << "\n";
+            return true;
+        }
+    }
+
+    m_loadFailedNoBackup = true;
+    emit historyChanged();
+    std::cerr << "; starting with empty history (existing damaged copy preserved)\n";
+    return false;
 }
 
 bool HistoryStore::saveNow()
@@ -516,6 +587,12 @@ bool HistoryStore::saveNow()
     m_saveTimer.stop();
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
         return false;
+    if (m_writeProtectedForNewerVersion)
+        return false;
+    if (m_entries.isEmpty() && !m_explicitlyCleared && m_loadFailedNoBackup) {
+        m_dirty = false;
+        return false;
+    }
 
     QJsonArray arr;
     for (HistoryEntry const& e : m_entries) {
@@ -546,9 +623,18 @@ bool HistoryStore::saveNow()
     root.insert(QStringLiteral("hostFavicons"), hostFavObj);
     root.insert(QStringLiteral("entries"), arr);
 
-    bool const ok = SessionStore::saveJsonToFile(historyPath(), root);
-    if (ok)
+    QString const path = historyPath();
+    QByteArray const bytes = SessionStore::encodeSession(root);
+    bool const ok = SessionStore::saveBytesToFile(path, bytes, nullptr, SessionStore::DirSync::No);
+    if (ok) {
         m_dirty = false;
+        if (!m_entries.isEmpty()) {
+            SessionStore::saveBackupBytesToFile(SessionStore::lastGoodBackupPath(path), bytes);
+        } else if (m_explicitlyCleared) {
+            QFile::remove(SessionStore::lastGoodBackupPath(path));
+            m_explicitlyCleared = false;
+        }
+    }
     return ok;
 }
 
@@ -638,6 +724,10 @@ void HistoryStore::clearForTesting()
 {
     m_saveTimer.stop();
     m_dirty = false;
+    m_restoredFromBackup = false;
+    m_writeProtectedForNewerVersion = false;
+    m_loadFailedNoBackup = false;
+    m_explicitlyCleared = false;
     m_entries.clear();
     m_hostFavicons.clear();
     m_hostFaviconOrder.clear();
