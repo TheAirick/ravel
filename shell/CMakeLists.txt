@@ -459,10 +459,12 @@ set(RAVEL_VERIFY_SOURCES
 # RAV-77: TabManager partial implementation files (shared by ravel-shell and test targets).
 set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManager.cpp
+    src/model/TabManagerFolders.cpp
     src/model/TabManagerImport.cpp
     src/model/TabManagerInternal.h
     src/model/TabManagerSession.cpp
     src/model/TabManagerSpaces.cpp
+    src/model/TabManagerToday.cpp
 )
 
 qt_add_executable(ravel-shell
