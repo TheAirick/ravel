@@ -1,0 +1,29 @@
+Third-Party Filter Lists Notice and Attribution
+===============================================
+
+The following data files in this directory are third-party content-blocking filter
+lists authored and maintained by The EasyList authors:
+
+  - easyList.txt       (EasyList)
+  - easyPrivacy.txt    (EasyPrivacy)
+  - easyListCookie.txt (EasyList Cookie List)
+
+Upstream project:
+  Homepage: https://easylist.to/
+  Source:   https://github.com/easylist/easylist
+  License:  https://easylist.to/pages/licence.html
+
+Licensing:
+  These filter list data files are dual-licensed under:
+    1. GNU General Public License, version 3 (or, at your option, any later version)
+       (see LICENSE-GPL-3.0.txt in this directory), OR
+    2. Creative Commons Attribution-ShareAlike 3.0 Unported (or, at your option, any
+       later version) (see LICENSE-CC-BY-SA-3.0.txt in this directory).
+
+  Attribution required by those licenses:
+    "The EasyList authors (https://easylist.to/)"
+
+Separate Work Notice:
+  Ravel ships these filter lists as separate, unmodified data files under their own
+  original license terms above. They are not relicensed under Ravel's BSD 2-Clause
+  license.
