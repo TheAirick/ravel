@@ -225,13 +225,17 @@ SETTING = {"ravel": "defaults: freeze after 2 min, unload after 30 min",
            "zen": "tab unloading on (unloads only when memory runs low)"}
 
 
-def summary_card(groups: list[tuple[str, dict]], out: Path, bg_min) -> None:
-    """One screenshot-friendly image: every browser's numbers side by side, one block per machine."""
-    cols = [("Sites open", 150), ("Peak memory (PSS)", 170), (f"Memory after {bg_min} min idle", 300),
+def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> None:
+    """One screenshot-friendly image: every browser's numbers side by side, one block per machine.
+
+    Each group is (title, summary, flags): a flagged browser is greyed out with the flag's text, for a
+    result that must not be compared (for example a content blocker that was on).
+    """
+    cols = [("Sites open", 140), ("Peak memory (PSS)", 200), (f"Memory after {bg_min} min idle", 300),
             ("Background CPU", 190), ("Wake (median)", 180), ("Back where left", 230)]
     name_w, pad, row_h = 470, 40, 74
     W = pad * 2 + name_w + sum(w for _, w in cols)
-    rows = sum(len(s) for _, s in groups)
+    rows = sum(len(s) for _, s, _f in groups)
     H = 150 + len(groups) * 110 + rows * row_h + 110
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
@@ -240,7 +244,7 @@ def summary_card(groups: list[tuple[str, dict]], out: Path, bg_min) -> None:
            "\"+ swapped\" is memory the kernel moved to zram, which still exists.", fill=TEXT2, font=font(17, bold=False))
     y = 140
     gb = lambda v: "–" if v is None else f"{v:.2f} GB"
-    for title, s in groups:
+    for title, s, flags in groups:
         d.text((pad, y), title, fill=TEXT, font=font(24))
         y += 44
         x = pad + name_w
@@ -251,10 +255,13 @@ def summary_card(groups: list[tuple[str, dict]], out: Path, bg_min) -> None:
         d.line((pad, y, W - pad, y), fill=GRID, width=2)
         for b in [b for b in ORDER if b in s]:
             r = s[b]
-            d.rectangle((pad, y + 16, pad + 12, y + 46), fill=COLOR.get(b, "#999999"))
+            flag = flags.get(b)
+            ink = "#9a9a9a" if flag else TEXT
+            d.rectangle((pad, y + 16, pad + 12, y + 46), fill="#cccccc" if flag else COLOR.get(b, "#999999"))
             d.text((pad + 24, y + 12), NAMES[b].split(" (")[0] + ("" if r.get("ok") else "  (run incomplete)"),
-                   fill=TEXT, font=font(21))
-            d.text((pad + 24, y + 42), SETTING.get(b, ""), fill=TEXT2, font=font(15, bold=False))
+                   fill=ink, font=font(21))
+            d.text((pad + 24, y + 42), f"NOT COMPARABLE: {flag}" if flag else SETTING.get(b, ""),
+                   fill="#b3261e" if flag else TEXT2, font=font(15, bold=bool(flag)))
             wk = r.get("wakes") or 0
             back = (f"{r['kept_true']} of {wk}" + (f" ({r['kept_unknown']} can't tell)" if r["kept_unknown"] else "")
                     if wk else "not measured")
@@ -265,7 +272,7 @@ def summary_card(groups: list[tuple[str, dict]], out: Path, bg_min) -> None:
                      "–" if cpu is None else f"{cpu:.3f}%", "not measured" if wake is None else f"{wake:,.0f} ms", back]
             x = pad + name_w
             for (c, w), v in zip(cols, cells):
-                d.text((x, y + 24), v, fill=TEXT, font=font(19, bold=False))
+                d.text((x, y + 24), v, fill=ink, font=font(19, bold=False))
                 x += w
             y += row_h
             d.line((pad, y, W - pad, y), fill=GRID, width=1)
@@ -393,6 +400,10 @@ def main() -> int:
     p.add_argument("--ravel-rev", default="", help="the Ravel commit measured, for the version line")
     p.add_argument("--where", default="", help="the machine, shown in titles (e.g. a local PC run)")
     p.add_argument("--pc-summary", type=Path, help="summary.json of a run on real hardware, added to summary.png")
+    p.add_argument("--flag", action="append", default=[], metavar="BROWSER=WHY",
+                   help="grey out a cloud result in summary.png as not comparable, with the reason")
+    p.add_argument("--pc-flag", action="append", default=[], metavar="BROWSER=WHY",
+                   help="the same for a --pc-summary result")
     a = p.parse_args()
     a.sites_count = sum(1 for line in Path(a.sites).read_text().splitlines() if line.strip() and not line.startswith("#"))
     data = load(a.cache)
@@ -425,10 +436,11 @@ def main() -> int:
     (a.out / "summary.json").write_text(json.dumps(s, indent=1))
     (a.out / "results.md").write_text(results_md(data, s, a))
     machine = a.where or "Cloud machine: 16-core AMD Zen 3, 32 GB, 8 GB zram"
-    groups = [(machine, s)]
+    flags = lambda xs: dict(x.split("=", 1) for x in xs)  # noqa: E731
+    groups = [(machine, s, flags(a.flag))]
     if a.pc_summary and a.pc_summary.exists():
         groups.append(("Erik's PC (real hardware): 16 cores, 30 GB, his own session running beside it",
-                       json.loads(a.pc_summary.read_text())))
+                       json.loads(a.pc_summary.read_text()), flags(a.pc_flag)))
     summary_card(groups, a.out, a.background_min)
     print(json.dumps(s, indent=1))
     return 0
