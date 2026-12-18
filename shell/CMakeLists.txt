@@ -802,13 +802,17 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/rules"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
 
-# RAV-51 §7: About page build facts. The Nix package passes these explicitly (its source is
-# shell/ only); dev-shell builds read them from ../pins/ladybird.json.
+# RAV-51 §7 / RAV-72: About page build facts. Static facts (channel, Ladybird pin, build system)
+# are configured here; the source commit timestamp/hash are generated at build time into
+# RavelBuildStamp.h (included only by BuildInfo.cpp) so a new commit recompiles one object.
 set(RAVEL_CHANNEL "Development" CACHE STRING "Release channel shown in Settings > About (Development, Nightly, Stable)")
 set(RAVEL_LADYBIRD_REV "" CACHE STRING "Pinned Ladybird commit shown in Settings > About")
 set(RAVEL_LADYBIRD_DATE "" CACHE STRING "Pinned Ladybird commit date shown in Settings > About")
+set(RAVEL_BUILD_TIMESTAMP "" CACHE STRING "Optional override for source commit timestamp (Unix epoch seconds)")
+set(RAVEL_BUILD_REV "" CACHE STRING "Optional override for source commit short hash")
 if(DEFINED ENV{IN_NIX_SHELL})
     set(_ravel_built_with_default "Nix")
 else()
@@ -837,12 +841,32 @@ if(_ravel_lb_date MATCHES "NOTFOUND")
     set(_ravel_lb_date "")
 endif()
 
-target_compile_definitions(ravel-shell PRIVATE
+set(_ravel_build_stamp_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(_ravel_build_stamp_header "${_ravel_build_stamp_dir}/RavelBuildStamp.h")
+add_custom_command(
+    OUTPUT "${_ravel_build_stamp_header}" "${_ravel_build_stamp_dir}/_always_check_build_stamp"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DOUTPUT=${_ravel_build_stamp_header}"
+        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DOVERRIDE_TIMESTAMP=${RAVEL_BUILD_TIMESTAMP}"
+        "-DOVERRIDE_REV=${RAVEL_BUILD_REV}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateBuildStamp.cmake"
+    COMMENT "Checking Ravel build stamp"
+    VERBATIM
+)
+add_custom_target(ravel-build-stamp DEPENDS "${_ravel_build_stamp_header}")
+add_dependencies(ravel-shell ravel-build-stamp)
+
+set(_ravel_build_info_defs
     "RAVEL_SHELL_VERSION=\"${PROJECT_VERSION}\""
     "RAVEL_CHANNEL=\"${RAVEL_CHANNEL}\""
     "RAVEL_LADYBIRD_REV=\"${_ravel_lb_rev}\""
     "RAVEL_LADYBIRD_DATE=\"${_ravel_lb_date}\""
     "RAVEL_BUILT_WITH=\"${RAVEL_BUILT_WITH}\""
+)
+
+target_compile_definitions(ravel-shell PRIVATE
+    ${_ravel_build_info_defs}
     "RAVEL_PIN_FILE_FOR_VERIFY=\"${RAVEL_PIN_FILE_FOR_VERIFY}\""
 )
 if(RAVEL_EMBED_DEV_QT_PATHS)
@@ -1174,10 +1198,13 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+    "${_ravel_build_stamp_dir}"
 )
+add_dependencies(ravel-presentation-tests ravel-build-stamp)
 
 target_compile_definitions(ravel-presentation-tests PRIVATE
     "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+    ${_ravel_build_info_defs}
 )
 if(RAVEL_EMBED_DEV_QT_PATHS)
     if(NOT RAVEL_DEV_QML_IMPORT_PATH STREQUAL "")
@@ -2698,6 +2725,41 @@ endif()
 
 add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
 
+add_executable(ravel-build-info-tests
+    tests/test_build_info.cpp
+    src/config/BuildInfo.h
+    src/config/BuildInfo.cpp
+)
+
+set_target_properties(ravel-build-info-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-build-info-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${_ravel_build_stamp_dir}"
+)
+add_dependencies(ravel-build-info-tests ravel-build-stamp)
+
+target_compile_definitions(ravel-build-info-tests PRIVATE
+    ${_ravel_build_info_defs}
+)
+
+target_compile_options(ravel-build-info-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-build-info-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+)
+
+add_test(NAME ravel-build-info-tests COMMAND ravel-build-info-tests)
+
 # RAV-56: known-bug repros (expected-fail). The binary exits 0 while every listed bug still
 # reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.
 # `--fuzz N` runs the seeded TabManager structure fuzzer; ravel-tabmodel-fuzz runs 3000 sessions
@@ -2799,6 +2861,7 @@ get_target_property(_ravel_display_metadata_sources ravel-presentation-tests SOU
 list(REMOVE_ITEM _ravel_display_metadata_sources tests/test_wayland_presentation.cpp)
 add_executable(ravel-display-metadata-tests tests/test_display_metadata.cpp ${_ravel_display_metadata_sources})
 set_target_properties(ravel-display-metadata-tests PROPERTIES AUTOMOC ON)
+add_dependencies(ravel-display-metadata-tests ravel-build-stamp)
 foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
     get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
     if(_ravel_value)
@@ -2815,6 +2878,7 @@ get_target_property(_ravel_scroll_bench_sources ravel-presentation-tests SOURCES
 list(REMOVE_ITEM _ravel_scroll_bench_sources tests/test_wayland_presentation.cpp)
 add_executable(ravel-scroll-bench EXCLUDE_FROM_ALL tests/scroll_bench_main.cpp ${_ravel_scroll_bench_sources})
 set_target_properties(ravel-scroll-bench PROPERTIES AUTOMOC ON)
+add_dependencies(ravel-scroll-bench ravel-build-stamp)
 foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
     get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
     if(_ravel_value)

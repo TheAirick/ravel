@@ -677,3 +677,136 @@ fn launchers_connect_refuses_a_linked_file_and_exits_non_zero() {
     assert_eq!(fs::read_to_string(&dotfile).expect("read"), "-- mine\n");
     assert_eq!(fs::read_dir(&menus).expect("menus").count(), 1);
 }
+
+#[test]
+fn cli_version_and_status_include_build_metadata() {
+    let expected_cli_version = ravel_ipc::cli_version();
+    let version_out = ProcessCommand::new(ravel_bin())
+        .arg("--version")
+        .output()
+        .expect("run ravel --version");
+    assert!(version_out.status.success());
+    let version_stdout = String::from_utf8_lossy(&version_out.stdout);
+    assert!(
+        version_stdout.contains(&expected_cli_version),
+        "expected '{expected_cli_version}' in {version_stdout:?}"
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let socket_path = dir.path().join("ravel").join("socket");
+
+    let text_out = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("status")
+        .output()
+        .expect("run ravel status");
+    assert!(text_out.status.success());
+    let text_stdout = String::from_utf8_lossy(&text_out.stdout);
+    let expected_rev = ravel_ipc::build_rev();
+    let expected_date = ravel_ipc::build_date();
+    let expected_header = ravel_ipc::format_status_header(
+        env!("CARGO_PKG_VERSION"),
+        expected_rev.as_deref(),
+        expected_date.as_deref(),
+        ravel_ipc::PROTOCOL_VERSION,
+    );
+    assert!(
+        text_stdout.starts_with(&expected_header),
+        "expected status to start with '{expected_header}', got {text_stdout:?}"
+    );
+
+    let json_out = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("--json")
+        .arg("status")
+        .output()
+        .expect("run ravel status --json");
+    assert!(json_out.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("json");
+    if let Some(rev) = expected_rev.as_deref() {
+        assert_eq!(parsed["build_rev"].as_str(), Some(rev));
+    }
+    if let Some(date) = expected_date.as_deref() {
+        assert_eq!(parsed["build_date"].as_str(), Some(date));
+        assert!(!date.starts_with("1980"));
+    }
+}
+
+#[test]
+fn cli_version_and_status_respect_runtime_env_override_in_utc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let socket_path = dir.path().join("ravel").join("socket");
+
+    let version_out = ProcessCommand::new(ravel_bin())
+        .arg("--version")
+        .env("RAVEL_BUILD_TIMESTAMP", "1797636600")
+        .env("RAVEL_BUILD_REV", "deadbee")
+        .env("TZ", "Pacific/Kiritimati")
+        .output()
+        .expect("run ravel --version with env");
+    assert!(version_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&version_out.stdout).trim(),
+        "ravel 0.1.0 (deadbee, 2026-12-18)"
+    );
+
+    let json_out = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("--json")
+        .arg("status")
+        .env("RAVEL_BUILD_TIMESTAMP", "1797636600")
+        .env("RAVEL_BUILD_REV", "deadbee")
+        .env("TZ", "Pacific/Kiritimati")
+        .output()
+        .expect("run ravel status --json with env");
+    assert!(json_out.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("json");
+    assert_eq!(parsed["build_rev"].as_str(), Some("deadbee"));
+    assert_eq!(parsed["build_date"].as_str(), Some("2026-12-18"));
+}
+
+#[test]
+fn cli_version_and_status_reject_invalid_runtime_stamp_without_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let socket_path = dir.path().join("ravel").join("socket");
+
+    let version_out = ProcessCommand::new(ravel_bin())
+        .arg("--version")
+        .env("RAVEL_BUILD_TIMESTAMP", "315532800")
+        .env("RAVEL_BUILD_REV", "bad rev\n")
+        .output()
+        .expect("run ravel --version with invalid env");
+    assert!(version_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&version_out.stdout).trim(),
+        "ravel 0.1.0"
+    );
+
+    let json_out = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("--json")
+        .arg("status")
+        .env("RAVEL_BUILD_TIMESTAMP", "315532800")
+        .env("RAVEL_BUILD_REV", "bad rev\n")
+        .output()
+        .expect("run ravel status --json with invalid env");
+    assert!(json_out.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("json");
+    assert!(parsed.get("build_rev").is_none());
+    assert!(parsed.get("build_date").is_none());
+}

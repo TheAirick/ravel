@@ -337,10 +337,36 @@ QString UpdateWatcher::resolveLaunchEntryPath(
     return {};
 }
 
+QString UpdateWatcher::validatedLaunchWrapperPath(
+    QString const& rawWrapperPath,
+    QString const& requiredStorePrefix)
+{
+    QString const trimmed = rawWrapperPath.trimmed();
+    if (trimmed.isEmpty() || !QDir::isAbsolutePath(trimmed))
+        return {};
+    QString const prefix = normalize_store_prefix(requiredStorePrefix);
+    QString rawPrefix = QDir::cleanPath(requiredStorePrefix.trimmed());
+    if (prefix.isEmpty() || rawPrefix.isEmpty())
+        return {};
+    if (!rawPrefix.endsWith(QLatin1Char('/')))
+        rawPrefix += QLatin1Char('/');
+    QString const cleanInput = QDir::cleanPath(trimmed);
+    if (!cleanInput.startsWith(prefix) && !cleanInput.startsWith(rawPrefix))
+        return {};
+    SymlinkTargetInfo const target = probeSymlinkTarget(cleanInput);
+    if (!target.valid
+        || !target.canonicalPath.startsWith(prefix)
+        || target.canonicalFileName != QStringLiteral("ravel-shell")) {
+        return {};
+    }
+    return target.canonicalPath;
+}
+
 QProcessEnvironment UpdateWatcher::sanitizedRestartEnvironment(
     QProcessEnvironment const& baseEnv,
     bool symlinkMode,
-    QString const& runningCanonical)
+    QString const& runningCanonical,
+    QString const& runningExecutableCanonical)
 {
     QProcessEnvironment env = baseEnv;
     if (!symlinkMode || !is_immutable_store_path(runningCanonical))
@@ -359,7 +385,10 @@ QProcessEnvironment UpdateWatcher::sanitizedRestartEnvironment(
             env.remove(var);
     }
 
-    if (QFileInfo(runningCanonical).fileName().endsWith(QStringLiteral("-wrapped"))) {
+    bool const runningIsWrapped = QFileInfo(runningCanonical).fileName().endsWith(QStringLiteral("-wrapped"))
+        || (!runningExecutableCanonical.trimmed().isEmpty()
+            && QFileInfo(runningExecutableCanonical).fileName().endsWith(QStringLiteral("-wrapped")));
+    if (runningIsWrapped) {
         for (QString const& var : {
                  QStringLiteral("QT_PLUGIN_PATH"),
                  QStringLiteral("QML_IMPORT_PATH"),
@@ -622,7 +651,8 @@ bool UpdateWatcher::restartToUpdate()
     QProcessEnvironment restartEnv = QProcessEnvironment::systemEnvironment();
     bool customEnv = false;
     if (m_symlinkMode && is_immutable_store_path(m_runningCanonical)) {
-        restartEnv = sanitizedRestartEnvironment(restartEnv, m_symlinkMode, m_runningCanonical);
+        restartEnv = sanitizedRestartEnvironment(
+            restartEnv, m_symlinkMode, m_runningCanonical, resolve_running_canonical(QString()));
         customEnv = true;
     }
     if (HostEnvironment::changed()) {

@@ -379,6 +379,27 @@ int main(int argc, char* argv[])
         QProcessEnvironment const untouchedMutable = Ravel::UpdateWatcher::sanitizedRestartEnvironment(nixEnv, false, nixRunningWrapped);
         check(untouchedMutable.value(QStringLiteral("FONTCONFIG_FILE")) == nixEnv.value(QStringLiteral("FONTCONFIG_FILE")),
             "Env sanitize: leaves environment untouched when not in symlink mode");
+
+        // Outer ravel wrapper as runningCanonical strips /nix/store/ Qt/QML entries when
+        // runningExecutableCanonical is .ravel-shell-wrapped, and leaves them when unwrapped.
+        QString const nixOuterWrapper = QStringLiteral("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-ravel-0.1.0/bin/ravel-shell");
+        QProcessEnvironment const cleanedOuterWrapped = Ravel::UpdateWatcher::sanitizedRestartEnvironment(
+            nixEnv, true, nixOuterWrapper, nixRunningWrapped);
+        check(!cleanedOuterWrapped.contains(QStringLiteral("FONTCONFIG_FILE"))
+                && !cleanedOuterWrapped.contains(QStringLiteral("LADYBIRD_PREFIX"))
+                && !cleanedOuterWrapped.contains(QStringLiteral("LADYBIRD_LIBEXEC_DIR"))
+                && !cleanedOuterWrapped.contains(QStringLiteral("RAVEL_LADYBIRD_RUNTIME_PREFIX"))
+                && cleanedOuterWrapped.value(QStringLiteral("QT_PLUGIN_PATH")) == QStringLiteral("/home/user/custom-qt-plugins")
+                && !cleanedOuterWrapped.contains(QStringLiteral("QML_IMPORT_PATH"))
+                && !cleanedOuterWrapped.contains(QStringLiteral("QML2_IMPORT_PATH"))
+                && !cleanedOuterWrapped.contains(QStringLiteral("NIXPKGS_QT6_QML_IMPORT_PATH"))
+                && cleanedOuterWrapped.value(QStringLiteral("USER_CUSTOM_VAR")) == QStringLiteral("keep-me"),
+            "Env sanitize: outer ravel wrapper strips /nix/store/ Qt/QML entries via runningExecutableCanonical");
+
+        QProcessEnvironment const cleanedOuterUnwrapped = Ravel::UpdateWatcher::sanitizedRestartEnvironment(
+            nixEnv, true, nixOuterWrapper, QString());
+        check(cleanedOuterUnwrapped.value(QStringLiteral("QT_PLUGIN_PATH")) == nixEnv.value(QStringLiteral("QT_PLUGIN_PATH")),
+            "Env sanitize: outer ravel wrapper without -wrapped runningExecutableCanonical leaves QT_PLUGIN_PATH untouched");
     }
 
     // -------------------------------------------------------------------------
@@ -517,6 +538,123 @@ int main(int argc, char* argv[])
             "Security PATH mode: skips relative PATH entries and resolves absolute PATH entry cleanly");
 
         QDir::setCurrent(savedCwd);
+        uw->resetForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Outer Nix wrapper layout (RAVEL_LAUNCH_WRAPPER in ravel symlinkJoin)
+    // -------------------------------------------------------------------------
+    {
+        QTemporaryDir wrapRoot;
+        check(wrapRoot.isValid(), "Outer wrapper mode: QTemporaryDir valid");
+
+        QString const storePrefix = wrapRoot.filePath(QStringLiteral("store"));
+        QString const shellAWrapper = wrapRoot.filePath(QStringLiteral("store/shell-a/bin/ravel-shell"));
+        QString const shellAWrapped = wrapRoot.filePath(QStringLiteral("store/shell-a/bin/.ravel-shell-wrapped"));
+        QString const shellBWrapper = wrapRoot.filePath(QStringLiteral("store/shell-b/bin/ravel-shell"));
+        QString const shellBWrapped = wrapRoot.filePath(QStringLiteral("store/shell-b/bin/.ravel-shell-wrapped"));
+        QString const ravelAWrapper = wrapRoot.filePath(QStringLiteral("store/ravel-a/bin/ravel-shell"));
+        QString const ravelBWrapper = wrapRoot.filePath(QStringLiteral("store/ravel-b/bin/ravel-shell"));
+        QString const outsideWrapper = wrapRoot.filePath(QStringLiteral("outside/ravel-shell"));
+        QString const siblingStoreWrapper = wrapRoot.filePath(QStringLiteral("store-evil/bin/ravel-shell"));
+        QString const wrongNameInStore = wrapRoot.filePath(QStringLiteral("store/ravel-a/bin/other-tool"));
+        QString const nonExecWrapper = wrapRoot.filePath(QStringLiteral("store/ravel-bad/bin/ravel-shell"));
+        QString const garbageWrapper = wrapRoot.filePath(QStringLiteral("store/ravel-garbage/bin/ravel-shell"));
+
+        writeFakeBinary(shellAWrapper, elfV1, true);
+        writeFakeBinary(shellAWrapped, elfV1, true);
+        writeFakeBinary(shellBWrapper, elfV2, true);
+        writeFakeBinary(shellBWrapped, elfV2, true);
+        writeFakeBinary(ravelAWrapper, elfV1, true);
+        writeFakeBinary(ravelBWrapper, elfV2, true);
+        writeFakeBinary(outsideWrapper, elfV1, true);
+        writeFakeBinary(siblingStoreWrapper, elfV1, true);
+        writeFakeBinary(wrongNameInStore, elfV1, true);
+        writeFakeBinary(nonExecWrapper, elfV1, false);
+        writeFakeBinary(garbageWrapper, QByteArrayLiteral("not-an-elf-or-shebang"), true);
+
+        // (a) validatedLaunchWrapperPath accepts valid in-store ravel-shell and rejects invalid paths
+        QString const validatedA = Ravel::UpdateWatcher::validatedLaunchWrapperPath(ravelAWrapper, storePrefix);
+        check(validatedA == QFileInfo(ravelAWrapper).canonicalFilePath()
+                && Ravel::UpdateWatcher::validatedLaunchWrapperPath(QString(), storePrefix).isEmpty()
+                && Ravel::UpdateWatcher::validatedLaunchWrapperPath(outsideWrapper, storePrefix).isEmpty()
+                && Ravel::UpdateWatcher::validatedLaunchWrapperPath(siblingStoreWrapper, storePrefix).isEmpty()
+                && Ravel::UpdateWatcher::validatedLaunchWrapperPath(wrongNameInStore, storePrefix).isEmpty()
+                && Ravel::UpdateWatcher::validatedLaunchWrapperPath(nonExecWrapper, storePrefix).isEmpty()
+                && Ravel::UpdateWatcher::validatedLaunchWrapperPath(garbageWrapper, storePrefix).isEmpty()
+                && Ravel::UpdateWatcher::validatedLaunchWrapperPath(
+                    storePrefix + QStringLiteral("/ravel-a/../../outside/ravel-shell"), storePrefix).isEmpty(),
+            "Outer wrapper mode: validatedLaunchWrapperPath accepts store wrapper and rejects invalid/escaped paths");
+
+        QString const genWrapA = wrapRoot.filePath(QStringLiteral("profiles/gen-wrap-a"));
+        QString const genWrapB = wrapRoot.filePath(QStringLiteral("profiles/gen-wrap-b"));
+        QString const genOldA = wrapRoot.filePath(QStringLiteral("profiles/gen-old-a"));
+        QString const genOldB = wrapRoot.filePath(QStringLiteral("profiles/gen-old-b"));
+        check(createSymlink(ravelAWrapper, genWrapA + QStringLiteral("/sw/bin/ravel-shell"))
+                && createSymlink(ravelBWrapper, genWrapB + QStringLiteral("/sw/bin/ravel-shell"))
+                && createSymlink(shellAWrapper, genOldA + QStringLiteral("/sw/bin/ravel-shell"))
+                && createSymlink(shellBWrapper, genOldB + QStringLiteral("/sw/bin/ravel-shell")),
+            "Outer wrapper mode: profile generations created");
+
+        QString const currentLink = wrapRoot.filePath(QStringLiteral("profiles/current"));
+        QString const launchPath = currentLink + QStringLiteral("/sw/bin/ravel-shell");
+        QString const fakePath = currentLink + QStringLiteral("/sw/bin");
+        check(createSymlink(genWrapA, currentLink), "Outer wrapper mode: current -> gen-wrap-a");
+
+        // (b) Wrapper-to-wrapper: idle on matching generation (including overwritten store argv0 via PATH),
+        //     fires on flip to gen-wrap-b
+        uw->setSymlinkWatchForTesting(validatedA, shellAWrapped, /*pollIntervalMs=*/35, /*debounceMs=*/20, fakePath, storePrefix);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        check(uw->isWatching()
+                && uw->isSymlinkMode()
+                && !uw->updateAvailable()
+                && uw->launchPath() == launchPath
+                && uw->restartExecutablePath() == launchPath,
+            "Outer wrapper mode: watches matching outer wrapper generation without false alert");
+
+        check(atomicSwapSymlink(genWrapB, currentLink), "Outer wrapper mode: swap current -> gen-wrap-b");
+        check(waitUntil([&]() { return uw->updateAvailable(); }, 800)
+                && uw->restartExecutablePath() == launchPath,
+            "Outer wrapper mode: wrapper-to-wrapper flip fires updateAvailable=true");
+
+        // (c) Rollback to gen-wrap-a clears updateAvailable back to false
+        check(atomicSwapSymlink(genWrapA, currentLink), "Outer wrapper mode: rollback current -> gen-wrap-a");
+        check(waitUntil([&]() { return !uw->updateAvailable(); }, 800),
+            "Outer wrapper mode: rollback to running wrapper generation clears updateAvailable=false");
+
+        // (d) Wrapper-to-old-layout flip fires and restarts via launchPath; rollback clears
+        check(atomicSwapSymlink(genOldB, currentLink), "Outer wrapper mode: swap current -> gen-old-b");
+        check(waitUntil([&]() { return uw->updateAvailable(); }, 800)
+                && uw->restartToUpdate()
+                && uw->lastRestartProgramForTesting() == launchPath,
+            "Outer wrapper mode: wrapper-to-old-layout flip fires and restarts via launchPath");
+        check(atomicSwapSymlink(genWrapA, currentLink), "Outer wrapper mode: rollback after old-layout flip -> gen-wrap-a");
+        check(waitUntil([&]() { return !uw->updateAvailable(); }, 800),
+            "Outer wrapper mode: rollback after old-layout flip clears updateAvailable=false");
+
+        // (e) Old-layout running (.ravel-shell-wrapped) -> new wrapper layout fires, rollback clears
+        uw->resetForTesting();
+        check(createSymlink(genOldA, currentLink), "Outer wrapper mode: current -> gen-old-a");
+        uw->setSymlinkWatchForTesting(shellAWrapped, launchPath, 35, 20, QString(), storePrefix);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        check(uw->isWatching() && !uw->updateAvailable(),
+            "Outer wrapper mode: old-layout running watches gen-old-a without false alert");
+        check(atomicSwapSymlink(genWrapB, currentLink), "Outer wrapper mode: swap old-layout -> gen-wrap-b");
+        check(waitUntil([&]() { return uw->updateAvailable(); }, 800)
+                && uw->restartExecutablePath() == launchPath,
+            "Outer wrapper mode: old-to-wrapper flip fires updateAvailable=true");
+        check(atomicSwapSymlink(genOldA, currentLink), "Outer wrapper mode: rollback new wrapper -> gen-old-a");
+        check(waitUntil([&]() { return !uw->updateAvailable(); }, 800),
+            "Outer wrapper mode: rollback new wrapper to old-layout clears updateAvailable=false");
+
+        // (f) New-layout profile WITHOUT RAVEL_LAUNCH_WRAPPER (runningBinaryPath = shellAWrapped) stays idle
+        uw->resetForTesting();
+        check(createSymlink(genWrapA, currentLink), "Outer wrapper mode: current -> gen-wrap-a (missing wrapper test)");
+        uw->setSymlinkWatchForTesting(shellAWrapped, launchPath, 35, 20, fakePath, storePrefix);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        check(!uw->isWatching() && !uw->updateAvailable() && uw->watchedPath().isEmpty(),
+            "Outer wrapper mode: new-layout profile without RAVEL_LAUNCH_WRAPPER stays safely idle");
+
         uw->resetForTesting();
     }
 

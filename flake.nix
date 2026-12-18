@@ -23,6 +23,26 @@
         );
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
       blockListsPin = builtins.fromJSON (builtins.readFile ./pins/content-blocker-lists.json);
+      # RAV-72: source commit date & short hash for Settings > About and CLI version output.
+      # Only trust lastModified when Nix came from git (not path: file mtimes), and reject
+      # Nix's synthetic 1970/1980 epochs (<= 1980-01-02T00:00:00Z = 315619200).
+      ravelBuildEpoch =
+        if
+          (self ? rev || self ? dirtyRev)
+          && self ? lastModified
+          && builtins.isInt self.lastModified
+          && self.lastModified > 315619200
+        then
+          toString self.lastModified
+        else
+          "";
+      ravelBuildRev =
+        if self ? shortRev then
+          self.shortRev
+        else if self ? dirtyShortRev then
+          self.dirtyShortRev
+        else
+          "";
       # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
       ladybirdQueuePatches =
         let
@@ -684,6 +704,41 @@ EOF
               ravelAssets
               ravelBlockLists
             ];
+            nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+            postBuild =
+              let
+                buildInfoArgs =
+                  pkgs.lib.optionals (ravelBuildEpoch != "") [
+                    "--set-default"
+                    "RAVEL_BUILD_TIMESTAMP"
+                    ravelBuildEpoch
+                  ]
+                  ++ pkgs.lib.optionals (ravelBuildRev != "") [
+                    "--set-default"
+                    "RAVEL_BUILD_REV"
+                    ravelBuildRev
+                  ];
+                buildInfoFlags = pkgs.lib.escapeShellArgs buildInfoArgs;
+              in
+              pkgs.lib.optionalString (buildInfoArgs != [ ]) ''
+                rm "$out/bin/ravel-shell"
+                # --inherit-argv0 + RAVEL_LAUNCH_WRAPPER: keep UpdateWatcher matching the profile
+                # symlink to this package while reusing the cached ravelShell derivation across commits.
+                # Note: every commit (including docs-only) produces a new wrapper store path so
+                # UpdateWatcher offers a restart to pick up the updated About build date and hash.
+                makeWrapper "${ravelShell}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+                  --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
+                  ${buildInfoFlags}
+                if ! grep -qaF "RAVEL_LAUNCH_WRAPPER" "$out/bin/ravel-shell" || ! grep -qaF "$out/bin/ravel-shell" "$out/bin/ravel-shell"; then
+                  echo "error: the ravel wrapper does not pass RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2
+                  exit 1
+                fi
+                for bin in ravel raveld; do
+                  rm "$out/bin/$bin"
+                  makeWrapper "${ravelRust}/bin/$bin" "$out/bin/$bin" --inherit-argv0 \
+                    ${buildInfoFlags}
+                done
+              '';
             passthru = {
               shell = ravelShell;
               rust = ravelRust;
@@ -717,9 +772,10 @@ EOF
               rm "$out/bin/ravel-shell"
               # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
               makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+                --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
                 --set-default RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
-              if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell"; then
-                echo "error: the ravel-portable wrapper does not name ${pkgs.mesa}" >&2
+              if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell" || ! grep -qaF "RAVEL_LAUNCH_WRAPPER" "$out/bin/ravel-shell" || ! grep -qaF "$out/bin/ravel-shell" "$out/bin/ravel-shell"; then
+                echo "error: the ravel-portable wrapper is missing Mesa or RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2
                 exit 1
               fi
             '';

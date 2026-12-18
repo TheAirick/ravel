@@ -59,10 +59,14 @@ public:
         QString const& launchArg0,
         QString const& searchPathEnv = QString(),
         bool includeSystemFallbacks = true);
+    static QString validatedLaunchWrapperPath(
+        QString const& rawWrapperPath,
+        QString const& requiredStorePrefix = QStringLiteral("/nix/store/"));
     static QProcessEnvironment sanitizedRestartEnvironment(
         QProcessEnvironment const& baseEnv,
         bool symlinkMode,
-        QString const& runningCanonical);
+        QString const& runningCanonical,
+        QString const& runningExecutableCanonical = QString());
 
     bool updateAvailable() const { return m_updateAvailable; }
     QString updateSummary() const { return m_updateSummary; }

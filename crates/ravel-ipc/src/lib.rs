@@ -1,12 +1,17 @@
 //! Shared IPC protocol types, runtime/config path resolution, and
 //! configuration schema for Ravel (`raveld` and `ravel-cli`).
 
+pub mod build_info;
 pub mod config;
 pub mod launchers;
 pub mod paths;
 pub mod protocol;
 pub mod public_web;
 pub mod rules;
+
+pub use build_info::{
+    build_date, build_rev, build_timestamp, cli_version, format_cli_version, format_status_header,
+};
 
 pub use config::{
     format_config_warnings, host_matches_automation_allowlist, normalize_automation_domain,

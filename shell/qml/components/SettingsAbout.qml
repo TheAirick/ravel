@@ -159,7 +159,8 @@ Column {
             objectName: "settingsAboutVersion"
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Version %1").arg(BuildInfo.version)
+            // RAV-72: "Version 0.1.0 · built Dec 18, 2026" (plain "Version 0.1.0" if build date is unknown; no hash).
+            text: BuildInfo.versionLine
             color: Theme.textTertiary
             font.family: Theme.fontFamily
             font.pixelSize: 12
@@ -304,7 +305,7 @@ Column {
         SettingsRow {
             objectName: "settingsRow_about_copy_version"
             title: aboutRoot.copiedRowId === "about_copy_version" ? qsTr("Copied") : qsTr("Copy version info")
-            subtitle: qsTr("Version, channel, engine, Qt and desktop. No paths or names.")
+            subtitle: qsTr("Version, build, channel, engine, Qt and desktop. No paths or names.")
             clickableRow: true
             showDivider: false
             onRowClicked: aboutRoot.copyValue("about_copy_version", BuildInfo.versionInfoText())

@@ -1,9 +1,11 @@
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use ravel_cli::{run, CliArgs, CliError};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args = CliArgs::parse();
+    let version: &'static str = Box::leak(ravel_ipc::cli_version().into_boxed_str());
+    let matches = CliArgs::command().version(version).get_matches();
+    let args = CliArgs::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     match run(args) {
         Ok(output) => {
             if !output.is_empty() {
