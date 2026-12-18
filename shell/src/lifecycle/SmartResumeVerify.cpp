@@ -994,23 +994,32 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
             describe(afterPlay));
     }
 
-    // ---- 7. A POST result is never unloaded automatically ----
+    // ---- 7. Erik's Dec 16 rule (RAV-70): a stale POST result unloads after inactivity and reopens by plain GET ----
     {
         int const tabC = tabs->createTab(baseA + QStringLiteral("/resume-post-form"), true, -1, true);
         RavelWebViewItem* viewC = waitForPage(tabs, tabC, QStringLiteral("/resume-post-form"), 15000);
         if (viewC)
             viewC->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
         viewC = viewC ? waitForPage(tabs, tabC, QStringLiteral("/resume-post-result"), 15000) : nullptr;
+        int const postsBefore = serverA.postCount();
         tabs->activateTab(tabB);
         Harness::pumpMs(100);
         hideAndAgeTab(tabs, tabC, QStringLiteral("1m"));
         lifecycle->runLifecycleSweepNow();
-        waitDiscardSettled(lifecycle, tabs, tabC, 4000);
-        Harness::pumpMs(300);
-        quint32 const b = lifecycle->lastDiscardBlockers(tabC);
-        h.step(QStringLiteral("7.post-result-never-auto-unloaded"),
-            viewC && !tabs->isTabUnloaded(tabC) && (b & DiscardBlocker::PostResult),
-            QStringLiteral("loaded=%1 blockers=%2").arg(!tabs->isTabUnloaded(tabC)).arg(blockerNames(b)));
+        bool const unloaded = viewC && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tabC); }, 8000);
+        auto const* entry = tabs->tabById(tabC);
+        KeptDiscardState const* kept = entry && entry->discardSnapshot ? entry->discardSnapshot->kept.get() : nullptr;
+        bool const noHistory = !keptStateHasHistory(kept);
+        QString const why = lifecycle->unloadedReason(tabC);
+        tabs->activateTab(tabC);
+        RavelWebViewItem* woken = waitForPage(tabs, tabC, QStringLiteral("/resume-post-result"), 15000);
+        Harness::pumpMs(400);
+        int const postsAfter = serverA.postCount();
+        h.step(QStringLiteral("7.post-result-unloads-after-inactivity-never-resends"),
+            unloaded && noHistory && why == QString::fromLatin1(TabLifecycleManager::kFormResultInactivityUnloadedReason)
+                && woken && postsAfter == postsBefore,
+            QStringLiteral("unloaded=%1 historyKept=%2 reason='%3' posts %4 -> %5")
+                .arg(yesNo(unloaded), yesNo(!noHistory), why).arg(postsBefore).arg(postsAfter));
         tabs->closeTab(tabC);
     }
 
@@ -1156,7 +1165,7 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
         tabs->closeTab(tab);
     }
 
-    // ---- 13b. Erik's rule: a form result unloads under memory pressure only, comes back by a
+    // ---- 13b. Erik's rule: a form result unloads under memory pressure too, comes back by a
     // plain GET of its address (the form is never sent again), and typed text survives ----
     {
         int const tab = tabs->createTab(baseA + QStringLiteral("/resume-post-form"), true, -1, true);
@@ -1170,16 +1179,19 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
         int const postsBefore = serverA.postCount();
         tabs->activateTab(tabB);
         Harness::pumpMs(100);
-        // Past its unload time, and hidden longer than memory pressure's 10 minutes.
-        hideAndAgeTab(tabs, tab, QStringLiteral("1m"));
+        // Before its inactivity unload time (1h), hidden longer than memory pressure's floor:
+        // stays loaded without pressure, then unloads when pressure fires.
+        hideAndAgeTab(tabs, tab, QStringLiteral("1h"));
         tabs->setTabLastActivatedMsForTesting(tab, QDateTime::currentMSecsSinceEpoch() - 11LL * 60LL * 1000LL);
         lifecycle->runLifecycleSweepNow();
         waitDiscardSettled(lifecycle, tabs, tab, 4000);
         Harness::pumpMs(300);
-        bool const keptBySweep = view && !tabs->isTabUnloaded(tab) && (lifecycle->lastDiscardBlockers(tab) & DiscardBlocker::PostResult)
-            && lifecycle->keptLoadedReason(tab) == QStringLiteral("form result");
-        h.step(QStringLiteral("13b-1.post-result-stays-loaded-without-pressure"), keptBySweep,
-            QStringLiteral("loaded=%1 kept loaded: '%2'").arg(yesNo(!tabs->isTabUnloaded(tab)), lifecycle->keptLoadedReason(tab)));
+        bool const keptBeforeDue = view && !tabs->isTabUnloaded(tab)
+            && (lifecycle->discardBlockersForTab(tab, DiscardReason::Inactivity) & DiscardBlocker::PostResult);
+        h.step(QStringLiteral("13b-1.post-result-waits-before-unload-time"), keptBeforeDue,
+            QStringLiteral("loaded=%1 hasPostResult=%2")
+                .arg(yesNo(!tabs->isTabUnloaded(tab)),
+                    yesNo((lifecycle->discardBlockersForTab(tab, DiscardReason::Inactivity) & DiscardBlocker::PostResult) != 0)));
 
         // The system is short of memory (6% available): memory pressure may unload it.
         config->setLifecyclePsiDiscard(true);

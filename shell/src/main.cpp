@@ -8680,7 +8680,7 @@ int main(int argc, char* argv[])
                     pumpMs(150);
                 }
 
-                // ---- Step 4c (RAV-48 review #3): chosen files and a POST result keep a tab loaded ----
+                // ---- Step 4c (RAV-48 / RAV-70): chosen files keep a tab loaded; stale POST result unloads safely ----
                 {
                     using Ravel::DiscardBlocker::FileSelected;
                     using Ravel::DiscardBlocker::PostResult;
@@ -8710,37 +8710,45 @@ int main(int argc, char* argv[])
                     }
                     quint32 const fileBlockers = blockers(Ravel::DiscardReason::Inactivity);
                     quint32 const fileUserBlockers = blockers(Ravel::DiscardReason::UserRequest);
-                    if (picked)
-                        view->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
-                    bool const posted = picked && pumpUntil([&]() {
-                        return !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-post-result"));
-                    }, 8000);
-                    quint32 const postBlockers = posted ? blockers(Ravel::DiscardReason::MemoryPressure) : 0;
-                    // Hidden for 3 hours: the sweep must keep it loaded; the user's own unload works.
+                    // Chosen files keep the tab loaded even when hidden past its unload time.
                     tabMgr->activateTab(tabB);
                     pumpMs(100);
                     tabMgr->setTabLastActivatedMsForTesting(tid, QDateTime::currentMSecsSinceEpoch() - 3LL * 60LL * 60LL * 1000LL);
                     lifecycle->runLifecycleSweepNow();
                     pumpMs(400);
-                    bool const keptLoaded = !tabMgr->isTabUnloaded(tid) && (lifecycle->lastDiscardBlockers(tid) & PostResult);
-                    lifecycle->discardTabNow(tid);
-                    bool const userUnloaded = pumpUntil([&]() { return tabMgr->isTabUnloaded(tid); }, 4000);
+                    bool const filesKeptLoaded = !tabMgr->isTabUnloaded(tid) && (lifecycle->lastDiscardBlockers(tid) & FileSelected);
+
+                    // Submit the form: now it shows a POST result, which RAV-70 allows Inactivity to unload (reopens by plain GET).
+                    tabMgr->activateTab(tid);
+                    pumpMs(100);
+                    if (picked)
+                        view->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
+                    bool const posted = picked && pumpUntil([&]() {
+                        return !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-post-result"));
+                    }, 8000);
+                    quint32 const postBlockers = posted ? blockers(Ravel::DiscardReason::Inactivity) : 0;
+                    quint32 const autoPostBlockers = posted ? lifecycle->automaticDiscardBlockers(tid, Ravel::DiscardReason::Inactivity) : 0xffffffffu;
+                    tabMgr->activateTab(tabB);
+                    pumpMs(100);
+                    tabMgr->setTabLastActivatedMsForTesting(tid, QDateTime::currentMSecsSinceEpoch() - 3LL * 60LL * 60LL * 1000LL);
+                    lifecycle->runLifecycleSweepNow();
+                    bool const postUnloaded = pumpUntil([&]() { return tabMgr->isTabUnloaded(tid); }, 6000);
                     tabMgr->closeTab(tid);
                     pumpMs(100);
                     bool const step4cOk = loaded && !(plainBlockers & (FileSelected | PostResult)) && picked
-                        && (fileBlockers & FileSelected) && !(fileUserBlockers & FileSelected)
+                        && (fileBlockers & FileSelected) && !(fileUserBlockers & FileSelected) && filesKeptLoaded
                         && posted && (postBlockers & PostResult) && !(postBlockers & FileSelected)
-                        && keptLoaded && userUnloaded;
+                        && !(autoPostBlockers & PostResult) && postUnloaded;
                     reportStep(
-                        QStringLiteral("4c.files-and-post-results-stay-loaded"),
+                        QStringLiteral("4c.files-stay-loaded-and-post-results-unload"),
                         step4cOk,
-                        QStringLiteral("plain=[%1] afterPicking=[%2] userRequest=[%3] postResult=[%4] keptLoaded=%5 userUnload=%6")
+                        QStringLiteral("plain=[%1] afterPicking=[%2] userRequest=[%3] filesKept=%4 postResult=[%5] postUnloaded=%6")
                             .arg(Ravel::DiscardBlocker::names(plainBlockers).join(QLatin1Char(',')),
                                 Ravel::DiscardBlocker::names(fileBlockers).join(QLatin1Char(',')),
                                 Ravel::DiscardBlocker::names(fileUserBlockers).join(QLatin1Char(',')),
+                                filesKeptLoaded ? QStringLiteral("true") : QStringLiteral("false"),
                                 Ravel::DiscardBlocker::names(postBlockers).join(QLatin1Char(',')),
-                                keptLoaded ? QStringLiteral("true") : QStringLiteral("false"),
-                                userUnloaded ? QStringLiteral("true") : QStringLiteral("false")));
+                                postUnloaded ? QStringLiteral("true") : QStringLiteral("false")));
                 }
 
                 // ---- Step 4d (RAV-48 review #2): Peek on the same site as a frozen tab ----
@@ -9049,6 +9057,105 @@ int main(int argc, char* argv[])
                             .arg(fdsAt100)
                             .arg(QString::number(perTab, 'f', 1))
                             .arg(fdsAfter));
+                }
+
+                // ---- Step 4j (RAV-70): memory budget & full-swap guard unload largest frozen tabs, never active/Essentials ----
+                {
+                    QStringList const sites { lifecyclePlainUrl, lifecyclePlainUrlC, lifecyclePlainUrlD, lifecycleSameSiteUrlF, peekPage1Url };
+                    QList<int> hiddenTabs;
+                    for (int i = 0; i < 8; ++i) {
+                        QString const url = sites.at(i % sites.size()) + QStringLiteral("?budget=%1").arg(i);
+                        hiddenTabs.append(tabMgr->createTab(url, true, -1, true));
+                        pumpMs(60);
+                    }
+                    int const essTab = tabMgr->createTab(lifecyclePlainUrl + QStringLiteral("?budget-ess=1"), true, -1, true);
+                    tabMgr->setTabEssential(essTab, true);
+                    pumpUntil([&]() {
+                        for (int tid : hiddenTabs) {
+                            auto* v = tabMgr->webViewForTab(tid);
+                            if (!v || v->webContentPid() <= 1 || v->isLoading())
+                                return false;
+                        }
+                        auto* ev = tabMgr->webViewForTab(essTab);
+                        return ev && ev->webContentPid() > 1 && !ev->isLoading();
+                    }, 20000);
+
+                    tabMgr->activateTab(tabB);
+                    pumpMs(150);
+                    qint64 const fourMinAgo = QDateTime::currentMSecsSinceEpoch() - 4LL * 60LL * 1000LL;
+                    QHash<int, quint64> simSizes;
+                    for (int i = 0; i < hiddenTabs.size(); ++i) {
+                        int const tid = hiddenTabs.at(i);
+                        tabMgr->setTabLastActivatedMsForTesting(tid, fourMinAgo);
+                        simSizes.insert(tid, static_cast<quint64>(i + 1) * 150ULL * 1024ULL * 1024ULL);
+                        lifecycle->freezeTabNow(tid);
+                    }
+                    tabMgr->setTabLastActivatedMsForTesting(essTab, fourMinAgo);
+                    simSizes.insert(essTab, 3000ULL * 1024ULL * 1024ULL); // largest, but Essential (Freeze) -> must stay!
+                    lifecycle->freezeTabNow(essTab);
+                    pumpUntil([&]() {
+                        if (!lifecycle->freezeAvailable())
+                            return true;
+                        for (int tid : hiddenTabs) {
+                            if (tabMgr->tabLifecycleState(tid) != QStringLiteral("frozen"))
+                                return false;
+                        }
+                        return tabMgr->tabLifecycleState(essTab) == QStringLiteral("frozen");
+                    }, 6000);
+
+                    // Simulate full swap (3% free, Ravel holds 2 GiB swap) while RAM is comfortable (40% free).
+                    lifecycle->setTabMemoryProviderForTesting([&](int tid) -> quint64 { return simSizes.value(tid, 0); });
+                    lifecycle->setBrowserFootprintProviderForTesting([]() {
+                        return Ravel::CgroupFreezer::CgroupMemoryFootprint {
+                            .residentBytes = 3ULL * 1024ULL * 1024ULL * 1024ULL,
+                            .swapBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL,
+                            .valid = true,
+                        };
+                    });
+                    lifecycle->psiMonitor().setSampleProviderForTesting([]() {
+                        return Ravel::PressureSample {
+                            .someAvg10 = 1.0,
+                            .fullAvg10 = 0.0,
+                            .memAvailableBytes = 12ULL * 1024ULL * 1024ULL * 1024ULL,
+                            .memTotalBytes = 30ULL * 1024ULL * 1024ULL * 1024ULL,
+                            .swapFreeBytes = 256ULL * 1024ULL * 1024ULL,
+                            .swapTotalBytes = 8ULL * 1024ULL * 1024ULL * 1024ULL,
+                        };
+                    });
+                    lifecycle->resetPsiCooldownForTesting();
+
+                    int const largestTab = hiddenTabs.last();
+                    int const secondLargestTab = hiddenTabs.at(hiddenTabs.size() - 2);
+                    bool const firstStarted = lifecycle->runMemoryPressureCheckNow();
+                    bool const firstUnloaded = firstStarted && pumpUntil([&]() { return tabMgr->isTabUnloaded(largestTab); }, 8000);
+                    // Immediate re-check inside 2.5 s cooldown must not unload a second tab.
+                    bool const cooldownHeld = !lifecycle->runMemoryPressureCheckNow();
+                    lifecycle->resetPsiCooldownForTesting();
+                    bool const secondStarted = lifecycle->runMemoryPressureCheckNow();
+                    bool const secondUnloaded = secondStarted && pumpUntil([&]() { return tabMgr->isTabUnloaded(secondLargestTab); }, 8000);
+
+                    bool const activeUntouched = tabMgr->activeTabId() == tabB && !tabMgr->isTabUnloaded(tabB)
+                        && tabMgr->tabLifecycleState(tabB) == QStringLiteral("active");
+                    bool const essentialUntouched = !tabMgr->isTabUnloaded(essTab);
+
+                    lifecycle->setTabMemoryProviderForTesting({});
+                    lifecycle->setBrowserFootprintProviderForTesting({});
+                    lifecycle->psiMonitor().setSampleProviderForTesting({});
+                    for (int tid : hiddenTabs)
+                        tabMgr->closeTab(tid);
+                    tabMgr->closeTab(essTab);
+                    pumpMs(150);
+
+                    bool const step4jOk = firstUnloaded && cooldownHeld && secondUnloaded && activeUntouched && essentialUntouched;
+                    reportStep(
+                        QStringLiteral("4j.memory-budget-and-swap-guard"),
+                        step4jOk,
+                        QStringLiteral("largestUnloaded=%1 cooldownHeld=%2 secondLargestUnloaded=%3 activeUntouched=%4 essentialUntouched=%5")
+                            .arg(firstUnloaded ? "true" : "false",
+                                cooldownHeld ? "true" : "false",
+                                secondUnloaded ? "true" : "false",
+                                activeUntouched ? "true" : "false",
+                                essentialUntouched ? "true" : "false"));
                 }
 
                 // ---- Step 5: Re-freeze Tab A right before exit + zero QML warnings + ~/.config/ravel untouched ----
