@@ -27,13 +27,26 @@ Popup {
     property real _anchorLocalY: 0
     property Item _overlayParent: null
     property bool _hasAnchor: false
+    // RAV-76 / item 16: anchor point in card-local coordinates (governs transformOrigin) and
+    // shared gliding row highlight state (Motion.menuGlide, 90 ms emilEaseOut).
+    property point anchorOriginLocal: Qt.point(0, 0)
+    property Item _hoveredRowItem: null
+    property Item _submenuOpenRowItem: null
+    property bool _highlightGlideArmed: false
+    property Item _submenuHoveredRowItem: null
+    property bool _submenuHighlightGlideArmed: false
+    readonly property Item _effectiveHighlightRow: _hoveredRowItem
+        ? _hoveredRowItem
+        : (submenuPopup.visible ? _submenuOpenRowItem : null)
     // RAV-48 §2.0: a level picked in a menu shows its check (and chip) at once, then the menu
     // closes after Motion.tileConfirm.
     property string pendingCheckGroup: ""
     property string pendingCheckId: ""
     property string pendingChipId: ""
 
-    readonly property bool hasOpenSubmenu: submenuPopup.visible
+    property bool _openIntent: false
+    readonly property bool isOpen: _openIntent
+    readonly property bool hasOpenSubmenu: submenuPopup._openIntent
     readonly property var submenuPopupItem: submenuPopup
     readonly property bool pointerHovered: cardHover.hovered || submenuHover.hovered
 
@@ -42,7 +55,8 @@ Popup {
 
     popupType: Popup.Item
     modal: false
-    focus: true
+    enabled: _openIntent
+    focus: _openIntent
     padding: 4
     margins: 6
     clip: false
@@ -84,24 +98,31 @@ Popup {
     }
 
     onAboutToShow: {
+        _openIntent = true
         closedByAction = false
         closedByEscape = false
         closedInternally = false
         pendingCheckGroup = ""
         pendingCheckId = ""
         pendingChipId = ""
+        _hoveredRowItem = null
+        _submenuOpenRowItem = null
+        _highlightGlideArmed = false
     }
 
     onAboutToHide: {
+        _openIntent = false
         submenuOpenTimer.stop()
         submenuCloseTimer.stop()
-        if (submenuPopup.visible) {
+        if (submenuPopup.visible || submenuPopup._openIntent) {
+            submenuPopup._openIntent = false
             submenuPopup.closedBySelection = true
             submenuPopup.close()
         }
     }
 
     onClosed: {
+        _openIntent = false
         submenuOpenTimer.stop()
         submenuCloseTimer.stop()
         confirmCloseTimer.stop()
@@ -114,9 +135,38 @@ Popup {
         _overlayParent = null
         _hasAnchor = false
         activeSubmenuId = ""
-        if (submenuPopup.visible) {
+        _hoveredRowItem = null
+        _submenuOpenRowItem = null
+        _highlightGlideArmed = false
+        _submenuHoveredRowItem = null
+        _submenuHighlightGlideArmed = false
+        if (submenuPopup.visible || submenuPopup._openIntent) {
+            submenuPopup._openIntent = false
             submenuPopup.closedBySelection = true
-            submenuPopup.close()
+            submenuPopup.visible = false
+        }
+        syncCardTransitions()
+    }
+
+    function setHoveredRow(rowItem, inSubmenu) {
+        if (inSubmenu) {
+            if (_submenuHoveredRowItem && _submenuHoveredRowItem !== rowItem)
+                _submenuHighlightGlideArmed = true
+            _submenuHoveredRowItem = rowItem
+        } else {
+            if (_effectiveHighlightRow && _effectiveHighlightRow !== rowItem)
+                _highlightGlideArmed = true
+            _hoveredRowItem = rowItem
+        }
+    }
+
+    function clearHoveredRow(rowItem, inSubmenu) {
+        if (inSubmenu) {
+            if (_submenuHoveredRowItem === rowItem)
+                _submenuHoveredRowItem = null
+        } else {
+            if (_hoveredRowItem === rowItem)
+                _hoveredRowItem = null
         }
     }
 
@@ -272,6 +322,22 @@ Popup {
 
         card.width = Math.round(cardW)
         card.height = Math.round(cardH)
+
+        // RAV-76 / item 16: PopoverCard.transformOrigin follows the anchor point (pointer or
+        // button anchor edge) instead of always scaling from the card's own center/top.
+        var relX = Math.max(0, Math.min(cardW, mapped.x - clampedX))
+        var relY = Math.max(0, Math.min(cardH, mapped.y - clampedY))
+        card.anchorOriginLocal = Qt.point(relX, relY)
+        var normX = cardW > 0 ? (relX / cardW) : 0.0
+        var normY = cardH > 0 ? (relY / cardH) : 0.0
+        var col = normX < 0.33 ? 0 : (normX > 0.67 ? 2 : 1)
+        var row = normY < 0.33 ? 0 : (normY > 0.67 ? 2 : 1)
+        var origins = [
+            Item.TopLeft, Item.Top, Item.TopRight,
+            Item.Left, Item.Center, Item.Right,
+            Item.BottomLeft, Item.Bottom, Item.BottomRight
+        ]
+        card.transformOrigin = origins[row * 3 + col]
     }
 
     Connections {
@@ -368,12 +434,18 @@ Popup {
         var rowPos = rowItem.mapToItem(targetParent, 0, 0)
         var rightX = card.x + card.width + 2
         var leftX = card.x - subW - 2
-        var chosenX = (rightX + subW <= targetParent.width - margin) ? rightX : leftX
+        var opensRight = (rightX + subW <= targetParent.width - margin)
+        var chosenX = opensRight ? rightX : leftX
         var maxX = Math.max(margin, targetParent.width - subW - margin)
         var maxY = Math.max(margin, targetParent.height - subH - margin)
 
         var clampedWinX = Math.round(Math.max(margin, Math.min(chosenX, maxX)))
         var clampedWinY = Math.round(Math.max(margin, Math.min(rowPos.y - 4, maxY)))
+        // RAV-76 / item 16: submenus slide in from x +/-4 toward the parent edge.
+        submenuPopup.slideFromX = opensRight ? -4.0 : 4.0
+        submenuPopup.slideOffsetX = Motion.reducedMotion ? 0.0 : submenuPopup.slideFromX
+        submenuPopup.transformOrigin = opensRight ? Item.TopLeft : Item.TopRight
+        card._submenuOpenRowItem = rowItem ? rowItem.parent : null
         submenuPopup.width = Math.round(subW)
         submenuPopup.height = Math.round(subH)
         submenuPopup.x = clampedWinX - card.x
@@ -521,44 +593,98 @@ Popup {
 
     property Transition _cardEnterTransition: Transition {
         ParallelAnimation {
-            OpacityAnimator {
+            NumberAnimation {
+                property: "opacity"
                 from: 0.0
                 to: 1.0
-                duration: Motion.quick
+                duration: 140
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
             }
-            ScaleAnimator {
+            NumberAnimation {
+                property: "scale"
                 from: 0.96
                 to: 1.0
-                duration: Motion.quick
+                duration: 140
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
             }
+        }
+    }
+
+    property Transition _cardReducedEnterTransition: Transition {
+        NumberAnimation {
+            property: "opacity"
+            from: 0.0
+            to: 1.0
+            duration: 120
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeOutCurve
         }
     }
 
     property Transition _cardExitTransition: Transition {
         ParallelAnimation {
-            OpacityAnimator {
+            onStarted: card._openIntent = false
+            NumberAnimation {
+                property: "opacity"
                 from: 1.0
                 to: 0.0
-                duration: Motion.fast
+                duration: 90
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
-            ScaleAnimator {
+            NumberAnimation {
+                property: "scale"
                 from: 1.0
                 to: 0.98
-                duration: Motion.fast
+                duration: 90
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
         }
     }
 
-    enter: Motion.scale > 0 ? _cardEnterTransition : null
-    exit: Motion.scale > 0 ? _cardExitTransition : null
+    property Transition _cardReducedExitTransition: Transition {
+        NumberAnimation {
+            onStarted: card._openIntent = false
+            property: "opacity"
+            from: 1.0
+            to: 0.0
+            duration: 90
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeInCurve
+        }
+    }
+
+    function syncCardTransitions() {
+        if (visible)
+            return
+        if (!Motion.fadesAllowed) {
+            enter = null
+            exit = null
+        } else if (Motion.reducedMotion) {
+            enter = _cardReducedEnterTransition
+            exit = _cardReducedExitTransition
+        } else {
+            enter = _cardEnterTransition
+            exit = _cardExitTransition
+        }
+    }
+
+    Component.onCompleted: syncCardTransitions()
+
+    Connections {
+        target: Motion
+        function onModeChanged() {
+            if (!card.visible) {
+                card.syncCardTransitions()
+            } else if (!card._openIntent) {
+                card.visible = false
+                card.syncCardTransitions()
+            }
+        }
+    }
 
     background: Item {
         RavelToolTipHost {}
@@ -619,6 +745,49 @@ Popup {
             id: cardHover
         }
 
+        // RAV-76 / item 16: single gliding row highlight (90 ms emilEaseOut).
+        Rectangle {
+            id: menuHighlight
+            objectName: "popoverMenuHighlight"
+            z: -1
+            enabled: false
+            x: 0
+            width: menuColumn.width
+            y: card._effectiveHighlightRow ? card._effectiveHighlightRow.y : 0
+            height: card._effectiveHighlightRow ? card._effectiveHighlightRow.height : 28
+            radius: Theme.radiusRow - 2
+            color: Theme.fillButtonHover
+            opacity: card._effectiveHighlightRow ? 1.0 : 0.0
+            visible: opacity > 0.001
+
+            Behavior on y {
+                enabled: !Motion.reducedMotion && card._highlightGlideArmed
+                NumberAnimation {
+                    duration: Motion.menuGlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on height {
+                enabled: !Motion.reducedMotion && card._highlightGlideArmed
+                NumberAnimation {
+                    duration: Motion.menuGlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on opacity {
+                enabled: Motion.fadesAllowed
+                NumberAnimation {
+                    duration: card._effectiveHighlightRow ? Motion.fade(50) : Motion.fade(200)
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+        }
+
         Column {
             id: menuColumn
             width: Math.max(1, menuScroll.width)
@@ -649,6 +818,9 @@ Popup {
 
         property var submenuItems: []
         property bool closedBySelection: false
+        property bool _openIntent: false
+        property real slideFromX: -4.0
+        property real slideOffsetX: 0.0
 
         popupType: Popup.Item
         modal: false
@@ -660,50 +832,113 @@ Popup {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         onAboutToShow: {
-        closedByAction = false
-        closedByEscape = false
-        closedInternally = false
-    }
+            _openIntent = true
+            card._submenuHoveredRowItem = null
+            card._submenuHighlightGlideArmed = false
+            slideOffsetX = Motion.reducedMotion ? 0.0 : slideFromX
+        }
 
-    onClosed: {
+        onAboutToHide: {
+            _openIntent = false
+        }
+
+        onClosed: {
+            _openIntent = false
             var bySelection = closedBySelection
             closedBySelection = false
             card.activeSubmenuId = ""
+            card._submenuOpenRowItem = null
+            card._submenuHoveredRowItem = null
+            card._submenuHighlightGlideArmed = false
+            slideOffsetX = 0.0
+            syncSubmenuTransitions()
             // CloseOnPressOutsideParent fires only when pressing outside both submenu and parent card.
             if (!bySelection && card.visible)
                 card.close()
         }
 
-        enter: Transition {
+        property Transition _subEnterFull: Transition {
             ParallelAnimation {
-                OpacityAnimator {
+                NumberAnimation {
+                    property: "opacity"
                     from: 0.0
                     to: 1.0
-                    duration: Motion.fast
+                    duration: 90
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    easing.bezierCurve: Motion.emilEaseOut
                 }
-                ScaleAnimator {
+                NumberAnimation {
+                    property: "scale"
                     from: 0.96
                     to: 1.0
-                    duration: Motion.fast
+                    duration: 90
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+                NumberAnimation {
+                    target: submenuPopup
+                    property: "slideOffsetX"
+                    from: submenuPopup.slideFromX
+                    to: 0.0
+                    duration: 90
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
                 }
             }
         }
 
-        exit: Transition {
-            OpacityAnimator {
+        property Transition _subEnterReduced: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 0.0
+                to: 1.0
+                duration: 120
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+
+        property Transition _subExit: Transition {
+            NumberAnimation {
+                onStarted: submenuPopup._openIntent = false
+                property: "opacity"
                 from: 1.0
                 to: 0.0
-                duration: Motion.fast
+                duration: 90
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
         }
 
+        function syncSubmenuTransitions() {
+            if (visible)
+                return
+            if (!Motion.fadesAllowed) {
+                enter = null
+                exit = null
+            } else if (Motion.reducedMotion) {
+                enter = _subEnterReduced
+                exit = _subExit
+            } else {
+                enter = _subEnterFull
+                exit = _subExit
+            }
+        }
+
+        Component.onCompleted: syncSubmenuTransitions()
+
+        Connections {
+            target: Motion
+            function onModeChanged() {
+                if (!submenuPopup.visible)
+                    submenuPopup.syncSubmenuTransitions()
+                else if (!Motion.fadesAllowed)
+                    submenuPopup.visible = false
+            }
+        }
+
         background: Item {
+            transform: Translate { x: submenuPopup.slideOffsetX }
             SoftShadow {
                 objectName: "submenuSoftShadow"
                 anchors.fill: parent
@@ -733,6 +968,7 @@ Popup {
         contentItem: Item {
             implicitWidth: submenuColumn.implicitWidth
             implicitHeight: submenuColumn.implicitHeight
+            transform: Translate { x: submenuPopup.slideOffsetX }
 
             HoverHandler {
                 id: submenuHover
@@ -741,6 +977,48 @@ Popup {
                         submenuCloseTimer.stop()
                     else
                         card.scheduleCloseSubmenu()
+                }
+            }
+
+            Rectangle {
+                id: submenuHighlight
+                objectName: "popoverSubmenuHighlight"
+                z: -1
+                enabled: false
+                x: 0
+                width: submenuColumn.width
+                y: card._submenuHoveredRowItem ? card._submenuHoveredRowItem.y : 0
+                height: card._submenuHoveredRowItem ? card._submenuHoveredRowItem.height : 28
+                radius: Theme.radiusRow - 2
+                color: Theme.fillButtonHover
+                opacity: card._submenuHoveredRowItem ? 1.0 : 0.0
+                visible: opacity > 0.001
+
+                Behavior on y {
+                    enabled: !Motion.reducedMotion && card._submenuHighlightGlideArmed
+                    NumberAnimation {
+                        duration: Motion.menuGlide
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on height {
+                    enabled: !Motion.reducedMotion && card._submenuHighlightGlideArmed
+                    NumberAnimation {
+                        duration: Motion.menuGlide
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on opacity {
+                    enabled: Motion.fadesAllowed
+                    NumberAnimation {
+                        duration: card._submenuHoveredRowItem ? Motion.fade(50) : Motion.fade(200)
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
                 }
             }
 

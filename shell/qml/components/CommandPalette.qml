@@ -4,10 +4,11 @@ import QtQuick.Layouts
 import Ravel.Shell
 import "StartSuggestions.js" as StartSuggestions
 
-// Built-in Arc-style frosted Command Palette (Ctrl+K, RAV-8) and Address search box (RAV-67).
-// Backed by PaletteProvider's live sub-ms fuzzy search (and HistoryStore in address mode).
-// Automatically disables itself in command mode when an external OS launcher is active
-// and `palette.disable_builtin_when_external = true`.
+// Built-in Arc-style frosted Command Palette (Ctrl+K, RAV-8), Address search box (RAV-67),
+// and RAV-76 / RAV-53 item 7 motion: 140 ms ease-in card (opacity + scale 0.98->1 from Top +
+// y -4->0), 6-row open cascade (12 ms apart), RAV-51 typing search diff (kept rows still, new
+// rows fade 90 ms, displaced 140 ms), single gliding selection highlight (120 ms snappyCurve),
+// and Tab-to-scope card dip (0.97 and back over 120 ms) with sliding scope chip (6 px, 140 ms).
 Popup {
     id: palettePopup
 
@@ -19,35 +20,186 @@ Popup {
     property string mode: "command" // "command" | "address"
     property bool cancelDraftOnClose: false
     property string query: ""
+    property string activeScope: "all" // "all" | "tab" | "space" | "action" | "history" | "archive"
     property int selectedIndex: 0
     property var results: []
     property bool activeOpen: false
 
+    // Internal motion & diff state
+    property bool _openingCascade: false
+    property int _openEpoch: 0
+    property bool _highlightGlideArmed: false
+    property var _resultMap: ({})
+    property int _resultMapRev: 0
+
     readonly property bool isOpen: activeOpen
+    readonly property var _scopeOrder: ["all", "tab", "space", "action", "history", "archive"]
+    readonly property var _scopeLabels: ({
+        all: "",
+        tab: qsTr("Tabs"),
+        space: qsTr("Spaces"),
+        action: qsTr("Actions"),
+        history: qsTr("History"),
+        archive: qsTr("Archive")
+    })
+    readonly property string activeScopeLabel: _scopeLabels[activeScope] || ""
 
     signal executed(string itemId, var result)
     signal addressCommitted(string rawUrl)
 
-    function refreshResults() {
+    function _keyForItem(item, fallbackIdx) {
+        if (!item)
+            return "empty:" + fallbackIdx
+        if (item.id && String(item.id).length > 0)
+            return String(item.id)
+        return String(item.kind || "item") + ":" + String(item.title || "") + ":" + String(item.subtitle || "")
+    }
+
+    function _syncResultsModel(list, resetAll) {
+        var nextMap = {}
+        var nextKeys = []
+        var seen = {}
+        for (var i = 0; i < list.length; ++i) {
+            var baseKey = _keyForItem(list[i], i)
+            var key = baseKey
+            if (seen[key] !== undefined) {
+                seen[key] += 1
+                key = baseKey + "#" + seen[key]
+            } else {
+                seen[key] = 0
+            }
+            nextKeys.push(key)
+            nextMap[key] = list[i]
+        }
+        palettePopup._resultMap = nextMap
+        palettePopup._resultMapRev += 1
+
+        if (resetAll) {
+            resultsModel.clear()
+            for (var r = 0; r < nextKeys.length; ++r)
+                resultsModel.append({ itemKey: nextKeys[r] })
+            return
+        }
+
+        // Minimal diff (RAV-51 search rules): remove gone rows, move/insert to match nextKeys.
+        var keepSet = {}
+        for (var k = 0; k < nextKeys.length; ++k)
+            keepSet[nextKeys[k]] = true
+
+        for (var rm = resultsModel.count - 1; rm >= 0; --rm) {
+            if (!keepSet[resultsModel.get(rm).itemKey])
+                resultsModel.remove(rm, 1)
+        }
+
+        for (var target = 0; target < nextKeys.length; ++target) {
+            var wantKey = nextKeys[target]
+            if (target < resultsModel.count && resultsModel.get(target).itemKey === wantKey)
+                continue
+            var foundAt = -1
+            for (var scan = target + 1; scan < resultsModel.count; ++scan) {
+                if (resultsModel.get(scan).itemKey === wantKey) {
+                    foundAt = scan
+                    break
+                }
+            }
+            if (foundAt >= 0)
+                resultsModel.move(foundAt, target, 1)
+            else
+                resultsModel.insert(target, { itemKey: wantKey })
+        }
+    }
+
+    function refreshResults(resetAll) {
+        var list
         if (palettePopup.mode === "address") {
-            palettePopup.results = StartSuggestions.buildSuggestions(
+            list = StartSuggestions.buildSuggestions(
                 palettePopup.query,
                 palettePopup.tabManager,
                 palettePopup.provider,
                 palettePopup.historyStore,
                 palettePopup.config,
                 { includeDirect: true, includeActions: false, maxItems: 7 }
-            )
+            ) || []
         } else {
             var p = palettePopup.provider
-            var list = (p && p.search) ? p.search(palettePopup.query, "all", 40) : []
-            palettePopup.results = list || []
+            list = ((p && p.search) ? p.search(palettePopup.query, palettePopup.activeScope, 40) : []) || []
         }
+        palettePopup.results = list
+        _syncResultsModel(list, Boolean(resetAll))
         if (palettePopup.results.length === 0) {
             palettePopup.selectedIndex = -1
         } else if (palettePopup.selectedIndex < 0 || palettePopup.selectedIndex >= palettePopup.results.length) {
             palettePopup.selectedIndex = 0
         }
+    }
+
+    function _scopeFromKeyword(raw) {
+        var s = String(raw || "").trim().toLowerCase()
+        if (s === "tab" || s === "tabs")
+            return "tab"
+        if (s === "space" || s === "spaces")
+            return "space"
+        if (s === "action" || s === "actions")
+            return "action"
+        if (s === "history")
+            return "history"
+        if (s === "archive" || s === "archived")
+            return "archive"
+        return ""
+    }
+
+    function enterScope(scopeKey) {
+        if (palettePopup.mode !== "command")
+            return
+        var next = _scopeLabels[scopeKey] !== undefined ? scopeKey : "all"
+        if (next === palettePopup.activeScope)
+            return
+        palettePopup._openingCascade = false
+        palettePopup.activeScope = next
+        palettePopup.selectedIndex = 0
+        refreshResults(false)
+        resultsList.positionViewAtBeginning()
+        if (next !== "all") {
+            paletteCard.triggerScopeDip()
+            scopeChip.playEnter()
+        }
+    }
+
+    function cycleScope(backwards) {
+        if (palettePopup.mode !== "command")
+            return
+        // If the user typed a scope keyword (e.g. "tabs") and hit Tab, jump straight into it.
+        if (!backwards) {
+            var kw = _scopeFromKeyword(palettePopup.query)
+            if (kw.length > 0 && kw !== palettePopup.activeScope) {
+                palettePopup._openingCascade = false
+                palettePopup.query = ""
+                if (searchInput.text !== "")
+                    searchInput.text = ""
+                enterScope(kw)
+                return
+            }
+        }
+        var idx = _scopeOrder.indexOf(palettePopup.activeScope)
+        if (idx < 0)
+            idx = 0
+        var nextIdx = backwards
+            ? ((idx - 1 + _scopeOrder.length) % _scopeOrder.length)
+            : ((idx + 1) % _scopeOrder.length)
+        enterScope(_scopeOrder[nextIdx])
+    }
+
+    function clearScope() {
+        enterScope("all")
+    }
+
+    function _prepareOpenVisualState() {
+        palettePopup._highlightGlideArmed = false
+        palettePopup._openingCascade = true
+        paletteCard.scopeDipScaleVal = 1.0
+        paletteCard.openOpacity = Motion.fadesAllowed ? 0.0 : 1.0
+        paletteCard.openScale = Motion.reducedMotion ? 1.0 : 0.98
+        paletteCard.openY = Motion.reducedMotion ? 0.0 : -4.0
     }
 
     function openPalette() {
@@ -56,14 +208,18 @@ Popup {
             return
         palettePopup.mode = "command"
         palettePopup.cancelDraftOnClose = false
+        palettePopup.activeScope = "all"
         palettePopup.query = ""
         searchInput.text = ""
         palettePopup.selectedIndex = 0
-        refreshResults()
+        _prepareOpenVisualState()
+        refreshResults(false)
+        palettePopup._openEpoch += 1
         palettePopup.activeOpen = true
         palettePopup.open()
         Qt.callLater(function() {
             if (palettePopup.activeOpen) {
+                palettePopup._highlightGlideArmed = true
                 searchInput.forceActiveFocus()
                 searchInput.selectAll()
             }
@@ -75,14 +231,18 @@ Popup {
             palettePopup.tabManager = tabMgr
         palettePopup.mode = "address"
         palettePopup.cancelDraftOnClose = true
+        palettePopup.activeScope = "all"
         palettePopup.query = ""
         searchInput.text = ""
         palettePopup.selectedIndex = 0
-        refreshResults()
+        _prepareOpenVisualState()
+        refreshResults(false)
+        palettePopup._openEpoch += 1
         palettePopup.activeOpen = true
         palettePopup.open()
         Qt.callLater(function() {
             if (palettePopup.activeOpen) {
+                palettePopup._highlightGlideArmed = true
                 searchInput.forceActiveFocus()
                 searchInput.selectAll()
             }
@@ -93,6 +253,7 @@ Popup {
         var shouldCancelDraft = palettePopup.cancelDraftOnClose
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
+        palettePopup._openingCascade = false
         if (palettePopup.visible)
             palettePopup.close()
         if (shouldCancelDraft && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
@@ -111,9 +272,10 @@ Popup {
         if (searchInput.text !== next)
             searchInput.text = next
         if (palettePopup.query !== next) {
+            palettePopup._openingCascade = false
             palettePopup.query = next
             palettePopup.selectedIndex = 0
-            refreshResults()
+            refreshResults(false)
         }
     }
 
@@ -121,6 +283,7 @@ Popup {
         var count = palettePopup.results ? palettePopup.results.length : 0
         if (count <= 0)
             return
+        palettePopup._highlightGlideArmed = true
         var next = palettePopup.selectedIndex + delta
         if (next < 0)
             next = count - 1
@@ -200,6 +363,8 @@ Popup {
         var shouldCancel = palettePopup.cancelDraftOnClose
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
+        palettePopup._openingCascade = false
+        palettePopup.activeScope = "all"
         if (shouldCancel && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
             palettePopup.tabManager.cancelDraft()
     }
@@ -216,30 +381,150 @@ Popup {
         }
     }
 
-    enter: Transition {
-        NumberAnimation {
-            property: "opacity"
-            from: 0.0
-            to: 1.0
-            duration: Motion.quick
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeOutCurve
+    // RAV-76 / item 7 transitions:
+    //  Full:    open 140 ms emil (opacity 0->1, scale 0.98->1 from Top, y -4->0); close 90 ms easeIn (opacity 1->0, scale 1->0.98)
+    //  Reduced: fade only (120 ms in, 90 ms out); no scale, no y shift
+    //  Off:     instant (null transitions)
+    property Transition _fullEnterTransition: Transition {
+        ParallelAnimation {
+            NumberAnimation {
+                target: paletteCard
+                property: "openOpacity"
+                from: 0.0
+                to: 1.0
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+            NumberAnimation {
+                target: paletteCard
+                property: "openScale"
+                from: 0.98
+                to: 1.0
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+            NumberAnimation {
+                target: paletteCard
+                property: "openY"
+                from: -4.0
+                to: 0.0
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
         }
     }
 
-    exit: Transition {
+    property Transition _reducedEnterTransition: Transition {
         NumberAnimation {
-            property: "opacity"
+            target: paletteCard
+            property: "openOpacity"
+            from: 0.0
+            to: 1.0
+            duration: Motion.fade(Motion.reducedFade)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.emilEaseOut
+        }
+    }
+
+    property Transition _fullExitTransition: Transition {
+        ParallelAnimation {
+            NumberAnimation {
+                target: paletteCard
+                property: "openOpacity"
+                from: 1.0
+                to: 0.0
+                duration: Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeInCurve
+            }
+            NumberAnimation {
+                target: paletteCard
+                property: "openScale"
+                from: 1.0
+                to: 0.98
+                duration: Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeInCurve
+            }
+        }
+    }
+
+    property Transition _reducedExitTransition: Transition {
+        NumberAnimation {
+            target: paletteCard
+            property: "openOpacity"
             from: 1.0
             to: 0.0
-            duration: Motion.fast
+            duration: Motion.fade(90)
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.easeInCurve
         }
     }
 
-    background: Item {
-        id: bgRoot
+    enter: !Motion.fadesAllowed ? null : (Motion.reducedMotion ? _reducedEnterTransition : _fullEnterTransition)
+    exit: !Motion.fadesAllowed ? null : (Motion.reducedMotion ? _reducedExitTransition : _fullExitTransition)
+
+    // Transparent Popup background: paletteCard owns the shadow, backdrop and chrome so the entire
+    // card scales, rises and dips as one rigid unit from transformOrigin: Item.Top.
+    background: Item {}
+
+    ListModel {
+        id: resultsModel
+    }
+
+    contentItem: Item {
+        id: paletteCard
+        objectName: "commandPaletteCard"
+        width: palettePopup.width
+        implicitHeight: contentCol.implicitHeight
+        height: contentCol.implicitHeight
+
+        property real openOpacity: 1.0
+        property real openScale: 1.0
+        property real openY: 0.0
+        property real scopeDipScaleVal: 1.0
+
+        transformOrigin: Item.Top
+        opacity: openOpacity
+        scale: openScale * scopeDipScaleVal
+        y: openY
+
+        function triggerScopeDip() {
+            scopeDipAnim.stop()
+            if (Motion.reducedMotion || Motion.scopeDip <= 0) {
+                scopeDipScaleVal = 1.0
+                return
+            }
+            scopeDipAnim.restart()
+        }
+
+        // RAV-76 / item 7: Tab into a scope dips the card to 0.97 and back over 120 ms
+        // (40 % down = 48 ms, 60 % up = 72 ms, emilEaseOut).
+        SequentialAnimation {
+            id: scopeDipAnim
+            objectName: "commandPaletteScopeDipAnim"
+            NumberAnimation {
+                target: paletteCard
+                property: "scopeDipScaleVal"
+                from: 1.0
+                to: Motion.scopeDipScale
+                duration: Math.max(1, Math.round(Motion.scopeDip * 0.4))
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+            NumberAnimation {
+                target: paletteCard
+                property: "scopeDipScaleVal"
+                from: Motion.scopeDipScale
+                to: 1.0
+                duration: Math.max(1, Motion.scopeDip - Math.round(Motion.scopeDip * 0.4))
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
 
         SoftShadow {
             objectName: "commandPaletteSoftShadow"
@@ -248,7 +533,7 @@ Popup {
             blurSigma: 18.0
             spread: 40.0
             offsetY: 12.0
-            active: palettePopup.visible && palettePopup.opacity > 0.01
+            active: palettePopup.visible && paletteCard.opacity > 0.01
         }
 
         FrostedBackdrop {
@@ -257,9 +542,9 @@ Popup {
             sourceItem: palettePopup.backdropSourceItem
                 ? palettePopup.backdropSourceItem
                 : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
-            active: palettePopup.visible && palettePopup.opacity > 0.01
+            active: palettePopup.visible && paletteCard.opacity > 0.01
             sourceOffsetX: palettePopup.x
-            sourceOffsetY: palettePopup.y
+            sourceOffsetY: palettePopup.y + paletteCard.y
             radius: Theme.radiusControl + 2
             borderWidth: Theme.borderWidth
         }
@@ -271,174 +556,403 @@ Popup {
             border.width: Theme.borderWidth
             border.color: Theme.popoverStroke
         }
-    }
 
-    contentItem: Column {
-        id: contentCol
-        width: palettePopup.width
-        spacing: 0
+        Column {
+            id: contentCol
+            width: paletteCard.width
+            spacing: 0
 
-        // ---- Top Search Bar ----
-        Item {
-            width: parent.width
-            height: 48
+            // ---- Top Search Bar ----
+            Item {
+                width: parent.width
+                height: 48
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 12
-                spacing: 10
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 12
+                    spacing: 10
 
-                WonderIcon {
-                    name: "search"
-                    opticalSize: 20
-                    color: Theme.textSecondary
-                    Layout.alignment: Qt.AlignVCenter
-                }
-
-                Item {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        visible: searchInput.text.length === 0
-                        text: palettePopup.mode === "address"
-                            ? qsTr("Type a URL or search\u2026")
-                            : qsTr("Search tabs, Spaces, or actions\u2026")
-                        color: Theme.textTertiary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody + 1
-                        font.weight: Theme.fontWeightRegular
-                        font.hintingPreference: Font.PreferNoHinting
-                        elide: Text.ElideRight
+                    WonderIcon {
+                        name: "search"
+                        opticalSize: 20
+                        color: Theme.textSecondary
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
-                    TextInput {
-                        id: searchInput
-                        objectName: "commandPaletteInput"
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        color: Theme.textPrimary
-                        selectionColor: Theme.workspaceAccent
-                        selectedTextColor: Theme.accentText
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody + 1
-                        font.weight: Theme.fontWeightRegular
-                        font.hintingPreference: Font.PreferNoHinting
-                        clip: true
-                        focus: true
+                    // Active scope chip (Tab cycles scopes in command mode; RAV-76 / item 7).
+                    Rectangle {
+                        id: scopeChip
+                        objectName: "commandPaletteScopeChip"
+                        visible: palettePopup.mode === "command" && palettePopup.activeScope !== "all"
+                        Layout.alignment: Qt.AlignVCenter
+                        implicitWidth: scopeChipLabel.implicitWidth + 16
+                        width: implicitWidth
+                        height: 24
+                        radius: 6
+                        color: Theme.withA(Theme.workspaceAccent, 0.18)
+                        border.width: 1
+                        border.color: Theme.withA(Theme.workspaceAccent, 0.45)
 
-                        onTextChanged: {
-                            if (palettePopup.query !== text) {
-                                palettePopup.query = text
-                                palettePopup.selectedIndex = 0
-                                palettePopup.refreshResults()
+                        property real chipShiftX: 0.0
+                        property real chipOpacity: 1.0
+                        opacity: chipOpacity
+                        transform: Translate { x: scopeChip.chipShiftX }
+
+                        function playEnter() {
+                            scopeChipEnterAnim.stop()
+                            if (!Motion.fadesAllowed) {
+                                chipOpacity = 1.0
+                                chipShiftX = 0.0
+                                return
+                            }
+                            if (Motion.reducedMotion) {
+                                chipShiftX = 0.0
+                                chipOpacity = 0.0
+                                scopeChipReducedFadeAnim.duration = Motion.fade(Motion.reducedFade)
+                                scopeChipReducedFadeAnim.restart()
+                                return
+                            }
+                            chipOpacity = 0.0
+                            chipShiftX = -6.0
+                            scopeChipEnterAnim.restart()
+                        }
+
+                        ParallelAnimation {
+                            id: scopeChipEnterAnim
+                            NumberAnimation {
+                                target: scopeChip
+                                property: "chipOpacity"
+                                from: 0.0
+                                to: 1.0
+                                duration: Motion.quick
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.emilEaseOut
+                            }
+                            NumberAnimation {
+                                target: scopeChip
+                                property: "chipShiftX"
+                                from: -6.0
+                                to: 0.0
+                                duration: Motion.quick
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.emilEaseOut
                             }
                         }
 
-                        Keys.onDownPressed: function(event) {
-                            palettePopup.moveSelection(1)
-                            event.accepted = true
+                        NumberAnimation {
+                            id: scopeChipReducedFadeAnim
+                            target: scopeChip
+                            property: "chipOpacity"
+                            from: 0.0
+                            to: 1.0
+                            duration: Motion.fade(Motion.reducedFade)
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
                         }
-                        Keys.onUpPressed: function(event) {
-                            palettePopup.moveSelection(-1)
-                            event.accepted = true
+
+                        Text {
+                            id: scopeChipLabel
+                            anchors.centerIn: parent
+                            text: palettePopup.activeScopeLabel
+                            textFormat: Text.PlainText
+                            color: Theme.workspaceAccent
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
                         }
-                        Keys.onReturnPressed: function(event) {
-                            palettePopup.executeSelected()
-                            event.accepted = true
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: palettePopup.clearScope()
                         }
-                        Keys.onEnterPressed: function(event) {
-                            palettePopup.executeSelected()
-                            event.accepted = true
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            visible: searchInput.text.length === 0
+                            text: palettePopup.mode === "address"
+                                ? qsTr("Type a URL or search\u2026")
+                                : (palettePopup.activeScope !== "all"
+                                    ? qsTr("Search %1\u2026").arg(palettePopup.activeScopeLabel.toLowerCase())
+                                    : qsTr("Search tabs, Spaces, or actions\u2026"))
+                            color: Theme.textTertiary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody + 1
+                            font.weight: Theme.fontWeightRegular
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
                         }
-                        Keys.onEscapePressed: function(event) {
-                            palettePopup.closePalette()
-                            event.accepted = true
-                        }
-                        Keys.onPressed: function(event) {
-                            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_N) {
+
+                        TextInput {
+                            id: searchInput
+                            objectName: "commandPaletteInput"
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            color: Theme.textPrimary
+                            selectionColor: Theme.workspaceAccent
+                            selectedTextColor: Theme.accentText
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody + 1
+                            font.weight: Theme.fontWeightRegular
+                            font.hintingPreference: Font.PreferNoHinting
+                            clip: true
+                            focus: true
+
+                            onTextChanged: {
+                                if (palettePopup.query !== text) {
+                                    palettePopup._openingCascade = false
+                                    palettePopup.query = text
+                                    palettePopup.selectedIndex = 0
+                                    palettePopup.refreshResults(false)
+                                }
+                            }
+
+                            Keys.onTabPressed: function(event) {
+                                if (palettePopup.mode === "command") {
+                                    palettePopup.cycleScope(false)
+                                    event.accepted = true
+                                }
+                            }
+                            Keys.onBacktabPressed: function(event) {
+                                if (palettePopup.mode === "command") {
+                                    palettePopup.cycleScope(true)
+                                    event.accepted = true
+                                }
+                            }
+                            Keys.onDownPressed: function(event) {
                                 palettePopup.moveSelection(1)
                                 event.accepted = true
-                            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_P) {
+                            }
+                            Keys.onUpPressed: function(event) {
                                 palettePopup.moveSelection(-1)
                                 event.accepted = true
                             }
+                            Keys.onReturnPressed: function(event) {
+                                palettePopup.executeSelected()
+                                event.accepted = true
+                            }
+                            Keys.onEnterPressed: function(event) {
+                                palettePopup.executeSelected()
+                                event.accepted = true
+                            }
+                            Keys.onEscapePressed: function(event) {
+                                palettePopup.closePalette()
+                                event.accepted = true
+                            }
+                            Keys.onPressed: function(event) {
+                                if (event.key === Qt.Key_Backspace && searchInput.text.length === 0 && palettePopup.activeScope !== "all") {
+                                    palettePopup.clearScope()
+                                    event.accepted = true
+                                } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_N) {
+                                    palettePopup.moveSelection(1)
+                                    event.accepted = true
+                                } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_P) {
+                                    palettePopup.moveSelection(-1)
+                                    event.accepted = true
+                                }
+                            }
+                        }
+                    }
+
+                    // Esc keycap hint
+                    Rectangle {
+                        implicitWidth: escText.implicitWidth + 12
+                        width: implicitWidth
+                        height: 22
+                        radius: 5
+                        color: Theme.fillMuted
+                        border.width: 1
+                        border.color: Theme.stroke
+                        Layout.alignment: Qt.AlignVCenter
+
+                        Text {
+                            id: escText
+                            anchors.centerIn: parent
+                            text: qsTr("Esc")
+                            color: Theme.textTertiary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall - 1
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
                         }
                     }
                 }
+            }
 
-                // Esc keycap hint
-                Rectangle {
-                    implicitWidth: escText.implicitWidth + 12
-                    width: implicitWidth
-                    height: 22
-                    radius: 5
-                    color: Theme.fillMuted
-                    border.width: 1
-                    border.color: Theme.stroke
-                    Layout.alignment: Qt.AlignVCenter
+            // Hairline divider
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.stroke
+            }
 
-                    Text {
-                        id: escText
-                        anchors.centerIn: parent
-                        text: qsTr("Esc")
-                        color: Theme.textTertiary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall - 1
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
+            // ---- Results List (max 8 visible rows) ----
+            Item {
+                width: parent.width
+                height: palettePopup.results.length > 0
+                    ? (Math.min(palettePopup.results.length, 8) * 44 + 12)
+                    : 56
+
+                Text {
+                    visible: palettePopup.results.length === 0
+                    anchors.centerIn: parent
+                    text: palettePopup.mode === "address"
+                        ? qsTr("Type an address or search term.")
+                        : qsTr("No matching tabs, Spaces, or actions.")
+                    color: Theme.textTertiary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    font.hintingPreference: Font.PreferNoHinting
                 }
-            }
-        }
 
-        // Hairline divider
-        Rectangle {
-            width: parent.width
-            height: 1
-            color: Theme.stroke
-        }
+                ListView {
+                    id: resultsList
+                    objectName: "commandPaletteList"
+                    visible: palettePopup.results.length > 0
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+                    spacing: 0
+                    cacheBuffer: 0
+                    boundsBehavior: Flickable.StopAtBounds
+                    highlightFollowsCurrentItem: false
+                    model: resultsModel
 
-        // ---- Results List (max 8 visible rows) ----
-        Item {
-            width: parent.width
-            height: palettePopup.results.length > 0
-                ? (Math.min(palettePopup.results.length, 8) * 44 + 12)
-                : 56
+                    // RAV-76 / item 7: single gliding selection highlight (120 ms snappyCurve).
+                    Rectangle {
+                        id: selectionHighlight
+                        objectName: "commandPaletteHighlight"
+                        parent: resultsList.contentItem
+                        z: -1
+                        visible: palettePopup.selectedIndex >= 0 && palettePopup.results.length > 0
+                        x: 0
+                        width: resultsList.width
+                        height: 42
+                        y: Math.max(0, palettePopup.selectedIndex) * 44 + 1
+                        radius: 7
+                        color: Theme.fillStrong
+                        border.width: 1
+                        border.color: Theme.stroke
 
-            Text {
-                visible: palettePopup.results.length === 0
-                anchors.centerIn: parent
-                text: palettePopup.mode === "address"
-                    ? qsTr("Type an address or search term.")
-                    : qsTr("No matching tabs, Spaces, or actions.")
-                color: Theme.textTertiary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                font.hintingPreference: Font.PreferNoHinting
-            }
+                        Behavior on y {
+                            enabled: !Motion.reducedMotion && palettePopup.activeOpen && palettePopup._highlightGlideArmed
+                            NumberAnimation {
+                                duration: Motion.selectionGlide
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.snappyCurve
+                            }
+                        }
+                    }
 
-            ListView {
-                id: resultsList
-                objectName: "commandPaletteList"
-                visible: palettePopup.results.length > 0
-                anchors.fill: parent
-                anchors.margins: 6
-                clip: true
-                spacing: 0
-                boundsBehavior: Flickable.StopAtBounds
-                model: palettePopup.results
+                    // RAV-51 search rules while typing: newly added rows fade 90 ms; kept rows stay
+                    // still; displaced rows glide 140 ms.
+                    add: Transition {
+                        enabled: !palettePopup._openingCascade && Motion.fadesAllowed
+                        NumberAnimation {
+                            property: "rowFade"
+                            from: 0.0
+                            to: 1.0
+                            duration: Motion.fade(90)
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                    }
 
-                delegate: PaletteResultRow {
-                    width: resultsList.width
-                    isSelected: index === palettePopup.selectedIndex
-                    onHovered: function(rowIdx) { palettePopup.selectedIndex = rowIdx }
-                    onTriggered: function(rowIdx) { palettePopup.executeIndex(rowIdx) }
+                    displaced: Transition {
+                        enabled: !palettePopup._openingCascade && !Motion.reducedMotion
+                        NumberAnimation {
+                            properties: "y"
+                            duration: Motion.quick
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                    }
+
+                    move: Transition {
+                        enabled: !palettePopup._openingCascade && !Motion.reducedMotion
+                        NumberAnimation {
+                            properties: "y"
+                            duration: Motion.quick
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                    }
+
+                    delegate: PaletteResultRow {
+                        id: palRow
+                        required property string itemKey
+                        objectName: "commandPaletteRow_" + index
+                        width: resultsList.width
+                        modelData: palettePopup._resultMapRev >= 0
+                            ? (palettePopup._resultMap[itemKey] || ({}))
+                            : ({})
+                        isSelected: index === palettePopup.selectedIndex
+                        externalHighlight: true
+                        onHovered: function(rowIdx) {
+                            palettePopup._highlightGlideArmed = true
+                            palettePopup.selectedIndex = rowIdx
+                        }
+                        onTriggered: function(rowIdx) { palettePopup.executeIndex(rowIdx) }
+
+                        // RAV-76 / item 7: On open only, first 6 rows fade in and rise 4 px, 12 ms apart.
+                        function triggerOpenCascade() {
+                            openCascadeAnim.stop()
+                            if (palettePopup._openingCascade && index < 6 && Motion.fadesAllowed) {
+                                palRow.rowFade = 0.0
+                                palRow.rowShiftY = Motion.reducedMotion ? 0.0 : 4.0
+                                openCascadeAnim.start()
+                            } else {
+                                palRow.rowFade = 1.0
+                                palRow.rowShiftY = 0.0
+                            }
+                        }
+
+                        Component.onCompleted: triggerOpenCascade()
+
+                        Connections {
+                            target: palettePopup
+                            function on_OpenEpochChanged() {
+                                palRow.triggerOpenCascade()
+                            }
+                        }
+
+                        SequentialAnimation {
+                            id: openCascadeAnim
+                            PauseAnimation {
+                                duration: Motion.reducedMotion ? 0 : (40 + Math.min(palRow.index, 5) * 12)
+                            }
+                            ParallelAnimation {
+                                NumberAnimation {
+                                    target: palRow
+                                    property: "rowFade"
+                                    from: 0.0
+                                    to: 1.0
+                                    duration: Motion.reducedMotion ? Motion.fade(Motion.reducedFade) : Motion.quick
+                                    easing.type: Easing.BezierSpline
+                                    easing.bezierCurve: Motion.emilEaseOut
+                                }
+                                NumberAnimation {
+                                    target: palRow
+                                    property: "rowShiftY"
+                                    from: Motion.reducedMotion ? 0.0 : 4.0
+                                    to: 0.0
+                                    duration: Motion.reducedMotion ? 0 : Motion.quick
+                                    easing.type: Easing.BezierSpline
+                                    easing.bezierCurve: Motion.emilEaseOut
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
