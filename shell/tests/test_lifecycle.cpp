@@ -3621,6 +3621,7 @@ void testRav30MediaWakeFromAnotherSpace()
     // It played, then was paused.
     media.simulateAudioPlayStateForTesting(video, true);
     answer(true, true, 40.0);
+    media.advanceClockForTesting(MediaController::kMinPlayedMs);
     media.simulateAudioPlayStateForTesting(video, false);
     answer(true, false, 42.0);
     expect(media.hasMedia() && media.mediaTabId() == video && !media.isPlaying() && media.resumeState().isEmpty(),
@@ -3869,6 +3870,7 @@ void testRav30MediaWakeFromAnotherSpace()
     answerTab = video2;
     media.simulateAudioPlayStateForTesting(video2, true);
     answer(true, true, 10.0);
+    media.advanceClockForTesting(MediaController::kMinPlayedMs);
     media.simulateAudioPlayStateForTesting(video2, false);
     answer(true, false, 12.0);
     expect(tabs.discardTabWithSnapshot(video2, rav30Snapshot(url + QStringLiteral("2"), 12.0)), QStringLiteral("RAV-30 closed: unloaded"));
@@ -3891,6 +3893,7 @@ void testRav30MediaWakeFromAnotherSpace()
     answerTab = priv;
     media.simulateAudioPlayStateForTesting(priv, true);
     answer(true, true, 60.0);
+    media.advanceClockForTesting(MediaController::kMinPlayedMs);
     media.simulateAudioPlayStateForTesting(priv, false);
     answer(true, false, 61.0);
     expect(tabs.discardTabWithSnapshot(priv, rav30Snapshot(privUrl, 61.0)), QStringLiteral("RAV-30 sandboxed: unloaded"));

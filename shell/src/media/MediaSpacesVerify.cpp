@@ -1,6 +1,7 @@
 #include "media/MediaSpacesVerify.h"
 
 #include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
@@ -9,9 +10,11 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMouseEvent>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSet>
 #include <QThread>
 #include <QUrl>
 
@@ -223,11 +226,34 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
     int const personalTab = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Slow Tides")), false);
     int const privateTab = tabs->createTabInWorkspace(sandboxed, dataUrl(QStringLiteral("Private video")), false);
     tabs->setTabEssential(essentialTab, true);
-    for (int id : { testTab, workTab, personalTab, privateTab, essentialTab })
+    QSet<int> const mediaTabs { testTab, workTab, personalTab, privateTab, essentialTab };
+    QSet<int> initialLoaded;
+    QList<QMetaObject::Connection> loadConns;
+    auto trackView = [&](int tabId, RavelWebViewItem* view) {
+        if (!view || !mediaTabs.contains(tabId) || initialLoaded.contains(tabId))
+            return;
+        if (!view->isLoading() && !view->title().isEmpty()) {
+            initialLoaded.insert(tabId);
+            return;
+        }
+        loadConns.append(QObject::connect(view, &RavelWebViewItem::loadFinished, tabs, [&, tabId](QString const&) {
+            initialLoaded.insert(tabId);
+        }));
+    };
+    loadConns.append(QObject::connect(tabs, &TabManager::tabWebViewAttached, tabs, [&](int tabId, RavelWebViewItem* view) {
+        trackView(tabId, view);
+    }));
+    for (int id : mediaTabs) {
         tabs->setTabLoaded(id, true);
+        if (auto const* t = tabs->tabById(id); t && t->webView)
+            trackView(id, t->webView);
+    }
     tabs->switchWorkspace(personal);
     tabs->activateTab(personalHome);
-    pumpMs(300);
+    pumpUntil([&]() { return initialLoaded.size() == mediaTabs.size(); }, 8000);
+    for (auto const& conn : loadConns)
+        QObject::disconnect(conn);
+    pumpMs(150);
 
     auto play = [&](int tabId, QString const& title, QString const& artist, double pos, double dur) {
         media->setMediaStateForTesting(tabId, {
@@ -237,6 +263,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("positionSec"), pos },
             { QStringLiteral("durationSec"), dur },
+            { QStringLiteral("playedMs"), MediaController::kMinPlayedMs },
         });
     };
     auto pausedInPage = [&](int tabId, QString const& title, QString const& artist, double pos, double dur) {
@@ -248,6 +275,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("positionSec"), pos },
             { QStringLiteral("durationSec"), dur },
+            { QStringLiteral("playedMs"), MediaController::kMinPlayedMs },
         });
     };
     QString const testTitle = QStringLiteral("Ladybird engine deep dive: how LibWeb paints");
@@ -643,6 +671,178 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
 
     config->setThemeMode(QStringLiteral("dark"));
     config->flushPendingWrites();
+    pumpUntil([&]() { return flag(theme, "dark"); }, 1500);
+    pumpMs(250);
+
+    // ---- 11. RAV-62: Played-only gating + PiP funnel card, controls & return-to-tab ----
+    {
+        media->clearMediaStateForTesting();
+        config->setMediaHideWhenWatching(true);
+        config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+        config->setMediaPausedElsewhere(QStringLiteral("stay"));
+        tabs->switchWorkspace(personal);
+        tabs->activateTab(personalHome);
+        pumpMs(200);
+
+        // 11a: page loaded paused and <10s autoplay preview stay hidden; >=10s qualifies.
+        media->setMediaStateForTesting(testTab, {
+            { QStringLiteral("title"), testTitle },
+            { QStringLiteral("artist"), QStringLiteral("Web Engines Weekly") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 0.0 },
+            { QStringLiteral("durationSec"), 300.0 },
+        });
+        pumpMs(100);
+        bool const hiddenPaused = player() == nullptr && !media->visibleInTray();
+
+        media->clearMediaStateForTesting();
+        media->setMediaStateForTesting(testTab, {
+            { QStringLiteral("title"), testTitle },
+            { QStringLiteral("artist"), QStringLiteral("Web Engines Weekly") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 4.0 },
+            { QStringLiteral("durationSec"), 30.0 },
+        });
+        pumpMs(80);
+        bool const hiddenShort = player() == nullptr && !media->visibleInTray();
+
+        media->advanceClockForTesting(MediaController::kMinPlayedMs);
+        media->runHoldTickForTesting();
+        bool const shown10s = pumpUntil([&]() { return funnelSettled(true) && media->mediaTabId() == testTab; }, 2500);
+        c.step(QStringLiteral("11a.played-only-gating"), hiddenPaused && hiddenShort && shown10s,
+            QStringLiteral("paused=%1 short=%2 tenSec=%3").arg(hiddenPaused).arg(hiddenShort).arg(shown10s));
+
+        // 11b: active playing video on screen hides other paused videos while playing music shows.
+        media->clearMediaStateForTesting();
+        config->setMediaPausedElsewhere(QStringLiteral("follow"));
+        tabs->activateTab(personalTab);
+        play(personalTab, personalTitle, QStringLiteral("Ambient"), 30.0, 240.0);
+        pausedInPage(workTab, workTitle, QStringLiteral("Speaker"), 45.0, 600.0);
+        pumpMs(150);
+        bool const hiddenWhileWatching = player() == nullptr && !media->visibleInTray();
+
+        media->setMediaStateForTesting(testTab, {
+            { QStringLiteral("title"), QStringLiteral("Background Synth") },
+            { QStringLiteral("artist"), QStringLiteral("Mod") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("hasVideo"), false },
+            { QStringLiteral("positionSec"), 20.0 },
+            { QStringLiteral("durationSec"), 180.0 },
+            { QStringLiteral("playedMs"), MediaController::kMinPlayedMs },
+        });
+        bool const musicShownOnly = pumpUntil([&]() {
+            return player() != nullptr && media->visibleInTray() && media->mediaTabId() == testTab
+                && media->itemCount() == 1 && !media->visibleTabIds().contains(workTab);
+        }, 2000);
+        c.step(QStringLiteral("11b.active-playing-hides-paused-shows-music"), hiddenWhileWatching && musicShownOnly,
+            QStringLiteral("hiddenWatching=%1 musicShown=%2 count=%3").arg(hiddenWhileWatching).arg(musicShownOnly).arg(media->itemCount()));
+
+        // 11c: PiP shows card with Space funnel, dark + light screenshots, card controls & return button.
+        config->setMediaPausedElsewhere(QStringLiteral("stay"));
+        media->clearMediaStateForTesting();
+        tabs->switchWorkspace(personal);
+        tabs->activateTab(personalHome);
+        pumpMs(200);
+        play(testTab, testTitle, QStringLiteral("Web Engines Weekly"), 842, 2290);
+        bool const enteredPip = media->enterPip(testTab);
+        bool const pipFunnelDark = enteredPip
+            && pumpUntil([&]() { return funnelSettled(true) && flag(player(), "frontIsInPip"); }, 3000);
+        pumpMs(350);
+        QQuickItem* pipBtn = findVisible(content, QStringLiteral("miniPlayerPipReturnButton"));
+        checkFunnelGeometry(QStringLiteral("11c.pip-funnel-geometry-dark"), test);
+        shooter.shot(QStringLiteral("pip-funnel-dark"), { player(), strip() });
+
+        config->setThemeMode(QStringLiteral("light"));
+        config->flushPendingWrites();
+        pumpUntil([&]() { return !flag(theme, "dark"); }, 1500);
+        pumpMs(350);
+        bool const pipFunnelLight = pumpUntil([&]() { return funnelSettled(true) && flag(player(), "frontIsInPip"); }, 2000);
+        pumpMs(300);
+        checkFunnelGeometry(QStringLiteral("11c.pip-funnel-geometry-light"), test);
+        shooter.shot(QStringLiteral("pip-funnel-light"), { player(), strip() });
+
+        config->setThemeMode(QStringLiteral("dark"));
+        config->flushPendingWrites();
+        pumpUntil([&]() { return flag(theme, "dark"); }, 1500);
+        pumpMs(300);
+
+        QMetaObject::invokeMethod(media, "togglePlayPause");
+        bool const pipPaused = !media->pipIsPlaying();
+        QMetaObject::invokeMethod(media, "togglePlayPause");
+        bool const pipResumed = media->pipIsPlaying();
+        double const posBefore = media->pipPositionSec();
+        QMetaObject::invokeMethod(media, "seekBy", Q_ARG(double, 15.0));
+        bool const pipSeeked = std::abs(media->pipPositionSec() - (posBefore + 15.0)) < 0.01;
+        QMetaObject::invokeMethod(media, "toggleMute");
+        bool const pipMuted = media->pipIsMuted();
+        QMetaObject::invokeMethod(media, "toggleMute");
+        bool const pipUnmuted = !media->pipIsMuted();
+
+        pipBtn = findVisible(content, QStringLiteral("miniPlayerPipReturnButton"));
+        bool singleButtonWhenExpanded = false;
+        bool clickedReturnExpanded = false;
+        QQuickItem* ctrlPipBtn = nullptr;
+        if (QQuickItem* p = player()) {
+            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
+            pumpMs(300);
+            QQuickItem* headerPipWhenExpanded = findVisible(content, QStringLiteral("miniPlayerPipReturnButton"));
+            ctrlPipBtn = findVisible(content, QStringLiteral("miniPlayerPipButton"));
+            singleButtonWhenExpanded = (headerPipWhenExpanded == nullptr && ctrlPipBtn != nullptr);
+            if (ctrlPipBtn) {
+                QPointF const pt = ctrlPipBtn->mapToScene(QPointF(ctrlPipBtn->width() * 0.5, ctrlPipBtn->height() * 0.5));
+                QPointF const globalPt = window->mapToGlobal(pt);
+                QMouseEvent press(QEvent::MouseButtonPress, pt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent release(QEvent::MouseButtonRelease, pt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(window, &press);
+                QCoreApplication::sendEvent(window, &release);
+                clickedReturnExpanded = true;
+            }
+        }
+        bool const returnedToTab = clickedReturnExpanded
+            && pumpUntil([&]() { return !media->pipActive() && tabs->activeTabId() == testTab && player() == nullptr; }, 2000);
+        c.step(QStringLiteral("11c.pip-funnel-controls-and-return"),
+            pipFunnelDark && pipFunnelLight && pipBtn != nullptr && singleButtonWhenExpanded
+                && pipPaused && pipResumed && pipSeeked && pipMuted && pipUnmuted && returnedToTab,
+            QStringLiteral("dark=%1 light=%2 btn=%3 singleExp=%4 play=%5/%6 seek=%7 mute=%8/%9 ret=%10")
+                .arg(pipFunnelDark).arg(pipFunnelLight).arg(pipBtn != nullptr).arg(singleButtonWhenExpanded)
+                .arg(pipPaused).arg(pipResumed).arg(pipSeeked).arg(pipMuted).arg(pipUnmuted).arg(returnedToTab));
+
+        // 11d: entering PiP while its tab is active shows compact return button; clicking it returns, and closing PiP restores normal rules.
+        bool const enteredOnActive = media->enterPip(testTab);
+        bool const shownOnActivePip = enteredOnActive
+            && pumpUntil([&]() { return player() != nullptr && media->pipActive() && media->visibleInTray() && flag(player(), "frontIsInPip"); }, 2500);
+        QQuickItem* compactBtn = findVisible(content, QStringLiteral("miniPlayerPipReturnButton"));
+        bool clickedCompactReturn = false;
+        if (compactBtn) {
+            QPointF const pt = compactBtn->mapToScene(QPointF(compactBtn->width() * 0.5, compactBtn->height() * 0.5));
+            QPointF const globalPt = window->mapToGlobal(pt);
+            QMouseEvent press(QEvent::MouseButtonPress, pt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, pt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &press);
+            QCoreApplication::sendEvent(window, &release);
+            clickedCompactReturn = true;
+        }
+        bool const returnedCompact = clickedCompactReturn
+            && pumpUntil([&]() { return !media->pipActive() && tabs->activeTabId() == testTab && player() == nullptr; }, 2000);
+        bool const reEnteredPip = media->enterPip(testTab)
+            && pumpUntil([&]() { return player() != nullptr && media->pipActive() && media->visibleInTray(); }, 2000);
+        media->dismissPipManually();
+        bool const hiddenAfterClose = pumpUntil([&]() { return !media->pipActive() && !media->visibleInTray() && player() == nullptr; }, 2000);
+        c.step(QStringLiteral("11d.pip-on-active-tab-and-close-restores-normal"),
+            shownOnActivePip && compactBtn != nullptr && returnedCompact && reEnteredPip && hiddenAfterClose,
+            QStringLiteral("shown=%1 compactBtn=%2 retCompact=%3 reEnt=%4 closedHidden=%5")
+                .arg(shownOnActivePip).arg(compactBtn != nullptr).arg(returnedCompact).arg(reEnteredPip).arg(hiddenAfterClose));
+
+        media->clearMediaStateForTesting();
+        tabs->switchWorkspace(personal);
+        tabs->activateTab(personalHome);
+        pumpMs(200);
+    }
 
     if (c.failures == 0)
         std::cout << "verify-media-spaces: all checks passed\n" << std::flush;

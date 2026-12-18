@@ -664,6 +664,9 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     // The user clicks the page once and plays the video (sticky activation, like Erik on YouTube).
     WakeRead const firstPlay = ready ? clickAndPlay(tabs, tab) : WakeRead {};
     media->probeTabNow(tab);
+    Harness::pumpUntil([&]() { return !media->isProbeInFlightForTesting(tab); }, 3000);
+    media->advanceClockForTesting(MediaController::kMinPlayedMs);
+    media->runHoldTickForTesting();
     bool const tracked = Harness::pumpUntil([&]() { return media->mediaTabId() == tab && media->isPlaying(); }, 5000);
     bool const parked = tracked && parkVideoAt(media, view, tab, 83.0);
     tabs->switchWorkspace(personal);
@@ -831,6 +834,9 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     }, 15000);
     WakeRead const pp = privReady ? clickAndPlay(tabs, priv) : WakeRead {};
     media->probeTabNow(priv);
+    Harness::pumpUntil([&]() { return !media->isProbeInFlightForTesting(priv); }, 3000);
+    media->advanceClockForTesting(MediaController::kMinPlayedMs);
+    media->runHoldTickForTesting();
     Harness::pumpUntil([&]() { return media->mediaTabId() == priv && media->isPlaying(); }, 4000);
     media->setMuted(true);
     bool const privParked = pp.playing && parkVideoAt(media, pview, priv, 61.0);

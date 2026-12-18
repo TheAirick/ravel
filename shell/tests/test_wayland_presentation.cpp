@@ -928,10 +928,14 @@ void test_hover_overlay_and_qml_policy()
                  "FolderTile",
                  "FolderTileGrid",
                  "FrostedBackdrop",
+                 "FullscreenToast",
                  "HexColorField",
                  "HistoryPopover",
                  "IconButton",
                  "LoadingLine",
+                 "MediaFunnelShape",
+                 "MediaSpaceChip",
+                 "MediaStackCard",
                  "MicroFolderGlyph",
                  "MicroSplitGlyph",
                  "MiniMediaPlayer",
@@ -950,6 +954,7 @@ void test_hover_overlay_and_qml_policy()
                  "ReaderOverlay",
                  "ReaderToolbar",
                  "SectionDivider",
+                 "SelectPopup",
                  "SettingsAbout",
                  "SettingsAppearance",
                  "SettingsAutomation",
@@ -5067,6 +5072,7 @@ void test_hover_overlay_and_qml_policy()
                                                 { QStringLiteral("videoHeight"), 1080 },
                                                 { QStringLiteral("positionSec"), 286.0 },
                                                 { QStringLiteral("durationSec"), 2053.0 },
+                                                { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
                                             });
                                             QCoreApplication::processEvents();
 

@@ -47,6 +47,7 @@ Item {
     readonly property string frontSpaceName: hasController ? String(mediaController.frontSpaceName) : ""
     readonly property color frontSpaceAccent: hasController ? mediaController.frontSpaceAccent : Theme.workspaceAccent
     readonly property bool frontAsleep: resumeState === "asleep"
+    readonly property bool frontIsInPip: hasController && mediaController.frontIsInPip
     readonly property bool frontHasSpace: frontFromOtherSpace && !frontIsEssential && frontWorkspaceId.length > 0
     // The tray sits Theme.mediaFunnelLift higher while the front card is from another Space, playing
     // or not, so pausing never moves the tab list above.
@@ -504,6 +505,7 @@ Item {
                 spaceName: String(model.spaceName)
                 spaceAccent: model.spaceAccent
                 isEssential: Boolean(model.isEssential)
+                isInPip: Boolean(model.isInPip)
                 compactChip: upperStack.width < Theme.mediaChipCompactBelow
 
                 onPointedChanged: {
@@ -514,6 +516,10 @@ Item {
                 }
                 onActivated: function(id) { playerRoot.bringToFront(id) }
                 onDismissed: function(id) { playerRoot.dismissTab(id) }
+                onReturnFromPip: {
+                    if (playerRoot.mediaController)
+                        playerRoot.mediaController.returnToPipTab()
+                }
             }
         }
     }
@@ -888,6 +894,73 @@ Item {
                         font.weight: Theme.fontWeightMedium
                         font.features: ({ "tnum": 1 })
                         font.hintingPreference: Font.PreferNoHinting
+                    }
+                }
+
+                // RAV-62: Picture-in-Picture indicator button — returns the video back to its tab.
+                Rectangle {
+                    id: pipReturnBtn
+                    objectName: "miniPlayerPipReturnButton"
+                    visible: playerRoot.frontIsInPip && !playerRoot.expanded
+                    Layout.preferredWidth: Theme.closeBtnSize
+                    Layout.preferredHeight: Theme.closeBtnSize
+                    Layout.alignment: Qt.AlignVCenter
+                    radius: Theme.radiusClose + 1
+                    readonly property color pipAccent: playerRoot.frontHasSpace ? playerRoot.frontSpaceAccent : Theme.workspaceAccent
+                    color: pipReturnMouse.pressed
+                        ? Theme.fillPressed
+                        : (pipReturnMouse.containsMouse ? Theme.fillButtonHover : Theme.withA(pipAccent, Theme.pipBadgeFill))
+                    border.width: 1
+                    border.color: Theme.withA(pipAccent, pipReturnMouse.containsMouse ? Math.min(1.0, Theme.pipBadgeRim * 1.5) : Theme.pipBadgeRim)
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Back to tab")
+                    ToolTip.visible: pipReturnMouse.containsMouse
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Back to tab")
+
+                    Item {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
+                        scale: (!Motion.reducedMotion && pipReturnMouse.pressed) ? Motion.pressScaleIcon : 1.0
+
+                        Behavior on scale {
+                            enabled: !Motion.reducedMotion
+                            ScaleAnimator {
+                                duration: pipReturnMouse.pressed ? Motion.pressDown : Motion.pressUp
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.emilEaseOut
+                            }
+                        }
+
+                        WonderIcon {
+                            anchors.centerIn: parent
+                            name: "pip"
+                            part: "frame"
+                            opticalSize: 14
+                            color: pipReturnMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
+                        }
+
+                        WonderIcon {
+                            anchors.centerIn: parent
+                            name: "pip"
+                            part: "inset"
+                            opticalSize: 14
+                            color: pipReturnBtn.pipAccent
+                        }
+                    }
+
+                    MouseArea {
+                        id: pipReturnMouse
+                        objectName: "miniPlayerPipReturnMouse"
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (playerRoot.mediaController)
+                                playerRoot.mediaController.returnToPipTab()
+                        }
                     }
                 }
 
@@ -1275,7 +1348,7 @@ Item {
                 }
             }
 
-            // Right: PiP toggle button (left-click toggles PiP, right-click opens Auto-PiP menu)
+            // Right: PiP toggle / return-to-tab button (right-click opens Auto-PiP menu)
             Rectangle {
                 id: pipBtn
                 objectName: "miniPlayerPipButton"
@@ -1284,19 +1357,22 @@ Item {
                 width: 26
                 height: 26
                 radius: 6
+                readonly property color pipAccent: playerRoot.frontHasSpace ? playerRoot.frontSpaceAccent : Theme.workspaceAccent
                 color: {
-                    if (playerRoot.pipActive)
-                        return Theme.withA(Theme.workspaceAccent, 0.24)
                     if (pipMouse.pressed)
                         return Theme.fillPressed
+                    if (playerRoot.frontIsInPip)
+                        return Theme.withA(pipAccent, pipMouse.containsMouse ? Math.min(1.0, Theme.pipBadgeFill * 1.6) : Theme.pipBadgeFill)
                     return pipMouse.containsMouse ? Theme.fillButtonHover : "transparent"
                 }
-                border.width: playerRoot.pipActive ? 1 : 0
-                border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+                border.width: playerRoot.frontIsInPip ? 1 : 0
+                border.color: Theme.withA(pipAccent, Theme.pipBadgeRim)
 
                 ToolTip.visible: pipMouse.containsMouse
                 ToolTip.delay: 500
-                ToolTip.text: qsTr("Picture-in-Picture (right-click for Auto-PiP)")
+                ToolTip.text: playerRoot.frontIsInPip
+                    ? qsTr("Back to tab (right-click for Auto-PiP)")
+                    : qsTr("Picture-in-Picture (right-click for Auto-PiP)")
 
                 Item {
                     anchors.centerIn: parent
@@ -1326,8 +1402,8 @@ Item {
                         name: "pip"
                         part: "inset"
                         opticalSize: 16
-                        color: playerRoot.pipActive
-                            ? Theme.workspaceAccent
+                        color: playerRoot.frontIsInPip
+                            ? pipBtn.pipAccent
                             : (pipMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary)
                     }
                 }
@@ -1341,10 +1417,15 @@ Item {
                     onClicked: function(mouse) {
                         if (!playerRoot.mediaController)
                             return
-                        if (mouse.button === Qt.RightButton)
+                        if (mouse.button === Qt.RightButton) {
                             playerRoot.openAutoPipMenu()
-                        else
+                        } else if (playerRoot.frontIsInPip) {
+                            playerRoot.mediaController.returnToPipTab()
+                        } else if (playerRoot.hasVideo && playerRoot.mediaController.mediaTabId >= 0) {
+                            playerRoot.mediaController.enterPip(playerRoot.mediaController.mediaTabId)
+                        } else {
                             playerRoot.mediaController.togglePip()
+                        }
                     }
                 }
             }

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import Ravel.Shell
 
 // RAV-62 §4.4: an upper card of the fanned media stack. 34 px: 22 px art, the title, a 12 px
@@ -17,12 +18,14 @@ Rectangle {
     property string spaceName: ""
     property color spaceAccent: Theme.workspaceAccent
     property bool isEssential: false
+    property bool isInPip: false
     property bool compactChip: false
 
-    readonly property bool pointed: cardMouse.containsMouse || dismissMouse.containsMouse
+    readonly property bool pointed: cardMouse.containsMouse || dismissMouse.containsMouse || pipMouse.containsMouse
 
     signal activated(int tabId)
     signal dismissed(int tabId)
+    signal returnFromPip()
 
     implicitHeight: Theme.mediaRowH
     height: Theme.mediaRowH
@@ -120,6 +123,55 @@ Rectangle {
             spaceName: stackCard.spaceName
             accent: stackCard.spaceAccent
             compact: stackCard.compactChip
+        }
+
+        // PiP return-to-tab indicator button when this item is in Picture-in-Picture.
+        Rectangle {
+            id: stackCardPipReturn
+            objectName: "mediaStackCardPipReturn"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: stackCard.isInPip
+            width: Theme.mediaChipH
+            height: Theme.mediaChipH
+            radius: Theme.radiusClose
+            readonly property color pipAccent: (!stackCard.isEssential && stackCard.spaceName.length > 0)
+                ? stackCard.spaceAccent
+                : Theme.workspaceAccent
+            color: pipMouse.pressed
+                ? Theme.fillPressed
+                : (pipMouse.containsMouse ? Theme.fillButtonHover : Theme.withA(stackCardPipReturn.pipAccent, Theme.pipBadgeFill))
+            border.width: 1
+            border.color: Theme.withA(stackCardPipReturn.pipAccent, pipMouse.containsMouse ? Math.min(1.0, Theme.pipBadgeRim * 1.5) : Theme.pipBadgeRim)
+
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Back to tab")
+            ToolTip.visible: pipMouse.containsMouse
+            ToolTip.delay: 500
+            ToolTip.text: qsTr("Back to tab")
+
+            WonderIcon {
+                anchors.centerIn: parent
+                name: "pip"
+                part: "frame"
+                opticalSize: 12
+                color: pipMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
+            }
+
+            WonderIcon {
+                anchors.centerIn: parent
+                name: "pip"
+                part: "inset"
+                opticalSize: 12
+                color: stackCardPipReturn.pipAccent
+            }
+
+            MouseArea {
+                id: pipMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: stackCard.returnFromPip()
+            }
         }
 
         // × hides this item (pausing it first if it plays); only while you point at the card.
