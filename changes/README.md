@@ -25,6 +25,9 @@ kind: engine
 - Pages with large tables scroll more smoothly.
 ```
 
-`scripts/changelog.py --check` validates the fragments. When a build is cut,
-`scripts/changelog.py --release nightly` folds them into a new section of `CHANGELOG.md` and
-deletes them. The full rules are in AGENTS.md §6.
+`scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and `CHANGELOG.md`.
+When a build is cut, `scripts/changelog.py --release nightly` folds the fragments into a new
+`<version>-nightly.<N>` section of `CHANGELOG.md`, bumps `changes/nightly.json`, and deletes the
+fragments. Uncut, dev, or dirty builds automatically show `+dev` after the last nightly number.
+Use `scripts/changelog.py --check-release` before publishing a nightly build.
+The full rules are in AGENTS.md §6.

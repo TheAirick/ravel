@@ -317,11 +317,16 @@ It used to start a second copy on the same profile, which could overwrite your s
   In the build they render first, as `### Engine: Ladybird of <date>` with the line "Highlights from
   the Ladybird team's work on the engine:" above the bullets. A release refuses engine notes whose
   date doesn't match `pins/ladybird.json` (or `--engine-date`).
-- `python3 scripts/changelog.py --check` validates the fragments and `CHANGELOG.md` (a §4 gate).
+- `python3 scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and
+  `CHANGELOG.md` (a §4 gate).
 - Cutting a build: `python3 scripts/changelog.py --release nightly` (or `--release <version>`) folds
-  the fragments into a new dated section at the top of `CHANGELOG.md` and deletes them. `nightly`
-  means `<Cargo workspace version>-nightly.<YYYYMMDD>`, with `.2`, `.3`, ... added for another build
-  the same day; the engine date comes from `pins/ladybird.json`. It writes nothing if the result
-  wouldn't pass `--check` (for example, a `--date` older than the newest build), and deletes fragments
-  only after `CHANGELOG.md` is written. Add `--dry-run` to preview, `--date` / `--engine-date` to
-  override.
+  the fragments into a new dated section at the top of `CHANGELOG.md`, bumps the sequential counter
+  in `changes/nightly.json`, and deletes the fragments. `nightly` means
+  `<Cargo workspace version>-nightly.<N>`, starting after the 5 historical builds (`0.1.0-nightly.6`
+  is next); the engine date comes from `pins/ladybird.json` and `--date` defaults to UTC today. Any
+  build with unreleased fragments, a dirty tree, or commits after the last cut automatically appends
+  `+dev` to the version string so dev builds never impersonate a release. `python3
+  scripts/changelog.py --check-release` confirms a commit is a clean cut nightly. It writes nothing
+  if the result wouldn't pass `--check` (for example, a `--date` older than the newest build), and
+  deletes fragments only after `CHANGELOG.md` and `changes/nightly.json` are written. Add `--dry-run`
+  to preview, `--date` / `--engine-date` to override.

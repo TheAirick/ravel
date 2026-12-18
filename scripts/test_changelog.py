@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -48,6 +49,8 @@ class RepoCase(unittest.TestCase):
             [workspace.dependencies]
             serde = { version = "1.0" }
             """))
+        self.counter = self.root / "changes" / "nightly.json"
+        self.counter.write_text(json.dumps({"number": 1, "date": "2026-12-15"}, indent=2) + "\n")
         self.changelog = self.root / "CHANGELOG.md"
         self.changelog.write_text(changelog.CHANGELOG_INTRO + "\n" + GOOD_HEADER + textwrap.dedent("""
 
@@ -233,12 +236,12 @@ class ReleaseTests(RepoCase):
         self.add("RAV-9-second-launch.md", fragment_text("fixed", "One window per profile.", "No second copy."))
         self.add("RAV-48-honest.md", fragment_text("smaller", "Memory numbers are honest.", "Shared parts count once."))
         self.add("RAV-12-sleep.md", fragment_text())
-        code, out, err = self.run_main("--release", "0.1.0-nightly.20261216", "--date", "2026-12-16")
+        code, out, err = self.run_main("--release", "0.1.0-nightly.2", "--date", "2026-12-16")
         self.assertEqual(code, 0, err)
         self.assertIn("4 fragments", out)
         text = self.changelog.read_text()
         self.assertTrue(text.startswith(changelog.CHANGELOG_INTRO))
-        header = ("## 0.1.0-nightly.20261216 · December 16, 2026 · "
+        header = ("## 0.1.0-nightly.2 · December 16, 2026 · "
                   "Ladybird engine of December 12, 2026")
         self.assertIn(header, text)
         self.assertLess(text.index(header), text.index(GOOD_HEADER))
@@ -267,10 +270,11 @@ class ReleaseTests(RepoCase):
         code, out, err = self.run_main("--release", "nightly", "--date", "2026-12-17",
                                        "--engine-date", "2026-12-16", "--dry-run")
         self.assertEqual(code, 0, err)
-        self.assertTrue(out.startswith("## 0.1.0-nightly.20261217 · December 17, 2026 · "
+        self.assertTrue(out.startswith("## 0.1.0-nightly.2 · December 17, 2026 · "
                                        "Ladybird engine of December 16, 2026\n"))
         self.assertTrue((self.unreleased / "RAV-1-x.md").exists(), "dry run must not delete")
-        self.assertNotIn("20261217", self.changelog.read_text())
+        self.assertNotIn("## 0.1.0-nightly.2 · ", self.changelog.read_text())
+        self.assertEqual(json.loads(self.counter.read_text())["number"], 1)
 
     def test_refuses_without_fragments(self):
         code, _, err = self.run_main("--release", "0.2.0")
@@ -301,12 +305,14 @@ class ReleaseTests(RepoCase):
 
     def test_creates_changelog_when_missing(self):
         self.changelog.unlink()
+        self.counter.write_text(json.dumps({"number": 0, "date": ""}, indent=2) + "\n")
         self.add("RAV-1-x.md", fragment_text())
         code, _, err = self.run_main("--release", "0.1.0", "--date", "2026-12-16")
         self.assertEqual(code, 0, err)
         text = self.changelog.read_text()
         self.assertTrue(text.startswith(changelog.CHANGELOG_INTRO))
         self.assertEqual(changelog.check_changelog(text), [])
+        self.assertEqual(json.loads(self.counter.read_text()), {"number": 0, "date": ""})
 
     def test_engine_date_falls_back_to_version(self):
         (self.root / "pins" / "ladybird.json").write_text(json.dumps({"version": "0-unstable-2026-12-20"}))
@@ -412,10 +418,10 @@ class EngineReleaseTests(RepoCase):
         self.add("ladybird-2026-12-18.md", engine_text("Older highlight."))
         self.add("ladybird-2026-12-20.md", engine_text("Newer highlight.", "Another one."))
         self.add("RAV-5-x.md", fragment_text("fixed", "It works.", "Really."))
-        code, out, err = self.run_main("--release", "0.1.0-nightly.20261220", "--date", "2026-12-20")
+        code, out, err = self.run_main("--release", "0.1.0-nightly.2", "--date", "2026-12-20")
         self.assertEqual(code, 0, err)
         text = self.changelog.read_text()
-        header = "## 0.1.0-nightly.20261220 · December 20, 2026 · Ladybird engine of December 20, 2026"
+        header = "## 0.1.0-nightly.2 · December 20, 2026 · Ladybird engine of December 20, 2026"
         section = text[text.index(header):text.index(GOOD_HEADER)]
         self.assertEqual(section, header + "\n\n### Engine: Ladybird of December 20, 2026\n\n"
                          + changelog.ENGINE_CREDIT + "\n\n- Newer highlight.\n- Another one.\n"
@@ -462,20 +468,29 @@ class SafeReleaseTests(RepoCase):
         self.assertEqual(self.changelog.read_text(), before)
         self.assertTrue((self.unreleased / "RAV-1-x.md").exists())
 
-    def test_same_day_nightly_gets_a_build_number(self):
+    def test_same_day_nightly_gets_next_sequential_number(self):
         self.add("RAV-1-x.md", fragment_text())
         code, out, err = self.run_main("--release", "nightly", "--date", "2026-12-15")
         self.assertEqual(code, 0, err)
-        self.assertIn("0.1.0-nightly.20261215.2", out)
+        self.assertIn("0.1.0-nightly.2", out)
         text = self.changelog.read_text()
-        self.assertLess(text.index("## 0.1.0-nightly.20261215.2 "), text.index(GOOD_HEADER))
+        self.assertLess(text.index("## 0.1.0-nightly.2 "), text.index(GOOD_HEADER))
         self.assertEqual(changelog.check_changelog(text), [])
+        self.assertEqual(json.loads(self.counter.read_text()), {"number": 2, "date": "2026-12-15"})
+
+        self.add("RAV-2-y.md", fragment_text("fixed", "Another fix.", "Works now."))
+        code, out, err = self.run_main("--release", "nightly", "--date", "2026-12-15")
+        self.assertEqual(code, 0, err)
+        self.assertIn("0.1.0-nightly.3", out)
+        text = self.changelog.read_text()
+        self.assertLess(text.index("## 0.1.0-nightly.3 "), text.index("## 0.1.0-nightly.2 "))
+        self.assertEqual(json.loads(self.counter.read_text()), {"number": 3, "date": "2026-12-15"})
 
     def test_same_version_error_says_what_to_do(self):
         self.add("RAV-1-x.md", fragment_text())
         code, _, err = self.run_main("--release", "0.1.0-nightly.20261215", "--date", "2026-12-15")
         self.assertEqual(code, 1)
-        self.assertIn("--release 0.1.0-nightly.20261215.2", err)
+        self.assertIn("--release nightly", err)
 
     def test_write_failure_keeps_everything(self):
         self.add("RAV-1-x.md", fragment_text())
@@ -498,6 +513,159 @@ class SafeReleaseTests(RepoCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
             changelog.main(["--check", "--dry-run", "--root", str(self.root)])
         self.assertEqual(ctx.exception.code, 2)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            changelog.main(["--check-release", "--date", "2026-12-16", "--root", str(self.root)])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class NightlyCounterTests(RepoCase):
+    def write_legacy_five(self):
+        sections = []
+        for day in (16, 15, 14, 13, 12):
+            sections.append(
+                f"## 0.1.0-nightly.202612{day} · December {day}, 2026 · Ladybird engine of December 12, 2026\n\n"
+                "### New\n\n- **Something arrived.** Plain details here.\n"
+            )
+        self.changelog.write_text(changelog.CHANGELOG_INTRO + "\n" + "\n".join(sections))
+        self.counter.write_text(json.dumps({"number": 5, "date": "2026-12-16"}, indent=2) + "\n")
+
+    def test_migrates_from_five_legacy_builds_to_nightly_6(self):
+        self.write_legacy_five()
+        code, out, err = self.run_main("--check")
+        self.assertEqual(code, 0, err)
+        self.add("RAV-82-num.md", fragment_text("new", "Nightly numbers are here.", "Each update bumps the number."))
+        code, out, err = self.run_main("--release", "nightly", "--date", "2026-12-18")
+        self.assertEqual(code, 0, err)
+        self.assertIn("0.1.0-nightly.6", out)
+        self.assertEqual(json.loads(self.counter.read_text()), {"number": 6, "date": "2026-12-18"})
+        self.assertIn("## 0.1.0-nightly.6 · December 18, 2026 · ", self.changelog.read_text())
+        code, _, err = self.run_main("--check")
+        self.assertEqual(code, 0, err)
+
+    def test_explicit_sequential_and_stable_releases(self):
+        self.write_legacy_five()
+        self.add("RAV-1-a.md", fragment_text())
+        code, _, err = self.run_main("--release", "0.1.0-nightly.7", "--date", "2026-12-18")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(self.counter.read_text()), {"number": 7, "date": "2026-12-18"})
+
+        self.add("RAV-2-b.md", fragment_text("fixed", "Fix.", "Better now."))
+        code, _, err = self.run_main("--release", "0.1.0-nightly.7", "--date", "2026-12-18")
+        self.assertEqual(code, 1)
+        code, _, err = self.run_main("--release", "0.1.0-nightly.6", "--date", "2026-12-18")
+        self.assertEqual(code, 1)
+        self.assertIn("greater than", err)
+
+        code, _, err = self.run_main("--release", "0.2.0", "--date", "2026-12-19")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(self.counter.read_text()), {"number": 7, "date": "2026-12-18"})
+        code, _, err = self.run_main("--check")
+        self.assertEqual(code, 0, err)
+
+    def test_counter_validation_failures(self):
+        self.write_legacy_five()
+        self.counter.unlink()
+        code, _, err = self.run_main("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("nightly.json", err)
+
+        for bad, needle in [
+            ("{not json", "invalid JSON"),
+            (json.dumps({"number": 5, "date": "2026-12-16", "extra": 1}), "unknown key"),
+            (json.dumps({"number": -1, "date": "2026-12-16"}), "non-negative integer"),
+            (json.dumps({"number": True, "date": "2026-12-16"}), "non-negative integer"),
+            (json.dumps({"number": 4, "date": "2026-12-16"}), "expected 5"),
+            (json.dumps({"number": 5, "date": "2026-12-15"}), "expected '2026-12-16'"),
+        ]:
+            self.counter.write_text(bad)
+            code, _, err = self.run_main("--check")
+            self.assertEqual(code, 1, bad)
+            self.assertIn(needle, err, bad)
+
+    def test_sequential_order_and_legacy_above_sequential_fail(self):
+        bad_order = changelog.CHANGELOG_INTRO + "\n" + (
+            "## 0.1.0-nightly.6 · December 18, 2026 · Ladybird engine of December 12, 2026\n\n"
+            "## 0.1.0-nightly.7 · December 17, 2026 · Ladybird engine of December 12, 2026\n"
+        )
+        self.assertTrue(any("strictly decrease" in p for p in changelog.check_changelog(bad_order)))
+
+        legacy_above = changelog.CHANGELOG_INTRO + "\n" + (
+            "## 0.1.0-nightly.20261218 · December 18, 2026 · Ladybird engine of December 12, 2026\n\n"
+            "## 0.1.0-nightly.6 · December 17, 2026 · Ladybird engine of December 12, 2026\n"
+        )
+        self.assertTrue(any("date-based nightly" in p for p in changelog.check_changelog(legacy_above)))
+
+    def test_counter_write_failure_rolls_back_changelog(self):
+        self.write_legacy_five()
+        self.add("RAV-1-x.md", fragment_text())
+        before_changelog = self.changelog.read_text()
+        before_counter = self.counter.read_text()
+        real_replace = changelog.os.replace
+        calls = 0
+
+        def fail_second_replace(src, dst):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("counter disk full")
+            return real_replace(src, dst)
+
+        with mock.patch.object(changelog.os, "replace", side_effect=fail_second_replace):
+            code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-18")
+        self.assertEqual(code, 1)
+        self.assertIn("counter disk full", err)
+        self.assertEqual(self.changelog.read_text(), before_changelog)
+        self.assertEqual(self.counter.read_text(), before_counter)
+        self.assertTrue((self.unreleased / "RAV-1-x.md").exists())
+
+    def test_check_release_in_git_repo(self):
+        self.write_legacy_five()
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        git("init")
+        git("config", "user.email", "test@example.com")
+        git("config", "user.name", "Test")
+        git("add", ".")
+        git("commit", "-m", "initial")
+
+        # Legacy top header fails --check-release.
+        code, _, err = self.run_main("--check-release")
+        self.assertEqual(code, 1)
+        self.assertIn("0.1.0-nightly.5", err)
+
+        # Release nightly 6, commit -> passes --check-release.
+        self.add("RAV-82-num.md", fragment_text())
+        code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-18")
+        self.assertEqual(code, 0, err)
+        git("add", "-A")
+        git("commit", "-m", "release nightly 6")
+        code, out, err = self.run_main("--check-release")
+        self.assertEqual(code, 0, err)
+        self.assertIn("0.1.0-nightly.6", out)
+
+        # Dirty tree fails --check-release.
+        (self.root / "notes.txt").write_text("dirty\n")
+        code, _, err = self.run_main("--check-release")
+        self.assertEqual(code, 1)
+        self.assertIn("uncommitted changes", err)
+        (self.root / "notes.txt").unlink()
+
+        # Zero-fragment commit after release cut fails --check-release.
+        (self.root / "README.md").write_text("change after cut\n")
+        git("add", "README.md")
+        git("commit", "-m", "post-cut change")
+        code, _, err = self.run_main("--check-release")
+        self.assertEqual(code, 1)
+        self.assertIn("after the last nightly cut", err)
+
+        # Unreleased fragment fails --check-release.
+        self.add("RAV-83-next.md", fragment_text())
+        code, _, err = self.run_main("--check-release")
+        self.assertEqual(code, 1)
+        self.assertIn("unreleased fragment", err)
 
 
 class RealRepoTests(unittest.TestCase):

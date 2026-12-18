@@ -29,18 +29,24 @@ Ladybird team.
 
 Usage:
     scripts/changelog.py --check
-        Check every fragment (kind, length, plain words) and the headers of
-        CHANGELOG.md. Exits non-zero on any problem.
+        Check every fragment (kind, length, plain words), changes/nightly.json,
+        and the headers of CHANGELOG.md. Exits non-zero on any problem.
+
+    scripts/changelog.py --check-release
+        Same as --check, and also confirm this commit is a clean nightly cut
+        (no unreleased fragments, top CHANGELOG.md header matches
+        <version>-nightly.<N>, clean git tree, and no commits after the cut).
 
     scripts/changelog.py --release VERSION [--date YYYY-MM-DD]
                          [--engine-date YYYY-MM-DD] [--dry-run]
         Merge the fragments into a new section at the top of CHANGELOG.md and
         delete them. VERSION may be "nightly", which means
-        <Cargo workspace version>-nightly.<YYYYMMDD of --date> (with .2, .3, ...
-        added for a second build on the same day). The engine date defaults to
-        the commit date in pins/ladybird.json. Nothing is written unless the new
-        CHANGELOG.md passes --check, and fragments are only deleted after it is
-        written. --dry-run prints the section and changes nothing.
+        <Cargo workspace version>-nightly.<N> (incrementing changes/nightly.json
+        by one on every cut). The engine date defaults to the commit date in
+        pins/ladybird.json and --date defaults to today in UTC. Nothing is
+        written unless the new CHANGELOG.md passes --check, and fragments are
+        only deleted after CHANGELOG.md and changes/nightly.json are written.
+        --dry-run prints the section and changes nothing.
 
 Only the Python standard library is used, so this runs anywhere (no build needed).
 """
@@ -53,12 +59,14 @@ import datetime as _dt
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+NIGHTLY_COUNTER_REL = Path("changes") / "nightly.json"
 
 KINDS = ("new", "fixed", "smaller")
 ENGINE_KIND = "engine"
@@ -76,6 +84,8 @@ ENGINE_BULLETS_MAX = 6
 FRAGMENT_NAME = re.compile(r"^RAV-(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 ENGINE_NAME = re.compile(r"^ladybird-(\d{4}-\d{2}-\d{2})\.md$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$")
+LEGACY_NIGHTLY_RE = re.compile(r"^\d+\.\d+\.\d+-nightly\.(\d{8})(?:\.[2-9]\d*)?$")
+SEQ_NIGHTLY_RE = re.compile(r"^\d+\.\d+\.\d+-nightly\.([1-9]\d*)$")
 HEADER_RE = re.compile(
     r"^## (?P<version>\S+) · (?P<date>[A-Z][a-z]+ \d{1,2}, \d{4}) · "
     r"Ladybird engine of (?P<engine>[A-Z][a-z]+ \d{1,2}, \d{4})$"
@@ -357,10 +367,129 @@ def _parse_human_date(text: str) -> _dt.date:
     return _dt.datetime.strptime(text, "%B %d, %Y").date()
 
 
+def sequential_nightly_number(version: str) -> int | None:
+    """Return N for `<ver>-nightly.<N>`, or None for legacy 8-digit date nightlies and others."""
+    if LEGACY_NIGHTLY_RE.match(version):
+        return None
+    match = SEQ_NIGHTLY_RE.match(version)
+    return int(match.group(1)) if match else None
+
+
+def read_nightly_counter(root: Path) -> tuple[int, str]:
+    """Read and validate changes/nightly.json as (number, iso_date_or_empty)."""
+    path = root / NIGHTLY_COUNTER_REL
+    if not path.is_file():
+        raise ValueError(f"{NIGHTLY_COUNTER_REL.as_posix()} is missing")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise ValueError(f"{NIGHTLY_COUNTER_REL.as_posix()}: invalid JSON ({err})") from err
+    if not isinstance(data, dict):
+        raise ValueError(f"{NIGHTLY_COUNTER_REL.as_posix()}: expected a JSON object")
+    extra = sorted(set(data) - {"number", "date"})
+    if extra:
+        raise ValueError(
+            f"{NIGHTLY_COUNTER_REL.as_posix()}: unknown key(s): {', '.join(extra)}"
+        )
+    if "number" not in data or "date" not in data:
+        raise ValueError(f"{NIGHTLY_COUNTER_REL.as_posix()}: must contain 'number' and 'date'")
+    number = data["number"]
+    date_str = data["date"]
+    if isinstance(number, bool) or not isinstance(number, int) or number < 0:
+        raise ValueError(
+            f"{NIGHTLY_COUNTER_REL.as_posix()}: 'number' must be a non-negative integer"
+        )
+    if not isinstance(date_str, str):
+        raise ValueError(f"{NIGHTLY_COUNTER_REL.as_posix()}: 'date' must be a YYYY-MM-DD string")
+    if date_str != "":
+        try:
+            if _dt.date.fromisoformat(date_str).isoformat() != date_str:
+                raise ValueError("not canonical YYYY-MM-DD")
+        except ValueError as err:
+            raise ValueError(
+                f"{NIGHTLY_COUNTER_REL.as_posix()}: 'date' {date_str!r} is not a YYYY-MM-DD date"
+            ) from err
+    return number, date_str
+
+
+def _parse_changelog_headers(text: str) -> list[tuple[str, _dt.date]]:
+    headers: list[tuple[str, _dt.date]] = []
+    for line in text.splitlines():
+        match = HEADER_RE.match(line)
+        if not match:
+            continue
+        try:
+            headers.append((match.group("version"), _parse_human_date(match.group("date"))))
+        except ValueError:
+            continue
+    return headers
+
+
+def check_nightly_counter(root: Path, changelog_text: str) -> list[str]:
+    """Validate changes/nightly.json matches the builds recorded in CHANGELOG.md."""
+    try:
+        number, date_str = read_nightly_counter(root)
+    except ValueError as err:
+        return [str(err)]
+
+    headers = _parse_changelog_headers(changelog_text)
+    seq = [
+        (n, day)
+        for version, day in headers
+        if (n := sequential_nightly_number(version)) is not None
+    ]
+    legacy = [
+        (version, day) for version, day in headers if LEGACY_NIGHTLY_RE.match(version)
+    ]
+
+    problems: list[str] = []
+    if seq:
+        expected_num = seq[0][0]
+        if number != expected_num:
+            problems.append(
+                f"{NIGHTLY_COUNTER_REL.as_posix()}: number is {number}, expected {expected_num} "
+                "to match the newest sequential nightly in CHANGELOG.md"
+            )
+        if sequential_nightly_number(headers[0][0]) is not None:
+            expected_date = seq[0][1].isoformat()
+            if date_str != expected_date:
+                problems.append(
+                    f"{NIGHTLY_COUNTER_REL.as_posix()}: date is {date_str!r}, "
+                    f"expected {expected_date!r} to match CHANGELOG.md"
+                )
+    elif legacy:
+        expected_num = len(legacy)
+        expected_date = legacy[0][1].isoformat()
+        if number != expected_num:
+            problems.append(
+                f"{NIGHTLY_COUNTER_REL.as_posix()}: number is {number}, expected {expected_num} "
+                "to match the legacy nightly builds in CHANGELOG.md"
+            )
+        if date_str != expected_date:
+            problems.append(
+                f"{NIGHTLY_COUNTER_REL.as_posix()}: date is {date_str!r}, "
+                f"expected {expected_date!r} to match CHANGELOG.md"
+            )
+    else:
+        if number != 0:
+            problems.append(
+                f"{NIGHTLY_COUNTER_REL.as_posix()}: number is {number}, expected 0 when "
+                "CHANGELOG.md has no nightly builds"
+            )
+        if date_str != "":
+            problems.append(
+                f"{NIGHTLY_COUNTER_REL.as_posix()}: date is {date_str!r}, expected '' when "
+                "CHANGELOG.md has no nightly builds"
+            )
+    return problems
+
+
 def check_changelog(text: str) -> list[str]:
     """Headers well formed, versions unique, newest first, groups in order, entries plain."""
     problems = []
     versions, dates = set(), []
+    seq_numbers: list[int] = []
+    seen_legacy_nightly = False
     section = None  # version of the build being read
     engine_day = None  # its engine date
     group = None  # "engine" or a KINDS key
@@ -396,6 +525,21 @@ def check_changelog(text: str) -> list[str]:
             if version in versions:
                 problems.append(f"CHANGELOG.md:{number}: version {version} appears twice")
             versions.add(version)
+            seq_num = sequential_nightly_number(version)
+            if seq_num is not None:
+                if seen_legacy_nightly:
+                    problems.append(
+                        f"CHANGELOG.md:{number}: date-based nightly cannot appear above "
+                        f"sequential nightly {version}"
+                    )
+                if seq_numbers and seq_num >= seq_numbers[-1]:
+                    problems.append(
+                        f"CHANGELOG.md:{number}: sequential nightly {version} must strictly "
+                        "decrease below the build above it"
+                    )
+                seq_numbers.append(seq_num)
+            elif LEGACY_NIGHTLY_RE.match(version):
+                seen_legacy_nightly = True
             try:
                 day = _parse_human_date(match.group("date"))
                 engine_day = _parse_human_date(match.group("engine"))
@@ -506,7 +650,9 @@ def run_check(root: Path) -> int:
     _, errors = load_fragments(root / "changes" / "unreleased")
     changelog = root / "CHANGELOG.md"
     if changelog.exists():
-        errors += check_changelog(changelog.read_text(encoding="utf-8"))
+        changelog_text = changelog.read_text(encoding="utf-8")
+        errors += check_changelog(changelog_text)
+        errors += check_nightly_counter(root, changelog_text)
     else:
         errors.append("CHANGELOG.md is missing")
     if errors:
@@ -517,12 +663,95 @@ def run_check(root: Path) -> int:
     return 0
 
 
+def _git_output(root: Path, *args: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip()
+
+
+def run_check_release(root: Path) -> int:
+    _, errors = load_fragments(root / "changes" / "unreleased")
+    changelog = root / "CHANGELOG.md"
+    changelog_text = ""
+    if changelog.exists():
+        changelog_text = changelog.read_text(encoding="utf-8")
+        errors += check_changelog(changelog_text)
+        errors += check_nightly_counter(root, changelog_text)
+    else:
+        errors.append("CHANGELOG.md is missing")
+
+    pending = fragment_paths(root / "changes" / "unreleased")
+    if pending:
+        errors.append(
+            f"{len(pending)} unreleased fragment{'s' if len(pending) != 1 else ''} still in "
+            "changes/unreleased; run scripts/changelog.py --release nightly first"
+        )
+
+    expected_version = ""
+    try:
+        number, _ = read_nightly_counter(root)
+        base_ver = workspace_version(root / "Cargo.toml")
+    except (OSError, ValueError) as err:
+        errors.append(f"can't work out the expected nightly version ({err})")
+    else:
+        if number <= 0:
+            errors.append(
+                f"{NIGHTLY_COUNTER_REL.as_posix()}: number must be positive for a nightly release"
+            )
+        else:
+            expected_version = f"{base_ver}-nightly.{number}"
+            newest = newest_build(changelog_text) if changelog_text else None
+            if not newest or newest[0] != expected_version:
+                found = newest[0] if newest else "none"
+                errors.append(
+                    f"CHANGELOG.md top build is {found!r}, expected {expected_version!r}; "
+                    "run scripts/changelog.py --release nightly first"
+                )
+
+    if _git_output(root, "rev-parse", "--is-inside-work-tree") == "true":
+        status = _git_output(root, "status", "--porcelain")
+        if status is None:
+            errors.append("could not inspect git status")
+        elif status:
+            errors.append("working tree has uncommitted changes")
+        head = _git_output(root, "rev-parse", "HEAD")
+        counter_commit = _git_output(
+            root, "log", "-1", "--format=%H", "--", NIGHTLY_COUNTER_REL.as_posix()
+        )
+        if not head or not counter_commit:
+            errors.append("could not compare HEAD with the last changes/nightly.json update")
+        elif counter_commit != head:
+            errors.append(
+                f"changes were made after the last nightly cut ({NIGHTLY_COUNTER_REL.as_posix()} "
+                "was not updated in HEAD)"
+            )
+
+    if errors:
+        print("Not a clean nightly release:\n" + "\n".join(errors), file=sys.stderr)
+        return 1
+    print(f"changelog: clean nightly release {expected_version}")
+    return 0
+
+
 def _has_version(changelog: str, version: str) -> bool:
     return re.search(rf"^## {re.escape(version)} ", changelog, re.MULTILINE) is not None
 
 
+def _render_nightly_counter(number: int, day: _dt.date) -> str:
+    return json.dumps({"number": number, "date": day.isoformat()}, indent=2) + "\n"
+
+
 def _write_atomically(path: Path, text: str) -> None:
-    fd, tmp = tempfile.mkstemp(prefix=".CHANGELOG.", suffix=".tmp", dir=path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -543,33 +772,44 @@ def _fail(message: str, code: int = 1) -> int:
 def run_release(root: Path, version: str, day: _dt.date, engine: _dt.date | None,
                 dry_run: bool) -> int:
     changelog_path = root / "CHANGELOG.md"
+    counter_path = root / NIGHTLY_COUNTER_REL
     try:
         changelog = changelog_path.read_text(encoding="utf-8") if changelog_path.exists() else ""
     except OSError as err:
         return _fail(f"can't read CHANGELOG.md ({err})")
+
+    try:
+        current_num, _ = read_nightly_counter(root)
+    except ValueError as err:
+        return _fail(str(err))
 
     newest = newest_build(changelog)
     if newest and day < newest[1]:
         return _fail(f"the build date {day} is older than the newest build in CHANGELOG.md "
                      f"({newest[0]}, {newest[1]}); builds go newest first")
 
+    new_counter: tuple[int, _dt.date] | None = None
     if version == "nightly":
         try:
-            base = f"{workspace_version(root / 'Cargo.toml')}-nightly.{day.strftime('%Y%m%d')}"
+            next_num = current_num + 1
+            version = f"{workspace_version(root / 'Cargo.toml')}-nightly.{next_num}"
         except (OSError, ValueError) as err:
             return _fail(f"can't work out the nightly version ({err})")
-        version, n = base, 1
-        while _has_version(changelog, version):
-            n += 1
-            version = f"{base}.{n}"
-        if n > 1:
-            print(f"changelog: {base} is already out; this is build {n} of the day, {version}")
+        new_counter = (next_num, day)
+    else:
+        seq_num = sequential_nightly_number(version)
+        if seq_num is not None:
+            if seq_num <= current_num:
+                return _fail(
+                    f"{version} must be greater than the current nightly number {current_num} "
+                    "(use --release nightly to pick the next number)"
+                )
+            new_counter = (seq_num, day)
     if not VERSION_RE.match(version):
-        return _fail(f"{version!r} is not a version number (e.g. 0.1.0-nightly.20261216)", 2)
+        return _fail(f"{version!r} is not a version number (e.g. 0.1.0-nightly.6)", 2)
     if _has_version(changelog, version):
-        return _fail(f"CHANGELOG.md already has {version}. For a second build that day use "
-                     f"--release {version}.2 (or --release nightly, which picks it for you), "
-                     "or cut it on a later --date")
+        return _fail(f"CHANGELOG.md already has {version}. Use --release nightly to pick the "
+                     "next sequential nightly number, or pass a newer version")
 
     unreleased = root / "changes" / "unreleased"
     fragments, errors = load_fragments(unreleased)
@@ -603,6 +843,19 @@ def run_release(root: Path, version: str, day: _dt.date, engine: _dt.date | None
         _write_atomically(changelog_path, updated)
     except OSError as err:
         return _fail(f"can't write CHANGELOG.md ({err}); it and the fragments are unchanged")
+    if new_counter is not None:
+        try:
+            _write_atomically(counter_path, _render_nightly_counter(*new_counter))
+        except OSError as err:
+            with contextlib.suppress(OSError):
+                if changelog:
+                    _write_atomically(changelog_path, changelog)
+                else:
+                    changelog_path.unlink(missing_ok=True)
+            return _fail(
+                f"can't write {NIGHTLY_COUNTER_REL.as_posix()} ({err}); "
+                "CHANGELOG.md and the fragments were restored"
+            )
     left = []
     for fragment in fragments:
         try:
@@ -630,25 +883,34 @@ def main(argv: list[str] | None = None) -> int:
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true",
-                      help="validate fragments and CHANGELOG.md")
+                      help="validate fragments, changes/nightly.json, and CHANGELOG.md")
+    mode.add_argument("--check-release", action="store_true",
+                      help="verify this commit is a clean cut nightly release")
     mode.add_argument("--release", metavar="VERSION",
                       help='merge fragments into a new CHANGELOG.md section ("nightly" for '
-                           "<version>-nightly.<date>)")
+                           "<version>-nightly.<N>)")
     parser.add_argument("--date", type=_date_arg, default=None,
-                        help="build date for --release (default: today)")
+                        help="build date for --release (default: today in UTC)")
     parser.add_argument("--engine-date", type=_date_arg, default=None,
                         help="Ladybird engine date (default: from pins/ladybird.json)")
     parser.add_argument("--dry-run", action="store_true",
                         help="with --release, print the section and change nothing")
     parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.check and (args.dry_run or args.date or args.engine_date):
+    if (args.check or args.check_release) and (args.dry_run or args.date or args.engine_date):
         parser.error("--dry-run, --date and --engine-date only go with --release")
 
     if args.check:
         return run_check(args.root)
-    return run_release(args.root, args.release, args.date or _dt.date.today(),
-                       args.engine_date, args.dry_run)
+    if args.check_release:
+        return run_check_release(args.root)
+    return run_release(
+        args.root,
+        args.release,
+        args.date or _dt.datetime.now(_dt.timezone.utc).date(),
+        args.engine_date,
+        args.dry_run,
+    )
 
 
 if __name__ == "__main__":
