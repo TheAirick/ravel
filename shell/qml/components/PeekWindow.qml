@@ -409,6 +409,10 @@ Window {
             peekSelectPopup.dismissByKeyboard()
             return
         }
+        if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) {
+            peekWin.activeWebView.answerBeforeUnload(false)
+            return
+        }
         if (peekWin.spacePickerOpen) {
             peekWin.spacePickerOpen = false
             return
@@ -1177,6 +1181,33 @@ Window {
                 }
             }
 
+            PermissionPromptBar {
+                id: peekBeforeUnloadBar
+                objectName: "peekBeforeUnloadBar"
+                visible: Boolean(peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
+                compact: true
+                anchors.top: parent.top
+                anchors.topMargin: Theme.spaceSm
+                    + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
+                    + ((peekDownloadPromptBar.visible || peekDownloadNoticeBar.visible) ? peekDownloadPromptBar.height + Theme.spaceSm : 0)
+                anchors.horizontalCenter: parent.horizontalCenter
+                iconName: "warning"
+                message: qsTr("This page has changes that may not be saved.")
+                allowText: qsTr("Leave")
+                denyText: qsTr("Stay")
+                messageObjectName: "peekBeforeUnloadMessage"
+                allowObjectName: "peekBeforeUnloadLeaveButton"
+                denyObjectName: "peekBeforeUnloadStayButton"
+                onAllowClicked: {
+                    if (peekWin.activeWebView)
+                        peekWin.activeWebView.answerBeforeUnload(true)
+                }
+                onDenyClicked: {
+                    if (peekWin.activeWebView)
+                        peekWin.activeWebView.answerBeforeUnload(false)
+                }
+            }
+
             Loader {
                 id: settingsLoader
                 objectName: "peekSettingsLoader"
@@ -1212,12 +1243,12 @@ Window {
                     workspaceProfileKey: peekWin.tabManager
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
                         : "space-default"
-                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekSelectPopup.visible) && usesWaylandSubsurface
+                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }
                     // Vim keys stay out of the page while its select list has the keyboard.
-                    vimInputBlocked: peekSelectPopup.visible
+                    vimInputBlocked: peekSelectPopup.visible || peekBeforeUnloadBar.visible
                     onSelectDropdownChanged: peekSelectPopup.syncFromView(peekWebView)
                 }
             }

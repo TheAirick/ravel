@@ -42,6 +42,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QVector>
 
 #include <csignal>
@@ -9611,6 +9612,293 @@ void test_session_backup_and_recovery()
     }
 }
 
+void test_before_unload_close_and_quit()
+{
+    auto pumpForMs = [](int ms) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (elapsed.elapsed() < ms)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    };
+    auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!pred() && elapsed.elapsed() < timeoutMs)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        return pred();
+    };
+
+    // 1. Single-tab Stay / Leave / timeout / watchdog-pause / Automation Space / non-live sync close
+    {
+        Ravel::RavelConfig cfg(false);
+        cfg.setAutomationEnabled(true);
+        Ravel::TabManager mgr;
+        mgr.setConfigForTesting(&cfg);
+        mgr.setCloseTimeoutMsForTesting(60);
+
+        QSet<int> liveTabs;
+        QSet<int> needsCheckTabs;
+        QVector<int> closeRequests;
+        QVector<QPair<int, bool>> answers;
+        mgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return liveTabs.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return needsCheckTabs.contains(tid); },
+            .requestClose = [&](int tid) { closeRequests.append(tid); },
+            .requestClosePreflight = {},
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+        });
+
+        QVector<int> promptedTabs;
+        QObject::connect(&mgr, &Ravel::TabManager::beforeUnloadPromptShown, &mgr, [&](int tid) {
+            promptedTabs.append(tid);
+        });
+
+        int const tabA = mgr.createTab(QStringLiteral("https://app.example/form"), true);
+        int const tabB = mgr.createTab(QStringLiteral("https://other.example/"), true);
+        liveTabs.insert(tabA);
+        liveTabs.insert(tabB);
+        needsCheckTabs.insert(tabA);
+        needsCheckTabs.insert(tabB);
+        check(mgr.activeTabId() == tabB, "RAV-73 beforeunload setup: tabB is initially active");
+
+        // Closing inactive tabA defers removal, switches focus when beforeunload prompts,
+        // pauses watchdog while user is reading prompt, and Stay keeps tabA alive.
+        check(mgr.requestCloseTab(tabA), "RAV-73 beforeunload: requestCloseTab returns true");
+        check(closeRequests == QVector<int> { tabA } && mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: live tab is not removed before engine closes it");
+        mgr.notifyBeforeUnloadRequestedForTesting(tabA);
+        check(mgr.activeTabId() == tabA && promptedTabs == QVector<int> { tabA },
+            "RAV-73 beforeunload: prompting tab becomes active and emits beforeUnloadPromptShown");
+        pumpForMs(140);
+        check(mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: watchdog pauses while user is viewing Leave/Stay prompt");
+
+        bool const stayed = mgr.answerBeforeUnload(tabA, false);
+        pumpForMs(120);
+        check(stayed && answers == QVector<QPair<int, bool>> { { tabA, false } }
+                && mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: clicking Stay keeps tab open and cancels close watchdog");
+
+        // Leave waits for engine on_close (pagehide/unload finished), then removes tabA.
+        closeRequests.clear();
+        answers.clear();
+        check(mgr.requestCloseTab(tabA), "RAV-73 beforeunload: second close request starts");
+        mgr.notifyBeforeUnloadRequestedForTesting(tabA);
+        bool const left = mgr.answerBeforeUnload(tabA, true);
+        check(left && answers == QVector<QPair<int, bool>> { { tabA, true } }
+                && mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: clicking Leave notifies engine before removing tab");
+        mgr.notifyEngineClosedForTesting(tabA);
+        check(mgr.tabById(tabA) == nullptr,
+            "RAV-73 beforeunload: engine close completion removes tab");
+
+        // Hung page timeout: never answers close -> watchdog force-closes it.
+        int const tabHung = mgr.createTab(QStringLiteral("https://hang.example/"), false);
+        liveTabs.insert(tabHung);
+        needsCheckTabs.insert(tabHung);
+        check(mgr.requestCloseTab(tabHung) && mgr.tabById(tabHung) != nullptr,
+            "RAV-73 beforeunload: hung tab waits initially");
+        bool const hungClosed = waitUntil([&]() { return mgr.tabById(tabHung) == nullptr; }, 500);
+        check(hungClosed, "RAV-73 beforeunload: hung page times out and closes automatically");
+
+        // Automation Space / agent-opened tab must switch Space and show prompt when user closes it.
+        QString const personalWs = mgr.activeWorkspaceId();
+        QString const autoWs = mgr.ensureAutomationSpace();
+        int const agentTab = mgr.createAgentTab(autoWs, QStringLiteral("https://agent.example/draft"));
+        liveTabs.insert(agentTab);
+        needsCheckTabs.insert(agentTab);
+        check(mgr.activeWorkspaceId() == personalWs, "RAV-73 beforeunload: stays in personal Space initially");
+        check(mgr.requestCloseTab(agentTab), "RAV-73 beforeunload: requestCloseTab on agent tab accepted");
+        mgr.notifyBeforeUnloadRequestedForTesting(agentTab);
+        check(mgr.activeWorkspaceId() == autoWs && mgr.activeTabId() == agentTab
+                && promptedTabs.last() == agentTab,
+            "RAV-73 beforeunload: closing Automation Space tab switches Space and shows prompt");
+        check(mgr.answerBeforeUnload(agentTab, true), "RAV-73 beforeunload: Leave on agent tab answers engine");
+        mgr.notifyEngineClosedForTesting(agentTab);
+        check(mgr.tabById(agentTab) == nullptr, "RAV-73 beforeunload: agent tab closes on engine confirmation");
+
+        // Non-live / unloaded / internal tabs close synchronously without invoking requestClose.
+        mgr.switchWorkspace(personalWs);
+        int const internalTab = mgr.openSettings(QString());
+        int const unloadedTab = mgr.createTab(QStringLiteral("https://sleeping.example/"), false);
+        closeRequests.clear();
+        check(mgr.requestCloseTab(internalTab) && mgr.tabById(internalTab) == nullptr,
+            "RAV-73 beforeunload: internal tab closes synchronously");
+        check(mgr.requestCloseTab(unloadedTab) && mgr.tabById(unloadedTab) == nullptr,
+            "RAV-73 beforeunload: unloaded/non-live tab closes synchronously");
+        check(closeRequests.isEmpty(),
+            "RAV-73 beforeunload: unloaded and internal tabs never invoke beforeunload close");
+    }
+
+    // 2. Multi-tab prepareWindowClose(): Stay cancels, Leave+Leave drains without clearing m_tabs
+    {
+        QTemporaryDir tempDir;
+        QString const sessionPath = tempDir.filePath(QStringLiteral("quit/session.json"));
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager quitMgr;
+        quitMgr.setConfigForTesting(&cfg);
+        quitMgr.setSessionPathForTesting(sessionPath);
+        quitMgr.setCloseTimeoutMsForTesting(120);
+
+        QSet<int> liveTabs;
+        QSet<int> needsCheckTabs;
+        QVector<int> preflightRequests;
+        QVector<int> withoutPromptRequests;
+        QVector<QPair<int, bool>> answers;
+        quitMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return liveTabs.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return needsCheckTabs.contains(tid); },
+            .requestClose = {},
+            .requestClosePreflight = [&](int tid) { preflightRequests.append(tid); },
+            .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
+            .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+        });
+
+        int approvedCount = 0;
+        int cancelledCount = 0;
+        QObject::connect(&quitMgr, &Ravel::TabManager::windowCloseApproved, &quitMgr, [&]() { ++approvedCount; });
+        QObject::connect(&quitMgr, &Ravel::TabManager::windowCloseCancelled, &quitMgr, [&]() { ++cancelledCount; });
+
+        int const q1 = quitMgr.createTab(QStringLiteral("https://quit1.example/"), true);
+        int const q2 = quitMgr.createTab(QStringLiteral("https://quit2.example/"), true);
+        int const q3 = quitMgr.createTab(QStringLiteral("https://quit3-clean.example/"), false);
+        quitMgr.activateTab(q1);
+        liveTabs.insert(q1);
+        liveTabs.insert(q2);
+        liveTabs.insert(q3);
+        needsCheckTabs.insert(q1);
+        needsCheckTabs.insert(q2);
+        // q3 intentionally omitted from needsCheckTabs (no beforeunload handler), still needs pagehide drain.
+
+        // Cancel flow: q1 Leave -> q2 Stay -> windowCloseCancelled, zero drain calls, all tabs kept.
+        check(!quitMgr.prepareWindowClose(), "RAV-73 quit: prepareWindowClose returns false while live tabs exist");
+        check(preflightRequests == QVector<int> { q1 },
+            "RAV-73 quit: preflight starts with active tab q1");
+        quitMgr.notifyBeforeUnloadRequestedForTesting(q1);
+        check(quitMgr.answerBeforeUnload(q1, true), "RAV-73 quit: Leave on q1 succeeds");
+        quitMgr.notifyPreflightCompletedForTesting(q1, true);
+        check(preflightRequests == QVector<int> { q1, q2 },
+            "RAV-73 quit: preflight advances to q2 after q1 Leave");
+        quitMgr.notifyBeforeUnloadRequestedForTesting(q2);
+        check(quitMgr.activeTabId() == q2,
+            "RAV-73 quit: preflight activates prompting tab q2 so prompt is visible");
+        check(quitMgr.answerBeforeUnload(q2, false), "RAV-73 quit: Stay on q2 succeeds");
+        quitMgr.notifyPreflightCompletedForTesting(q2, false);
+        check(cancelledCount == 1 && approvedCount == 0 && withoutPromptRequests.isEmpty()
+                && quitMgr.tabById(q1) && quitMgr.tabById(q2) && quitMgr.tabById(q3),
+            "RAV-73 quit: Stay cancels window close cleanly without draining or losing tabs");
+
+        // Approve flow: q1 Leave -> q2 Leave (skips clean q3 preflight) -> drains q1, q2, q3
+        // -> keeps all 3 tabs in m_tabs so saveSessionNow() saves them -> windowCloseApproved.
+        preflightRequests.clear();
+        quitMgr.activateTab(q1);
+        check(!quitMgr.prepareWindowClose(), "RAV-73 quit: second prepareWindowClose starts preflight");
+        check(preflightRequests == QVector<int> { q1 }, "RAV-73 quit: second run starts with q1");
+        quitMgr.notifyPreflightCompletedForTesting(q1, true);
+        check(preflightRequests == QVector<int> { q1, q2 }, "RAV-73 quit: advances to q2");
+        quitMgr.notifyPreflightCompletedForTesting(q2, true);
+        check(!preflightRequests.contains(q3),
+            "RAV-73 quit: skips preflight on clean tab q3 with needsBeforeUnloadCheck == false");
+        check(withoutPromptRequests.contains(q1) && withoutPromptRequests.contains(q2)
+                && withoutPromptRequests.contains(q3) && withoutPromptRequests.size() == 3,
+            "RAV-73 quit: drain fires close-without-prompting (pagehide/unload) on all 3 live tabs");
+        check(approvedCount == 0, "RAV-73 quit: does not approve close until live tabs drain");
+
+        quitMgr.notifyEngineClosedForTesting(q1);
+        quitMgr.notifyEngineClosedForTesting(q2);
+        check(approvedCount == 0, "RAV-73 quit: waits for final tab q3 before approving");
+        quitMgr.notifyEngineClosedForTesting(q3);
+        check(approvedCount == 1 && quitMgr.rowCount() == 3
+                && quitMgr.tabById(q1) && quitMgr.tabById(q2) && quitMgr.tabById(q3)
+                && quitMgr.prepareWindowClose(),
+            "RAV-73 quit: approves window close after drain while preserving tabs for aboutToQuit save");
+
+        check(quitMgr.saveSessionNow(), "RAV-73 quit: saveSessionNow succeeds after drain");
+        QFile sf(sessionPath);
+        QByteArray const savedBytes = sf.open(QIODevice::ReadOnly) ? sf.readAll() : QByteArray();
+        QJsonDocument const savedDoc = QJsonDocument::fromJson(savedBytes);
+        check(savedDoc.object().value(QStringLiteral("tabs")).toArray().size() == 3,
+            "RAV-73 quit: session on disk preserves all 3 drained tabs");
+    }
+
+    // 3. Multi-tab quit timeout & auto-archive protection while close prompt pending
+    {
+        Ravel::TabManager hangQuitMgr;
+        hangQuitMgr.setCloseTimeoutMsForTesting(50);
+        QSet<int> liveTabs;
+        QVector<int> withoutPromptRequests;
+        hangQuitMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return liveTabs.contains(tid); },
+            .needsBeforeUnloadCheck = [](int) { return true; },
+            .requestClose = {},
+            .requestClosePreflight = [](int) {},
+            .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
+            .answerBeforeUnload = {},
+        });
+        int approvedCount = 0;
+        QObject::connect(&hangQuitMgr, &Ravel::TabManager::windowCloseApproved, &hangQuitMgr, [&]() { ++approvedCount; });
+        int const h1 = hangQuitMgr.createTab(QStringLiteral("https://hang1.example/"), true);
+        int const h2 = hangQuitMgr.createTab(QStringLiteral("https://hang2.example/"), false);
+        liveTabs.insert(h1);
+        liveTabs.insert(h2);
+        check(!hangQuitMgr.prepareWindowClose(), "RAV-73 quit timeout: starts async preflight");
+        check(waitUntil([&]() { return approvedCount == 1; }, 600),
+            "RAV-73 quit timeout: hung preflight tabs time out and approve window close");
+
+        // Hung drain timeout test
+        Ravel::TabManager drainHangMgr;
+        drainHangMgr.setCloseTimeoutMsForTesting(50);
+        QSet<int> drainLive;
+        drainHangMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return drainLive.contains(tid); },
+            .needsBeforeUnloadCheck = [](int) { return true; },
+            .requestClose = {},
+            .requestClosePreflight = [&](int tid) {
+                QTimer::singleShot(0, &drainHangMgr, [&, tid]() { drainHangMgr.notifyPreflightCompletedForTesting(tid, true); });
+            },
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = {},
+        });
+        int drainApproved = 0;
+        QObject::connect(&drainHangMgr, &Ravel::TabManager::windowCloseApproved, &drainHangMgr, [&]() { ++drainApproved; });
+        int const d1 = drainHangMgr.createTab(QStringLiteral("https://drain-hang.example/"), true);
+        drainLive.insert(d1);
+        check(!drainHangMgr.prepareWindowClose(), "RAV-73 quit drain timeout: starts preflight");
+        check(waitUntil([&]() { return drainApproved == 1; }, 600) && drainHangMgr.tabById(d1) != nullptr,
+            "RAV-73 quit drain timeout: hung drain times out, approves close, and preserves tab");
+
+        // Auto-archive protection while pending single-tab close prompt
+        Ravel::RavelConfig cfg(false);
+        cfg.setArchiveAfter(QStringLiteral("1h"));
+        Ravel::TabManager archMgr;
+        archMgr.setConfigForTesting(&cfg);
+        archMgr.setCloseTimeoutMsForTesting(500);
+        QSet<int> archLive;
+        archMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return archLive.contains(tid); },
+            .needsBeforeUnloadCheck = [](int) { return true; },
+            .requestClose = {},
+            .requestClosePreflight = {},
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = {},
+        });
+        int const archTab = archMgr.createTab(QStringLiteral("https://unsaved-form.example/"), false);
+        int const otherTab = archMgr.createTab(QStringLiteral("https://active.example/"), true);
+        archLive.insert(archTab);
+        archLive.insert(otherTab);
+        qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+        archMgr.setTabLastActiveMsForTesting(archTab, nowMs - 2LL * 3600LL * 1000LL);
+        check(archMgr.requestCloseTab(archTab), "RAV-73 archive guard: pending close accepted");
+        archMgr.notifyBeforeUnloadRequestedForTesting(archTab);
+        archMgr.activateTab(otherTab);
+        int const archived = archMgr.runAutoArchivePass(nowMs);
+        check(archived == 0 && archMgr.tabById(archTab) != nullptr,
+            "RAV-73 archive guard: auto-archive skips tab with pending beforeunload close");
+        archMgr.answerBeforeUnload(archTab, false);
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -9671,6 +9959,7 @@ int main(int argc, char* argv[])
     test_rav67_start_page_and_next_tab_rule();
     test_rav4_collapsed_folder_keep_visible();
     test_session_backup_and_recovery();
+    test_before_unload_close_and_quit();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

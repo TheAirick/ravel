@@ -1026,10 +1026,13 @@ void RavelWebViewItem::unloadPageView()
         m_pageView->on_crash_overlay_state_change = nullptr;
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
+        m_pageView->on_request_before_unload = nullptr;
         m_pageView->on_console_message = nullptr;
         m_pageView->on_request_select_dropdown = nullptr;
         m_pageView->on_close_select_dropdown = nullptr;
         cancelPendingPasteConfirmation(false);
+        cancelPendingBeforeUnload(false);
+        m_visibilityBoostedForCloseCheck = false;
         clearSelectDropdown();
         m_consoleCaptureActive = false;
         m_consoleEntries.clear();
@@ -1261,6 +1264,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             // Immediately unmap both page and hover-overlay Wayland subsurfaces so inactive
             // background tabs never paint over the active tab.
             hideWaylandPageSurface();
+            m_visibilityBoostedForCloseCheck = false;
             if (m_pageView) {
                 m_pageView->set_system_visibility_state(
                     (m_pipHosted || m_agentLive)
@@ -1273,6 +1277,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         }
 
         resetHiddenCursor();
+        m_visibilityBoostedForCloseCheck = false;
         if (m_pageView) {
             if (WebView::Application::is_initialized())
                 RavelWebApplication::the().set_active_view(m_pageView.ptr());
@@ -1400,10 +1405,13 @@ void RavelWebViewItem::shutdown()
         m_pageView->on_crash_overlay_state_change = nullptr;
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
+        m_pageView->on_request_before_unload = nullptr;
         m_pageView->on_console_message = nullptr;
         m_pageView->on_request_select_dropdown = nullptr;
         m_pageView->on_close_select_dropdown = nullptr;
         cancelPendingPasteConfirmation(false);
+        cancelPendingBeforeUnload(false);
+        m_visibilityBoostedForCloseCheck = false;
         clearSelectDropdown();
         m_consoleCaptureActive = false;
         m_consoleEntries.clear();
@@ -2093,6 +2101,7 @@ void RavelWebViewItem::ensurePageView()
             m_selectDropdownJustDismissed = false;
         }
         m_autofillFocusProbeTimer.stop();
+        cancelPendingBeforeUnload(false);
         cancelPendingVimProbe(/*replayKeys=*/false);
         if (VimHintController::instance()->isActiveForView(this))
             VimHintController::instance()->dismiss();
@@ -2381,6 +2390,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
         if (!safeThis)
             return;
+        safeThis->cancelPendingBeforeUnload(false);
         safeThis->clearSelectDropdown();
         safeThis->resetHangProbe();
         safeThis->updateWebContentPid();
@@ -2426,6 +2436,21 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis)
             return;
         safeThis->cancelPendingPasteConfirmation(false);
+    };
+
+    m_pageView->on_request_before_unload = [safeThis](String const& source, Function<void(bool)> on_complete) {
+        if (!safeThis || !safeThis->m_pageView) {
+            if (on_complete)
+                on_complete(true);
+            return;
+        }
+        if (safeThis->m_beforeUnloadPending || safeThis->m_pendingBeforeUnloadCallback)
+            safeThis->cancelPendingBeforeUnload(true, false);
+        safeThis->m_pendingBeforeUnloadCallback = move(on_complete);
+        safeThis->m_beforeUnloadSource = qstring_from_ak_string(source.bytes_as_string_view());
+        safeThis->m_beforeUnloadPending = true;
+        emit safeThis->beforeUnloadChanged();
+        emit safeThis->beforeUnloadRequested();
     };
 
     // A <select> drawn as a drop-down box (and an <input list>'s suggestions) asks the browser to
@@ -3706,6 +3731,101 @@ void RavelWebViewItem::cancelPendingPasteConfirmation(bool answerDeny)
     }
     if (answerDeny && callback)
         callback(false);
+}
+
+bool RavelWebViewItem::hasLivePage() const
+{
+    if (!m_pageView || !m_pageView->has_traversable() || m_crashed || m_deferredLoad)
+        return false;
+    QString const trimmed = m_url.trimmed();
+    return !trimmed.isEmpty()
+        && trimmed.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) != 0
+        && trimmed.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) != 0;
+}
+
+bool RavelWebViewItem::needsBeforeUnloadCheck() const
+{
+    return hasLivePage() && m_pageView->needs_beforeunload_check();
+}
+
+void RavelWebViewItem::requestClose()
+{
+    if (!hasLivePage())
+        return;
+    if (!isVisible() && !m_pipHosted && !m_agentLive && m_pageView->needs_beforeunload_check()) {
+        m_visibilityBoostedForCloseCheck = true;
+        m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+    }
+    m_pageView->request_close();
+}
+
+void RavelWebViewItem::requestCloseWithoutPrompting()
+{
+    if (!hasLivePage())
+        return;
+    auto closeFn = m_pageView->prepare_for_close_without_prompting();
+    if (closeFn)
+        closeFn();
+}
+
+void RavelWebViewItem::requestClosePreflight(std::function<void(bool)> onComplete)
+{
+    if (!hasLivePage()) {
+        if (onComplete)
+            onComplete(true);
+        return;
+    }
+    if (!isVisible() && !m_pipHosted && !m_agentLive) {
+        m_visibilityBoostedForCloseCheck = true;
+        m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+    }
+    QPointer<RavelWebViewItem> safeThis(this);
+    m_pageView->request_close_preflight([safeThis, cb = std::move(onComplete)](bool approved) mutable {
+        if (!safeThis)
+            return;
+        safeThis->restoreVisibilityAfterCloseCheck();
+        if (cb)
+            cb(approved);
+    });
+}
+
+void RavelWebViewItem::restoreVisibilityAfterCloseCheck()
+{
+    if (!m_visibilityBoostedForCloseCheck)
+        return;
+    m_visibilityBoostedForCloseCheck = false;
+    if (m_pageView && !isVisible() && !m_pipHosted && !m_agentLive)
+        m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+}
+
+void RavelWebViewItem::answerBeforeUnload(bool leave)
+{
+    auto callback = move(m_pendingBeforeUnloadCallback);
+    m_pendingBeforeUnloadCallback = nullptr;
+    bool const wasPending = m_beforeUnloadPending || !m_beforeUnloadSource.isEmpty();
+    m_beforeUnloadPending = false;
+    m_beforeUnloadSource.clear();
+    if (wasPending)
+        emit beforeUnloadChanged();
+    if (!leave)
+        restoreVisibilityAfterCloseCheck();
+    emit beforeUnloadAnswered(leave);
+    if (callback)
+        callback(leave);
+}
+
+void RavelWebViewItem::cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave)
+{
+    auto callback = move(m_pendingBeforeUnloadCallback);
+    m_pendingBeforeUnloadCallback = nullptr;
+    bool const wasPending = m_beforeUnloadPending || !m_beforeUnloadSource.isEmpty();
+    m_beforeUnloadPending = false;
+    m_beforeUnloadSource.clear();
+    if (wasPending)
+        emit beforeUnloadChanged();
+    restoreVisibilityAfterCloseCheck();
+    if (sendAnswer && callback)
+        callback(answerLeave);
 }
 
 void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)

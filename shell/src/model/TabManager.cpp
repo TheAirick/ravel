@@ -174,6 +174,8 @@ TabManager::TabManager(QObject* parent)
     m_startPageHandoffTimer.setSingleShot(true);
     m_startPageHandoffTimer.setInterval(1500);
     connect(&m_startPageHandoffTimer, &QTimer::timeout, this, &TabManager::finishStartPageHandoff);
+    m_quitTimer.setSingleShot(true);
+    connect(&m_quitTimer, &QTimer::timeout, this, &TabManager::onQuitTimeout);
     m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
     connect(this, &TabManager::structureChanged, this, &TabManager::syncCollapsedKeptTabs);
@@ -321,6 +323,9 @@ TabManager::~TabManager()
     m_autoArchiveTimer.stop();
     m_archiveNoticeTimer.stop();
     m_tidyNoticeTimer.stop();
+    m_quitTimer.stop();
+    qDeleteAll(m_pendingTabCloses);
+    m_pendingTabCloses.clear();
     if (m_boundToWebApp) {
         CredentialManager::instance()->setIsTabSandboxedCallback({});
         RavelWebViewItem::setNewWebViewCallback({});
@@ -2299,6 +2304,374 @@ QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
     return order;
 }
 
+void TabManager::setCloseHooksForTesting(CloseHooksForTesting hooks)
+{
+    m_closeHooksForTesting = std::move(hooks);
+}
+
+void TabManager::setCloseTimeoutMsForTesting(int timeoutMs)
+{
+    m_closeTimeoutMs = (timeoutMs > 0) ? timeoutMs : kDefaultCloseTimeoutMs;
+}
+
+void TabManager::notifyBeforeUnloadRequestedForTesting(int tabId)
+{
+    handleTabBeforeUnloadRequested(tabId);
+}
+
+void TabManager::notifyBeforeUnloadAnsweredForTesting(int tabId, bool leave)
+{
+    handleTabBeforeUnloadAnswered(tabId, leave);
+}
+
+void TabManager::notifyEngineClosedForTesting(int tabId)
+{
+    handleTabCloseRequested(tabId);
+}
+
+void TabManager::notifyPreflightCompletedForTesting(int tabId, bool approved)
+{
+    handleQuitPreflightResult(tabId, m_quitPreflightGeneration, approved);
+}
+
+void TabManager::notifyWebContentCrashedForTesting(int tabId)
+{
+    handleTabWebContentCrashed(tabId);
+}
+
+bool TabManager::isLiveWebTab(TabEntry const& tab) const
+{
+    if (m_closeHooksForTesting.isLiveWebTab)
+        return m_closeHooksForTesting.isLiveWebTab(tab.id);
+    return tab.internalPage.isEmpty() && tab.isLoaded && tab.lifecycleState != LifecycleState::Discarded
+        && tab.webView != nullptr && tab.webView->hasLivePage();
+}
+
+bool TabManager::needsBeforeUnloadCheckForTab(TabEntry const& tab) const
+{
+    if (m_closeHooksForTesting.needsBeforeUnloadCheck)
+        return m_closeHooksForTesting.needsBeforeUnloadCheck(tab.id);
+    return tab.webView != nullptr && tab.webView->needsBeforeUnloadCheck();
+}
+
+void TabManager::focusTabForBeforeUnload(int tabId)
+{
+    auto const* tab = tabById(tabId);
+    if (!tab)
+        return;
+    if (!tab->isEssential && tab->workspaceId != m_currentWorkspaceId)
+        switchWorkspace(tab->workspaceId);
+    activateTab(tabId);
+}
+
+void TabManager::cancelPendingTabCloseTimer(int tabId)
+{
+    auto it = m_pendingTabCloses.find(tabId);
+    if (it == m_pendingTabCloses.end())
+        return;
+    QTimer* timer = it.value();
+    m_pendingTabCloses.erase(it);
+    if (timer) {
+        timer->stop();
+        timer->deleteLater();
+    }
+}
+
+void TabManager::handleTabCloseRequested(int tabId)
+{
+    if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.contains(tabId)) {
+        finishDrainedQuitTab(tabId);
+        return;
+    }
+    closeTab(tabId);
+}
+
+void TabManager::handleTabBeforeUnloadRequested(int tabId)
+{
+    bool const isPendingClose = m_pendingTabCloses.contains(tabId);
+    bool const isCurrentQuitPreflight = (m_quitPhase == QuitPhase::Preflight && m_quitCurrentTabId == tabId);
+    if (!isPendingClose && !isCurrentQuitPreflight)
+        return;
+
+    if (isPendingClose) {
+        if (QTimer* timer = m_pendingTabCloses.value(tabId))
+            timer->stop();
+    }
+    if (isCurrentQuitPreflight)
+        m_quitTimer.stop();
+
+    focusTabForBeforeUnload(tabId);
+    emit beforeUnloadPromptShown(tabId);
+}
+
+void TabManager::handleTabBeforeUnloadAnswered(int tabId, bool leave)
+{
+    if (m_pendingTabCloses.contains(tabId)) {
+        if (!leave) {
+            cancelPendingTabCloseTimer(tabId);
+        } else if (QTimer* timer = m_pendingTabCloses.value(tabId)) {
+            timer->start(m_closeTimeoutMs);
+        }
+    }
+    if (m_quitPhase == QuitPhase::Preflight && m_quitCurrentTabId == tabId && leave)
+        m_quitTimer.start(m_closeTimeoutMs);
+}
+
+void TabManager::handleTabWebContentCrashed(int tabId)
+{
+    if (m_pendingTabCloses.contains(tabId)) {
+        cancelPendingTabCloseTimer(tabId);
+        closeTab(tabId);
+    }
+    if (m_quitPhase == QuitPhase::Preflight && m_quitCurrentTabId == tabId) {
+        m_quitTimer.stop();
+        m_quitTimedOutTabs.insert(tabId);
+        m_quitCurrentTabId = -1;
+        ++m_quitPreflightGeneration;
+        advanceQuitPreflight();
+    } else if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.contains(tabId)) {
+        finishDrainedQuitTab(tabId);
+    }
+}
+
+void TabManager::advanceQuitPreflight()
+{
+    while (!m_quitPreflightQueue.isEmpty()) {
+        int const tabId = m_quitPreflightQueue.takeFirst();
+        auto const* tab = tabById(tabId);
+        if (!tab || !isLiveWebTab(*tab))
+            continue;
+        if (!needsBeforeUnloadCheckForTab(*tab))
+            continue;
+
+        m_quitCurrentTabId = tabId;
+        quint64 const generation = ++m_quitPreflightGeneration;
+        notifyBeforeTabWake(tabId);
+        m_quitTimer.start(m_closeTimeoutMs);
+
+        if (m_closeHooksForTesting.requestClosePreflight) {
+            m_closeHooksForTesting.requestClosePreflight(tabId);
+        } else if (tab->webView) {
+            QPointer<TabManager> safeThis(this);
+            tab->webView->requestClosePreflight([safeThis, tabId, generation](bool approved) {
+                if (safeThis)
+                    safeThis->handleQuitPreflightResult(tabId, generation, approved);
+            });
+        } else {
+            handleQuitPreflightResult(tabId, generation, true);
+        }
+        return;
+    }
+
+    beginQuitDrain();
+}
+
+void TabManager::handleQuitPreflightResult(int tabId, quint64 generation, bool approved)
+{
+    if (m_quitPhase != QuitPhase::Preflight || m_quitCurrentTabId != tabId || generation != m_quitPreflightGeneration)
+        return;
+
+    m_quitTimer.stop();
+    m_quitCurrentTabId = -1;
+
+    if (!approved) {
+        m_quitPhase = QuitPhase::Idle;
+        m_quitPreflightQueue.clear();
+        m_quitTimedOutTabs.clear();
+        emit windowCloseCancelled();
+        return;
+    }
+
+    advanceQuitPreflight();
+}
+
+void TabManager::beginQuitDrain()
+{
+    m_quitDrainingTabs.clear();
+    QVector<int> idsToDrain;
+    for (auto const& tab : m_tabs) {
+        if (!m_quitTimedOutTabs.contains(tab.id) && isLiveWebTab(tab)) {
+            idsToDrain.append(tab.id);
+            m_quitDrainingTabs.insert(tab.id);
+        }
+    }
+
+    if (idsToDrain.isEmpty()) {
+        approveWindowClose();
+        return;
+    }
+
+    m_quitPhase = QuitPhase::Draining;
+    m_quitTimer.start(m_closeTimeoutMs);
+
+    for (int const tabId : idsToDrain) {
+        if (!m_quitDrainingTabs.contains(tabId))
+            continue;
+        auto const* tab = tabById(tabId);
+        if (!tab || !isLiveWebTab(*tab)) {
+            m_quitDrainingTabs.remove(tabId);
+            continue;
+        }
+        notifyBeforeTabWake(tabId);
+        if (m_closeHooksForTesting.requestCloseWithoutPrompting)
+            m_closeHooksForTesting.requestCloseWithoutPrompting(tabId);
+        else if (tab->webView)
+            tab->webView->requestCloseWithoutPrompting();
+    }
+
+    if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.isEmpty())
+        approveWindowClose();
+}
+
+void TabManager::finishDrainedQuitTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row >= 0) {
+        notifyBeforeTabWake(tabId);
+        clearReaderModelSilent(m_tabs[row]);
+        disconnectTabConnections(m_tabs[row]);
+        if (m_tabs[row].webView)
+            m_tabs[row].webView->shutdown();
+    }
+    m_quitDrainingTabs.remove(tabId);
+    if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.isEmpty())
+        approveWindowClose();
+}
+
+void TabManager::approveWindowClose()
+{
+    m_quitTimer.stop();
+    m_quitCurrentTabId = -1;
+    m_quitPreflightQueue.clear();
+    m_quitDrainingTabs.clear();
+    m_quitTimedOutTabs.clear();
+    m_quitPhase = QuitPhase::Approved;
+    emit windowCloseApproved();
+}
+
+void TabManager::onQuitTimeout()
+{
+    if (m_quitPhase == QuitPhase::Preflight) {
+        if (m_quitCurrentTabId >= 0) {
+            int const timedOutTabId = m_quitCurrentTabId;
+            m_quitTimedOutTabs.insert(timedOutTabId);
+            if (auto const* tab = tabById(timedOutTabId); tab && tab->webView)
+                tab->webView->cancelPendingBeforeUnload(false);
+            m_quitCurrentTabId = -1;
+            ++m_quitPreflightGeneration;
+        }
+        advanceQuitPreflight();
+        return;
+    }
+
+    if (m_quitPhase == QuitPhase::Draining) {
+        QVector<int> const remaining(m_quitDrainingTabs.begin(), m_quitDrainingTabs.end());
+        for (int const tabId : remaining)
+            finishDrainedQuitTab(tabId);
+        if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.isEmpty())
+            approveWindowClose();
+    }
+}
+
+bool TabManager::requestCloseTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+
+    TabEntry const& tab = m_tabs.at(row);
+    if (!isLiveWebTab(tab))
+        return closeTab(tabId);
+
+    if (m_pendingTabCloses.contains(tabId)) {
+        if (tab.webView && tab.webView->beforeUnloadPending())
+            focusTabForBeforeUnload(tabId);
+        return true;
+    }
+
+    notifyBeforeTabWake(tabId);
+
+    auto* timer = new QTimer(this);
+    timer->setSingleShot(true);
+    m_pendingTabCloses.insert(tabId, timer);
+    connect(timer, &QTimer::timeout, this, [this, tabId]() {
+        if (!m_pendingTabCloses.contains(tabId))
+            return;
+        cancelPendingTabCloseTimer(tabId);
+        if (auto const* tab = tabById(tabId); tab && tab->webView)
+            tab->webView->cancelPendingBeforeUnload(false);
+        closeTab(tabId);
+    });
+    timer->start(m_closeTimeoutMs);
+
+    if (m_closeHooksForTesting.requestClose)
+        m_closeHooksForTesting.requestClose(tabId);
+    else if (tab.webView)
+        tab.webView->requestClose();
+    return true;
+}
+
+bool TabManager::answerBeforeUnload(int tabId, bool leave)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+
+    if (m_closeHooksForTesting.answerBeforeUnload) {
+        m_closeHooksForTesting.answerBeforeUnload(tabId, leave);
+        handleTabBeforeUnloadAnswered(tabId, leave);
+        return true;
+    }
+
+    auto const& tab = m_tabs.at(row);
+    if (tab.webView && tab.webView->beforeUnloadPending()) {
+        tab.webView->answerBeforeUnload(leave);
+        return true;
+    }
+    return false;
+}
+
+bool TabManager::prepareWindowClose()
+{
+    if (m_quitPhase == QuitPhase::Approved)
+        return true;
+    if (m_quitPhase == QuitPhase::Preflight) {
+        if (m_quitCurrentTabId >= 0) {
+            if (auto const* tab = tabById(m_quitCurrentTabId); tab && tab->webView && tab->webView->beforeUnloadPending())
+                focusTabForBeforeUnload(m_quitCurrentTabId);
+        }
+        return false;
+    }
+    if (m_quitPhase == QuitPhase::Draining)
+        return false;
+
+    QVector<int> liveIds;
+    if (auto const* active = tabById(m_activeTabId); active && isLiveWebTab(*active))
+        liveIds.append(active->id);
+    for (auto const& tab : m_tabs) {
+        if (tab.id != m_activeTabId && isLiveWebTab(tab))
+            liveIds.append(tab.id);
+    }
+
+    if (liveIds.isEmpty())
+        return true;
+
+    QList<int> const pendingSingle = m_pendingTabCloses.keys();
+    for (int const pendingId : pendingSingle) {
+        cancelPendingTabCloseTimer(pendingId);
+        if (auto const* tab = tabById(pendingId); tab && tab->webView && tab->webView->beforeUnloadPending())
+            tab->webView->cancelPendingBeforeUnload(true, false);
+    }
+
+    m_quitPhase = QuitPhase::Preflight;
+    m_quitPreflightQueue = std::move(liveIds);
+    m_quitTimedOutTabs.clear();
+    m_quitDrainingTabs.clear();
+    m_quitCurrentTabId = -1;
+    advanceQuitPreflight();
+    return m_quitPhase == QuitPhase::Approved;
+}
+
 bool TabManager::closeTab(int tabId)
 {
     return closeTabInternal(tabId, /*quiet=*/false);
@@ -2314,6 +2687,16 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     int const row = findIndexById(tabId);
     if (row < 0)
         return false;
+
+    cancelPendingTabCloseTimer(tabId);
+    m_quitPreflightQueue.removeAll(tabId);
+    m_quitDrainingTabs.remove(tabId);
+    bool const wasCurrentQuitPreflight = (m_quitPhase == QuitPhase::Preflight && m_quitCurrentTabId == tabId);
+    if (wasCurrentQuitPreflight) {
+        m_quitTimer.stop();
+        m_quitCurrentTabId = -1;
+        ++m_quitPreflightGeneration;
+    }
 
     bool const wasActive = (m_activeTabId == tabId);
     bool const wasEssential = m_tabs.at(row).isEssential;
@@ -2470,6 +2853,10 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
                 emit startPageStateChanged();
             }
         }
+        if (wasCurrentQuitPreflight)
+            advanceQuitPreflight();
+        else if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.isEmpty())
+            approveWindowClose();
         return true;
     }
 
@@ -2499,6 +2886,11 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
             emit activeTabStateChanged();
         emit structureChanged();
     }
+
+    if (wasCurrentQuitPreflight)
+        advanceQuitPreflight();
+    else if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.isEmpty())
+        approveWindowClose();
 
     return true;
 }
@@ -7265,13 +7657,20 @@ bool TabManager::isProtectedFromAutoArchive(TabEntry const& tab, QString const& 
 {
     if (tab.id == m_activeTabId || tab.isAudible || tab.isInPip || tab.agentActive || tab.agentBusy)
         return true;
+    if (m_pendingTabCloses.contains(tab.id))
+        return true;
+    if ((m_quitPhase == QuitPhase::Preflight || m_quitPhase == QuitPhase::Draining)
+        && (m_quitCurrentTabId == tab.id || m_quitPreflightQueue.contains(tab.id) || m_quitDrainingTabs.contains(tab.id))) {
+        return true;
+    }
     if (!activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId)
         return true;
     if (DownloadGuard::instance()->hasActiveDownloadForTab(tab.id))
         return true;
     if (tab.webView
         && (DownloadGuard::instance()->promptPending(tab.webView)
-            || tab.webView->pasteConfirmationPending())) {
+            || tab.webView->pasteConfirmationPending()
+            || tab.webView->beforeUnloadPending())) {
         return true;
     }
 
@@ -8641,8 +9040,21 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     connectProp(&RavelWebViewItem::closeRequested, [this, tabId]() {
         QMetaObject::invokeMethod(
             this,
-            [this, tabId]() { closeTab(tabId); },
+            [this, tabId]() { handleTabCloseRequested(tabId); },
             Qt::QueuedConnection);
+    });
+
+    connectProp(&RavelWebViewItem::beforeUnloadRequested, [this, tabId]() {
+        handleTabBeforeUnloadRequested(tabId);
+    });
+
+    connectProp(&RavelWebViewItem::beforeUnloadAnswered, [this, tabId](bool leave) {
+        handleTabBeforeUnloadAnswered(tabId, leave);
+    });
+
+    connectProp(&RavelWebViewItem::crashStateChanged, [this, tabId, view]() {
+        if (view->crashed())
+            handleTabWebContentCrashed(tabId);
     });
 
     connectProp(&RavelWebViewItem::loadFinished, [this, tabId, view](QString const& loadedUrl) {

@@ -27,7 +27,7 @@ Item {
             if (shortcutsRoot.tabManager.startPageState === "draft")
                 shortcutsRoot.tabManager.cancelDraft()
             else if (shortcutsRoot.tabManager.activeTabId >= 0)
-                shortcutsRoot.tabManager.closeTab(shortcutsRoot.tabManager.activeTabId)
+                shortcutsRoot.tabManager.requestCloseTab(shortcutsRoot.tabManager.activeTabId)
         }
     }
 

@@ -436,6 +436,9 @@ public:
     Q_INVOKABLE bool activateTabAt(int index);
     Q_INVOKABLE bool closeTab(int tabId);
     Q_INVOKABLE bool closeTabFromAgent(int tabId);
+    Q_INVOKABLE bool requestCloseTab(int tabId);
+    Q_INVOKABLE bool answerBeforeUnload(int tabId, bool leave);
+    Q_INVOKABLE bool prepareWindowClose();
     Q_INVOKABLE int reopenLastClosedTab();
     Q_INVOKABLE int reopenClosedTabAt(int closedIndex);
     Q_INVOKABLE QVariantList closedTabsForWorkspace(QString const& workspaceId = QString(), int limit = 4) const;
@@ -554,6 +557,21 @@ public:
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
     void setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook);
+    struct CloseHooksForTesting {
+        std::function<bool(int tabId)> isLiveWebTab;
+        std::function<bool(int tabId)> needsBeforeUnloadCheck;
+        std::function<void(int tabId)> requestClose;
+        std::function<void(int tabId)> requestClosePreflight;
+        std::function<void(int tabId)> requestCloseWithoutPrompting;
+        std::function<void(int tabId, bool leave)> answerBeforeUnload;
+    };
+    void setCloseHooksForTesting(CloseHooksForTesting hooks);
+    Q_INVOKABLE void setCloseTimeoutMsForTesting(int timeoutMs);
+    void notifyBeforeUnloadRequestedForTesting(int tabId);
+    void notifyBeforeUnloadAnsweredForTesting(int tabId, bool leave);
+    void notifyEngineClosedForTesting(int tabId);
+    void notifyPreflightCompletedForTesting(int tabId, bool approved);
+    void notifyWebContentCrashedForTesting(int tabId);
     // RAV-48 "Wake now": a woken tab starts its hidden timer again, so it isn't put back to sleep
     // on the next sweep.
     void restartTabIdleTimer(int tabId, qint64 nowMs);
@@ -821,6 +839,9 @@ signals:
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
     void tabUnloaded(int tabId);
+    void windowCloseApproved();
+    void windowCloseCancelled();
+    void beforeUnloadPromptShown(int tabId);
     void tabWebViewAttached(int tabId, Ravel::RavelWebViewItem* view);
     void tabWebViewDetaching(int tabId);
     void tabLifecycleStateChanged(int tabId, QString const& state);
@@ -881,6 +902,20 @@ private:
     WorkspaceEntry* mutableWorkspaceById(QString const& workspaceId);
     qint64 nextActivationTimestamp();
     void disconnectTabConnections(TabEntry& entry);
+    bool isLiveWebTab(TabEntry const& tab) const;
+    bool needsBeforeUnloadCheckForTab(TabEntry const& tab) const;
+    void focusTabForBeforeUnload(int tabId);
+    void handleTabCloseRequested(int tabId);
+    void handleTabBeforeUnloadRequested(int tabId);
+    void handleTabBeforeUnloadAnswered(int tabId, bool leave);
+    void handleTabWebContentCrashed(int tabId);
+    void cancelPendingTabCloseTimer(int tabId);
+    void advanceQuitPreflight();
+    void handleQuitPreflightResult(int tabId, quint64 generation, bool approved);
+    void beginQuitDrain();
+    void finishDrainedQuitTab(int tabId);
+    void approveWindowClose();
+    void onQuitTimeout();
     void exitTabHtmlFullscreen(int tabId);
     static QString stripUrlFragment(QString const& rawUrl);
     static QString urlOrigin(QString const& rawUrl);
@@ -1145,6 +1180,24 @@ private:
     std::function<quint32(int tabId)> m_discardBlockersHookForTesting;
     QHash<int, quint64> m_testNavGenOverrides;
     qint64 m_lastReaderParseMs { -1 };
+
+    static constexpr int kDefaultCloseTimeoutMs = 3000;
+    enum class QuitPhase {
+        Idle,
+        Preflight,
+        Draining,
+        Approved,
+    };
+    QHash<int, QTimer*> m_pendingTabCloses;
+    QuitPhase m_quitPhase { QuitPhase::Idle };
+    QVector<int> m_quitPreflightQueue;
+    int m_quitCurrentTabId { -1 };
+    quint64 m_quitPreflightGeneration { 0 };
+    QSet<int> m_quitTimedOutTabs;
+    QSet<int> m_quitDrainingTabs;
+    QTimer m_quitTimer;
+    int m_closeTimeoutMs { kDefaultCloseTimeoutMs };
+    CloseHooksForTesting m_closeHooksForTesting;
 };
 
 }

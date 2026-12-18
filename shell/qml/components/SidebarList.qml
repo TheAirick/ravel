@@ -2233,7 +2233,7 @@ Item {
                         }
                         onCloseRequested: function(id) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.closeTab(id)
+                                sidebarList.tabManager.requestCloseTab(id)
                         }
                         onCloseStackRequested: function(sid) {
                             if (sidebarList.tabManager)
@@ -2302,7 +2302,7 @@ Item {
                         }
                         onClosePaneRequested: function(id) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.closeTab(id)
+                                sidebarList.tabManager.requestCloseTab(id)
                         }
                         onContextMenuRequested: function(sgId, paneId, paneIdx, lx, ly, anchor) {
                             sidebarList.openSplitContextMenu(sgId, paneId, paneIdx, lx, ly, anchor)
@@ -2474,7 +2474,7 @@ Item {
                         onCloseStackPopoverRequested: sidebarList.closeStackPopoverRequested()
                         onCloseTabRequested: function(id) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.closeTab(id)
+                                sidebarList.tabManager.requestCloseTab(id)
                         }
                         onUnloadTabRequested: function(id) {
                             if (sidebarList.tabManager)
@@ -2810,7 +2810,7 @@ Item {
             } else if (actionId === "unload") {
                 sidebarList.tabManager.unloadTab(targetTabId)
             } else if (actionId === "close") {
-                sidebarList.tabManager.closeTab(targetTabId)
+                sidebarList.tabManager.requestCloseTab(targetTabId)
             }
         }
     }
@@ -2846,7 +2846,7 @@ Item {
             } else if (actionId === "unload-pane" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.unloadTab(targetPaneTabId)
             } else if (actionId === "close-pane" && targetPaneTabId >= 0) {
-                sidebarList.tabManager.closeTab(targetPaneTabId)
+                sidebarList.tabManager.requestCloseTab(targetPaneTabId)
             } else if (actionId === "close-split") {
                 sidebarList.tabManager.closeSplitGroup(targetSplitGroupId)
             }

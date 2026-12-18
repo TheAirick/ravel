@@ -441,7 +441,7 @@ Item {
                     targetAnchorTile,
                     { section: "today" })
             } else if (actionId === "close-tab" && targetTabId >= 0) {
-                gridRoot.tabManager.closeTab(targetTabId)
+                gridRoot.tabManager.requestCloseTab(targetTabId)
             }
         }
     }
