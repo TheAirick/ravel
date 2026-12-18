@@ -605,7 +605,7 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         auto* budgetRow = perf ? findItem(perf, QStringLiteral("settingsRow_lifecycle_memory_budget")) : nullptr;
         bool const defaultsOk = perf && findItem(perf, QStringLiteral("settingsRow_lifecycle_essentials"))
             && findItem(perf, QStringLiteral("settingsRow_lifecycle_pinned")) && findItem(perf, QStringLiteral("settingsRow_lifecycle_today"))
-            && budgetRow && findItem(budgetRow, QStringLiteral("settingsRowInfoButton"))
+            && budgetRow && findItem(budgetRow, QStringLiteral("settingsInfoButton_lifecycle_memory_budget"))
             && !findItem(perf, QStringLiteral("settingsRow_lifecycle_exempt_pinned"));
         c.step(QStringLiteral("10c.defaults-card-replaces-old-toggle"), defaultsOk);
 
