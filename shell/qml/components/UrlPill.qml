@@ -241,7 +241,7 @@ Rectangle {
     color: pill.editing
         ? Theme.fillStrong
         : (pill.startPageActive
-            ? Theme.withA(Theme.fillMuted, 0.55)
+            ? Theme.inkA(0.045)
             : (pill.hovered ? Theme.fillUrlHover : Theme.fillMuted))
     border.width: Theme.borderWidth
     border.color: pill.editing

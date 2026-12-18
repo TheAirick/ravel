@@ -1492,7 +1492,7 @@ Window {
     Connections {
         target: PaletteProvider
         function onNewTabRequested() {
-            root.openNewTabAndFocusUrl()
+            Qt.callLater(root.openNewTabAndFocusUrl)
         }
         function onOpenSettingsRequested(section) {
             root.openSettings(section)

@@ -408,6 +408,70 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->cancelDraft();
         pumpMs(30);
 
+        // Ctrl+K -> "New Tab" in "Just the search box" mode reopens the palette in address mode
+        // without executeIndex's closePalette() immediately cancelling the draft.
+        QObject* palette = rootObj->findChild<QObject*>(QStringLiteral("commandPalette"));
+        auto runPaletteSearchBoxNewTab = [&](QString const& motionMode) -> bool {
+            if (!palette)
+                return false;
+            config->setNewTabPage(QStringLiteral("search-box"));
+            config->setMotionMode(motionMode);
+            pumpMs(30);
+            int const rowsBefore = tabs->rowCount();
+            QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+            if (!pumpUntil([&]() {
+                    return palette->property("isOpen").toBool()
+                        && palette->property("mode").toString() == QStringLiteral("command");
+                },
+                    400)) {
+                return false;
+            }
+            QMetaObject::invokeMethod(palette, "setQueryText", Q_ARG(QVariant, QStringLiteral("New Tab")));
+            pumpMs(20);
+            QVariantList const results = palette->property("results").toList();
+            int newTabIdx = -1;
+            for (int i = 0; i < results.size(); ++i) {
+                if (results.at(i).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("action:new-tab")) {
+                    newTabIdx = i;
+                    break;
+                }
+            }
+            if (newTabIdx < 0)
+                return false;
+            QVariant execRet;
+            QMetaObject::invokeMethod(palette, "executeIndex", Q_RETURN_ARG(QVariant, execRet), Q_ARG(QVariant, newTabIdx));
+            if (!execRet.toBool())
+                return false;
+            if (!pumpUntil([&]() {
+                    return palette->property("isOpen").toBool()
+                        && palette->property("visible").toBool()
+                        && palette->property("mode").toString() == QStringLiteral("address")
+                        && tabs->startPageState() == QStringLiteral("draft");
+                },
+                    500)) {
+                return false;
+            }
+            pumpMs(220);
+            bool const stayedOpen = palette->property("isOpen").toBool()
+                && palette->property("visible").toBool()
+                && palette->property("mode").toString() == QStringLiteral("address")
+                && tabs->startPageState() == QStringLiteral("draft")
+                && tabs->rowCount() == rowsBefore;
+            QMetaObject::invokeMethod(rootObj, "handleEscapeAction");
+            bool const closedClean = pumpUntil([&]() {
+                return !palette->property("isOpen").toBool()
+                    && !palette->property("visible").toBool()
+                    && tabs->startPageState() != QStringLiteral("draft");
+            },
+                600);
+            return stayedOpen && closedClean;
+        };
+        bool const paletteSearchBoxOk = runPaletteSearchBoxNewTab(QStringLiteral("off"))
+            && runPaletteSearchBoxNewTab(QStringLiteral("full"));
+        config->setMotionMode(QStringLiteral("off"));
+        config->setNewTabPage(QStringLiteral("start-page"));
+        pumpMs(30);
+
         // Automation Space: agent close stays quietResting without opening Search Box modal
         QString const autoWs = tabs->ensureAutomationSpace();
         int const pinAuto = tabs->createTabInWorkspace(autoWs, dataUrl(QStringLiteral("Auto Pin")), true);
@@ -417,7 +481,6 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->switchWorkspace(autoWs);
         int const agTab = tabs->createAgentTab(autoWs, dataUrl(QStringLiteral("Agent Live")));
         tabs->activateTab(agTab);
-        QObject* palette = rootObj->findChild<QObject*>(QStringLiteral("commandPalette"));
         bool const autoOk = tabs->closeTabFromAgent(agTab)
             && tabs->activeTabId() == -1
             && tabs->quietResting()
@@ -503,11 +566,11 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->closeTab(hostTab);
         tabs->clearClosedTabsForTesting();
 
-        bool const ok5 = peekOk && paletteNewTabOk && autoOk && privateOk && reopenClickOk && ctrlShiftTOk
+        bool const ok5 = peekOk && paletteNewTabOk && paletteSearchBoxOk && autoOk && privateOk && reopenClickOk && ctrlShiftTOk
             && multiWinOk && zeroChromeOk && splitDraftOk;
         c.step(QStringLiteral("5.edge-cases"), ok5,
-            QStringLiteral("peek=%1 palNew=%2 auto=%3 priv=%4 reopenAt=%5 ctrlShiftT=%6 multi=%7 zeroChrome=%8 splitDraft=%9")
-                .arg(peekOk).arg(paletteNewTabOk).arg(autoOk).arg(privateOk).arg(reopenClickOk).arg(ctrlShiftTOk)
+            QStringLiteral("peek=%1 palNew=%2 palSearchBox=%3 auto=%4 priv=%5 reopenAt=%6 ctrlShiftT=%7 multi=%8 zeroChrome=%9 splitDraft=%10")
+                .arg(peekOk).arg(paletteNewTabOk).arg(paletteSearchBoxOk).arg(autoOk).arg(privateOk).arg(reopenClickOk).arg(ctrlShiftTOk)
                 .arg(multiWinOk).arg(zeroChromeOk).arg(splitDraftOk));
     }
 
@@ -515,7 +578,9 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
     QString const shotDir = qEnvironmentVariable("RAVEL_START_PAGE_SHOT_DIR").trimmed();
     if (!shotDir.isEmpty()) {
         QDir().mkpath(shotDir);
+        QString const prevWindowControls = config->windowControls();
         window->resize(1280, 800);
+        config->setWindowControls(QStringLiteral("none"));
         config->setChromeMode(QStringLiteral("sidebar"));
         config->setThemeMode(QStringLiteral("dark"));
         config->setMotionMode(QStringLiteral("off"));
@@ -606,7 +671,8 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
 
         // 7. new-tab-draft.png (faint DraftTabRow in sidebar + focused Start Page search)
         config->setStartPageLayout(QStringLiteral("full"));
-        int const todayActive = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
+        int const todayActive = tabs->createTab(dataUrl(QStringLiteral("The Linux Kernel Archives")), true, -1, true);
+        pumpMs(100);
         tabs->setTabUrlForTesting(todayActive, QStringLiteral("https://kernel.org/"));
         tabs->setTabPresentationForTesting(todayActive, QStringLiteral("The Linux Kernel Archives"), svgFavicon(QStringLiteral("#2E7D32"), QStringLiteral("L")));
         pumpMs(40);
@@ -633,6 +699,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         if (auto* infoBtn = findItem(content, QStringLiteral("settingsInfoBtn_tabs_new_tab_page")))
             QMetaObject::invokeMethod(infoBtn, "closeInfo");
 
+        config->setWindowControls(prevWindowControls);
         config->setNewTabPage(QStringLiteral("start-page"));
         config->setNewTabUrl(QString());
         tabs->closeTab(todayActive);
