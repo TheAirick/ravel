@@ -552,6 +552,8 @@ qt_add_qml_module(ravel-shell
         src/engine/PageProblemVerify.cpp
         src/engine/SelectDropdownVerify.h
         src/engine/SelectDropdownVerify.cpp
+        src/engine/ContentBlockerVerify.h
+        src/engine/ContentBlockerVerify.cpp
         src/engine/DownloadFloodVerify.h
         src/engine/DownloadFloodVerify.cpp
         src/lifecycle/SleepPolicy.h
