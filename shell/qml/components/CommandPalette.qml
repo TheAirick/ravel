@@ -2,16 +2,22 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Ravel.Shell
+import "StartSuggestions.js" as StartSuggestions
 
-// Built-in Arc-style frosted Command Palette (Ctrl+K, RAV-8).
-// Backed by PaletteProvider's live sub-ms fuzzy search across tabs, Spaces,
-// archived tabs, and core browser actions. Automatically disables itself when
-// an external OS launcher is active and `palette.disable_builtin_when_external = true`.
+// Built-in Arc-style frosted Command Palette (Ctrl+K, RAV-8) and Address search box (RAV-67).
+// Backed by PaletteProvider's live sub-ms fuzzy search (and HistoryStore in address mode).
+// Automatically disables itself in command mode when an external OS launcher is active
+// and `palette.disable_builtin_when_external = true`.
 Popup {
     id: palettePopup
 
     property Item backdropSourceItem: null
     property var provider: PaletteProvider
+    property var tabManager: null
+    property var historyStore: HistoryStore
+    property var config: RavelConfig
+    property string mode: "command" // "command" | "address"
+    property bool cancelDraftOnClose: false
     property string query: ""
     property int selectedIndex: 0
     property var results: []
@@ -20,11 +26,23 @@ Popup {
     readonly property bool isOpen: activeOpen
 
     signal executed(string itemId, var result)
+    signal addressCommitted(string rawUrl)
 
     function refreshResults() {
-        var p = palettePopup.provider
-        var list = (p && p.search) ? p.search(palettePopup.query, "all", 40) : []
-        palettePopup.results = list || []
+        if (palettePopup.mode === "address") {
+            palettePopup.results = StartSuggestions.buildSuggestions(
+                palettePopup.query,
+                palettePopup.tabManager,
+                palettePopup.provider,
+                palettePopup.historyStore,
+                palettePopup.config,
+                { includeDirect: true, includeActions: false, maxItems: 7 }
+            )
+        } else {
+            var p = palettePopup.provider
+            var list = (p && p.search) ? p.search(palettePopup.query, "all", 40) : []
+            palettePopup.results = list || []
+        }
         if (palettePopup.results.length === 0) {
             palettePopup.selectedIndex = -1
         } else if (palettePopup.selectedIndex < 0 || palettePopup.selectedIndex >= palettePopup.results.length) {
@@ -36,6 +54,27 @@ Popup {
         var p = palettePopup.provider
         if (p && p.builtinPaletteActive === false)
             return
+        palettePopup.mode = "command"
+        palettePopup.cancelDraftOnClose = false
+        palettePopup.query = ""
+        searchInput.text = ""
+        palettePopup.selectedIndex = 0
+        refreshResults()
+        palettePopup.activeOpen = true
+        palettePopup.open()
+        Qt.callLater(function() {
+            if (palettePopup.activeOpen) {
+                searchInput.forceActiveFocus()
+                searchInput.selectAll()
+            }
+        })
+    }
+
+    function openForAddress(tabMgr) {
+        if (tabMgr !== undefined)
+            palettePopup.tabManager = tabMgr
+        palettePopup.mode = "address"
+        palettePopup.cancelDraftOnClose = true
         palettePopup.query = ""
         searchInput.text = ""
         palettePopup.selectedIndex = 0
@@ -51,9 +90,13 @@ Popup {
     }
 
     function closePalette() {
+        var shouldCancelDraft = palettePopup.cancelDraftOnClose
+        palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
         if (palettePopup.visible)
             palettePopup.close()
+        if (shouldCancelDraft && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
+            palettePopup.tabManager.cancelDraft()
     }
 
     function togglePalette() {
@@ -87,12 +130,45 @@ Popup {
         resultsList.positionViewAtIndex(next, ListView.Contain)
     }
 
+    function commitAddressTarget(rawTarget) {
+        var target = String(rawTarget || "").trim()
+        if (target.length === 0)
+            return false
+        palettePopup.cancelDraftOnClose = false
+        palettePopup.activeOpen = false
+        if (palettePopup.visible)
+            palettePopup.close()
+        if (palettePopup.tabManager && palettePopup.tabManager.commitDraft) {
+            palettePopup.tabManager.commitDraft(target)
+        }
+        palettePopup.addressCommitted(target)
+        return true
+    }
+
     function executeIndex(idx) {
         var list = palettePopup.results || []
-        if (idx < 0 || idx >= list.length)
+        if (idx < 0 || idx >= list.length) {
+            if (palettePopup.mode === "address")
+                return commitAddressTarget(palettePopup.query)
             return false
+        }
         var item = list[idx]
-        if (!item || !item.id)
+        if (!item)
+            return false
+        if (palettePopup.mode === "address") {
+            var kind = String(item.kind || "")
+            if ((kind === "tab" || kind === "space") && palettePopup.provider && palettePopup.provider.execute) {
+                palettePopup.cancelDraftOnClose = false
+                if (palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
+                    palettePopup.tabManager.cancelDraft()
+                var navRes = palettePopup.provider.execute(String(item.id || ""))
+                palettePopup.closePalette()
+                palettePopup.executed(String(item.id || ""), navRes)
+                return Boolean(navRes && navRes.ok)
+            }
+            return commitAddressTarget(item.commitTarget || item.subtitle || item.title)
+        }
+        if (!item.id)
             return false
         var p = palettePopup.provider
         if (!p || !p.execute)
@@ -121,14 +197,22 @@ Popup {
     implicitHeight: contentCol.implicitHeight
 
     onClosed: {
+        var shouldCancel = palettePopup.cancelDraftOnClose
+        palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
+        if (shouldCancel && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
+            palettePopup.tabManager.cancelDraft()
     }
 
     Connections {
         target: palettePopup.provider
         function onStateChanged() {
-            if (palettePopup.activeOpen && palettePopup.provider && palettePopup.provider.builtinPaletteActive === false)
+            if (palettePopup.mode === "command"
+                && palettePopup.activeOpen
+                && palettePopup.provider
+                && palettePopup.provider.builtinPaletteActive === false) {
                 palettePopup.closePalette()
+            }
         }
     }
 
@@ -221,7 +305,9 @@ Popup {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         visible: searchInput.text.length === 0
-                        text: qsTr("Search tabs, Spaces, or actions\u2026")
+                        text: palettePopup.mode === "address"
+                            ? qsTr("Type a URL or search\u2026")
+                            : qsTr("Search tabs, Spaces, or actions\u2026")
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontBody + 1
@@ -328,7 +414,9 @@ Popup {
             Text {
                 visible: palettePopup.results.length === 0
                 anchors.centerIn: parent
-                text: qsTr("No matching tabs, Spaces, or actions.")
+                text: palettePopup.mode === "address"
+                    ? qsTr("Type an address or search term.")
+                    : qsTr("No matching tabs, Spaces, or actions.")
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
@@ -346,194 +434,11 @@ Popup {
                 boundsBehavior: Flickable.StopAtBounds
                 model: palettePopup.results
 
-                delegate: Item {
-                    id: rowItem
-                    required property var modelData
-                    required property int index
-
-                    readonly property bool isSelected: index === palettePopup.selectedIndex
-                    readonly property string itemKind: String(modelData.kind || "tab")
-                    readonly property string itemTitle: String(modelData.title || "")
-                    readonly property string itemSubtitle: String(modelData.subtitle || "")
-                    readonly property string itemWorkspace: String(modelData.workspace || "")
-                    readonly property string itemAccent: String(modelData.workspaceAccent || "")
-                    readonly property string itemShortcut: String(modelData.shortcut || "")
-                    readonly property string itemFavicon: String(modelData.favicon || "")
-                    readonly property var itemBadges: modelData.badges || []
-
+                delegate: PaletteResultRow {
                     width: resultsList.width
-                    height: 44
-
-                    Rectangle {
-                        anchors.fill: parent
-                        anchors.topMargin: 1
-                        anchors.bottomMargin: 1
-                        radius: 7
-                        color: rowItem.isSelected
-                            ? Theme.fillStrong
-                            : (rowMouse.containsMouse ? Theme.fillRowHover : "transparent")
-                        border.width: rowItem.isSelected ? 1 : 0
-                        border.color: rowItem.isSelected ? Theme.stroke : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            spacing: 10
-
-                            // Left icon / favicon badge
-                            Rectangle {
-                                Layout.preferredWidth: 24
-                                Layout.preferredHeight: 24
-                                Layout.alignment: Qt.AlignVCenter
-                                radius: 6
-                                color: Theme.fillMuted
-                                border.width: 1
-                                border.color: Theme.stroke
-
-                                Image {
-                                    id: favImg
-                                    anchors.centerIn: parent
-                                    width: 15
-                                    height: 15
-                                    visible: rowItem.itemFavicon.length > 0 && status === Image.Ready
-                                    source: rowItem.itemFavicon
-                                    smooth: true
-                                    mipmap: true
-                                }
-
-                                Rectangle {
-                                    visible: !favImg.visible && rowItem.itemKind === "space"
-                                    anchors.centerIn: parent
-                                    width: 9
-                                    height: 9
-                                    radius: 4.5
-                                    color: rowItem.itemAccent.length > 0 ? rowItem.itemAccent : Theme.workspaceAccent
-                                }
-
-                                WonderIcon {
-                                    visible: !favImg.visible && rowItem.itemKind !== "space"
-                                    anchors.centerIn: parent
-                                    name: rowItem.itemKind === "action"
-                                        ? "lightning-bolt"
-                                        : (rowItem.itemKind === "archive" ? "archive" : "globe")
-                                    opticalSize: 16
-                                    color: rowItem.itemKind === "action" ? Theme.workspaceAccent : Theme.textSecondary
-                                }
-                            }
-
-                            // Center title + subtitle
-                            Column {
-                                Layout.fillWidth: true
-                                Layout.alignment: Qt.AlignVCenter
-                                spacing: 1
-
-                                Text {
-                                    width: parent.width
-                                    text: rowItem.itemTitle
-                                    color: rowItem.isSelected ? Theme.textActive : Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontBody
-                                    font.weight: rowItem.isSelected ? Theme.fontWeightSemiBold : Theme.fontWeightMedium
-                                    font.hintingPreference: Font.PreferNoHinting
-                                    elide: Text.ElideRight
-                                    textFormat: Text.PlainText
-                                }
-
-                                Text {
-                                    visible: rowItem.itemSubtitle.length > 0
-                                    width: parent.width
-                                    text: rowItem.itemSubtitle
-                                    color: Theme.textTertiary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSmall
-                                    font.hintingPreference: Font.PreferNoHinting
-                                    elide: Text.ElideRight
-                                    textFormat: Text.PlainText
-                                }
-                            }
-
-                            // Optional first status badge (e.g. Paused / Archived / Pinned)
-                            Rectangle {
-                                visible: rowItem.itemBadges.length > 0 && String(rowItem.itemBadges[0]) !== "Active"
-                                Layout.alignment: Qt.AlignVCenter
-                                implicitWidth: badgeLabel.implicitWidth + 10
-                                width: implicitWidth
-                                height: 18
-                                radius: 9
-                                color: Theme.fillMuted
-                                border.width: 1
-                                border.color: Theme.stroke
-
-                                Text {
-                                    id: badgeLabel
-                                    anchors.centerIn: parent
-                                    text: rowItem.itemBadges.length > 0 ? String(rowItem.itemBadges[0]) : ""
-                                    color: Theme.textSecondary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSmall - 1
-                                    font.weight: Theme.fontWeightMedium
-                                    font.hintingPreference: Font.PreferNoHinting
-                                    textFormat: Text.PlainText
-                                }
-                            }
-
-                            // Space pill for tabs
-                            Rectangle {
-                                visible: rowItem.itemKind === "tab" && rowItem.itemWorkspace.length > 0
-                                Layout.alignment: Qt.AlignVCenter
-                                implicitWidth: Math.min(110, spacePillRow.implicitWidth + 12)
-                                width: implicitWidth
-                                height: 20
-                                radius: 10
-                                color: Theme.fillMuted
-                                border.width: 1
-                                border.color: Theme.stroke
-
-                                Row {
-                                    id: spacePillRow
-                                    anchors.centerIn: parent
-                                    spacing: 5
-
-                                    Rectangle {
-                                        width: 6
-                                        height: 6
-                                        radius: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: rowItem.itemAccent.length > 0 ? rowItem.itemAccent : Theme.workspaceAccent
-                                    }
-
-                                    Text {
-                                        width: Math.min(implicitWidth, 86)
-                                        text: rowItem.itemWorkspace
-                                        color: Theme.textSecondary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSmall - 1
-                                        font.weight: Theme.fontWeightMedium
-                                        font.hintingPreference: Font.PreferNoHinting
-                                        elide: Text.ElideRight
-                                        textFormat: Text.PlainText
-                                    }
-                                }
-                            }
-
-                            // Shortcut keycap for actions
-                            SettingsKeyCaps {
-                                visible: rowItem.itemShortcut.length > 0
-                                Layout.alignment: Qt.AlignVCenter
-                                sequence: rowItem.itemShortcut
-                            }
-                        }
-
-                        MouseArea {
-                            id: rowMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onEntered: palettePopup.selectedIndex = rowItem.index
-                            onClicked: palettePopup.executeIndex(rowItem.index)
-                        }
-                    }
+                    isSelected: index === palettePopup.selectedIndex
+                    onHovered: function(rowIdx) { palettePopup.selectedIndex = rowIdx }
+                    onTriggered: function(rowIdx) { palettePopup.executeIndex(rowIdx) }
                 }
             }
         }

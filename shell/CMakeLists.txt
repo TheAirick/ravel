@@ -291,6 +291,7 @@ foreach(_comp
     NewTabRow.qml
     OnboardingWizard.qml
     PageProblemCard.qml
+    PaletteResultRow.qml
     PeekWindow.qml
     PermissionPromptBar.qml
     PipWindow.qml
@@ -351,6 +352,8 @@ foreach(_comp
     SpaceSwitcher.qml
     SplitTabRow.qml
     StackPopover.qml
+    StartPage.qml
+    StartSuggestions.js
     TabGroupSection.qml
     TabHoverPopover.qml
     TabRow.qml
@@ -668,6 +671,7 @@ qt_add_qml_module(ravel-shell
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
         qml/components/OnboardingWizard.qml
+        qml/components/PaletteResultRow.qml
         qml/components/PeekWindow.qml
         qml/components/PermissionPromptBar.qml
         qml/components/PipWindow.qml
@@ -724,6 +728,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SpaceSwitcher.qml
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml
+        qml/components/StartPage.qml
         qml/components/TabGroupSection.qml
         qml/components/TabHoverPopover.qml
         qml/components/TabRow.qml
@@ -757,6 +762,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsShortcutCatalog.js
         qml/components/SettingsIndex.js
         qml/components/SleepMenu.js
+        qml/components/StartSuggestions.js
         qml/components/TileReflow.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt

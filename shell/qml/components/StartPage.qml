@@ -1,0 +1,1084 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Shapes
+import Ravel.Shell
+import "StartSuggestions.js" as StartSuggestions
+
+// Calm Ravel-drawn Start Page overlay (RAV-67).
+// Zero WebContent process, zero sidebar row unless in Draft, matches active Space colour.
+Item {
+    id: startPage
+    objectName: "startPageRoot"
+
+    property var tabManager: null
+    property var config: RavelConfig
+    property var paletteProvider: PaletteProvider
+    property var historyStore: HistoryStore
+    property bool compact: false
+    property bool isPrivate: Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
+    // Parked ricing hook: future background-image support with 55% dark/light readability veil.
+    property string backgroundImageSource: ""
+    property color backdropColor: Theme.canvasBackdrop
+    property color accentColor: Theme.workspaceAccent
+    property string workspaceName: tabManager && tabManager.activeWorkspaceName.length > 0
+        ? tabManager.activeWorkspaceName
+        : qsTr("Personal")
+
+    property string searchQuery: ""
+    property int selectedSuggestion: 0
+    property var suggestions: []
+    property var shortcutTiles: []
+    property var recentClosed: []
+    property string contextMenuShortcutUrl: ""
+    property string addShortcutError: ""
+
+    readonly property string layoutMode: config ? config.startPageLayout : "full"
+    readonly property string shortcutsMode: config ? config.startPageShortcuts : "essentials"
+    readonly property bool showShortcutLabels: Boolean(config && config.startPageShortcutLabels)
+    readonly property bool showsShortcutsSection: !compact && layoutMode !== "search-only"
+        && (shortcutTiles.length > 0 || showsCustomShortcuts)
+    readonly property bool showsCustomShortcuts: shortcutsMode === "custom" || shortcutsMode === "both"
+    readonly property bool showsRecentlyClosed: !compact && !isPrivate && layoutMode === "full" && recentClosed.length > 0
+
+    signal urlSubmitted(string rawUrl)
+    signal escapePressed()
+
+    function focusSearch(selectText) {
+        searchInput.forceActiveFocus()
+        if (selectText)
+            searchInput.selectAll()
+    }
+
+    function clearSearch() {
+        searchQuery = ""
+        if (searchInput.text !== "")
+            searchInput.text = ""
+        suggestions = []
+        selectedSuggestion = 0
+    }
+
+    function refreshSuggestions() {
+        var q = searchQuery.trim()
+        if (q.length === 0) {
+            suggestions = []
+            selectedSuggestion = 0
+            return
+        }
+        suggestions = StartSuggestions.buildSuggestions(
+            q,
+            tabManager,
+            paletteProvider,
+            historyStore,
+            config,
+            { includeDirect: true, includeActions: false, maxItems: 6 }
+        )
+        selectedSuggestion = suggestions.length > 0 ? 0 : -1
+    }
+
+    function rebuildShortcuts() {
+        var list = []
+        if (compact || layoutMode === "search-only") {
+            shortcutTiles = list
+            return
+        }
+        if ((shortcutsMode === "essentials" || shortcutsMode === "both") && !isPrivate) {
+            var count = essentialsModel.rowCount()
+            for (var i = 0; i < count; ++i) {
+                var mi = essentialsModel.index(i, 0)
+                var url = String(essentialsModel.data(mi, EssentialsModel.UrlRole) || "")
+                var title = String(essentialsModel.data(mi, EssentialsModel.TitleRole) || "")
+                var fav = String(essentialsModel.data(mi, EssentialsModel.ActiveFaviconRole) || "")
+                if (fav.length === 0) {
+                    var favs = essentialsModel.data(mi, EssentialsModel.FaviconsRole) || []
+                    if (favs.length > 0)
+                        fav = String(favs[0] || "")
+                }
+                var tid = Number(essentialsModel.data(mi, EssentialsModel.TabIdRole))
+                var isSt = Boolean(essentialsModel.data(mi, EssentialsModel.IsStackRole))
+                var stId = String(essentialsModel.data(mi, EssentialsModel.StackIdRole) || "")
+                var host = tabManager ? tabManager.displayHostForUrl(url) : url
+                list.push({
+                    key: "ess-" + i,
+                    tabId: isNaN(tid) ? -1 : tid,
+                    isStack: isSt,
+                    stackId: stId,
+                    url: url,
+                    title: title.length > 0 ? title : host,
+                    host: host,
+                    favicon: fav,
+                    isCustom: false
+                })
+            }
+        }
+        if ((shortcutsMode === "custom" || shortcutsMode === "both") && tabManager) {
+            var custom = tabManager.startPageShortcutsForWorkspace(tabManager.activeWorkspaceId) || []
+            for (var j = 0; j < custom.length; ++j) {
+                var c = custom[j]
+                if (!c)
+                    continue
+                list.push({
+                    key: "custom-" + j,
+                    tabId: -1,
+                    isStack: false,
+                    stackId: "",
+                    url: String(c.url || ""),
+                    title: String(c.title || c.host || ""),
+                    host: String(c.host || ""),
+                    favicon: String(c.faviconSource || ""),
+                    isCustom: true
+                })
+            }
+        }
+        shortcutTiles = list
+    }
+
+    function rebuildRecentClosed() {
+        if (compact || isPrivate || layoutMode !== "full" || !tabManager) {
+            recentClosed = []
+            return
+        }
+        recentClosed = tabManager.closedTabsForWorkspace(tabManager.activeWorkspaceId, 4) || []
+    }
+
+    function submitQuery(raw) {
+        var trimmed = String(raw || "").trim()
+        if (trimmed.length === 0)
+            return false
+        if (tabManager && !compact) {
+            clearSearch()
+            tabManager.commitDraft(trimmed)
+        }
+        urlSubmitted(trimmed)
+        return true
+    }
+
+    function triggerSuggestionAt(idx) {
+        if (idx < 0 || idx >= suggestions.length)
+            return submitQuery(searchQuery)
+        var item = suggestions[idx]
+        if (!item)
+            return false
+        var kind = String(item.kind || "")
+        if ((kind === "tab" || kind === "space") && paletteProvider && paletteProvider.execute) {
+            clearSearch()
+            if (tabManager && tabManager.startPageState === "draft" && !compact)
+                tabManager.cancelDraft()
+            paletteProvider.execute(String(item.id || ""))
+            return true
+        }
+        return submitQuery(item.commitTarget || item.subtitle || item.title)
+    }
+
+    function openAddShortcutDialog() {
+        addShortcutError = ""
+        addUrlInput.text = ""
+        addNameInput.text = ""
+        addShortcutPopup.open()
+        Qt.callLater(function() {
+            addUrlInput.forceActiveFocus()
+        })
+    }
+
+    function submitNewShortcut() {
+        if (!tabManager)
+            return
+        var u = addUrlInput.text.trim()
+        var n = addNameInput.text.trim()
+        if (tabManager.addStartPageShortcut(u, n)) {
+            addShortcutError = ""
+            addShortcutPopup.close()
+        } else {
+            addShortcutError = qsTr("Enter a valid website address (for example, kagi.com).")
+        }
+    }
+
+    Component.onCompleted: {
+        rebuildShortcuts()
+        rebuildRecentClosed()
+    }
+
+    onTabManagerChanged: {
+        rebuildShortcuts()
+        rebuildRecentClosed()
+    }
+    onCompactChanged: {
+        rebuildShortcuts()
+        rebuildRecentClosed()
+    }
+    onIsPrivateChanged: {
+        rebuildShortcuts()
+        rebuildRecentClosed()
+    }
+    onLayoutModeChanged: {
+        rebuildShortcuts()
+        rebuildRecentClosed()
+    }
+    onShortcutsModeChanged: rebuildShortcuts()
+
+    EssentialsModel {
+        id: essentialsModel
+        tabManager: startPage.tabManager
+        onModelReset: startPage.rebuildShortcuts()
+        onRowsInserted: startPage.rebuildShortcuts()
+        onRowsRemoved: startPage.rebuildShortcuts()
+        onDataChanged: startPage.rebuildShortcuts()
+    }
+
+    Connections {
+        target: startPage.tabManager
+        function onActiveWorkspaceChanged() {
+            startPage.rebuildShortcuts()
+            startPage.rebuildRecentClosed()
+        }
+        function onStartPageShortcutsChanged() {
+            startPage.rebuildShortcuts()
+        }
+        function onClosedTabsChanged() {
+            startPage.rebuildRecentClosed()
+        }
+    }
+
+    // ---- Background wash (SpaceWash) ----
+    Rectangle {
+        anchors.fill: parent
+        color: startPage.backdropColor
+    }
+
+    Shape {
+        id: washShape
+        anchors.fill: parent
+        visible: width > 0 && height > 0
+
+        readonly property real topAlpha: Theme.dark ? 0.22 : 0.12
+        readonly property real bottomAlpha: Theme.dark ? 0.13 : 0.07
+
+        ShapePath {
+            strokeColor: "transparent"
+            strokeWidth: -1
+            fillGradient: RadialGradient {
+                centerX: washShape.width * 0.24
+                centerY: washShape.height * 0.14
+                focalX: washShape.width * 0.24
+                focalY: washShape.height * 0.14
+                centerRadius: Math.max(washShape.width, washShape.height) * 0.72
+                GradientStop { position: 0.0; color: Theme.withA(startPage.accentColor, washShape.topAlpha) }
+                GradientStop { position: 0.55; color: Theme.withA(startPage.accentColor, washShape.topAlpha * 0.28) }
+                GradientStop { position: 1.0; color: "transparent" }
+            }
+            PathSvg { path: "M 0 0 H " + Math.max(1, washShape.width) + " V " + Math.max(1, washShape.height) + " H 0 Z" }
+        }
+
+        ShapePath {
+            strokeColor: "transparent"
+            strokeWidth: -1
+            fillGradient: RadialGradient {
+                centerX: washShape.width * 0.80
+                centerY: washShape.height * 0.86
+                focalX: washShape.width * 0.80
+                focalY: washShape.height * 0.86
+                centerRadius: Math.max(washShape.width, washShape.height) * 0.60
+                GradientStop { position: 0.0; color: Theme.withA(startPage.accentColor, washShape.bottomAlpha) }
+                GradientStop { position: 1.0; color: "transparent" }
+            }
+            PathSvg { path: "M 0 0 H " + Math.max(1, washShape.width) + " V " + Math.max(1, washShape.height) + " H 0 Z" }
+        }
+    }
+
+    // Parked background image & 55% veil layer
+    Image {
+        anchors.fill: parent
+        visible: startPage.backgroundImageSource.length > 0
+        source: startPage.backgroundImageSource
+        fillMode: Image.PreserveAspectCrop
+        smooth: true
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: startPage.backgroundImageSource.length > 0
+        color: Theme.withA(startPage.backdropColor, 0.55)
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        z: 0
+        onClicked: {
+            if (addShortcutPopup.visible)
+                addShortcutPopup.close()
+            else
+                startPage.focusSearch(false)
+        }
+    }
+
+    // ---- Centered content stack ----
+    Item {
+        id: centerFrame
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(startPage.compact ? 440 : 560, Math.max(260, startPage.width - 48))
+        height: mainCol.implicitHeight
+        y: Math.max(startPage.compact ? 24 : 56, Math.round((startPage.height - mainCol.implicitHeight) * 0.34))
+        z: 2
+
+        Column {
+            id: mainCol
+            width: parent.width
+            spacing: 0
+
+            // 1. Calm Space identity
+            Row {
+                objectName: "startPageSpaceLabel"
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 7
+                visible: !startPage.compact
+
+                Rectangle {
+                    visible: !startPage.isPrivate
+                    width: 8
+                    height: 8
+                    radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: startPage.accentColor
+                }
+
+                WonderIcon {
+                    visible: startPage.isPrivate
+                    name: "shield-check"
+                    opticalSize: 15
+                    color: Theme.textSecondary
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    text: startPage.isPrivate ? qsTr("Private") : startPage.workspaceName
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    font.weight: Theme.fontWeightMedium
+                    font.hintingPreference: Font.PreferNoHinting
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            Item { width: 1; height: startPage.compact ? 4 : 14 }
+
+            // 2. StartSearchField + floating Suggestions card
+            Item {
+                id: searchAnchor
+                width: parent.width
+                height: searchField.height
+                z: 20
+
+                Rectangle {
+                    id: searchField
+                    objectName: "startPageSearchField"
+                    width: parent.width
+                    height: startPage.compact ? 44 : 48
+                    radius: 14
+                    color: searchInput.activeFocus
+                        ? (Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(1, 1, 1, 0.92))
+                        : (Theme.dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.035))
+                    border.width: 1
+                    border.color: searchInput.activeFocus ? Theme.focusRing : Theme.stroke
+
+                    Behavior on border.color {
+                        enabled: Motion.fadesAllowed
+                        ColorAnimation { duration: Motion.fast }
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 15
+                        anchors.rightMargin: 12
+                        spacing: 10
+
+                        WonderIcon {
+                            name: "search"
+                            opticalSize: 18
+                            color: searchInput.activeFocus ? Theme.textPrimary : Theme.textSecondary
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                visible: searchInput.text.length === 0
+                                text: qsTr("Search the web or enter an address\u2026")
+                                color: Theme.textTertiary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontBody + 1
+                                font.weight: Theme.fontWeightRegular
+                                font.hintingPreference: Font.PreferNoHinting
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+
+                            TextInput {
+                                id: searchInput
+                                objectName: "startPageSearchInput"
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                color: Theme.textActive
+                                selectionColor: startPage.accentColor
+                                selectedTextColor: Theme.accentText
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontBody + 1
+                                font.weight: Theme.fontWeightRegular
+                                font.hintingPreference: Font.PreferNoHinting
+                                clip: true
+
+                                onTextChanged: {
+                                    startPage.searchQuery = text
+                                    if (text.length > 0 && !startPage.compact
+                                        && startPage.tabManager
+                                        && startPage.tabManager.startPageState === "resting") {
+                                        startPage.tabManager.promoteRestingToDraft()
+                                    }
+                                    startPage.refreshSuggestions()
+                                }
+
+                                Keys.onDownPressed: function(event) {
+                                    if (startPage.suggestions.length > 0) {
+                                        startPage.selectedSuggestion = (startPage.selectedSuggestion + 1) % startPage.suggestions.length
+                                        suggestionList.positionViewAtIndex(startPage.selectedSuggestion, ListView.Contain)
+                                        event.accepted = true
+                                    }
+                                }
+
+                                Keys.onUpPressed: function(event) {
+                                    if (startPage.suggestions.length > 0) {
+                                        var n = startPage.suggestions.length
+                                        startPage.selectedSuggestion = (startPage.selectedSuggestion - 1 + n) % n
+                                        suggestionList.positionViewAtIndex(startPage.selectedSuggestion, ListView.Contain)
+                                        event.accepted = true
+                                    }
+                                }
+
+                                Keys.onReturnPressed: function(event) {
+                                    if (startPage.suggestions.length > 0 && startPage.selectedSuggestion >= 0)
+                                        startPage.triggerSuggestionAt(startPage.selectedSuggestion)
+                                    else
+                                        startPage.submitQuery(text)
+                                    event.accepted = true
+                                }
+
+                                Keys.onEnterPressed: function(event) {
+                                    if (startPage.suggestions.length > 0 && startPage.selectedSuggestion >= 0)
+                                        startPage.triggerSuggestionAt(startPage.selectedSuggestion)
+                                    else
+                                        startPage.submitQuery(text)
+                                    event.accepted = true
+                                }
+
+                                Keys.onEscapePressed: function(event) {
+                                    if (text.length > 0) {
+                                        startPage.clearSearch()
+                                    } else {
+                                        if (startPage.tabManager && !startPage.compact)
+                                            startPage.tabManager.cancelDraft()
+                                        startPage.escapePressed()
+                                    }
+                                    event.accepted = true
+                                }
+                            }
+                        }
+
+                        // Subtle Enter affordance button when text is typed
+                        Rectangle {
+                            visible: searchInput.text.trim().length > 0
+                            Layout.preferredWidth: 28
+                            Layout.preferredHeight: 28
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 8
+                            color: enterBtnMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
+
+                            WonderIcon {
+                                anchors.centerIn: parent
+                                name: "corner-down-left"
+                                opticalSize: 15
+                                color: Theme.textSecondary
+                            }
+
+                            MouseArea {
+                                id: enterBtnMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: startPage.submitQuery(searchInput.text)
+                            }
+                        }
+                    }
+                }
+
+                // Hanging suggestions panel (does not shift shortcuts/recent list below)
+                Item {
+                    id: suggestionsBox
+                    objectName: "startPageSuggestions"
+                    visible: startPage.searchQuery.trim().length > 0 && startPage.suggestions.length > 0
+                    anchors.top: searchField.bottom
+                    anchors.topMargin: 6
+                    width: parent.width
+                    height: Math.min(startPage.suggestions.length, 6) * 44 + 12
+                    z: 40
+
+                    SoftShadow {
+                        anchors.fill: parent
+                        radius: 12
+                        blurSigma: 16.0
+                        spread: 28.0
+                        offsetY: 10.0
+                        active: suggestionsBox.visible
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 12
+                        color: Theme.dark ? Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, 0.96)
+                                          : Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, 0.98)
+                        border.width: 1
+                        border.color: Theme.popoverStroke
+
+                        ListView {
+                            id: suggestionList
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: startPage.suggestions
+
+                            delegate: PaletteResultRow {
+                                width: suggestionList.width
+                                isSelected: index === startPage.selectedSuggestion
+                                onHovered: function(rowIdx) { startPage.selectedSuggestion = rowIdx }
+                                onTriggered: function(rowIdx) { startPage.triggerSuggestionAt(rowIdx) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Shortcuts row / grid (Essentials, Custom, or Both)
+            Item {
+                width: 1
+                height: startPage.showsShortcutsSection ? 22 : 0
+                visible: startPage.showsShortcutsSection
+            }
+
+            Flow {
+                id: shortcutsFlow
+                objectName: "startPageShortcutsRow"
+                visible: startPage.showsShortcutsSection
+                anchors.horizontalCenter: parent.horizontalCenter
+                readonly property int tileSlotCount: startPage.shortcutTiles.length + (startPage.showsCustomShortcuts ? 1 : 0)
+                readonly property int cellWidth: startPage.showShortcutLabels ? 72 : 48
+                readonly property int idealWidth: tileSlotCount > 0
+                    ? (tileSlotCount * cellWidth + (tileSlotCount - 1) * spacing)
+                    : 0
+                width: Math.min(parent.width, idealWidth)
+                spacing: 12
+
+                Repeater {
+                    model: startPage.shortcutTiles
+
+                    delegate: Item {
+                        id: shortcutTile
+                        required property var modelData
+                        readonly property bool hovered: tileMouse.containsMouse
+
+                        width: startPage.showShortcutLabels ? 72 : 48
+                        height: startPage.showShortcutLabels ? 74 : 48
+
+                        Rectangle {
+                            id: tileCard
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 48
+                            height: 48
+                            radius: 13
+                            color: shortcutTile.hovered
+                                ? Theme.fillStrong
+                                : (Theme.dark ? Qt.rgba(1, 1, 1, 0.055) : Qt.rgba(0, 0, 0, 0.035))
+                            border.width: 1
+                            border.color: shortcutTile.hovered ? Theme.strokeHover : Theme.stroke
+
+                            Image {
+                                id: tileFav
+                                anchors.centerIn: parent
+                                width: 20
+                                height: 20
+                                visible: String(shortcutTile.modelData.favicon || "").length > 0 && status === Image.Ready
+                                source: String(shortcutTile.modelData.favicon || "")
+                                smooth: true
+                                mipmap: true
+                            }
+
+                            WonderIcon {
+                                visible: !tileFav.visible
+                                anchors.centerIn: parent
+                                name: "globe"
+                                opticalSize: 18
+                                color: Theme.textSecondary
+                            }
+                        }
+
+                        Text {
+                            visible: startPage.showShortcutLabels
+                            anchors.top: tileCard.bottom
+                            anchors.topMargin: 6
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: String(shortcutTile.modelData.title || shortcutTile.modelData.host || "")
+                            color: shortcutTile.hovered ? Theme.textPrimary : Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightRegular
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                        }
+
+                        MouseArea {
+                            id: tileMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: function(mouse) {
+                                if (mouse.button === Qt.RightButton) {
+                                    if (shortcutTile.modelData.isCustom) {
+                                        startPage.contextMenuShortcutUrl = String(shortcutTile.modelData.url || "")
+                                        shortcutContextMenu.menuItems = [{
+                                            id: "remove",
+                                            label: qsTr("Remove"),
+                                            icon: "close",
+                                            destructive: true
+                                        }]
+                                        shortcutContextMenu.openAt(shortcutTile, mouse.x, mouse.y)
+                                    }
+                                    return
+                                }
+                                var tid = Number(shortcutTile.modelData.tabId)
+                                if (tid > 0 && startPage.tabManager) {
+                                    startPage.tabManager.activateTab(tid)
+                                } else {
+                                    startPage.submitQuery(String(shortcutTile.modelData.url || ""))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // "+" add custom shortcut tile
+                Item {
+                    id: addShortcutTile
+                    objectName: "startPageAddShortcutBtn"
+                    visible: startPage.showsCustomShortcuts
+                    width: startPage.showShortcutLabels ? 72 : 48
+                    height: startPage.showShortcutLabels ? 74 : 48
+
+                    Rectangle {
+                        id: addCard
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 48
+                        height: 48
+                        radius: 13
+                        color: addTileMouse.containsMouse ? Theme.fillStrong : "transparent"
+                        border.width: 1
+                        border.color: addTileMouse.containsMouse ? Theme.strokeHover : Theme.stroke
+
+                        WonderIcon {
+                            anchors.centerIn: parent
+                            name: "plus"
+                            opticalSize: 18
+                            color: addTileMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                        }
+                    }
+
+                    Text {
+                        visible: startPage.showShortcutLabels
+                        anchors.top: addCard.bottom
+                        anchors.topMargin: 6
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("Add")
+                        color: Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.hintingPreference: Font.PreferNoHinting
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+
+                    MouseArea {
+                        id: addTileMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: startPage.openAddShortcutDialog()
+                    }
+                }
+            }
+
+            // 4. Recently closed list (up to 4 rows)
+            Item {
+                width: 1
+                height: startPage.showsRecentlyClosed ? 26 : 0
+                visible: startPage.showsRecentlyClosed
+            }
+
+            Column {
+                id: recentClosedCol
+                objectName: "startPageRecentClosed"
+                visible: startPage.showsRecentlyClosed
+                width: parent.width
+                spacing: 6
+
+                Text {
+                    text: qsTr("Recently closed")
+                    color: Theme.textTertiary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    font.weight: Theme.fontWeightMedium
+                    font.hintingPreference: Font.PreferNoHinting
+                    textFormat: Text.PlainText
+                    leftPadding: 4
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: recentClosedListCol.implicitHeight
+                    radius: 12
+                    color: Theme.dark ? Qt.rgba(1, 1, 1, 0.032) : Qt.rgba(0, 0, 0, 0.024)
+                    border.width: 1
+                    border.color: Theme.settingsRowDivider
+                    clip: true
+
+                    Column {
+                        id: recentClosedListCol
+                        width: parent.width
+                        spacing: 0
+
+                        Repeater {
+                            model: startPage.recentClosed
+
+                            delegate: Item {
+                                id: recentRow
+                                required property var modelData
+                                required property int index
+                                readonly property bool hovered: recentMouse.containsMouse
+
+                                width: recentClosedListCol.width
+                                height: 36
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: recentRow.hovered ? Theme.fillRowHover : "transparent"
+                                }
+
+                                Rectangle {
+                                    visible: recentRow.index > 0
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 36
+                                    height: 1
+                                    color: Theme.settingsRowDivider
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 10
+
+                                    Item {
+                                        Layout.preferredWidth: 16
+                                        Layout.preferredHeight: 16
+                                        Layout.alignment: Qt.AlignVCenter
+
+                                        Image {
+                                            id: recFav
+                                            anchors.fill: parent
+                                            visible: String(recentRow.modelData.faviconSource || "").length > 0 && status === Image.Ready
+                                            source: String(recentRow.modelData.faviconSource || "")
+                                            smooth: true
+                                            mipmap: true
+                                        }
+
+                                        WonderIcon {
+                                            visible: !recFav.visible
+                                            anchors.centerIn: parent
+                                            name: "globe"
+                                            opticalSize: 15
+                                            color: Theme.textTertiary
+                                        }
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignVCenter
+                                        text: String(recentRow.modelData.title || recentRow.modelData.host || recentRow.modelData.url || "")
+                                        color: recentRow.hovered ? Theme.textActive : Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontBody
+                                        font.weight: Theme.fontWeightRegular
+                                        font.hintingPreference: Font.PreferNoHinting
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                    }
+
+                                    Text {
+                                        visible: String(recentRow.modelData.host || "").length > 0
+                                        Layout.maximumWidth: 160
+                                        Layout.alignment: Qt.AlignVCenter
+                                        text: String(recentRow.modelData.host || "")
+                                        color: Theme.textTertiary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSmall
+                                        font.hintingPreference: Font.PreferNoHinting
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                    }
+
+                                    Item {
+                                        Layout.preferredWidth: Math.max(48, recTimeText.implicitWidth)
+                                        Layout.preferredHeight: 18
+                                        Layout.alignment: Qt.AlignVCenter
+
+                                        Text {
+                                            id: recTimeText
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            opacity: recentRow.hovered ? 0.0 : 1.0
+                                            text: String(recentRow.modelData.relativeTime || "")
+                                            color: Theme.textTertiary
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSmall
+                                            font.hintingPreference: Font.PreferNoHinting
+                                            textFormat: Text.PlainText
+                                        }
+
+                                        WonderIcon {
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            opacity: recentRow.hovered ? 1.0 : 0.0
+                                            name: "rotate-ccw"
+                                            opticalSize: 15
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: recentMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (startPage.tabManager)
+                                            startPage.tabManager.reopenClosedTabAt(Number(recentRow.modelData.index))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Context menu for removing a custom start page shortcut
+    PopoverCard {
+        id: shortcutContextMenu
+        onMenuItemTriggered: function(actionId) {
+            if (actionId === "remove" && startPage.tabManager && startPage.contextMenuShortcutUrl.length > 0) {
+                startPage.tabManager.removeStartPageShortcut(startPage.contextMenuShortcutUrl)
+            }
+            startPage.contextMenuShortcutUrl = ""
+        }
+    }
+
+    // Inline modal card for adding a custom Start Page shortcut via "+" tile
+    Popup {
+        id: addShortcutPopup
+        objectName: "startPageAddShortcutPopup"
+        popupType: Popup.Item
+        modal: false
+        focus: true
+        padding: 14
+        width: Math.min(340, startPage.width - 32)
+        x: Math.round((startPage.width - width) / 2)
+        y: Math.max(24, centerFrame.y + 40)
+        z: 120
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: Rectangle {
+            radius: 12
+            color: Theme.popover
+            border.width: 1
+            border.color: Theme.popoverStroke
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Text {
+                text: qsTr("Add start page shortcut")
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.weight: Theme.fontWeightSemiBold
+                font.hintingPreference: Font.PreferNoHinting
+                textFormat: Text.PlainText
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 32
+                radius: 8
+                color: Theme.fillMuted
+                border.width: 1
+                border.color: addUrlInput.activeFocus ? Theme.focusRing : Theme.stroke
+
+                TextInput {
+                    id: addUrlInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    verticalAlignment: Text.AlignVCenter
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    clip: true
+                    Keys.onReturnPressed: startPage.submitNewShortcut()
+                    Keys.onEnterPressed: startPage.submitNewShortcut()
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        visible: addUrlInput.text.length === 0
+                        text: qsTr("Website address (for example, kagi.com)")
+                        color: Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 32
+                radius: 8
+                color: Theme.fillMuted
+                border.width: 1
+                border.color: addNameInput.activeFocus ? Theme.focusRing : Theme.stroke
+
+                TextInput {
+                    id: addNameInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    verticalAlignment: Text.AlignVCenter
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    clip: true
+                    Keys.onReturnPressed: startPage.submitNewShortcut()
+                    Keys.onEnterPressed: startPage.submitNewShortcut()
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        visible: addNameInput.text.length === 0
+                        text: qsTr("Name (optional)")
+                        color: Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                }
+            }
+
+            Text {
+                visible: startPage.addShortcutError.length > 0
+                Layout.fillWidth: true
+                text: startPage.addShortcutError
+                color: Theme.danger
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Item { Layout.fillWidth: true }
+
+                Rectangle {
+                    implicitWidth: cancelAddLabel.implicitWidth + 18
+                    implicitHeight: 28
+                    radius: 7
+                    color: cancelAddMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
+
+                    Text {
+                        id: cancelAddLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Cancel")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightMedium
+                        textFormat: Text.PlainText
+                    }
+
+                    MouseArea {
+                        id: cancelAddMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: addShortcutPopup.close()
+                    }
+                }
+
+                Rectangle {
+                    implicitWidth: saveAddLabel.implicitWidth + 20
+                    implicitHeight: 28
+                    radius: 7
+                    color: saveAddMouse.containsMouse ? Qt.darker(startPage.accentColor, 1.08) : startPage.accentColor
+
+                    Text {
+                        id: saveAddLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Add")
+                        color: Theme.accentText
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightSemiBold
+                        textFormat: Text.PlainText
+                    }
+
+                    MouseArea {
+                        id: saveAddMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: startPage.submitNewShortcut()
+                    }
+                }
+            }
+        }
+    }
+}
