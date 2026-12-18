@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BackingStoreRelease.h"
+#include "DisplayMetadata.h"
 #include "DmaBufTextureImporter.h"
 #include "ViewportResizeCoalescer.h"
 #include "lifecycle/DiscardBlockers.h"
@@ -47,6 +48,7 @@ struct FileFilter;
 #include <optional>
 
 class QFileDialog;
+class QScreen;
 
 namespace Ravel {
 
@@ -300,6 +302,13 @@ public:
     void setCrashStateForTesting(bool crashed, bool forMemory);
     // Tests: the page answered at least one hang probe since its renderer started.
     bool hangProbeHeardFromPageForTesting() const { return m_hangHeardSinceRendererStart; }
+    // RAV-69: per-screen display metadata inspection & simulated-screen test hooks.
+    double appliedDisplayRefreshRate() const { return m_appliedRefreshRate; }
+    Optional<u64> appliedDisplayId() const { return m_appliedDisplayId; }
+    int displayMetadataSyncCountForTesting() const { return m_displayMetadataSyncCount; }
+    void notifyScreenChangedForTesting();
+    void notifyRefreshRateChangedForTesting();
+    void notifyScreenScaleChangedForTesting();
     Q_INVOKABLE void findInPage(QString const& query, bool caseSensitive = false);
     Q_INVOKABLE void findNext();
     Q_INVOKABLE void findPrevious();
@@ -503,6 +512,14 @@ private:
     QSize presentCurrentFrame(bool hasNewContent);
     void setPresentationMode(QString const& mode);
     void syncViewportGeometry();
+    double effectiveDisplayDpr() const;
+    bool isActiveForDisplaySync() const;
+    void syncScreenConnections(QScreen* screen);
+    void syncDisplayMetadata(bool force = false);
+    void handleScreenChange(QScreen* screen);
+    void handleScreenScaleChanged();
+    void handleScreenGeometryChanged();
+    void flushDirtyScreenRects();
     void dispatchViewportResize(ViewportResizeCoalescer::DispatchRequest const& request);
     void flushPendingViewportResizeAfterFrame(QSize presentedPixelSize);
     QColor effectiveBackgroundColor() const;
@@ -731,6 +748,17 @@ private:
     int m_hoverMoveCountForTesting { 0 };
     int m_hoverLeaveCountForTesting { 0 };
     QMetaObject::Connection m_screenChangedConnection;
+    QMetaObject::Connection m_screenRefreshRateConnection;
+    QMetaObject::Connection m_screenDpiConnection;
+    QMetaObject::Connection m_screenGeometryConnection;
+    QMetaObject::Connection m_screenDestroyedConnection;
+    QPointer<QScreen> m_observedScreen;
+    bool m_hasAppliedDisplayMetadata { false };
+    Optional<u64> m_appliedDisplayId;
+    double m_appliedRefreshRate { DisplayMetadataRegistry::kDefaultRefreshRate };
+    Optional<float> m_appliedHdrHeadroom;
+    bool m_screenRectsDirty { false };
+    int m_displayMetadataSyncCount { 0 };
     QMetaObject::Connection m_windowVisibleConnection;
     QMetaObject::Connection m_windowActiveConnection;
     QMetaObject::Connection m_beforeSynchronizingConnection;

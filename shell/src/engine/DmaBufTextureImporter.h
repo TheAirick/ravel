@@ -7,6 +7,7 @@
 #include <QString>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -126,9 +127,24 @@ public:
         ReadonlySpan<DmaBufPlaneSpec> planes);
 
     // Records which backing store is now bound to the active scene graph node.
-    // If switching away from a previous backing store, inserts a GPU fence so the previous
-    // backing store is not returned to ladybird-gpu until the GPU finishes sampling it.
-    void set_active_binding(QSGTexture* texture, BackingStoreId store);
+    // If switching away from a previous backing store:
+    // - When a draw fence recorded on frameSwapped (after Qt RHI submitted that frame's GL
+    //   draws) is already signaled, returns that store immediately so the GUI thread can
+    //   release it before the new frame renders.
+    // - Otherwise destroys any unsignaled draw fence, inserts a fresh GPU fence at sync
+    //   time, and tracks the previous store in flight (same fallback when fences are unavailable).
+    Vector<BackingStoreId> set_active_binding(QSGTexture* texture, BackingStoreId store);
+
+    // Records a GPU completion fence after Qt Quick's RHI backend has submitted and swapped
+    // the frame that sampled the currently bound backing store (called from QQuickWindow::frameSwapped).
+    void record_active_draw_fence();
+
+    struct FenceHooksForTesting {
+        std::function<void*()> create_fence;
+        std::function<void(void*)> destroy_fence;
+        std::function<bool(void*, u64)> is_signaled;
+    };
+    void set_fence_hooks_for_testing(FenceHooksForTesting hooks);
 
     // Retires any cached textures whose backing SharedImageBuffer is no longer alive.
     void prune_except(ReadonlySpan<void const*> live_shared_image_buffers);
@@ -181,6 +197,8 @@ private:
 
     QSGTexture* m_active_texture { nullptr };
     BackingStoreId m_active_store;
+    void* m_active_draw_fence { nullptr };
+    FenceHooksForTesting m_fence_hooks;
     std::vector<CachedTexture> m_cache;
     std::vector<RetiredTexture> m_retired_textures;
     std::vector<InFlightStore> m_in_flight_stores;

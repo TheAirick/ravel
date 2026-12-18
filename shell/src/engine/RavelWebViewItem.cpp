@@ -905,6 +905,9 @@ void RavelWebViewItem::setPipHosted(bool hosted)
     if (m_pageView) {
         if (m_pipHosted || isVisible()) {
             m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+            syncScreenConnections(window() ? window()->screen() : nullptr);
+            syncDisplayMetadata();
+            flushDirtyScreenRects();
             syncViewportGeometry();
             presentCurrentFrame(false);
         } else {
@@ -926,6 +929,10 @@ void RavelWebViewItem::setAgentLive(bool live)
         // proceeds offscreen. NEVER call set_active_view or forceActiveFocus here!
         m_pageView->set_system_visibility_state(
             m_agentLive ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
+        if (m_agentLive) {
+            syncDisplayMetadata();
+            flushDirtyScreenRects();
+        }
     }
 }
 
@@ -965,6 +972,11 @@ void RavelWebViewItem::unloadPageView()
     m_autofillFocusProbeTimer.stop();
     m_resizeCoalescer.reset();
     m_viewportSyncDeferred = false;
+    m_hasAppliedDisplayMetadata = false;
+    m_appliedDisplayId = {};
+    m_appliedRefreshRate = DisplayMetadataRegistry::kDefaultRefreshRate;
+    m_appliedHdrHeadroom = {};
+    m_screenRectsDirty = false;
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
     resetHiddenCursor();
@@ -1266,6 +1278,9 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
                 RavelWebApplication::the().set_active_view(m_pageView.ptr());
             m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
             syncSystemFocus();
+            syncScreenConnections(window() ? window()->screen() : nullptr);
+            syncDisplayMetadata();
+            flushDirtyScreenRects();
             syncViewportGeometry();
             presentCurrentFrame(false);
             update();
@@ -1326,6 +1341,7 @@ void RavelWebViewItem::shutdown()
         QObject::disconnect(m_screenChangedConnection);
         m_screenChangedConnection = {};
     }
+    syncScreenConnections(nullptr);
     if (m_windowVisibleConnection) {
         QObject::disconnect(m_windowVisibleConnection);
         m_windowVisibleConnection = {};
@@ -1969,7 +1985,7 @@ void RavelWebViewItem::ensurePageView()
     bool const canUseGpuDmaBuf = m_qtDmaBufEnabled || (m_pageSurface && !m_waylandSurfaceFailed && !m_overlayCovered);
     bool const preferCpuMemory = !canUseGpuDmaBuf;
 
-    double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    double const dpr = effectiveDisplayDpr();
     int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
     int const init_h = height() >= 2.0 ? static_cast<int>(std::lround(height() * dpr)) : 720;
 
@@ -2008,6 +2024,11 @@ void RavelWebViewItem::ensurePageView()
         return;
     }
     m_pageView = page_view_or_error.release_value();
+    m_hasAppliedDisplayMetadata = false;
+    m_appliedDisplayId = {};
+    m_appliedRefreshRate = DisplayMetadataRegistry::kDefaultRefreshRate;
+    m_appliedHdrHeadroom = {};
+    m_screenRectsDirty = false;
     m_pageView->set_preferred_color_scheme(scheme);
     m_pageView->update_interface_color_scheme();
     m_lastAppliedDarkMode = darkMode;
@@ -2015,6 +2036,7 @@ void RavelWebViewItem::ensurePageView()
     m_hasAppliedColorScheme = true;
     m_resizeCoalescer.setInitialViewport({ init_w, init_h }, dpr);
     m_resizeCoalescer.setLocked(m_viewportLocked);
+    syncDisplayMetadata(/*force=*/true);
     if (isVisible())
         RavelWebApplication::the().set_active_view(m_pageView.ptr());
     syncSystemFocus();
@@ -4801,7 +4823,7 @@ void RavelWebViewItem::syncViewportGeometry()
     if (width() < 2.0 || height() < 2.0)
         return;
 
-    double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    double const dpr = effectiveDisplayDpr();
     int const pixel_w = std::max(1, static_cast<int>(std::lround(width() * dpr)));
     int const pixel_h = std::max(1, static_cast<int>(std::lround(height() * dpr)));
 
@@ -4822,6 +4844,155 @@ void RavelWebViewItem::syncViewportGeometry()
         if (m_resizeThrottleActive)
             m_dragResizeThrottleTimer.start();
     }
+}
+
+double RavelWebViewItem::effectiveDisplayDpr() const
+{
+    if (auto sim = DisplayMetadataRegistry::instance().simulated_screen_for_window(window()); sim.has_value())
+        return sim->device_pixel_ratio;
+    return window()
+        ? DisplayMetadataRegistry::sanitize_device_pixel_ratio(window()->effectiveDevicePixelRatio())
+        : 1.0;
+}
+
+bool RavelWebViewItem::isActiveForDisplaySync() const
+{
+    return isVisible() || m_pipHosted || m_agentLive;
+}
+
+void RavelWebViewItem::syncScreenConnections(QScreen* screen)
+{
+    if (m_observedScreen == screen && (!screen || m_screenRefreshRateConnection))
+        return;
+
+    if (m_screenRefreshRateConnection) {
+        QObject::disconnect(m_screenRefreshRateConnection);
+        m_screenRefreshRateConnection = {};
+    }
+    if (m_screenDpiConnection) {
+        QObject::disconnect(m_screenDpiConnection);
+        m_screenDpiConnection = {};
+    }
+    if (m_screenGeometryConnection) {
+        QObject::disconnect(m_screenGeometryConnection);
+        m_screenGeometryConnection = {};
+    }
+    if (m_screenDestroyedConnection) {
+        QObject::disconnect(m_screenDestroyedConnection);
+        m_screenDestroyedConnection = {};
+    }
+
+    m_observedScreen = screen;
+    if (!screen)
+        return;
+
+    m_screenRefreshRateConnection = QObject::connect(screen, &QScreen::refreshRateChanged, this, [this](qreal) {
+        syncDisplayMetadata();
+    });
+    m_screenDpiConnection = QObject::connect(screen, &QScreen::logicalDotsPerInchChanged, this, [this](qreal) {
+        handleScreenScaleChanged();
+    });
+    m_screenGeometryConnection = QObject::connect(screen, &QScreen::geometryChanged, this, [this](QRect const&) {
+        handleScreenGeometryChanged();
+    });
+    m_screenDestroyedConnection = QObject::connect(screen, &QObject::destroyed, this, [this]() {
+        m_observedScreen = nullptr;
+    });
+}
+
+void RavelWebViewItem::syncDisplayMetadata(bool force)
+{
+    // Sleeping/frozen/hidden tabs (and unloaded deferred views) must not receive display-metadata
+    // IPC or wake up on monitor/mode changes. Their metadata is brought up to date as soon as they
+    // become visible, PiP-hosted, or agent-live.
+    if (!m_pageView || !isActiveForDisplaySync())
+        return;
+
+    auto const snapshot = DisplayMetadataRegistry::instance().snapshot_for_window(
+        window(),
+        window() ? static_cast<double>(window()->effectiveDevicePixelRatio()) : 0.0);
+    if (!force
+        && m_hasAppliedDisplayMetadata
+        && m_appliedDisplayId == snapshot.display_id
+        && m_appliedRefreshRate == snapshot.refresh_rate
+        && m_appliedHdrHeadroom == snapshot.high_dynamic_range_headroom) {
+        return;
+    }
+
+    m_hasAppliedDisplayMetadata = true;
+    m_appliedDisplayId = snapshot.display_id;
+    m_appliedRefreshRate = snapshot.refresh_rate;
+    m_appliedHdrHeadroom = snapshot.high_dynamic_range_headroom;
+    ++m_displayMetadataSyncCount;
+    m_pageView->set_display_metadata(
+        snapshot.display_id,
+        snapshot.refresh_rate,
+        snapshot.high_dynamic_range_headroom);
+}
+
+void RavelWebViewItem::flushDirtyScreenRects()
+{
+    if (!m_screenRectsDirty || !m_pageView || !isActiveForDisplaySync())
+        return;
+    m_screenRectsDirty = false;
+    m_pageView->update_screen_rects();
+}
+
+void RavelWebViewItem::handleScreenChange(QScreen* screen)
+{
+    syncScreenConnections(screen);
+    if (!isActiveForDisplaySync()) {
+        m_screenRectsDirty = true;
+        return;
+    }
+    syncDisplayMetadata();
+    syncViewportGeometry();
+    if (m_pageView) {
+        m_screenRectsDirty = false;
+        m_pageView->update_screen_rects();
+    }
+    syncHoverOverlay();
+}
+
+void RavelWebViewItem::handleScreenScaleChanged()
+{
+    if (!isActiveForDisplaySync()) {
+        m_screenRectsDirty = true;
+        return;
+    }
+    syncViewportGeometry();
+    if (m_pageView) {
+        m_screenRectsDirty = false;
+        m_pageView->update_screen_rects();
+    }
+    syncHoverOverlay();
+}
+
+void RavelWebViewItem::handleScreenGeometryChanged()
+{
+    if (!isActiveForDisplaySync()) {
+        m_screenRectsDirty = true;
+        return;
+    }
+    if (m_pageView) {
+        m_screenRectsDirty = false;
+        m_pageView->update_screen_rects();
+    }
+}
+
+void RavelWebViewItem::notifyScreenChangedForTesting()
+{
+    handleScreenChange(window() ? window()->screen() : nullptr);
+}
+
+void RavelWebViewItem::notifyRefreshRateChangedForTesting()
+{
+    syncDisplayMetadata();
+}
+
+void RavelWebViewItem::notifyScreenScaleChangedForTesting()
+{
+    handleScreenScaleChanged();
 }
 
 void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
@@ -4858,22 +5029,24 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
     if (m_renderState)
         m_renderState->window = win;
 
+    syncScreenConnections(win ? win->screen() : nullptr);
+
     if (win) {
         if (m_pipHosted || win->objectName() == QStringLiteral("pipWindow"))
             win->setPersistentSceneGraph(false);
-        m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen*) {
-            syncViewportGeometry();
-            if (m_pageView)
-                m_pageView->update_screen_rects();
-            syncHoverOverlay();
+        m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen* screen) {
+            handleScreenChange(screen);
         });
-        m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this](bool visible) {
+        m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this, win](bool visible) {
             if (!visible || !isVisible()) {
                 m_pointerHovered = false;
                 m_hasLastHoverPosition = false;
                 resetHiddenCursor();
                 hideWaylandPageSurface();
             } else if (m_pageView) {
+                syncScreenConnections(win->screen());
+                syncDisplayMetadata();
+                flushDirtyScreenRects();
                 syncViewportGeometry();
                 presentCurrentFrame(false);
             }
@@ -4927,20 +5100,27 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                 std::lock_guard<std::mutex> lock(state->mutex);
                 importer = state->importer.lock();
             }
-            if (!importer || !importer->has_in_flight_releases() || !QOpenGLContext::currentContext())
+            if (!importer || !QOpenGLContext::currentContext())
                 return;
 
-            // Always poll non-blockingly (0 ns timeout); flush on frameSwapped and retry on
-            // the next frame via window->update() if any fence is still in flight.
-            auto completed = importer->poll_completed_releases(/*flush_commands=*/isFrameSwapped);
-            bool const stillPending = isFrameSwapped && importer->has_in_flight_releases();
+            if (importer->has_in_flight_releases()) {
+                // Always poll non-blockingly (0 ns timeout); flush on frameSwapped and retry on
+                // the next frame via window->update() if any fence is still in flight.
+                auto completed = importer->poll_completed_releases(/*flush_commands=*/isFrameSwapped);
+                bool const stillPending = isFrameSwapped && importer->has_in_flight_releases();
 #ifdef RAVEL_SCROLL_BENCH
-            std::cerr << "SCROLL_TRACE poll_fence " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
-                      << " swapped=" << (isFrameSwapped ? 1 : 0)
-                      << " done=" << completed.size()
-                      << " pending=" << (stillPending ? 1 : 0) << '\n';
+                std::cerr << "SCROLL_TRACE poll_fence " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+                          << " swapped=" << (isFrameSwapped ? 1 : 0)
+                          << " done=" << completed.size()
+                          << " pending=" << (stillPending ? 1 : 0) << '\n';
 #endif
-            RavelWebViewItem::postQtDmaBufReleasesToGui(state, move(completed), stillPending);
+                RavelWebViewItem::postQtDmaBufReleasesToGui(state, move(completed), stillPending);
+            }
+
+            // Record the draw fence on frameSwapped (after QRhiGles2::endFrame() has executed
+            // the recorded GL command buffer for this frame, never on afterRendering).
+            if (isFrameSwapped)
+                importer->record_active_draw_fence();
         };
 
         m_afterRenderingConnection = QObject::connect(
@@ -4965,6 +5145,10 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             this,
             [this]() { handleParentWindowCommitted(); },
             Qt::QueuedConnection);
+        if (isActiveForDisplaySync()) {
+            syncDisplayMetadata();
+            flushDirtyScreenRects();
+        }
         syncViewportGeometry();
         if (m_pageView && isVisible())
             presentCurrentFrame(false);
@@ -5354,9 +5538,11 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                     return rootNode;
                 }
 
-                importer->set_active_binding(
+                auto immediateReleases = importer->set_active_binding(
                     importResult.texture,
                     { m_pendingQtDmaBufFrame.page_id, m_pendingQtDmaBufFrame.bitmap_id });
+                if (!immediateReleases.is_empty())
+                    RavelWebViewItem::postQtDmaBufReleasesToGui(m_renderState, move(immediateReleases), false);
 #ifdef RAVEL_SCROLL_BENCH
                 std::cerr << "SCROLL_TRACE paint_node " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
                           << " mode=qt-dmabuf bmp=" << m_pendingQtDmaBufFrame.bitmap_id
@@ -5557,8 +5743,10 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
         syncSystemFocus();
         update();
     } else if (change == ItemDevicePixelRatioHasChanged) {
-        syncViewportGeometry();
-        syncHoverOverlay();
+        if (isActiveForDisplaySync()) {
+            syncViewportGeometry();
+            syncHoverOverlay();
+        }
     } else if (change == ItemVisibleHasChanged) {
         syncHangProbeTimer();
         // A hidden tab can't show its select's box; answering keeps the page's other selects working.

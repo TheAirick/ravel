@@ -438,6 +438,7 @@ qt_add_executable(ravel-shell
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1025,6 +1026,7 @@ add_executable(ravel-presentation-tests
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1270,6 +1272,7 @@ add_executable(ravel-tabmodel-tests
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1654,6 +1657,7 @@ add_executable(ravel-lifecycle-tests
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1864,6 +1868,7 @@ add_executable(ravel-palette-tests
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -2183,6 +2188,7 @@ add_executable(ravel-essentials-tests
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -2419,6 +2425,7 @@ add_executable(ravel-boosts-vim-tests
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -2786,6 +2793,20 @@ target_link_libraries(ravel-media-probe-tests PRIVATE
 )
 
 add_test(NAME ravel-media-probe-tests COMMAND ravel-media-probe-tests)
+
+# RAV-69: per-screen display metadata (refresh rate, display_id, scale, PiP/Peek, sleeping tab safety).
+get_target_property(_ravel_display_metadata_sources ravel-presentation-tests SOURCES)
+list(REMOVE_ITEM _ravel_display_metadata_sources tests/test_wayland_presentation.cpp)
+add_executable(ravel-display-metadata-tests tests/test_display_metadata.cpp ${_ravel_display_metadata_sources})
+set_target_properties(ravel-display-metadata-tests PROPERTIES AUTOMOC ON)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-display-metadata-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_test(NAME ravel-display-metadata-tests COMMAND ravel-display-metadata-tests)
+set_tests_properties(ravel-display-metadata-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
 # RAV-69: test-only in-process scroll benchmark harness (not part of shipping ravel-shell, not a ctest
 # unit test, and EXCLUDE_FROM_ALL so default RAVEL_BUILD_TESTS=ON / ravel-tests builds skip it; build
