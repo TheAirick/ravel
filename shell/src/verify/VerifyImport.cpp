@@ -53,10 +53,8 @@ bool runVerifyImport(VerifyContext& ctx)
 {
     QTimer::singleShot(120, ctx.app, [ctxPtr = &ctx]() {
         auto& ctx = *ctxPtr;
-        auto& app = *ctx.app;
         auto& engine = *ctx.engine;
         auto& qmlWarnings = *ctx.qmlWarnings;
-        auto* config = ctx.config;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxSessionPath = ctx.verifySandboxSessionPath;
         auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;

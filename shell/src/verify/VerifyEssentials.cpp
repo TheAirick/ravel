@@ -48,7 +48,6 @@ bool runVerifyEssentials(VerifyContext& ctx)
         auto& ctx = *ctxPtr;
         auto& engine = *ctx.engine;
         auto& qmlWarnings = *ctx.qmlWarnings;
-        auto* config = ctx.config;
         auto& verifyPeekHttpServer = *ctx.verifyPeekHttpServer;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxDownloadsDir = ctx.verifySandboxDownloadsDir;

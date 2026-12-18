@@ -464,13 +464,16 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerFolders.cpp
     src/model/TabManagerImport.cpp
     src/model/TabManagerInternal.h
+    src/model/TabManagerReader.cpp
     src/model/TabManagerSession.cpp
+    src/model/TabManagerSettings.cpp
     src/model/TabManagerSleep.cpp
     src/model/TabManagerSpaces.cpp
     src/model/TabManagerSplit.cpp
     src/model/TabManagerStacks.cpp
     src/model/TabManagerStartPage.cpp
     src/model/TabManagerToday.cpp
+    src/model/TabManagerWebView.cpp
 )
 
 qt_add_executable(ravel-shell
