@@ -8406,8 +8406,8 @@ void test_rav67_start_page_and_next_tab_rule()
 
         // Website draft mode: created draft tab never enters session.json or closedTabs on cancel/switch,
         // and promotes cleanly on promoteDraftTab.
-        cfg.setProperty("newTabPage", QStringLiteral("website"));
-        cfg.setProperty("newTabUrl", QStringLiteral("kagi.com"));
+        cfg.setNewTabPage(QStringLiteral("website"));
+        cfg.setNewTabUrl(QStringLiteral("kagi.com"));
         m.beginDraft();
         int const draftWebId = m.activeTabId();
         check(draftWebId > 0 && m.tabById(draftWebId)->isDraftTab

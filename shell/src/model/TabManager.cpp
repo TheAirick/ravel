@@ -92,19 +92,12 @@ QString normalize_start_page_shortcut_url(QString const& raw)
 
 QString configured_new_tab_page(RavelConfig const* cfg)
 {
-    if (!cfg)
-        return QStringLiteral("start-page");
-    QString const val = cfg->property("newTabPage").toString().trimmed();
-    if (val == QLatin1String("website") || val == QLatin1String("search-box"))
-        return val;
-    return QStringLiteral("start-page");
+    return cfg ? cfg->newTabPage() : QStringLiteral("start-page");
 }
 
 QString configured_new_tab_url(RavelConfig const* cfg)
 {
-    if (!cfg)
-        return {};
-    return cfg->property("newTabUrl").toString().trimmed();
+    return cfg ? cfg->newTabUrl() : QString();
 }
 
 QString sanitize_session_url(QString const& rawUrl)

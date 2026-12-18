@@ -2139,6 +2139,181 @@ void RavelConfig::setTabHoverCards(bool enabled)
         [enabled](ConfigState& s) { s.tabHoverCards = enabled; });
 }
 
+QString RavelConfig::normalizeNewTabUrl(QString const& raw, QString* errorOut)
+{
+    auto failUrl = [&](QString const& msg) -> QString {
+        if (errorOut)
+            *errorOut = msg;
+        return {};
+    };
+    if (errorOut)
+        errorOut->clear();
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    for (QChar ch : trimmed) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || u == 0x7f || ch.isSpace())
+            return failUrl(QStringLiteral("Address cannot contain spaces or control characters."));
+    }
+    QString normalized;
+    qsizetype const schemeSep = trimmed.indexOf(QStringLiteral("://"));
+    if (schemeSep >= 0) {
+        QString const scheme = trimmed.left(schemeSep).toLower();
+        if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+            return failUrl(QStringLiteral("Use an https:// or http:// website address."));
+        normalized = trimmed;
+    } else {
+        if (trimmed.contains(QLatin1Char(':')))
+            return failUrl(QStringLiteral("Use an https:// or http:// website address."));
+        qsizetype firstEnd = trimmed.size();
+        for (char sep : { '/', '?', '#' }) {
+            qsizetype const idx = trimmed.indexOf(QLatin1Char(sep));
+            if (idx >= 0 && idx < firstEnd)
+                firstEnd = idx;
+        }
+        QString const firstSeg = trimmed.left(firstEnd);
+        if (firstSeg.isEmpty()
+            || (!firstSeg.contains(QLatin1Char('.'))
+                && firstSeg.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) != 0)) {
+            return failUrl(QStringLiteral("Enter a website address such as kagi.com or https://example.com."));
+        }
+        normalized = QStringLiteral("https://") + trimmed;
+    }
+    QString const lower = normalized.toLower();
+    qsizetype const schemeLen = lower.startsWith(QStringLiteral("https://")) ? 8 : 7;
+    QString const rest = normalized.mid(schemeLen);
+    qsizetype authEnd = rest.size();
+    for (char sep : { '/', '?', '#' }) {
+        qsizetype const idx = rest.indexOf(QLatin1Char(sep));
+        if (idx >= 0 && idx < authEnd)
+            authEnd = idx;
+    }
+    QString const authority = rest.left(authEnd);
+    if (authority.isEmpty() || authority.contains(QLatin1Char('@')))
+        return failUrl(QStringLiteral("Enter a valid website host without credentials."));
+    if (authority.startsWith(QLatin1Char('[')))
+        return failUrl(QStringLiteral("Use a hostname or IPv4 address."));
+    QString hostRaw = authority;
+    qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
+    if (colonIdx >= 0) {
+        hostRaw = authority.left(colonIdx);
+        QString const portStr = authority.mid(colonIdx + 1);
+        bool portOk = false;
+        int const portNum = portStr.toInt(&portOk);
+        if (!portOk || portNum <= 0 || portNum > 65535)
+            return failUrl(QStringLiteral("Website port number is invalid."));
+    }
+    QString const host = hostRaw.toLower();
+    if (host.isEmpty() || host.startsWith(QLatin1Char('.')) || host.endsWith(QLatin1Char('.'))
+        || host.contains(QStringLiteral(".."))) {
+        return failUrl(QStringLiteral("Website hostname is invalid."));
+    }
+    for (QChar ch : host) {
+        ushort const u = ch.unicode();
+        bool const ok = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-' || u == '.';
+        if (!ok)
+            return failUrl(QStringLiteral("Website hostname is invalid."));
+    }
+    return normalized;
+}
+
+void RavelConfig::setNewTabPage(QString const& page)
+{
+    if (page != QLatin1String("start-page")
+        && page != QLatin1String("website")
+        && page != QLatin1String("search-box")) {
+        return;
+    }
+    if (m_state.newTabPage == page)
+        return;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("new_tab_page"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(page)),
+        [page](ConfigState& s) { s.newTabPage = page; });
+}
+
+bool RavelConfig::setNewTabUrl(QString const& url)
+{
+    QString err;
+    QString const normalized = normalizeNewTabUrl(url, &err);
+    if (!err.isEmpty())
+        return false;
+    if (m_state.newTabUrl == normalized)
+        return true;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("new_tab_url"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(normalized)),
+        [normalized](ConfigState& s) { s.newTabUrl = normalized; });
+    return true;
+}
+
+bool RavelConfig::newTabUrlValid() const
+{
+    QString err;
+    normalizeNewTabUrl(m_state.newTabUrl, &err);
+    return err.isEmpty();
+}
+
+QString RavelConfig::newTabUrlError() const
+{
+    QString err;
+    normalizeNewTabUrl(m_state.newTabUrl, &err);
+    return err;
+}
+
+QString RavelConfig::validateNewTabUrl(QString const& url) const
+{
+    QString err;
+    normalizeNewTabUrl(url, &err);
+    return err;
+}
+
+void RavelConfig::setStartPageLayout(QString const& layout)
+{
+    if (layout != QLatin1String("search-only")
+        && layout != QLatin1String("search-and-shortcuts")
+        && layout != QLatin1String("full")) {
+        return;
+    }
+    if (m_state.startPageLayout == layout)
+        return;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("start_page_layout"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(layout)),
+        [layout](ConfigState& s) { s.startPageLayout = layout; });
+}
+
+void RavelConfig::setStartPageShortcutLabels(bool show)
+{
+    if (m_state.startPageShortcutLabels == show)
+        return;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("start_page_shortcut_labels"),
+        ConfigTomlValue::fromLiteral(show ? QStringLiteral("true") : QStringLiteral("false")),
+        [show](ConfigState& s) { s.startPageShortcutLabels = show; });
+}
+
+void RavelConfig::setStartPageShortcuts(QString const& shortcuts)
+{
+    if (shortcuts != QLatin1String("essentials")
+        && shortcuts != QLatin1String("custom")
+        && shortcuts != QLatin1String("both")) {
+        return;
+    }
+    if (m_state.startPageShortcuts == shortcuts)
+        return;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("start_page_shortcuts"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(shortcuts)),
+        [shortcuts](ConfigState& s) { s.startPageShortcuts = shortcuts; });
+}
+
 void RavelConfig::setLifecycleEnabled(bool enabled)
 {
     if (m_state.lifecycleEnabled == enabled)
@@ -4018,6 +4193,26 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.tabHoverCards = true;
             return true;
         }
+        if (key == QStringLiteral("new_tab_page")) {
+            s.newTabPage = QStringLiteral("start-page");
+            return true;
+        }
+        if (key == QStringLiteral("new_tab_url")) {
+            s.newTabUrl.clear();
+            return true;
+        }
+        if (key == QStringLiteral("start_page_layout")) {
+            s.startPageLayout = QStringLiteral("full");
+            return true;
+        }
+        if (key == QStringLiteral("start_page_shortcut_labels")) {
+            s.startPageShortcutLabels = false;
+            return true;
+        }
+        if (key == QStringLiteral("start_page_shortcuts")) {
+            s.startPageShortcuts = QStringLiteral("essentials");
+            return true;
+        }
         if (key == QStringLiteral("archive_after")) {
             s.archiveAfter = QStringLiteral("12h");
             return true;
@@ -4362,6 +4557,11 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
             { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
             { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
+            { QStringLiteral("tabs"), QStringLiteral("new_tab_page") },
+            { QStringLiteral("tabs"), QStringLiteral("new_tab_url") },
+            { QStringLiteral("tabs"), QStringLiteral("start_page_layout") },
+            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcut_labels") },
+            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcuts") },
             { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
             { QStringLiteral("tabs"), QStringLiteral("archive_after") },
             { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
@@ -4445,6 +4645,11 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
             { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
             { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
+            { QStringLiteral("tabs"), QStringLiteral("new_tab_page") },
+            { QStringLiteral("tabs"), QStringLiteral("new_tab_url") },
+            { QStringLiteral("tabs"), QStringLiteral("start_page_layout") },
+            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcut_labels") },
+            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcuts") },
             { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
             { QStringLiteral("tabs"), QStringLiteral("archive_after") },
             { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
@@ -4891,6 +5096,54 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("tabs.hover_cards must be a boolean"));
                     else
                         target.tabHoverCards = hoverCards;
+                } else if (key == QStringLiteral("new_tab_page")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("start-page")
+                            && v != QStringLiteral("website")
+                            && v != QStringLiteral("search-box"))) {
+                        fail(QStringLiteral("invalid tabs.new_tab_page '%1'").arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.newTabPage = v;
+                    }
+                } else if (key == QStringLiteral("new_tab_url")) {
+                    QString v;
+                    QString urlErr;
+                    if (!parse_quoted_toml_string(rawValue, v)) {
+                        fail(QStringLiteral("tabs.new_tab_url must be a string"));
+                    } else {
+                        QString const norm = normalizeNewTabUrl(v, &urlErr);
+                        if (!urlErr.isEmpty())
+                            fail(urlErr);
+                        else
+                            target.newTabUrl = norm;
+                    }
+                } else if (key == QStringLiteral("start_page_layout")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("search-only")
+                            && v != QStringLiteral("search-and-shortcuts")
+                            && v != QStringLiteral("full"))) {
+                        fail(QStringLiteral("invalid tabs.start_page_layout '%1'").arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.startPageLayout = v;
+                    }
+                } else if (key == QStringLiteral("start_page_shortcut_labels")) {
+                    bool show = false;
+                    if (!parse_toml_bool(rawValue, show))
+                        fail(QStringLiteral("tabs.start_page_shortcut_labels must be a boolean"));
+                    else
+                        target.startPageShortcutLabels = show;
+                } else if (key == QStringLiteral("start_page_shortcuts")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("essentials")
+                            && v != QStringLiteral("custom")
+                            && v != QStringLiteral("both"))) {
+                        fail(QStringLiteral("invalid tabs.start_page_shortcuts '%1'").arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.startPageShortcuts = v;
+                    }
                 } else {
                     unknown(QStringLiteral("tabs.") + key);
                 }
