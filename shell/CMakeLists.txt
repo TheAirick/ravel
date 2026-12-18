@@ -440,15 +440,18 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyEssentials.cpp
     src/verify/VerifyGates.h
     src/verify/VerifyIcons.cpp
+    src/verify/VerifyImport.cpp
     src/verify/VerifyLifecycle.cpp
     src/verify/VerifyPalette.cpp
     src/verify/VerifyPeek.cpp
     src/verify/VerifyPopouts.cpp
     src/verify/VerifyPrivateSession.cpp
+    src/verify/VerifyReader.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifyRicingOnboarding.cpp
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp
+    src/verify/VerifySpaceOrganizer.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
 )

@@ -27,5 +27,8 @@ bool runVerifyClipboard(VerifyContext& ctx);
 bool runVerifyRicingOnboarding(VerifyContext& ctx);
 bool runVerifyPopouts(VerifyContext& ctx);
 bool runVerifyTileFolders(VerifyContext& ctx);
+bool runVerifyImport(VerifyContext& ctx);
+bool runVerifyReader(VerifyContext& ctx);
+bool runVerifySpaceOrganizer(VerifyContext& ctx);
 
 } // namespace Ravel
