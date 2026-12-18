@@ -191,6 +191,11 @@ Item {
     }
 
     Component.onDestruction: {
+        if (tileMouse.dragging) {
+            tileMouse.dragging = false
+            tileMouse.openedOnPress = false
+            tile.dragEnded(-1, -1)
+        }
         if (pressVisual)
             tile.pressHeldChanged(false)
         if (isHovered)

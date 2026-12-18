@@ -4706,6 +4706,212 @@ void test_hover_overlay_and_qml_policy()
                                             settle();
                                         }
 
+                                        // RAV-29 review: a split-row drag survives far scrolling (pool/reuse) and drops cleanly.
+                                        {
+                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+                                            QString const prevWs = tabMgr->activeWorkspaceId();
+                                            QString const ws = tabMgr->createWorkspace(QStringLiteral("Pool split drag"), QStringLiteral("S"));
+                                            tabMgr->switchWorkspace(ws);
+                                            QCoreApplication::processEvents();
+                                            int const splitA = tabMgr->createTab(QStringLiteral("https://pool-split-a.example.com"), false);
+                                            int const splitB = tabMgr->createTab(QStringLiteral("https://pool-split-b.example.com"), false);
+                                            QString const splitId = tabMgr->splitTabs(splitA, splitB, false, true);
+                                            std::vector<int> longTabs;
+                                            for (int i = 0; i < 90; ++i)
+                                                longTabs.push_back(tabMgr->createTab(QStringLiteral("https://pool-split-%1.example.com").arg(i), false));
+                                            QCoreApplication::processEvents();
+                                            std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
+                                                return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
+                                            });
+                                            tabMgr->reorderSplitGroupRelative(splitId, longTabs.front(), false);
+                                            QCoreApplication::processEvents();
+                                            auto settle = [&]() {
+                                                for (int i = 0; i < 6; ++i) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                    QThread::msleep(5);
+                                                }
+                                            };
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
+                                            settle();
+                                            (void)rootWindow->grabWindow();
+                                            QCoreApplication::processEvents();
+                                            int const splitIdx0 = listModel->rowIndexForTab(splitA);
+                                            QVariant rv;
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, splitA));
+                                            QPointer<QQuickItem> src(qobject_cast<QQuickItem*>(rv.value<QObject*>()));
+                                            auto findChildVisualItem = [](QQuickItem* root, QString const& objName) -> QQuickItem* {
+                                                if (!root)
+                                                    return nullptr;
+                                                QVector<QQuickItem*> stack { root };
+                                                while (!stack.isEmpty()) {
+                                                    QQuickItem* cur = stack.takeLast();
+                                                    if (cur->objectName() == objName)
+                                                        return cur;
+                                                    for (QQuickItem* ch : cur->childItems())
+                                                        stack.append(ch);
+                                                }
+                                                return nullptr;
+                                            };
+                                            QQuickItem* pill = src
+                                                ? findChildVisualItem(src, QStringLiteral("splitMiniTabMouse_%1").arg(splitA))
+                                                : nullptr;
+                                            bool started = false;
+                                            if (src && pill && dragModel) {
+                                                QPointF const p0 = pill->mapToScene(QPointF(pill->width() * 0.5, pill->height() * 0.5));
+                                                auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
+                                                    QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(rootWindow, &ev);
+                                                    QCoreApplication::processEvents();
+                                                };
+                                                send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
+                                                started = dragModel->property("active").toBool()
+                                                    && dragModel->property("isSplit").toBool()
+                                                    && dragModel->property("splitGroupId").toString() == splitId;
+                                                if (!started)
+                                                    std::cerr << "  pooled split drag start failed: pillRect=" << pill->width() << "x" << pill->height()
+                                                              << " active=" << dragModel->property("active").toBool()
+                                                              << " isSplit=" << dragModel->property("isSplit").toBool()
+                                                              << " dragSg=" << dragModel->property("splitGroupId").toString().toStdString()
+                                                              << " expected=" << splitId.toStdString() << "\n";
+                                                check(started, "RAV-29: a vertical mouse drag on a split pill starts a sidebar split drag");
+                                                if (started) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+                                                    settle();
+                                                    bool const left = !src || src->property("pooled").toBool()
+                                                        || src->property("splitGroupId").toString() != splitId;
+                                                    check(left, "RAV-29: scrolling to the end of a 90-tab Space pools or removes the dragged split row");
+                                                    int const anchor = longTabs[longTabs.size() - 5];
+                                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, anchor));
+                                                    auto* anchorRow = qobject_cast<QQuickItem*>(rv.value<QObject*>());
+                                                    QPointF const p1 = anchorRow
+                                                        ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
+                                                        : p0;
+                                                    send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
+                                                    send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
+                                                    settle();
+                                                    bool const ended = !dragModel->property("active").toBool();
+                                                    int const splitIdx1 = listModel->rowIndexForTab(splitA);
+                                                    bool const dropped = anchorRow && splitIdx1 == listModel->rowIndexForTab(anchor) + 1;
+                                                    if (!ended || !dropped)
+                                                        std::cerr << "  pooled split drag: active=" << !ended << " split " << splitIdx0
+                                                                  << "->" << splitIdx1 << " anchor=" << listModel->rowIndexForTab(anchor) << "\n";
+                                                    check(ended, "RAV-29: letting go ends a split drag after far scroll without hanging");
+                                                    check(dropped, "RAV-29: ...and the split row lands cleanly below the target row");
+                                                    if (!ended)
+                                                        QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+                                                }
+                                            } else {
+                                                std::cerr << "  pooled split drag setup failed: src=" << (src != nullptr)
+                                                          << " pill=" << (pill != nullptr)
+                                                          << " dragModel=" << (dragModel != nullptr)
+                                                          << " splitIdx0=" << splitIdx0 << "\n";
+                                                check(false, "RAV-29: a vertical mouse drag on a split pill starts a sidebar split drag");
+                                            }
+                                            tabMgr->switchWorkspace(prevWs);
+                                            tabMgr->deleteWorkspace(ws);
+                                            QCoreApplication::processEvents();
+                                            settle();
+                                        }
+
+                                        // RAV-29 review: a folder-header drag survives far scrolling (pool/reuse) and drops cleanly.
+                                        {
+                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+                                            QString const prevWs = tabMgr->activeWorkspaceId();
+                                            QString const ws = tabMgr->createWorkspace(QStringLiteral("Pool folder drag"), QStringLiteral("F"));
+                                            tabMgr->switchWorkspace(ws);
+                                            QCoreApplication::processEvents();
+                                            QString const grpId = tabMgr->createGroup(QStringLiteral("Fold"), false);
+                                            tabMgr->setGroupExpanded(grpId, false);
+                                            tabMgr->createTabInGroup(grpId, QStringLiteral("https://pool-folder-child.example.com"), false);
+                                            std::vector<int> longTabs;
+                                            for (int i = 0; i < 90; ++i)
+                                                longTabs.push_back(tabMgr->createTab(QStringLiteral("https://pool-folder-%1.example.com").arg(i), false));
+                                            QCoreApplication::processEvents();
+                                            std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
+                                                return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
+                                            });
+                                            QVariantMap gOpts;
+                                            gOpts.insert(QStringLiteral("anchorTabId"), longTabs.front());
+                                            gOpts.insert(QStringLiteral("insertAfter"), false);
+                                            tabMgr->moveGroupToWorkspace(grpId, ws, gOpts);
+                                            QCoreApplication::processEvents();
+                                            auto settle = [&]() {
+                                                for (int i = 0; i < 6; ++i) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                    QThread::msleep(5);
+                                                }
+                                            };
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
+                                            settle();
+                                            int const grpIdx0 = listModel->rowIndexForGroup(grpId);
+                                            QVariant rv;
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, grpId));
+                                            QPointer<QQuickItem> src(qobject_cast<QQuickItem*>(rv.value<QObject*>()));
+                                            bool started = false;
+                                            if (src && dragModel) {
+                                                // Press on the folder header's left half (x = 24px), safely away from the chevron toggle.
+                                                QPointF const p0 = src->mapToScene(QPointF(24.0, src->height() * 0.5));
+                                                auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
+                                                    QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(rootWindow, &ev);
+                                                    QCoreApplication::processEvents();
+                                                };
+                                                send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
+                                                send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
+                                                started = dragModel->property("active").toBool()
+                                                    && dragModel->property("isGroup").toBool()
+                                                    && dragModel->property("groupId").toString() == grpId;
+                                                check(started, "RAV-29: a mouse drag on a folder header starts a sidebar folder drag");
+                                                if (started) {
+                                                    if (curTabList)
+                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+                                                    settle();
+                                                    bool const left = !src || src->property("pooled").toBool()
+                                                        || src->property("groupId").toString() != grpId;
+                                                    check(left, "RAV-29: scrolling to the end of a 90-tab Space pools or removes the dragged folder header");
+                                                    int const anchor = longTabs[longTabs.size() - 5];
+                                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, anchor));
+                                                    auto* anchorRow = qobject_cast<QQuickItem*>(rv.value<QObject*>());
+                                                    QPointF const p1 = anchorRow
+                                                        ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
+                                                        : p0;
+                                                    send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
+                                                    send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
+                                                    settle();
+                                                    bool const ended = !dragModel->property("active").toBool();
+                                                    int const grpIdx1 = listModel->rowIndexForGroup(grpId);
+                                                    bool const dropped = anchorRow && grpIdx1 == listModel->rowIndexForTab(anchor) + 1;
+                                                    if (!ended || !dropped)
+                                                        std::cerr << "  pooled folder drag: active=" << !ended << " grp " << grpIdx0
+                                                                  << "->" << grpIdx1 << " anchor=" << listModel->rowIndexForTab(anchor) << "\n";
+                                                    check(ended, "RAV-29: letting go ends a folder drag after far scroll without hanging");
+                                                    check(dropped, "RAV-29: ...and the folder lands cleanly below the target row");
+                                                    if (!ended)
+                                                        QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+                                                }
+                                            } else {
+                                                check(false, "RAV-29: a mouse drag on a folder header starts a sidebar folder drag");
+                                            }
+                                            tabMgr->switchWorkspace(prevWs);
+                                            tabMgr->deleteWorkspace(ws);
+                                            QCoreApplication::processEvents();
+                                            settle();
+                                        }
+
                                         // The folder was closed and opened again above: fetch its rows anew.
                                         if (curTabList)
                                             QMetaObject::invokeMethod(curTabList, "forceLayout");

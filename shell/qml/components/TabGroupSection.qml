@@ -98,6 +98,11 @@ Item {
             groupRow.hoverStateChanged(rowHovered)
     }
     Component.onDestruction: {
+        if (groupHeaderMouse.dragging) {
+            groupHeaderMouse.dragging = false
+            groupHeaderMouse.dragEligible = false
+            groupRow.groupDragEnded(-1, -1)
+        }
         if (rowHovered && !groupRow.pooled)
             groupRow.hoverStateChanged(false)
     }

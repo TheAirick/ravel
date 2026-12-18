@@ -114,6 +114,7 @@ Item {
     property real listShiftY: 0.0
     property bool pooled: false
     property int _activeDragCount: 0
+    property bool _destroying: false
     readonly property bool holdingDrag: _activeDragCount > 0
 
     visible: !pooled || holdingDrag
@@ -131,6 +132,14 @@ Item {
     }
 
     onHeightChanged: grid.layoutChanged()
+
+    Component.onDestruction: {
+        _destroying = true
+        if (_activeDragCount > 0) {
+            _activeDragCount = 0
+            grid.tileDragEnded(-1, -1)
+        }
+    }
 
     transform: [
         Translate {
@@ -414,7 +423,8 @@ Item {
             onHoldingDragChanged: {
                 if (holdingDrag !== _countedDrag) {
                     _countedDrag = holdingDrag
-                    grid._activeDragCount = Math.max(0, grid._activeDragCount + (holdingDrag ? 1 : -1))
+                    if (grid)
+                        grid._activeDragCount = Math.max(0, grid._activeDragCount + (holdingDrag ? 1 : -1))
                 }
             }
             Component.onDestruction: {
@@ -542,7 +552,10 @@ Item {
                 grid.splitTileDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
             }
             onDragMoved: function(gx, gy) { grid.tileDragMoved(gx, gy) }
-            onDragEnded: function(gx, gy) { grid.tileDragEnded(gx, gy) }
+            onDragEnded: function(gx, gy) {
+                if (grid && !grid._destroying)
+                    grid.tileDragEnded(gx, gy)
+            }
         }
     }
 }
