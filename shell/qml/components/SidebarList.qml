@@ -2237,7 +2237,7 @@ Item {
                         }
                         onCloseStackRequested: function(sid) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.closeStack(sid)
+                                sidebarList.tabManager.requestCloseStack(sid)
                         }
                         onOpenStackRequested: function(sid, sname, anchor) {
                             sidebarList.openStackPopoverRequested(sid, sname, anchor)
@@ -2482,7 +2482,7 @@ Item {
                         }
                         onCloseStackRequested: function(sid) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.closeStack(sid)
+                                sidebarList.tabManager.requestCloseStack(sid)
                         }
                         onToggleMuteRequested: function(id) {
                             if (sidebarList.tabManager)
@@ -2561,7 +2561,7 @@ Item {
                         }
                         onClearToday: {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.clearTodayTabs()
+                                sidebarList.tabManager.requestClearTodayTabs()
                         }
                     }
                 }
@@ -2768,7 +2768,7 @@ Item {
                 return
             }
             if (actionId === "close-stack" && targetStackId.length > 0) {
-                sidebarList.tabManager.closeStack(targetStackId)
+                sidebarList.tabManager.requestCloseStack(targetStackId)
                 return
             }
             if (targetTabId < 0)
@@ -2848,7 +2848,7 @@ Item {
             } else if (actionId === "close-pane" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.requestCloseTab(targetPaneTabId)
             } else if (actionId === "close-split") {
-                sidebarList.tabManager.closeSplitGroup(targetSplitGroupId)
+                sidebarList.tabManager.requestCloseSplitGroup(targetSplitGroupId)
             }
         }
     }
@@ -2884,7 +2884,7 @@ Item {
             } else if (actionId.indexOf("move-group-space:") === 0) {
                 sidebarList.requestMove("group", targetGroupId, actionId.slice("move-group-space:".length), targetAnchor, { _folderTitle: targetTitle })
             } else if (actionId === "close-group") {
-                sidebarList.tabManager.closeGroup(targetGroupId)
+                sidebarList.tabManager.requestCloseGroup(targetGroupId)
             }
         }
     }
@@ -2922,7 +2922,7 @@ Item {
             } else if (actionId === "tidy") {
                 sidebarList.tabManager.tidyTodayTabs()
             } else if (actionId === "clear") {
-                sidebarList.tabManager.clearTodayTabs()
+                sidebarList.tabManager.requestClearTodayTabs()
             } else if (actionId === "archived-tabs") {
                 sidebarList.openArchiveDrawerRequested()
             } else if (actionId.startsWith("archive-after:")) {

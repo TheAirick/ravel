@@ -2,6 +2,7 @@
 #include "engine/StringUtils.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
+#include "model/SessionStore.h"
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 
@@ -260,6 +261,8 @@ void test_history_store()
 
     // 7. RAV-73: history.json backup, quarantine on corruption, restore, never silently overwrite, clearHistory, and downgrade protection
     {
+        QDate const pinnedHistoryDate(2026, 12, 18);
+        Ravel::SessionStore::setDateForTesting(pinnedHistoryDate);
         auto readBytes = [](QString const& p) -> QByteArray {
             QFile f(p);
             return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
@@ -270,7 +273,7 @@ void test_history_store()
                 && !(perms & QFileDevice::ReadGroup) && !(perms & QFileDevice::WriteGroup)
                 && !(perms & QFileDevice::ReadOther) && !(perms & QFileDevice::WriteOther);
         };
-        QString const todayStr = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+        QString const todayStr = pinnedHistoryDate.toString(QStringLiteral("yyyy-MM-dd"));
 
         QString const safePath = tempDir.filePath(QStringLiteral("ravel-safe/history.json"));
         QString const lastGoodPath = safePath + QStringLiteral(".last-good");
@@ -327,15 +330,18 @@ void test_history_store()
                 "RAV-73 history: empty history.json creates unique -2 quarantine file and restores");
         }
 
-        // clearHistory() + saveNow() intentionally clears both history.json and .last-good
+        // clearHistory() + saveNow() intentionally clears history.json, .last-good, AND .damaged-* files
         {
             Ravel::HistoryStore clearStore(/*standaloneForTesting=*/true);
             clearStore.setHistoryPathForTesting(safePath);
             clearStore.setPersistenceEnabled(true);
             check(clearStore.load() && clearStore.count() == 1, "RAV-73 history: reloads before clearHistory");
+            check(!Ravel::SessionStore::listDamagedFiles(safePath).isEmpty(),
+                "RAV-73 history: quarantined .damaged-* files exist prior to clearHistory");
             clearStore.clearHistory();
-            check(clearStore.saveNow() && !QFileInfo::exists(lastGoodPath),
-                "RAV-73 history: clearHistory() + saveNow() removes .last-good backup");
+            check(clearStore.saveNow() && !QFileInfo::exists(lastGoodPath)
+                    && Ravel::SessionStore::listDamagedFiles(safePath).isEmpty(),
+                "RAV-73 history: clearHistory() + saveNow() removes .last-good and .damaged-* files");
         }
 
         // Corrupt without any backup -> quarantines, refuses empty overwrite, saves once a new visit arrives
@@ -386,6 +392,7 @@ void test_history_store()
                     && !QFileInfo::exists(newerPath + QStringLiteral(".damaged-") + todayStr),
                 "RAV-73 history: newer schema version 99 loads readable entries and write-protects file on disk");
         }
+        Ravel::SessionStore::setDateForTesting(QDate());
     }
 }
 

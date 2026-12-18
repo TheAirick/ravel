@@ -279,6 +279,7 @@ public:
     void setInitialUrl(QString const& url);
 
     Q_INVOKABLE void loadUrl(QString const& url);
+    void loadUrlFromAgent(QString const& url);
     Q_INVOKABLE void loadHtml(QString const& html);
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
@@ -342,7 +343,7 @@ public:
     void requestCloseWithoutPrompting();
     void requestClosePreflight(std::function<void(bool)> onComplete);
     Q_INVOKABLE void answerBeforeUnload(bool leave);
-    void cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave = false);
+    void cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave = false, bool notifyDismissed = true);
     bool selectDropdownOpen() const { return m_selectDropdownRequestId.has_value(); }
     QVariantMap selectDropdown() const { return m_selectDropdown; }
     QString selectDropdownRequestId() const
@@ -403,6 +404,8 @@ public:
     void syncSystemFocus();
 
     void shutdown();
+    void detachForCleanClose(int timeoutMs = 3000);
+    static void shutdownAllDetachedClosingViews();
 
     // Maps a Ladybird device-pixel context menu point (already scaled by DPR * zoom)
     // into clamped QML logical item DIPs, and back to CSS pixels for elementFromPoint().
@@ -485,6 +488,7 @@ signals:
     void beforeUnloadChanged();
     void beforeUnloadRequested();
     void beforeUnloadAnswered(bool leave);
+    void beforeUnloadDismissed();
     void selectDropdownChanged();
     void vimInputBlockedChanged();
     void contentBlockingChanged();
@@ -562,6 +566,8 @@ private:
     void resetFindState();
     void setZoomLevelInternal(double zoom, bool notifyUser);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
+    void loadUrlInternal(QString const& url, bool fromAgent);
+    void shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs);
     void replayBufferedVimKeys();
     void cancelPendingVimProbe(bool replayKeys);
 
@@ -797,6 +803,9 @@ private:
     bool m_beforeUnloadPending { false };
     QString m_beforeUnloadSource;
     bool m_visibilityBoostedForCloseCheck { false };
+    bool m_closeBeforeUnloadInFlight { false };
+    bool m_autoAcceptAgentNavigationBeforeUnload { false };
+    QTimer m_agentNavBeforeUnloadTimer;
     void restoreVisibilityAfterCloseCheck();
     std::optional<u64> m_selectDropdownRequestId;
     QVariantMap m_selectDropdown;

@@ -430,7 +430,7 @@ Item {
             } else if (actionId === "close-stack" && targetStackId.length > 0) {
                 if (gridRoot.openStackId === targetStackId)
                     gridRoot.closeStackPopoverRequested()
-                gridRoot.tabManager.closeStack(targetStackId)
+                gridRoot.tabManager.requestCloseStack(targetStackId)
             } else if (actionId === "remove-essential" && targetTabId >= 0) {
                 gridRoot.tabManager.setTabEssential(targetTabId, false)
             } else if (actionId.indexOf("move-space:") === 0 && targetTabId >= 0) {

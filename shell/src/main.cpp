@@ -2679,6 +2679,12 @@ int main(int argc, char* argv[])
                     if (safeTabMgr)
                         safeTabMgr->saveSessionNow();
                 });
+                updateWatcher->setPrepareRestartCallback(
+                    [safeTabMgr](std::function<void()> onApproved, std::function<void()> onCancelled) {
+                        if (!safeTabMgr)
+                            return true;
+                        return safeTabMgr->prepareQuitForCallback(std::move(onApproved), std::move(onCancelled));
+                    });
             }
             QPointer<Ravel::ShellHandoff> safeHandoff(&shellHandoff);
             QPointer<Ravel::PaletteServer> safePaletteServer(&paletteServer);
@@ -19731,6 +19737,7 @@ Window {
             for (auto* webView : webViews)
                 webView->shutdown();
         }
+        Ravel::RavelWebViewItem::shutdownAllDetachedClosingViews();
     }
 
     if (sigtermHandlerId != 0)

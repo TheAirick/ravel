@@ -89,6 +89,7 @@
 #include <csignal>
 #include <iostream>
 #include <sys/stat.h>
+#include <unordered_map>
 #ifdef RAVEL_SCROLL_BENCH
 #include <chrono>
 #include <iomanip>
@@ -579,6 +580,11 @@ public:
         update_system_theme(m_theme);
     }
 
+    void detach_owner()
+    {
+        m_owner = nullptr;
+    }
+
 private:
     Ravel::DiscardBridge m_discard_bridge { *this };
     static FrameSnapshot snapshot_from_bitmap(Gfx::Bitmap const& bitmap, Gfx::IntSize painted_size, double dpr)
@@ -612,7 +618,7 @@ private:
         double initial_dpr,
         WebView::IsPrivate is_private)
         : WebView::ViewImplementation(is_private)
-        , m_owner(owner)
+        , m_owner(&owner)
         , m_theme(move(theme))
         , m_viewport_size(initial_viewport)
     {
@@ -623,20 +629,23 @@ private:
     {
         if (bitmap_id < 0)
             return;
-        if (m_owner.deferBackingStoreReleaseIfHeld(current_page_id(), current_compositor_context_id(), bitmap_id))
+        if (m_owner && m_owner->deferBackingStoreReleaseIfHeld(current_page_id(), current_compositor_context_id(), bitmap_id))
             return;
         WebView::ViewImplementation::release_backing_store(bitmap_id);
     }
 
     void did_change_state() override
     {
-        m_owner.setCanGoBack(can_navigate_back());
-        m_owner.setCanGoForward(can_navigate_forward());
+        if (!m_owner)
+            return;
+        m_owner->setCanGoBack(can_navigate_back());
+        m_owner->setCanGoForward(can_navigate_forward());
     }
 
     void did_request_context_menu(WebView::ContextMenuRequest request) override
     {
-        m_owner.handleContextMenuRequest(request);
+        if (m_owner)
+            m_owner->handleContextMenuRequest(request);
     }
 
     Web::Clipboard::SystemClipboardItem clipboard_item() const override
@@ -699,7 +708,7 @@ private:
         return content_position;
     }
 
-    RavelWebViewItem& m_owner;
+    QPointer<RavelWebViewItem> m_owner;
     Core::AnonymousBuffer m_theme;
     Gfx::IntSize m_viewport_size;
     mutable Gfx::SharedImageBuffer const* m_cached_readback_buffer { nullptr };
@@ -707,6 +716,154 @@ private:
 };
 
 namespace {
+
+struct DetachedClosingView {
+    OwnPtr<RavelPageView> view;
+    QPointer<QTimer> timer;
+    bool destroying { false };
+};
+
+quint64 s_nextDetachedClosingId = 0;
+
+std::unordered_map<quint64, std::unique_ptr<DetachedClosingView>>& detachedClosingViews()
+{
+    static std::unordered_map<quint64, std::unique_ptr<DetachedClosingView>> s_views;
+    return s_views;
+}
+
+void clearAllPageViewCallbacks(RavelPageView& view)
+{
+    view.discard_bridge().setOnReadyToDiscard({});
+    view.on_ready_to_paint = nullptr;
+    view.on_new_web_view = nullptr;
+    view.on_activate_tab = nullptr;
+    view.on_close = nullptr;
+    view.on_url_change = nullptr;
+    view.on_title_change = nullptr;
+    view.on_load_start = nullptr;
+    view.on_loading_state_change = nullptr;
+    view.on_load_finish = nullptr;
+    view.on_content_blocking_change = nullptr;
+    view.on_favicon_change = nullptr;
+    view.on_theme_color_change = nullptr;
+    view.on_link_hover = nullptr;
+    view.on_link_unhover = nullptr;
+    view.on_cursor_change = nullptr;
+    view.on_page_background_color_change = nullptr;
+    view.on_tab_indicator_change = nullptr;
+    view.on_fullscreen_window = nullptr;
+    view.on_exit_fullscreen_window = nullptr;
+    view.on_received_js_console_result = nullptr;
+    view.on_console_message = nullptr;
+    view.on_web_content_process_change_for_cross_site_navigation = nullptr;
+    view.on_web_content_crashed = nullptr;
+    view.on_crash_overlay_state_change = nullptr;
+    view.on_find_in_page = nullptr;
+    view.on_request_paste_confirmation = nullptr;
+    view.on_cancel_paste_confirmation = nullptr;
+    view.on_request_before_unload = nullptr;
+    view.on_request_select_dropdown = nullptr;
+    view.on_close_select_dropdown = nullptr;
+    view.on_request_file_picker = nullptr;
+}
+
+void releaseDetachedClosingEntry(std::unique_ptr<DetachedClosingView> entry)
+{
+    if (!entry)
+        return;
+    if (entry->timer) {
+        entry->timer->stop();
+        entry->timer->deleteLater();
+        entry->timer.clear();
+    }
+    if (entry->view) {
+        entry->view->on_close = nullptr;
+        entry->view->on_web_content_crashed = nullptr;
+        entry->view->on_request_before_unload = nullptr;
+        entry->view.clear();
+    }
+}
+
+void destroyDetachedClosingViewNow(quint64 id)
+{
+    auto node = detachedClosingViews().extract(id);
+    if (node.empty())
+        return;
+    releaseDetachedClosingEntry(std::move(node.mapped()));
+}
+
+void scheduleDestroyDetachedClosingView(quint64 id)
+{
+    auto& map = detachedClosingViews();
+    auto it = map.find(id);
+    if (it == map.end() || !it->second || it->second->destroying)
+        return;
+    auto& entry = *it->second;
+    entry.destroying = true;
+    if (entry.timer)
+        entry.timer->stop();
+    if (entry.view) {
+        entry.view->on_close = nullptr;
+        entry.view->on_web_content_crashed = nullptr;
+        entry.view->on_request_before_unload = nullptr;
+    }
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!app) {
+        destroyDetachedClosingViewNow(id);
+        return;
+    }
+    QTimer::singleShot(0, app, [id]() {
+        destroyDetachedClosingViewNow(id);
+    });
+}
+
+void enqueueDetachedCleanClose(OwnPtr<RavelPageView> view, int timeoutMs)
+{
+    if (!view)
+        return;
+    clearAllPageViewCallbacks(*view);
+    view->detach_owner();
+
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!app || !view->has_traversable()) {
+        view.clear();
+        return;
+    }
+
+    quint64 const id = ++s_nextDetachedClosingId;
+    auto entry = std::make_unique<DetachedClosingView>();
+    entry->view = move(view);
+
+    auto* timer = new QTimer(app);
+    timer->setSingleShot(true);
+    QObject::connect(timer, &QTimer::timeout, app, [id]() {
+        destroyDetachedClosingViewNow(id);
+    });
+    entry->timer = timer;
+
+    RavelPageView* rawView = entry->view.ptr();
+    rawView->on_request_before_unload = [](String const&, Function<void(bool)> on_complete) {
+        if (on_complete)
+            on_complete(true);
+    };
+    rawView->on_close = [id]() {
+        scheduleDestroyDetachedClosingView(id);
+    };
+    rawView->on_web_content_crashed = [id](WebView::ViewImplementation::WebContentCrashReason) {
+        scheduleDestroyDetachedClosingView(id);
+    };
+
+    detachedClosingViews().emplace(id, std::move(entry));
+    timer->start((timeoutMs > 0) ? timeoutMs : 3000);
+
+    if (rawView->has_traversable()) {
+        auto closeFn = rawView->prepare_for_close_without_prompting();
+        if (closeFn)
+            closeFn();
+    } else {
+        scheduleDestroyDetachedClosingView(id);
+    }
+}
 
 WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
@@ -970,6 +1127,9 @@ void RavelWebViewItem::unloadPageView()
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
+    m_agentNavBeforeUnloadTimer.stop();
+    m_autoAcceptAgentNavigationBeforeUnload = false;
+    m_closeBeforeUnloadInFlight = false;
     m_resizeCoalescer.reset();
     m_viewportSyncDeferred = false;
     m_hasAppliedDisplayMetadata = false;
@@ -1033,6 +1193,9 @@ void RavelWebViewItem::unloadPageView()
         cancelPendingPasteConfirmation(false);
         cancelPendingBeforeUnload(false);
         m_visibilityBoostedForCloseCheck = false;
+        m_closeBeforeUnloadInFlight = false;
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+        m_agentNavBeforeUnloadTimer.stop();
         clearSelectDropdown();
         m_consoleCaptureActive = false;
         m_consoleEntries.clear();
@@ -1236,6 +1399,12 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             cancelPendingVimProbe(/*replayKeys=*/true);
     });
 
+    m_agentNavBeforeUnloadTimer.setSingleShot(true);
+    m_agentNavBeforeUnloadTimer.setInterval(5000);
+    QObject::connect(&m_agentNavBeforeUnloadTimer, &QTimer::timeout, this, [this]() {
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+    });
+
     QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
         if (!focused) {
             cancelPendingVimProbe(/*replayKeys=*/false);
@@ -1326,6 +1495,23 @@ RavelWebViewItem::~RavelWebViewItem()
 
 void RavelWebViewItem::shutdown()
 {
+    shutdownInternal(/*detachForCleanClose=*/false, 0);
+}
+
+void RavelWebViewItem::detachForCleanClose(int timeoutMs)
+{
+    shutdownInternal(/*detachForCleanClose=*/true, timeoutMs);
+}
+
+void RavelWebViewItem::shutdownAllDetachedClosingViews()
+{
+    auto remaining = std::exchange(detachedClosingViews(), {});
+    for (auto& kv : remaining)
+        releaseDetachedClosingEntry(std::move(kv.second));
+}
+
+void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs)
+{
     closeActiveFileDialog();
     // RAV-48: a closing tab ends any unload in progress and lets go of what upstream kept for it
     // (its sessionStorage), so the UI process doesn't hold it after the tab is gone.
@@ -1341,6 +1527,9 @@ void RavelWebViewItem::shutdown()
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
+    m_agentNavBeforeUnloadTimer.stop();
+    m_autoAcceptAgentNavigationBeforeUnload = false;
+    m_closeBeforeUnloadInFlight = false;
     m_resizeCoalescer.reset();
     if (m_screenChangedConnection) {
         QObject::disconnect(m_screenChangedConnection);
@@ -1397,18 +1586,9 @@ void RavelWebViewItem::shutdown()
     destroyWaylandPageSurface();
     releaseAllRetiredBackingStores();
 
+    OwnPtr<RavelPageView> detachedPageView;
     if (m_pageView) {
-        m_pageView->on_fullscreen_window = nullptr;
-        m_pageView->on_exit_fullscreen_window = nullptr;
-        m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
-        m_pageView->on_web_content_crashed = nullptr;
-        m_pageView->on_crash_overlay_state_change = nullptr;
-        m_pageView->on_request_paste_confirmation = nullptr;
-        m_pageView->on_cancel_paste_confirmation = nullptr;
-        m_pageView->on_request_before_unload = nullptr;
-        m_pageView->on_console_message = nullptr;
-        m_pageView->on_request_select_dropdown = nullptr;
-        m_pageView->on_close_select_dropdown = nullptr;
+        clearAllPageViewCallbacks(*m_pageView);
         cancelPendingPasteConfirmation(false);
         cancelPendingBeforeUnload(false);
         m_visibilityBoostedForCloseCheck = false;
@@ -1427,13 +1607,20 @@ void RavelWebViewItem::shutdown()
         }
         if (WebView::Application::is_initialized())
             RavelWebApplication::the().clear_active_view(m_pageView.ptr());
-        m_pageView.clear();
+        if (detachForCleanClose && m_pageView->has_traversable() && WebView::Application::is_initialized()) {
+            detachedPageView = move(m_pageView);
+        } else {
+            m_pageView->detach_owner();
+            m_pageView.clear();
+        }
     } else if (m_htmlFullscreen) {
         m_htmlFullscreen = false;
         emit htmlFullscreenChanged();
     }
     clearCrashAndHangState();
     updateWebContentPid();
+    if (detachedPageView)
+        enqueueDetachedCleanClose(move(detachedPageView), detachedCloseTimeoutMs);
 }
 
 void RavelWebViewItem::setHoveredUrl(QString const& url)
@@ -2064,6 +2251,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_close = [this]() {
+        m_closeBeforeUnloadInFlight = false;
         emit closeRequested();
     };
 
@@ -2101,6 +2289,8 @@ void RavelWebViewItem::ensurePageView()
             m_selectDropdownJustDismissed = false;
         }
         m_autofillFocusProbeTimer.stop();
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+        m_agentNavBeforeUnloadTimer.stop();
         cancelPendingBeforeUnload(false);
         cancelPendingVimProbe(/*replayKeys=*/false);
         if (VimHintController::instance()->isActiveForView(this))
@@ -2143,6 +2333,8 @@ void RavelWebViewItem::ensurePageView()
             m_url = serialized;
             emit urlChanged();
         }
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+        m_agentNavBeforeUnloadTimer.stop();
         updateWebContentPid();
         setLoadProgress(1.0);
         resetHiddenCursor();
@@ -2390,6 +2582,9 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
         if (!safeThis)
             return;
+        safeThis->m_closeBeforeUnloadInFlight = false;
+        safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
+        safeThis->m_agentNavBeforeUnloadTimer.stop();
         safeThis->cancelPendingBeforeUnload(false);
         safeThis->clearSelectDropdown();
         safeThis->resetHangProbe();
@@ -2444,8 +2639,17 @@ void RavelWebViewItem::ensurePageView()
                 on_complete(true);
             return;
         }
+        bool const autoAcceptNavigation = !safeThis->m_closeBeforeUnloadInFlight
+            && (!safeThis->isVisible() || safeThis->m_autoAcceptAgentNavigationBeforeUnload);
+        if (autoAcceptNavigation) {
+            safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
+            safeThis->m_agentNavBeforeUnloadTimer.stop();
+            if (on_complete)
+                on_complete(true);
+            return;
+        }
         if (safeThis->m_beforeUnloadPending || safeThis->m_pendingBeforeUnloadCallback)
-            safeThis->cancelPendingBeforeUnload(true, false);
+            safeThis->cancelPendingBeforeUnload(true, false, /*notifyDismissed=*/false);
         safeThis->m_pendingBeforeUnloadCallback = move(on_complete);
         safeThis->m_beforeUnloadSource = qstring_from_ak_string(source.bytes_as_string_view());
         safeThis->m_beforeUnloadPending = true;
@@ -2634,6 +2838,16 @@ void RavelWebViewItem::setInitialUrl(QString const& url)
 
 void RavelWebViewItem::loadUrl(QString const& url)
 {
+    loadUrlInternal(url, /*fromAgent=*/false);
+}
+
+void RavelWebViewItem::loadUrlFromAgent(QString const& url)
+{
+    loadUrlInternal(url, /*fromAgent=*/true);
+}
+
+void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
+{
     auto const trimmed = url.trimmed();
     if (trimmed.isEmpty())
         return;
@@ -2657,6 +2871,13 @@ void RavelWebViewItem::loadUrl(QString const& url)
     emit aboutToNavigate();
     if (!m_pageView)
         return;
+    if (fromAgent) {
+        m_autoAcceptAgentNavigationBeforeUnload = true;
+        m_agentNavBeforeUnloadTimer.start();
+    } else {
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+        m_agentNavBeforeUnloadTimer.stop();
+    }
     auto const normalized = qstring_from_ak_string(parsed->serialize());
     if (m_url != normalized) {
         m_url = normalized;
@@ -2676,6 +2897,8 @@ void RavelWebViewItem::loadHtml(QString const& html)
     emit aboutToNavigate();
     if (!m_pageView)
         return;
+    m_autoAcceptAgentNavigationBeforeUnload = false;
+    m_agentNavBeforeUnloadTimer.stop();
     auto const utf8 = ak_byte_string_from_qstring(html);
     m_pageView->load_html(utf8.view());
 }
@@ -2685,8 +2908,11 @@ void RavelWebViewItem::goBack()
     if (!m_pageView || !m_canGoBack)
         return;
     emit aboutToNavigate();
-    if (m_pageView)
+    if (m_pageView) {
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+        m_agentNavBeforeUnloadTimer.stop();
         m_pageView->traverse_the_history_by_delta(-1);
+    }
 }
 
 void RavelWebViewItem::goForward()
@@ -2694,8 +2920,11 @@ void RavelWebViewItem::goForward()
     if (!m_pageView || !m_canGoForward)
         return;
     emit aboutToNavigate();
-    if (m_pageView)
+    if (m_pageView) {
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+        m_agentNavBeforeUnloadTimer.stop();
         m_pageView->traverse_the_history_by_delta(1);
+    }
 }
 
 void RavelWebViewItem::reload()
@@ -2703,8 +2932,11 @@ void RavelWebViewItem::reload()
     if (!m_pageView)
         return;
     emit aboutToNavigate();
-    if (m_pageView)
+    if (m_pageView) {
+        m_autoAcceptAgentNavigationBeforeUnload = false;
+        m_agentNavBeforeUnloadTimer.stop();
         m_pageView->reload();
+    }
 }
 
 void RavelWebViewItem::syncCrashStateFromPageView(bool active)
@@ -3752,7 +3984,9 @@ void RavelWebViewItem::requestClose()
 {
     if (!hasLivePage())
         return;
-    if (!isVisible() && !m_pipHosted && !m_agentLive && m_pageView->needs_beforeunload_check()) {
+    bool const needsCheck = m_pageView->needs_beforeunload_check();
+    m_closeBeforeUnloadInFlight = needsCheck;
+    if (needsCheck && !isVisible() && !m_pipHosted && !m_agentLive) {
         m_visibilityBoostedForCloseCheck = true;
         m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
     }
@@ -3763,6 +3997,7 @@ void RavelWebViewItem::requestCloseWithoutPrompting()
 {
     if (!hasLivePage())
         return;
+    m_closeBeforeUnloadInFlight = false;
     auto closeFn = m_pageView->prepare_for_close_without_prompting();
     if (closeFn)
         closeFn();
@@ -3775,6 +4010,7 @@ void RavelWebViewItem::requestClosePreflight(std::function<void(bool)> onComplet
             onComplete(true);
         return;
     }
+    m_closeBeforeUnloadInFlight = true;
     if (!isVisible() && !m_pipHosted && !m_agentLive) {
         m_visibilityBoostedForCloseCheck = true;
         m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
@@ -3783,6 +4019,7 @@ void RavelWebViewItem::requestClosePreflight(std::function<void(bool)> onComplet
     m_pageView->request_close_preflight([safeThis, cb = std::move(onComplete)](bool approved) mutable {
         if (!safeThis)
             return;
+        safeThis->m_closeBeforeUnloadInFlight = false;
         safeThis->restoreVisibilityAfterCloseCheck();
         if (cb)
             cb(approved);
@@ -3805,6 +4042,7 @@ void RavelWebViewItem::answerBeforeUnload(bool leave)
     bool const wasPending = m_beforeUnloadPending || !m_beforeUnloadSource.isEmpty();
     m_beforeUnloadPending = false;
     m_beforeUnloadSource.clear();
+    m_closeBeforeUnloadInFlight = false;
     if (wasPending)
         emit beforeUnloadChanged();
     if (!leave)
@@ -3814,16 +4052,19 @@ void RavelWebViewItem::answerBeforeUnload(bool leave)
         callback(leave);
 }
 
-void RavelWebViewItem::cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave)
+void RavelWebViewItem::cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave, bool notifyDismissed)
 {
     auto callback = move(m_pendingBeforeUnloadCallback);
     m_pendingBeforeUnloadCallback = nullptr;
     bool const wasPending = m_beforeUnloadPending || !m_beforeUnloadSource.isEmpty();
     m_beforeUnloadPending = false;
     m_beforeUnloadSource.clear();
+    m_closeBeforeUnloadInFlight = false;
     if (wasPending)
         emit beforeUnloadChanged();
     restoreVisibilityAfterCloseCheck();
+    if (wasPending && notifyDismissed)
+        emit beforeUnloadDismissed();
     if (sendAnswer && callback)
         callback(answerLeave);
 }

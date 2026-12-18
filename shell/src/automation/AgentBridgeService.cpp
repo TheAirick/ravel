@@ -2259,7 +2259,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             QStringLiteral("Tab navigated to a new page."),
             false);
         view->cancelPendingJsEvaluations();
-        view->loadUrl(normUrl);
+        view->loadUrlFromAgent(normUrl);
         safeThis->markTabAgentDriven(target.tabId);
 
         QJsonObject res;

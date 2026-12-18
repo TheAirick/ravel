@@ -427,8 +427,10 @@ bool HistoryStore::removeEntry(QString const& url)
 
 void HistoryStore::clearHistory()
 {
+    QString const path = historyPath();
     if (m_entries.isEmpty() && m_hostFavicons.isEmpty()
-        && !QFileInfo::exists(SessionStore::lastGoodBackupPath(historyPath()))) {
+        && !QFileInfo::exists(SessionStore::lastGoodBackupPath(path))
+        && SessionStore::listDamagedFiles(path).isEmpty()) {
         return;
     }
     m_entries.clear();
@@ -632,6 +634,7 @@ bool HistoryStore::saveNow()
             SessionStore::saveBackupBytesToFile(SessionStore::lastGoodBackupPath(path), bytes);
         } else if (m_explicitlyCleared) {
             QFile::remove(SessionStore::lastGoodBackupPath(path));
+            SessionStore::removeDamagedFiles(path);
             m_explicitlyCleared = false;
         }
     }

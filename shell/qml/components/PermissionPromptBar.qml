@@ -17,6 +17,7 @@ Rectangle {
     property string allowText: qsTr("Allow")
     property string denyText: qsTr("Deny")
     property bool compact: false
+    property bool emphasizeDeny: false
     property string subjectObjectName: ""
     property string messageObjectName: ""
     property string allowObjectName: ""
@@ -98,13 +99,15 @@ Rectangle {
             objectName: promptBar.allowObjectName
             anchors.verticalCenter: parent.verticalCenter
             height: promptBar.buttonHeight
-            width: allowLabel.implicitWidth + (promptBar.compact ? 16 : 18)
+            width: allowLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? 14 : 16) : (promptBar.compact ? 16 : 18))
             radius: Theme.radiusButton
-            color: allowMouse.containsMouse
-                ? Theme.withA(Theme.workspaceAccent, 0.28)
-                : Theme.withA(Theme.workspaceAccent, 0.18)
+            color: promptBar.emphasizeDeny
+                ? (allowMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
+                : (allowMouse.containsMouse
+                    ? Theme.withA(Theme.workspaceAccent, 0.28)
+                    : Theme.withA(Theme.workspaceAccent, 0.18))
             border.width: Theme.borderWidth
-            border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+            border.color: promptBar.emphasizeDeny ? Theme.stroke : Theme.withA(Theme.workspaceAccent, 0.55)
 
             Text {
                 id: allowLabel
@@ -114,7 +117,7 @@ Rectangle {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall
-                font.weight: Theme.fontWeightSemiBold
+                font.weight: promptBar.emphasizeDeny ? Theme.fontWeightMedium : Theme.fontWeightSemiBold
                 font.hintingPreference: Font.PreferNoHinting
             }
 
@@ -133,21 +136,25 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             visible: promptBar.denyText.length > 0
             height: promptBar.buttonHeight
-            width: denyLabel.implicitWidth + (promptBar.compact ? 14 : 16)
+            width: denyLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? 16 : 18) : (promptBar.compact ? 14 : 16))
             radius: Theme.radiusButton
-            color: denyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
+            color: promptBar.emphasizeDeny
+                ? (denyMouse.containsMouse
+                    ? Theme.withA(Theme.workspaceAccent, 0.28)
+                    : Theme.withA(Theme.workspaceAccent, 0.18))
+                : (denyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
             border.width: Theme.borderWidth
-            border.color: Theme.stroke
+            border.color: promptBar.emphasizeDeny ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.stroke
 
             Text {
                 id: denyLabel
                 anchors.centerIn: parent
                 text: promptBar.denyText
                 textFormat: Text.PlainText
-                color: Theme.textSecondary
+                color: promptBar.emphasizeDeny ? Theme.textPrimary : Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall
-                font.weight: Theme.fontWeightMedium
+                font.weight: promptBar.emphasizeDeny ? Theme.fontWeightSemiBold : Theme.fontWeightMedium
                 font.hintingPreference: Font.PreferNoHinting
             }
 

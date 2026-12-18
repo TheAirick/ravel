@@ -726,7 +726,7 @@ Popup {
             } else if (actionId === "close-all") {
                 var csid = stackPopover.stackId
                 stackPopover.close()
-                stackPopover.tabManager.closeStack(csid)
+                stackPopover.tabManager.requestCloseStack(csid)
             }
         }
     }

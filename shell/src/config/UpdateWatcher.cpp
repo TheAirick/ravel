@@ -7,11 +7,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStringList>
 
 #include <sys/stat.h>
+#include <memory>
 #include <unistd.h>
 
 namespace Ravel {
@@ -592,6 +594,12 @@ void UpdateWatcher::setPreRestartCallback(std::function<void()> callback)
     m_preRestartCallback = std::move(callback);
 }
 
+void UpdateWatcher::setPrepareRestartCallback(
+    std::function<bool(std::function<void()> onApproved, std::function<void()> onCancelled)> callback)
+{
+    m_prepareRestartCallback = std::move(callback);
+}
+
 void UpdateWatcher::dismissUpdate()
 {
     if (m_symlinkMode) {
@@ -620,6 +628,46 @@ bool UpdateWatcher::restartToUpdate()
         // Security: re-validate the resolved symlink target right before exec
         // (same filename + store-prefix gate as evaluateSymlinkUpdate) to block
         // TOCTOU swaps between update detection and clicking Restart.
+        if (!validatedSymlinkTarget(exePath).valid) {
+            if (m_updateAvailable)
+                setUpdateAvailable(false, m_updateSummary);
+            return false;
+        }
+    } else if (!m_testMode && !probeBinary(exePath).valid) {
+        return false;
+    }
+
+    if (m_prepareRestartCallback && !m_restartApprovedInFlight) {
+        QPointer<UpdateWatcher> safeThis(this);
+        auto approvedSync = std::make_shared<bool>(false);
+        bool const immediate = m_prepareRestartCallback(
+            [safeThis, approvedSync]() {
+                *approvedSync = true;
+                if (!safeThis)
+                    return;
+                safeThis->m_restartApprovedInFlight = true;
+                safeThis->finishRestartToUpdate();
+                safeThis->m_restartApprovedInFlight = false;
+            },
+            [safeThis]() {
+                if (safeThis)
+                    safeThis->m_restartApprovedInFlight = false;
+            });
+        if (!immediate || *approvedSync)
+            return true;
+    }
+
+    return finishRestartToUpdate();
+}
+
+bool UpdateWatcher::finishRestartToUpdate()
+{
+    QString const exePath = restartExecutablePath();
+    if (exePath.isEmpty())
+        return false;
+
+    if (m_symlinkMode) {
+        // Security: re-validate again right before exec after async preflight too.
         if (!validatedSymlinkTarget(exePath).valid) {
             if (m_updateAvailable)
                 setUpdateAvailable(false, m_updateSummary);
@@ -724,8 +772,10 @@ void UpdateWatcher::resetForTesting()
 {
     stopWatching();
     m_testMode = false;
+    m_restartApprovedInFlight = false;
     m_saveSessionCallback = {};
     m_preRestartCallback = {};
+    m_prepareRestartCallback = {};
     m_lastRestartProgramForTesting.clear();
     if (m_restartRequestedForTesting) {
         m_restartRequestedForTesting = false;

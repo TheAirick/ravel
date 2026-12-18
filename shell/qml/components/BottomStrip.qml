@@ -1040,7 +1040,7 @@ Item {
                     cursorShape: parent.canDelete ? Qt.PointingHandCursor : Qt.ArrowCursor
                     onClicked: {
                         if (bottomStrip.tabManager)
-                            bottomStrip.tabManager.deleteWorkspace(workspaceEditorPopup.editingWorkspaceId)
+                            bottomStrip.tabManager.requestDeleteWorkspace(workspaceEditorPopup.editingWorkspaceId)
                         workspaceEditorPopup.close()
                     }
                 }

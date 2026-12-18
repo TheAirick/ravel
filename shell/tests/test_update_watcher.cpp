@@ -658,6 +658,49 @@ int main(int argc, char* argv[])
         uw->resetForTesting();
     }
 
+    // -------------------------------------------------------------------------
+    // 8. RAV-73: setPrepareRestartCallback gates restart on beforeunload Stay vs Leave
+    // -------------------------------------------------------------------------
+    {
+        QTemporaryDir prepDir;
+        check(prepDir.isValid(), "PrepareRestart: QTemporaryDir valid");
+        QString const fakeBin = prepDir.filePath(QStringLiteral("ravel-shell"));
+        writeFakeBinary(fakeBin, elfV1, true);
+        uw->setWatchedPathForTesting(fakeBin, /*debounceMs=*/20);
+        writeFakeBinary(fakeBin, elfV2, true);
+        uw->checkForUpdateNowForTesting();
+
+        QStringList order;
+        uw->setSaveSessionCallback([&]() { order.append(QStringLiteral("saveSession")); });
+        uw->setPreRestartCallback([&]() { order.append(QStringLiteral("preRestart")); });
+
+        std::function<void()> pendingApprove;
+        std::function<void()> pendingCancel;
+        int prepareCalls = 0;
+        uw->setPrepareRestartCallback([&](std::function<void()> onApproved, std::function<void()> onCancelled) {
+            ++prepareCalls;
+            pendingApprove = std::move(onApproved);
+            pendingCancel = std::move(onCancelled);
+            return false;
+        });
+
+        check(uw->restartToUpdate() && prepareCalls == 1 && order.isEmpty() && !uw->restartRequestedForTesting(),
+            "PrepareRestart: defers restart while prepare callback is in flight");
+        pendingCancel();
+        check(order.isEmpty() && !uw->restartRequestedForTesting(),
+            "PrepareRestart: Stay/cancel aborts restart without saving session or launching");
+
+        check(uw->restartToUpdate() && prepareCalls == 2 && order.isEmpty() && !uw->restartRequestedForTesting(),
+            "PrepareRestart: second restartToUpdate enters preflight cleanly");
+        pendingApprove();
+        check(order == QStringList({ QStringLiteral("saveSession"), QStringLiteral("preRestart") })
+                && uw->restartRequestedForTesting()
+                && uw->lastRestartProgramForTesting() == fakeBin,
+            "PrepareRestart: Leave/approve saves session, runs preRestart, and launches updated binary");
+
+        uw->resetForTesting();
+    }
+
     std::cout << "\nUpdateWatcher tests complete: " << g_passes << " passed, " << g_failures << " failed.\n";
     return g_failures == 0 ? 0 : 1;
 }

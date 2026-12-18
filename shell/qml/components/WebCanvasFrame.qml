@@ -1664,6 +1664,7 @@ Item {
                 + ((downloadPromptBar.visible || downloadNoticeBar.visible) ? downloadPromptBar.height + Theme.spaceSm : 0)
             anchors.horizontalCenter: parent.horizontalCenter
             iconName: "warning"
+            emphasizeDeny: true
             message: qsTr("This page has changes that may not be saved.")
             allowText: qsTr("Leave")
             denyText: qsTr("Stay")

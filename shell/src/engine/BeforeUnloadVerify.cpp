@@ -102,6 +102,16 @@ QByteArray hangPageHtml()
         "</script></body></html>");
 }
 
+QByteArray hungCleanPageHtml()
+{
+    return QByteArrayLiteral(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Hung Clean</title></head>"
+        "<body><h1>Hung Clean Page</h1><script>"
+        "window.__probe='hung-clean';"
+        "setTimeout(function(){for(;;){}},250);"
+        "</script></body></html>");
+}
+
 struct VerifyHarness {
     int failures { 0 };
 
@@ -307,6 +317,8 @@ void BeforeUnloadFixtureServer::handleClient(int fd)
         resp = htmlResponse(cleanPageHtml(tag));
     } else if (path == "/hang") {
         resp = htmlResponse(hangPageHtml());
+    } else if (path == "/hung-clean") {
+        resp = htmlResponse(hungCleanPageHtml());
     } else if (path == "/beacon") {
         QString const id = QString::fromLatin1(tag);
         QString const ev = query.queryItemValue(QStringLiteral("ev"));
@@ -422,7 +434,7 @@ void runBeforeUnloadVerify(
     h.step(QStringLiteral("6.leave-closes-and-fires-pagehide"), stayClosed && stayBeacon && !bar(),
         QStringLiteral("closed=%1 beacon=%2").arg(stayClosed).arg(stayBeacon));
 
-    // 3. Clean page closes without prompting and fires pagehide beacon.
+    // 3. Clean page closes synchronously without prompting and still fires pagehide beacon.
     int const cleanTab = openAndActivate(base + QStringLiteral("/clean?id=clean"), QStringLiteral("clean-clean"), false);
     bool sawCleanPrompt = false;
     QMetaObject::Connection cleanConn = QObject::connect(tabs, &TabManager::beforeUnloadPromptShown, tabs, [&](int tid) {
@@ -430,10 +442,32 @@ void runBeforeUnloadVerify(
             sawCleanPrompt = true;
     });
     bool const cleanReq = cleanTab >= 0 && tabs->requestCloseTab(cleanTab);
-    bool const cleanClosed = cleanReq && VerifyHarness::pumpUntil([&]() { return tabs->tabById(cleanTab) == nullptr; }, 8000);
+    bool const cleanRemovedSync = cleanReq && (tabs->tabById(cleanTab) == nullptr);
     bool const cleanBeacon = VerifyHarness::pumpUntil([&]() { return server.hasBeacon(QStringLiteral("clean")); }, 5000);
     QObject::disconnect(cleanConn);
-    h.step(QStringLiteral("7.clean-page-no-prompt-fires-pagehide"), cleanClosed && cleanBeacon && !sawCleanPrompt);
+    h.step(QStringLiteral("7.clean-page-no-prompt-fires-pagehide"), cleanRemovedSync && cleanBeacon && !sawCleanPrompt,
+        QStringLiteral("sync=%1 beacon=%2").arg(cleanRemovedSync).arg(cleanBeacon));
+
+    // 3b. Hung clean page (no beforeunload handler) must STILL close instantaneously!
+    // Serve on an isolated loopback origin (127.0.0.2) so its spinning renderer cannot wedge
+    // subsequent 127.0.0.1 steps.
+    BeforeUnloadFixtureServer hungCleanServer;
+    bool const hungCleanServerStarted = hungCleanServer.start(0x7f000002u);
+    int const hungCleanTab = hungCleanServerStarted
+        ? openAndActivate(hungCleanServer.baseUrl() + QStringLiteral("/hung-clean"), QStringLiteral("hung-clean"), false)
+        : -1;
+    auto* hungCleanView = hungCleanTab >= 0 ? tabs->webViewForTab(hungCleanTab) : nullptr;
+    bool const hungCleanNeedsCheck = !hungCleanView || hungCleanView->needsBeforeUnloadCheck();
+    VerifyHarness::pumpMs(450); // let setTimeout(..., 250) start spinning in WebContent
+    QElapsedTimer hungCleanElapsed;
+    hungCleanElapsed.start();
+    bool const hungCleanReq = hungCleanTab >= 0 && tabs->requestCloseTab(hungCleanTab);
+    qint64 const hungCleanMs = hungCleanElapsed.elapsed();
+    bool const hungCleanRemovedSync = hungCleanReq && (tabs->tabById(hungCleanTab) == nullptr);
+    h.step(QStringLiteral("7b.hung-clean-page-closes-instantly"),
+        hungCleanServerStarted && hungCleanRemovedSync && !hungCleanNeedsCheck && hungCleanMs < 250,
+        QStringLiteral("started=%1 sync=%2 needsCheck=%3 ms=%4")
+            .arg(hungCleanServerStarted).arg(hungCleanRemovedSync).arg(hungCleanNeedsCheck).arg(hungCleanMs));
 
     // 4. Sleeping / unloading a dirty tab must NOT prompt.
     int const sleepTab = openAndActivate(base + QStringLiteral("/dirty?id=sleep"), QStringLiteral("dirty-sleep"), true);
@@ -484,16 +518,93 @@ void runBeforeUnloadVerify(
     h.step(QStringLiteral("10.automation-space-leave-closes"), agentClosed);
     tabs->switchWorkspace(personalWs);
 
+    // 5b. Navigation beforeunload: active user navigation prompts Stay/Leave; agent & hidden nav never stall.
+    {
+        int const navTab = openAndActivate(base + QStringLiteral("/dirty?id=navuser"), QStringLiteral("dirty-navuser"), true);
+        auto* navView = navTab >= 0 ? tabs->webViewForTab(navTab) : nullptr;
+        if (navView)
+            navView->loadUrl(base + QStringLiteral("/clean?id=navuserdest"));
+        bool const navPromptShown = navView && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 8000);
+        if (auto* b = bar())
+            QMetaObject::invokeMethod(b, "denyClicked");
+        bool const navBarHidden = VerifyHarness::pumpUntil([&]() { return bar() == nullptr; }, 4000);
+        VerifyHarness::pumpMs(300);
+        QString const stayedProbe = VerifyHarness::evalJs(navView, QStringLiteral("window.__probe || ''"), 800);
+        if (navView)
+            navView->loadUrl(base + QStringLiteral("/clean?id=navuserdest"));
+        bool const navPrompt2 = navView && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 8000);
+        if (auto* b = bar())
+            QMetaObject::invokeMethod(b, "allowClicked");
+        bool const navCompleted = navPrompt2 && waitForTabProbe(navTab, QStringLiteral("clean-navuserdest"));
+        if (navTab >= 0)
+            tabs->closeTab(navTab);
+        h.step(QStringLiteral("10b.visible-user-navigation-prompts"),
+            navPromptShown && navBarHidden && stayedProbe == QStringLiteral("dirty-navuser") && navCompleted,
+            QStringLiteral("shown=%1 stayProbe=%2 done=%3").arg(navPromptShown).arg(stayedProbe).arg(navCompleted));
+
+        int const navAgentTab = tabs->createAgentTab(autoWs, base + QStringLiteral("/dirty?id=navagent1"));
+        tabs->switchWorkspace(autoWs);
+        tabs->activateTab(navAgentTab);
+        bool const agentDirty1 = waitForTabProbe(navAgentTab, QStringLiteral("dirty-navagent1"))
+            && deliverClickActivation(window, tabs->webViewForTab(navAgentTab));
+        tabs->switchWorkspace(personalWs);
+        VerifyHarness::pumpMs(100);
+
+        auto* agentView = tabs->webViewForTab(navAgentTab);
+        bool sawAgentNavPrompt = false;
+        QMetaObject::Connection agentNavConn = agentView
+            ? QObject::connect(agentView, &RavelWebViewItem::beforeUnloadRequested, tabs, [&]() {
+                sawAgentNavPrompt = true;
+            })
+            : QMetaObject::Connection();
+        QMetaObject::Connection agentPromptConn = QObject::connect(tabs, &TabManager::beforeUnloadPromptShown, tabs, [&](int tid) {
+            if (tid == navAgentTab)
+                sawAgentNavPrompt = true;
+        });
+        if (agentDirty1 && agentView)
+            agentView->loadUrlFromAgent(base + QStringLiteral("/clean?id=navagent1dest"));
+        bool const hiddenAgentNavOk = agentDirty1 && waitForTabProbe(navAgentTab, QStringLiteral("clean-navagent1dest"))
+            && !sawAgentNavPrompt && !bar();
+
+        tabs->switchWorkspace(autoWs);
+        tabs->activateTab(navAgentTab);
+        if (agentView)
+            agentView->loadUrlFromAgent(base + QStringLiteral("/dirty?id=navagent2"));
+        bool const agentDirty2 = waitForTabProbe(navAgentTab, QStringLiteral("dirty-navagent2"))
+            && deliverClickActivation(window, agentView);
+        if (agentDirty2 && agentView)
+            agentView->loadUrlFromAgent(base + QStringLiteral("/clean?id=navagent2dest"));
+        bool const visibleAgentNavOk = agentDirty2 && waitForTabProbe(navAgentTab, QStringLiteral("clean-navagent2dest"))
+            && !sawAgentNavPrompt && !bar();
+
+        QObject::disconnect(agentNavConn);
+        QObject::disconnect(agentPromptConn);
+        tabs->switchWorkspace(personalWs);
+        if (navAgentTab >= 0)
+            tabs->closeTab(navAgentTab);
+        h.step(QStringLiteral("10c.agent-and-hidden-navigation-auto-accepts"),
+            hiddenAgentNavOk && visibleAgentNavOk,
+            QStringLiteral("hiddenOk=%1 visibleOk=%2 prompt=%3").arg(hiddenAgentNavOk).arg(visibleAgentNavOk).arg(sawAgentNavPrompt));
+    }
+
     // 6. Hung beforeunload page times out and closes cleanly.
+    // Serve on an isolated loopback origin (127.0.0.3) so its hung beforeunload handler cannot
+    // affect subsequent 127.0.0.1 quit-path checks.
+    BeforeUnloadFixtureServer hangDirtyServer;
+    bool const hangDirtyServerStarted = hangDirtyServer.start(0x7f000003u);
     tabs->setCloseTimeoutMsForTesting(800);
-    int const hangTab = openAndActivate(base + QStringLiteral("/hang"), QStringLiteral("hang"), true);
+    int const hangTab = hangDirtyServerStarted
+        ? openAndActivate(hangDirtyServer.baseUrl() + QStringLiteral("/hang"), QStringLiteral("hang"), true)
+        : -1;
     bool const hangReq = hangTab >= 0 && tabs->requestCloseTab(hangTab);
     QElapsedTimer hangElapsed;
     hangElapsed.start();
     bool const hangClosed = hangReq && VerifyHarness::pumpUntil([&]() { return tabs->tabById(hangTab) == nullptr; }, 6000);
     qint64 const hangMs = hangElapsed.elapsed();
     tabs->setCloseTimeoutMsForTesting(3000);
-    h.step(QStringLiteral("11.hung-page-times-out"), hangClosed && hangMs >= 600, QStringLiteral("ms=%1").arg(hangMs));
+    h.step(QStringLiteral("11.hung-page-times-out"),
+        hangDirtyServerStarted && hangClosed && hangMs >= 600,
+        QStringLiteral("started=%1 ms=%2").arg(hangDirtyServerStarted).arg(hangMs));
 
     // 7. Multi-tab window close: Leave+Stay cancels, then Leave+Leave drains all & approves.
     int const q1 = openAndActivate(base + QStringLiteral("/dirty?id=q1"), QStringLiteral("dirty-q1"), true);
@@ -571,6 +682,8 @@ void runBeforeUnloadVerify(
     h.step(QStringLiteral("14.zero-qml-warnings"), qmlWarnings.isEmpty(),
         qmlWarnings.isEmpty() ? QString() : qmlWarnings.first().toString());
 
+    hungCleanServer.stop();
+    hangDirtyServer.stop();
     std::cout << "ravel-shell: verify-before-unload summary: failures=" << h.failures << "\n" << std::flush;
     QCoreApplication::exit(h.failures == 0 ? 0 : 1);
 }
