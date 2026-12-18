@@ -18,6 +18,7 @@ Needs matplotlib, numpy and Pillow (run.sh runs it with the pinned nixpkgs' Pyth
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
 import json
 import shutil
@@ -87,6 +88,8 @@ def chart_over_time(data: dict, out: Path, n, skip: frozenset = frozenset()) -> 
     for b, d in data.items():
         xs, ys = [], []
         for r in d["samples"]:
+            if r.get("phase") in ("wake", "done"):
+                continue  # the line ends with the idle time; waking reloads tabs on purpose
             t, v = fnum(r["run_s"]), fnum(r["pss_mb"])
             if t is None or v is None:
                 continue
@@ -241,7 +244,7 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
     Each group is (title, summary, flags): a flagged browser is greyed out with the flag's text, for a
     result that must not be compared (for example a content blocker that was on).
     """
-    cols = [("Sites open", 140), ("Peak memory (PSS)", 200), (f"Memory after {bg_min} min idle", 300),
+    cols = [("Sites open", 140), ("Peak memory", 270), (f"Memory after {bg_min} min idle", 300),
             ("Background CPU", 190), ("Wake (median)", 180), ("Back where left", 230)]
     name_w, pad, row_h = 470, 40, 74
     W = pad * 2 + name_w + sum(w for _, w in cols)
@@ -277,12 +280,17 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
                     if wk else "not measured")
             cpu = r.get("idle_cpu_pct")
             wake = r.get("wake_first_content_median_ms")
-            cells = [f"{r.get('sites_opened', 0)} of 100", gb(r.get("peak_pss_gb")),
+            peak = gb(r.get("peak_pss_gb"))
+            if r.get("peak_total_gb") and r["peak_total_gb"] - (r.get("peak_pss_gb") or 0) >= 0.05:
+                peak += f" ({r['peak_total_gb']:.1f} w/ swap)"
+            cells = [f"{r.get('sites_opened', 0)} of 100", peak,
                      f"{gb(r.get('pss_gb'))} + {gb(r.get('swap_pss_gb'))} swapped" if r.get("pss_gb") is not None else "–",
                      "–" if cpu is None else f"{cpu:.3f}%", "not measured" if wake is None else f"{wake:,.0f} ms", back]
             x = pad + name_w
             for (c, w), v in zip(cols, cells):
                 d.text((x, y + 24), v, fill=ink, font=font(19, bold=False))
+                if c.startswith("Wake") and r.get("wake_states"):
+                    d.text((x, y + 48), r["wake_states"], fill=TEXT2, font=font(13, bold=False))
                 x += w
             y += row_h
             d.line((pad, y, W - pad, y), fill=GRID, width=1)
@@ -323,11 +331,17 @@ def summarise(data: dict) -> dict:
             "pss_gb": round(f.get("pss_mb", 0) / 1024, 3) if f else None,
             "swap_pss_gb": round(f.get("swap_pss_mb", 0) / 1024, 3) if f else None,
             "peak_pss_gb": round(max((fnum(x["pss_mb"], 0) for x in d["samples"]), default=0) / 1024, 3),
+            # The same peak with swapped-out memory added: freed RAM that went to zram still exists.
+            "peak_total_gb": round(max((fnum(x["pss_mb"], 0) + fnum(x["swap_pss_mb"], 0) for x in d["samples"]),
+                                       default=0) / 1024, 3),
             "idle_cpu_pct": f.get("idle_cpu_pct"), "idle_cpu_seconds": f.get("idle_cpu_seconds"),
             "tabs": f.get("tabs"), "awake": f.get("awake"), "frozen": f.get("frozen"), "unloaded": f.get("unloaded"),
             "procs": f.get("procs"),
             "wake_first_content_median_ms": median(fc), "wake_first_content_max_ms": max([v for v in fc if v is not None], default=None),
             "wake_settled_median_ms": median(st),
+            # What the woken tabs were before the switch: an awake tab only repaints, an unloaded one reloads.
+            "wake_states": ", ".join(f"{n} {k if k != '?' else 'unknown'}" for k, n in sorted(
+                collections.Counter(w.get("state_before") or "?" for w in wakes).items(), key=lambda kv: -kv[1])),
             "wakes": len(wakes), "kept_true": sum(k == "True" for k in kept), "kept_false": sum(k == "False" for k in kept),
             "kept_unknown": sum(k not in ("True", "False") for k in kept),
             "sites_opened": len([o for o in opened if o.get("category") != "probe"]),
@@ -353,7 +367,8 @@ def results_md(data: dict, s: dict, args) -> str:
     rows = [
         ("Memory, PSS (GB)", lambda x: fmt(x["pss_gb"], 2)),
         ("Swapped out, SwapPss (GB)", lambda x: fmt(x["swap_pss_gb"], 2)),
-        ("Peak memory while opening, PSS (GB)", lambda x: fmt(x["peak_pss_gb"], 2)),
+        ("Peak memory, PSS (GB)", lambda x: fmt(x["peak_pss_gb"], 2)),
+        ("Peak memory, PSS + swapped out (GB)", lambda x: fmt(x.get("peak_total_gb"), 2)),
         (f"Background CPU, {args.idle_min} min idle (% of one core)", lambda x: fmt(x["idle_cpu_pct"], 3, "%")),
         ("CPU time used in that window (s)", lambda x: fmt(x["idle_cpu_seconds"], 2)),
         ("Tabs: awake / frozen / unloaded", lambda x: f"{x['awake']} / {x['frozen']} / {x['unloaded']}"),
