@@ -23,6 +23,48 @@
         );
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
       blockListsPin = builtins.fromJSON (builtins.readFile ./pins/content-blocker-lists.json);
+      ravelVersion = "0.1.0";
+      # RAV-82: sequential Ardia-style nightly number from changes/nightly.json.
+      # Evaluated only for the final `ravel` symlinkJoin wrapper so bumping N never
+      # rebuilds ladybirdEngine, ladybirdSdk, ravelShell, ravelRust, or ravelTests.
+      nightlyMeta = builtins.fromJSON (builtins.readFile ./changes/nightly.json);
+      nightlyNumber =
+        assert nixpkgs.lib.assertMsg (
+          builtins.isInt nightlyMeta.number && nightlyMeta.number >= 0
+        ) "changes/nightly.json number must be a non-negative integer";
+        nightlyMeta.number;
+      nightlyBaseVersion = "${ravelVersion}-nightly.${toString nightlyNumber}";
+      hasUnreleasedFragments =
+        let
+          dir = ./changes/unreleased;
+          entries = if builtins.pathExists dir then builtins.readDir dir else { };
+        in
+        builtins.any (
+          n:
+          entries.${n} == "regular"
+          && n != "README.md"
+          && !(nixpkgs.lib.hasPrefix "." n)
+          && nixpkgs.lib.hasSuffix ".md" n
+        ) (builtins.attrNames entries);
+      changelogFirstHeader =
+        let
+          lines = nixpkgs.lib.splitString "\n" (builtins.readFile ./CHANGELOG.md);
+          headers = builtins.filter (l: nixpkgs.lib.hasPrefix "## " l) lines;
+        in
+        if headers == [ ] then "" else builtins.head headers;
+      changelogHasNightly =
+        nightlyNumber > 0
+        && nixpkgs.lib.hasPrefix "## ${nightlyBaseVersion} · " changelogFirstHeader;
+      isCleanNightlyRelease =
+        (self ? rev)
+        && (nightlyNumber > 0)
+        && (!hasUnreleasedFragments)
+        && changelogHasNightly;
+      ravelBuildVersion =
+        if nightlyNumber > 0 then
+          (if isCleanNightlyRelease then nightlyBaseVersion else "${nightlyBaseVersion}+dev")
+        else
+          "${ravelVersion}+dev";
       # RAV-72: source commit date & short hash for Settings > About and CLI version output.
       # Only trust lastModified when Nix came from git (not path: file mtimes), and reject
       # Nix's synthetic 1970/1980 epochs (<= 1980-01-02T00:00:00Z = 315619200).
@@ -458,7 +500,6 @@ EOF
                 fi
               '';
 
-          ravelVersion = "0.1.0";
           qtPackages = [
             pkgs.qt6.qtbase
             pkgs.qt6.qtdeclarative
@@ -708,7 +749,12 @@ EOF
             postBuild =
               let
                 buildInfoArgs =
-                  pkgs.lib.optionals (ravelBuildEpoch != "") [
+                  pkgs.lib.optionals (ravelBuildVersion != "") [
+                    "--set-default"
+                    "RAVEL_BUILD_VERSION"
+                    ravelBuildVersion
+                  ]
+                  ++ pkgs.lib.optionals (ravelBuildEpoch != "") [
                     "--set-default"
                     "RAVEL_BUILD_TIMESTAMP"
                     ravelBuildEpoch
@@ -725,7 +771,7 @@ EOF
                 # --inherit-argv0 + RAVEL_LAUNCH_WRAPPER: keep UpdateWatcher matching the profile
                 # symlink to this package while reusing the cached ravelShell derivation across commits.
                 # Note: every commit (including docs-only) produces a new wrapper store path so
-                # UpdateWatcher offers a restart to pick up the updated About build date and hash.
+                # UpdateWatcher offers a restart to pick up the updated About build version, date, and hash.
                 makeWrapper "${ravelShell}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
                   --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
                   ${buildInfoFlags}
@@ -733,13 +779,22 @@ EOF
                   echo "error: the ravel wrapper does not pass RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2
                   exit 1
                 fi
+                if ! grep -qaF "RAVEL_BUILD_VERSION" "$out/bin/ravel-shell" || ! grep -qaF "${ravelBuildVersion}" "$out/bin/ravel-shell"; then
+                  echo "error: the ravel-shell wrapper is missing RAVEL_BUILD_VERSION=${ravelBuildVersion}" >&2
+                  exit 1
+                fi
                 for bin in ravel raveld; do
                   rm "$out/bin/$bin"
                   makeWrapper "${ravelRust}/bin/$bin" "$out/bin/$bin" --inherit-argv0 \
                     ${buildInfoFlags}
                 done
+                if ! grep -qaF "${ravelBuildVersion}" "$out/bin/ravel"; then
+                  echo "error: the ravel wrapper is missing RAVEL_BUILD_VERSION=${ravelBuildVersion}" >&2
+                  exit 1
+                fi
               '';
             passthru = {
+              buildVersion = ravelBuildVersion;
               shell = ravelShell;
               rust = ravelRust;
               assets = ravelAssets;
