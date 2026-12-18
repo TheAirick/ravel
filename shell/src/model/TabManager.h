@@ -553,6 +553,7 @@ public:
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
+    void setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook);
     // RAV-48 "Wake now": a woken tab starts its hidden timer again, so it isn't put back to sleep
     // on the next sweep.
     void restartTabIdleTimer(int tabId, qint64 nowMs);
@@ -1029,6 +1030,7 @@ private:
     void syncAutomationSpaceState(bool createdOnEnableTransition);
     void scheduleSessionSave();
     void notifyBeforeTabWake(int tabId);
+    bool isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const;
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
     struct TidyTabBackup {
@@ -1140,6 +1142,7 @@ private:
     QHash<QString, QString> m_spaceAttention;
     std::function<void(int tabId)> m_beforeTabWakeCallback;
     std::function<void(int tabId, std::function<void(QString)>)> m_readerExtractHook;
+    std::function<quint32(int tabId)> m_discardBlockersHookForTesting;
     QHash<int, quint64> m_testNavGenOverrides;
     qint64 m_lastReaderParseMs { -1 };
 };

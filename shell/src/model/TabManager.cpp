@@ -9,7 +9,9 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 #include "importer/ImportSafety.h"
+#include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardBridge.h"
+#include "model/DownloadGuard.h"
 #include "model/SessionStore.h"
 #include "model/SettingsRoutes.h"
 #include "reader/ReaderArticleModel.h"
@@ -4234,6 +4236,11 @@ void TabManager::setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs)
     emit structureChanged();
 }
 
+void TabManager::setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook)
+{
+    m_discardBlockersHookForTesting = std::move(hook);
+}
+
 void TabManager::setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs)
 {
     int const row = findIndexById(tabId);
@@ -7238,11 +7245,7 @@ void TabManager::computeArchiveWarning(
     outFraction = 0.0;
     outMinutesRemaining = -1;
 
-    if (tab.isEssential || tab.isPinned || tab.isActive || tab.isAudible)
-        return;
-
-    QString const activeSplitId = activeSplitGroupId();
-    if (!activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId)
+    if (tab.isEssential || tab.isPinned || isProtectedFromAutoArchive(tab, activeSplitGroupId()))
         return;
 
     auto* cfg = effectiveConfig();
@@ -7256,6 +7259,31 @@ void TabManager::computeArchiveWarning(
         outMinutesRemaining = std::clamp(static_cast<int>(std::ceil(static_cast<double>(remaining) / 60000.0)), 1, 60);
         outFraction = std::clamp(1.0 - (static_cast<double>(remaining) / static_cast<double>(kHourMs)), 0.01, 1.0);
     }
+}
+
+bool TabManager::isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const
+{
+    if (tab.id == m_activeTabId || tab.isAudible || tab.isInPip || tab.agentActive || tab.agentBusy)
+        return true;
+    if (!activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId)
+        return true;
+    if (DownloadGuard::instance()->hasActiveDownloadForTab(tab.id))
+        return true;
+    if (tab.webView
+        && (DownloadGuard::instance()->promptPending(tab.webView)
+            || tab.webView->pasteConfirmationPending())) {
+        return true;
+    }
+
+    quint32 rawBlockers = DiscardBlocker::None;
+    if (m_discardBlockersHookForTesting)
+        rawBlockers = m_discardBlockersHookForTesting(tab.id);
+    else if (tab.isLoaded && tab.webView && tab.webView->hasLivePageView())
+        rawBlockers = tab.webView->discardBlockers(DiscardReason::Inactivity);
+
+    return (DiscardBlocker::relevant(rawBlockers)
+               & ~quint32(DiscardBlocker::MayShowNotifications | DiscardBlocker::Loading))
+        != DiscardBlocker::None;
 }
 
 int TabManager::runAutoArchivePass(qint64 nowMs)
@@ -7279,9 +7307,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         if (tab.isEssential || tab.isPinned)
             continue;
         int const orderInWorkspace = todayOrderCounter[tab.workspaceId]++;
-        if (tab.id == m_activeTabId || tab.isAudible)
-            continue;
-        if (!activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId)
+        if (isProtectedFromAutoArchive(tab, activeSplitId))
             continue;
         if ((now - tab.lastActiveMs) < thresholdMs)
             continue;

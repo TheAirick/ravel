@@ -14,12 +14,13 @@
 #include <QTimer>
 #include <QVariant>
 
+#include <algorithm>
 #include <iostream>
 #include <iterator>
 
 namespace Ravel {
 
-// Watches the downloads Allow fetched again, so one that fails shows in the notice.
+// Watches downloads and the ones Allow fetched again, so active downloads protect tabs and failures show in the notice.
 class DownloadGuardObserver final : public WebView::FileDownloaderObserver {
 public:
     explicit DownloadGuardObserver(DownloadGuard* guard)
@@ -27,11 +28,27 @@ public:
     {
     }
 
+    void download_added(WebView::FileDownloader::Download const& download) override
+    {
+        if (!m_guard)
+            return;
+        m_guard->handleDownloadAdded(
+            download.id,
+            qstring_from_ak_string(download.url.serialize()),
+            WebView::FileDownloader::status_is_active(download.status));
+    }
+
     void download_updated(WebView::FileDownloader::Download const& download) override
     {
         if (!m_guard || WebView::FileDownloader::status_is_active(download.status))
             return;
         m_guard->handleDownloadFinished(download.id, download.status == WebView::FileDownloader::DownloadStatus::Failed);
+    }
+
+    void download_removed(u64 id, WebView::IsPrivate) override
+    {
+        if (m_guard)
+            m_guard->handleDownloadRemoved(id);
     }
 
 private:
@@ -311,6 +328,13 @@ void DownloadGuard::onViewDestroyed(QObject* view)
 
 void DownloadGuard::onTabClosed(int tabId)
 {
+    for (auto it = m_activeDownloadsById.begin(); it != m_activeDownloadsById.end();)
+        it = (it.value() == tabId) ? m_activeDownloadsById.erase(it) : std::next(it);
+    m_pendingAllowedDownloads.erase(
+        std::remove_if(m_pendingAllowedDownloads.begin(), m_pendingAllowedDownloads.end(),
+            [tabId](PendingAllowedDownload const& p) { return p.tabId == tabId; }),
+        m_pendingAllowedDownloads.end());
+    m_testActiveDownloadTabs.remove(tabId);
     for (int const key : m_gate.viewKeysForTab(tabId))
         dropHeld(m_gate.noteUserNavigation(key, now()), QStringLiteral("the tab closed"));
 }
@@ -392,6 +416,19 @@ bool DownloadGuard::decideDownload(QString const& url, QString const& filename, 
             request.viewKey = m_explicitViewKey;
     }
     auto const decision = m_gate.decide(request, now());
+    if (decision.verdict == DownloadGate::Verdict::Allow) {
+        int const tabId = m_gate.tabIdForView(decision.viewKey);
+        if (tabId >= 0) {
+            qint64 const t = now();
+            m_pendingAllowedDownloads.erase(
+                std::remove_if(m_pendingAllowedDownloads.begin(), m_pendingAllowedDownloads.end(),
+                    [t](PendingAllowedDownload const& p) { return (t - p.atMs) > 30000; }),
+                m_pendingAllowedDownloads.end());
+            if (m_pendingAllowedDownloads.size() >= 128)
+                m_pendingAllowedDownloads.removeFirst();
+            m_pendingAllowedDownloads.append(PendingAllowedDownload { url, tabId, t });
+        }
+    }
     if (traceOn())
         std::cerr << "ravel-shell: downloads trace: " << url.left(200).toStdString() << " (engine view " << engineViewId
                   << ", view " << decision.viewKey << (isGet ? "" : ", POST") << "): " << verdictName(decision.verdict)
@@ -452,18 +489,44 @@ void DownloadGuard::fetchNow(QString const& url, QString const& filename, bool i
         addNotice(viewKey, { filename });
         return;
     }
+    int const tabId = m_gate.tabIdForView(viewKey);
+    if (tabId >= 0) {
+        if (m_pendingAllowedDownloads.size() >= 128)
+            m_pendingAllowedDownloads.removeFirst();
+        m_pendingAllowedDownloads.append(PendingAllowedDownload { url, tabId, now() });
+    }
     u64 const id = app.file_downloader().download_file(
         isPrivate ? WebView::IsPrivate::Yes : WebView::IsPrivate::No,
         *parsed,
         destination.release_value(),
         WebView::FileDownloader::MayReplaceDestination::No);
+    if (tabId >= 0)
+        m_activeDownloadsById.insert(id, tabId);
     m_refetches.insert(id, { viewKey, filename });
     if (m_refetches.size() > 4096)
         m_refetches.erase(m_refetches.begin());
 }
 
+void DownloadGuard::handleDownloadAdded(quint64 downloadId, QString const& url, bool active)
+{
+    if (!active || m_activeDownloadsById.contains(downloadId))
+        return;
+    qint64 const t = now();
+    for (qsizetype i = m_pendingAllowedDownloads.size() - 1; i >= 0; --i) {
+        PendingAllowedDownload const& entry = m_pendingAllowedDownloads.at(i);
+        if ((t - entry.atMs) > 30000)
+            continue;
+        if (entry.url == url) {
+            m_activeDownloadsById.insert(downloadId, entry.tabId);
+            m_pendingAllowedDownloads.removeAt(i);
+            return;
+        }
+    }
+}
+
 void DownloadGuard::handleDownloadFinished(quint64 downloadId, bool failed)
 {
+    m_activeDownloadsById.remove(downloadId);
     auto it = m_refetches.find(downloadId);
     if (it == m_refetches.end())
         return;
@@ -471,6 +534,11 @@ void DownloadGuard::handleDownloadFinished(quint64 downloadId, bool failed)
     m_refetches.erase(it);
     if (failed)
         addNotice(viewKey, { filename });
+}
+
+void DownloadGuard::handleDownloadRemoved(quint64 downloadId)
+{
+    m_activeDownloadsById.remove(downloadId);
 }
 
 void DownloadGuard::addNotice(int viewKey, QStringList const& files)
@@ -662,6 +730,29 @@ bool DownloadGuard::isAgentTab(int tabId) const
     return ask("isTabAgentActive") || ask("isTabAgentOpened");
 }
 
+bool DownloadGuard::hasActiveDownloadForTab(int tabId) const
+{
+    if (tabId < 0)
+        return false;
+    if (m_testActiveDownloadTabs.contains(tabId))
+        return true;
+    for (auto it = m_activeDownloadsById.constBegin(); it != m_activeDownloadsById.constEnd(); ++it) {
+        if (it.value() == tabId)
+            return true;
+    }
+    return false;
+}
+
+void DownloadGuard::setActiveDownloadForTabForTesting(int tabId, bool active)
+{
+    if (tabId < 0)
+        return;
+    if (active)
+        m_testActiveDownloadTabs.insert(tabId);
+    else
+        m_testActiveDownloadTabs.remove(tabId);
+}
+
 void DownloadGuard::resetForTesting()
 {
     m_gate = DownloadGate();
@@ -677,6 +768,9 @@ void DownloadGuard::resetForTesting()
     m_explicitViewKey = -1;
     m_clockForTesting = {};
     m_fetchForTesting = {};
+    m_activeDownloadsById.clear();
+    m_pendingAllowedDownloads.clear();
+    m_testActiveDownloadTabs.clear();
     m_refetches.clear();
     m_notices.clear();
     bumpPrompts();

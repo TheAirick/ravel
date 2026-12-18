@@ -8,10 +8,12 @@
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebViewItem.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "model/DownloadGuard.h"
 #include "model/EssentialsModel.h"
 #include "model/OpenFileLimit.h"
 #include "model/SessionStore.h"
@@ -1559,6 +1561,102 @@ void test_auto_archive()
     manager.setTabLastActiveMsForTesting(neverTab, nowMs - 999 * hourMs);
     check(manager.runAutoArchivePass(nowMs) == 0 && manager.tabById(neverTab) != nullptr,
         "archive_after = 'never' disables auto-archiving completely");
+}
+
+void test_auto_archive_guards()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"12h\"\n"));
+
+    Ravel::TabManager manager;
+    manager.setConfigForTesting(&cfg);
+    Ravel::SidebarListModel listModel;
+    listModel.setConfig(&cfg);
+    listModel.setTabManager(&manager);
+
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    qint64 const hourMs = 3600LL * 1000LL;
+    auto makeExpired = [&](QString const& url) {
+        int const id = manager.createTab(url, false);
+        manager.setTabLastActiveMsForTesting(id, nowMs - 14 * hourMs);
+        return id;
+    };
+
+    int const activeTab = manager.createTab(QStringLiteral("https://active.example/"), true);
+    Q_UNUSED(activeTab);
+
+    int const userEditsTab = makeExpired(QStringLiteral("https://form.example/"));
+    int const fileSelectedTab = makeExpired(QStringLiteral("https://upload.example/"));
+    int const postResultTab = makeExpired(QStringLiteral("https://receipt.example/"));
+    int const permPromptTab = makeExpired(QStringLiteral("https://perm.example/"));
+    int const devToolsTab = makeExpired(QStringLiteral("https://devtools.example/"));
+    int const ownsViewTab = makeExpired(QStringLiteral("https://native-pip.example/"));
+    int const pipTab = makeExpired(QStringLiteral("https://paused-pip.example/"));
+    manager.setTabInPip(pipTab, true); // paused floating video (isAudible == false)
+    int const downloadTab = makeExpired(QStringLiteral("https://downloading.example/"));
+    Ravel::DownloadGuard::instance()->setActiveDownloadForTabForTesting(downloadTab, true);
+    int const agentTab = makeExpired(QStringLiteral("https://agent.example/"));
+    manager.setTabAgentActive(agentTab, true);
+    int const agentBusyTab = makeExpired(QStringLiteral("https://agent-busy.example/"));
+    manager.setTabAgentBusy(agentBusyTab, true);
+
+    // Non-blocking / policy-ignored tabs that MUST still archive:
+    int const loadingTab = makeExpired(QStringLiteral("https://loading-only.example/"));
+    int const notifTab = makeExpired(QStringLiteral("https://notif-only.example/"));
+    int const plainTab = makeExpired(QStringLiteral("https://plain-old.example/"));
+
+    QHash<int, quint32> blockers;
+    blockers.insert(userEditsTab, Ravel::DiscardBlocker::UserEdits);
+    blockers.insert(fileSelectedTab, Ravel::DiscardBlocker::FileSelected);
+    blockers.insert(postResultTab, Ravel::DiscardBlocker::PostResult);
+    blockers.insert(permPromptTab, Ravel::DiscardBlocker::AwaitingPermissionPrompt);
+    blockers.insert(devToolsTab, Ravel::DiscardBlocker::DevToolsConnected);
+    blockers.insert(ownsViewTab, Ravel::DiscardBlocker::OwnsAView);
+    blockers.insert(loadingTab, Ravel::DiscardBlocker::Loading);
+    blockers.insert(notifTab, Ravel::DiscardBlocker::MayShowNotifications);
+    manager.setDiscardBlockersHookForTesting([&](int tabId) -> quint32 {
+        return blockers.value(tabId, Ravel::DiscardBlocker::None);
+    });
+
+    // Also verify computeArchiveWarning hides the countdown for protected tabs
+    int const soonProtected = manager.createTab(QStringLiteral("https://soon-edited.example/"), false);
+    manager.setTabLastActiveMsForTesting(soonProtected, nowMs - (12 * hourMs - 15 * 60 * 1000LL));
+    blockers.insert(soonProtected, Ravel::DiscardBlocker::UserEdits);
+    listModel.setArchiveClockOverrideForTesting(nowMs);
+    int const soonProtectedRow = listModel.rowIndexForTab(soonProtected);
+    check(soonProtectedRow >= 0 && listModel.rowAt(soonProtectedRow)->archiveMinutesRemaining == -1
+            && listModel.rowAt(soonProtectedRow)->archiveSoonFraction == 0.0,
+        "RAV-73 archive: computeArchiveWarning suppresses countdown for protected tabs");
+
+    int const archived = manager.runAutoArchivePass(nowMs);
+    check(archived == 3, "RAV-73 archive: archives only Loading/MayShowNotifications/plain expired Today tabs");
+    check(manager.tabById(loadingTab) == nullptr
+            && manager.tabById(notifTab) == nullptr
+            && manager.tabById(plainTab) == nullptr,
+        "RAV-73 archive: unguarded expired tabs are archived cleanly");
+    check(manager.tabById(userEditsTab) != nullptr, "RAV-73 archive: UserEdits keeps tab out of auto-archive");
+    check(manager.tabById(fileSelectedTab) != nullptr, "RAV-73 archive: FileSelected keeps tab out of auto-archive");
+    check(manager.tabById(postResultTab) != nullptr, "RAV-73 archive: PostResult keeps tab out of auto-archive");
+    check(manager.tabById(permPromptTab) != nullptr, "RAV-73 archive: AwaitingPermissionPrompt keeps tab out of auto-archive");
+    check(manager.tabById(devToolsTab) != nullptr, "RAV-73 archive: DevToolsConnected keeps tab out of auto-archive");
+    check(manager.tabById(ownsViewTab) != nullptr, "RAV-73 archive: OwnsAView keeps tab out of auto-archive");
+    check(manager.tabById(pipTab) != nullptr, "RAV-73 archive: paused floating video (isInPip) keeps tab out of auto-archive");
+    check(manager.tabById(downloadTab) != nullptr, "RAV-73 archive: active download keeps tab out of auto-archive");
+    check(manager.tabById(agentTab) != nullptr && manager.tabById(agentBusyTab) != nullptr,
+        "RAV-73 archive: active/busy agent tab stays out of auto-archive");
+
+    // Once blockers clear (download finishes, PiP exits, form submitted), tab archives on next pass
+    blockers.remove(userEditsTab);
+    manager.setTabInPip(pipTab, false);
+    Ravel::DownloadGuard::instance()->setActiveDownloadForTabForTesting(downloadTab, false);
+    check(manager.runAutoArchivePass(nowMs) == 3
+            && manager.tabById(userEditsTab) == nullptr
+            && manager.tabById(pipTab) == nullptr
+            && manager.tabById(downloadTab) == nullptr,
+        "RAV-73 archive: tabs archive cleanly once guards clear");
+
+    Ravel::DownloadGuard::instance()->resetForTesting();
+    manager.setDiscardBlockersHookForTesting({});
 }
 
 void test_chrome_resolver()
@@ -9536,6 +9634,7 @@ int main(int argc, char* argv[])
     test_essentials_and_stacks();
     test_workspaces_and_isolation();
     test_auto_archive();
+    test_auto_archive_guards();
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
     test_rav56_folder_kind_and_active_tab();
