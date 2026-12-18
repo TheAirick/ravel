@@ -1,6 +1,6 @@
 ---
 kind: fixed
 ---
-The sidebar player only shows media you actually played, plus picture-in-picture videos.
+The sidebar player shows only media you played: about 10 seconds with sound, or paused by you.
 
-Opening a paused page or hovering an autoplay preview no longer adds another tab while your current video is playing. Videos popped out to picture-in-picture stay in the player with a button to jump back to their tab.
+Opening a video page or a preview that starts by itself no longer puts it in the player, and while your video is on screen nothing else shows unless it is really playing, like music in another tab. A video in picture-in-picture shows in the player, pointing to its Space, with a button that takes you back to its tab.
