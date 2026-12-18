@@ -125,6 +125,8 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString selectDropdownRequestId READ selectDropdownRequestId NOTIFY selectDropdownChanged)
     Q_PROPERTY(bool vimInputBlocked READ vimInputBlocked WRITE setVimInputBlocked NOTIFY vimInputBlockedChanged)
     Q_PROPERTY(int blockedResourceCount READ blockedResourceCount NOTIFY contentBlockingChanged)
+    Q_PROPERTY(int blockedSiteCount READ blockedSiteCount NOTIFY contentBlockingChanged)
+    Q_PROPERTY(bool blockedSitesCapped READ blockedSitesCapped NOTIFY contentBlockingChanged)
     // RAV-56: the page's renderer crashed (upstream's crash overlay state) or stopped answering.
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashStateChanged)
     Q_PROPERTY(bool crashedForMemory READ crashedForMemory NOTIFY crashStateChanged)
@@ -155,6 +157,8 @@ public:
     bool vimInputBlocked() const { return m_vimInputBlocked; }
     void setVimInputBlocked(bool blocked);
     int blockedResourceCount() const { return m_blockedResourceCount; }
+    int blockedSiteCount() const { return m_blockedSiteCount; }
+    bool blockedSitesCapped() const { return m_blockedSitesCapped; }
     bool viewportLocked() const { return m_viewportLocked; }
     void setViewportLocked(bool locked);
     bool resizeThrottleActive() const { return m_resizeThrottleActive; }
@@ -765,6 +769,8 @@ private:
     std::function<bool(QString const& url)> m_consoleOriginValidator;
     bool m_vimInputBlocked { false };
     int m_blockedResourceCount { 0 };
+    int m_blockedSiteCount { 0 };
+    bool m_blockedSitesCapped { false };
     bool m_vimProbeInFlight { false };
     quint64 m_vimProbeGeneration { 0 };
     QTimer m_vimProbeTimeoutTimer;

@@ -1,5 +1,6 @@
 #include "RavelWebViewItem.h"
 
+#include "ContentBlockerBridge.h"
 #include "EmbeddedMetadata.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
@@ -2116,8 +2117,10 @@ void RavelWebViewItem::ensurePageView()
         cancelPendingJsEvaluations();
         m_consoleEntries.clear();
         ++m_navigationGeneration;
-        if (m_blockedResourceCount != 0) {
+        if (m_blockedResourceCount != 0 || m_blockedSiteCount != 0 || m_blockedSitesCapped) {
             m_blockedResourceCount = 0;
+            m_blockedSiteCount = 0;
+            m_blockedSitesCapped = false;
             emit contentBlockingChanged();
         }
         resetHiddenCursor();
@@ -2179,9 +2182,13 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_content_blocking_change = [this](WebView::ContentBlockingSnapshot const& snapshot) {
-        int const nextCount = static_cast<int>(snapshot.blocked_resources.size());
-        if (m_blockedResourceCount != nextCount) {
-            m_blockedResourceCount = nextCount;
+        auto const summary = ContentBlockerBridge::summarizeBlockedSnapshot(snapshot);
+        if (m_blockedResourceCount != summary.pairCount
+            || m_blockedSiteCount != summary.distinctSiteCount
+            || m_blockedSitesCapped != summary.capped) {
+            m_blockedResourceCount = summary.pairCount;
+            m_blockedSiteCount = summary.distinctSiteCount;
+            m_blockedSitesCapped = summary.capped;
             emit contentBlockingChanged();
         }
     };

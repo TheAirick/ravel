@@ -6,6 +6,7 @@
 #include <AK/JsonValue.h>
 #include <LibCore/System.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/ContentBlocking.h>
 #include <LibWebView/Settings.h>
 
 #include <QByteArray>
@@ -17,6 +18,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <QStringList>
 
 #include <array>
@@ -66,7 +68,9 @@ bool readBundledManifest(QString const& dirPath, QString& revOut, QDateTime& dat
     QString const rev = obj.value(QStringLiteral("rev")).toString().trimmed();
     if (!rev.isEmpty())
         revOut = rev;
-    QString const dateStr = obj.value(QStringLiteral("date")).toString().trimmed();
+    QString dateStr = obj.value(QStringLiteral("commit_date")).toString().trimmed();
+    if (dateStr.isEmpty())
+        dateStr = obj.value(QStringLiteral("date")).toString().trimmed();
     if (!dateStr.isEmpty()) {
         QDateTime const parsed = QDateTime::fromString(dateStr, Qt::ISODate);
         if (parsed.isValid())
@@ -154,7 +158,8 @@ QString ContentBlockerBridge::resolveBundledListsDir()
     return {};
 }
 
-bool ContentBlockerBridge::seedBundledLists(
+bool ContentBlockerBridge::seedBundledListsFromDir(
+    QString const& bundledDir,
     QString const& targetListsDir,
     bool updateListsDaily,
     bool* wroteAnyFileOut)
@@ -162,8 +167,7 @@ bool ContentBlockerBridge::seedBundledLists(
     if (wroteAnyFileOut)
         *wroteAnyFileOut = false;
 
-    QString const bundledDir = resolveBundledListsDir();
-    if (bundledDir.isEmpty()) {
+    if (!hasAllBundledLists(bundledDir)) {
         std::cerr << "ravel-shell: warning: offline content-blocker lists not found (set RAVEL_CONTENT_BLOCKER_LISTS_DIR)\n";
         return false;
     }
@@ -220,6 +224,40 @@ bool ContentBlockerBridge::seedBundledLists(
     if (wroteAnyFileOut)
         *wroteAnyFileOut = wroteAny;
     return allOk;
+}
+
+bool ContentBlockerBridge::seedBundledLists(
+    QString const& targetListsDir,
+    bool updateListsDaily,
+    bool* wroteAnyFileOut)
+{
+    return seedBundledListsFromDir(resolveBundledListsDir(), targetListsDir, updateListsDaily, wroteAnyFileOut);
+}
+
+ContentBlockerBridge::BlockedSummary ContentBlockerBridge::summarizeBlockedHosts(QList<QString> const& hosts)
+{
+    BlockedSummary summary;
+    summary.pairCount = static_cast<int>(hosts.size());
+    summary.capped = hosts.size() >= kUpstreamBlockedListCap;
+    QSet<QString> unique;
+    unique.reserve(hosts.size());
+    for (QString const& host : hosts) {
+        QString const trimmed = host.trimmed().toLower();
+        if (!trimmed.isEmpty())
+            unique.insert(trimmed);
+    }
+    summary.distinctSiteCount = static_cast<int>(unique.size());
+    return summary;
+}
+
+ContentBlockerBridge::BlockedSummary ContentBlockerBridge::summarizeBlockedSnapshot(
+    WebView::ContentBlockingSnapshot const& snapshot)
+{
+    QList<QString> hosts;
+    hosts.reserve(static_cast<qsizetype>(snapshot.blocked_resources.size()));
+    for (auto const& resource : snapshot.blocked_resources)
+        hosts.append(qstring_from_ak_string(resource.host.bytes_as_string_view()));
+    return summarizeBlockedHosts(hosts);
 }
 
 void ContentBlockerBridge::applyPolicy(
