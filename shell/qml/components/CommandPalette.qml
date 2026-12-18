@@ -929,7 +929,7 @@ Popup {
                         SequentialAnimation {
                             id: openCascadeAnim
                             PauseAnimation {
-                                duration: Motion.reducedMotion ? 0 : (40 + Math.min(palRow.index, 5) * 12)
+                                duration: Motion.reducedMotion ? 0 : (Math.max(0, Math.min(palRow.index, 5)) * 12)
                             }
                             ParallelAnimation {
                                 NumberAnimation {

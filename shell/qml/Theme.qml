@@ -81,7 +81,7 @@ QtObject {
         }
     }
     readonly property color workspaceTint: withA(workspaceAccentAnimated, glassOn ? RavelConfig.workspaceTintAlpha : (RavelConfig.workspaceTintAlpha * 0.75))
-    readonly property color focusRing: withA(workspaceAccent, 0.65)
+    readonly property color focusRing: withA(workspaceAccentAnimated, 0.65)
     readonly property color resizeGrip: inkA(0.25)
 
     // ---- RAV-42 background assistant activity tokens ----

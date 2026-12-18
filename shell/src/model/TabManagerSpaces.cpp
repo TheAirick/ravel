@@ -1984,6 +1984,26 @@ int TabManager::workspaceLastActiveTabId(QString const& workspaceId) const
     return tab->id;
 }
 
+int TabManager::workspacePinnedCount(QString const& workspaceId) const
+{
+    int count = 0;
+    for (auto const& tab : m_tabs) {
+        if (!tab.isEssential && tab.workspaceId == workspaceId && tab.isPinned)
+            ++count;
+    }
+    return count;
+}
+
+int TabManager::workspaceTodayCount(QString const& workspaceId) const
+{
+    int count = 0;
+    for (auto const& tab : m_tabs) {
+        if (!tab.isEssential && tab.workspaceId == workspaceId && !tab.isPinned)
+            ++count;
+    }
+    return count;
+}
+
 int TabManager::nonAutomationWorkspaceCount() const
 {
     int count = 0;

@@ -20,9 +20,9 @@ Item {
     property bool isActive: false
     property bool hasLoadedMember: false
     property string paletteMode: "none"
-    property color fillA: Theme.withA(Theme.workspaceAccent, 0.20)
+    property color fillA: Theme.withA(Theme.workspaceAccentAnimated, 0.20)
     property color fillB: fillA
-    property color ringA: Theme.withA(Theme.workspaceAccent, 0.90)
+    property color ringA: Theme.withA(Theme.workspaceAccentAnimated, 0.90)
     property color ringB: ringA
     property color ringTL: ringA
     property color ringTR: ringB

@@ -27,6 +27,8 @@ Item {
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
+    property bool _shaderFailed: false
+    readonly property bool useSoftwareScrims: isSoftwareRenderer || _shaderFailed
     readonly property real dpr: (Window.window && Window.window.devicePixelRatio > 0)
         ? Window.window.devicePixelRatio : 1.0
     // Full sidebar-wide page pitch: content column + left & right sidebar insets (308 px at default).
@@ -51,7 +53,6 @@ Item {
     property string _lastWsId: ""
     property int _lastWsIndex: 0
     property color _lastWsAccent: Theme.workspaceAccent
-    property string _lastSessionJar: ""
     property var _auxPagesData: []
 
     // Swipe tint blending exposed to Sidebar -> ChromeHost -> Main -> Theme.
@@ -90,8 +91,6 @@ Item {
     readonly property real featherPx: (moving && !reducedCrossFading && !Motion.reducedMotion)
         ? Math.min(Motion.pagerFeatherPx, leadPx)
         : 0.0
-
-    signal otherProfileSlide(int direction, real pitchPx)
 
     // Critically damped velocity-preserving settle parameters (Arc: response 0.205 s, zeta 1.0).
     readonly property real _springOmega: (2.0 * Math.PI) / 0.205
@@ -156,11 +155,10 @@ Item {
         var curId = String(tabManager.activeWorkspaceId || "")
         var idx = spaceIndexForId(curId)
         if (idx < 0)
-            idx = Math.max(0, tabManager.activeWorkspaceIndex)
+            idx = 0
         _lastWsId = curId
         _lastWsIndex = idx
         _lastWsAccent = tabManager.activeWorkspaceAccent
-        _lastSessionJar = tabManager.sessionJarForWorkspace ? String(tabManager.sessionJarForWorkspace(curId) || "") : ""
         activeIndex = idx
         targetIndex = idx
         position = idx
@@ -185,8 +183,23 @@ Item {
 
     function _finishTransition() {
         _stopAllAnims()
-        strip.position = strip.targetIndex
-        strip.activeIndex = strip.targetIndex
+        // Re-derive index from the current workspace ID so a Space reorder or deletion mid-slide
+        // never leaves stale indices for the next switch.
+        var resolvedIdx = strip.targetIndex
+        if (strip.tabManager) {
+            var curId = String(strip.tabManager.activeWorkspaceId || "")
+            if (curId.length > 0) {
+                strip._lastWsId = curId
+                strip._lastWsAccent = strip.tabManager.activeWorkspaceAccent
+                var found = strip.spaceIndexForId(curId)
+                if (found >= 0)
+                    resolvedIdx = found
+            }
+        }
+        strip._lastWsIndex = resolvedIdx
+        strip.targetIndex = resolvedIdx
+        strip.position = resolvedIdx
+        strip.activeIndex = resolvedIdx
         strip.moving = false
         strip.swiping = false
         strip.reducedCrossFading = false
@@ -356,11 +369,22 @@ Item {
     }
 
     function endSwipe(overrideVelocityPagesPerSec) {
-        if (!swiping)
-            return
         var vel = (overrideVelocityPagesPerSec !== undefined && isFinite(overrideVelocityPagesPerSec))
             ? Number(overrideVelocityPagesPerSec)
             : _swipeVelocityPagesPerSec
+        _endSwipeImpl(vel)
+    }
+
+    function endSwipeWithIdle(idleMs) {
+        var vel = _swipeVelocityPagesPerSec
+        if (idleMs !== undefined && idleMs > 0)
+            vel *= Math.exp(-idleMs / 60.0)
+        _endSwipeImpl(vel)
+    }
+
+    function _endSwipeImpl(vel) {
+        if (!swiping)
+            return
         var anchor = _swipeAnchorIndex
         var maxIdx = pagerSpaces.count - 1
         var rawPages = -_swipeRawDeltaPx / pagePitch
@@ -381,10 +405,6 @@ Item {
             }
             var leavingY = (activeListItem && activeListItem.currentScrollY) ? activeListItem.currentScrollY() : 0
             var fromInfo = spaceInfoAt(anchor)
-            var prevJar = tabManager.sessionJarForWorkspace ? String(tabManager.sessionJarForWorkspace(_swipeAnchorWsId) || "") : ""
-            var nextInfo = spaceInfoAt(nextTarget)
-            var nextJar = (nextInfo && tabManager.sessionJarForWorkspace)
-                ? String(tabManager.sessionJarForWorkspace(nextInfo.workspaceId) || "") : ""
 
             _swipeCommitting = true
             tabManager.switchWorkspaceByIndex(nextTarget)
@@ -396,7 +416,6 @@ Item {
             _lastWsId = String(tabManager.activeWorkspaceId || "")
             _lastWsIndex = nextTarget
             _lastWsAccent = tabManager.activeWorkspaceAccent
-            _lastSessionJar = nextJar
             activeIndex = nextTarget
             if (fromInfo) {
                 var fromTab = tabManager.workspaceLastActiveTabId(fromInfo.workspaceId)
@@ -409,8 +428,6 @@ Item {
                     snapshotMode: true
                 }]
             }
-            if (prevJar.length > 0 && nextJar.length > 0 && prevJar !== nextJar)
-                strip.otherProfileSlide(nextTarget > anchor ? 1 : -1, pagePitch)
             _startVelocitySettle(nextTarget, vel)
         } else {
             if (Motion.reducedMotion) {
@@ -433,23 +450,24 @@ Item {
                 return
 
             var nextIdx = strip.spaceIndexForId(nextWsId)
-            if (nextIdx < 0)
-                nextIdx = Math.max(0, strip.tabManager.activeWorkspaceIndex)
             var prevWsId = strip._lastWsId
             var prevIdx = strip._lastWsIndex
-            var prevJar = strip._lastSessionJar
-            var nextJar = strip.tabManager.sessionJarForWorkspace
-                ? String(strip.tabManager.sessionJarForWorkspace(nextWsId) || "") : ""
             var leavingY = (strip.activeListItem && strip.activeListItem.currentScrollY)
                 ? strip.activeListItem.currentScrollY() : 0
 
             strip._lastWsId = nextWsId
-            strip._lastWsIndex = nextIdx
             strip._lastWsAccent = strip.tabManager.activeWorkspaceAccent
-            strip._lastSessionJar = nextJar
 
             if (strip.activeListItem && strip.activeListItem.prepareForSpaceArrival)
                 strip.activeListItem.prepareForSpaceArrival()
+
+            // Workspace not in the visible pager (e.g., hidden Automation Space): snap cleanly
+            // rather than falling back to a raw index that includes hidden Spaces.
+            if (nextIdx < 0) {
+                strip._finishTransition()
+                return
+            }
+            strip._lastWsIndex = nextIdx
 
             // First init, same index, invisible strip, or Motion Off -> instant snap.
             if (prevWsId.length === 0 || prevIdx === nextIdx || !strip.visible || strip.width <= 1 || !Motion.fadesAllowed) {
@@ -457,9 +475,6 @@ Item {
                 strip._finishTransition()
                 return
             }
-
-            if (prevJar.length > 0 && nextJar.length > 0 && prevJar !== nextJar)
-                strip.otherProfileSlide(nextIdx > prevIdx ? 1 : -1, strip.pagePitch)
 
             // Reduced motion: 120 ms cross-fade, no horizontal slide.
             if (Motion.reducedMotion) {
@@ -490,8 +505,9 @@ Item {
             }
 
             // Full motion: Arc full-width pager (item 4).
-            var startPos = strip.moving ? strip.position : prevIdx
-            var spanFrom = strip.moving
+            var wasMoving = strip.moving && !strip.reducedCrossFading
+            var startPos = wasMoving ? strip.position : prevIdx
+            var spanFrom = wasMoving
                 ? (nextIdx > startPos ? Math.floor(startPos) : Math.ceil(startPos))
                 : prevIdx
             strip._stopAllAnims()
@@ -504,11 +520,10 @@ Item {
             strip._auxPagesData = strip._buildAuxPages(spanFrom, nextIdx, leavingY, true)
             strip.moving = true
             // Wait until the arriving page's delegates are built and its first frame syncs
-            // before starting the slide (Cra's beginSpaceSettle). Start a short fallback timer so
-            // occluded/unrendered windows (or headless tests without a render loop) never strand
-            // the arriving page off-screen waiting for afterAnimating.
+            // before starting the slide (Cra's beginSpaceSettle). On a mid-slide interrupt,
+            // resume immediately via Qt.callLater so rapid switches don't freeze a frame.
             strip._pendingStart = true
-            if (!strip.Window.window || !strip.Window.window.visible)
+            if (wasMoving || !strip.Window.window || !strip.Window.window.visible)
                 Qt.callLater(strip._beginSlideAfterLayout)
             else
                 pendingStartFallbackTimer.restart()
@@ -642,6 +657,10 @@ Item {
             readonly property real radius: Theme.radiusRow
             readonly property real featherPx: strip.featherPx
             fragmentShader: "qrc:/ravel/shaders/spaceviewport.frag.qsb"
+            onStatusChanged: {
+                if (status === ShaderEffect.Error)
+                    strip._shaderFailed = true
+            }
         }
     }
 
@@ -649,8 +668,8 @@ Item {
     // At rest: clip = false and layer = false so ActiveRowPill's glow stays unclipped.
     // While moving: clip = true and layer is enabled. On GPU it runs shaders/spaceviewport.frag
     // (8 px corners + 16 px moving-only edge feather); on QSGSoftwareRenderer (offscreen tests &
-    // clips) layer.effect is null so QQuickShape icons stay strictly clipped inside the viewport
-    // while software edge-feather scrims mirror the shader's 16 px horizontal feather.
+    // clips) or shader load error, layer.effect drops to null so QQuickShape icons stay strictly
+    // clipped inside the viewport while edge-feather scrims mirror the shader's 16 px feather.
     Item {
         id: viewport
         objectName: "spaceStripViewport"
@@ -659,7 +678,7 @@ Item {
 
         layer.enabled: strip.moving && !strip.reducedCrossFading && !Motion.reducedMotion
         layer.smooth: true
-        layer.effect: strip.isSoftwareRenderer ? null : spaceViewportShaderEffect
+        layer.effect: strip.useSoftwareScrims ? null : spaceViewportShaderEffect
 
         // Auxiliary pages (leaving snapshot, intermediate jump snapshots, or live swipe neighbour).
         Repeater {
@@ -711,7 +730,7 @@ Item {
     readonly property color _softwareBackdropColor: Qt.tint(Theme.glass, Theme.workspaceTint)
 
     Rectangle {
-        visible: strip.isSoftwareRenderer && strip.featherPx > 0.5
+        visible: strip.useSoftwareScrims && strip.featherPx > 0.5
         z: 10
         enabled: false
         x: 0
@@ -726,7 +745,7 @@ Item {
     }
 
     Rectangle {
-        visible: strip.isSoftwareRenderer && strip.featherPx > 0.5
+        visible: strip.useSoftwareScrims && strip.featherPx > 0.5
         z: 10
         enabled: false
         x: strip.width - width

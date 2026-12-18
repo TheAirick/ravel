@@ -472,6 +472,8 @@ struct RunResult {
     QHash<QString, int> triggerIndex;    // label -> index of the first sample after it fired
     QHash<QString, QVector<double>> valuesBefore; // label -> watched values just before it fired
     QHash<QString, QVector<double>> valuesAfter;  // label -> watched values once it fired (before the next tick)
+    QHash<QString, QImage> imageBeforeTrigger;    // label -> rendered frame right before trigger (pager pixel check)
+    QHash<QString, QImage> imageAtTrigger;        // label -> rendered frame at trigger (pager pixel check)
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1539,8 +1541,8 @@ void buildListScenario(Ctx& ctx, Scenario& s)
 bool isBatch3Scenario(QString const& name)
 {
     static QStringList const names { QStringLiteral("space-pick"), QStringLiteral("space-jump"),
-        QStringLiteral("space-swipe"), QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
-        QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
+        QStringLiteral("space-swipe"), QStringLiteral("space-interrupt"), QStringLiteral("palette-open"),
+        QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
     return names.contains(name);
 }
 
@@ -1731,7 +1733,8 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
         };
     };
 
-    if (name == QStringLiteral("space-pick") || name == QStringLiteral("space-jump") || name == QStringLiteral("space-swipe")) {
+    if (name == QStringLiteral("space-pick") || name == QStringLiteral("space-jump")
+        || name == QStringLiteral("space-swipe") || name == QStringLiteral("space-interrupt")) {
         ensureBatch3SpaceFixture(ctx);
         s.recordPagerTrace = true;
         QString const ws0 = ctx.pagerSpaces.value(0);
@@ -1802,7 +1805,7 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
                 c.pxPerUnit = pitch;
                 return QList<CurveSpec> { c };
             };
-        } else { // space-swipe
+        } else if (name == QStringLiteral("space-swipe")) { // space-swipe
             s.lengthMs = 1250;
             s.setup = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
             s.teardown = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
@@ -1847,6 +1850,15 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
                 c.to = [i1]() -> std::optional<double> { return static_cast<double>(i1); };
                 c.pxPerUnit = pitch;
                 return QList<CurveSpec> { c };
+            };
+        } else if (name == QStringLiteral("space-interrupt")) {
+            s.lengthMs = 1100;
+            s.setup = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
+            s.teardown = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
+            s.steps = {
+                { 250, QStringLiteral("pick 1"), [tabs, ws1]() { tabs->switchWorkspace(ws1); } },
+                { 310, QStringLiteral("pick 2"), [tabs, ws2]() { tabs->switchWorkspace(ws2); } },
+                { 370, QStringLiteral("pick 0"), [tabs, ws0]() { tabs->switchWorkspace(ws0); } },
             };
         }
     } else if (name == QStringLiteral("palette-open")) {
@@ -1905,9 +1917,9 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
             yIn.from = []() -> std::optional<double> { return -4.0; };
             yIn.to = []() -> std::optional<double> { return 0.0; };
             CurveSpec r0 = unitCurve(QStringLiteral("row0Fade"), QStringLiteral("open"), inMs, emil(inMs), 0.0, 1.0);
-            r0.delayMs = 40.0;
+            r0.delayMs = 0.0;
             CurveSpec r3 = unitCurve(QStringLiteral("row3Fade"), QStringLiteral("open"), inMs, emil(inMs), 0.0, 1.0);
-            r3.delayMs = 40.0 + 3 * 12.0;
+            r3.delayMs = 3 * 12.0;
             CurveSpec opOut = unitCurve(QStringLiteral("cardOpacity"), QStringLiteral("close"), outMs, easeIn(outMs), 1.0, 0.0);
             CurveSpec scOut = unitCurve(QStringLiteral("cardScale"), QStringLiteral("close"), outMs, easeIn(outMs), 1.0, 0.98, 100.0 / 0.02);
             return QList<CurveSpec> { opIn, scIn, yIn, r0, r3, opOut, scOut };
@@ -2449,6 +2461,7 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
     // would be ~0.2 ms apart and say nothing about per-frame cost).
     QElapsedTimer pace;
     pace.start();
+    QImage lastImg;
 
     while (true) {
         double const now = static_cast<double>(ctx.driver->clockMs()) - startClock;
@@ -2527,8 +2540,16 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
         smp.guiMs = static_cast<double>((t1 - t0) + polishSync) / 1.0e6;
         if (!framesDir.isEmpty())
             img.save(QDir(framesDir).filePath(QStringLiteral("%1.png").arg(frame, 5, 10, QLatin1Char('0'))), "PNG");
-        for (QString const& label : fired)
+        for (QString const& label : fired) {
             r.triggerIndex.insert(label, static_cast<int>(r.samples.size()));
+            if (s.recordPagerTrace) {
+                if (!lastImg.isNull())
+                    r.imageBeforeTrigger.insert(label, lastImg);
+                r.imageAtTrigger.insert(label, img);
+            }
+        }
+        if (s.recordPagerTrace)
+            lastImg = img;
         r.samples.append(smp);
         ++frame;
         if (realClock) {
@@ -5014,10 +5035,11 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
                 hasFullPage = true;
         }
 
-        // 3. Never both-or-neither (either a full page at rest or two pages tiling the viewport).
-        // Outside [0, maxSpaceIdx] is rubber-band overscroll past the first/last Space, where no neighbour exists.
+        // 3. Never both-or-neither (either a full page at rest or two pages tiling the viewport,
+        // including live swiping frames). Outside [0, maxSpaceIdx] is rubber-band overscroll past
+        // the first/last Space, where no neighbour exists.
         bool const overscrolled = pos < -0.0001 || pos > static_cast<double>(std::max(0, ctx.tabs->visibleWorkspaceCount() - 1)) + 0.0001;
-        if (!hasFullPage && !overscrolled && std::abs(sumVisibleSpan - vpW) > 1.5 && !swiping && coverageOk) {
+        if (!hasFullPage && !overscrolled && std::abs(sumVisibleSpan - vpW) > 1.5 && coverageOk) {
             coverageOk = false;
             coverageErr = QStringLiteral("frame %1: sumVisibleSpan=%2 vpW=%3 (pages=%4)").arg(smp.frame).arg(sumVisibleSpan, 0, 'f', 1).arg(vpW, 0, 'f', 1).arg(pages.size());
         }
@@ -5074,9 +5096,58 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
         ctx.report(QStringLiteral("pager space-pick frame near 30 px from rest has no left stub and feathered pill%1").arg(tag),
             near30Frame >= 0 && near30NoStub && near30Feathered,
             QStringLiteral("frame %1 (lead %2 px), noStub=%3, feathered=%4").arg(near30Frame).arg(near30Lead, 0, 'f', 1).arg(near30NoStub).arg(near30Feathered));
+
+        // Must-Fix 1 (RAV-76 review): compare the rendered frame right before 'pick 1' (live list)
+        // with the first moving frame (leaving page at x = 0) across the viewport outside the two
+        // 16 px moving-only feather bands. Require <= 1.0 % differing pixels so New Tab, letter
+        // icons, dashed divider, active pill and tile folders never pop.
+        QImage const beforeImg = r.imageBeforeTrigger.value(QStringLiteral("pick 1")).convertToFormat(QImage::Format_RGBA8888);
+        QImage const afterImg = r.imageAtTrigger.value(QStringLiteral("pick 1")).convertToFormat(QImage::Format_RGBA8888);
+        int const trigIdx = r.triggerIndex.value(QStringLiteral("pick 1"), -1);
+        QRectF const vpRect = (trigIdx >= 0 && trigIdx < r.samples.size()) ? r.samples[trigIdx].viewportSceneRect : QRectF();
+        bool imgReady = !beforeImg.isNull() && !afterImg.isNull() && beforeImg.size() == afterImg.size() && vpRect.width() > 40.0;
+        double diffPct = 100.0;
+        int totalPx = 0;
+        int diffPx = 0;
+        if (imgReady) {
+            double const dpr = beforeImg.devicePixelRatio() > 0.0 ? beforeImg.devicePixelRatio() : 1.0;
+            int const x0 = std::max(0, static_cast<int>(std::ceil((vpRect.left() + 16.0) * dpr)));
+            int const x1 = std::min(beforeImg.width(), static_cast<int>(std::floor((vpRect.right() - 16.0) * dpr)));
+            int const y0 = std::max(0, static_cast<int>(std::ceil(vpRect.top() * dpr)));
+            int const y1 = std::min(beforeImg.height(), static_cast<int>(std::floor(vpRect.bottom() * dpr)));
+            for (int y = y0; y < y1; ++y) {
+                uchar const* rowA = beforeImg.constScanLine(y);
+                uchar const* rowB = afterImg.constScanLine(y);
+                for (int x = x0; x < x1; ++x) {
+                    int const o = x * 4;
+                    int const dR = std::abs(static_cast<int>(rowA[o]) - static_cast<int>(rowB[o]));
+                    int const dG = std::abs(static_cast<int>(rowA[o + 1]) - static_cast<int>(rowB[o + 1]));
+                    int const dB = std::abs(static_cast<int>(rowA[o + 2]) - static_cast<int>(rowB[o + 2]));
+                    ++totalPx;
+                    if (std::max({ dR, dG, dB }) > 12)
+                        ++diffPx;
+                }
+            }
+            diffPct = totalPx > 0 ? (100.0 * static_cast<double>(diffPx) / static_cast<double>(totalPx)) : 100.0;
+        }
+        ctx.report(QStringLiteral("pager space-pick leaving page matches live list on first moving frame%1").arg(tag),
+            imgReady && totalPx > 0 && diffPct <= 1.0,
+            QStringLiteral("diff=%1% (%2/%3 px outside 16 px feather bands, limit <= 1.0%)")
+                .arg(diffPct, 0, 'f', 3).arg(diffPx).arg(totalPx));
     }
     if (s.name == QStringLiteral("space-jump")) {
         ctx.report(QStringLiteral("pager space-jump slides through intermediate Space%1").arg(tag), sawMidPage);
+    }
+    if (s.name == QStringLiteral("space-interrupt")) {
+        QVariantMap const& endSnap = r.samples.last().pagerSnap;
+        int const endActiveIdx = endSnap.value(QStringLiteral("activeIndex"), -1).toInt();
+        int const endPages = endSnap.value(QStringLiteral("pages")).toList().size();
+        bool const endMoving = endSnap.value(QStringLiteral("moving"), true).toBool();
+        int const ws0Idx = pagerSpaceIndex(ctx, ctx.pagerSpaces.value(0));
+        bool const landedOnWs0 = (endActiveIdx == ws0Idx && !endMoving && endPages == 1);
+        ctx.report(QStringLiteral("pager space-interrupt lands on final Space with aux pages cleared%1").arg(tag),
+            landedOnWs0,
+            QStringLiteral("endIdx=%1 (want %2), moving=%3, pages=%4").arg(endActiveIdx).arg(ws0Idx).arg(endMoving).arg(endPages));
     }
     if (s.name == QStringLiteral("space-swipe")) {
         bool const rubberOk = maxRubberPages > 0.01 && maxRubberPages <= 0.10;
@@ -5306,69 +5377,136 @@ void checkMenuAndDownloadsDetails(Ctx& ctx)
     ctx.report(QStringLiteral("downloads list rises 5 px bottom-first with 25 ms stagger"), dlOk, dlDetail);
 }
 
+// Must-Fix 2 (RAV-76 review): Essentials are global in Ravel (even across Sandboxed Spaces),
+// so switching from a shared Space to a Sandboxed Space and back must keep Essentials still.
+void checkSandboxedSpaceEssentialsStill(Ctx& ctx)
+{
+    ensureBatch3SpaceFixture(ctx);
+    QString const ws0 = ctx.pagerSpaces.value(0);
+    QString const ws1 = ctx.pagerSpaces.value(1);
+    QQuickItem* ess = ctx.item(QStringLiteral("essentialsGrid"));
+    if (!ess) {
+        ctx.report(QStringLiteral("pager sandboxed Space switch keeps Essentials still"), false,
+            QStringLiteral("essentialsGrid missing"));
+        return;
+    }
+
+    QString const prevMode = ctx.config->spaceLoginsMode(ws1, ctx.tabs->workspaceNameForId(ws1));
+    ctx.config->setSpaceLoginsMode(ws1, QStringLiteral("sandboxed"));
+    pump();
+    bool const isSandboxed = ctx.tabs->isWorkspaceSandboxed(ws1);
+
+    resetBatch3SpaceFixture(ctx, 0);
+    QPointF const p0 = ess->mapToScene(QPointF(0, 0));
+    double maxDriftX = 0.0;
+    double maxDriftY = 0.0;
+    auto watchFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            pump();
+            ctx.driver->step();
+            ctx.window->grabWindow();
+            QPointF const p = ess->mapToScene(QPointF(0, 0));
+            maxDriftX = std::max(maxDriftX, std::abs(p.x() - p0.x()));
+            maxDriftY = std::max(maxDriftY, std::abs(p.y() - p0.y()));
+        }
+    };
+
+    ctx.tabs->switchWorkspace(ws1);
+    watchFrames(45);
+    ctx.tabs->switchWorkspace(ws0);
+    watchFrames(45);
+
+    ctx.config->setSpaceLoginsMode(ws1, prevMode.isEmpty() ? QStringLiteral("shared") : prevMode);
+    resetBatch3SpaceFixture(ctx, 0);
+
+    ctx.report(QStringLiteral("pager sandboxed Space switch keeps Essentials still"),
+        isSandboxed && maxDriftX <= 0.5 && maxDriftY <= 0.5,
+        QStringLiteral("sandboxed=%1 maxDrift=(%2, %3) px").arg(isSandboxed).arg(maxDriftX, 0, 'f', 2).arg(maxDriftY, 0, 'f', 2));
+}
+
 // RAV-76 / item 4 budget: 200-tab Space switch keeps p95 <= 2 ms after the first frame;
 // the first (delegate-creation) frame is reported separately and must stay under 8 ms.
+// Measures switching INTO the 200-tab Space, OUT OF the 200-tab Space, and a 5-Space jump.
 void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
 {
     ensureBatch3SpaceFixture(ctx);
     QString const ws0 = ctx.pagerSpaces.value(0);
     QString const ws1 = ctx.pagerSpaces.value(1);
     TabManager* tabs = ctx.tabs;
-    Scenario s;
-    s.name = QStringLiteral("space-pick-200");
-    s.lengthMs = 950;
-    s.readAfterRender = true;
-    s.setup = [&ctx, tabs, ws1]() {
-        tabs->switchWorkspace(ws1);
-        settleFrames(ctx, 50);
-    };
-    s.teardown = [&ctx, tabs, ws0]() {
-        tabs->switchWorkspace(ws0);
-        settleFrames(ctx, 50);
-    };
-    s.steps = {
-        { 250, QStringLiteral("into-200"), [tabs, ws0]() { tabs->switchWorkspace(ws0); } },
-    };
-    s.watches = {
-        { QStringLiteral("stripPos"), [&ctx]() {
-             QQuickItem* st = ctx.spaceStrip();
-             return st ? st->property("position").toDouble() : kNaN;
-         } },
-    };
+    constexpr double kDelegateFrameMaxMs = 8.0;
 
-    collectGarbage(ctx);
-    runScenario(ctx, s, /*realClock=*/true); // warm-up
+    auto measureDirection = [&](QString const& label, QString const& startWs, QString const& endWs) {
+        Scenario s;
+        s.name = label;
+        s.lengthMs = 850;
+        s.readAfterRender = true;
+        s.setup = [&ctx, tabs, startWs]() {
+            tabs->switchWorkspace(startWs);
+            settleFrames(ctx, 50);
+        };
+        s.teardown = [&ctx, tabs, ws0]() {
+            tabs->switchWorkspace(ws0);
+            settleFrames(ctx, 50);
+        };
+        s.steps = {
+            { 200, label, [tabs, endWs]() { tabs->switchWorkspace(endWs); } },
+        };
+        s.watches = {
+            { QStringLiteral("stripPos"), [&ctx]() {
+                 QQuickItem* st = ctx.spaceStrip();
+                 return st ? st->property("position").toDouble() : kNaN;
+             } },
+        };
 
-    QVector<double> firstFrames;
-    QVector<double> slideFrames;
-    bool syncSeen = true;
-    for (int run = 0; run < kBudgetRuns; ++run) {
         collectGarbage(ctx);
-        RunResult const r = runScenario(ctx, s, /*realClock=*/true);
-        int const trigIdx = r.triggerIndex.value(QStringLiteral("into-200"), -1);
-        for (int i = 0; i < r.samples.size(); ++i) {
-            Sample const& smp = r.samples[i];
-            syncSeen = syncSeen && smp.syncSeen;
-            if (trigIdx >= 0 && i == trigIdx) {
-                firstFrames.append(smp.guiMs);
-            } else if (smp.animating && (trigIdx < 0 || i > trigIdx)) {
-                slideFrames.append(smp.guiMs);
+        runScenario(ctx, s, /*realClock=*/true); // warm-up
+
+        QVector<double> firstFrames;
+        QVector<double> slideFrames;
+        bool syncSeen = true;
+        for (int run = 0; run < kBudgetRuns; ++run) {
+            collectGarbage(ctx);
+            RunResult const r = runScenario(ctx, s, /*realClock=*/true);
+            int const trigIdx = r.triggerIndex.value(label, -1);
+            for (int i = 0; i < r.samples.size(); ++i) {
+                Sample const& smp = r.samples[i];
+                syncSeen = syncSeen && smp.syncSeen;
+                if (trigIdx >= 0 && i == trigIdx) {
+                    firstFrames.append(smp.guiMs);
+                } else if (smp.animating && (trigIdx < 0 || i > trigIdx)) {
+                    slideFrames.append(smp.guiMs);
+                }
             }
         }
-    }
-    Budget const bFirst = budgetOf(firstFrames, syncSeen);
-    Budget const bSlide = budgetOf(slideFrames, syncSeen);
-    constexpr double kDelegateFrameMaxMs = 8.0;
-    ctx.report(QStringLiteral("budget space-pick delegate-creation frame%1").arg(tag),
-        bFirst.frames > 0 && bFirst.max <= kDelegateFrameMaxMs,
-        QStringLiteral("%1 runs: p50 %2 ms, max %3 ms (limit %4 ms)")
-            .arg(bFirst.frames).arg(bFirst.p50, 0, 'f', 3).arg(bFirst.max, 0, 'f', 3).arg(kDelegateFrameMaxMs, 0, 'f', 1));
-    ctx.report(QStringLiteral("budget space-pick after first frame%1").arg(tag),
-        bSlide.frames > 0 && bSlide.p95 <= kBudgetP95Ms && bSlide.max <= kBudgetMaxMs,
-        QStringLiteral("%1 animating frames x %2 runs: p50 %3 ms, p95 %4 ms, max %5 ms (limits p95 %6, max %7)")
-            .arg(bSlide.frames / kBudgetRuns).arg(kBudgetRuns)
-            .arg(bSlide.p50, 0, 'f', 3).arg(bSlide.p95, 0, 'f', 3).arg(bSlide.max, 0, 'f', 3)
-            .arg(kBudgetP95Ms, 0, 'f', 1).arg(kBudgetMaxMs, 0, 'f', 1));
+        Budget const bFirst = budgetOf(firstFrames, syncSeen);
+        Budget const bSlide = budgetOf(slideFrames, syncSeen);
+        ctx.report(QStringLiteral("budget %1 delegate-creation frame%2").arg(label, tag),
+            bFirst.frames > 0 && bFirst.max <= kDelegateFrameMaxMs,
+            QStringLiteral("%1 runs: p50 %2 ms, max %3 ms (limit %4 ms)")
+                .arg(bFirst.frames).arg(bFirst.p50, 0, 'f', 3).arg(bFirst.max, 0, 'f', 3).arg(kDelegateFrameMaxMs, 0, 'f', 1));
+        ctx.report(QStringLiteral("budget %1 after first frame%2").arg(label, tag),
+            bSlide.frames > 0 && bSlide.p95 <= kBudgetP95Ms && bSlide.max <= kBudgetMaxMs,
+            QStringLiteral("%1 animating frames x %2 runs: p50 %3 ms, p95 %4 ms, max %5 ms (limits p95 %6, max %7)")
+                .arg(bSlide.frames / kBudgetRuns).arg(kBudgetRuns)
+                .arg(bSlide.p50, 0, 'f', 3).arg(bSlide.p95, 0, 'f', 3).arg(bSlide.max, 0, 'f', 3)
+                .arg(kBudgetP95Ms, 0, 'f', 1).arg(kBudgetMaxMs, 0, 'f', 1));
+    };
+
+    measureDirection(QStringLiteral("space-pick"), ws1, ws0);
+    measureDirection(QStringLiteral("space-pick-leave-200"), ws0, ws1);
+
+    // 5-Space jump (ws0 -> ws4 across 3 intermediate Spaces).
+    QString const ws3 = tabs->createWorkspace(QStringLiteral("Jump4"), QStringLiteral("J"), QColor(QStringLiteral("#E0AF68")));
+    QString const ws4 = tabs->createWorkspace(QStringLiteral("Jump5"), QStringLiteral("K"), QColor(QStringLiteral("#F7768E")));
+    tabs->createTabInWorkspace(ws3, QStringLiteral("data:text/html,<title>Jump4</title>"), true);
+    tabs->createTabInWorkspace(ws4, QStringLiteral("data:text/html,<title>Jump5</title>"), true);
+    tabs->switchWorkspace(ws0);
+    settleFrames(ctx, 20);
+    measureDirection(QStringLiteral("space-jump-5"), ws0, ws4);
+    tabs->switchWorkspace(ws0);
+    tabs->deleteWorkspace(ws4);
+    tabs->deleteWorkspace(ws3);
+    settleFrames(ctx, 20);
 }
 
 } // namespace
@@ -5382,8 +5520,8 @@ QStringList scenarioNames()
         QStringLiteral("folder-header"), QStringLiteral("drag-into-folder"), QStringLiteral("essentials-reflow"),
         QStringLiteral("tab-into-essentials"),
         QStringLiteral("space-pick"), QStringLiteral("space-jump"), QStringLiteral("space-swipe"),
-        QStringLiteral("palette-open"), QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"),
-        QStringLiteral("menu-open") };
+        QStringLiteral("space-interrupt"), QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
+        QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
 }
 
 namespace {
@@ -5392,8 +5530,8 @@ QStringList const kListScenarios { QStringLiteral("folder-open"), QStringLiteral
     QStringLiteral("reveal-row"), QStringLiteral("folder-header"), QStringLiteral("drag-into-folder"),
     QStringLiteral("essentials-reflow"), QStringLiteral("tab-into-essentials") };
 QStringList const kBatch3Scenarios { QStringLiteral("space-pick"), QStringLiteral("space-jump"),
-    QStringLiteral("space-swipe"), QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
-    QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
+    QStringLiteral("space-swipe"), QStringLiteral("space-interrupt"), QStringLiteral("palette-open"),
+    QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
 }
 
 int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir)
@@ -5548,6 +5686,8 @@ int verifyMotion(QQuickWindow* window)
         }
         if (only.contains(QStringLiteral("menu-open")) || only.contains(QStringLiteral("batch3")))
             checkMenuAndDownloadsDetails(ctx);
+        if (only.contains(QStringLiteral("space-pick")) || only.contains(QStringLiteral("batch3")))
+            checkSandboxedSpaceEssentialsStill(ctx);
         if (only.contains(QStringLiteral("batch3-reduced")) || only.contains(QStringLiteral("batch3"))) {
             for (QString const& m : { QStringLiteral("reduced"), QStringLiteral("off") }) {
                 ctx.config->setMotionMode(m);
@@ -5754,6 +5894,7 @@ int verifyMotion(QQuickWindow* window)
             checkPagerTrace(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
     }
     checkMenuAndDownloadsDetails(ctx);
+    checkSandboxedSpaceEssentialsStill(ctx);
 
     // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space. The press
     // springs run on their real ScaleAnimators here. The list scenarios (batch 2 and Erik's

@@ -10777,6 +10777,15 @@ void test_rav76_workspace_last_active_tab_id()
         "RAV-76: an active Essential tab never overwrites a Space's lastActiveTabId");
     check(mgr.workspaceLastActiveTabId(QStringLiteral("nonexistent-space")) == -1,
         "RAV-76: nonexistent Space returns -1");
+
+    // Per-Space pinned/today counts used by SpacePagerPage's SectionDivider.
+    mgr.setTabPinned(t0, true);
+    int const t0Today = mgr.createTabInWorkspace(ws0, QStringLiteral("https://ravelbrowser.com/today"), false);
+    Q_UNUSED(t0Today);
+    check(mgr.workspacePinnedCount(ws0) == 1 && mgr.workspaceTodayCount(ws0) == 1,
+        "RAV-76: workspacePinnedCount/workspaceTodayCount report per-Space counts excluding Essentials");
+    check(mgr.workspacePinnedCount(ws1) == 0 && mgr.workspaceTodayCount(ws1) == 0,
+        "RAV-76: empty Space has zero pinned and today counts");
 }
 
 int main(int argc, char* argv[])

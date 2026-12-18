@@ -594,18 +594,18 @@ Popup {
     property Transition _cardEnterTransition: Transition {
         ParallelAnimation {
             NumberAnimation {
+                id: cardEnterOpAnim
                 property: "opacity"
                 from: 0.0
                 to: 1.0
-                duration: 140
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
             }
             NumberAnimation {
+                id: cardEnterScaleAnim
                 property: "scale"
                 from: 0.96
                 to: 1.0
-                duration: 140
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
             }
@@ -614,10 +614,10 @@ Popup {
 
     property Transition _cardReducedEnterTransition: Transition {
         NumberAnimation {
+            id: cardReducedEnterOpAnim
             property: "opacity"
             from: 0.0
             to: 1.0
-            duration: 120
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.easeOutCurve
         }
@@ -627,18 +627,18 @@ Popup {
         ParallelAnimation {
             onStarted: card._openIntent = false
             NumberAnimation {
+                id: cardExitOpAnim
                 property: "opacity"
                 from: 1.0
                 to: 0.0
-                duration: 90
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
             NumberAnimation {
+                id: cardExitScaleAnim
                 property: "scale"
                 from: 1.0
                 to: 0.98
-                duration: 90
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
@@ -647,11 +647,11 @@ Popup {
 
     property Transition _cardReducedExitTransition: Transition {
         NumberAnimation {
+            id: cardReducedExitOpAnim
             onStarted: card._openIntent = false
             property: "opacity"
             from: 1.0
             to: 0.0
-            duration: 90
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.easeInCurve
         }
@@ -664,9 +664,15 @@ Popup {
             enter = null
             exit = null
         } else if (Motion.reducedMotion) {
+            cardReducedEnterOpAnim.duration = Motion.fade(Motion.reducedFade)
+            cardReducedExitOpAnim.duration = Motion.fade(90)
             enter = _cardReducedEnterTransition
             exit = _cardReducedExitTransition
         } else {
+            cardEnterOpAnim.duration = Motion.quick
+            cardEnterScaleAnim.duration = Motion.quick
+            cardExitOpAnim.duration = Motion.fast
+            cardExitScaleAnim.duration = Motion.fast
             enter = _cardEnterTransition
             exit = _cardExitTransition
         }
@@ -860,27 +866,27 @@ Popup {
         property Transition _subEnterFull: Transition {
             ParallelAnimation {
                 NumberAnimation {
+                    id: subEnterOpAnim
                     property: "opacity"
                     from: 0.0
                     to: 1.0
-                    duration: 90
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emilEaseOut
                 }
                 NumberAnimation {
+                    id: subEnterScaleAnim
                     property: "scale"
                     from: 0.96
                     to: 1.0
-                    duration: 90
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emilEaseOut
                 }
                 NumberAnimation {
+                    id: subEnterSlideAnim
                     target: submenuPopup
                     property: "slideOffsetX"
                     from: submenuPopup.slideFromX
                     to: 0.0
-                    duration: 90
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emilEaseOut
                 }
@@ -889,10 +895,10 @@ Popup {
 
         property Transition _subEnterReduced: Transition {
             NumberAnimation {
+                id: subEnterReducedOpAnim
                 property: "opacity"
                 from: 0.0
                 to: 1.0
-                duration: 120
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.emilEaseOut
             }
@@ -900,11 +906,11 @@ Popup {
 
         property Transition _subExit: Transition {
             NumberAnimation {
+                id: subExitOpAnim
                 onStarted: submenuPopup._openIntent = false
                 property: "opacity"
                 from: 1.0
                 to: 0.0
-                duration: 90
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
@@ -917,9 +923,15 @@ Popup {
                 enter = null
                 exit = null
             } else if (Motion.reducedMotion) {
+                subEnterReducedOpAnim.duration = Motion.fade(Motion.reducedFade)
+                subExitOpAnim.duration = Motion.fade(90)
                 enter = _subEnterReduced
                 exit = _subExit
             } else {
+                subEnterOpAnim.duration = Motion.fast
+                subEnterScaleAnim.duration = Motion.fast
+                subEnterSlideAnim.duration = Motion.fast
+                subExitOpAnim.duration = Motion.fast
                 enter = _subEnterFull
                 exit = _subExit
             }

@@ -508,9 +508,15 @@ Item {
                 enter = null
                 exit = null
             } else if (Motion.reducedMotion) {
+                dlEnterReducedOpAnim.duration = Motion.fade(Motion.reducedFade)
+                dlExitReducedOpAnim.duration = Motion.fade(90)
                 enter = _dlEnterReduced
                 exit = _dlExitReduced
             } else {
+                dlEnterFullOpAnim.duration = Motion.quick
+                dlEnterFullScaleAnim.duration = Motion.quick
+                dlExitFullOpAnim.duration = Motion.fast
+                dlExitFullScaleAnim.duration = Motion.fast
                 enter = _dlEnterFull
                 exit = _dlExitFull
             }
@@ -542,18 +548,18 @@ Item {
         property Transition _dlEnterFull: Transition {
             ParallelAnimation {
                 NumberAnimation {
+                    id: dlEnterFullOpAnim
                     property: "opacity"
                     from: 0.0
                     to: 1.0
-                    duration: 140
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emilEaseOut
                 }
                 NumberAnimation {
+                    id: dlEnterFullScaleAnim
                     property: "scale"
                     from: 0.96
                     to: 1.0
-                    duration: 140
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emilEaseOut
                 }
@@ -561,10 +567,10 @@ Item {
         }
         property Transition _dlEnterReduced: Transition {
             NumberAnimation {
+                id: dlEnterReducedOpAnim
                 property: "opacity"
                 from: 0.0
                 to: 1.0
-                duration: 120
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.emilEaseOut
             }
@@ -573,18 +579,18 @@ Item {
             ParallelAnimation {
                 onStarted: downloadsPopup._openIntent = false
                 NumberAnimation {
+                    id: dlExitFullOpAnim
                     property: "opacity"
                     from: 1.0
                     to: 0.0
-                    duration: 90
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.easeInCurve
                 }
                 NumberAnimation {
+                    id: dlExitFullScaleAnim
                     property: "scale"
                     from: 1.0
                     to: 0.98
-                    duration: 90
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.easeInCurve
                 }
@@ -592,11 +598,11 @@ Item {
         }
         property Transition _dlExitReduced: Transition {
             NumberAnimation {
+                id: dlExitReducedOpAnim
                 onStarted: downloadsPopup._openIntent = false
                 property: "opacity"
                 from: 1.0
                 to: 0.0
-                duration: 90
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }

@@ -1251,8 +1251,12 @@ Item {
         interval: 120
         repeat: false
         onTriggered: {
-            if (spaceStrip.swiping)
-                spaceStrip.endSwipe()
+            if (spaceStrip.swiping) {
+                var idleMs = sidebar._lastSwipeWheelMs > 0
+                    ? Math.max(0, Date.now() - sidebar._lastSwipeWheelMs)
+                    : interval
+                spaceStrip.endSwipeWithIdle(idleMs)
+            }
             sidebar._lastSwipeWheelMs = 0
         }
     }
@@ -1262,6 +1266,22 @@ Item {
         orientation: Qt.Horizontal
         enabled: sidebar.tabManager !== null && sidebar.tabManager.workspaceCount > 1 && !dragState.active
         onWheel: function(event) {
+            if (event.phase === Qt.ScrollEnd) {
+                swipeSettleTimer.stop()
+                if (spaceStrip.swiping) {
+                    var idleMs = sidebar._lastSwipeWheelMs > 0
+                        ? Math.max(0, Date.now() - sidebar._lastSwipeWheelMs)
+                        : 0
+                    spaceStrip.endSwipeWithIdle(idleMs)
+                }
+                sidebar._lastSwipeWheelMs = 0
+                return
+            }
+            // Ignore post-lift touchpad momentum when not actively swiping so kinetic coasting
+            // never starts a second accidental Space switch.
+            if (event.phase === Qt.ScrollMomentum && !spaceStrip.swiping)
+                return
+
             var dx = event.pixelDelta.x
             if (Math.abs(dx) < 0.5 && Math.abs(event.angleDelta.x) >= 15)
                 dx = event.angleDelta.x * 0.4
@@ -1372,58 +1392,13 @@ Item {
         }
 
         // Global 3-column Essentials grid (§2.5 & §3.1–§3.4); collapses cleanly to 0 height when empty.
-        // RAV-76 / item 4: stays completely still on same-profile Space switches; slides on
-        // Motion.springPager only when crossing to a Space on another profile (session jar).
-        Item {
-            id: essentialsSlideHost
+        // RAV-76 / item 4: Essentials are global in Ravel (including across Sandboxed Spaces), so
+        // they stay completely still during Space switches.
+        EssentialsGrid {
+            id: essentialsGrid
+            objectName: "essentialsGrid"
             Layout.fillWidth: true
-            Layout.preferredHeight: essentialsGrid.implicitHeight
-            visible: essentialsGrid.count > 0
-            clip: essentialsProfileSlideAnim.running || essentialsProfileSlideTraceAnim.running
-
-            function playProfileSlide(direction, pitchPx) {
-                essentialsProfileSlideAnim.stop()
-                essentialsProfileSlideTraceAnim.stop()
-                if (Motion.reducedMotion || Motion.springPager <= 0 || !essentialsGrid.visible) {
-                    essentialsGrid.x = 0
-                    return
-                }
-                var startX = Math.round(direction * pitchPx)
-                if (Motion.traceAnimators) {
-                    essentialsGrid.x = startX
-                    essentialsProfileSlideTraceAnim.from = startX
-                    essentialsProfileSlideTraceAnim.to = 0
-                    essentialsProfileSlideTraceAnim.duration = Motion.springPager
-                    essentialsProfileSlideTraceAnim.start()
-                } else {
-                    essentialsProfileSlideAnim.from = startX
-                    essentialsProfileSlideAnim.to = 0
-                    essentialsProfileSlideAnim.duration = Motion.springPager
-                    essentialsProfileSlideAnim.start()
-                }
-            }
-
-            XAnimator {
-                id: essentialsProfileSlideAnim
-                target: essentialsGrid
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.criticalCurve
-            }
-
-            NumberAnimation {
-                id: essentialsProfileSlideTraceAnim
-                target: essentialsGrid
-                property: "x"
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.criticalCurve
-            }
-
-            EssentialsGrid {
-                id: essentialsGrid
-                objectName: "essentialsGrid"
-                width: parent.width
-                height: implicitHeight
-                tabManager: sidebar.tabManager
+            tabManager: sidebar.tabManager
             openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
             pointerOverPopover: stackPopover.visible && !stackPopover.dragOutActive && stackPopover.pointerHovered
             draggingSlotIndex: (dragState.active && dragState.sourceKind === "essential") ? dragState.sourceSlotIndex : -1
@@ -1479,7 +1454,6 @@ Item {
             onTileArrived: function(tid) {
                 travelGhost.noteArrival(tid, "tile")
             }
-            }
         }
 
         // Workspace-scoped scrolling list container + Space pager + Archived Tabs slide-up drawer (§2.6–§2.9, §4.4, RAV-76 item 4)
@@ -1494,9 +1468,6 @@ Item {
                 anchors.fill: parent
                 tabManager: sidebar.tabManager
                 activeListItem: sidebarList
-                onOtherProfileSlide: function(direction, pitchPx) {
-                    essentialsSlideHost.playProfileSlide(direction, pitchPx)
-                }
 
                 SidebarList {
                     id: sidebarList
