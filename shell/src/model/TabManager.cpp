@@ -1,4 +1,5 @@
 #include "model/TabManager.h"
+#include "model/TabManagerInternal.h"
 #include "model/UrlDisplayParts.h"
 
 #include "config/FallbackLauncher.h"
@@ -44,6 +45,8 @@
 
 namespace Ravel {
 
+using namespace TabManagerInternal;
+
 namespace {
 
 constexpr qint64 kHourMs = 3600LL * 1000LL;
@@ -70,40 +73,6 @@ QColor parse_optional_color(QString const& hex)
     return (c.isValid() && c.alpha() > 0) ? c : QColor();
 }
 
-QString normalize_start_page_shortcut_url(QString const& raw)
-{
-    QString const trimmed = raw.trimmed();
-    if (trimmed.isEmpty())
-        return {};
-    QString candidate = trimmed;
-    if (!candidate.contains(QStringLiteral("://"))) {
-        if (candidate.contains(QLatin1Char(':')) || candidate.contains(QLatin1Char(' ')) || !candidate.contains(QLatin1Char('.')))
-            return {};
-        candidate = QStringLiteral("https://") + candidate;
-    }
-    if (!TabManager::isWebNavigableUrl(candidate))
-        return {};
-    QUrl const parsed = QUrl::fromUserInput(candidate);
-    if (!parsed.isValid())
-        return {};
-    QString const scheme = parsed.scheme().toLower();
-    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
-        return {};
-    if (parsed.host().trimmed().isEmpty())
-        return {};
-    return parsed.toString(QUrl::RemoveUserInfo);
-}
-
-QString configured_new_tab_page(RavelConfig const* cfg)
-{
-    return cfg ? cfg->newTabPage() : QStringLiteral("start-page");
-}
-
-QString configured_new_tab_url(RavelConfig const* cfg)
-{
-    return cfg ? cfg->newTabUrl() : QString();
-}
-
 QString sanitize_session_url(QString const& rawUrl)
 {
     QString const trimmed = rawUrl.trimmed();
@@ -124,16 +93,6 @@ QString normalized_http_host(QString const& rawUrl)
     if (host.startsWith(QStringLiteral("www.")) && host.size() > 4)
         host = host.mid(4);
     return host;
-}
-
-QString essential_tab_slot_key(int tabId)
-{
-    return QStringLiteral("tab:%1").arg(tabId);
-}
-
-QString essential_stack_slot_key(QString const& stackId)
-{
-    return QStringLiteral("stack:%1").arg(stackId);
 }
 
 }
@@ -4640,33 +4599,6 @@ void TabManager::setTabLifecycleState(int tabId, LifecycleState state)
     if (m_activeTabId == tabId)
         emit activeTabStateChanged();
     emit structureChanged();
-}
-
-namespace {
-
-// Validates a (level, unloadAfter) pair from QML or session.json. An empty level clears it.
-bool normalizeSleepPair(QString const& levelIn, QString const& unloadIn, QString& levelOut, QString& unloadOut)
-{
-    QString const level = levelIn.trimmed().toLower();
-    if (level.isEmpty()) {
-        levelOut.clear();
-        unloadOut.clear();
-        return true;
-    }
-    auto const parsed = SleepPolicy::levelFromString(level);
-    if (!parsed)
-        return false;
-    levelOut = SleepPolicy::levelToString(*parsed);
-    unloadOut.clear();
-    if (*parsed == SleepLevel::Unload && !unloadIn.trimmed().isEmpty()) {
-        qint64 const ms = SleepPolicy::parseDuration(unloadIn.trimmed().toLower());
-        if (ms <= 0)
-            return false;
-        unloadOut = SleepPolicy::formatDuration(ms);
-    }
-    return true;
-}
-
 }
 
 bool TabManager::setTabSleepLevel(int tabId, QString const& level, QString const& unloadAfter)

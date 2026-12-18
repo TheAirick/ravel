@@ -456,6 +456,12 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyTileFolders.cpp
 )
 
+# RAV-77: TabManager partial implementation files (shared by ravel-shell and test targets).
+set(RAVEL_TABMANAGER_SOURCES
+    src/model/TabManager.cpp
+    src/model/TabManagerInternal.h
+)
+
 qt_add_executable(ravel-shell
     src/main.cpp
     ${RAVEL_VERIFY_SOURCES}
@@ -635,7 +641,7 @@ qt_add_qml_module(ravel-shell
         src/model/StartPageVerify.h
         src/model/StartPageVerify.cpp
         src/model/TabManager.h
-        src/model/TabManager.cpp
+        ${RAVEL_TABMANAGER_SOURCES}
         src/model/WorkspacesModel.h
         src/model/WorkspacesModel.cpp
         src/palette/LauncherDiscovery.h
@@ -1176,7 +1182,7 @@ add_executable(ravel-presentation-tests
     src/model/StartPageController.h
     src/model/StartPageController.cpp
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
     src/palette/LauncherDiscovery.h
@@ -1423,7 +1429,7 @@ add_executable(ravel-tabmodel-tests
     src/model/StartPageController.h
     src/model/StartPageController.cpp
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
     src/palette/LauncherDiscovery.h
@@ -1782,7 +1788,7 @@ add_executable(ravel-lifecycle-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/reader/ReaderArticleModel.h
     src/reader/ReaderArticleModel.cpp
     src/reader/ReaderExtractor.h
@@ -1987,7 +1993,7 @@ add_executable(ravel-palette-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
     src/palette/LauncherDiscovery.h
@@ -2303,7 +2309,7 @@ add_executable(ravel-essentials-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/palette/LauncherDiscovery.h
     src/palette/LauncherDiscovery.cpp
     src/reader/ReaderArticleModel.h
@@ -2532,7 +2538,7 @@ add_executable(ravel-boosts-vim-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/palette/LauncherDiscovery.h
     src/palette/LauncherDiscovery.cpp
     src/reader/ReaderArticleModel.h
