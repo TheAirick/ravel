@@ -338,7 +338,7 @@ class BenchSite:
         self.httpd.shutdown()
 
 
-TRACE_RE = re.compile(r"SCROLL_TRACE\s+(\S+)\s+([0-9.]+)\s*(.*)")
+TRACE_RE = re.compile(r"SCROLL_TRACE\s+(\S+)\s+([0-9]+(?:\.[0-9]+)?)\s*(.*)")
 
 
 def parse_kv(rest: str) -> dict[str, str]:
@@ -396,7 +396,11 @@ def summarize_single_run(
             cpu_fallback = True
         m = TRACE_RE.search(line)
         if m:
-            traces.append((m.group(1), float(m.group(2)), parse_kv(m.group(3))))
+            try:
+                ts = float(m.group(2))
+            except ValueError:
+                continue
+            traces.append((m.group(1), ts, parse_kv(m.group(3))))
 
     active_frames = [
         t for (kind, t, _) in traces
