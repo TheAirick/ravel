@@ -566,12 +566,14 @@ collapsed_group_shows = "active-and-loaded"
                 && resets == 0,
             "RAV-30: switching away from playing video tab in collapsed folder triggers Auto-PiP and keeps tab visible under collapsed folder");
 
-        // Mute / stop audio while still in PiP -> tab MUST STILL stay visible because isInPip == true!
+        // Mute / stop audio while still in PiP -> tab MUST STILL stay visible because isInPip == true,
+        // even after collapsing the folder again clears kept tabs (RAV-4 + RAV-36)!
         manager.setTabAudibleForTesting(pActive, false);
+        manager.setGroupExpanded(gAI, false);
         check(model.rowIndexForTab(pActive) >= 0 && model.rowAt(model.rowIndexForTab(pActive))->isInPip,
-            "RAV-30: collapsed folder keeps PiP tab visible even when audio is muted/silent");
+            "RAV-30: collapsed folder keeps PiP tab visible even when audio is muted/silent and kept tabs are cleared");
 
-        // Exit PiP while still inactive and silent -> tab MUST immediately hide under collapsed folder!
+        // Exit PiP while still inactive, silent, and not kept -> tab MUST immediately hide under collapsed folder!
         resets = 0;
         mediaCtrl.exitPip(false);
         check(!manager.tabById(pActive)->isInPip
@@ -8799,6 +8801,495 @@ void test_rav67_start_page_and_next_tab_rule()
     }
 }
 
+void test_rav4_collapsed_folder_keep_visible()
+{
+    auto findGroupJson = [](QJsonObject const& root, QString const& gid) -> QJsonObject {
+        QJsonArray const arr = root.value(QStringLiteral("groups")).toArray();
+        for (auto const& v : arr) {
+            QJsonObject const obj = v.toObject();
+            if (obj.value(QStringLiteral("id")).toString() == gid)
+                return obj;
+        }
+        return {};
+    };
+    auto jsonKeptIds = [&](QJsonObject const& root, QString const& gid) -> QVector<int> {
+        QVector<int> ids;
+        QJsonArray const arr = findGroupJson(root, gid).value(QStringLiteral("collapsedKeptTabIds")).toArray();
+        for (auto const& v : arr)
+            ids.append(v.toInt(-1));
+        return ids;
+    };
+
+    // 1. Collapse -> switch away -> still visible; 2. Collapse again -> hidden;
+    // 3. Second tab activated inside collapsed folder -> accumulates; 4. Close / move out / move active in.
+    {
+        Ravel::RavelConfig cfg(false);
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+
+        Ravel::TabManager manager;
+        manager.setConfigForTesting(&cfg);
+        Ravel::SidebarListModel model;
+        model.setConfig(&cfg);
+        model.setTabManager(&manager);
+
+        int resets = 0;
+        int inserts = 0;
+        int removes = 0;
+        QObject::connect(&model, &QAbstractItemModel::modelReset, &model, [&]() { ++resets; });
+        QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model, [&](QModelIndex const&, int, int) { ++inserts; });
+        QObject::connect(&model, &QAbstractItemModel::rowsRemoved, &model, [&](QModelIndex const&, int, int) { ++removes; });
+
+        QString const fWork = manager.createGroup(QStringLiteral("Work"), /*isPinned=*/true);
+        int const t1 = manager.createTabInGroup(fWork, QStringLiteral("https://one.example/"), true);
+        int const t2 = manager.createTabInGroup(fWork, QStringLiteral("https://two.example/"), false);
+        int const t3 = manager.createTabInGroup(fWork, QStringLiteral("https://three.example/"), false);
+        int const out = manager.createTab(QStringLiteral("https://outside.example/"), false);
+        manager.activateTab(t1);
+
+        // Collapse while t1 is active -> t1 visible as peek, t2/t3 hidden.
+        resets = 0;
+        inserts = 0;
+        removes = 0;
+        check(manager.toggleGroupExpanded(fWork) && !manager.groupById(fWork)->isExpanded,
+            "RAV-4: toggleGroupExpanded collapses Work folder");
+        check(resets == 0
+                && model.rowIndexForTab(t1) >= 0
+                && model.rowAt(model.rowIndexForTab(t1))->isPeek
+                && model.rowIndexForTab(t2) == -1
+                && model.rowIndexForTab(t3) == -1,
+            "RAV-4: collapsing folder with active t1 keeps t1 visible as peek");
+
+        // Switch away to outside tab -> t1 MUST stay visible!
+        resets = 0;
+        removes = 0;
+        manager.activateTab(out);
+        check(manager.activeTabId() == out
+                && resets == 0
+                && removes == 0
+                && model.rowIndexForTab(t1) >= 0
+                && model.rowAt(model.rowIndexForTab(t1))->isPeek
+                && !model.rowAt(model.rowIndexForTab(t1))->isActive
+                && model.rowIndexForTab(t2) == -1
+                && model.rowIndexForTab(t3) == -1,
+            "RAV-4: switching away to outside tab keeps previously active t1 visible under collapsed folder");
+
+        // Expand -> collapse while outside tab is active -> t1 hidden cleanly.
+        check(manager.toggleGroupExpanded(fWork) && manager.groupById(fWork)->isExpanded,
+            "RAV-4: expanding Work folder restores normal visibility");
+        check(model.rowIndexForTab(t1) >= 0 && !model.rowAt(model.rowIndexForTab(t1))->isPeek
+                && model.rowIndexForTab(t2) >= 0 && model.rowIndexForTab(t3) >= 0
+                && !findGroupJson(manager.serializeSessionToJson(), fWork).contains(QStringLiteral("collapsedKeptTabIds")),
+            "RAV-4: expanded folder clears kept tabs and shows all children normally");
+        manager.toggleGroupExpanded(fWork);
+        check(!manager.groupById(fWork)->isExpanded
+                && model.rowIndexForTab(t1) == -1
+                && model.rowIndexForTab(t2) == -1
+                && model.rowIndexForTab(t3) == -1,
+            "RAV-4: expand then collapse while out is active hides all folder tabs");
+
+        // Collapse action on an already-collapsed folder clears kept tabs.
+        manager.setGroupExpanded(fWork, true);
+        manager.activateTab(t1);
+        manager.setGroupExpanded(fWork, false);
+        manager.activateTab(out);
+        check(model.rowIndexForTab(t1) >= 0, "RAV-4: precondition t1 kept under collapsed folder");
+        resets = 0;
+        removes = 0;
+        check(manager.setGroupExpanded(fWork, false)
+                && !manager.groupById(fWork)->isExpanded
+                && resets == 0
+                && removes == 1
+                && model.rowIndexForTab(t1) == -1,
+            "RAV-4: setGroupExpanded(false) on already-collapsed folder clears kept tabs incrementally");
+
+        // Expand -> activate t2 -> collapse -> only t2 is kept.
+        manager.setGroupExpanded(fWork, true);
+        manager.activateTab(t2);
+        manager.setGroupExpanded(fWork, false);
+        check(model.rowIndexForTab(t2) >= 0 && model.rowIndexForTab(t1) == -1,
+            "RAV-4: expand -> activate t2 -> collapse keeps only t2");
+
+        // Accumulate multiple tabs while collapsed (activate existing + foreground create), background stays hidden.
+        manager.setGroupExpanded(fWork, true);
+        manager.activateTab(t1);
+        manager.setGroupExpanded(fWork, false);
+        manager.activateTab(out);
+        resets = 0;
+        inserts = 0;
+        manager.activateTab(t2);
+        check(resets == 0
+                && inserts == 1
+                && model.rowIndexForTab(t1) >= 0
+                && model.rowIndexForTab(t2) >= 0
+                && model.rowIndexForTab(t3) == -1,
+            "RAV-4: activating second tab inside collapsed folder adds it incrementally while keeping first");
+        manager.activateTab(out);
+        check(model.rowIndexForTab(t1) >= 0
+                && model.rowIndexForTab(t2) >= 0
+                && model.rowIndexForTab(t3) == -1,
+            "RAV-4: switching back to outside tab keeps both t1 and t2 visible");
+
+        int const tBg = manager.createTabInGroup(fWork, QStringLiteral("https://bg.example/"), false);
+        check(model.rowIndexForTab(tBg) == -1,
+            "RAV-4: background tab created in collapsed folder stays hidden");
+        int const tFg = manager.createTabInGroup(fWork, QStringLiteral("https://fg.example/"), true);
+        check(model.rowIndexForTab(tFg) >= 0 && model.rowIndexForTab(t1) >= 0 && model.rowIndexForTab(t2) >= 0,
+            "RAV-4: foreground tab opened in collapsed folder accumulates into kept set");
+        manager.activateTab(out);
+        check(model.rowIndexForTab(t1) >= 0
+                && model.rowIndexForTab(t2) >= 0
+                && model.rowIndexForTab(tFg) >= 0
+                && model.rowIndexForTab(t3) == -1
+                && model.rowIndexForTab(tBg) == -1,
+            "RAV-4: switching away preserves all three kept tabs (t1, t2, tFg)");
+
+        // Re-collapse while t2 is active drops t1 and tFg, keeps only t2.
+        manager.activateTab(t2);
+        manager.setGroupExpanded(fWork, false);
+        check(model.rowIndexForTab(t2) >= 0
+                && model.rowIndexForTab(t1) == -1
+                && model.rowIndexForTab(tFg) == -1
+                && jsonKeptIds(manager.serializeSessionToJson(), fWork) == QVector<int>({ t2 }),
+            "RAV-4: re-collapsing while t2 is active replaces kept set with only t2");
+        manager.activateTab(out);
+        check(model.rowIndexForTab(t2) >= 0 && model.rowIndexForTab(t1) == -1 && model.rowIndexForTab(tFg) == -1,
+            "RAV-4: after re-collapse + switch away only t2 stays visible");
+
+        manager.closeTab(tBg);
+        manager.closeTab(tFg);
+
+        // Close / move out / move active tab into collapsed folder.
+        manager.setGroupExpanded(fWork, true);
+        manager.activateTab(t1);
+        manager.setGroupExpanded(fWork, false);
+        manager.activateTab(t2);
+        manager.activateTab(out);
+        check(model.rowIndexForTab(t1) >= 0 && model.rowIndexForTab(t2) >= 0,
+            "RAV-4: both t1 and t2 kept before close/move pruning");
+
+        manager.closeTab(t1);
+        check(manager.tabById(t1) == nullptr
+                && model.rowIndexForTab(t2) >= 0
+                && jsonKeptIds(manager.serializeSessionToJson(), fWork) == QVector<int>({ t2 }),
+            "RAV-4: closing a kept tab prunes it from kept set while preserving remaining kept tabs");
+
+        manager.setTabGroup(t2, QString());
+        check(jsonKeptIds(manager.serializeSessionToJson(), fWork).isEmpty(),
+            "RAV-4: moving a kept tab out of collapsed folder prunes it from kept set");
+        manager.setTabGroup(t2, fWork);
+        check(model.rowIndexForTab(t2) == -1,
+            "RAV-4: moving pruned tab back into collapsed folder while inactive keeps it hidden");
+
+        // Moving the active outside tab into the collapsed folder keeps it visible after switching away.
+        manager.setTabGroup(out, fWork);
+        int const out2 = manager.createTab(QStringLiteral("https://out2.example/"), true);
+        check(model.rowIndexForTab(out) >= 0
+                && model.rowAt(model.rowIndexForTab(out))->isPeek
+                && manager.activeTabId() == out2,
+            "RAV-4: moving an active tab into a collapsed folder keeps it visible after switching away");
+        manager.setGroupExpanded(fWork, false);
+        check(model.rowIndexForTab(out) == -1,
+            "RAV-4: collapsing again hides moved-in kept tab");
+    }
+
+    // 5. Settings modes ("none", "active-and-loaded") & RAV-36 playing/PiP; 6. Nested, Tile Grid, Split View.
+    {
+        Ravel::RavelConfig cfg(false);
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));
+
+        Ravel::TabManager manager;
+        manager.setConfigForTesting(&cfg);
+        Ravel::SidebarListModel model;
+        model.setConfig(&cfg);
+        model.setTabManager(&manager);
+
+        QString const fModes = manager.createGroup(QStringLiteral("Modes"), /*isPinned=*/true);
+        int const m1 = manager.createTabInGroup(fModes, QStringLiteral("https://m1.example/"), true);
+        int const m2 = manager.createTabInGroup(fModes, QStringLiteral("https://m2.example/"), false);
+        int const out = manager.createTab(QStringLiteral("https://out.example/"), false);
+
+        // "none" ("Hide All") mode keeps nothing visible.
+        manager.activateTab(m1);
+        manager.setGroupExpanded(fModes, false);
+        check(model.rowIndexForTab(m1) == -1 && model.rowIndexForTab(m2) == -1,
+            "RAV-4: collapsed_group_shows='none' hides active tab");
+        manager.activateTab(out);
+        manager.activateTab(m2);
+        manager.activateTab(out);
+        check(model.rowIndexForTab(m1) == -1 && model.rowIndexForTab(m2) == -1,
+            "RAV-4: collapsed_group_shows='none' hides kept tabs even after switching away or activating inside");
+
+        // "active-and-loaded" mode adds kept-visible rule (even if kept tab is later unloaded!).
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active-and-loaded\"\n"));
+        manager.setGroupExpanded(fModes, true);
+        manager.activateTab(m1);
+        manager.setGroupExpanded(fModes, false);
+        manager.activateTab(out);
+        manager.setTabLoaded(m1, false);
+        manager.setTabLoaded(m2, false);
+        check(model.rowIndexForTab(m1) >= 0
+                && !model.rowAt(model.rowIndexForTab(m1))->isLoaded
+                && model.rowIndexForTab(m2) == -1,
+            "RAV-4: active-and-loaded keeps m1 visible even when unloaded while hiding non-kept unloaded m2");
+        manager.setTabLoaded(m1, true);
+        manager.setTabLoaded(m2, true);
+
+        // Playing audio / PiP (RAV-36) under "active" mode still shows alongside kept tab and hides when stopped.
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+        manager.setGroupExpanded(fModes, true);
+        manager.activateTab(m1);
+        manager.setGroupExpanded(fModes, false);
+        manager.activateTab(out);
+        manager.setTabAudibleForTesting(m2, true);
+        check(model.rowIndexForTab(m1) >= 0 && model.rowIndexForTab(m2) >= 0,
+            "RAV-4 + RAV-36: audible non-kept tab shows alongside kept tab under collapsed folder");
+        manager.setTabAudibleForTesting(m2, false);
+        check(model.rowIndexForTab(m1) >= 0 && model.rowIndexForTab(m2) == -1,
+            "RAV-4 + RAV-36: stopping audio hides non-kept tab while kept tab stays visible");
+
+        // Nested subfolder inside collapsed parent folder.
+        QString const parentGrp = manager.createGroup(QStringLiteral("Parent"), /*isPinned=*/true);
+        QString const subGrp = manager.createGroup(QStringLiteral("Sub"), /*isPinned=*/true, QColor(), parentGrp);
+        int const subTab = manager.createTabInGroup(subGrp, QStringLiteral("https://nested.example/"), true);
+        manager.setGroupExpanded(parentGrp, false);
+        manager.activateTab(out);
+        check(model.rowIndexForTab(subTab) >= 0 && model.rowAt(model.rowIndexForTab(subTab))->isPeek,
+            "RAV-4: active tab in nested subfolder stays visible when parent collapses and user switches away");
+        manager.setGroupExpanded(parentGrp, true);
+        manager.setGroupExpanded(parentGrp, false);
+        check(model.rowIndexForTab(subTab) == -1,
+            "RAV-4: expand -> collapse parent hides nested kept tab");
+
+        // Tile Grid folder (viewMode = "grid") in both main and folder-scoped SidebarListModel.
+        QString const gGrid = manager.createGroup(QStringLiteral("GridPack"), /*isPinned=*/true);
+        manager.setGroupViewMode(gGrid, QStringLiteral("grid"));
+        int const g1 = manager.createTabInGroup(gGrid, QStringLiteral("https://g1.example/"), true);
+        int const g2 = manager.createTabInGroup(gGrid, QStringLiteral("https://g2.example/"), false);
+        Ravel::SidebarListModel scoped;
+        scoped.setConfig(&cfg);
+        scoped.setTabManager(&manager);
+        scoped.setScopeGroupId(gGrid);
+        scoped.setScopePeekOnly(true);
+
+        manager.activateTab(g1);
+        manager.setGroupExpanded(gGrid, false);
+        manager.activateTab(out);
+        int gridRowIdx = model.rowIndexForGroup(gGrid) + 1;
+        check(gridRowIdx < model.rowCount()
+                && model.rowAt(gridRowIdx)->kind == QStringLiteral("tileGrid")
+                && model.rowAt(gridRowIdx)->isPeek
+                && model.rowAt(gridRowIdx)->tileCount == 1
+                && model.rowIndexForTab(g1) == gridRowIdx
+                && model.rowIndexForTab(g2) == -1
+                && scoped.rowCount() == 1
+                && scoped.rowAt(0)->tabId == g1,
+            "RAV-4: collapsed grid folder keeps active g1 tile visible after switching away (main + scoped)");
+
+        manager.activateTab(g2);
+        manager.activateTab(out);
+        gridRowIdx = model.rowIndexForGroup(gGrid) + 1;
+        check(gridRowIdx < model.rowCount()
+                && model.rowAt(gridRowIdx)->tileCount == 2
+                && model.rowIndexForTab(g1) == gridRowIdx
+                && model.rowIndexForTab(g2) == gridRowIdx
+                && scoped.rowCount() == 2,
+            "RAV-4: activating second tile inside collapsed grid accumulates both tiles in main + scoped models");
+
+        manager.setGroupExpanded(gGrid, false);
+        check(model.rowIndexForTab(g1) == -1
+                && model.rowIndexForTab(g2) == -1
+                && scoped.rowCount() == 0,
+            "RAV-4: collapsing grid folder again hides kept tiles");
+
+        // Split View inside collapsed folder keeps split row visible; closing active split pane keeps surviving pane.
+        QString const fSplit = manager.createGroup(QStringLiteral("SplitFolder"), /*isPinned=*/false);
+        int const sp1 = manager.createTabInGroup(fSplit, QStringLiteral("https://sp1.example/"), false);
+        int const sp2 = manager.createTabInGroup(fSplit, QStringLiteral("https://sp2.example/"), true);
+        QString const sgId = manager.splitTabs(sp1, sp2);
+        check(!sgId.isEmpty(), "RAV-4: split created inside folder");
+        manager.activateTab(sp2);
+        manager.setGroupExpanded(fSplit, false);
+        manager.activateTab(out);
+        check(model.rowIndexForTab(sp1) >= 0 && model.rowIndexForTab(sp2) >= 0,
+            "RAV-4: collapsed folder keeps split row visible after switching away");
+        manager.closeTab(sp2);
+        check(manager.tabById(sp2) == nullptr && model.rowIndexForTab(sp1) >= 0,
+            "RAV-4: closing one pane of kept split keeps surviving pane visible until next collapse");
+        manager.setGroupExpanded(fSplit, false);
+        check(model.rowIndexForTab(sp1) == -1,
+            "RAV-4: collapsing folder again hides surviving split pane");
+    }
+
+    // 7. Restart persistence (session.json round-trip, legacy session upgrade, stale/corrupt cleanup).
+    {
+        QTemporaryDir tmpDir;
+        check(tmpDir.isValid(), "RAV-4: temp dir created for session persistence test");
+        QString const sessionPath = tmpDir.filePath(QStringLiteral("session.json"));
+
+        QString fKept;
+        QString fExpanded;
+        QString fEmpty;
+        int k1 = -1;
+        int k2 = -1;
+        int k3 = -1;
+        int e1 = -1;
+        int u1 = -1;
+        int essId = -1;
+        int out = -1;
+        QJsonObject savedRoot;
+
+        {
+            Ravel::RavelConfig srcCfg(false);
+            srcCfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+            Ravel::TabManager src;
+            src.setConfigForTesting(&srcCfg);
+            src.setSessionPathForTesting(sessionPath);
+
+            fKept = src.createGroup(QStringLiteral("Kept"), /*isPinned=*/true);
+            k1 = src.createTabInGroup(fKept, QStringLiteral("https://k1.example/"), true);
+            k2 = src.createTabInGroup(fKept, QStringLiteral("https://k2.example/"), false);
+            k3 = src.createTabInGroup(fKept, QStringLiteral("https://k3.example/"), false);
+
+            fExpanded = src.createGroup(QStringLiteral("Expanded"), /*isPinned=*/true);
+            e1 = src.createTabInGroup(fExpanded, QStringLiteral("https://e1.example/"), false);
+
+            fEmpty = src.createGroup(QStringLiteral("EmptyKept"), /*isPinned=*/true);
+            u1 = src.createTabInGroup(fEmpty, QStringLiteral("https://u1.example/"), false);
+
+            essId = src.createTab(QStringLiteral("https://ess.example/"), false);
+            src.setTabEssential(essId, true);
+            out = src.createTab(QStringLiteral("https://out.example/"), false);
+
+            src.activateTab(k1);
+            src.setGroupExpanded(fKept, false);
+            src.activateTab(out);
+            src.setGroupExpanded(fEmpty, false);
+            src.activateTab(k2);
+            src.activateTab(out);
+
+            check(src.saveSessionNow(), "RAV-4: saveSessionNow writes session with kept tabs");
+            QFile f(sessionPath);
+            check(f.open(QIODevice::ReadOnly), "RAV-4: saved session.json is readable");
+            savedRoot = QJsonDocument::fromJson(f.readAll()).object();
+            check(jsonKeptIds(savedRoot, fKept) == QVector<int>({ k1, k2 })
+                    && !findGroupJson(savedRoot, fExpanded).contains(QStringLiteral("collapsedKeptTabIds"))
+                    && !findGroupJson(savedRoot, fEmpty).contains(QStringLiteral("collapsedKeptTabIds")),
+                "RAV-4: session.json stores collapsedKeptTabIds only for collapsed folders with kept tabs");
+        }
+
+        // Restore with deferAllTabs=true under "active" mode: deferred kept tabs remain visible!
+        {
+            Ravel::RavelConfig dstCfg(false);
+            dstCfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+            Ravel::TabManager dst;
+            dst.setConfigForTesting(&dstCfg);
+            dst.setSessionPathForTesting(sessionPath);
+            Ravel::SidebarListModel dstModel;
+            dstModel.setConfig(&dstCfg);
+            dstModel.setTabManager(&dst);
+
+            check(dst.loadSession(/*deferAllTabs=*/true), "RAV-4: loadSession(deferAllTabs=true) succeeds");
+            check(!dst.groupById(fKept)->isExpanded
+                    && dst.activeTabId() == out
+                    && !dst.tabById(k1)->isLoaded
+                    && !dst.tabById(k2)->isLoaded
+                    && dstModel.rowIndexForTab(k1) >= 0
+                    && dstModel.rowAt(dstModel.rowIndexForTab(k1))->isPeek
+                    && dstModel.rowIndexForTab(k2) >= 0
+                    && dstModel.rowAt(dstModel.rowIndexForTab(k2))->isPeek
+                    && dstModel.rowIndexForTab(k3) == -1
+                    && dstModel.rowIndexForTab(u1) == -1,
+                "RAV-4: restored collapsed folder keeps deferred k1 & k2 visible under 'active' mode");
+            dst.setGroupExpanded(fKept, false);
+            check(dstModel.rowIndexForTab(k1) == -1 && dstModel.rowIndexForTab(k2) == -1,
+                "RAV-4: collapsing restored folder again hides kept tabs");
+        }
+
+        // Restore under "active-and-loaded" mode with deferred tabs -> kept k1 & k2 still shown, k3 hidden.
+        {
+            Ravel::RavelConfig dstCfg(false);
+            dstCfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active-and-loaded\"\n"));
+            Ravel::TabManager dst;
+            dst.setConfigForTesting(&dstCfg);
+            dst.setSessionPathForTesting(sessionPath);
+            Ravel::SidebarListModel dstModel;
+            dstModel.setConfig(&dstCfg);
+            dstModel.setTabManager(&dst);
+
+            check(dst.loadSession(/*deferAllTabs=*/true)
+                    && dstModel.rowIndexForTab(k1) >= 0
+                    && dstModel.rowIndexForTab(k2) >= 0
+                    && dstModel.rowIndexForTab(k3) == -1,
+                "RAV-4: restored collapsed folder keeps deferred kept tabs under 'active-and-loaded' mode");
+        }
+
+        // Legacy session upgrade: missing collapsedKeptTabIds when active tab is inside collapsed folder.
+        {
+            QJsonObject legacyRoot = savedRoot;
+            legacyRoot.insert(QStringLiteral("activeTabId"), k3);
+            QJsonArray wsArr = legacyRoot.value(QStringLiteral("workspaces")).toArray();
+            for (int i = 0; i < wsArr.size(); ++i) {
+                QJsonObject wsObj = wsArr.at(i).toObject();
+                wsObj.insert(QStringLiteral("lastActiveTabId"), k3);
+                wsArr[i] = wsObj;
+            }
+            legacyRoot.insert(QStringLiteral("workspaces"), wsArr);
+            QJsonArray grpArr = legacyRoot.value(QStringLiteral("groups")).toArray();
+            for (int i = 0; i < grpArr.size(); ++i) {
+                QJsonObject gObj = grpArr.at(i).toObject();
+                gObj.remove(QStringLiteral("collapsedKeptTabIds"));
+                grpArr[i] = gObj;
+            }
+            legacyRoot.insert(QStringLiteral("groups"), grpArr);
+
+            Ravel::RavelConfig cfg(false);
+            cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+            Ravel::TabManager dst;
+            dst.setConfigForTesting(&cfg);
+            Ravel::SidebarListModel dstModel;
+            dstModel.setConfig(&cfg);
+            dstModel.setTabManager(&dst);
+
+            check(dst.restoreSessionFromJson(legacyRoot, false)
+                    && dst.activeTabId() == k3,
+                "RAV-4: legacy session restore activates k3 inside collapsed folder");
+            dst.activateTab(out);
+            check(dstModel.rowIndexForTab(k3) >= 0 && dstModel.rowIndexForTab(k1) == -1,
+                "RAV-4: legacy session without collapsedKeptTabIds still keeps restored active k3 visible on switch away");
+        }
+
+        // Stale / corrupt collapsedKeptTabIds cleanup on restore.
+        {
+            QJsonObject dirtyRoot = savedRoot;
+            QJsonArray grpArr = dirtyRoot.value(QStringLiteral("groups")).toArray();
+            for (int i = 0; i < grpArr.size(); ++i) {
+                QJsonObject gObj = grpArr.at(i).toObject();
+                if (gObj.value(QStringLiteral("id")).toString() == fKept)
+                    gObj.insert(QStringLiteral("collapsedKeptTabIds"), QJsonArray({ 999999, essId, e1, k1, k1 }));
+                else if (gObj.value(QStringLiteral("id")).toString() == fExpanded)
+                    gObj.insert(QStringLiteral("collapsedKeptTabIds"), QJsonArray({ e1 }));
+                grpArr[i] = gObj;
+            }
+            dirtyRoot.insert(QStringLiteral("groups"), grpArr);
+
+            Ravel::RavelConfig cfg(false);
+            cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+            Ravel::TabManager dst;
+            dst.setConfigForTesting(&cfg);
+            Ravel::SidebarListModel dstModel;
+            dstModel.setConfig(&cfg);
+            dstModel.setTabManager(&dst);
+
+            check(dst.restoreSessionFromJson(dirtyRoot, false),
+                "RAV-4: restoreSessionFromJson succeeds with stale/corrupt collapsedKeptTabIds");
+            QJsonObject const cleaned = dst.serializeSessionToJson();
+            check(jsonKeptIds(cleaned, fKept) == QVector<int>({ k1 })
+                    && !findGroupJson(cleaned, fExpanded).contains(QStringLiteral("collapsedKeptTabIds")),
+                "RAV-4: stale/invalid/cross-folder/duplicate/expanded collapsedKeptTabIds are pruned on restore");
+        }
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -8856,6 +9347,7 @@ int main(int argc, char* argv[])
     test_rav56_open_file_limit_and_session_save_without_fds();
     test_rav71_content_blocker_bridge_manifest_and_counts();
     test_rav67_start_page_and_next_tab_rule();
+    test_rav4_collapsed_folder_keep_visible();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

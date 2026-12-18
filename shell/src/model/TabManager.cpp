@@ -172,6 +172,7 @@ TabManager::TabManager(QObject* parent)
     connect(&m_startPageHandoffTimer, &QTimer::timeout, this, &TabManager::finishStartPageHandoff);
     m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
+    connect(this, &TabManager::structureChanged, this, &TabManager::syncCollapsedKeptTabs);
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabStateChanged, this, &TabManager::scheduleSessionSave);
@@ -1271,6 +1272,7 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     if (shouldActivate) {
         m_startPageHandoffTimer.stop();
         m_activeTabId = entry.id;
+        recordActiveTabInCollapsedAncestors(entry.id);
         if (!entry.isEssential && !entry.isDraftTab) {
             if (auto* ws = mutableWorkspaceById(entry.workspaceId))
                 ws->lastActiveTabId = entry.id;
@@ -1697,11 +1699,14 @@ bool TabManager::activateTab(int tabId)
         }
         if (m_tabs[updatedTargetRow].webView && m_tabs[updatedTargetRow].webView->deferredLoad())
             m_tabs[updatedTargetRow].webView->setDeferredLoad(false);
-        if (wasDeferred || stateChanged) {
-            emitRowDataChanged(updatedTargetRow, { IsLoadedRole, LifecycleStateRole });
-            if (stateChanged)
-                emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
-            emit activeTabStateChanged();
+        bool const keptChanged = recordActiveTabInCollapsedAncestors(tabId);
+        if (wasDeferred || stateChanged || keptChanged) {
+            if (wasDeferred || stateChanged) {
+                emitRowDataChanged(updatedTargetRow, { IsLoadedRole, LifecycleStateRole });
+                if (stateChanged)
+                    emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
+                emit activeTabStateChanged();
+            }
             emit structureChanged();
         }
         if (!m_tabs[updatedTargetRow].splitGroupId.isEmpty())
@@ -1748,6 +1753,7 @@ bool TabManager::activateTab(int tabId)
     if (wasDeferred && m_tabs[resolvedTargetRow].initialUrl.isEmpty() && !m_tabs[resolvedTargetRow].url.isEmpty())
         m_tabs[resolvedTargetRow].initialUrl = m_tabs[resolvedTargetRow].url;
     m_activeTabId = tabId;
+    recordActiveTabInCollapsedAncestors(tabId);
 
     if (!m_tabs[resolvedTargetRow].stackId.isEmpty()) {
         if (auto* st = mutableStackById(m_tabs[resolvedTargetRow].stackId))
@@ -1968,6 +1974,118 @@ bool TabManager::isTabInCollapsedFolder(int tabId) const
 {
     auto const* tab = tabById(tabId);
     return tab && isTabInCollapsedFolder(*tab);
+}
+
+bool TabManager::isTabInGroupSubtree(TabEntry const& tab, QString const& groupId) const
+{
+    if (tab.isEssential || tab.groupId.isEmpty() || groupId.isEmpty())
+        return false;
+    QSet<QString> visited;
+    QString gid = tab.groupId;
+    while (!gid.isEmpty() && !visited.contains(gid)) {
+        if (gid == groupId)
+            return true;
+        visited.insert(gid);
+        auto const* grp = groupById(gid);
+        if (!grp)
+            break;
+        gid = grp->parentGroupId;
+    }
+    return false;
+}
+
+QVector<int> TabManager::activeTabIdsInGroupSubtree(QString const& groupId) const
+{
+    QVector<int> out;
+    if (m_activeTabId < 0)
+        return out;
+    auto const* active = tabById(m_activeTabId);
+    if (!active || !isTabInGroupSubtree(*active, groupId))
+        return out;
+    out.append(active->id);
+    if (!active->splitGroupId.isEmpty()) {
+        if (auto const* sg = splitGroupById(active->splitGroupId)) {
+            for (int paneId : sg->paneTabIds) {
+                if (paneId == active->id || out.contains(paneId))
+                    continue;
+                if (auto const* pane = tabById(paneId); pane && isTabInGroupSubtree(*pane, groupId))
+                    out.append(paneId);
+            }
+        }
+    }
+    return out;
+}
+
+bool TabManager::recordActiveTabInCollapsedAncestors(int tabId)
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || tab->isEssential || tab->groupId.isEmpty())
+        return false;
+
+    QVector<int> idsToKeep;
+    idsToKeep.append(tab->id);
+    if (!tab->splitGroupId.isEmpty()) {
+        if (auto const* sg = splitGroupById(tab->splitGroupId)) {
+            for (int paneId : sg->paneTabIds) {
+                if (paneId != tab->id && !idsToKeep.contains(paneId))
+                    idsToKeep.append(paneId);
+            }
+        }
+    }
+
+    bool changed = false;
+    QSet<QString> visited;
+    QString gid = tab->groupId;
+    while (!gid.isEmpty() && !visited.contains(gid)) {
+        visited.insert(gid);
+        auto* grp = mutableGroupById(gid);
+        if (!grp)
+            break;
+        if (!grp->isExpanded) {
+            for (int keepId : idsToKeep) {
+                auto const* kt = tabById(keepId);
+                if (!kt || kt->isEssential || kt->workspaceId != grp->workspaceId || !isTabInGroupSubtree(*kt, grp->id))
+                    continue;
+                if (!grp->collapsedKeptTabIds.contains(keepId)) {
+                    grp->collapsedKeptTabIds.append(keepId);
+                    changed = true;
+                }
+            }
+        }
+        gid = grp->parentGroupId;
+    }
+    return changed;
+}
+
+void TabManager::pruneCollapsedKeptTabs()
+{
+    for (auto& grp : m_groups) {
+        if (grp.isExpanded) {
+            grp.collapsedKeptTabIds.clear();
+            continue;
+        }
+        if (grp.collapsedKeptTabIds.isEmpty())
+            continue;
+        QVector<int> cleaned;
+        cleaned.reserve(grp.collapsedKeptTabIds.size());
+        for (int id : grp.collapsedKeptTabIds) {
+            if (cleaned.contains(id))
+                continue;
+            auto const* tab = tabById(id);
+            if (!tab || tab->isEssential || tab->workspaceId != grp.workspaceId || !isTabInGroupSubtree(*tab, grp.id))
+                continue;
+            cleaned.append(id);
+        }
+        if (cleaned != grp.collapsedKeptTabIds)
+            grp.collapsedKeptTabIds = std::move(cleaned);
+    }
+}
+
+void TabManager::syncCollapsedKeptTabs()
+{
+    pruneCollapsedKeptTabs();
+    if (m_activeTabId >= 0)
+        recordActiveTabInCollapsedAncestors(m_activeTabId);
 }
 
 void TabManager::registerWindowActiveTab(QString const& windowKey, int tabId)
@@ -2288,6 +2406,7 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     beginRemoveRows(QModelIndex(), removeRow, removeRow);
     m_tabs.remove(removeRow);
     endRemoveRows();
+    pruneCollapsedKeptTabs();
 
     if (closedRecord.has_value()) {
         m_closedTabs.append(std::move(*closedRecord));
@@ -7494,12 +7613,10 @@ bool TabManager::setGroupColor(QString const& groupId, QColor const& color)
 
 bool TabManager::toggleGroupExpanded(QString const& groupId)
 {
-    auto* grp = mutableGroupById(groupId);
+    auto const* grp = groupById(groupId);
     if (!grp)
         return false;
-    grp->isExpanded = !grp->isExpanded;
-    emit structureChanged();
-    return true;
+    return setGroupExpanded(groupId, !grp->isExpanded);
 }
 
 bool TabManager::setGroupExpanded(QString const& groupId, bool expanded)
@@ -7507,9 +7624,20 @@ bool TabManager::setGroupExpanded(QString const& groupId, bool expanded)
     auto* grp = mutableGroupById(groupId);
     if (!grp)
         return false;
-    if (grp->isExpanded == expanded)
+    if (expanded) {
+        if (grp->isExpanded && grp->collapsedKeptTabIds.isEmpty())
+            return true;
+        grp->isExpanded = true;
+        grp->collapsedKeptTabIds.clear();
+        emit structureChanged();
         return true;
-    grp->isExpanded = expanded;
+    }
+
+    QVector<int> nextKept = activeTabIdsInGroupSubtree(groupId);
+    if (!grp->isExpanded && grp->collapsedKeptTabIds == nextKept)
+        return true;
+    grp->isExpanded = false;
+    grp->collapsedKeptTabIds = std::move(nextKept);
     emit structureChanged();
     return true;
 }
@@ -9660,6 +9788,15 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
             (grp.color.isValid() && grp.color.alpha() > 0) ? grp.color.name(QColor::HexRgb) : QString());
         obj.insert(QStringLiteral("isPinned"), grp.isPinned);
         obj.insert(QStringLiteral("isExpanded"), grp.isExpanded);
+        if (!grp.isExpanded && !grp.collapsedKeptTabIds.isEmpty()) {
+            QJsonArray keptArr;
+            for (int keptId : grp.collapsedKeptTabIds) {
+                if (!snap.agentOpenedTabIds.contains(keptId))
+                    keptArr.append(keptId);
+            }
+            if (!keptArr.isEmpty())
+                obj.insert(QStringLiteral("collapsedKeptTabIds"), keptArr);
+        }
         obj.insert(QStringLiteral("parentGroupId"), grp.parentGroupId);
         obj.insert(QStringLiteral("workspaceId"), grp.workspaceId);
         obj.insert(QStringLiteral("viewMode"), grp.viewMode);
@@ -9877,6 +10014,17 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         grp.color = parse_optional_color(obj.value(QStringLiteral("color")).toString());
         grp.isPinned = obj.value(QStringLiteral("isPinned")).toBool(false);
         grp.isExpanded = obj.value(QStringLiteral("isExpanded")).toBool(true);
+        if (!grp.isExpanded) {
+            QJsonArray const keptArr = obj.value(QStringLiteral("collapsedKeptTabIds")).toArray();
+            for (auto const& kv : keptArr) {
+                if (!kv.isDouble())
+                    continue;
+                double const raw = kv.toDouble(-1.0);
+                int const keptId = kv.toInt(0);
+                if (keptId > 0 && std::floor(raw) == raw && !grp.collapsedKeptTabIds.contains(keptId))
+                    grp.collapsedKeptTabIds.append(keptId);
+            }
+        }
         grp.parentGroupId = obj.value(QStringLiteral("parentGroupId")).toString().trimmed();
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         grp.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
@@ -10256,6 +10404,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_nextArchiveId = std::max(1, maxArchiveNum + 1);
     endResetModel();
 
+    syncCollapsedKeptTabs();
     migrateLegacySpaceAutomationKeys();
     syncAutomationSpaceState(/*createdOnEnableTransition=*/false);
 

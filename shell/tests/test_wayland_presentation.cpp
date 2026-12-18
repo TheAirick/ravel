@@ -5660,6 +5660,239 @@ void test_hover_overlay_and_qml_policy()
                                             closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
                                         }
 
+                                        // 3a3. RAV-4: a tab left visible under a collapsed folder stays visible after switching away
+                                        // until that folder is collapsed again (and accumulates newly activated tabs in the folder).
+                                        {
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n[sidebar]\ncollapsed = false\n[tabs]\ncollapsed_group_shows = \"active\"\n"));
+                                            QCoreApplication::processEvents();
+
+                                            QString const r4PrevWs = tabMgr->activeWorkspaceId();
+                                            auto* r4Model = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            QString const r4Ws = tabMgr->createWorkspace(QStringLiteral("RAV4 Work"), QStringLiteral("W"), QColor(QStringLiteral("#7AA2F7")));
+                                            tabMgr->switchWorkspace(r4Ws);
+                                            QCoreApplication::processEvents();
+
+                                            auto htmlDataUrl = [](QString const& title) {
+                                                return QStringLiteral("data:text/html;charset=utf-8,")
+                                                    + QString::fromUtf8(QUrl::toPercentEncoding(QStringLiteral("<title>%1</title>").arg(title)));
+                                            };
+                                            auto waitMs = [&](int ms) {
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                (void)rootWindow->grabWindow();
+                                                QElapsedTimer t;
+                                                t.start();
+                                                while (t.elapsed() < ms) {
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                    QThread::msleep(10);
+                                                }
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                (void)rootWindow->grabWindow();
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                            };
+                                            auto parkPointer = [&]() {
+                                                QPointF const pt(rootWindow->width() * 0.75, rootWindow->height() * 0.5);
+                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &mv);
+                                                QCoreApplication::processEvents();
+                                            };
+                                            auto clickItem = [&](QQuickItem* item, qreal rx = 0.35, qreal ry = 0.5) -> bool {
+                                                if (!item || item->width() <= 0.0 || item->height() <= 0.0)
+                                                    return false;
+                                                QPointF const pt = item->mapToScene(QPointF(item->width() * rx, item->height() * ry));
+                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QMouseEvent lp(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent lr(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &mv);
+                                                QCoreApplication::sendEvent(rootWindow, &lp);
+                                                QCoreApplication::sendEvent(rootWindow, &lr);
+                                                QCoreApplication::processEvents();
+                                                return true;
+                                            };
+                                            auto rowFor = [&](int tid) -> QQuickItem* {
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                QCoreApplication::processEvents();
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            auto grpFor = [&](QString const& gid) -> QQuickItem* {
+                                                if (curTabList)
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                QCoreApplication::processEvents();
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, gid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            auto saveSidebarShot = [&](QString const& filename) {
+                                                QString const shotDir = qEnvironmentVariable("RAVEL_RAV4_SHOT_DIR");
+                                                if (shotDir.isEmpty() || !curSidebar)
+                                                    return;
+                                                QDir().mkpath(shotDir);
+                                                QImage const shot = rootWindow->grabWindow();
+                                                QRectF const sidebarRect = curSidebar->mapRectToScene(
+                                                    QRectF(0, 0, curSidebar->width(), curSidebar->height()));
+                                                qreal const dpr = shot.devicePixelRatio() > 0 ? shot.devicePixelRatio() : 1.0;
+                                                shot.copy(QRectF(
+                                                    sidebarRect.x() * dpr,
+                                                    sidebarRect.y() * dpr,
+                                                    sidebarRect.width() * dpr,
+                                                    sidebarRect.height() * dpr).toAlignedRect())
+                                                    .save(QDir(shotDir).filePath(filename));
+                                            };
+
+                                            QString const workGrp = tabMgr->createGroup(QStringLiteral("Work"), true, QColor(QStringLiteral("#7AA2F7")));
+                                            int const docTab = tabMgr->createTabInGroup(workGrp, htmlDataUrl(QStringLiteral("Design Doc")), true);
+                                            int const trackerTab = tabMgr->createTabInGroup(workGrp, htmlDataUrl(QStringLiteral("Issue Tracker")), false);
+                                            int const notesTab = tabMgr->createTabInGroup(workGrp, htmlDataUrl(QStringLiteral("Release Notes")), false);
+                                            int const inboxTab = tabMgr->createTab(htmlDataUrl(QStringLiteral("Inbox")), false);
+                                            int const calendarTab = tabMgr->createTab(htmlDataUrl(QStringLiteral("Calendar")), false);
+
+                                            QElapsedTimer loadTimer;
+                                            loadTimer.start();
+                                            while (loadTimer.elapsed() < 3000) {
+                                                bool done = true;
+                                                for (int tid : { docTab, trackerTab, notesTab, inboxTab, calendarTab }) {
+                                                    auto const* t = tabMgr->tabById(tid);
+                                                    if (t && t->isLoading)
+                                                        done = false;
+                                                }
+                                                if (done)
+                                                    break;
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                QThread::msleep(10);
+                                            }
+                                            tabMgr->dismissArchiveNotice();
+                                            tabMgr->dismissTidyNotice();
+                                            if (auto* r4Tray = curSidebar ? curSidebar->findChild<QObject*>(QStringLiteral("sidebarTray")) : nullptr)
+                                                QMetaObject::invokeMethod(r4Tray, "dismissChromeError");
+                                            tabMgr->setTabPresentationForTesting(docTab, QStringLiteral("Design Doc"), QString());
+                                            tabMgr->setTabPresentationForTesting(trackerTab, QStringLiteral("Issue Tracker"), QString());
+                                            tabMgr->setTabPresentationForTesting(notesTab, QStringLiteral("Release Notes"), QString());
+                                            tabMgr->setTabPresentationForTesting(inboxTab, QStringLiteral("Inbox"), QString());
+                                            tabMgr->setTabPresentationForTesting(calendarTab, QStringLiteral("Calendar"), QString());
+                                            tabMgr->activateTab(docTab);
+                                            parkPointer();
+                                            waitMs(320);
+
+                                            // 1. Collapse Work while Design Doc is active.
+                                            bool const clickedCollapse1 = clickItem(grpFor(workGrp));
+                                            parkPointer();
+                                            waitMs(320);
+                                            check(clickedCollapse1
+                                                    && r4Model != nullptr
+                                                    && !tabMgr->groupById(workGrp)->isExpanded
+                                                    && r4Model->rowIndexForTab(docTab) >= 0
+                                                    && r4Model->rowAt(r4Model->rowIndexForTab(docTab))->isPeek
+                                                    && r4Model->rowIndexForTab(trackerTab) == -1
+                                                    && r4Model->rowIndexForTab(notesTab) == -1,
+                                                "RAV-4 QML: collapsing Work keeps active Design Doc visible as peek row");
+
+                                            // 2. Click Inbox outside the folder -> Design Doc must stay visible!
+                                            bool const clickedInbox1 = clickItem(rowFor(inboxTab));
+                                            parkPointer();
+                                            waitMs(320);
+                                            saveSidebarShot(QStringLiteral("switch-away.png"));
+                                            QQuickItem* keptDocRow = rowFor(docTab);
+                                            check(clickedInbox1
+                                                    && tabMgr->activeTabId() == inboxTab
+                                                    && r4Model != nullptr
+                                                    && r4Model->rowIndexForTab(docTab) >= 0
+                                                    && r4Model->rowAt(r4Model->rowIndexForTab(docTab))->isPeek
+                                                    && !r4Model->rowAt(r4Model->rowIndexForTab(docTab))->isActive
+                                                    && keptDocRow != nullptr
+                                                    && keptDocRow->isVisible()
+                                                    && !keptDocRow->property("pooled").toBool()
+                                                    && keptDocRow->opacity() > 0.99
+                                                    && keptDocRow->height() > 10.0,
+                                                "RAV-4 QML: clicking Inbox outside collapsed folder keeps Design Doc visible");
+
+                                            // 3. Activate Issue Tracker inside collapsed Work, then click Inbox again -> both stay visible.
+                                            tabMgr->activateTab(trackerTab);
+                                            waitMs(260);
+                                            bool const clickedInbox2 = clickItem(rowFor(inboxTab));
+                                            parkPointer();
+                                            waitMs(320);
+                                            saveSidebarShot(QStringLiteral("second-tab.png"));
+                                            QQuickItem* keptDocRow2 = rowFor(docTab);
+                                            QQuickItem* keptTrackerRow = rowFor(trackerTab);
+                                            check(clickedInbox2
+                                                    && tabMgr->activeTabId() == inboxTab
+                                                    && r4Model != nullptr
+                                                    && r4Model->rowIndexForTab(docTab) >= 0
+                                                    && r4Model->rowIndexForTab(trackerTab) >= 0
+                                                    && r4Model->rowIndexForTab(notesTab) == -1
+                                                    && keptDocRow2 && keptDocRow2->isVisible() && !keptDocRow2->property("pooled").toBool() && keptDocRow2->opacity() > 0.99
+                                                    && keptTrackerRow && keptTrackerRow->isVisible() && !keptTrackerRow->property("pooled").toBool() && keptTrackerRow->opacity() > 0.99,
+                                                "RAV-4 QML: activating Issue Tracker inside collapsed Work accumulates both visible rows");
+
+                                            // 4. Expand then collapse Work while Inbox is active -> kept rows disappear.
+                                            bool const clickedExpand = clickItem(grpFor(workGrp));
+                                            waitMs(320);
+                                            bool const wasExpanded = tabMgr->groupById(workGrp)->isExpanded;
+                                            bool const clickedCollapse2 = clickItem(grpFor(workGrp));
+                                            parkPointer();
+                                            waitMs(320);
+                                            saveSidebarShot(QStringLiteral("recollapse.png"));
+                                            check(clickedExpand && wasExpanded && clickedCollapse2
+                                                    && !tabMgr->groupById(workGrp)->isExpanded
+                                                    && r4Model != nullptr
+                                                    && r4Model->rowIndexForTab(docTab) == -1
+                                                    && r4Model->rowIndexForTab(trackerTab) == -1
+                                                    && r4Model->rowIndexForTab(notesTab) == -1,
+                                                "RAV-4 QML: expand then collapse while Inbox is active hides all folder rows");
+
+                                            // 5. Calling setGroupExpanded(false) on already-collapsed folder clears kept tabs.
+                                            tabMgr->setGroupExpanded(workGrp, true);
+                                            tabMgr->activateTab(docTab);
+                                            tabMgr->setGroupExpanded(workGrp, false);
+                                            tabMgr->activateTab(inboxTab);
+                                            waitMs(260);
+                                            bool const hadDocBeforeDirectRecollapse = (r4Model && r4Model->rowIndexForTab(docTab) >= 0);
+                                            tabMgr->setGroupExpanded(workGrp, false);
+                                            waitMs(260);
+                                            check(hadDocBeforeDirectRecollapse
+                                                    && r4Model != nullptr
+                                                    && r4Model->rowIndexForTab(docTab) == -1,
+                                                "RAV-4 QML: setGroupExpanded(false) on already-collapsed folder hides kept tab cleanly");
+
+                                            // 6. "none" ("Hide All") setting hides all children strictly.
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n[sidebar]\ncollapsed = false\n[tabs]\ncollapsed_group_shows = \"none\"\n"));
+                                            QCoreApplication::processEvents();
+                                            tabMgr->setGroupExpanded(workGrp, true);
+                                            tabMgr->activateTab(docTab);
+                                            tabMgr->setGroupExpanded(workGrp, false);
+                                            tabMgr->activateTab(inboxTab);
+                                            waitMs(260);
+                                            check(r4Model != nullptr
+                                                    && r4Model->rowIndexForTab(docTab) == -1
+                                                    && r4Model->rowIndexForTab(trackerTab) == -1
+                                                    && r4Model->rowIndexForTab(notesTab) == -1,
+                                                "RAV-4 QML: collapsed_group_shows='none' keeps all collapsed folder tabs hidden");
+
+                                            parkPointer();
+                                            tabMgr->switchWorkspace(r4PrevWs);
+                                            tabMgr->deleteWorkspace(r4Ws);
+                                            QCoreApplication::processEvents();
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                            QCoreApplication::processEvents();
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                Q_RETURN_ARG(QVariant, outsideItemVar), Q_ARG(QVariant, outsideTab));
+                                            outsideRow = qobject_cast<QQuickItem*>(outsideItemVar.value<QObject*>());
+                                            closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
+                                        }
+
                                         // 3b. Verify close_button_behavior = "close" + show_close_on_active = true config parity in QML
                                         Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                             QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"close\"\nshow_close_on_active = true\n"));

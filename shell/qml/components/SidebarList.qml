@@ -1772,6 +1772,12 @@ Item {
             // building 200 new ones. Every row resets its own per-row state on ListView.onPooled /
             // onReused; noteRowPooled() drops what the list and the hover card hold.
             reuseItems: true
+            // SidebarList manages focus explicitly on interactive rows (TabGroupSection, etc.)
+            // and never uses ListView.currentIndex. Keeping currentIndex at -1 prevents
+            // QQuickItemView::updateCurrent() from calling setFocus(true) on unrelated
+            // delegates (such as SectionDivider) when kept-visible or folder rows change.
+            currentIndex: -1
+            keyNavigationEnabled: false
             onContentYChanged: sidebarList.listScrolled()
             onMovementStarted: revealScroll.stop()
 
