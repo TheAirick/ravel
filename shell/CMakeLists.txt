@@ -2727,4 +2727,27 @@ endif()
 
 add_test(NAME ravel-wheel-input-tests COMMAND ravel-wheel-input-tests)
 
+# RAV-69: MediaController probe early-out (skip whole-page '*' walk when light-DOM media exists).
+add_executable(ravel-media-probe-tests
+    tests/test_media_probe.cpp
+    src/media/MediaProbeScript.h
+)
+
+target_include_directories(ravel-media-probe-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
+)
+
+target_compile_options(ravel-media-probe-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-media-probe-tests PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+
+add_test(NAME ravel-media-probe-tests COMMAND ravel-media-probe-tests)
+
 endif()
