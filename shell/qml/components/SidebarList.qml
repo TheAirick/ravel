@@ -73,6 +73,8 @@ Item {
     signal focusUrlBarRequested()
     signal focusWebViewRequested()
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorItem)
+    signal renameStackPopoverRequested(string stackId, string stackName, Item anchorItem)
+    signal sidebarRowInteracted(string kind, string targetId)
     signal closeStackPopoverRequested()
     signal openArchiveDrawerRequested()
     signal moveSettingsToPeekRequested(int tabId)
@@ -116,6 +118,8 @@ Item {
     function openFromRow(tabId, focusPage) {
         if (!sidebarList.tabManager)
             return
+        sidebarList.lastFocusedGroupId = ""
+        sidebarList.sidebarRowInteracted("tab", "")
         if (sidebarList.organizerMode)
             sidebarList.tabManager.openTabInSpace(tabId)
         else
@@ -127,6 +131,8 @@ Item {
     function openStackFromRow(stackId, focusPage) {
         if (!sidebarList.tabManager)
             return
+        sidebarList.lastFocusedGroupId = ""
+        sidebarList.sidebarRowInteracted("stack", stackId)
         if (sidebarList.organizerMode)
             sidebarList.tabManager.openStackInSpace(stackId)
         else
@@ -246,6 +252,53 @@ Item {
 
     function hasRowForTab(tabId) {
         return listModel.rowIndexForTab(tabId) >= 0
+    }
+
+    readonly property bool hasRenameableGroupTarget: sidebarList._layoutRevision >= 0
+        && lastFocusedGroupId.length > 0
+        && listModel.rowIndexForGroup(lastFocusedGroupId) >= 0
+
+    function hasGroupRow(gid) {
+        var rev = sidebarList._layoutRevision
+        return rev >= 0 && Boolean(gid && gid.length > 0 && listModel.rowIndexForGroup(gid) >= 0)
+    }
+
+    function rowIndexForStack(sid) {
+        if (!sid || sid.length === 0)
+            return -1
+        for (var i = 0; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            if (Boolean(listModel.data(mi, SidebarListModel.IsStackRole))
+                    && String(listModel.data(mi, SidebarListModel.StackIdRole) || "") === sid) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    function hasStackRow(sid) {
+        var rev = sidebarList._layoutRevision
+        return rev >= 0 && rowIndexForStack(sid) >= 0
+    }
+
+    function rowItemForStack(sid) {
+        var idx = rowIndexForStack(sid)
+        if (idx < 0)
+            return null
+        if (!listView.itemAtIndex(idx))
+            listView.positionViewAtIndex(idx, ListView.Contain)
+        return listView.itemAtIndex(idx)
+    }
+
+    function stackNameForId(sid) {
+        var idx = rowIndexForStack(sid)
+        if (idx < 0)
+            return ""
+        return String(listModel.data(listModel.index(idx, 0), SidebarListModel.StackNameRole) || "")
+    }
+
+    function clearLastClickedRow() {
+        lastFocusedGroupId = ""
     }
 
     function rowItemForGroup(groupId) {
@@ -906,9 +959,16 @@ Item {
         sidebarList.rowRecycled(rowItem)
     }
 
-    function renameFocusedGroup() {
-        if (lastFocusedGroupId.length > 0 && listModel.rowIndexForGroup(lastFocusedGroupId) >= 0)
-            renamingGroupId = lastFocusedGroupId
+    function renameFocusedGroup(explicitGroupId) {
+        var gid = (explicitGroupId && explicitGroupId.length > 0) ? explicitGroupId : lastFocusedGroupId
+        if (!gid || gid.length === 0)
+            return
+        var idx = listModel.rowIndexForGroup(gid)
+        if (idx < 0)
+            return
+        if (!listView.itemAtIndex(idx))
+            listView.positionViewAtIndex(idx, ListView.Contain)
+        renamingGroupId = gid
     }
 
     function clearStaleRenamingGroup() {
@@ -1306,6 +1366,8 @@ Item {
         var stackId = String(info.stackId || "")
 
         if (isStack && stackId.length > 0) {
+            sidebarList.lastFocusedGroupId = ""
+            sidebarList.sidebarRowInteracted("stack", stackId)
             tabContextMenu.targetTabId = tabId
             tabContextMenu.targetPinned = true
             tabContextMenu.targetStackId = stackId
@@ -1324,6 +1386,9 @@ Item {
             tabContextMenu.openAt(anchorItem, localX, localY)
             return
         }
+
+        sidebarList.lastFocusedGroupId = ""
+        sidebarList.sidebarRowInteracted("tab", "")
 
         var isPinned = Boolean(info.isPinned)
         var isMuted = Boolean(info.isMuted)
@@ -1432,6 +1497,8 @@ Item {
     function openSplitContextMenu(splitGroupId, paneTabId, paneIndex, localX, localY, anchorItem) {
         if (!sidebarList.tabManager || splitGroupId.length === 0)
             return
+        sidebarList.lastFocusedGroupId = ""
+        sidebarList.sidebarRowInteracted("tab", "")
 
         var rowIdx = listModel.rowIndexForSplitGroup(splitGroupId)
         var paneCount = 2
@@ -2225,6 +2292,9 @@ Item {
                         onActivateRequested: function(id, focusPage) {
                             sidebarList.openFromRow(id, focusPage)
                         }
+                        onActivateStackRequested: function(sid, focusPage) {
+                            sidebarList.openStackFromRow(sid, focusPage)
+                        }
                         onFocusPageRequested: sidebarList.focusWebViewRequested()
                         onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                         onUnloadRequested: function(id) {
@@ -2240,6 +2310,8 @@ Item {
                                 sidebarList.tabManager.requestCloseStack(sid)
                         }
                         onOpenStackRequested: function(sid, sname, anchor) {
+                            sidebarList.lastFocusedGroupId = ""
+                            sidebarList.sidebarRowInteracted("stack", sid)
                             sidebarList.openStackPopoverRequested(sid, sname, anchor)
                         }
                         onToggleMuteRequested: function(id) {
@@ -2403,10 +2475,12 @@ Item {
                         }
                         onContextMenuRequested: function(gid, lx, ly, anchor) {
                             sidebarList.lastFocusedGroupId = gid
+                            sidebarList.sidebarRowInteracted("group", gid)
                             sidebarList.openGroupContextMenu(gid, lx, ly, anchor)
                         }
                         onFocusedGroupChanged: function(gid) {
                             sidebarList.lastFocusedGroupId = gid
+                            sidebarList.sidebarRowInteracted("group", gid)
                         }
                         onFocusPageRequested: {
                             if (!sidebarList.organizerMode && sidebarList.tabManager && sidebarList.renamingGroupId.length === 0)
@@ -2473,6 +2547,8 @@ Item {
                         onTileFocusPageRequested: sidebarList.focusWebViewRequested()
                         onTilePressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                         onOpenStackPopoverRequested: function(sid, sname, anchor) {
+                            sidebarList.lastFocusedGroupId = ""
+                            sidebarList.sidebarRowInteracted("stack", sid)
                             sidebarList.openStackPopoverRequested(sid, sname, anchor)
                         }
                         onCloseStackPopoverRequested: sidebarList.closeStackPopoverRequested()
@@ -2760,7 +2836,10 @@ Item {
                 return
             }
             if (actionId === "rename-stack" && targetStackId.length > 0) {
-                sidebarList.openStackPopoverRequested(targetStackId, qsTr("Stack"), targetAnchor)
+                sidebarList.renameStackPopoverRequested(
+                    targetStackId,
+                    sidebarList.stackNameForId(targetStackId) || qsTr("Stack"),
+                    targetAnchor)
                 return
             }
             if (actionId === "unstack-all" && targetStackId.length > 0) {

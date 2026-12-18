@@ -4765,12 +4765,19 @@ QString RavelWebViewItem::faviconSiteKey(QString const& rawUrl)
     QString const scheme = u.scheme().toLower();
     if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) {
         QString host = u.host(QUrl::FullyEncoded).trimmed().toLower();
+        while (host.endsWith(QLatin1Char('.')))
+            host.chop(1);
+        if (host.startsWith(QStringLiteral("www.")) && host.indexOf(QLatin1Char('.'), 4) >= 0)
+            host = host.mid(4);
         if (host.isEmpty())
             return {};
         if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
             host = QLatin1Char('[') + host + QLatin1Char(']');
-        int const port = u.port(scheme == QStringLiteral("https") ? 443 : 80);
-        return QStringLiteral("%1://%2:%3").arg(scheme, host).arg(port);
+        int const explicitPort = u.port(-1);
+        int const defaultPort = (scheme == QStringLiteral("https")) ? 443 : 80;
+        if (explicitPort < 0 || explicitPort == defaultPort)
+            return QStringLiteral("web://") + host;
+        return QStringLiteral("web://%1:%2").arg(host).arg(explicitPort);
     }
     if (scheme == QStringLiteral("file"))
         return QStringLiteral("file://") + u.path();
@@ -6246,6 +6253,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
         VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() != Qt::NoButton) {
+        emit pointerPressed();
         emit userInteracted();
         emit activateRequested();
         // RAV-57: only a left click lets the page start a download; a right or middle click could be

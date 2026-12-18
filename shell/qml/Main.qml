@@ -662,7 +662,7 @@ Window {
         return false
     }
 
-    function restorePageFocusIfIdle() {
+    function restorePageFocusIfIdle(includeSidebar) {
         if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
             return
         if (tabManager.activeTabId < 0)
@@ -671,20 +671,25 @@ Window {
             return
         if (root.isTextInputFocused())
             return
+        var checkSidebar = (includeSidebar === undefined) ? true : Boolean(includeSidebar)
         var focused = root.activeFocusItem
         if (!focused || !focused.visible || !focused.enabled
                 || focused === root.contentItem
-                || root.isFocusInSidebar()) {
+                || (checkSidebar && root.isFocusInSidebar())) {
             tabManager.focusActiveWebView()
         }
     }
 
     function canRenameFocusedSidebarGroup() {
-        if (root.isZeroChrome || !chromeHost || !chromeHost.sidebarItem)
+        if (root.isZeroChrome || root.isAnyFullscreen || !chromeHost || !chromeHost.sidebarItem)
             return false
-        return (!root.sidebarCollapsed || root.sidebarPeeking)
-            && !chromeHost.sidebarUrlBarFocused
-            && root.isItemInside(root.activeFocusItem, chromeHost.sidebarItem)
+        if (root.sidebarCollapsed && !root.sidebarPeeking)
+            return false
+        if (chromeHost.sidebarUrlBarFocused || root.isTextInputFocused())
+            return false
+        if (root.hasBlockingOverlayForPageFocus())
+            return false
+        return chromeHost.sidebarHasRenameTarget
     }
 
     function renameFocusedSidebarGroup() {
@@ -900,11 +905,16 @@ Window {
     }
 
     // Ensure keyboard focus never stays stranded after navigation/load finishes or overlay dismissal.
+    // On background/page load finish, preserve intentional Tab focus inside the sidebar (RAV-74 review nit 2).
     Connections {
         target: tabManager.activeWebView
         ignoreUnknownSignals: true
         function onLoadFinished() {
-            Qt.callLater(root.restorePageFocusIfIdle)
+            Qt.callLater(function() { root.restorePageFocusIfIdle(false) })
+        }
+        function onPointerPressed() {
+            if (root.chromeHost && root.chromeHost.clearClickedSidebarRenameTarget)
+                root.chromeHost.clearClickedSidebarRenameTarget()
         }
     }
 

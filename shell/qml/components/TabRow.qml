@@ -74,6 +74,7 @@ Item {
     // the press (RAV-53 item 2): the page is focused on a release that didn't become a drag
     // (focusPageRequested), so the hover sidebar stays while the press may still turn into a drag.
     signal activateRequested(int tabId, bool focusPage)
+    signal activateStackRequested(string stackId, bool focusPage)
     signal focusPageRequested()
     // The row is held down / let go (SidebarList counts these: the hover sidebar stays up under a press).
     signal pressHeldChanged(bool held)
@@ -532,7 +533,7 @@ Item {
                 if (!tabRow.isActive && tabRow.tabManager) {
                     openedOnPress = true
                     focusOnRelease = true
-                    tabRow.tabManager.activateStack(tabRow.stackId)
+                    tabRow.activateStackRequested(tabRow.stackId, false)
                 }
             } else {
                 openedOnPress = true
@@ -599,9 +600,8 @@ Item {
                 if (tabRow.isStack) {
                     if (tabRow.isActive) {
                         tabRow.openStackRequested(tabRow.stackId, tabRow.stackName, tabRow)
-                    } else if (tabRow.tabManager) {
-                        tabRow.tabManager.activateStack(tabRow.stackId)
-                        tabRow.focusPageRequested()
+                    } else {
+                        tabRow.activateStackRequested(tabRow.stackId, true)
                     }
                 } else {
                     tabRow.activateRequested(tabRow.tabId, true)

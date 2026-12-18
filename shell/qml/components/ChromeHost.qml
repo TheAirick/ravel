@@ -140,6 +140,7 @@ Item {
         : false
     readonly property bool sidebarHasOpenOverlay: sidebarItem ? Boolean(sidebarItem.hasOpenOverlay) : false
     readonly property bool sidebarInteractiveOverlay: sidebarItem ? Boolean(sidebarItem.hasInteractiveOverlay) : false
+    readonly property bool sidebarHasRenameTarget: sidebarItem ? Boolean(sidebarItem.hasRenameTarget) : false
     readonly property bool zeroChromeBarOpen: zeroChromeCommandBar.open
 
     anchors.fill: parent
@@ -732,6 +733,11 @@ Item {
     function renameFocusedSidebarGroup() {
         if (host.sidebarItem)
             host.sidebarItem.renameFocusedGroup()
+    }
+
+    function clearClickedSidebarRenameTarget() {
+        if (host.sidebarItem && host.sidebarItem.clearLastRenameTarget)
+            host.sidebarItem.clearLastRenameTarget()
     }
 
     function openArchiveDrawer() {

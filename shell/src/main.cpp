@@ -4515,7 +4515,7 @@ int main(int argc, char* argv[])
                             webView->runJavaScript(QStringLiteral("if (typeof window.__ravStopYtStyleFight === 'function') window.__ravStopYtStyleFight();"));
                         }
 
-                        // Line 4132 re-entered PiP manually via enterPip(videoTabId); returning to the tab keeps
+                        // The earlier PiP exercise step re-entered PiP manually via enterPip(videoTabId); returning to the tab keeps
                         // manual PiP open, and clicking Back to Tab (returnToPipTab) closes it cleanly.
                         tabMgr->activateTab(videoTabId);
                         QCoreApplication::processEvents();

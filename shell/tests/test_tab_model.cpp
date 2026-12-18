@@ -10543,22 +10543,26 @@ void test_rav74_auto_pip_just_paused_video()
 
 void test_rav74_cross_site_favicon_clearing()
 {
-    // 0. Pure site-comparison helper cases
+    // 0. Pure site-comparison helper cases (same site includes scheme upgrade & www normalization)
     check(Ravel::RavelWebViewItem::isSameSiteForFavicon(
               QStringLiteral("https://github.com/a"), QStringLiteral("https://github.com/b"))
             && Ravel::RavelWebViewItem::isSameSiteForFavicon(
                 QStringLiteral("https://github.com/a#1"), QStringLiteral("https://github.com/a#2"))
+            && Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("http://example.com/"), QStringLiteral("https://example.com/"))
+            && Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("https://example.com/a"), QStringLiteral("https://www.example.com/b"))
+            && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("https://mail.google.com/"), QStringLiteral("https://docs.google.com/"))
             && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
                 QStringLiteral("https://github.com/a"), QStringLiteral("https://example.com/a"))
             && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
                 QStringLiteral("http://localhost:3000/"), QStringLiteral("http://localhost:5173/"))
             && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
-                QStringLiteral("http://example.com/"), QStringLiteral("https://example.com/"))
-            && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
                 QStringLiteral("https://github.com/"), QStringLiteral("file:///tmp/plain.html"))
             && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
                 QStringLiteral("data:text/html,a"), QStringLiteral("data:text/html,b")),
-        "RAV-74 #5: isSameSiteForFavicon matches same origin and rejects cross-host, port, scheme, file, and data");
+        "RAV-74 #5: isSameSiteForFavicon matches same site (incl. scheme/www) and rejects subdomains, cross-host, port, file, and data");
 
     Ravel::RavelConfig cfg(false);
     Ravel::TabManager mgr;

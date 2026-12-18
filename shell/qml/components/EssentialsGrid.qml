@@ -43,6 +43,18 @@ Item {
         return null
     }
 
+    function tileForStack(sid) {
+        var rev = gridRoot._modelRev
+        if (rev < 0 || !sid || sid.length === 0)
+            return null
+        for (var i = 0; i < tileRepeater.count; ++i) {
+            var t = tileRepeater.itemAt(i)
+            if (t && t.isStack && t.stackId === sid)
+                return t
+        }
+        return null
+    }
+
     readonly property int count: essentialsModel.count
     readonly property int columns: 3
     property int _modelRev: 0
@@ -70,6 +82,8 @@ Item {
     readonly property bool hasOpenMenu: tileContextMenu.visible
 
     signal openStackPopoverRequested(string stackId, Item anchorTile)
+    signal renameStackPopoverRequested(string stackId, Item anchorTile)
+    signal tileInteracted(string kind, string targetId)
     signal closeStackPopoverRequested()
     signal focusWebViewRequested()
     // Tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.
@@ -178,6 +192,7 @@ Item {
     }
 
     function openTileContextMenu(slotTabId, slotStackId, slotIsStack, localX, localY, anchorTile) {
+        gridRoot.tileInteracted(slotIsStack && slotStackId ? "stack" : "tab", slotIsStack ? slotStackId : "")
         var items = []
         if (slotIsStack) {
             items.push({ id: "open-stack", label: qsTr("Show stacked tabs") })
@@ -348,6 +363,7 @@ Item {
             onActivateRequested: function(tid, sid, stacked, focusPage) {
                 if (!gridRoot.tabManager)
                     return
+                gridRoot.tileInteracted(stacked && sid.length > 0 ? "stack" : "tab", stacked ? sid : "")
                 if (stacked && sid.length > 0)
                     gridRoot.tabManager.activateStack(sid)
                 else
@@ -362,6 +378,7 @@ Item {
             }
 
             onOpenStackRequested: function(sid, anchor) {
+                gridRoot.tileInteracted("stack", sid)
                 gridRoot.openStackPopoverRequested(sid, anchor)
             }
 
@@ -422,7 +439,7 @@ Item {
             if (actionId === "open-stack" && targetStackId.length > 0) {
                 gridRoot.openStackPopoverRequested(targetStackId, targetAnchorTile)
             } else if (actionId === "rename-stack" && targetStackId.length > 0) {
-                gridRoot.openStackPopoverRequested(targetStackId, targetAnchorTile)
+                gridRoot.renameStackPopoverRequested(targetStackId, targetAnchorTile)
             } else if (actionId === "unstack-all" && targetStackId.length > 0) {
                 if (gridRoot.openStackId === targetStackId)
                     gridRoot.closeStackPopoverRequested()

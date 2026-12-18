@@ -12207,6 +12207,118 @@ void test_hover_overlay_and_qml_policy()
                     check(findFocusedImmediately && typedImmediately == QStringLiteral("abc"),
                         "RAV-74 #2: FindBar takes focus synchronously so first keystrokes after Ctrl+F reach the search box");
 
+                    auto getRowByKey = [&](QString const& rkey) -> QQuickItem* {
+                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                        QCoreApplication::processEvents();
+                        QVariant rv;
+                        QMetaObject::invokeMethod(curSidebarList, "rowItemForKey",
+                            Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, rkey));
+                        return qobject_cast<QQuickItem*>(rv.value<QObject*>());
+                    };
+                    auto clickItemCenter = [&](QQuickItem* item) {
+                        if (!item)
+                            return;
+                        QPointF const pt = item->mapToScene(QPointF(item->width() * 0.4, item->height() * 0.5));
+                        QPointF const gpt = rootWin->mapToGlobal(pt);
+                        QMouseEvent press(QEvent::MouseButtonPress, pt, gpt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent rel(QEvent::MouseButtonRelease, pt, gpt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWin, &press);
+                        QCoreApplication::sendEvent(rootWin, &rel);
+                        QCoreApplication::processEvents();
+                    };
+                    auto sendF2 = [&]() {
+                        QKeyEvent f2p(QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier);
+                        QKeyEvent f2r(QEvent::KeyRelease, Qt::Key_F2, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWin, &f2p);
+                        QCoreApplication::sendEvent(rootWin, &f2r);
+                        QCoreApplication::processEvents();
+                    };
+
+                    // 9. Clicking a folder header gives focus back to the page, and F2 still renames that folder
+                    grpRow = getGroupRow(g1);
+                    clickItemCenter(grpRow);
+                    bool const pageFocusedAfterGrpClick = tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus();
+                    sendF2();
+                    grpRow = getGroupRow(g1);
+                    QQuickItem* grpRenameIn = grpRow ? grpRow->findChild<QQuickItem*>(QStringLiteral("groupRenameInput")) : nullptr;
+                    bool const f2StartedFolderRename = curSidebarList->property("renamingGroupId").toString() == g1
+                        && grpRenameIn != nullptr && grpRenameIn->hasActiveFocus();
+                    QKeyEvent escGrpPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QKeyEvent escGrpRel(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                    QCoreApplication::sendEvent(rootWin, &escGrpPress);
+                    QCoreApplication::sendEvent(rootWin, &escGrpRel);
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    check(pageFocusedAfterGrpClick && f2StartedFolderRename
+                            && curSidebarList->property("renamingGroupId").toString().isEmpty()
+                            && tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus(),
+                        "RAV-74 #2: clicking a folder returns focus to page and F2 renames that clicked folder");
+
+                    // 10. Clicking a stacked Pinned row gives focus to the page, and F2 opens StackPopover in rename mode
+                    int const p1 = tabMgr->createTab(QStringLiteral("https://pin1.ravel.test/"), false);
+                    int const p2 = tabMgr->createTab(QStringLiteral("https://pin2.ravel.test/"), false);
+                    tabMgr->setTabPinned(p1, true);
+                    tabMgr->setTabPinned(p2, true);
+                    QString const pinStackId = tabMgr->stackTabs(p1, p2);
+                    tabMgr->activateTab(tabA1);
+                    QCoreApplication::processEvents();
+                    QQuickItem* pinStackRow = getRowByKey(QStringLiteral("stack:%1").arg(pinStackId));
+                    clickItemCenter(pinStackRow);
+                    bool const pageFocusedAfterStackClick = tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus();
+                    sendF2();
+                    bool const f2OpenedStackRename = wait_until([&]() {
+                        return stackPop != nullptr
+                            && stackPop->property("visible").toBool()
+                            && stackPop->property("renaming").toBool()
+                            && stackPop->property("stackId").toString() == pinStackId;
+                    });
+                    if (stackPop) {
+                        QMetaObject::invokeMethod(stackPop, "close");
+                        wait_until([&]() { return !stackPop->property("visible").toBool(); });
+                    }
+                    tabMgr->closeStack(pinStackId);
+                    tabMgr->activateTab(tabA1);
+                    QCoreApplication::processEvents();
+                    check(pinStackRow != nullptr && pageFocusedAfterStackClick && f2OpenedStackRename,
+                        "RAV-74 #2: clicking a stacked Pinned row returns focus to page and F2 renames that stack");
+
+                    // 11. Clicking an ordinary tab row or clicking inside the web page clears the F2 folder target
+                    int const tabPlain = tabMgr->createTab(QStringLiteral("https://plain.ravel.test/"), false);
+                    QCoreApplication::processEvents();
+                    grpRow = getGroupRow(g1);
+                    clickItemCenter(grpRow);
+                    QQuickItem* plainRow = getRowByKey(QStringLiteral("tab:%1").arg(tabPlain));
+                    clickItemCenter(plainRow);
+                    sendF2();
+                    bool const clearedByTabClick = plainRow != nullptr && curSidebarList->property("renamingGroupId").toString().isEmpty();
+
+                    tabMgr->activateTab(tabA1);
+                    QCoreApplication::processEvents();
+                    grpRow = getGroupRow(g1);
+                    clickItemCenter(grpRow);
+                    if (auto* pageView = tabMgr->activeWebView())
+                        clickItemCenter(pageView);
+                    sendF2();
+                    bool const clearedByWebClick = curSidebarList->property("renamingGroupId").toString().isEmpty();
+                    tabMgr->closeTab(tabPlain);
+                    QCoreApplication::processEvents();
+                    check(clearedByTabClick && clearedByWebClick,
+                        "RAV-74 #2: clicking a tab row or clicking the page clears the last-clicked F2 folder target");
+
+                    // 12. Review nit 2: page loadFinished does not pull Tab-key focus out of the sidebar
+                    grpRow = getGroupRow(g1);
+                    if (grpRow) {
+                        grpRow->forceActiveFocus(Qt::TabFocusReason);
+                        QCoreApplication::processEvents();
+                    }
+                    bool const tabFocusedGrp = grpRow != nullptr && grpRow->hasActiveFocus();
+                    if (auto* activeView = tabMgr->activeWebView())
+                        emit activeView->loadFinished(activeView->url());
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    check(tabFocusedGrp && grpRow->hasActiveFocus(),
+                        "RAV-74 #2: page loadFinished preserves intentional Tab focus inside the sidebar");
+
                     tabMgr->switchWorkspace(prevWsId);
                     tabMgr->deleteWorkspace(wsB);
                     tabMgr->deleteWorkspace(wsA);
