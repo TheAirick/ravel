@@ -7,6 +7,7 @@
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "WaylandPageSurface.h"
+#include "WheelInput.h"
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialMatcher.h"
@@ -267,69 +268,6 @@ Web::UIEvents::KeyCode to_web_keycode(QKeyEvent const& event)
     return Web::UIEvents::Key_Invalid;
 }
 
-bool is_running_on_wayland()
-{
-    static bool const wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
-    return wayland;
-}
-
-bool wheel_scrolls_continuously(QWheelEvent const& event)
-{
-    if (event.phase() != Qt::NoScrollPhase)
-        return true;
-    if (is_running_on_wayland())
-        return event.source() != Qt::MouseEventNotSynthesized;
-    auto const* device = event.pointingDevice();
-    return device && device->type() == QInputDevice::DeviceType::TouchPad;
-}
-
-struct ComputedWheelDelta {
-    QPointF delta;
-    QPointF tick_120ths;
-    Web::WheelDeltaPrecision precision { Web::WheelDeltaPrecision::Discrete };
-};
-
-ComputedWheelDelta compute_wheel_delta(QWheelEvent const& event)
-{
-    auto make_precise = [](QPointF pixel_delta) -> ComputedWheelDelta {
-        return {
-            pixel_delta,
-            {
-                Web::wheel_tick_120ths_from_pixel_delta(pixel_delta.x(), Web::WheelDeltaPrecision::Precise),
-                Web::wheel_tick_120ths_from_pixel_delta(pixel_delta.y(), Web::WheelDeltaPrecision::Precise),
-            },
-            Web::WheelDeltaPrecision::Precise,
-        };
-    };
-
-    if (is_running_on_wayland() && wheel_scrolls_continuously(event)) {
-        constexpr double gain = 4.0;
-        constexpr double angle_units_per_axis_unit = 12.0;
-        auto const angle = -event.angleDelta();
-        if (!angle.isNull())
-            return make_precise(QPointF(angle) * (gain / angle_units_per_axis_unit));
-        return make_precise(QPointF(-event.pixelDelta()) * gain);
-    }
-
-    auto const pixel_delta = -event.pixelDelta();
-    if (!pixel_delta.isNull() && wheel_scrolls_continuously(event))
-        return make_precise(pixel_delta);
-
-    auto const angle_delta = -event.angleDelta();
-    if (!angle_delta.isNull()) {
-        constexpr double wheel_lines = 3.0;
-        constexpr double line_px = 40.0;
-        constexpr double ticks_per_notch = 120.0;
-        QPointF const notch_120ths(-static_cast<double>(angle_delta.x()), static_cast<double>(angle_delta.y()));
-        return {
-            notch_120ths * ((wheel_lines * line_px) / ticks_per_notch),
-            notch_120ths,
-            Web::WheelDeltaPrecision::Discrete,
-        };
-    }
-
-    return make_precise(pixel_delta);
-}
 
 Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
 {
@@ -1948,6 +1886,7 @@ bool RavelWebViewItem::deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositor
     bool const heldByQtDmaBuf = m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(pageId, bitmapId);
     if (!heldByWayland && !heldByQtDmaBuf)
         return false;
+
 
     if (!m_backingStoresWaitingForRelease.contains([&](auto const& entry) {
             return entry.page_id == pageId && entry.bitmap_id == bitmapId;

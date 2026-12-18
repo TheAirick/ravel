@@ -458,6 +458,8 @@ qt_add_executable(ravel-shell
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
     src/motion/FixedStepAnimationDriver.h
@@ -1029,6 +1031,8 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
     src/importer/BookmarkParsers.h
@@ -1268,6 +1272,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
     src/importer/BookmarkParsers.h
@@ -1648,6 +1654,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
     src/lifecycle/CgroupFreezer.h
     src/lifecycle/CgroupFreezer.cpp
     src/lifecycle/DiscardBlockers.h
@@ -1852,6 +1860,8 @@ add_executable(ravel-palette-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
     src/lifecycle/CgroupFreezer.h
     src/lifecycle/CgroupFreezer.cpp
     src/lifecycle/DiscardBlockers.h
@@ -2167,6 +2177,8 @@ add_executable(ravel-essentials-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
@@ -2397,6 +2409,8 @@ add_executable(ravel-boosts-vim-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
@@ -2663,4 +2677,54 @@ set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
 add_test(NAME ravel-second-launch-test
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
 set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
+
+# RAV-69: wheel input calculation (upstream UI/Qt/WheelInput.cpp parity) & touchpad scroll momentum.
+add_executable(ravel-wheel-input-tests
+    tests/test_wheel_input.cpp
+    src/engine/EventLoopManagerQt.h
+    src/engine/EventLoopManagerQt.cpp
+    src/engine/RavelWebApplication.h
+    src/engine/RavelWebApplication.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
+)
+
+set_target_properties(ravel-wheel-input-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-wheel-input-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_options(ravel-wheel-input-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-wheel-input-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-wheel-input-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-wheel-input-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-wheel-input-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+add_test(NAME ravel-wheel-input-tests COMMAND ravel-wheel-input-tests)
+
 endif()

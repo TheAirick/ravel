@@ -28,6 +28,7 @@ public:
     };
 
     static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
+    static bool platform_reports_scroll_momentum_for_qt_platform(QStringView platform_name);
     static QColor resolve_selection_accent(QColor const& preferredAccent);
     static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
     static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark, QColor const& accentColor = QColor());
@@ -80,6 +81,7 @@ private:
 
     Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override;
     Vector<u64> platform_presentation_drm_format_modifiers() const override;
+    bool platform_reports_scroll_momentum() const override;
 
     Optional<WebView::ViewImplementation&> active_web_view() const override;
     Web::CSS::PreferredColorScheme interface_color_scheme() const override { return m_preferred_color_scheme; }

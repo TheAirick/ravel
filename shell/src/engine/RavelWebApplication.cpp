@@ -241,6 +241,20 @@ Vector<u64> RavelWebApplication::platform_presentation_drm_format_modifiers() co
     return presentation_drm_format_modifiers();
 }
 
+bool RavelWebApplication::platform_reports_scroll_momentum_for_qt_platform(QStringView platform_name)
+{
+    // Mirror upstream UI/Qt/Application.cpp:1251 — only Qt on macOS sends native momentum wheel
+    // events; Linux/Wayland/X11 need Ladybird's compositor ScrollFlingController so touchpad flicks glide.
+    return platform_name == u"cocoa";
+}
+
+bool RavelWebApplication::platform_reports_scroll_momentum() const
+{
+    if (!QGuiApplication::instance())
+        return false;
+    return platform_reports_scroll_momentum_for_qt_platform(QGuiApplication::platformName());
+}
+
 Optional<WebView::ViewImplementation&> RavelWebApplication::active_web_view() const
 {
     if (m_active_view)
