@@ -242,6 +242,21 @@ class Chromium(Driver):
                 self.known_url[tid] = t["url"]
         return ts
 
+    def _tab_key(self, tid: str, url: str, live: set[str]) -> str:
+        """The tab a target is: its own id, or for a target that came back after a discard (a new id) the
+        tab first opened at that address. Without this, woken discarded tabs read as state "?"."""
+        if tid in self.alias:
+            return self.alias[tid]
+        opened = set(self.order)
+        if tid in opened:
+            return tid
+        for tab in self.order:
+            if self.known_url.get(tab) == url and tab not in live and self.current.get(tab, tab) not in live:
+                self.current[tab] = tid
+                self.alias[tid] = tab
+                return tab
+        return tid
+
     def _resolve(self, tab: str) -> str:
         """The target that is this tab now (the same id, or after a discard the target at its address)."""
         cur = self.current.get(tab, tab)
@@ -406,9 +421,10 @@ class Chromium(Driver):
         except StopIteration:
             return out
         targets = self.page_targets()
+        live = {t["targetId"] for t in targets}
         by_url: dict[str, list[str]] = {}
         for t in targets:
-            by_url.setdefault(t.get("url", ""), []).append(t["targetId"])
+            by_url.setdefault(t.get("url", ""), []).append(self._tab_key(t["targetId"], t.get("url", ""), live))
         for row in rows:
             if row is header or len(row) <= max(ui, li):
                 continue
@@ -499,6 +515,8 @@ return AddonManager.getAllAddons().then(all => all.filter(a => a.isActive).map(a
   ({id: a.id, type: a.type, builtin: !!a.isBuiltin, system: !!a.isSystem})));
 """
 FF_ETP_JS = 'return Services.prefs.getStringPref("browser.contentblocking.category", "standard");'
+# The tab-unloading setting as the running browser has it, not as the harness wrote it.
+FF_UNLOAD_JS = 'return Services.prefs.getBoolPref("browser.tabs.unloadOnLowMemory", false);'
 
 
 def _locked(fn):
@@ -555,7 +573,8 @@ class Firefox(Driver):
         note: dict = {k: v for k, v in FF_PREFS.items() if k.startswith("browser.tabs.")}
         # Anything else that could block content: every active add-on (Firefox's built-in ones too) and
         # the tracking-protection level. A failed read is recorded and never stops the run.
-        for key, script in (("active_addons", FF_ADDONS_JS), ("contentblocking_category", FF_ETP_JS)):
+        for key, script in (("active_addons", FF_ADDONS_JS), ("contentblocking_category", FF_ETP_JS),
+                            ("unloadOnLowMemory_read_back", FF_UNLOAD_JS)):
             try:
                 note[key] = self.chrome(script)
             except Exception as e:  # noqa: BLE001
@@ -761,6 +780,10 @@ class Ravel(Driver):
         finally:
             s.close()
         return json.loads(buf.decode() or "{}")
+
+    def tab_scopes(self) -> list[Path]:
+        """This shell's per-process tab scopes: there only while Ravel's tab freezer is working."""
+        return sorted(APP_SLICE.glob(f"ravel-tab-process-{self.shell_pid}-*.scope")) if self.shell_pid else []
 
     def palette_tabs(self) -> list[dict]:
         r = self._sock("palette.sock", {"type": "palette_list", "query": "", "kind": "tab", "limit": 1000}, 10)

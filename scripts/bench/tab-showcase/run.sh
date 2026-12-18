@@ -18,6 +18,17 @@
 #   --limit N           open only the first N sites
 #   --quick             --limit 6 --background-min 3 --idle-min 1 --dwell 4, results under a "quick-" date
 #   --report-only       skip the runs; rebuild the report from results already fetched
+#   --guard-gb N        emergency memory floor: no new tab while less than N GB is available (default 1).
+#                       It only protects the machine. The first run used 8 GB, which kept every browser
+#                       out of memory pressure, so pressure-based tab sleeping never had to act.
+#   --reserve-gb N      hold N GB in an incompressible balloon for the whole run, so the machine acts as
+#                       one with N GB less RAM (e.g. 16 on the 32 GB builder: a 16 GB machine). Every
+#                       browser's own low-memory handling then gets its chance; results go under DATE-mem<N>.
+#   --host USER@HOST    run on another SSH machine with Nix, cgroup v2 and a systemd user session (e.g. a
+#                       smaller one) instead of the shared builder: no VM start, no shared lock.
+#   --key FILE          SSH key for --host
+#   --ravel-store PATH  with --host: Ravel's .#ravel store path, already on that machine (nix copy it there)
+#   --allow-mixed-harness  let a date hold runs of different harness commits or Ravel commits (normally refused)
 #
 # What happens (nothing runs on this machine's browsers or display):
 #   1. Counts itself as a user of the shared cloud builder (runic-builder) so the VM stays up, and
@@ -53,6 +64,12 @@ DATE=$(date +%Y-%m-%d)
 LIMIT=0
 QUICK=0
 REPORT_ONLY=0
+GUARD=1
+RESERVE=0
+HOST_ARG=""
+KEY_ARG=""
+RAVEL_STORE=""
+ALLOW_MIXED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --browsers) BROWSERS=$2; shift 2 ;;
@@ -65,12 +82,22 @@ while [ $# -gt 0 ]; do
     --limit) LIMIT=$2; shift 2 ;;
     --quick) QUICK=1; shift ;;
     --report-only) REPORT_ONLY=1; shift ;;
+    --guard-gb) GUARD=$2; shift 2 ;;
+    --reserve-gb) RESERVE=$2; shift 2 ;;
+    --host) HOST_ARG=$2; shift 2 ;;
+    --key) KEY_ARG=$2; shift 2 ;;
+    --ravel-store) RAVEL_STORE=$2; shift 2 ;;
+    --allow-mixed-harness) ALLOW_MIXED=1; shift ;;
     -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "tab-showcase: unknown argument: $1" >&2; return 2 ;;
   esac
 done
 if [ "$QUICK" = 1 ]; then
   LIMIT=6; BG=3; IDLE=1; DWELL=4; DATE=quick-$DATE
+fi
+case "$RESERVE" in 0|0.0) ;; *) case "$DATE" in *-mem*) ;; *) DATE=$DATE-mem$RESERVE ;; esac ;; esac
+if [ -n "$HOST_ARG" ] && [ -z "$RAVEL_STORE" ] && [ "$REPORT_ONLY" = 0 ]; then
+  echo "tab-showcase: --host needs --ravel-store (build .#ravel, then: nix copy --to ssh://$HOST_ARG <path>)" >&2; return 2
 fi
 case "$DATE" in *[!A-Za-z0-9._-]*|'') echo "tab-showcase: bad --date '$DATE'" >&2; return 2 ;; esac
 for b in ${BROWSERS//,/ }; do
@@ -82,12 +109,35 @@ DOCS=$ROOT/docs/investigations/rav-63-tab-showcase/$DATE
 mkdir -p "$CACHE" "$DOCS" || return 70
 [ "$REPORT_ONLY" = 1 ] && { report; return $?; }
 
-# shellcheck source=scripts/lib/cloud-vm.sh
-. "$ROOT/scripts/lib/cloud-vm.sh"
-cloud_vm_config
-cloud_vm_configured || { echo "tab-showcase: no cloud VM configured (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
+# One harness for every browser of a date: snapshot it now (later edits to the checkout can't leak into a
+# run that is already going) and refuse to add browsers measured with another harness commit.
+HARNESS_COMMIT=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+HARNESS_DIRTY=0
+[ -n "$(git -C "$ROOT" status --porcelain -- "$HERE" 2>/dev/null)" ] && HARNESS_DIRTY=1
+HARNESS_TAR=$(mktemp "${TMPDIR:-/tmp}/ravel-showcase-harness-XXXXXX.tar")
+tar -C "$HERE" -cf "$HARNESS_TAR" showcase.py drivers.py probes.py screen.py sites.py "$(basename "$SITES")" || return 70
+want="$HARNESS_COMMIT$([ "$HARNESS_DIRTY" = 1 ] && echo -dirty)"
+if [ -f "$CACHE/harness.txt" ] && [ "$(cat "$CACHE/harness.txt")" != "$want" ] && [ "$ALLOW_MIXED" = 0 ]; then
+  echo "tab-showcase: $DATE was measured with harness $(cat "$CACHE/harness.txt"), this is $want." >&2
+  echo "tab-showcase: use a new --date for a comparison on one harness (or --allow-mixed-harness)" >&2
+  rm -f "$HARNESS_TAR"; return 2
+fi
+[ -f "$CACHE/harness.txt" ] || echo "$want" > "$CACHE/harness.txt"
+
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30)
-[ -f "$CLOUD_KEY" ] && SSH_OPTS+=(-i "$CLOUD_KEY")
+if [ -n "$HOST_ARG" ]; then
+  # Another machine: no shared VM to start or lock. cloud_nolock just runs its command.
+  cloud_nolock() { "$@"; }
+  cloud_vm_register() { :; }
+  cloud_vm_release() { :; }
+  [ -n "$KEY_ARG" ] && SSH_OPTS+=(-i "$KEY_ARG")
+else
+  # shellcheck source=scripts/lib/cloud-vm.sh
+  . "$ROOT/scripts/lib/cloud-vm.sh"
+  cloud_vm_config
+  cloud_vm_configured || { echo "tab-showcase: no cloud VM configured (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
+  [ -f "$CLOUD_KEY" ] && SSH_OPTS+=(-i "$CLOUD_KEY")
+fi
 KEEPER=""
 WORKTREE=""
 UNIT=""
@@ -100,6 +150,12 @@ trap 'exit 129' HUP
 cloud_vm_register "ravel-tab-showcase $DATE" || { echo "tab-showcase: could not register as a VM user" >&2; return 70; }
 
 SHA=$(git -C "$ROOT" rev-parse --verify "$REV^{commit}") || { echo "tab-showcase: unknown revision $REV" >&2; return 2; }
+# One Ravel build for every Ravel run of a date, too.
+if [ -f "$CACHE/ravel-commit.txt" ] && [ "$(cat "$CACHE/ravel-commit.txt")" != "$SHA" ] && [ "$ALLOW_MIXED" = 0 ]; then
+  echo "tab-showcase: $DATE measured Ravel $(cat "$CACHE/ravel-commit.txt"), this is $SHA: use a new --date" >&2
+  return 2
+fi
+[ -f "$CACHE/ravel-commit.txt" ] || echo "$SHA" > "$CACHE/ravel-commit.txt"
 RAVEL=""
 # Minutes one browser's run needs on the VM: setup and the copy back (10), opening every tab (dwell plus
 # about 2 s each), the background time, then waking the tabs and a margin (10): 167 min for 100 sites.
@@ -112,7 +168,13 @@ for b in ${BROWSERS//,/ }; do
     echo "tab-showcase: $b already has results for $DATE (delete $CACHE/$b to run it again)" >&2
     continue
   fi
-  if ! get_vm "$NEED"; then fail=1; break; fi
+  if [ -n "$HOST_ARG" ]; then
+    HOST=$HOST_ARG
+    connect || { fail=1; break; }
+    RAVEL=$RAVEL_STORE
+    "${SSH[@]}" "nix-store -q --hash $RAVEL >/dev/null" \
+      || { echo "tab-showcase: $RAVEL is not on $HOST (nix copy --to ssh://$HOST $RAVEL)" >&2; fail=1; break; }
+  elif ! get_vm "$NEED"; then fail=1; break; fi
   if [ -z "$RAVEL" ]; then build_ravel || { release_lock; fail=1; break; }; fi
   prepare_tools || { release_lock; fail=1; break; }
   run_browser "$b" || fail=1
@@ -127,6 +189,7 @@ cleanup() {
   [ -n "$UNIT" ] && [ "${#SSH[@]}" -gt 0 ] && "${SSH[@]}" "systemctl --user stop $UNIT" >/dev/null 2>&1
   stop_keeper
   [ -n "$WORKTREE" ] && git -C "$ROOT" worktree remove --force "$WORKTREE" 2>/dev/null
+  [ -n "${HARNESS_TAR:-}" ] && rm -f "$HARNESS_TAR"
   cloud_vm_release
 }
 
@@ -290,8 +353,7 @@ run_browser() {
   echo "tab-showcase: $b: starting ($(grep -vc '^#' "$SITES") sites listed, limit ${LIMIT}, ${BG} min background)" >&2
   # shellcheck disable=SC2029
   "${SSH[@]}" "systemctl --user stop $UNIT 2>/dev/null; rm -rf $rdir && mkdir -p $rdir/scripts" || return 70
-  tar -C "$HERE" -cf - showcase.py drivers.py probes.py screen.py sites.py "$(basename "$SITES")" \
-    | "${SSH[@]}" "tar -C $rdir/scripts -xf -" || return 70
+  "${SSH[@]}" "tar -C $rdir/scripts -xf -" < "$HARNESS_TAR" || return 70
   # The command goes in a file: systemd-run would expand $VARS in an inline command line itself.
   # shellcheck disable=SC2029
   "${SSH[@]}" "cat > $rdir/cmd.sh" <<EOC || return 70
@@ -299,7 +361,9 @@ cd \$HOME/$rdir || exit 70
 \$HOME/ravel-showcase/tools/py/bin/python3 -u scripts/showcase.py --browser $b \\
   --tools-dir \$HOME/ravel-showcase/tools --ravel $RAVEL --sites scripts/$(basename "$SITES") \\
   --video \$HOME/ravel-showcase/assets/video.webm --out \$HOME/$rdir/out --run-id $(date +%H%M%S) \\
-  --limit $LIMIT --dwell $DWELL --background-min $BG --idle-min $IDLE > run.log 2>&1
+  --limit $LIMIT --dwell $DWELL --background-min $BG --idle-min $IDLE \\
+  --min-available-gb $GUARD --reserve-gb $RESERVE --where $( [ -n "$HOST_ARG" ] && echo other-host || echo cloud ) \\
+  --harness-commit $HARNESS_COMMIT $( [ "$HARNESS_DIRTY" = 1 ] && echo --harness-dirty ) --build-commit $SHA > run.log 2>&1
 echo \$? > run.rc
 EOC
   # shellcheck disable=SC2029

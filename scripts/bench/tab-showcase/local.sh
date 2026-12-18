@@ -129,7 +129,8 @@ cd "$out" || exit 70
   --tools-dir "$TOOLS" --ravel "$RAVEL" --helium-bin "$HELIUM" \\
   --sites "$SITES" --video "$VIDEO" --out "$out" --display $d --run-id $(date +%H%M%S) \\
   --limit $LIMIT --dwell $DWELL --background-min $BG --idle-min $IDLE \\
-  --min-available-gb $MINAVAIL --min-swap-free-gb $MINSWAP --guard-max-wait 600 --guard-stop > run.log 2>&1
+  --min-available-gb $MINAVAIL --min-swap-free-gb $MINSWAP --guard-max-wait 600 --guard-stop \\
+  $( [ -n "$RAVEL_REV" ] && [ "$b" = ravel ] && echo "--build-commit $RAVEL_REV" ) > run.log 2>&1
 echo \$? > run.rc
 EOC
   systemctl --user stop "$unit" 2>/dev/null

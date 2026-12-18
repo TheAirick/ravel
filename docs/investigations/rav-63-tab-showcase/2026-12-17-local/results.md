@@ -10,20 +10,27 @@ Scenario: 100 sites from `sites-100.tsv` plus 1 local probe page and the home ta
 
 | | Ravel (default sleep) | Helium (Memory Saver: Maximum) |
 | --- | --- | --- |
-| Memory, PSS (GB) | 0.92 | 0.72 |
-| Swapped out, SwapPss (GB) | 0.67 | 0.21 |
+| Memory at the end, PSS (GB) | 0.92 | 0.72 |
+| Swapped out at the end, SwapPss (GB) | 0.67 | 0.21 |
+| **Memory at the end, PSS + swapped (GB)** | 1.59 | 0.93 |
+| PSS averaged over the idle-CPU window (GB) | 0.92 | 0.72 |
 | Peak memory, PSS (GB) | 13.61 | 7.83 |
 | Peak memory, PSS + swapped out (GB) | 17.02 | 7.83 |
 | Background CPU, 5 min idle (% of one core) | 0.074% | 0.116% |
 | CPU time used in that window (s) | 0.21 | 0.32 |
 | Tabs: awake / frozen / unloaded | 1 / 1 / 100 | 2 / 3 / 98 |
-| Processes | 36 | 19 |
+| Processes at the end of the idle time | 36 | 19 |
+| Processes at the peak, and tabs then (Chromium counts the harness's chrome://discards tab) | 434 with 102 tabs | 122 with 77 tabs |
+| Time to open the sites (min) | 29 | 14 |
+| Memory guard pauses while opening | 6 | 0 |
+| Time left alone, and CPU used in it (min, core-minutes) | 130 min, 0.4 | 130 min, 4.0 |
 | Wake, switch to first paint, median (ms) | 201 | – |
 | Wake, slowest of 10 (ms) | 656 | – |
 | Wake, until the page settles, median (ms) | 367 | – |
 | Woken tabs back where they were left (yes / no / can't tell) | 0 / 0 / 8 | 0 / 0 / 0 |
 | Sites blank after opening (of those opened) | 0 of 35 | 2 of 100 |
 | Version | Ravel 0.1.0, commit 14d30db | Chrome/155.0.8059.39 |
+| Harness commit, Ravel commit | 00a3964, 14d30db (reconstructed) | 0898a02, - (reconstructed) |
 
 ![Memory over time](memory-over-time.png)
 

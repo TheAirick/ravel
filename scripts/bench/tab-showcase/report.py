@@ -67,7 +67,9 @@ def load(cache: Path) -> dict[str, dict]:
             continue
         out[b] = {"dir": d, "results": json.loads((d / "results.json").read_text()),
                   "samples": read_csv(d / "samples.csv"), "opened": read_csv(d / "opened.csv"),
-                  "wakes": read_csv(d / "wakes.csv")}
+                  "wakes": read_csv(d / "wakes.csv"),
+                  "events": [json.loads(x) for x in (d / "events.jsonl").read_text().splitlines() if x.strip()]
+                  if (d / "events.jsonl").exists() else []}
     return out
 
 
@@ -184,7 +186,7 @@ def font(size, bold=True):
     return ImageFont.load_default(size=size)
 
 
-def hero(data: dict, out: Path, skip: frozenset = frozenset()) -> None:
+def hero(data: dict, summ: dict, out: Path, skip: frozenset = frozenset()) -> None:
     """Ravel's sidebar as the screen showed it with every tab asleep, beside a memory readout."""
     b = "ravel" if "ravel" in data else next((x for x in data if x.startswith("ravel")), None)
     if not b or not (data[b]["dir"] / "shots" / "asleep.png").exists():
@@ -214,30 +216,44 @@ def hero(data: dict, out: Path, skip: frozenset = frozenset()) -> None:
     else:
         draw.text((x, 120), f"{tabs} tabs open", fill="#ffffff", font=font(64))
         draw.text((x, 200), f"{asleep} of them asleep", fill="#9fb0c3", font=font(34, bold=False))
-    draw.text((x, 300), f"{f.get('pss_mb', 0) / 1024:.2f} GB", fill="#257de0", font=font(96))
-    swap = f.get("swap_pss_mb", 0) / 1024
-    draw.text((x, 410), "memory, every Ravel process (PSS)" + (f", plus {swap:.2f} GB swapped out" if swap >= 0.05 else ""),
-              fill="#cfd8e3", font=font(28 if swap < 0.05 else 24, bold=False))
-    draw.text((x, 480), f"{f.get('idle_cpu_pct', 0):.2f}% CPU", fill="#ffffff", font=font(44))
-    draw.text((x, 534), "while idle, % of one core", fill="#cfd8e3", font=font(28, bold=False))
-    def other(o):
-        fo = data[o]["results"]["final"]
-        sw = fo.get("swap_pss_mb", 0) / 1024
-        return f"{SHORT[o]} {fo['pss_mb'] / 1024:.1f} GB" + (f" (+{sw:.1f} swapped)" if sw >= 0.05 else "")
-    others = [other(o) for o in ("chromium", "firefox", "helium", "zen")
-              if o not in skip
-              if o in data and data[o]["results"].get("final")]
+    # Memory as the total, swapped-out memory included, for every browser: the same way of counting
+    # on both sides. In RAM alone would make a browser that pushed its memory into zram look small.
+    me = summ[b]
+    total, ram = me.get("total_rest_gb") or 0, me.get("pss_last_gb") or 0
+    alone = me.get("alone_min") or 0
+    draw.text((x, 290), f"{total:.2f} GB", fill="#257de0", font=font(88))
+    draw.text((x, 392), f"memory after {alone:.0f} min left alone, swap included", fill="#cfd8e3", font=font(24, bold=False))
+    draw.text((x, 424), f"({ram:.2f} GB in RAM + {total - ram:.2f} GB swapped out); peak while loading "
+              f"{me.get('peak_total_gb') or 0:.1f} GB", fill="#9fb0c3", font=font(19, bold=False))
+    draw.text((x, 470), f"{f.get('idle_cpu_pct', 0):.2f}% CPU", fill="#ffffff", font=font(44))
+    draw.text((x, 522), "while idle, % of one core", fill="#cfd8e3", font=font(24, bold=False))
+    others = [o for o in ("chromium", "firefox", "helium", "zen") if o not in skip and o in summ
+              and summ[o].get("total_rest_gb") is not None]
     if others:
-        draw.text((x, 640), "Same sites, same steps:", fill="#9fb0c3", font=font(26, bold=False))
-        draw.text((x, 676), "   ·   ".join(others), fill="#9fb0c3", font=font(30))
-    draw.text((x, H - 40), f"Measured {res.get('started', '')[:10]} on " + ("Erik's PC (real hardware)" if "PC" in res.get("where", "") else "a 16-core cloud machine") + "; see results.md",
+        draw.text((x, 580), "Same sites, same steps, counted the same way:", fill="#9fb0c3", font=font(22, bold=False))
+        draw.text((x, 612), "   ·   ".join(f"{SHORT[o]} {summ[o]['total_rest_gb']:.2f} GB, {summ[o]['idle_cpu_pct']:.2f}% CPU"
+                                           for o in others), fill="#9fb0c3", font=font(24))
+        less = [SHORT[o] for o in others if summ[o]["total_rest_gb"] < total]
+        quieter = [SHORT[o] for o in others if (summ[o].get("idle_cpu_pct") or 0) < (f.get("idle_cpu_pct") or 0)]
+        lines = []
+        if less:
+            lines.append(f"{' and '.join(less)} {'uses' if len(less) == 1 else 'use'} less memory at rest than Ravel.")
+        else:
+            lines.append("Ravel uses the least memory at rest.")
+        lines.append("Ravel uses the least background CPU." if not quieter else
+                     f"{' and '.join(quieter)} {'uses' if len(quieter) == 1 else 'use'} less background CPU than Ravel.")
+        for i, ln in enumerate(lines):
+            draw.text((x, 660 + i * 34), ln, fill="#f2a600" if ln.endswith("than Ravel.") else "#cfd8e3", font=font(24))
+    days = sorted({(summ[o].get("started") or "")[:10] for o in [b, *others] if summ[o].get("started")})
+    when = days[0] if len(days) == 1 else f"{days[0]} to {days[-1]}" if days else ""
+    draw.text((x, H - 40), f"Measured {when} on " + ("Erik's PC (real hardware)" if "PC" in res.get("where", "") else "a 16-core cloud machine") + "; see results.md",
               fill="#5c6b7a", font=font(18, bold=False))
     img.save(out / "hero.png", optimize=True)
 
 
 # Each browser's tab-sleeping setting, as the summary card states it.
 SETTING = {"ravel": "defaults: freeze after 2 min, unload after 30 min",
-           "ravel-aggressive": "most aggressive: freeze after 30 s, unload after 15 min",
+           "ravel-aggressive": "most aggressive: set to freeze after 30 s, unload after 15 min",
            "chromium": "Memory Saver Maximum: discard after 2 h unused",
            "firefox": "tab unloading on (unloads only when memory runs low)",
            "helium": "Memory Saver Maximum: discard after 2 h unused",
@@ -250,12 +266,12 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
     Each group is (title, summary, flags): a flagged browser is greyed out with the flag's text, for a
     result that must not be compared (for example a content blocker that was on).
     """
-    cols = [("Sites open", 140), ("Peak memory", 270), (f"Memory after {bg_min} min idle", 300),
+    cols = [("Sites open", 140), ("Peak memory, swap incl.", 270), (f"Memory after {bg_min} min, swap incl.", 330),
             ("Background CPU", 190), ("Wake (median)", 180), ("Back where left", 230)]
     name_w, pad, row_h = 470, 40, 74
     W = pad * 2 + name_w + sum(w for _, w in cols)
     rows = sum(len(s) for _, s, _f in groups)
-    H = 150 + len(groups) * 110 + rows * row_h + 110
+    H = 150 + len(groups) * 160 + rows * row_h + 110
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
     d.text((pad, 36), "100 real sites open, then left alone: memory, CPU and waking", fill=TEXT, font=font(34))
@@ -286,12 +302,15 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
                     if wk else "not measured")
             cpu = r.get("idle_cpu_pct")
             wake = r.get("wake_first_content_median_ms")
-            peak = gb(r.get("peak_pss_gb"))
+            peak = gb(r.get("peak_total_gb"))
             if r.get("peak_total_gb") and r["peak_total_gb"] - (r.get("peak_pss_gb") or 0) >= 0.05:
-                peak += f" ({r['peak_total_gb']:.1f} w/ swap)"
-            cells = [f"{r.get('sites_opened', 0)} of 100", peak,
-                     f"{gb(r.get('pss_gb'))} + {gb(r.get('swap_pss_gb'))} swapped" if r.get("pss_gb") is not None else "–",
-                     "–" if cpu is None else f"{cpu:.3f}%", "not measured" if wake is None else f"{wake:,.0f} ms", back]
+                peak += f" ({r['peak_pss_gb']:.1f} in RAM)"
+            rest = "–"
+            if r.get("total_rest_gb") is not None:
+                sw = r["total_rest_gb"] - (r.get("pss_last_gb") or 0)
+                rest = gb(r["total_rest_gb"]) + (f" ({r['pss_last_gb']:.2f} + {sw:.2f} sw.)" if sw >= 0.005 else "")
+            cells = [f"{r.get('sites_opened', 0)} of 100", peak, rest,
+                     "–" if cpu is None else (f"{cpu:.3f}%" if cpu < 10 else f"{cpu:.1f}%"), "not measured" if wake is None else f"{wake:,.0f} ms", back]
             x = pad + name_w
             for (c, w), v in zip(cols, cells):
                 d.text((x, y + 24), v, fill=ink, font=font(19, bold=False))
@@ -300,6 +319,11 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
                 x += w
             y += row_h
             d.line((pad, y, W - pad, y), fill=GRID, width=1)
+        wins, losses = verdict(s, "ravel", flags)
+        if wins or losses:
+            d.text((pad, y + 12), "Ravel (default) wins: " + ("; ".join(wins) or "nothing"), fill="#1a7f37", font=font(17))
+            d.text((pad, y + 38), "Ravel (default) loses: " + ("; ".join(losses) or "nothing"), fill="#b3261e", font=font(17))
+            y += 50
         y += 36
     d.text((pad, H - 80), "Background CPU: % of one core over the last 5 idle minutes. Wake: switch to the first painted frame "
            "of a sleeping tab. Back where left: scroll, video time and typed text checked after waking.",
@@ -321,6 +345,74 @@ def median(vals):
     return statistics.median(vals) if vals else None
 
 
+def phase_span(samples: list[dict], phases: tuple) -> float | None:
+    t = [fnum(x["run_s"]) for x in samples if x.get("phase") in phases and fnum(x["run_s"]) is not None]
+    return round((max(t) - min(t)) / 60, 1) if len(t) > 1 else None
+
+
+def cpu_core_min(samples: list[dict], phases: tuple) -> float | None:
+    """CPU used over those phases, in core-minutes: each sample's CPU share times the time since the last."""
+    tot, prev, seen = 0.0, None, False
+    for x in samples:
+        t, c = fnum(x.get("run_s")), fnum(x.get("cpu_pct"))
+        if x.get("phase") in phases and t is not None and c is not None and prev is not None:
+            tot += c / 100 * (t - prev) / 60
+            seen = True
+        prev = t if t is not None else prev
+    return round(tot, 1) if seen else None
+
+
+def wake_state(results: dict, w: dict) -> str:
+    """What a woken tab was before the switch. Chromium gives a discarded tab a new DevTools id, so an
+    older harness wrote "?": then chrome://discards, read at the end of the idle time, says what it was."""
+    st = w.get("state_before") or "?"
+    if st == "?" and results.get("chrome_discards_table"):
+        rows = results["chrome_discards_table"]
+        head = rows[0] if rows else []
+        ui = next((i for i, c in enumerate(head) if "URL" in c), None)
+        li = next((i for i, c in enumerate(head) if "Lifecycle" in c), None)
+        for row in rows[1:]:
+            if ui is not None and li is not None and len(row) > max(ui, li) and row[ui] == w.get("url"):
+                return "discarded" if "discard" in row[li].lower() else ("frozen" if "frozen" in row[li].lower() else "awake")
+    return {"unloaded": "unloaded" if not results.get("chrome_discards_table") else "discarded",
+            "?": "unknown"}.get(st, st)
+
+
+def run_info(d: dict) -> dict:
+    """Harness and build of a run: results.json's run_info, else run_info.json beside it (reconstructed
+    after the fact for runs made before the harness recorded it)."""
+    ri = d["results"].get("run_info") or {}
+    if not ri and (d["dir"] / "run_info.json").exists():
+        ri = json.loads((d["dir"] / "run_info.json").read_text())
+    h = ri.get("harness_commit") or "unknown"
+    return {"harness": h + ("-dirty" if ri.get("harness_dirty") else ""), "build": ri.get("ravel_commit") or "-",
+            "reconstructed": ri.get("reconstructed", False)}
+
+
+def verdict(s: dict, me: str = "ravel", flags: dict | None = None) -> tuple[list[str], list[str]]:
+    """Where `me` beats every other comparable browser, and where any of them beats it (lower is better)."""
+    flags = flags or {}
+    others = [b for b in s if b != me and not b.startswith("ravel") and b not in flags and s[b].get("ok")]
+    if me not in s or not others:
+        return [], []
+    metrics = [("idle CPU", "idle_cpu_pct"), ("CPU over the time left alone", "alone_cpu_core_min"),
+               ("memory at rest, counting swap", "total_rest_gb"), ("memory in RAM at rest", "pss_last_gb"),
+               ("peak memory", "peak_total_gb"), ("time to open the sites", "open_min"),
+               ("wake time", "wake_first_content_median_ms")]
+    wins, losses = [], []
+    for name, k in metrics:
+        mine = s[me].get(k)
+        theirs = {o: s[o].get(k) for o in others if s[o].get(k) is not None}
+        if mine is None or not theirs:
+            continue
+        beaten = [SHORT[o] for o, v in theirs.items() if v < mine]
+        if not beaten:
+            wins.append(name)
+        else:
+            losses.append(f"{name} (to {', '.join(beaten)})")
+    return wins, losses
+
+
 def summarise(data: dict) -> dict:
     s = {}
     for b, d in data.items():
@@ -331,6 +423,12 @@ def summarise(data: dict) -> dict:
         st = [fnum(w.get("settled_ms")) for w in wakes]
         kept = [w.get("kept") for w in wakes]
         opened = d["opened"]
+        samples = d["samples"]
+        peak = max(samples, key=lambda x: fnum(x["pss_mb"], 0) + fnum(x["swap_pss_mb"], 0), default={})
+        # One basis for "at rest": the last sample of the idle time for both PSS and swap.
+        pss_last = f.get("pss_mb_last", f.get("pss_mb")) if f else None
+        swap_last = f.get("swap_pss_mb") if f else None
+        info = run_info(d)
         s[b] = {
             "version": r.get("version", ""), "ok": r.get("ok"), "error": r.get("error"),
             "started": r.get("started"), "ended": r.get("ended"),
@@ -343,11 +441,24 @@ def summarise(data: dict) -> dict:
             "idle_cpu_pct": f.get("idle_cpu_pct"), "idle_cpu_seconds": f.get("idle_cpu_seconds"),
             "tabs": f.get("tabs"), "awake": f.get("awake"), "frozen": f.get("frozen"), "unloaded": f.get("unloaded"),
             "procs": f.get("procs"),
+            "pss_last_gb": round(pss_last / 1024, 3) if pss_last is not None else None,
+            "total_rest_gb": round((pss_last + (swap_last or 0)) / 1024, 3) if pss_last is not None else None,
+            "peak_procs": int(fnum(peak.get("procs"), 0)) if peak else None,
+            "peak_tabs": int(fnum(peak.get("tabs"), 0)) if peak else None,
+            "open_min": phase_span(samples, ("open",)),
+            "alone_min": phase_span(samples, ("background", "idle")),
+            "alone_cpu_core_min": cpu_core_min(samples, ("background", "idle")),
+            "max_frozen": max((int(fnum(x.get("frozen"), 0)) for x in samples), default=0),
+            "freezer_off": b.startswith("ravel") and not any("tab-process" in c for c in r.get("cgroups_counted") or [])
+                           and bool(r.get("cgroups_counted")),
+            "guard_waits": sum(1 for e in d.get("events", []) if e.get("event") == "memory_guard_wait"),
+            "harness": info.get("harness", "unknown"), "build": info.get("build", "-"),
+            "run_info_reconstructed": bool(info.get("reconstructed")),
             "wake_first_content_median_ms": median(fc), "wake_first_content_max_ms": max([v for v in fc if v is not None], default=None),
             "wake_settled_median_ms": median(st),
             # What the woken tabs were before the switch: an awake tab only repaints, an unloaded one reloads.
-            "wake_states": ", ".join(f"{n} {k if k != '?' else 'unknown'}" for k, n in sorted(
-                collections.Counter(w.get("state_before") or "?" for w in wakes).items(), key=lambda kv: -kv[1])),
+            "wake_states": ", ".join(f"{n} {k}" for k, n in sorted(
+                collections.Counter(wake_state(r, w) for w in wakes).items(), key=lambda kv: -kv[1])),
             "wakes": len(wakes), "kept_true": sum(k == "True" for k in kept), "kept_false": sum(k == "False" for k in kept),
             "kept_unknown": sum(k not in ("True", "False") for k in kept),
             "sites_opened": len([o for o in opened if o.get("category") != "probe"]),
@@ -367,18 +478,30 @@ def results_md(data: dict, s: dict, args) -> str:
     for fl in args.flag:
         b, _, why = fl.partition("=")
         L.append(f"> **{NAMES.get(b, b)} is not comparable:** {why}. Its numbers are kept below only as a record.\n")
+    wins, losses = verdict(s, "ravel", dict(f.split("=", 1) for f in args.flag))
+    if wins or losses:
+        L.append("**Ravel (default) wins:** " + ("; ".join(wins) or "nothing") + ".  ")
+        L.append("**Ravel (default) loses:** " + ("; ".join(losses) or "nothing") + ".\n")
     L.append("## Totals after the idle time\n")
     L.append("| | " + " | ".join(NAMES[b] for b in bs) + " |")
     L.append("| --- | " + " | ".join("---" for _ in bs) + " |")
     rows = [
-        ("Memory, PSS (GB)", lambda x: fmt(x["pss_gb"], 2)),
-        ("Swapped out, SwapPss (GB)", lambda x: fmt(x["swap_pss_gb"], 2)),
+        ("Memory at the end, PSS (GB)", lambda x: fmt(x.get("pss_last_gb"), 2)),
+        ("Swapped out at the end, SwapPss (GB)", lambda x: fmt(x["swap_pss_gb"], 2)),
+        ("**Memory at the end, PSS + swapped (GB)**", lambda x: fmt(x.get("total_rest_gb"), 2)),
+        ("PSS averaged over the idle-CPU window (GB)", lambda x: fmt(x["pss_gb"], 2)),
         ("Peak memory, PSS (GB)", lambda x: fmt(x["peak_pss_gb"], 2)),
         ("Peak memory, PSS + swapped out (GB)", lambda x: fmt(x.get("peak_total_gb"), 2)),
         (f"Background CPU, {args.idle_min} min idle (% of one core)", lambda x: fmt(x["idle_cpu_pct"], 3, "%")),
         ("CPU time used in that window (s)", lambda x: fmt(x["idle_cpu_seconds"], 2)),
         ("Tabs: awake / frozen / unloaded", lambda x: f"{x['awake']} / {x['frozen']} / {x['unloaded']}"),
-        ("Processes", lambda x: fmt(x["procs"])),
+        ("Processes at the end of the idle time", lambda x: fmt(x["procs"])),
+        ("Processes at the peak, and tabs then (Chromium counts the harness's chrome://discards tab)",
+         lambda x: f"{fmt(x.get('peak_procs'))} with {fmt(x.get('peak_tabs'))} tabs"),
+        ("Time to open the sites (min)", lambda x: fmt(x.get("open_min"), 0)),
+        ("Memory guard pauses while opening", lambda x: fmt(x.get("guard_waits"))),
+        ("Time left alone, and CPU used in it (min, core-minutes)",
+         lambda x: f"{fmt(x.get('alone_min'), 0)} min, {fmt(x.get('alone_cpu_core_min'), 1)}"),
         ("Wake, switch to first paint, median (ms)", lambda x: fmt(x["wake_first_content_median_ms"], 0)),
         ("Wake, slowest of 10 (ms)", lambda x: fmt(x["wake_first_content_max_ms"], 0)),
         ("Wake, until the page settles, median (ms)", lambda x: fmt(x["wake_settled_median_ms"], 0)),
@@ -386,6 +509,7 @@ def results_md(data: dict, s: dict, args) -> str:
          lambda x: f"{x['kept_true']} / {x['kept_false']} / {x['kept_unknown']}"),
         ("Sites blank after opening (of those opened)", lambda x: f"{x['sites_blank']} of {x['sites_opened']}"),
         ("Version", lambda x: x["version"]),
+        ("Harness commit, Ravel commit", lambda x: f"{x['harness']}, {x['build']}" + (" (reconstructed)" if x.get("run_info_reconstructed") else "")),
     ]
     for name, fn in rows:
         L.append(f"| {name} | " + " | ".join(str(fn(s[b])) for b in bs) + " |")
@@ -402,7 +526,7 @@ def results_md(data: dict, s: dict, args) -> str:
             yn = {"True": "yes", "False": "**no**"}
             kept = yn.get(w.get("kept"), "can't tell")
             parts = [yn.get(w.get(k), "–") for k in ("kept_scroll", "kept_video", "kept_type")]
-            L.append(f"| {w['key']} | {w['action']} | {w['state_before']} | {w['action_ok']} | "
+            L.append(f"| {w['key']} | {w['action']} | {wake_state(data[b]['results'], w)} | {w['action_ok']} | "
                      f"{fmt(w.get('first_content_ms'))} | {fmt(w.get('settled_ms'))} | {fmt(w.get('same_view'), 2)} | "
                      + " | ".join(parts) + f" | {kept} |")
         L.append("")
@@ -451,7 +575,7 @@ def main() -> int:
     for b, d in data.items():
         raw = a.out / "raw" / b
         raw.mkdir(parents=True, exist_ok=True)
-        for n in ("results.json", "samples.csv", "opened.csv", "wakes.csv", "events.jsonl", "beacons.jsonl"):
+        for n in ("results.json", "run_info.json", "samples.csv", "opened.csv", "wakes.csv", "events.jsonl", "beacons.jsonl"):
             if (d["dir"] / n).exists():
                 shutil.copy2(d["dir"] / n, raw / n)
         contact_sheet(d, b, a.out)
@@ -460,6 +584,12 @@ def main() -> int:
             Image.open(asleep).convert("RGB").save(a.out / f"asleep-{b}.jpg", quality=85, optimize=True)
     counts = [sum(1 for o in d["opened"] if o.get("category") != "probe") for d in data.values()]
     n_open = (f"{min(counts)} to {max(counts)}" if min(counts) != max(counts) else counts[0]) if counts else 0
+    # A Ravel run whose tab freezer was off is not the setting it claims to measure.
+    for b, d in data.items():
+        cg = d["results"].get("cgroups_counted") or []
+        if b.startswith("ravel") and cg and not any("tab-process" in c for c in cg) and not any(
+                x.startswith(b + "=") for x in a.flag):
+            a.flag.append(f"{b}=Ravel's tab freezer was off (it made no tab scopes), so no tab froze")
     skip = frozenset(x.split("=", 1)[0] for x in a.flag)
     chart_over_time(data, a.out, n_open, skip)
     chart_final(data, a.out, n_open, skip)
@@ -467,8 +597,8 @@ def main() -> int:
         for b, d in data.items():
             if b.startswith("ravel") and "-ravel-" in d["results"].get("version", ""):
                 d["results"]["version"] = f"Ravel {d['results']['version'].rsplit('-', 1)[-1]}, commit {a.ravel_rev}"
-    hero(data, a.out, skip=skip)
     s = summarise(data)
+    hero(data, s, a.out, skip=skip)
     (a.out / "summary.json").write_text(json.dumps(s, indent=1))
     (a.out / "results.md").write_text(results_md(data, s, a))
     machine = a.where or "Cloud machine: 16-core AMD Zen 3, 32 GB, 8 GB zram"

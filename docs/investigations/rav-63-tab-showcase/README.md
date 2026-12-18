@@ -11,15 +11,14 @@ and the raw files.
 
 | Run | Sites | Notes |
 | --- | --- | --- |
-| [2026-12-16](2026-12-16/README.md) | 100 (`sites-100.tsv`) | First full run, cloud machine: Ravel a6adec2 (default and most aggressive sleep), Chromium 159, Firefox 162. Runs Dec 17 to 18 |
+| [2026-12-16](2026-12-16/README.md) | 100 (`sites-100.tsv`) | First full run, cloud machine: Ravel a6adec2 (default and most aggressive sleep), Chromium 159, Firefox 162. Runs Dec 17 to 18. The aggressive Ravel run is not comparable (its tab freezer was off after a machine restart), and an 8 GB memory guard kept every browser out of memory pressure |
 | [2026-12-17-local](2026-12-17-local/README.md) | 100 (Ravel stopped at 35) | Erik's PC (real hardware): Ravel 14d30db and Helium 0.19; Helium not comparable (its uBlock Origin was on) |
 
 ## How to run it again
 
 ```sh
-scripts/bench/tab-showcase/run.sh                 # all four runs, then the report (about 12 h)
+scripts/bench/tab-showcase/run.sh --rev <commit> --date <D>      # all four runs, then the report (about 12 h of VM time)
 scripts/bench/tab-showcase/run.sh --quick         # 6 sites, 3 min background: checks the harness (about 1 h)
-scripts/bench/tab-showcase/run.sh --sites scripts/bench/tab-showcase/sites-300.tsv --date 2027-01-10-300
 scripts/bench/tab-showcase/run.sh --report-only --date 2026-12-16   # rebuild charts and tables
 ```
 
@@ -30,6 +29,56 @@ VM has enough of its 4-hour run time left (2 h 47 min for 100 sites). Otherwise 
 the VM's next start. A browser that already has results for the date is skipped, so an interrupted
 comparison picks up where it stopped. The run's results are cached in `~/.cache/ravel/tab-showcase/<date>/`.
 The report goes into this folder. Commit it by hand.
+
+### The next runs (after RAV-70, the memory budget, is in `main`)
+
+All on one Ravel commit, one harness commit and, as far as the VM allows, one day:
+
+```sh
+R=$(git rev-parse --short main)
+# 1. All four browsers again, with the memory guard only as a 1 GB emergency floor (the default now).
+scripts/bench/tab-showcase/run.sh --rev $R --date <D>
+# 2. The same on a 32 GB builder acting as a 16 GB machine: 16 GB sits in a balloon for the whole run,
+#    so Ravel's and Firefox's low-memory unloading get tested. Results go to <D>-mem16.
+scripts/bench/tab-showcase/run.sh --rev $R --date <D> --reserve-gb 16
+# 3. 300 sites (the first 100 are the 100-site list). About 3 h 20 min per browser, inside the VM's 4 h.
+scripts/bench/tab-showcase/run.sh --rev $R --date <D>-300 --sites scripts/bench/tab-showcase/sites-300.tsv
+```
+
+- **One harness, one Ravel.** A date remembers the harness commit and the Ravel commit of its first run and
+  refuses to add a browser measured with another (`--allow-mixed-harness` overrides it; the report then
+  shows each run's versions). Commit any harness change before a comparison: uncommitted changes are
+  recorded as `-dirty`.
+- **Every raw file says what made it.** `run_info.json` (also in `results.json` and the first line of
+  `events.jsonl`) holds the harness commit, the Ravel commit and store path, the browser's version, the
+  machine (kernel, CPU, memory, swap, swappiness, zram size and compression, transparent huge pages,
+  memory pressure support), the memory guard and the balloon. Every CSV row has `harness` and `build` columns.
+- **The memory guard is only an emergency floor now** (`--guard-gb`, default 1 GB). The first run used
+  8 GB, which kept every browser out of memory pressure, so neither Ravel's nor Firefox's low-memory
+  unloading ever had to act.
+- **The user session is checked.** Before each browser starts, the harness waits up to 5 minutes for the
+  user's session bus and service manager. Ravel freezes tabs through them, and when they aren't up yet
+  (right after the VM starts) it turns freezing off for the whole run. After 3 sites the harness checks
+  that Ravel has created its per-tab groups and fails the run loudly if it has not.
+- **300 sites and the VM's 4 hours.** The time estimate assumes the memory guard rarely waits. If Ravel's
+  opening is slowed a lot, the VM can stop before a browser finishes. `run.sh` then stops after 10 minutes
+  without contact. Run the same command again: browsers that finished are skipped, and the one that was cut
+  off starts from the beginning.
+
+### On a smaller machine of your own
+
+`--host USER@HOST --key FILE --ravel-store /nix/store/...-ravel` runs everything on another SSH machine
+instead of the shared builder (no VM start, no shared lock). Build `.#ravel` at the commit you pass with
+`--rev`, `nix copy` it there and pass its store path. The machine needs:
+
+- Nix (with flakes), and network access to the Nix binary cache and the sites;
+- cgroup v2 with a systemd user session (`/run/user/<uid>/bus`; on Debian/Ubuntu the `dbus-user-session`
+  package), as Ravel freezes tabs through it;
+- swap or zram (the builder has 8 GB of zram), as every browser here relies on it;
+- for 100 sites, at least 16 GB of RAM to finish without the emergency floor stopping it (the builder has 32 GB);
+- nothing else heavy running, since background CPU is measured to a hundredth of a percent.
+
+Xvfb, the browsers and the Python tools come from the pinned nixpkgs, user level, in `~/ravel-showcase/tools`.
 
 The harness is in `scripts/bench/tab-showcase/`:
 
@@ -83,7 +132,8 @@ The harness is in `scripts/bench/tab-showcase/`:
 
 ## Fairness rules
 
-- Same site list, same order, same steps, same machine (16 cores AMD Zen 3, 32 GB, 8 GB zram), one browser at a time.
+- Same site list, same order, same steps, same machine (16 cores AMD Zen 3, 32 GB, 8 GB zram), one browser at a time,
+  one harness commit and one Ravel commit per date (the harness refuses to mix them).
 - No logged-in accounts, no extensions, no content blockers in any browser. Every browser uses
   the same fonts (Ravel's fonts.conf: Inter, DejaVu and the system's fonts).
 - Chromium and Firefox come from one pinned nixpkgs (`NIXPKGS` in `run.sh`), so a rerun gets the

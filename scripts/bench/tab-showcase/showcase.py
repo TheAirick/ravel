@@ -29,6 +29,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -99,6 +100,38 @@ def memory_pressure() -> dict:
     return out
 
 
+def machine_info() -> dict:
+    """The machine settings that change memory results: kernel, swap and zram, swappiness, THP."""
+    mi = meminfo()
+    zram = {}
+    for z in sorted(Path("/sys/block").glob("zram*")):
+        algo = read(z / "comp_algorithm").strip()
+        zram[z.name] = {"disksize_mb": int(read(z / "disksize").strip() or 0) // 1048576,
+                        "algorithm": (re.search(r"\[(\w+)\]", algo) or re.match(r"(\S+)", algo) or [None, algo])[1]}
+    cpu = next((ln.split(":", 1)[1].strip() for ln in read("/proc/cpuinfo").splitlines() if ln.startswith("model name")), "")
+    return {"kernel": os.uname().release, "cpu": cpu, "cpus": os.cpu_count(),
+            "mem_total_mb": mi.get("MemTotal", 0) // 1024, "swap_total_mb": mi.get("SwapTotal", 0) // 1024,
+            "swappiness": read("/proc/sys/vm/swappiness").strip(), "zram": zram,
+            "thp": read("/sys/kernel/mm/transparent_hugepage/enabled").strip(),
+            "psi": bool(read("/proc/pressure/memory"))}
+
+
+# A memory balloon: N GB of incompressible memory, touched every 20 s so it stays in RAM (zram can't shrink
+# random data). The whole machine then behaves like one with N GB less RAM, for every browser's own
+# low-memory handling alike (Firefox watches available memory, Ravel watches /proc/pressure/memory).
+BALLOON_PY = """
+import os, sys, time
+n = int(float(sys.argv[1]) * (1 << 30)); b = bytearray(n); step = 1 << 24
+for i in range(0, n, step):
+    b[i:i + step] = os.urandom(min(step, n - i))
+open(sys.argv[2], "w").write("ready")
+pages = len(range(0, n, 4096))
+while True:
+    b[::4096] = os.urandom(pages)
+    time.sleep(20)
+"""
+
+
 def cg_usage_usec(cg: Path) -> int:
     for line in read(cg / "cpu.stat").splitlines():
         if line.startswith("usage_usec"):
@@ -128,7 +161,7 @@ class Run:
             "run_s", "wall", "phase", "procs", "pss_mb", "swap_pss_mb", "rss_mb", "private_mb", "cpu_pct",
             "tabs", "awake", "frozen", "unloaded", "mem_available_mb", "swap_used_mb", "load1",
             "lazyfree_mb", "psi_mem_some_avg10", "psi_mem_full_avg10", "psi_mem_some_total_us",
-            "psi_mem_full_total_us"], extrasaction="ignore")
+            "psi_mem_full_total_us", "harness", "build"], extrasaction="ignore")
         self.samples_w.writeheader()
         self.stop = threading.Event()
         self.quiet = threading.Event()  # set during the idle window: ask the browser nothing
@@ -139,6 +172,75 @@ class Run:
         self.lock = threading.Lock()
         self.results: dict = {"browser": a.browser, "where": a.where, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                               "args": {k: str(v) for k, v in vars(a).items()}}
+        # Which harness and which browser build made these numbers, and on what machine: in results.json,
+        # run_info.json, the first line of events.jsonl, and a column of every CSV.
+        # The other browsers' builds are named by browser_version (added at the end) and the pinned nixpkgs.
+        is_ravel = a.browser.startswith("ravel")
+        self.stamp = {"harness": a.harness_commit + ("-dirty" if a.harness_dirty else ""),
+                      "build": (a.build_commit or "-") if is_ravel else "-"}
+        self.results["run_info"] = {
+            "harness_commit": a.harness_commit, "harness_dirty": a.harness_dirty,
+            "ravel_commit": a.build_commit if is_ravel else None,
+            "ravel_store_path": a.ravel if is_ravel else None, "browser": a.browser,
+            "machine": machine_info(),
+            "memory_guard": {"min_available_gb": a.min_available_gb, "min_swap_free_gb": a.min_swap_free_gb,
+                             "max_wait_s": a.guard_max_wait, "stop": a.guard_stop},
+            "reserve_gb": a.reserve_gb}
+        self.write_run_info()
+        self.event("run_info", **self.results["run_info"])
+        self.balloon = None
+
+    def wait_user_session(self, timeout: float = 300.0) -> None:
+        """Wait until the user's systemd manager and session bus are up: Ravel checks for them once at start
+        and runs without its tab freezer if they are missing (a VM that has just booted)."""
+        bus = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "bus"
+        deadline = time.monotonic() + timeout
+        state = ""
+        while True:
+            r = subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True, text=True,
+                               timeout=30, check=False)
+            state = r.stdout.strip()
+            if bus.exists() and state in ("running", "degraded"):
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"no user session after {timeout:.0f} s (systemd --user: {state or 'no answer'}, "
+                                   f"bus {'there' if bus.exists() else 'missing'})")
+            time.sleep(5)
+        self.results["run_info"]["user_session"] = {"systemd_user": state, "bus": str(bus)}
+
+    def write_run_info(self) -> None:
+        (self.out / "run_info.json").write_text(json.dumps(self.results["run_info"], indent=1, default=str))
+
+    def start_balloon(self) -> None:
+        """--reserve-gb: hold that much incompressible memory outside the browser's cgroups."""
+        if self.a.reserve_gb <= 0:
+            return
+        ready = self.out / "balloon.ready"
+        ready.unlink(missing_ok=True)
+        logf = open(self.out / "balloon.log", "ab")  # noqa: SIM115 (handed to the child)
+        self.balloon = drivers.scope_launch(f"showcase-balloon-{self.a.run_id}",
+                                            [sys.executable, "-c", BALLOON_PY, str(self.a.reserve_gb), str(ready)],
+                                            dict(os.environ), logf)
+        logf.close()
+        deadline = time.monotonic() + 600
+        while not ready.exists():
+            if self.balloon.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("the memory balloon did not start (see balloon.log)")
+            time.sleep(2)
+        log(f"memory balloon: holding {self.a.reserve_gb} GB; {meminfo().get('MemAvailable', 0) // 1024} MB left available")
+        self.event("balloon_ready", reserve_gb=self.a.reserve_gb, mem_available_mb=meminfo().get("MemAvailable", 0) // 1024)
+
+    def stop_balloon(self) -> None:
+        if not self.balloon:
+            return
+        st = read(f"/proc/{self.balloon.pid}/status")
+        kb = {k: int(v.split()[0]) for k, _, v in (ln.partition(":") for ln in st.splitlines()) if k in ("VmRSS", "VmSwap")}
+        # Shows the balloon really stayed in RAM: VmSwap should be near 0.
+        self.results["run_info"]["balloon_end"] = {"rss_mb": kb.get("VmRSS", 0) // 1024, "swap_mb": kb.get("VmSwap", 0) // 1024}
+        drivers.stop_scope(f"showcase-balloon-{self.a.run_id}")
+        with contextlib.suppress(Exception):
+            self.balloon.kill()
+        self.balloon = None
 
     def now(self) -> float:
         return round(time.monotonic() - self.t0, 1)
@@ -253,7 +355,7 @@ class Run:
                "mem_available_mb": round(mi.get("MemAvailable", 0) / 1024),
                "swap_used_mb": round((mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) / 1024),
                "load1": read("/proc/loadavg").split()[0] if read("/proc/loadavg") else "",
-               "lazyfree_mb": m["lazyfree"], **memory_pressure()}
+               "lazyfree_mb": m["lazyfree"], **memory_pressure(), **self.stamp}
         self.samples_w.writerow(row)
         return row
 
@@ -419,10 +521,19 @@ class Run:
             blank = screen.is_blank(img)
             rows.append({"n": i, "name": s.get("name", ""), "category": s.get("category", ""), "url": url, "tab": tab,
                          "title": title[:120], "blank": int(blank), "magenta": round(screen.frac_color(img), 3),
-                         "error": err, "secs": round(time.monotonic() - t0, 1)})
+                         "error": err, "secs": round(time.monotonic() - t0, 1), **self.stamp})
             log(f"opened {i}/{len(targets)} {url} -> {'BLANK' if blank else 'content'} {title[:50]!r} {err}")
             if not self.d.alive():
                 raise RuntimeError("the browser exited while opening tabs")
+            if i == 3 and hasattr(self.d, "tab_scopes"):
+                # Ravel's sleeping needs its per-process tab scopes. A Ravel that found no user session at
+                # start turns its freezer off without a word (the Dec 16 aggressive run, right after the
+                # VM rebooted): never measure that as if it were the setting under test.
+                n = len(self.d.tab_scopes())
+                self.results["run_info"]["tab_scopes_after_3_sites"] = n
+                if n == 0:
+                    raise RuntimeError("Ravel created no ravel-tab-process scopes after 3 sites: its tab freezer is off "
+                                       "(no user D-Bus/systemd session when it started?)")
         with open(self.out / "opened.csv", "w", newline="") as f:
             w = csv.DictWriter(f, list(rows[0].keys()))
             w.writeheader()
@@ -554,7 +665,7 @@ class Run:
             js = self.js_state(tab, u)
             row = {"key": k, "url": u["url"], "action": "+".join(u["actions"]), "state_before": state_before,
                    "action_ok": all(left["action_ok"].values()), **paint, "same_view": round(sim, 3),
-                   "js_left": json.dumps(left["js"]), "js_woken": json.dumps(js)}
+                   "js_left": json.dumps(left["js"]), "js_woken": json.dumps(js), **self.stamp}
             if u.get("probe"):
                 row.update(self.probe_check(u["probe"], left["probe"], load_before, t_wall))
             checks = self.kept(u, row, left["js"], js)
@@ -629,7 +740,11 @@ class Run:
     def run(self) -> int:
         self.setup()
         try:
+            self.wait_user_session()
+            self.start_balloon()
             self.start_browser()
+            self.results["run_info"]["browser_version"] = self.results.get("version", "")
+            self.write_run_info()
             th = threading.Thread(target=self.sampler, daemon=True)
             th.start()
             self.open_all()
@@ -649,6 +764,11 @@ class Run:
                 screen.save_png(self.disp.frame(), self.out / "shots" / "failed.png")
         finally:
             self.stop.set()
+            with contextlib.suppress(Exception):
+                self.stop_balloon()
+            self.results["run_info"]["browser_version"] = self.results.get("version", "")
+            with contextlib.suppress(Exception):
+                self.write_run_info()
             (self.out / "results.json").write_text(json.dumps(self.results, indent=1, default=str))
             fam: list[int] = []
             with contextlib.suppress(Exception):
@@ -708,13 +828,32 @@ def main() -> int:
     p.add_argument("--idle-min", type=float, default=5.0)
     p.add_argument("--interval", type=float, default=30.0)
     p.add_argument("--wake-timeout", type=float, default=30.0)
-    p.add_argument("--min-available-gb", type=float, default=8.0)
+    # The memory guard is an emergency floor for the shared machine, not a limit on the test: at 8 GB (the
+    # first cloud run) it kept the machine out of memory pressure, so neither Ravel's pressure unloading
+    # (lifecycle.psi_discard) nor Firefox's unload-on-low-memory ever had a reason to act.
+    p.add_argument("--min-available-gb", type=float, default=1.0,
+                   help="emergency floor: no new tab while less than this much memory is available (default 1)")
     p.add_argument("--min-swap-free-gb", type=float, default=0.0, help="also wait while free swap is below this")
     p.add_argument("--guard-max-wait", type=float, default=1800.0, help="seconds the memory guard waits per tab")
     p.add_argument("--guard-stop", action="store_true",
                    help="when the guard waited its maximum and memory is still short, open no more sites")
     p.add_argument("--where", default="cloud", help="label for the machine, kept in results.json")
+    p.add_argument("--harness-commit", default="unknown", help="git commit of this harness (run.sh fills it in)")
+    p.add_argument("--harness-dirty", action="store_true", help="the harness had uncommitted changes")
+    p.add_argument("--build-commit", default="", help="git commit Ravel's build was made from")
+    p.add_argument("--reserve-gb", type=float, default=0.0,
+                   help="hold this much memory in a balloon so the machine acts as one with that much less RAM")
     a = p.parse_args()
+    if a.harness_commit == "unknown":
+        # Started by hand or by local.sh, from a git checkout: ask git (run.sh passes it, as the VM has no checkout).
+        here = str(Path(__file__).resolve().parent)
+        try:
+            a.harness_commit = subprocess.run(["git", "-C", here, "rev-parse", "--short=12", "HEAD"], capture_output=True,
+                                              text=True, timeout=10, check=True).stdout.strip() or "unknown"
+            a.harness_dirty = a.harness_dirty or bool(subprocess.run(
+                ["git", "-C", here, "status", "--porcelain", "--", "."], capture_output=True, text=True, timeout=10).stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def on_term(signum, _frame):
         # systemctl stop (run.sh on Ctrl-C, a deadline): end the run through its normal cleanup,
