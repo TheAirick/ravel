@@ -1,6 +1,6 @@
-# Upstream draft: Linux GPU seccomp policy kills `ladybird-gpu` on `mincore` during WebGL context creation (RAV-69)
+# Upstream issue: Linux GPU seccomp policy kills `ladybird-gpu` on `mincore` during WebGL context creation (RAV-69)
 
-**Not filed yet.** Bird files it. Until then Ravel carries the fix as
+**Filed:** [LadybirdBrowser/ladybird#19067](https://github.com/LadybirdBrowser/ladybird/issues/19067). Until upstream lands a fix, Ravel carries the workaround as
 `pins/ladybird-patches/0002-allow-gpu-mincore.patch` (12 lines added in
 `Libraries/LibSandbox/Seccomp.cpp`), tested by
 `tests/ladybird-regressions/gpu-seccomp-mincore/run.sh`.
