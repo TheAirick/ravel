@@ -973,6 +973,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsPage",
                  "SettingsPasswords",
                  "SettingsPerformance",
+                 "SettingsPrivacy",
                  "SettingsRail",
                  "SettingsResetFooter",
                  "SettingsSearchResults",
