@@ -433,8 +433,10 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyContext.h
     src/verify/VerifyContext.cpp
     src/verify/VerifyGates.h
+    src/verify/VerifyPeek.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifySmoke.cpp
+    src/verify/VerifyThemeSync.cpp
 )
 
 qt_add_executable(ravel-shell

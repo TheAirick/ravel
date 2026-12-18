@@ -11,5 +11,7 @@ QString defaultRenderCheckUrl(QString const& initialUrl, bool verifyHtmlFullscre
 // Return false to abort main() with exit code 1 before app.exec().
 bool runVerifySmoke(VerifyContext& ctx);
 bool runVerifyRenderCheck(VerifyContext& ctx);
+bool runVerifyPeek(VerifyContext& ctx);
+bool runVerifyThemeSync(VerifyContext& ctx);
 
 } // namespace Ravel

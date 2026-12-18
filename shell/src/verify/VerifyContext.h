@@ -107,6 +107,7 @@ struct VerifyContext {
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
+    QString activeHandoffSocketPath;
     QString activePaletteSocketPath;
     QString activeAutomationSocketPath;
 
