@@ -2952,11 +2952,45 @@ int main(int argc, char* argv[])
                 if (contentWait.isValid())
                     std::cout << ", waitedForContentMs=" << contentWait.elapsed();
                 {
+                    auto addProcMemKb = [](pid_t targetPid, qint64& rssOut, qint64& pssOut) {
+                        // procfs files report st_size == 0, so QFile::atEnd() returns true before reading.
+                        QFile statusFile(QStringLiteral("/proc/%1/status").arg(targetPid));
+                        if (statusFile.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : statusFile.readAll().split('\n')) {
+                                if (line.startsWith("VmRSS:")) {
+                                    QList<QByteArray> const toks = line.simplified().split(' ');
+                                    if (toks.size() >= 2)
+                                        rssOut += toks.at(1).toLongLong();
+                                    break;
+                                }
+                            }
+                        }
+                        QFile smapsFile(QStringLiteral("/proc/%1/smaps_rollup").arg(targetPid));
+                        if (smapsFile.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : smapsFile.readAll().split('\n')) {
+                                if (line.startsWith("Pss:")) {
+                                    QList<QByteArray> const toks = line.simplified().split(' ');
+                                    if (toks.size() >= 2)
+                                        pssOut += toks.at(1).toLongLong();
+                                    break;
+                                }
+                            }
+                        }
+                    };
+
                     int childProcs = 0;
                     int webContentProcs = 0;
                     qint64 childRssKb = 0;
                     qint64 childPssKb = 0;
+                    qint64 shellRssKb = 0;
+                    qint64 shellPssKb = 0;
                     pid_t const selfPid = ::getpid();
+                    addProcMemKb(selfPid, shellRssKb, shellPssKb);
+
+                    QSet<pid_t> placeholderPids;
+                    if (auto* lifecycleMgr = Ravel::TabLifecycleManager::instance())
+                        placeholderPids = lifecycleMgr->freezer().placeholderPids();
+
                     QMap<pid_t, QVector<pid_t>> childrenMap;
                     QMap<pid_t, QString> procComm;
                     QDir procDir(QStringLiteral("/proc"));
@@ -2988,6 +3022,15 @@ int main(int argc, char* argv[])
                         if (seen.contains(pid))
                             continue;
                         seen.insert(pid);
+                        for (pid_t const grandChild : childrenMap.value(pid)) {
+                            if (!seen.contains(grandChild))
+                                queue.append(grandChild);
+                        }
+                        QString const comm = procComm.value(pid);
+                        // Leave CLONE_VM scope-holder placeholders out of child counts and memory sums.
+                        if (placeholderPids.contains(pid)
+                            || comm == QLatin1String(Ravel::CgroupFreezer::kPlaceholderComm))
+                            continue;
                         ++childProcs;
                         QByteArray cmdlineBytes;
                         {
@@ -2995,43 +3038,20 @@ int main(int argc, char* argv[])
                             if (cmdFile.open(QIODevice::ReadOnly))
                                 cmdlineBytes = cmdFile.readAll();
                         }
-                        QString const comm = procComm.value(pid);
                         if (cmdlineBytes.contains("WebContent") || cmdlineBytes.contains("ladybird-render")
                             || comm.contains(QStringLiteral("WebContent")) || comm.contains(QStringLiteral("ladybird-rende")))
                             ++webContentProcs;
-                        for (pid_t const grandChild : childrenMap.value(pid)) {
-                            if (!seen.contains(grandChild))
-                                queue.append(grandChild);
-                        }
-                        // procfs files report st_size == 0, so QFile::atEnd() returns true before reading.
-                        QFile statusFile(QStringLiteral("/proc/%1/status").arg(pid));
-                        if (statusFile.open(QIODevice::ReadOnly)) {
-                            for (QByteArray const& line : statusFile.readAll().split('\n')) {
-                                if (line.startsWith("VmRSS:")) {
-                                    QList<QByteArray> const toks = line.simplified().split(' ');
-                                    if (toks.size() >= 2)
-                                        childRssKb += toks.at(1).toLongLong();
-                                    break;
-                                }
-                            }
-                        }
-                        QFile smapsFile(QStringLiteral("/proc/%1/smaps_rollup").arg(pid));
-                        if (smapsFile.open(QIODevice::ReadOnly)) {
-                            for (QByteArray const& line : smapsFile.readAll().split('\n')) {
-                                if (line.startsWith("Pss:")) {
-                                    QList<QByteArray> const toks = line.simplified().split(' ');
-                                    if (toks.size() >= 2)
-                                        childPssKb += toks.at(1).toLongLong();
-                                    break;
-                                }
-                            }
-                        }
+                        addProcMemKb(pid, childRssKb, childPssKb);
                     }
                     std::cout << ", blockedResources=" << webView->blockedResourceCount()
+                              << ", blockedSites=" << webView->blockedSiteCount()
+                              << ", blockedSitesCapped=" << (webView->blockedSitesCapped() ? "true" : "false")
                               << ", childProcs=" << childProcs
                               << ", webContentProcs=" << webContentProcs
                               << ", childRssKb=" << childRssKb
-                              << ", childPssKb=" << childPssKb;
+                              << ", childPssKb=" << childPssKb
+                              << ", shellRssKb=" << shellRssKb
+                              << ", shellPssKb=" << shellPssKb;
                 }
                 if (!renderCheckShot.isEmpty()) {
                     QFileInfo const shotInfo(renderCheckShot);
