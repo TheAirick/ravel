@@ -7802,6 +7802,7 @@ void test_media_controller_rav62_played_only_and_pip()
         bool const unloaded = f.tabs.discardTabWithSnapshot(vid, snap);
         bool const shownUnloaded = f.media.visibleInTray() && f.shows(vid);
         f.tabs.setTabLoaded(vid, true);
+        f.media.notifyWakeLoadFinishedForTesting(vid, QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
         bool const shownWoken = f.media.visibleInTray() && f.shows(vid);
 
         // Same-video timestamp update keeps session; navigating to a different video clears it.
@@ -7866,6 +7867,111 @@ void test_media_controller_rav62_played_only_and_pip()
                 .arg(shownFrozen).arg(shownThawed).arg(shownUnloaded).arg(shownWoken)
                 .arg(keptSameVideo).arg(clearedOnNav).arg(pageUserPausedShown).arg(clearedOnClose)
                 .arg(keyUserPausedShown).arg(autoPauseNotQualified).arg(dismissNotQualified)
+                .toUtf8().constData());
+    }
+
+    // (c2) In-page address changes while playing or in PiP keep the session; paused pages reset.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaMpris(false);
+        f.cfg.setMediaAutoPip(false);
+        f.media.setPollTreatsTabsAsLiveForTesting(true);
+        QVector<ProbeReq> probes;
+        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+            probes.append(ProbeReq { tabId, seq, std::move(cb) });
+        });
+        auto answerAll = [&](bool playing, double pos, bool userPaused = false) {
+            while (!probes.isEmpty()) {
+                auto p = probes.takeFirst();
+                p.cb(makeProbeJson(p.seq, playing, /*muted=*/false, 1.0, pos, 240.0, QStringLiteral("Track"), userPaused));
+            }
+        };
+
+        int const plTab = f.tabIn(f.personal, QStringLiteral("https://music.youtube.com/watch?v=playlist001"));
+        f.tabs.activateTab(f.home);
+        f.media.setMediaStateForTesting(plTab, {
+            { QStringLiteral("title"), QStringLiteral("Playlist Track 1") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 12.0 },
+            { QStringLiteral("durationSec"), 240.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+        });
+        f.tabs.setTabUrlForTesting(plTab, QStringLiteral("https://music.youtube.com/watch?v=playlist002"));
+        bool const keptPlayingTrackChange = f.media.visibleInTray() && f.shows(plTab)
+            && f.media.isQualifiedForTesting(plTab)
+            && f.media.playedMsForTesting(plTab) >= Ravel::MediaController::kMinPlayedMs;
+
+        bool const enteredPip = f.media.enterPip(plTab);
+        f.tabs.setTabUrlForTesting(plTab, QStringLiteral("https://music.youtube.com/watch?v=playlist003"));
+        bool const keptPipNextTrack = enteredPip && f.media.pipActive() && f.media.pipTabId() == plTab
+            && f.shows(plTab) && f.media.isQualifiedForTesting(plTab);
+        f.media.exitPip(false);
+
+        f.media.setMediaStateForTesting(plTab, {
+            { QStringLiteral("title"), QStringLiteral("Playlist Track 3") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 5.0 },
+            { QStringLiteral("durationSec"), 200.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+        });
+        f.tabs.setTabUrlForTesting(plTab, QStringLiteral("https://music.youtube.com/watch?v=playlist004"));
+        bool const clearedPausedNav = !f.shows(plTab) && !f.media.visibleInTray()
+            && !f.media.isQualifiedForTesting(plTab);
+
+        int const unplayedTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=neverplayed1"));
+        f.tabs.activateTab(unplayedTab);
+        f.media.probeTabNow(unplayedTab);
+        answerAll(/*playing=*/false, 0.0, /*userPaused=*/false);
+        f.tabs.setTabUrlForTesting(unplayedTab, QStringLiteral("https://www.youtube.com/watch?v=neverplayed2"));
+        bool const unplayedNavReset = !f.shows(unplayedTab) && !f.media.isQualifiedForTesting(unplayedTab)
+            && !f.media.hasMedia();
+        f.media.probeTabNow(unplayedTab);
+        answerAll(/*playing=*/false, 0.0, /*userPaused=*/true);
+        bool const unplayedUserPauseIgnored = !f.shows(unplayedTab) && !f.media.isQualifiedForTesting(unplayedTab)
+            && !f.media.hasMedia();
+        f.tabs.closeTab(unplayedTab);
+        f.tabs.activateTab(f.home);
+
+        int const unloadedTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=unloaded001"));
+        f.media.setMediaStateForTesting(unloadedTab, {
+            { QStringLiteral("title"), QStringLiteral("Resume Video") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 42.0 },
+            { QStringLiteral("durationSec"), 500.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+        });
+        Ravel::DiscardSnapshot snap;
+        snap.url = QStringLiteral("https://www.youtube.com/watch?v=unloaded001");
+        snap.valid = true;
+        Ravel::CapturedMedia cm;
+        cm.tag = QStringLiteral("video");
+        cm.index = 0;
+        cm.currentTime = 42.0;
+        cm.duration = 500.0;
+        snap.media.append(cm);
+        bool const unloaded = f.tabs.discardTabWithSnapshot(unloadedTab, snap);
+        f.tabs.setTabLoaded(unloadedTab, true);
+        f.tabs.setTabUrlForTesting(unloadedTab, QStringLiteral("https://www.youtube.com/watch?v=unloaded002"));
+        bool const keptUnloadedUrlRole = unloaded && f.shows(unloadedTab)
+            && f.media.isQualifiedForTesting(unloadedTab);
+        f.media.notifyWakeLoadFinishedForTesting(unloadedTab, QStringLiteral("https://www.youtube.com/watch?v=unloaded002"));
+        bool const clearedUnloadedDifferentLoad = !f.shows(unloadedTab)
+            && !f.media.isQualifiedForTesting(unloadedTab);
+
+        check(keptPlayingTrackChange && keptPipNextTrack && clearedPausedNav
+                && unplayedNavReset && unplayedUserPauseIgnored && keptUnloadedUrlRole
+                && clearedUnloadedDifferentLoad,
+            QStringLiteral("RAV-62 (c2): in-page URL change keeps playing/PiP/reloading sessions and resets paused ones "
+                           "(play=%1 pip=%2 clr=%3 unp=%4 unpPause=%5 unl=%6 diffLoad=%7)")
+                .arg(keptPlayingTrackChange).arg(keptPipNextTrack).arg(clearedPausedNav)
+                .arg(unplayedNavReset).arg(unplayedUserPauseIgnored).arg(keptUnloadedUrlRole)
+                .arg(clearedUnloadedDifferentLoad)
                 .toUtf8().constData());
     }
 

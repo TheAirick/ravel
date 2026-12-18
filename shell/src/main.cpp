@@ -3627,6 +3627,137 @@ int main(int argc, char* argv[])
                         }
                     }
 
+                    // Real-page user-pause detection (RAV-62): trusted click + pause qualifies, while
+                    // page script pause without input or shell programmatic pause (dismiss) never qualifies.
+                    {
+                        auto evalBoolJsSync = [&](QString const& expr) -> bool {
+                            bool done = false;
+                            QString result;
+                            webView->evaluateJavaScript(
+                                QStringLiteral("(() => { try { return (%1) ? 'TRUE' : 'FALSE'; } catch (_) { return 'ERR'; } })()").arg(expr),
+                                [&](QString const& res) {
+                                    result = res;
+                                    done = true;
+                                });
+                            QElapsedTimer t;
+                            t.start();
+                            while (!done && t.elapsed() < 1500) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            }
+                            return done && result == QStringLiteral("TRUE");
+                        };
+                        auto waitForJsBool = [&](QString const& expr, int timeoutMs = 1500) -> bool {
+                            QElapsedTimer t;
+                            t.start();
+                            while (t.elapsed() < timeoutMs) {
+                                if (evalBoolJsSync(expr))
+                                    return true;
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            }
+                            return false;
+                        };
+                        QString const makePauseableJs = QStringLiteral(
+                            "window.__ravMakePauseableVideo = (id) => {"
+                            "  const v = window.__ravMockVideo(id, {w:640,h:360,muted:false,volume:1.0,duration:120,currentTime:18});"
+                            "  let pausedState = false;"
+                            "  Object.defineProperty(v, 'paused', { get: () => pausedState, configurable: true });"
+                            "  Object.defineProperty(v, 'pause', { value: () => { pausedState = true; v.dispatchEvent(new Event('pause', { bubbles: false })); }, configurable: true });"
+                            "  Object.defineProperty(v, 'play', { value: () => { pausedState = false; v.dispatchEvent(new Event('play', { bubbles: false })); return Promise.resolve(); }, configurable: true });"
+                            "  return v;"
+                            "};");
+                        if (!runDomJsSync(makePauseableJs)) {
+                            failMediaVerify(QStringLiteral("RAV-62 pauseable mock helper setup failed"));
+                            return;
+                        }
+
+                        // (a) Script-driven pause with no trusted input must NOT qualify.
+                        tabMgr->activateTab(videoTabId);
+                        mediaCtrl->clearMediaStateForTesting();
+                        if (!runDomJsSync(QStringLiteral(
+                                "window.__ravPauseVid = window.__ravMakePauseableVideo('script_pause');"
+                                "window.__ravMountTestSlot([window.__ravPauseVid]);"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (a) DOM setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle() || !runDomJsSync(QStringLiteral("window.__ravPauseVid.pause();"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (a) script pause execution failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()
+                            || mediaCtrl->isQualifiedForTesting(videoTabId)
+                            || mediaCtrl->hasMedia()) {
+                            failMediaVerify(QStringLiteral("RAV-62 (a) script pause with no trusted input unexpectedly qualified"));
+                            return;
+                        }
+
+                        // (b) Shell programmatic pause (dismissItem -> userInitiated=false) even after a trusted click must NOT qualify.
+                        mediaCtrl->clearMediaStateForTesting();
+                        if (!runDomJsSync(QStringLiteral(
+                                "window.__ravShellPauseVid = window.__ravMakePauseableVideo('shell_pause');"
+                                "window.__ravMountTestSlot([window.__ravShellPauseVid]);"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (b) DOM setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("RAV-62 (b) initial probe timed out"));
+                            return;
+                        }
+                        webView->sendSyntheticClickForTesting(80, 80);
+                        if (!waitForJsBool(QStringLiteral("Boolean(window.__ravelMediaTracker && window.__ravelMediaTracker.lastInputMs > 0)"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (b) synthetic click did not record trusted input"));
+                            return;
+                        }
+                        mediaCtrl->dismissItem(videoTabId);
+                        if (!waitForJsBool(QStringLiteral("Boolean(window.__ravShellPauseVid && window.__ravShellPauseVid.paused)"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (b) dismissItem did not pause DOM video programmatically"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle() || mediaCtrl->isQualifiedForTesting(videoTabId)) {
+                            failMediaVerify(QStringLiteral("RAV-62 (b) shell programmatic pause unexpectedly qualified"));
+                            return;
+                        }
+
+                        // (c) Real trusted click followed by page video.pause() MUST qualify as user-paused.
+                        mediaCtrl->clearMediaStateForTesting();
+                        if (!runDomJsSync(QStringLiteral(
+                                "window.__ravUserPauseVid = window.__ravMakePauseableVideo('user_pause');"
+                                "window.__ravMountTestSlot([window.__ravUserPauseVid]);"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (c) DOM setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("RAV-62 (c) initial probe timed out"));
+                            return;
+                        }
+                        if (!runDomJsSync(QStringLiteral(
+                                "document.addEventListener('click', () => {"
+                                "  if (window.__ravUserPauseVid) window.__ravUserPauseVid.pause();"
+                                "}, { once: true });"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (c) click listener setup failed"));
+                            return;
+                        }
+                        webView->sendSyntheticClickForTesting(80, 80);
+                        if (!waitForJsBool(QStringLiteral("Boolean(window.__ravUserPauseVid && window.__ravUserPauseVid.paused)"))) {
+                            failMediaVerify(QStringLiteral("RAV-62 (c) synthetic click did not pause DOM video"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()
+                            || !mediaCtrl->isQualifiedForTesting(videoTabId)
+                            || !mediaCtrl->hasMedia()
+                            || mediaCtrl->isPlaying()) {
+                            failMediaVerify(QStringLiteral("RAV-62 (c) trusted click + page pause did not qualify"));
+                            return;
+                        }
+                        mediaCtrl->clearMediaStateForTesting();
+                    }
+
                     // Positive Case A: live-stream (duration=Infinity) 640x360 audible playing video alongside
                     // a small muted Discord ad video MUST trigger Auto-PiP cleanly on tab switch!
                     {

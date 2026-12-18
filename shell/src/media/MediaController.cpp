@@ -1164,18 +1164,19 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
             if (it->sessionUrl.isEmpty() && !tab->url.isEmpty()) {
                 it->sessionUrl = tab->url;
             } else if (!(it->wakePending && it->wakeReloads)
+                && !it->unloadedForResume
                 && !it->sessionUrl.isEmpty()
                 && !isSameMediaPage(it->sessionUrl, tab->url)) {
-                // Tab navigated to another page (including SPA route changes): end this session.
-                if (m_pipActive && m_pipTabId == tab->id)
-                    exitPip(false);
-                if (m_broughtForwardTabId == tab->id)
-                    m_broughtForwardTabId = -1;
-                bool const kept = keepsTabAwake(tab->id);
-                m_tabStates.remove(tab->id);
-                if (kept)
-                    emit keepAwakeChanged();
-                changed = true;
+                if (it->isPlaying || it->isAudible || tab->isAudible) {
+                    // Media kept playing across an in-page address change (playlist, next track,
+                    // SPA browsing): same listening session; follow the new address, keep PiP and card.
+                    it->sessionUrl = tab->url;
+                } else {
+                    if (m_pipActive && m_pipTabId == tab->id)
+                        exitPip(false);
+                    removeTabState(tab->id);
+                    changed = true;
+                }
             }
         }
         if (tab->isAudible) {
@@ -2270,6 +2271,7 @@ int MediaController::computeMprisTabId(qint64 now, int frontTabId) const
             continue;
         bool const inPip = m_pipActive && m_pipTabId == st.tabId;
         bool const audibleNow = isAudiblePlaying(st);
+        // Desktop controls expose audible media before 10 s so media keys can pause it (which qualifies it).
         if (!st.qualified && !audibleNow && !inPip)
             continue;
         bool const reallyPlaying = st.isPlaying || st.isAudible || st.wakePending;

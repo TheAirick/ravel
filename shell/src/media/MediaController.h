@@ -368,7 +368,7 @@ public:
     bool holdTimerActiveForTesting() const { return m_holdTimer.isActive(); }
     bool wakeTimerActiveForTesting() const { return m_wakeTimer.isActive(); }
     // A woken tab's page finished loading (the web view's loadFinished, for tests without views).
-    void notifyWakeLoadFinishedForTesting(int tabId, QString const& loadedUrl = QString()) { handleWakeLoadFinished(tabId, loadedUrl); }
+    void notifyWakeLoadFinishedForTesting(int tabId, QString const& loadedUrl = QString()) { handleTabLoadFinished(tabId, loadedUrl); }
     quint64 lastPlaySeqForTesting(int tabId) const
     {
         auto it = m_tabStates.constFind(tabId);
