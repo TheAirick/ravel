@@ -32,7 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static long long const kMaxWaitNs = 250LL * 1000 * 1000;
+static long long const kMaxWaitNs = 500LL * 1000 * 1000;
 
 static long long nowNs(void)
 {

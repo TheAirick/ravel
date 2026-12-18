@@ -31,6 +31,12 @@ TabLifecycleManager::TabLifecycleManager(bool standaloneForTesting, QObject* par
         runLifecycleSweepNow(-1);
     });
 
+    m_pressureBurstTimer.setInterval(static_cast<int>(kPressureDiscardCooldownMs));
+    m_pressureBurstTimer.setSingleShot(true);
+    connect(&m_pressureBurstTimer, &QTimer::timeout, this, [this]() {
+        runMemoryPressureCheckNow(-1);
+    });
+
     connect(&m_freezer, &CgroupFreezer::backendChanged, this, &TabLifecycleManager::backendChanged);
     connect(&m_freezer, &CgroupFreezer::tabFrozenChanged, this, &TabLifecycleManager::handleTabFrozenChanged);
     connect(&m_psiMonitor, &PsiMemoryMonitor::psiAvailableChanged, this, &TabLifecycleManager::psiAvailableChanged);
@@ -153,6 +159,9 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
     m_discardInFlightTabs.clear();
     m_discardInFlightSinceMs.clear();
     m_sleepRuntime.clear();
+    m_pressureBurstTimer.stop();
+    m_reclaimPumpPending = false;
+    m_shuttingDown = false;
 
     m_tabManager = tabManager;
     m_mediaController = mediaController;
@@ -566,10 +575,11 @@ quint32 TabLifecycleManager::discardBlockersForTab(int tabId, DiscardReason reas
 quint32 TabLifecycleManager::automaticDiscardBlockers(int tabId, DiscardReason reason) const
 {
     quint32 blockers = discardBlockersForTab(tabId, reason);
-    // Erik's rule: under memory pressure a form result may unload. It comes back by its address
-    // (keepDiscardState keeps no history for it), so the form is never sent again. The unload-after
-    // timer (Inactivity) still keeps it loaded.
-    if (reason == DiscardReason::MemoryPressure)
+    // Erik's rule (Dec 16, RAV-70): tabs showing a form-submit result may unload for both
+    // memory pressure and inactivity. They come back by plain address (GET, keepDiscardState
+    // keeps no history for them), so the form is never sent again. Typed-but-unsent form text
+    // (UserEdits) and chosen files (FileSelected) stay protected.
+    if (reason == DiscardReason::MemoryPressure || reason == DiscardReason::Inactivity)
         blockers &= ~quint32(DiscardBlocker::PostResult);
     return blockers;
 }
@@ -830,8 +840,6 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
     QVector<int> tabsToDoze;
     QVector<int> tabsToWake;
     QVector<int> tabsToDiscard;
-    QVector<int> dozingTabs;
-    QVector<int> frozenTabs;
 
     for (auto const& tab : m_tabManager->tabs()) {
         if (!tab.isLoaded || !tab.internalPage.isEmpty())
@@ -852,9 +860,7 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
             break;
 
         case SleepLevel::Doze:
-            if (tab.lifecycleState == LifecycleState::Dozing)
-                dozingTabs.append(tab.id);
-            else if (graceOver && m_freezer.isAvailable()
+            if (tab.lifecycleState != LifecycleState::Dozing && graceOver && m_freezer.isAvailable()
                 && (tab.lifecycleState == LifecycleState::Awake || tab.lifecycleState == LifecycleState::Frozen))
                 tabsToDoze.append(tab.id);
             break;
@@ -871,7 +877,7 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
             // the whole hour, frozen half-loaded).
             if (hiddenMs >= sleep.unloadAfterMs && now >= m_discardRetryAfterMs.value(tab.id, 0)
                 && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
-                quint32 const blockers = discardBlockersForTab(tab.id, DiscardReason::Inactivity);
+                quint32 const blockers = automaticDiscardBlockers(tab.id, DiscardReason::Inactivity);
                 if ((blockers & ~quint32(DiscardBlocker::Loading)) == DiscardBlocker::None) {
                     m_lastDiscardBlockers.remove(tab.id);
                     tabsToDiscard.append(tab.id);
@@ -881,9 +887,7 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
             }
             [[fallthrough]];
         case SleepLevel::Freeze:
-            if (tab.lifecycleState == LifecycleState::Frozen)
-                frozenTabs.append(tab.id);
-            else if (graceOver && m_freezer.isAvailable()
+            if (tab.lifecycleState != LifecycleState::Frozen && graceOver && m_freezer.isAvailable()
                 && (tab.lifecycleState == LifecycleState::Awake || tab.lifecycleState == LifecycleState::Dozing))
                 tabsToFreeze.append(tab.id);
             break;
@@ -902,38 +906,114 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
     for (int tid : tabsToDoze)
         startDozing(tid, now);
 
-    // At most one memory.reclaim per sweep, and none while one is still running: each one can
-    // take a while (zram compression), and many tabs often fall asleep in the same sweep.
-    if (m_freezer.reclaimsInFlight() == 0) {
-        bool started = false;
-        for (int tid : frozenTabs) {
-            if ((started = compressFrozen(tid, now)))
-                break;
-        }
-        for (int tid : dozingTabs) {
-            if (started)
-                break;
-            started = runDozeSqueeze(tid, now);
-        }
-    }
-
     for (int tid : tabsToDiscard)
         discardTabAsync(tid, DiscardReason::Inactivity);
+
+    // Fast squeeze queue (RAV-70): still at most one memory.reclaim in flight at a time, but as
+    // soon as a reclaim completes, scheduleNextReclaim() chains the next eligible frozen or dozing tab
+    // immediately instead of waiting for the next 15 s sweep.
+    pumpNextReclaim(now);
+
+    // Memory budget & swap guard check: when Ravel grows over its soft budget or swap gets tight,
+    // unload the largest eligible frozen tab early and arm the burst timer while still over.
+    if (tabsToDiscard.isEmpty() && m_discardInFlightTabs.isEmpty())
+        runMemoryPressureCheckNow(now);
+    else if (!m_pressureBurstTimer.isActive())
+        armPressureBurstTimer();
 
     updateVisibleGuardTimer();
     recomputeStats();
 }
 
+void TabLifecycleManager::scheduleNextReclaim()
+{
+    if (m_reclaimPumpPending || m_shuttingDown || !m_tabManager)
+        return;
+    m_reclaimPumpPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_reclaimPumpPending = false;
+        pumpNextReclaim(-1);
+    });
+}
+
+bool TabLifecycleManager::pumpNextReclaim(qint64 nowMs)
+{
+    if (m_shuttingDown || !m_tabManager)
+        return false;
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->lifecycleEnabled())
+        return false;
+    if (m_freezer.reclaimsInFlight() > 0)
+        return false;
+
+    qint64 const now = (nowMs >= 0) ? nowMs : currentTimeMs();
+    QVector<int> freshFrozenTabs;
+    QVector<int> recompressFrozenTabs;
+    QVector<int> dozingTabs;
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (!tab.isLoaded || !tab.internalPage.isEmpty() || isTabExemptEntry(tab, /*forFreeze=*/true))
+            continue;
+        if (tab.lifecycleState == LifecycleState::Frozen) {
+            if (m_sleepRuntime.value(tab.id).compressed)
+                recompressFrozenTabs.append(tab.id);
+            else
+                freshFrozenTabs.append(tab.id);
+        } else if (tab.lifecycleState == LifecycleState::Dozing) {
+            dozingTabs.append(tab.id);
+        }
+    }
+
+    for (int tid : freshFrozenTabs) {
+        if (compressFrozen(tid, now))
+            return true;
+    }
+    for (int tid : recompressFrozenTabs) {
+        if (compressFrozen(tid, now))
+            return true;
+    }
+    for (int tid : dozingTabs) {
+        if (runDozeSqueeze(tid, now))
+            return true;
+    }
+    return false;
+}
+
+quint64 TabLifecycleManager::effectiveMemoryBudgetBytes(quint64 memTotalBytes) const
+{
+    auto* cfg = effectiveConfig();
+    QString const setting = cfg ? cfg->lifecycleMemoryBudget() : QStringLiteral("auto");
+    if (setting == QStringLiteral("off"))
+        return 0;
+    if (auto const explicitMib = RavelConfig::parseMemoryBudgetMib(setting))
+        return (*explicitMib) * 1024ULL * 1024ULL;
+    quint64 const total = memTotalBytes > 0 ? memTotalBytes : RavelConfig::readSystemMemTotalBytes();
+    return RavelConfig::autoMemoryBudgetBytes(total);
+}
+
+CgroupFreezer::CgroupMemoryFootprint TabLifecycleManager::readBrowserMemoryFootprint() const
+{
+    if (m_browserFootprintForTesting)
+        return m_browserFootprintForTesting();
+    return m_freezer.readBrowserMemoryFootprint();
+}
+
 int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) const
+{
+    DiscardCandidateOptions opts;
+    opts.allowFreezeLastResort = allowFreezeLastResort;
+    opts.frozenOnly = false;
+    opts.minHiddenMs = kMinPressureHiddenMs;
+    return selectPressureDiscardCandidate(opts);
+}
+
+int TabLifecycleManager::selectPressureDiscardCandidate(DiscardCandidateOptions const& opts) const
 {
     if (!m_tabManager)
         return -1;
 
     qint64 const now = currentTimeMs();
-    // Oldest-hidden first, but (like upstream's TabDiscarder) a tab whose discard lets a process
-    // exit goes before one whose processes all host other tabs too, which would free nothing.
-    // RAV-48 soak: the biggest first (a 1.9 GB frozen tab frees more than ten small ones), then
-    // the longest hidden.
+    // Largest first (a 1.5 GB ad-heavy frozen tab frees more than ten small ones), preferring tabs
+    // whose discard lets a process exit, then longest hidden.
     struct Best {
         int id { -1 };
         quint64 bytes { 0 };
@@ -953,11 +1033,10 @@ int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) c
     Best unloadAwakeAny;
     Best freezeEnding;
     Best freezeAny;
-    // Erik's form-result rule: a tab held only by "form result" unloads under memory pressure too,
-    // biggest first, after the ordinary tabs of its level. It comes back by its address (a GET);
-    // the form is never sent again.
     Best unloadFormResult;
     Best freezeFormResult;
+
+    bool const requireFrozen = opts.frozenOnly && m_freezer.isAvailable();
 
     for (auto const& tab : m_tabManager->tabs()) {
         if (!tab.isLoaded || m_discardInFlightTabs.contains(tab.id) || now < m_discardRetryAfterMs.value(tab.id, 0))
@@ -965,18 +1044,26 @@ int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) c
         if (isTabExemptEntry(tab, /*forFreeze=*/false))
             continue;
         qint64 const idleAnchor = tab.lastIdleSinceMs > 0 ? tab.lastIdleSinceMs : tab.lastActivatedMs;
-        // Never a tab the user saw in the last 10 minutes (upstream uses the same 10 minutes).
-        if ((now - idleAnchor) < kMinPsiHiddenMs)
+        qint64 const hiddenMs = std::max<qint64>(0, now - idleAnchor);
+        if (hiddenMs < opts.minHiddenMs)
             continue;
-        if (tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Awake)
+        if (requireFrozen) {
+            if (tab.lifecycleState != LifecycleState::Frozen)
+                continue;
+        } else if (tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Awake) {
             continue; // Dozing tabs are never unloaded for pressure
+        }
         ResolvedSleep const sleep = resolvedSleepForTab(tab.id);
         bool const isUnload = sleep.level == SleepLevel::Unload;
         bool const isFreeze = sleep.level == SleepLevel::Freeze;
-        if (!isUnload && !(isFreeze && allowFreezeLastResort))
-            continue; // Always awake and Doze: never
-        // Hidden 10 minutes and still loading: stuck (see runLifecycleSweepNow); its load is stopped.
-        quint32 const blockers = discardBlockersForTab(tab.id, DiscardReason::MemoryPressure) & ~quint32(DiscardBlocker::Loading);
+        if (!isUnload && !(isFreeze && opts.allowFreezeLastResort))
+            continue; // Always awake and Doze: never; Freeze: only when RAM is critically low (< 5%)
+
+        quint32 blockers = discardBlockersForTab(tab.id, DiscardReason::MemoryPressure);
+        // Keep the Loading exemption below 10 minutes so slow background loads aren't killed
+        // prematurely; after 10 minutes still loading counts as stuck and may be stopped.
+        if (hiddenMs >= kStuckLoadingPressureMinHiddenMs)
+            blockers &= ~quint32(DiscardBlocker::Loading);
         bool const formResultOnly = blockers == DiscardBlocker::PostResult;
         if (blockers != DiscardBlocker::None && !formResultOnly)
             continue;
@@ -1001,8 +1088,8 @@ int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) c
         }
     }
 
-    // Freeze tabs come only after every "Unload after" tab is gone (Erik's Q1 answer); in each
-    // level, form results come after the other tabs.
+    // Freeze tabs come only after every "Unload after" tab is gone; in each level, form results
+    // come after ordinary tabs.
     for (Best const* best : { &unloadFrozenEnding, &unloadFrozenAny, &unloadAwakeEnding, &unloadAwakeAny, &unloadFormResult,
              &freezeEnding, &freezeAny, &freezeFormResult }) {
         if (best->id >= 0)
@@ -1011,35 +1098,89 @@ int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) c
     return -1;
 }
 
+void TabLifecycleManager::armPressureBurstTimer()
+{
+    if (m_shuttingDown || !m_tabManager)
+        return;
+    if (!m_pressureBurstTimer.isActive())
+        m_pressureBurstTimer.start();
+}
+
+bool TabLifecycleManager::runMemoryPressureCheckNow(qint64 nowMs)
+{
+    qint64 const now = (nowMs >= 0) ? nowMs : currentTimeMs();
+    return evaluateAndUnloadUnderPressure(now);
+}
+
+bool TabLifecycleManager::evaluateAndUnloadUnderPressure(qint64 now, QString const& psiLevel, double psiAvg10)
+{
+    auto* cfg = effectiveConfig();
+    if (m_shuttingDown || !m_tabManager || !cfg || !cfg->lifecycleEnabled())
+        return false;
+
+    if (m_lastPsiAttemptMs > 0 && (now - m_lastPsiAttemptMs) < kPressureDiscardCooldownMs)
+        return false;
+
+    PressureSample const sample = m_psiMonitor.sample();
+    CgroupFreezer::CgroupMemoryFootprint const footprint = readBrowserMemoryFootprint();
+    quint64 const budgetBytes = effectiveMemoryBudgetBytes(sample.memTotalBytes);
+    bool const overBudget = budgetBytes > 0 && footprint.valid && footprint.totalBytes() > budgetBytes;
+
+    bool const psiEnabled = cfg->lifecyclePsiDiscard();
+    bool const swapTight = psiEnabled && sample.swapTotalBytes > 0
+        && sample.swapFreeFraction() < kSwapLowFreeFraction
+        && footprint.valid && footprint.swapBytes > kSwapTriggerMinRavelBytes;
+    double const available = sample.availableFraction();
+    bool const ramShort = psiEnabled
+        && (sample.fullAvg10 > kPsiFullAvg10Threshold
+            || (sample.memTotalBytes > 0 && available < kPsiLowAvailableFraction));
+    bool const critical = psiEnabled && sample.memTotalBytes > 0 && available < kPsiCriticalAvailableFraction;
+
+    if (!overBudget && !swapTight && !ramShort && !critical)
+        return false;
+
+    DiscardCandidateOptions opts;
+    opts.allowFreezeLastResort = critical;
+    // Soft budget and swap guard only unload frozen Unload-level tabs (unless RAM itself is short
+    // or cgroup freezing isn't available).
+    opts.frozenOnly = !ramShort && !critical;
+    opts.minHiddenMs = kMinPressureHiddenMs;
+
+    int const candidateId = selectPressureDiscardCandidate(opts);
+    if (candidateId < 0)
+        return false;
+
+    m_lastPsiAttemptMs = now;
+    QStringList reasons;
+    if (overBudget)
+        reasons.append(QStringLiteral("over memory limit (%1 MB > %2 MB)")
+                .arg(footprint.totalBytes() / (1024ULL * 1024ULL))
+                .arg(budgetBytes / (1024ULL * 1024ULL)));
+    if (swapTight)
+        reasons.append(QStringLiteral("low swap (%1% free, Ravel holds %2 MB)")
+                .arg(static_cast<int>(sample.swapFreeFraction() * 100.0))
+                .arg(footprint.swapBytes / (1024ULL * 1024ULL)));
+    if (ramShort || critical)
+        reasons.append(QStringLiteral("low system memory (%1% free%2)")
+                .arg(static_cast<int>(available * 100.0))
+                .arg(critical ? QStringLiteral(", critical") : QString()));
+    std::cerr << "ravel-shell: unloading sleeping tab " << candidateId << " ("
+              << reasons.join(QStringLiteral("; ")).toStdString();
+    if (!psiLevel.isEmpty() && psiAvg10 >= 0.0)
+        std::cerr << "; stall avg10=" << psiAvg10;
+    std::cerr << ")\n";
+
+    discardTabAsync(candidateId, DiscardReason::MemoryPressure);
+    armPressureBurstTimer();
+    return true;
+}
+
 void TabLifecycleManager::handleMemoryPressure(QString const& level, double avg10)
 {
     auto* cfg = effectiveConfig();
     if (!m_tabManager || !cfg || !cfg->lifecycleEnabled() || !cfg->lifecyclePsiDiscard())
         return;
-
-    qint64 const now = currentTimeMs();
-    if (m_lastPsiAttemptMs > 0 && (now - m_lastPsiAttemptMs) < kPsiDiscardCooldownMs)
-        return;
-
-    // A trigger only says some task stalled on memory (often another program's build). Unload
-    // only when the whole system is really short of memory.
-    PressureSample const sample = m_psiMonitor.sample();
-    double const available = sample.availableFraction();
-    bool const short_ = sample.fullAvg10 > kPsiFullAvg10Threshold || available < kPsiLowAvailableFraction;
-    if (!short_)
-        return;
-    bool const critical = sample.fullAvg10 > kPsiFullAvg10Threshold && available < kPsiCriticalAvailableFraction;
-
-    int const candidateId = selectPsiDiscardCandidate(/*allowFreezeLastResort=*/critical);
-    if (candidateId < 0)
-        return;
-
-    m_lastPsiAttemptMs = now;
-    std::cerr << "ravel-shell: memory pressure (" << level.toStdString()
-              << " avg10=" << avg10 << " full avg10=" << sample.fullAvg10
-              << " available=" << static_cast<int>(available * 100.0) << "%"
-              << (critical ? ", critical" : "") << ") unloading idle tab " << candidateId << "\n";
-    discardTabAsync(candidateId, DiscardReason::MemoryPressure);
+    evaluateAndUnloadUnderPressure(currentTimeMs(), level, avg10);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1173,6 +1314,8 @@ quint64 TabLifecycleManager::tabMemoryBytes(int tabId) const
 {
     if (m_tabMemoryForTesting)
         return m_tabMemoryForTesting(tabId);
+    if (auto const cgroupBytes = m_freezer.readTabMemoryBytes(tabId))
+        return *cgroupBytes;
     if (!m_freezer.usesRealProcesses())
         return 0;
     quint64 total = 0;
@@ -1266,11 +1409,12 @@ bool TabLifecycleManager::runDozeSqueeze(int tabId, qint64 now, bool force)
     return m_freezer.startReclaim(tabId, bytes, [this, tabId, dozeSince, bytes, refault](bool ok) {
         auto cur = m_sleepRuntime.find(tabId);
         // Count it only for the same doze (the tab may have woken, or dozed again, meanwhile).
-        if (!ok || cur == m_sleepRuntime.end() || cur->dozeSinceMs != dozeSince)
-            return;
-        cur->lastSqueezeBytes = bytes;
-        cur->refaultAtSqueeze = refault;
-        ++cur->squeezeCount;
+        if (ok && cur != m_sleepRuntime.end() && cur->dozeSinceMs == dozeSince) {
+            cur->lastSqueezeBytes = bytes;
+            cur->refaultAtSqueeze = refault;
+            ++cur->squeezeCount;
+        }
+        scheduleNextReclaim();
     });
 }
 
@@ -1324,7 +1468,9 @@ bool TabLifecycleManager::compressFrozen(int tabId, qint64 now, bool force)
             return false;
     }
     ++rt.compressCount;
-    return m_freezer.startReclaim(tabId, *current);
+    return m_freezer.startReclaim(tabId, *current, [this](bool) {
+        scheduleNextReclaim();
+    });
 }
 
 void TabLifecycleManager::enforceLevelsNow()
@@ -1421,14 +1567,18 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
         // A stop from an earlier attempt counts only while the tab stayed hidden since.
         if (m_loadStoppedAtMs.contains(tabId) && tab->lastActivatedMs > m_loadStoppedAtMs.value(tabId))
             m_loadStoppedAtMs.remove(tabId);
+        qint64 const idleAnchor = tab->lastIdleSinceMs > 0 ? tab->lastIdleSinceMs : tab->lastActivatedMs;
+        qint64 const hiddenMs = std::max<qint64>(0, currentTimeMs() - idleAnchor);
+        bool const allowStopStuckLoading = reason != DiscardReason::MemoryPressure
+            || hiddenMs >= kStuckLoadingPressureMinHiddenMs;
         bool stoppedNow = false;
         if (blockers == DiscardBlocker::Loading && !livePage) {
             blockers = DiscardBlocker::None; // no page: nothing is loading
-        } else if (blockers == DiscardBlocker::Loading && m_loadStoppedAtMs.contains(tabId)) {
+        } else if (blockers == DiscardBlocker::Loading && allowStopStuckLoading && m_loadStoppedAtMs.contains(tabId)) {
             // Its load was stopped a back-off ago and it still says "loading": stuck. Unload it.
             blockers = DiscardBlocker::None;
             std::cerr << "ravel-shell: tab " << tabId << " still loading after its load was stopped; unloading it\n";
-        } else if (blockers == DiscardBlocker::Loading) {
+        } else if (blockers == DiscardBlocker::Loading && allowStopStuckLoading) {
             // Only called for a tab hidden its whole Unload-after time (or 10 minutes, under memory
             // pressure): a page still loading by then is stuck, and a frozen one can never finish.
             // Stop the load (it must run to hear that), then ask again.
@@ -1536,13 +1686,16 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
         view->declineDiscard();
     }
 
-    // Asked before the page goes: a form result unloaded under memory pressure says so.
+    // Asked before the page goes: a form result unloaded automatically says so.
     bool const formResult = automatic && (discardBlockersForTab(tabId, reason) & DiscardBlocker::PostResult);
     if (m_tabManager->discardTabWithSnapshot(tabId, std::move(snapshot))) {
-        if (formResult && reason == DiscardReason::MemoryPressure) {
-            m_unloadedReason.insert(tabId, QString::fromLatin1(kFormResultUnloadedReason));
+        if (formResult) {
+            bool const forMemory = reason == DiscardReason::MemoryPressure;
+            m_unloadedReason.insert(tabId,
+                QString::fromLatin1(forMemory ? kFormResultUnloadedReason : kFormResultInactivityUnloadedReason));
             std::cerr << "ravel-shell: unloaded form result tab " << tabId
-                      << " for memory; it reopens by its address, without sending the form again\n";
+                      << (forMemory ? " for memory" : " after inactivity")
+                      << "; it reopens by its address, without sending the form again\n";
         } else {
             m_unloadedReason.remove(tabId);
         }
@@ -1627,7 +1780,10 @@ void TabLifecycleManager::recomputeStats()
 
 void TabLifecycleManager::thawAllAndShutdown()
 {
+    m_shuttingDown = true;
+    m_reclaimPumpPending = false;
     m_sweepTimer.stop();
+    m_pressureBurstTimer.stop();
     m_visibleGuardTimer.stop();
     m_psiMonitor.disarm();
     m_freezer.thawAll();

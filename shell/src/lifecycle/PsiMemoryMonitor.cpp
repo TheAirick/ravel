@@ -81,10 +81,26 @@ double PsiMemoryMonitor::parseFullAvg10(QByteArray const& pressureContent)
 
 bool PsiMemoryMonitor::parseMemInfo(QByteArray const& meminfo, quint64& availableBytes, quint64& totalBytes)
 {
+    quint64 swapFree = 0;
+    quint64 swapTotal = 0;
+    return parseMemInfo(meminfo, availableBytes, totalBytes, swapFree, swapTotal);
+}
+
+bool PsiMemoryMonitor::parseMemInfo(
+    QByteArray const& meminfo,
+    quint64& availableBytes,
+    quint64& totalBytes,
+    quint64& swapFreeBytes,
+    quint64& swapTotalBytes)
+{
     availableBytes = 0;
     totalBytes = 0;
+    swapFreeBytes = 0;
+    swapTotalBytes = 0;
     bool haveTotal = false;
     bool haveAvailable = false;
+    bool haveSwapTotal = false;
+    bool haveSwapFree = false;
     for (QByteArray const& rawLine : meminfo.split('\n')) {
         QList<QByteArray> const parts = rawLine.simplified().split(' ');
         if (parts.size() < 2)
@@ -99,10 +115,18 @@ bool PsiMemoryMonitor::parseMemInfo(QByteArray const& meminfo, quint64& availabl
         } else if (parts.at(0) == "MemAvailable:") {
             availableBytes = kb * 1024;
             haveAvailable = true;
+        } else if (parts.at(0) == "SwapTotal:") {
+            swapTotalBytes = kb * 1024;
+            haveSwapTotal = true;
+        } else if (parts.at(0) == "SwapFree:") {
+            swapFreeBytes = kb * 1024;
+            haveSwapFree = true;
         }
     }
     if (!haveAvailable)
         availableBytes = totalBytes;
+    if (haveSwapTotal && !haveSwapFree)
+        swapFreeBytes = swapTotalBytes;
     return haveTotal;
 }
 
@@ -119,7 +143,7 @@ PressureSample PsiMemoryMonitor::sample() const
     }
     QFile meminfo(QStringLiteral("/proc/meminfo"));
     if (meminfo.open(QIODevice::ReadOnly))
-        parseMemInfo(meminfo.read(8192), out.memAvailableBytes, out.memTotalBytes);
+        parseMemInfo(meminfo.read(8192), out.memAvailableBytes, out.memTotalBytes, out.swapFreeBytes, out.swapTotalBytes);
     return out;
 }
 

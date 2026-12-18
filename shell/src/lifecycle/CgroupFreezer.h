@@ -204,6 +204,18 @@ public:
     // Summed over the tab's sleeping scopes (nullopt / empty when it has none).
     std::optional<quint64> readMemoryCurrent(int tabId) const;
     QHash<QString, quint64> readMemoryStat(int tabId) const;
+    // RAV-70: Ravel's own memory footprint measured from its cgroups (shell cgroup + all tab
+    // scopes, including swap). Never polls smaps_rollup.
+    struct CgroupMemoryFootprint {
+        quint64 residentBytes { 0 };
+        quint64 swapBytes { 0 };
+        bool valid { false };
+
+        quint64 totalBytes() const { return residentBytes + swapBytes; }
+    };
+    CgroupMemoryFootprint readBrowserMemoryFootprint() const;
+    // Resident + swap bytes from every cgroup scope hosting `tabId` (nullopt when no scope exists).
+    std::optional<quint64> readTabMemoryBytes(int tabId) const;
     // The CPU weight of the tab's main process's scope (100 unless the tab dozes).
     int appliedCpuWeight(int tabId) const;
     static QHash<QString, quint64> parseMemoryStat(QByteArray const& content);
@@ -320,8 +332,8 @@ private:
         pid_t placeholder { 0 }; // keeps a ready scope alive until its renderer is inside
         void* placeholderStack { nullptr };
     };
-    // Enough for a page that starts several renderers at once (cross-site iframes); refilled in parallel.
-    static constexpr int kReadyScopes = 4;
+    // Enough for a page that starts many cross-site iframe renderers at once (RAV-70); refilled in parallel.
+    static constexpr int kReadyScopes = 16;
     struct ReadyScope {
         int id { -1 };
         QString dir; // set once ready

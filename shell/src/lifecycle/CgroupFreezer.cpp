@@ -181,6 +181,7 @@ bool isAllowedScopeFile(QString const& name)
         QStringLiteral("cgroup.procs"),
         QStringLiteral("memory.reclaim"),
         QStringLiteral("memory.current"),
+        QStringLiteral("memory.swap.current"),
         QStringLiteral("memory.stat"),
         QStringLiteral("cpu.weight"),
     };
@@ -1469,6 +1470,7 @@ bool CgroupFreezer::fakePlace(ScopeRecord& rec, QSet<pid_t> const& pids)
     ensureFile(QStringLiteral("cpu.weight"), "100\n");
     ensureFile(QStringLiteral("memory.reclaim"), QByteArray());
     ensureFile(QStringLiteral("memory.current"), "0\n");
+    ensureFile(QStringLiteral("memory.swap.current"), "0\n");
     ensureFile(QStringLiteral("memory.stat"), "anon 0\nfile 0\nworkingset_refault_anon 0\n");
 
     // Emulate migration: a process lives in exactly one cgroup.
@@ -1916,6 +1918,137 @@ QHash<QString, quint64> CgroupFreezer::readMemoryStat(int tabId) const
             total[kv.key()] += kv.value();
     }
     return total;
+}
+
+std::optional<quint64> CgroupFreezer::readTabMemoryBytes(int tabId) const
+{
+    if (m_backendKind == Backend::Hooks)
+        return std::nullopt;
+    QSet<int> seenScopes;
+    std::optional<quint64> total;
+    for (pid_t pid : m_tabPids.value(tabId)) {
+        int const id = scopeIdHolding(pid);
+        if (id < 0 || seenScopes.contains(id))
+            continue;
+        seenScopes.insert(id);
+        auto const it = m_scopes.constFind(id);
+        if (it == m_scopes.constEnd() || it->released)
+            continue;
+        QString const curPath = scopeFilePath(it.value(), QStringLiteral("memory.current"));
+        if (curPath.isEmpty())
+            continue;
+        bool okCur = false;
+        quint64 const cur = readSmallProcOrSysFile(curPath).trimmed().toULongLong(&okCur);
+        quint64 swap = 0;
+        QString const swapPath = scopeFilePath(it.value(), QStringLiteral("memory.swap.current"));
+        if (!swapPath.isEmpty()) {
+            bool okSwap = false;
+            quint64 const s = readSmallProcOrSysFile(swapPath).trimmed().toULongLong(&okSwap);
+            if (okSwap)
+                swap = s;
+        }
+        if (okCur)
+            total = total.value_or(0) + cur + swap;
+    }
+    return total;
+}
+
+CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint() const
+{
+    CgroupMemoryFootprint out;
+    if (m_backendKind == Backend::Hooks)
+        return out;
+
+    auto readCgroupPair = [](QString const& dir, quint64& resident, quint64& swap) -> bool {
+        bool okCur = false;
+        quint64 const cur = readSmallProcOrSysFile(dir + QStringLiteral("/memory.current")).trimmed().toULongLong(&okCur);
+        if (!okCur)
+            return false;
+        resident += cur;
+        bool okSwap = false;
+        quint64 const sw = readSmallProcOrSysFile(dir + QStringLiteral("/memory.swap.current")).trimmed().toULongLong(&okSwap);
+        if (okSwap)
+            swap += sw;
+        return true;
+    };
+
+    // 1. All active tab process scopes (unique per scopeId, so shared processes are never double-counted).
+    QSet<QString> countedDirs;
+    for (auto it = m_scopes.constBegin(); it != m_scopes.constEnd(); ++it) {
+        if (it->released || it->dir.isEmpty())
+            continue;
+        QString const curPath = scopeFilePath(it.value(), QStringLiteral("memory.current"));
+        if (curPath.isEmpty())
+            continue;
+        if (readCgroupPair(it->dir, out.residentBytes, out.swapBytes)) {
+            out.valid = true;
+            countedDirs.insert(it->dir);
+        }
+    }
+
+    // 2. Shell cgroup (holds ravel-shell, GPU, network, image and audio helpers).
+    if (m_backendKind == Backend::FakeTree) {
+        QString const fakeShellDir = m_cgroupRoot + QStringLiteral("/app.slice/ravel-shell-%1.scope").arg(static_cast<qint64>(m_shellPid));
+        if (!countedDirs.contains(fakeShellDir) && readCgroupPair(fakeShellDir, out.residentBytes, out.swapBytes))
+            out.valid = true;
+        return out;
+    }
+
+    QString const relPath = parseCgroupV2RelativePath(readSmallProcOrSysFile(QStringLiteral("/proc/self/cgroup")));
+    if (relPath.isEmpty())
+        return out;
+    QString const shellDir = QFileInfo(m_cgroupRoot + relPath).canonicalFilePath();
+    if (shellDir.isEmpty() || !shellDir.startsWith(m_cgroupRoot + QLatin1Char('/')) || countedDirs.contains(shellDir))
+        return out;
+
+    // Only read the shell cgroup's memory.current directly when it contains exclusively this
+    // Ravel shell and its descendants. If Ravel was started inside a shared scope (e.g. a
+    // terminal, desktop session, or test runner), summing that scope would bill unrelated apps
+    // to Ravel; fall back to /proc/<pid>/status only for Ravel's own unscoped processes there.
+    QSet<pid_t> const procs = parsePidList(readSmallProcOrSysFile(shellDir + QStringLiteral("/cgroup.procs")));
+    QSet<pid_t> const placeholders = placeholderPids();
+    bool dedicated = !procs.isEmpty();
+    QList<pid_t> ravelShellProcs;
+    for (pid_t pid : procs) {
+        if (placeholders.contains(pid))
+            continue;
+        if (pid == m_shellPid || isProcessOwnedByShell(pid, m_shellPid))
+            ravelShellProcs.append(pid);
+        else
+            dedicated = false;
+    }
+
+    if (dedicated) {
+        if (readCgroupPair(shellDir, out.residentBytes, out.swapBytes))
+            out.valid = true;
+    } else {
+        for (pid_t pid : ravelShellProcs) {
+            QByteArray const status = readSmallProcOrSysFile(QStringLiteral("/proc/%1/status").arg(static_cast<qint64>(pid)));
+            if (status.isEmpty())
+                continue;
+            bool sawAny = false;
+            for (QByteArray const& line : status.split('\n')) {
+                if (line.startsWith("RssAnon:")) {
+                    bool ok = false;
+                    quint64 const kb = line.mid(8).trimmed().split(' ').value(0).toULongLong(&ok);
+                    if (ok) {
+                        out.residentBytes += kb * 1024ULL;
+                        sawAny = true;
+                    }
+                } else if (line.startsWith("VmSwap:")) {
+                    bool ok = false;
+                    quint64 const kb = line.mid(7).trimmed().split(' ').value(0).toULongLong(&ok);
+                    if (ok) {
+                        out.swapBytes += kb * 1024ULL;
+                        sawAny = true;
+                    }
+                }
+            }
+            if (sawAny)
+                out.valid = true;
+        }
+    }
+    return out;
 }
 
 int CgroupFreezer::appliedCpuWeight(int tabId) const
