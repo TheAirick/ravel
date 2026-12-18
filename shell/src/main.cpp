@@ -1248,11 +1248,8 @@ int main(int argc, char* argv[])
     apply_standalone_qt_env_fallbacks();
     // RAV-72: read wrapper-injected build stamp once and unset so helpers/restarts never inherit it.
     Ravel::BuildInfo::initFromEnvironment();
-    QString launchWrapperBinary = QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")).trimmed();
-    if (!launchWrapperBinary.startsWith(QStringLiteral("/nix/store/"))
-        || !QFileInfo(launchWrapperBinary).isExecutable()) {
-        launchWrapperBinary.clear();
-    }
+    QString const launchWrapperBinary = Ravel::UpdateWatcher::validatedLaunchWrapperPath(
+        QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")));
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
     QString headlessUrl;

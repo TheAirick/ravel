@@ -724,9 +724,15 @@ EOF
                 rm "$out/bin/ravel-shell"
                 # --inherit-argv0 + RAVEL_LAUNCH_WRAPPER: keep UpdateWatcher matching the profile
                 # symlink to this package while reusing the cached ravelShell derivation across commits.
+                # Note: every commit (including docs-only) produces a new wrapper store path so
+                # UpdateWatcher offers a restart to pick up the updated About build date and hash.
                 makeWrapper "${ravelShell}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
                   --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
                   ${buildInfoFlags}
+                if ! grep -qaF "RAVEL_LAUNCH_WRAPPER" "$out/bin/ravel-shell" || ! grep -qaF "$out/bin/ravel-shell" "$out/bin/ravel-shell"; then
+                  echo "error: the ravel wrapper does not pass RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2
+                  exit 1
+                fi
                 for bin in ravel raveld; do
                   rm "$out/bin/$bin"
                   makeWrapper "${ravelRust}/bin/$bin" "$out/bin/$bin" --inherit-argv0 \
@@ -768,8 +774,8 @@ EOF
               makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
                 --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
                 --set-default RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
-              if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell"; then
-                echo "error: the ravel-portable wrapper does not name ${pkgs.mesa}" >&2
+              if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell" || ! grep -qaF "RAVEL_LAUNCH_WRAPPER" "$out/bin/ravel-shell" || ! grep -qaF "$out/bin/ravel-shell" "$out/bin/ravel-shell"; then
+                echo "error: the ravel-portable wrapper is missing Mesa or RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2
                 exit 1
               fi
             '';

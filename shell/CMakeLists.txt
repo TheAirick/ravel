@@ -2525,9 +2525,7 @@ target_include_directories(ravel-boosts-vim-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
-    "${_ravel_build_stamp_dir}"
 )
-add_dependencies(ravel-presentation-tests ravel-build-stamp)
 
 target_compile_options(ravel-boosts-vim-tests PRIVATE
     -Wall
