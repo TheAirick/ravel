@@ -320,7 +320,6 @@ foreach(_comp
     SettingsGeneral.qml
     SettingsHeader.qml
     SettingsImport.qml
-    SettingsInfoButton.qml
     SettingsKeyCaps.qml
     SettingsLicenses.qml
     SettingsMedia.qml
@@ -702,7 +701,6 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsGeneral.qml
         qml/components/SettingsHeader.qml
         qml/components/SettingsImport.qml
-        qml/components/SettingsInfoButton.qml
         qml/components/SettingsKeyCaps.qml
         qml/components/SettingsLicenses.qml
         qml/components/SettingsMedia.qml

@@ -75,6 +75,19 @@ QQuickItem* findItem(QQuickItem* root, QString const& name)
     return nullptr;
 }
 
+QQuickItem* findVisibleItem(QQuickItem* root, QString const& name)
+{
+    if (!root || !root->isVisible())
+        return nullptr;
+    if (root->objectName() == name)
+        return root;
+    for (QQuickItem* child : root->childItems()) {
+        if (auto* found = findVisibleItem(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
 QString svgFavicon(QString const& bgHex, QString const& letter)
 {
     QString const svg = QStringLiteral(
@@ -691,13 +704,14 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 && findItem(content, QStringLiteral("settingsRow_tabs_new_tab_page")) != nullptr;
         }, 1200);
         pumpMs(140);
-        if (auto* infoBtn = findItem(content, QStringLiteral("settingsInfoBtn_tabs_new_tab_page"))) {
-            QMetaObject::invokeMethod(infoBtn, "openInfo");
+        if (auto* infoBtn = findVisibleItem(content, QStringLiteral("settingsInfoButton_tabs_new_tab_page"))) {
+            QMetaObject::invokeMethod(infoBtn, "openPinned");
+            pumpUntil([&]() { return infoBtn->property("tipOpen").toBool(); }, 400);
             pumpMs(80);
         }
         grabShot(QStringLiteral("settings-start-page.png"));
-        if (auto* infoBtn = findItem(content, QStringLiteral("settingsInfoBtn_tabs_new_tab_page")))
-            QMetaObject::invokeMethod(infoBtn, "closeInfo");
+        if (auto* infoBtn = findVisibleItem(content, QStringLiteral("settingsInfoButton_tabs_new_tab_page")))
+            QMetaObject::invokeMethod(infoBtn, "closeTip");
 
         config->setWindowControls(prevWindowControls);
         config->setNewTabPage(QStringLiteral("start-page"));

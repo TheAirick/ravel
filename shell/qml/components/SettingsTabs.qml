@@ -80,10 +80,7 @@ Column {
             objectName: "settingsRow_tabs_new_tab_page"
             title: qsTr("New tabs open")
             subtitle: qsTr("Also used when closing your last tab.")
-            infoTitle: qsTr("What New Tab shows")
-            infoText: qsTr("Start page: Ravel's own quiet page with search, your shortcuts and recently closed tabs. It uses no web memory.\n\nA website: opens the address you choose, like a search engine or your dashboard.\n\nJust the search box: only the search pop-up, no page behind it.\n\nClosing your last tab follows the same choice. Ravel never wakes a sleeping tab to fill the space.")
-            infoAccessibleName: qsTr("About New tabs open")
-            infoClampContainer: tabsRoot.clampContainer
+            infoTip: qsTr("Start page uses no web memory. A website opens your address as a draft. Closing your last tab never wakes a sleeping tab.")
             stacked: tabsRoot.stacked
             showDivider: false
             rowEnabled: tabsRoot.controlsEnabled
@@ -232,10 +229,7 @@ Column {
             objectName: "settingsRow_tabs_start_page_shortcuts"
             title: qsTr("Shortcuts show")
             subtitle: qsTr("Which shortcut tiles appear below the search box.")
-            infoTitle: qsTr("Start page shortcuts")
-            infoText: qsTr("Your Essentials: mirrors your sidebar Essentials.\n\nYour own: a separate set stored per Space. Add tiles with the + button or right-click a tab and pick Add to start page.\n\nBoth: shows your Essentials first, then your own shortcuts for this Space.")
-            infoAccessibleName: qsTr("About Shortcuts show")
-            infoClampContainer: tabsRoot.clampContainer
+            infoTip: qsTr("Your own shortcuts are stored per Space. Add tiles with the + button or right-click a tab and pick Add to start page.")
             indent: true
             rowExpanded: RavelConfig.startPageLayout !== "search-only"
             stacked: tabsRoot.stacked

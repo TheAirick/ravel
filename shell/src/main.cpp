@@ -5328,6 +5328,27 @@ int main(int argc, char* argv[])
                     }
                     return nullptr;
                 };
+                auto findVisibleQuickItem = [](QQuickItem* root, QString const& objName) -> QQuickItem* {
+                    if (!root || !root->isVisible())
+                        return nullptr;
+                    if (root->objectName() == objName)
+                        return root;
+                    QVector<QQuickItem*> stack;
+                    stack.append(root);
+                    while (!stack.isEmpty()) {
+                        QQuickItem* cur = stack.takeLast();
+                        if (!cur || !cur->isVisible())
+                            continue;
+                        if (cur->objectName() == objName)
+                            return cur;
+                        auto const children = cur->childItems();
+                        for (QQuickItem* ch : children) {
+                            if (ch && ch->isVisible())
+                                stack.append(ch);
+                        }
+                    }
+                    return nullptr;
+                };
 
                 auto findAllQuickItems = [](QQuickItem* root, QString const& prefix) -> QVector<QQuickItem*> {
                     QVector<QQuickItem*> out;
@@ -5687,7 +5708,7 @@ int main(int argc, char* argv[])
                         pumpUntil([&]() {
                             urlRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_tabs_new_tab_url"));
                             urlCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_tabs_new_tab_url"));
-                            infoBtn = findQuickItem(settingsPage, QStringLiteral("settingsInfoBtn_tabs_new_tab_page"));
+                            infoBtn = findVisibleQuickItem(settingsPage, QStringLiteral("settingsInfoButton_tabs_new_tab_page"));
                             return urlRow && urlCtrl && infoBtn;
                         }, 800);
 
@@ -5759,11 +5780,12 @@ int main(int argc, char* argv[])
                             keptOnCollapse = pumpUntil([&]() { return urlRow->height() <= 0.5 && !urlRow->isVisible(); }, 500)
                                 && (config->newTabUrl() == QStringLiteral("https://kagi.com"));
 
-                            QMetaObject::invokeMethod(infoBtn, "openInfo");
-                            bool const opened = pumpUntil([&]() { return infoBtn->property("popupOpen").toBool(); }, 400);
-                            QMetaObject::invokeMethod(infoBtn, "closeInfo");
-                            bool const closed = pumpUntil([&]() { return !infoBtn->property("popupOpen").toBool(); }, 400);
-                            infoOpenedAndClosed = opened && closed;
+                            bool const tabFocusOk = infoBtn->activeFocusOnTab();
+                            QMetaObject::invokeMethod(infoBtn, "openPinned");
+                            bool const opened = pumpUntil([&]() { return infoBtn->property("tipOpen").toBool(); }, 400);
+                            QMetaObject::invokeMethod(infoBtn, "closeTip");
+                            bool const closed = pumpUntil([&]() { return !infoBtn->property("tipOpen").toBool(); }, 400);
+                            infoOpenedAndClosed = tabFocusOk && opened && closed;
                         }
                         config->setNewTabPage(QStringLiteral("start-page"));
                         config->setNewTabUrl(QString());
