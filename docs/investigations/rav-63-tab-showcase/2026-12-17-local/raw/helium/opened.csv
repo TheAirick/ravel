@@ -1,0 +1,102 @@
+n,name,category,url,tab,title,blank,magenta,error,secs
+1,Wikipedia: Main Page,news,https://en.wikipedia.org/wiki/Main_Page,A878B9E31241AB4AEAF6A0E19E2207A1,"Wikipedia, the free encyclopedia",0,0.0,,8.1
+2,Google,search,https://www.google.com/,AE8FC0AD1807917BE724FF00D84E44C0,Google,0,0.0,,8.1
+3,BBC News,news,https://www.bbc.com/news,F804B3DBD6ACAFE73B916BBCC9894949,"BBC News - Breaking news, video and the latest top stories from the U.S. and around the world",0,0.0,,8.1
+4,GitHub: Ladybird,code,https://github.com/LadybirdBrowser/ladybird,6E935BB5E77520A08AAEED6AD61A526B,GitHub - LadybirdBrowser/ladybird: Truly independent web browser · GitHub,0,0.0,,8.1
+5,YouTube: Big Buck Bunny,video,https://www.youtube.com/watch?v=aqz-KE-bpKQ,CBAF25F9B4407C6F6B3356ABBE386A03,Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube,0,0.0,,8.1
+6,Reddit: r/linux,social,https://www.reddit.com/r/linux/,9A79F31817760C01C4873A0EE9320800,"Linux, GNU/Linux, free software...",0,0.0,,8.1
+7,MDN: JavaScript,docs,https://developer.mozilla.org/en-US/docs/Web/JavaScript,3EA0B000236FDFD15A217512FF3862C0,JavaScript | MDN,0,0.0,,8.1
+8,Amazon,shopping,https://www.amazon.com/,839AD8A547E388D738F0BE920900A873,Amazon.com. Spend less. Smile more.,0,0.0,,8.1
+9,OpenStreetMap,maps,https://www.openstreetmap.org/,08BFFC134177842254C0163C9F845C77,OpenStreetMap,0,0.0,,8.1
+10,Hacker News,news,https://news.ycombinator.com/,54EDD4039682E62DF052E809FDAC5B5A,Hacker News,0,0.0,,8.1
+11,Wikipedia: Linux,reference,https://en.wikipedia.org/wiki/Linux,E9AF0373F727942A6FF1199D8878C0A3,Linux - Wikipedia,0,0.0,,8.1
+12,DuckDuckGo,search,https://duckduckgo.com/,3B709017F5A7337B9F3E23393FABEF6A,DuckDuckGo - Protection. Privacy. Peace of mind.,0,0.0,,8.1
+13,The Guardian,news,https://www.theguardian.com/international,273726E880264F1A8E0318935EFCD573,"Latest news, sport and opinion from the Guardian",0,0.0,,8.1
+14,Python docs,docs,https://docs.python.org/3/,F9262D8DB093FBD847DFAE7B7A51BC8E,Python 3.15.3 documentation,0,0.0,,8.1
+15,eBay,shopping,https://www.ebay.com/,1997A64102EA0CDE38CE94025CF9BB29,"Electronics, Cars, Fashion, Collectibles & More | eBay",0,0.0,,8.1
+16,CNN,news,https://www.cnn.com/,9F0B5D776DE1E2979A35566B20A6577E,"Breaking News, Latest News and Videos | CNN",0,0.0,,8.1
+17,GitHub: Linux kernel,code,https://github.com/torvalds/linux,F4FC6834A268D65FB44B7DF9E8285E79,GitHub - torvalds/linux: Linux kernel source tree · GitHub,0,0.0,,8.1
+18,Reuters,news,https://www.reuters.com/,9F1E75EA2C1EBEC796F7DF4DD111404F,reuters.com,0,0.0,,8.1
+19,Rust Book,docs,https://doc.rust-lang.org/book/,6CB6B97D5683AB68E80E8C022B7192AE,The Rust Programming Language - The Rust Programming Language,0,0.0,,8.1
+20,Vimeo,video,https://vimeo.com/,DF2E2F72B6E4A028D7CF312E6B7D0EA4,vimeo.com/watch-home?lohp=1,0,0.0,,8.1
+21,AP News,news,https://apnews.com/,DE1BC0C69ABF0D0D86020F7847FAD5FC,"Associated Press News: Breaking News, Latest Headlines and Videos | AP News",0,0.0,,8.1
+22,IMDb,reference,https://www.imdb.com/,A0123EF44EF0552E009C91D0CD476566,Let's confirm you are human,0,0.0,,8.1
+23,Etsy,shopping,https://www.etsy.com/,4BE4EDAFFC62AF58616C7C14618E827B,"Etsy - Shop for handmade, vintage, custom, and unique gifts for everyone",0,0.0,,8.1
+24,NPR,news,https://www.npr.org/,E3C24640E33047820886B4DD56A6AF0F,"NPR - Breaking News, Analysis, Music, Arts & Podcasts : NPR",0,0.0,,8.1
+25,Stack Overflow: Questions,docs,https://stackoverflow.com/questions,646EE31D4F85CCC55F44407AD8FB2E5A,Newest Questions - Stack Overflow,0,0.0,,8.1
+26,The Verge,tech,https://www.theverge.com/,6B8D90D5019C20293B875CE2BB5A990C,The Verge,0,0.0,,8.1
+27,Bing,search,https://www.bing.com/,229FC8BE6CB163021C9844345B634A72,Search - Microsoft Bing,0,0.0,,8.1
+28,Internet Archive,reference,https://archive.org/,3D5E8366A2AB9AB5BFE4260F3F2BA158,"Internet Archive: Digital Library of Free & Borrowable Texts, Movies, Music & Wayback Machine",0,0.0,,8.1
+29,Al Jazeera,news,https://www.aljazeera.com/,4ACF8B24A893CFFFABDB42B4085B5035,"Breaking News, World News and Video from Al Jazeera",0,0.0,,8.1
+30,GitHub: Trending,code,https://github.com/trending,D67DF98C9695246F3C370BB66836A343,Trending repositories on GitHub today · GitHub,0,0.0,,8.1
+31,Weather.com,weather,https://weather.com/,9EB88A57FA8C378B444D6ADFE4D1A0AE,"National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com",0,0.0,,8.1
+32,Ars Technica,tech,https://arstechnica.com/,BA436917EFEA2602A4972652AA0D3C62,"Ars Technica - Serving the Technologist since 1998. News, reviews, and analysis.",0,0.0,,8.1
+33,Best Buy,shopping,https://www.bestbuy.com/,22FB5398DEE5E964CC5F0039EF1DE125,Best Buy | Official Online Store | Shop Now & Save,0,0.0,,8.1
+34,Go docs,docs,https://go.dev/doc/,D33826DF84874809E39BE6AABE318799,Documentation - The Go Programming Language,0,0.0,,8.1
+35,Old Reddit: r/programming,social,https://old.reddit.com/r/programming/,E14EC31DC24C895D55352E06DFAEF9EC,Welcome to Reddit,0,0.0,,8.1
+36,The New York Times,news,https://www.nytimes.com/,39B5BA2AD4A8E32FA682B94615B67025,"The New York Times - Breaking News, US News, World News and Videos",0,0.0,,8.1
+37,Britannica,reference,https://www.britannica.com/,15F2AA47B6455C9322BCFA05A2272DB1,Encyclopedia Britannica | Britannica,0,0.0,,8.1
+38,Google Maps,maps,https://www.google.com/maps,168DC230A0FAFD7CEAC9DD819B110C7C,Google Maps,0,0.0,,8.1
+39,Wired,tech,https://www.wired.com/,EF7FE9C9BE3FCB9B6912090E05DD5A29,"WIRED - The Latest in Technology, Science, Culture and Business | WIRED",0,0.0,,8.1
+40,React,docs,https://react.dev/,3398751074F70BD554DD0F355C1545C7,React,0,0.0,,8.1
+41,IKEA,shopping,https://www.ikea.com/us/en/,4AA57EF97F8DC487497E3125EF6008B0,Shop Affordable Home Furnishings & Home Goods - IKEA,0,0.0,,8.1
+42,The Washington Post,news,https://www.washingtonpost.com/,88205D3DA15D72E814430F35C8B7C5D5,"The Washington Post - Breaking news and latest headlines, U.S. news, world news, and video",0,0.0,,8.1
+43,ESPN,sports,https://www.espn.com/,D7517B0B47187673C36CEEA43CC58E3B,ESPN - Serving Sports Fans. Anytime. Anywhere.,0,0.0,,8.1
+44,Twitch,video,https://www.twitch.tv/,1A23AE81E8C74DD7B9934BE8AC1FF67A,Twitch,0,0.0,,8.1
+45,Arch Wiki,docs,https://wiki.archlinux.org/title/Main_page,F9DCE889E9D5FF45D4C3F427638F0EC6,ArchWiki,0,0.0,,8.1
+46,TechCrunch,tech,https://techcrunch.com/,0A4580087CCE53E50751C10FCAEBA2C4,TechCrunch | Startup and Technology News,0,0.0,,8.1
+47,Wiktionary,reference,https://en.wiktionary.org/wiki/Wiktionary:Main_Page,05ABEDE4F8C49073D8D5B2995CC5C518,"Wiktionary, the free dictionary",0,0.0,,8.1
+48,GitLab: GNOME,code,https://gitlab.gnome.org/explore/projects,E436F019DFF1F592B4A79A517D6A1434,Explore projects · GitLab,0,0.0,,8.1
+49,Target,shopping,https://www.target.com/,DD91F3465E35B9D2256465BC4C804BC2,Target : Expect More. Pay Less.,0,0.0,,8.1
+50,Bloomberg,news,https://www.bloomberg.com/,94AF2E4CF0A9DEE9528373B72654991C,"Bloomberg - Business News, Stock Markets, Finance, Breaking & World News",0,0.0,,8.1
+51,Node.js,docs,https://nodejs.org/en,EE64383638C7F1402AA75419BE2EFE50,Node.js — Run JavaScript Everywhere,0,0.0,,8.1
+52,Lobsters,social,https://lobste.rs/,418B496436027632C4E13DB6F7FCFEBE,Lobsters,0,0.0,,8.1
+53,Booking.com,travel,https://www.booking.com/,2CD5128F65A6D28501760674688DC784,"Booking.com | Official site | The best hotels, flights, car rentals & accommodations",0,0.0,,8.1
+54,CNET,tech,https://www.cnet.com/,A5B578B4AF33FE2268BA773F84B1FA1F,,1,0.0,,8.0
+55,Kubernetes docs,docs,https://kubernetes.io/docs/home/,0210720180AF4F51DC86F967B2B1D4FD,Kubernetes Documentation | Kubernetes,0,0.0,,8.1
+56,NASA,reference,https://www.nasa.gov/,5A381E55247A6C6BF0C1C6E8624E8736,NASA,0,0.0,,8.1
+57,Yahoo,news,https://www.yahoo.com/,195D9FA9B8F0423C940EC355BE1AD086,"Yahoo | Mail, Weather, Search, Politics, News, Finance, Sports & Videos",0,0.0,,8.1
+58,Newegg,shopping,https://www.newegg.com/,E14ADD50528EC44D5B2DE239EFEA1F62,"PC Parts, Computers, Workstations & AI PCs | Newegg",0,0.0,,8.2
+59,Allrecipes,food,https://www.allrecipes.com/,7BF79BA818601B8EB0C0F9413D187DEC,"Allrecipes | Recipes, How-Tos, Videos and More",0,0.0,,8.1
+60,NixOS,docs,https://nixos.org/,CDB13B589ACDD93332F9A222A6528130,Nix & NixOS | Reproducible builds and deployments,0,0.0,,8.1
+61,Mastodon: Explore,social,https://mastodon.social/explore,39DA0814F3AB2E66DB2F551D97FCFD4E,Explore - Mastodon.social,0,0.0,,8.1
+62,Phoronix,tech,https://www.phoronix.com/,CEF1E15A7FD206A189459E90FA3DDA5F,"Linux Hardware Reviews & Performance Benchmarks, Open-Source News - Phoronix",0,0.0,,8.1
+63,Tripadvisor,travel,https://www.tripadvisor.com/,F693D8A75E82391D312F2AC597AA5B65,"Tripadvisor: Over a billion reviews & contributions for Hotels, Attractions, Restaurants, and more",0,0.0,,8.1
+64,Codeberg,code,https://codeberg.org/explore/repos,286DECB17C1131D1D7569F064A803420,Explore - Codeberg.org,0,0.0,,8.1
+65,MSN,news,https://www.msn.com/,27E72D7D32D7E20C1E6038E80B507C1F,"MSN | Personalized News, Top Headlines, Live Updates and more",0,0.0,,8.1
+66,Mayo Clinic,health,https://www.mayoclinic.org/,927596CA79A1BD07E9CD90074A8C1469,The world's best hospital - Mayo Clinic,0,0.0,,8.2
+67,TypeScript docs,docs,https://www.typescriptlang.org/docs/,9F904691D8CD86627080E4626ADF8C37,TypeScript: The starting point for learning TypeScript,0,0.0,,8.1
+68,Dailymotion,video,https://www.dailymotion.com/,BC8151D84A2EF8F9726401953BC4D858,Dailymotion – Social video,0,0.0,,8.1
+69,Walmart,shopping,https://www.walmart.com/,E74271018CE4B91C5FD839E330B06B7B,Walmart | Save Money. Live better.,0,0.0,,8.1
+70,National Geographic,reference,https://www.nationalgeographic.com/,2F4F468BF10BFFE90A9C53EC44408FD4,National Geographic,0,0.0,,8.1
+71,LWN.net,tech,https://lwn.net/,0E68F16B0FD3751B66185C12D8B39C69,Welcome to LWN.net [LWN.net],0,0.0,,8.1
+72,Docker docs,docs,https://docs.docker.com/,3EB4520B0DA9D391BA50888AAD7C1039,Docker Docs,0,0.0,,8.2
+73,SoundCloud,music,https://soundcloud.com/,9F340F4631F10C31024F3F9A24D87C90,Stream and listen to music online for free with SoundCloud,0,0.0,,8.1
+74,Forbes,news,https://www.forbes.com/,BE25BD2239C0CD8F1FB78B2FA2BFB73F,Forbes,0,0.0,,8.1
+75,National Weather Service,weather,https://www.weather.gov/,D8C62A57360D3E3082B652281E5BF5C5,National Weather Service,0,0.0,,8.1
+76,Medium,blog,https://medium.com/,24B3A1D7CE8E25FE93ED652EDE333101,Medium: Read and write stories.,0,0.0,,8.1
+77,Tom's Hardware,tech,https://www.tomshardware.com/,57CCF3BAC50FA0933F26C248E003275F,Tom's Hardware: For The Hardcore PC Enthusiast,0,0.0,,8.1
+78,AliExpress,shopping,https://www.aliexpress.com/,3A6DFFE19421FC2A4698E62305B05A0E,AliExpress - Affordable Chinese Stores & Free Shipping - Online Shopping,0,0.0,,8.1
+79,Kernel docs,docs,https://docs.kernel.org/,552BBD64D1895C0EAC86D3E2BC7D0FCA,The Linux Kernel documentation — The Linux Kernel documentation,0,0.0,,8.1
+80,Airbnb,travel,https://www.airbnb.com/,ED6D78C4F0C1A729F0ACAEC9B9F46CC0,"Airbnb | Vacation rentals, cabins, beach houses, & more",0,0.0,,8.1
+81,Wikimedia Commons,reference,https://commons.wikimedia.org/wiki/Main_Page,C6B5B92E659CA0CF553B96B75305C015,Wikimedia Commons,0,0.0,,8.1
+82,DEV Community,blog,https://dev.to/,79451B37D473E34DC6975FE57B15D386,DEV Community,0,0.0,,8.1
+83,Fox News,news,https://www.foxnews.com/,CDF7489466F678E7ED5AA7C92660A7F6,Fox News - Breaking News Updates | Latest News Headlines | Photos & News Videos,0,0.0,,8.1
+84,Excalidraw,tools,https://excalidraw.com/,CFA327A66F8D25F320F0A77937C97697,Excalidraw Whiteboard,0,0.0,,8.1
+85,WebMD,health,https://www.webmd.com/,83D3461E94BD71A4CCF0DD8DE54BEFBD,WebMD - Better information. Better health.,0,0.0,,8.1
+86,How-To Geek,tech,https://www.howtogeek.com/,DB164C5EEE282B033A5EBDFF66B19F22,How-To Geek - We Explain Technology,0,0.0,,8.1
+87,CodePen,code,https://codepen.io/,CCB6B5FF24F4BB598E111C54654E7604,CodePen – Online Code Editor For Building & Deploying Websites,0,0.0,,8.2
+88,NBA,sports,https://www.nba.com/,1A9AE40D00386D1FBD8F71F7BB52E21E,"The official site of the NBA for the latest NBA Scores, Stats & News. | NBA.com",0,0.0,,8.1
+89,W3Schools,docs,https://www.w3schools.com/,DC9594F3D700CBD36D2B38892D61EC1C,W3Schools Online Web Tutorials,0,0.0,,8.1
+90,Craigslist,shopping,https://www.craigslist.org/,580637CC45B41A4FDD6107EEDA2C5C5E,"craigslist: skagit jobs, apartments, for sale, services, community, and events",0,0.0,,8.1
+91,Mozilla,tech,https://www.mozilla.org/en-US/,3D66A09D463143349BBD9B435CE31C5E,"Mozilla - Internet for people, not profit (US)",0,0.0,,8.1
+92,Goodreads,reference,https://www.goodreads.com/,0780EB8B03F184FF37AAFB4689162A47,Goodreads | Meet your next favorite book,0,0.0,,8.1
+93,USA Today,news,https://www.usatoday.com/,77EDA39D8D6B41ABBFC59B0E6E26FE54,USA TODAY - Breaking News and Latest News Today,0,0.0,,8.1
+94,Speedtest,tools,https://www.speedtest.net/,E411AD47E70309A354AE6090B4248941,Speedtest by Ookla - The Global Broadband Speed Test,0,0.0,,8.1
+95,Ubuntu,docs,https://ubuntu.com/,9DE560751D33383A0CF2C862E04F9621,The enterprise Linux for open source innovation | Ubuntu,1,0.0,,8.0
+96,Substack,blog,https://substack.com/,D5D118C7F7C6AA88D40069D4AF70FBFF,Substack,0,0.0,,8.2
+97,Serious Eats,food,https://www.seriouseats.com/,C2C75C4FB534C453B49317283A176C02,Serious Eats: Good Cooks Know How. Great Cooks Know Why.,0,0.0,,8.1
+98,Apple,tech,https://www.apple.com/,0305CAA811DA11B4CFD6DB1CDEFAB1CD,Apple,0,0.0,,8.1
+99,Photopea,tools,https://www.photopea.com/,B882897EC1AE6745228647C98ABFAFD0,Photopea | Online Photo Editor,0,0.0,,8.3
+100,Le Monde,news,https://www.lemonde.fr/,A2507D44D27F687248DC2B4D7997F7F2,"Le Monde in English – World news, culture and opinion",0,0.0,,8.1
+101,Probe page,probe,http://127.0.0.1:8763/probe,7332B3FC7EF70B04A7FD58A9BBEEC0BA,"Probe: scroll, video, typed text",0,0.009,,8.1

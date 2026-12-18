@@ -1,0 +1,134 @@
+{"name": "probe", "load": 1, "since_load_ms": 2, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523864.2397234}
+{"name": "probe", "load": 1, "since_load_ms": 1001, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523865.2337468}
+{"name": "probe", "load": 1, "since_load_ms": 2000, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523866.2330196}
+{"name": "probe", "load": 1, "since_load_ms": 3001, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523867.2355437}
+{"name": "probe", "load": 1, "since_load_ms": 4000, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523868.2334676}
+{"name": "probe", "load": 1, "since_load_ms": 5001, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523869.2340229}
+{"name": "probe", "load": 1, "since_load_ms": 6001, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523870.2336886}
+{"name": "probe", "load": 1, "since_load_ms": 7001, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523871.2342477}
+{"name": "probe", "load": 1, "since_load_ms": 7990, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523872.2799518}
+{"name": "probe", "load": 1, "since_load_ms": 8959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523873.1918507}
+{"name": "probe", "load": 1, "since_load_ms": 10960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523875.1936567}
+{"name": "probe", "load": 1, "since_load_ms": 12958, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523877.1915798}
+{"name": "probe", "load": 1, "since_load_ms": 14960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523879.192936}
+{"name": "probe", "load": 1, "since_load_ms": 16959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523881.1921036}
+{"name": "probe", "load": 1, "since_load_ms": 18959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523883.1925533}
+{"name": "probe", "load": 1, "since_load_ms": 20959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523885.19169}
+{"name": "probe", "load": 1, "since_load_ms": 22960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523887.1931195}
+{"name": "probe", "load": 1, "since_load_ms": 24959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523889.192179}
+{"name": "probe", "load": 1, "since_load_ms": 26959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523891.2243512}
+{"name": "probe", "load": 1, "since_load_ms": 28959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523893.1920104}
+{"name": "probe", "load": 1, "since_load_ms": 30959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523895.1923296}
+{"name": "probe", "load": 1, "since_load_ms": 32959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523897.1922824}
+{"name": "probe", "load": 1, "since_load_ms": 34960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523899.192779}
+{"name": "probe", "load": 1, "since_load_ms": 36959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523901.1920502}
+{"name": "probe", "load": 1, "since_load_ms": 38960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523903.1931138}
+{"name": "probe", "load": 1, "since_load_ms": 40959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523905.1928315}
+{"name": "probe", "load": 1, "since_load_ms": 42960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523907.1932845}
+{"name": "probe", "load": 1, "since_load_ms": 44959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523909.1952288}
+{"name": "probe", "load": 1, "since_load_ms": 46960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523911.1925912}
+{"name": "probe", "load": 1, "since_load_ms": 48959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523913.191954}
+{"name": "probe", "load": 1, "since_load_ms": 50960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523915.1934876}
+{"name": "probe", "load": 1, "since_load_ms": 52958, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523917.1913457}
+{"name": "probe", "load": 1, "since_load_ms": 54960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523919.192795}
+{"name": "probe", "load": 1, "since_load_ms": 56959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523921.191947}
+{"name": "probe", "load": 1, "since_load_ms": 58960, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523923.1932302}
+{"name": "probe", "load": 1, "since_load_ms": 60958, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523925.191305}
+{"name": "probe", "load": 1, "since_load_ms": 62959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523927.1923425}
+{"name": "probe", "load": 1, "since_load_ms": 64959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523929.1918874}
+{"name": "probe", "load": 1, "since_load_ms": 66959, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "hidden", "discarded": false, "recv": 1797523931.192291}
+{"name": "probe", "load": 1, "since_load_ms": 99238, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523963.4779882}
+{"name": "probe", "load": 1, "since_load_ms": 99239, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523963.4784498}
+{"name": "probe", "load": 1, "since_load_ms": 100239, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523964.4724872}
+{"name": "probe", "load": 1, "since_load_ms": 101240, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523965.47272}
+{"name": "probe", "load": 1, "since_load_ms": 102239, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523966.4722989}
+{"name": "probe", "load": 1, "since_load_ms": 103239, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523967.472201}
+{"name": "probe", "load": 1, "since_load_ms": 103897, "y": 748, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523968.1308339}
+{"name": "probe", "load": 1, "since_load_ms": 104239, "y": 1423, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523968.4720392}
+{"name": "probe", "load": 1, "since_load_ms": 104581, "y": 1496, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523968.8139174}
+{"name": "probe", "load": 1, "since_load_ms": 105239, "y": 2244, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523969.472039}
+{"name": "probe", "load": 1, "since_load_ms": 105297, "y": 2244, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797523969.5303316}
+{"name": "probe", "load": 1, "since_load_ms": 106239, "y": 2244, "vt": 0.123062862, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523970.472004}
+{"name": "probe", "load": 1, "since_load_ms": 107239, "y": 2244, "vt": 1.123047382, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523971.4719613}
+{"name": "probe", "load": 1, "since_load_ms": 108239, "y": 2244, "vt": 2.123055134, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523972.4720206}
+{"name": "probe", "load": 1, "since_load_ms": 109239, "y": 2244, "vt": 3.12305788, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523973.472035}
+{"name": "probe", "load": 1, "since_load_ms": 110239, "y": 2244, "vt": 4.123052078, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523974.4720283}
+{"name": "probe", "load": 1, "since_load_ms": 111239, "y": 2244, "vt": 5.123050618, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523975.4720006}
+{"name": "probe", "load": 1, "since_load_ms": 112239, "y": 2244, "vt": 6.123042301, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523976.4720228}
+{"name": "probe", "load": 1, "since_load_ms": 113239, "y": 2244, "vt": 7.123043956, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523977.4720125}
+{"name": "probe", "load": 1, "since_load_ms": 114239, "y": 2244, "vt": 8.123041544, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523978.471999}
+{"name": "probe", "load": 1, "since_load_ms": 115239, "y": 2244, "vt": 9.123041144, "paused": false, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523979.4720068}
+{"name": "probe", "load": 1, "since_load_ms": 116239, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523980.4719517}
+{"name": "probe", "load": 1, "since_load_ms": 117239, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523981.471912}
+{"name": "probe", "load": 1, "since_load_ms": 118239, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523982.4718997}
+{"name": "probe", "load": 1, "since_load_ms": 119239, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523983.4718072}
+{"name": "probe", "load": 1, "since_load_ms": 119925, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797523984.2036443}
+{"name": "probe", "load": 1, "since_load_ms": 119926, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523984.2041187}
+{"name": "probe", "load": 1, "since_load_ms": 120240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523984.4732523}
+{"name": "probe", "load": 1, "since_load_ms": 121240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523985.47356}
+{"name": "probe", "load": 1, "since_load_ms": 122241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523986.474404}
+{"name": "probe", "load": 1, "since_load_ms": 123240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523987.473273}
+{"name": "probe", "load": 1, "since_load_ms": 124241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523988.4741077}
+{"name": "probe", "load": 1, "since_load_ms": 125241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523989.4741137}
+{"name": "probe", "load": 1, "since_load_ms": 126241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523990.474233}
+{"name": "probe", "load": 1, "since_load_ms": 127240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523991.4732053}
+{"name": "probe", "load": 1, "since_load_ms": 128241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523992.4741433}
+{"name": "probe", "load": 1, "since_load_ms": 129241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523993.4742277}
+{"name": "probe", "load": 1, "since_load_ms": 130241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523994.4741116}
+{"name": "probe", "load": 1, "since_load_ms": 131240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523995.4730465}
+{"name": "probe", "load": 1, "since_load_ms": 132241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523996.474055}
+{"name": "probe", "load": 1, "since_load_ms": 133241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523997.4740512}
+{"name": "probe", "load": 1, "since_load_ms": 134241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523998.4740095}
+{"name": "probe", "load": 1, "since_load_ms": 135240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797523999.4730704}
+{"name": "probe", "load": 1, "since_load_ms": 136241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524000.4740326}
+{"name": "probe", "load": 1, "since_load_ms": 137241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524001.4739916}
+{"name": "probe", "load": 1, "since_load_ms": 138241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524002.4741166}
+{"name": "probe", "load": 1, "since_load_ms": 139240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524003.4730606}
+{"name": "probe", "load": 1, "since_load_ms": 140241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524004.4740007}
+{"name": "probe", "load": 1, "since_load_ms": 141241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524005.4740076}
+{"name": "probe", "load": 1, "since_load_ms": 142241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524006.474011}
+{"name": "probe", "load": 1, "since_load_ms": 143240, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524007.4729974}
+{"name": "probe", "load": 1, "since_load_ms": 144241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524008.4739761}
+{"name": "probe", "load": 1, "since_load_ms": 145241, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797524009.4739597}
+{"name": "probe", "load": 1, "since_load_ms": 146008, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524010.2447624}
+{"name": "probe", "load": 1, "since_load_ms": 146959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524011.1919515}
+{"name": "probe", "load": 1, "since_load_ms": 148962, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524013.1965303}
+{"name": "probe", "load": 1, "since_load_ms": 150960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524015.192699}
+{"name": "probe", "load": 1, "since_load_ms": 152959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524017.1924455}
+{"name": "probe", "load": 1, "since_load_ms": 154960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524019.1924922}
+{"name": "probe", "load": 1, "since_load_ms": 156959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524021.1918766}
+{"name": "probe", "load": 1, "since_load_ms": 158960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524023.193234}
+{"name": "probe", "load": 1, "since_load_ms": 160959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524025.1919994}
+{"name": "probe", "load": 1, "since_load_ms": 162959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524027.1920543}
+{"name": "probe", "load": 1, "since_load_ms": 164960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524029.1950786}
+{"name": "probe", "load": 1, "since_load_ms": 166960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524031.1932268}
+{"name": "probe", "load": 1, "since_load_ms": 168959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524033.1919713}
+{"name": "probe", "load": 1, "since_load_ms": 170959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524035.1917884}
+{"name": "probe", "load": 1, "since_load_ms": 172960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524037.1926434}
+{"name": "probe", "load": 1, "since_load_ms": 174960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524039.1927998}
+{"name": "probe", "load": 1, "since_load_ms": 176960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524041.1926825}
+{"name": "probe", "load": 1, "since_load_ms": 178996, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524043.2484834}
+{"name": "probe", "load": 1, "since_load_ms": 180958, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524045.1912904}
+{"name": "probe", "load": 1, "since_load_ms": 182959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524047.1923528}
+{"name": "probe", "load": 1, "since_load_ms": 184959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524049.1922061}
+{"name": "probe", "load": 1, "since_load_ms": 186960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524051.1926794}
+{"name": "probe", "load": 1, "since_load_ms": 188959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524053.1924868}
+{"name": "probe", "load": 1, "since_load_ms": 190960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524055.1925266}
+{"name": "probe", "load": 1, "since_load_ms": 192960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524057.1923947}
+{"name": "probe", "load": 1, "since_load_ms": 194962, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524059.1981587}
+{"name": "probe", "load": 1, "since_load_ms": 196960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524061.1928985}
+{"name": "probe", "load": 1, "since_load_ms": 198960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524063.1929836}
+{"name": "probe", "load": 1, "since_load_ms": 200959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524065.1918411}
+{"name": "probe", "load": 1, "since_load_ms": 202960, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524067.192984}
+{"name": "probe", "load": 1, "since_load_ms": 204959, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524069.1918507}
+{"name": "probe", "load": 1, "since_load_ms": 239958, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797524104.1934407}
+{"name": "probe", "load": 1, "since_load_ms": 1933020, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797525797.2540045}
+{"name": "probe", "load": 2, "since_load_ms": 1, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797531851.2796206}
+{"name": "probe", "load": 2, "since_load_ms": 155, "y": 0, "vt": 0, "paused": true, "text": "", "vis": "visible", "discarded": false, "recv": 1797531851.4514818}
+{"name": "probe", "load": 2, "since_load_ms": 340, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797531851.6161404}
+{"name": "probe", "load": 2, "since_load_ms": 1000, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797531852.2750187}
+{"name": "probe", "load": 2, "since_load_ms": 2000, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797531853.2748945}
+{"name": "probe", "load": 2, "since_load_ms": 3001, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "visible", "discarded": false, "recv": 1797531854.2756495}
+{"name": "probe", "load": 2, "since_load_ms": 3847, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797531855.12322}
+{"name": "probe", "load": 2, "since_load_ms": 4973, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797531856.2479393}
+{"name": "probe", "load": 2, "since_load_ms": 6974, "y": 2244, "vt": 10.005654806, "paused": true, "text": "Ravel showcase 63: typed text survives sleep", "vis": "hidden", "discarded": false, "recv": 1797531858.2488348}

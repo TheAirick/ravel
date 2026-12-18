@@ -1,0 +1,9 @@
+key,url,action,state_before,action_ok,first_change_ms,first_content_ms,settled_ms,frames,same_view,js_left,js_woken,kept_scroll,kept_video,kept_type,kept
+wikipedia,https://en.wikipedia.org/wiki/Linux,scroll,unloaded,True,27.4,308.7,715.4,647,0.246,null,null,,,,
+github,https://github.com/LadybirdBrowser/ladybird,scroll,unloaded,True,22.6,374.5,1247.8,798,0.951,null,null,,,,
+youtube,https://www.youtube.com/watch?v=aqz-KE-bpKQ,video,unloaded,True,18.3,655.7,2403.9,1115,0.795,null,null,,,,
+mdn,https://developer.mozilla.org/en-US/docs/Web/JavaScript,scroll,unloaded,True,15.3,203.4,359.7,549,0.872,null,null,,,,
+hackernews,https://news.ycombinator.com/,scroll,unloaded,True,17.2,99.9,104.8,483,0.979,null,null,,,,
+duckduckgo,https://duckduckgo.com/,type,unloaded,True,21.9,21.9,374.9,562,0.948,null,null,,,,
+python,https://docs.python.org/3/,scroll,unloaded,True,18.2,133.9,139.3,492,0.956,null,null,,,,
+rust,https://doc.rust-lang.org/book/,scroll,unloaded,True,13.3,199.5,199.5,483,0.954,null,null,,,,

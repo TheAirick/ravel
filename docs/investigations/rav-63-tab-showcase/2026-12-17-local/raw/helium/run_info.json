@@ -1,0 +1,16 @@
+{
+ "reconstructed": true,
+ "note": "Reconstructed on 2026-12-18 from git history and run times: this run was made before the harness recorded its own commit. The harness files (showcase.py, drivers.py, probes.py, screen.py, sites.py) were those of the commit given.",
+ "evidence": "started 2026-12-17 10:49 PST; the harness change before it was 0898a02 (08:46)",
+ "harness_commit": "0898a02",
+ "harness_dirty": false,
+ "ravel_commit": null,
+ "ravel_store_path": "/nix/store/b9cfj4vwl7r5scycmjjzw6znhijsqfhr-ravel-0.1.0",
+ "browser": "helium",
+ "browser_version": "Chrome/155.0.8059.39",
+ "memory_guard": {
+  "min_available_gb": "10.0",
+  "min_swap_free_gb": "4.0",
+  "stop": "True"
+ }
+}
