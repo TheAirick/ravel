@@ -750,18 +750,7 @@ def main() -> int:
 
     site = BenchSite()
     try:
-        scenarios = [
-            ("article_wheel", site.url("/article"), "wheel_burst", "wayland-qt-dmabuf", {}),
-            ("article_touchpad", site.url("/article"), "touchpad_swipe", "wayland-qt-dmabuf", {"tail_ms": 700}),
-            ("yt_grid_wheel", site.url("/yt_grid"), "wheel_burst", "wayland-qt-dmabuf", {}),
-            ("yt_grid_touchpad", site.url("/yt_grid"), "touchpad_swipe", "wayland-qt-dmabuf", {"tail_ms": 700}),
-            ("yt_watch_media_wheel", site.url("/yt_watch_media"), "wheel_burst", "wayland-qt-dmabuf", {
-                "notches": 16,
-                "notch_interval_ms": 80,
-                "media_probe_interval_ms": 500,
-            }),
-            ("yt_grid_subsurface_wheel", site.url("/yt_grid"), "wheel_burst", "wayland-subsurface", {}),
-        ]
+        scenarios = []
         if not args.skip_youtube:
             scenarios.append((
                 "yt_public_channel_wheel",
@@ -770,6 +759,18 @@ def main() -> int:
                 "wayland-qt-dmabuf",
                 {"wait_after_load_ms": 1800, "load_timeout_ms": 35000, "notches": 12, "notch_interval_ms": 75},
             ))
+        scenarios.extend([
+            ("yt_watch_media_wheel", site.url("/yt_watch_media"), "wheel_burst", "wayland-qt-dmabuf", {
+                "notches": 16,
+                "notch_interval_ms": 80,
+                "media_probe_interval_ms": 500,
+            }),
+            ("yt_grid_wheel", site.url("/yt_grid"), "wheel_burst", "wayland-qt-dmabuf", {}),
+            ("yt_grid_subsurface_wheel", site.url("/yt_grid"), "wheel_burst", "wayland-subsurface", {}),
+            ("article_wheel", site.url("/article"), "wheel_burst", "wayland-qt-dmabuf", {}),
+            ("yt_grid_touchpad", site.url("/yt_grid"), "touchpad_swipe", "wayland-qt-dmabuf", {"tail_ms": 700}),
+            ("article_touchpad", site.url("/article"), "touchpad_swipe", "wayland-qt-dmabuf", {"tail_ms": 700}),
+        ])
 
         payload = {
             "meta": {
