@@ -2880,6 +2880,7 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("positionSec"), 45.0 },
             { QStringLiteral("durationSec"), 300.0 },
             { QStringLiteral("volume"), 0.8 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
         check(media.hasMedia() && media.visibleInTray()
                 && media.mediaTabId() == tabVideo
@@ -2897,6 +2898,7 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("hasVideo"), false },
             { QStringLiteral("positionSec"), 20.0 },
             { QStringLiteral("durationSec"), 180.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
         check(media.mediaTabId() == tabAudio && media.title() == QStringLiteral("Ambient Track"),
             "RAV-30: newly playing audio tab takes primary focus in MediaController");
@@ -2963,6 +2965,7 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("isPlaying"), true },
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("durationSec"), 120.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
         tabMgr.activateTab(splitSide);
         check(!media.pipActive(),
@@ -2984,6 +2987,7 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("isPlaying"), false },
             { QStringLiteral("isAudible"), false },
             { QStringLiteral("durationSec"), 120.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
         check(media.hasMedia() && media.visibleInTray() && !media.isPlaying(),
             "RAV-30: paused media tab stays visible in Mini Media Player");
@@ -3112,6 +3116,8 @@ void test_media_controller_mpris_and_pip_geometry()
             auto p = pendingProbes.takeFirst();
             p.cb(makeProbeJson(p.seq, true, true, false, QStringLiteral("Radio Stream")));
         }
+        media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+        media.runHoldTickForTesting();
         check(!media.pipActive() && !media.hasPendingAutoPipForTesting() && media.hasMedia(),
             "RAV-30: audio-only Essential tab does not trigger Auto-PiP when deferred probe returns hasVideo=false");
 
@@ -3298,6 +3304,8 @@ void test_media_controller_mpris_and_pip_geometry()
                 obj.insert(QStringLiteral("rejectedVideoOnly"), true);
                 p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
             }
+            media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+            media.runHoldTickForTesting();
             bool const audibleKeptInMiniAndMpris = media.hasMedia()
                 && media.visibleInTray()
                 && !media.hasVideo()
@@ -3342,6 +3350,8 @@ void test_media_controller_mpris_and_pip_geometry()
                 obj.insert(QStringLiteral("title"), QStringLiteral("No-PiP Stream"));
                 p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
             }
+            media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+            media.runHoldTickForTesting();
             check(!media.pipActive() && media.hasMedia() && media.visibleInTray(),
                 "RAV-30: probe with autoPipEligible=false blocks deferred Auto-PiP while keeping Mini Media Player active");
             media.setProbeTransportForTesting({});
@@ -3412,6 +3422,7 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("positionSec"), 30.0 },
             { QStringLiteral("durationSec"), 240.0 },
             { QStringLiteral("volume"), 0.75 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
 
         QVariantMap const meta = mpris.metadata();
@@ -3434,6 +3445,7 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("positionSec"), 30.0 },
             { QStringLiteral("durationSec"), 240.0 },
             { QStringLiteral("volume"), 0.75 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
         check(!mpris.metadata().contains(QStringLiteral("mpris:artUrl")),
             "RAV-30 security: MprisService omits file:// artwork URLs from mpris:artUrl");
@@ -3446,6 +3458,7 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("positionSec"), 30.0 },
             { QStringLiteral("durationSec"), 240.0 },
             { QStringLiteral("volume"), 0.75 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
 
         mpris.handlePlayPause();
@@ -6941,6 +6954,8 @@ void test_rav55_media_poll_parks_paused_tabs()
         media.simulateAudioPlayStateForTesting(tid, true);
         answerAll(true);
     }
+    media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+    media.runHoldTickForTesting();
     check(media.pollTimerActiveForTesting() && media.pollIntervalForTesting() == 500
             && media.pollTargetsForTesting().size() == 5,
         "RAV-55 media: playing tabs are polled every 500 ms");
@@ -7115,6 +7130,7 @@ struct Rav62Fixture {
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("positionSec"), 30.0 },
             { QStringLiteral("durationSec"), 600.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
     }
 
@@ -7129,6 +7145,7 @@ struct Rav62Fixture {
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("positionSec"), 30.0 },
             { QStringLiteral("durationSec"), 600.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
     }
 
@@ -7305,6 +7322,7 @@ void test_media_controller_rav62_spaces()
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("positionSec"), 100.0 },
             { QStringLiteral("durationSec"), 3600.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
         });
         f.tabs.setTabLifecycleState(vid, Ravel::LifecycleState::Frozen);
         auto row = [&]() {
@@ -7603,6 +7621,436 @@ void test_rav62_media_config_keys()
         "RAV-62: a wrong type fails the file, as for every other key");
 }
 
+void test_media_controller_rav62_played_only_and_pip()
+{
+    struct ProbeReq {
+        int tabId { -1 };
+        quint64 seq { 0 };
+        std::function<void(QString const&)> cb;
+    };
+    auto makeProbeJson = [](quint64 seq, bool playing, bool muted, double volume, double pos, double dur,
+                             QString const& title, bool userPaused = false, bool ended = false) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+        obj.insert(QStringLiteral("found"), true);
+        obj.insert(QStringLiteral("isPlaying"), playing);
+        obj.insert(QStringLiteral("isMuted"), muted);
+        obj.insert(QStringLiteral("volume"), volume);
+        obj.insert(QStringLiteral("positionSec"), pos);
+        obj.insert(QStringLiteral("durationSec"), dur);
+        obj.insert(QStringLiteral("hasVideo"), true);
+        obj.insert(QStringLiteral("canSeek"), dur > 0.0);
+        obj.insert(QStringLiteral("videoWidth"), 1280);
+        obj.insert(QStringLiteral("videoHeight"), 720);
+        obj.insert(QStringLiteral("title"), title);
+        obj.insert(QStringLiteral("userPaused"), userPaused);
+        obj.insert(QStringLiteral("ended"), ended);
+        return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    };
+
+    // (a) Opening a page with paused media never shows the player (or MPRIS).
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaMpris(false);
+        f.media.setPollTreatsTabsAsLiveForTesting(true);
+        QVector<ProbeReq> probes;
+        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+            probes.append(ProbeReq { tabId, seq, std::move(cb) });
+        });
+        Ravel::MprisService mpris;
+        mpris.setConfigForTesting(&f.cfg);
+        mpris.setMediaController(&f.media);
+
+        int const pausedPage = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=paused00001"));
+        f.tabs.activateTab(pausedPage);
+        f.media.probeTabNow(pausedPage);
+        while (!probes.isEmpty()) {
+            auto p = probes.takeFirst();
+            p.cb(makeProbeJson(p.seq, /*playing=*/false, /*muted=*/false, 1.0, 120.0, 600.0, QStringLiteral("Newest updates")));
+        }
+        f.tabs.activateTab(f.home);
+        check(!f.media.visibleInTray() && !f.media.hasMedia() && f.media.itemCount() == 0 && mpris.controlledTabId() == -1,
+            "RAV-62 (a): opening a page with paused media never shows the player");
+    }
+
+    // (b) Autoplay preview under 10 s (muted or short audible preview) never shows the player.
+    {
+        Rav62Fixture f;
+        f.media.setPollTreatsTabsAsLiveForTesting(true);
+        QVector<ProbeReq> probes;
+        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+            probes.append(ProbeReq { tabId, seq, std::move(cb) });
+        });
+        auto answerAll = [&](bool playing, bool muted, double pos, bool userPaused = false, bool ended = false, double dur = 8.0) {
+            while (!probes.isEmpty()) {
+                auto p = probes.takeFirst();
+                p.cb(makeProbeJson(p.seq, playing, muted, 1.0, pos, dur, QStringLiteral("Hover Preview"), userPaused, ended));
+            }
+        };
+
+        int const mutedTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=mutedprev01"));
+        f.tabs.activateTab(mutedTab);
+        f.media.probeTabNow(mutedTab);
+        answerAll(/*playing=*/true, /*muted=*/true, 2.0, false, false, 30.0);
+        f.media.advanceClockForTesting(30'000);
+        f.media.runHoldTickForTesting();
+        f.tabs.activateTab(f.home);
+        check(!f.media.visibleInTray() && !f.media.hasMedia(),
+            "RAV-62 (b1): muted autoplay never shows the player even after 30 s");
+
+        int const previewTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=audpreview1"));
+        f.tabs.activateTab(previewTab);
+        f.media.simulateAudioPlayStateForTesting(previewTab, true);
+        answerAll(/*playing=*/true, /*muted=*/false, 1.0, false, false, 8.0);
+        f.media.advanceClockForTesting(5'000);
+        f.media.runHoldTickForTesting();
+        f.tabs.activateTab(f.home);
+        bool const hiddenDuringShortPreview = !f.media.visibleInTray() && f.media.itemCount() == 0;
+        f.media.simulateAudioPlayStateForTesting(previewTab, false);
+        answerAll(/*playing=*/false, /*muted=*/false, 5.0, /*userPaused=*/false, /*ended=*/false, 8.0);
+        f.afterHold();
+        bool const hiddenAfterAutoStop = !f.media.visibleInTray() && !f.media.hasMedia();
+
+        int const endedTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=endedprev01"));
+        f.tabs.activateTab(endedTab);
+        f.media.simulateAudioPlayStateForTesting(endedTab, true);
+        answerAll(/*playing=*/true, /*muted=*/false, 1.0, false, false, 8.0);
+        f.media.advanceClockForTesting(4'000);
+        f.media.simulateAudioPlayStateForTesting(endedTab, false);
+        answerAll(/*playing=*/false, /*muted=*/false, 8.0, /*userPaused=*/false, /*ended=*/true, 8.0);
+        f.afterHold();
+        f.tabs.activateTab(f.home);
+
+        f.cfg.setMediaAutoPip(false);
+        int const shortLongVid = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=short30vid1"));
+        f.tabs.activateTab(shortLongVid);
+        f.media.simulateAudioPlayStateForTesting(shortLongVid, true);
+        answerAll(/*playing=*/true, /*muted=*/false, 1.0, false, false, 30.0);
+        f.media.advanceClockForTesting(5'000);
+        f.media.runHoldTickForTesting();
+        f.tabs.activateTab(f.home);
+        bool const hiddenNonPipUnder10s = !f.media.visibleInTray() && !f.media.hasMedia();
+        check(hiddenDuringShortPreview && hiddenAfterAutoStop && hiddenNonPipUnder10s
+                && !f.media.visibleInTray() && !f.media.hasMedia(),
+            "RAV-62 (b2): audible autoplay preview under 10 s never shows the player while playing or after ending");
+    }
+
+    // (c) Media played over 10 s (or user-paused under 10 s) qualifies, survives sleep/wake, and clears on close/nav.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaMpris(false);
+        f.cfg.setMediaAutoPip(false);
+        f.media.setPollTreatsTabsAsLiveForTesting(true);
+        QVector<ProbeReq> probes;
+        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+            probes.append(ProbeReq { tabId, seq, std::move(cb) });
+        });
+        Ravel::MprisService mpris;
+        mpris.setConfigForTesting(&f.cfg);
+        mpris.setMediaController(&f.media);
+
+        auto answerAll = [&](bool playing, double pos, bool userPaused = false) {
+            while (!probes.isEmpty()) {
+                auto p = probes.takeFirst();
+                p.cb(makeProbeJson(p.seq, playing, /*muted=*/false, 1.0, pos, 600.0, QStringLiteral("Real Video"), userPaused));
+            }
+        };
+
+        int const vid = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        f.tabs.activateTab(vid);
+        f.media.simulateAudioPlayStateForTesting(vid, true);
+        answerAll(true, 1.0);
+        f.media.advanceClockForTesting(6'000);
+        f.media.runHoldTickForTesting();
+        f.media.simulateAudioPlayStateForTesting(vid, false);
+        answerAll(false, 7.0, /*userPaused=*/false);
+        f.tabs.activateTab(f.home);
+        bool const hiddenAfter6s = !f.media.visibleInTray();
+
+        // Resume for 3 s (cumulative 9 s): still under 10 s.
+        f.tabs.activateTab(vid);
+        f.media.simulateAudioPlayStateForTesting(vid, true);
+        answerAll(true, 7.0);
+        f.media.advanceClockForTesting(3'000);
+        f.media.runHoldTickForTesting();
+        f.tabs.activateTab(f.home);
+        bool const hiddenAt9s = !f.media.visibleInTray();
+
+        // Advance 1.5 s (cumulative 10.5 s): now qualifies!
+        f.media.advanceClockForTesting(1'500);
+        f.media.runHoldTickForTesting();
+        bool const shownAt10s = f.media.visibleInTray() && f.shows(vid);
+        f.media.simulateAudioPlayStateForTesting(vid, false);
+        answerAll(false, 11.5, /*userPaused=*/false);
+        f.afterHold();
+        bool const pausedQualifiedShows = f.media.visibleInTray() && f.shows(vid);
+
+        // Sleep & wake persistence (freeze/thaw + Smart Resume unload/reload).
+        f.tabs.setTabLifecycleState(vid, Ravel::LifecycleState::Frozen);
+        bool const shownFrozen = f.media.visibleInTray() && f.shows(vid);
+        f.tabs.setTabLifecycleState(vid, Ravel::LifecycleState::Awake);
+        bool const shownThawed = f.media.visibleInTray() && f.shows(vid);
+        Ravel::DiscardSnapshot snap;
+        snap.url = QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        snap.valid = true;
+        Ravel::CapturedMedia cm;
+        cm.tag = QStringLiteral("video");
+        cm.index = 0;
+        cm.currentTime = 11.5;
+        cm.duration = 600.0;
+        snap.media.append(cm);
+        bool const unloaded = f.tabs.discardTabWithSnapshot(vid, snap);
+        bool const shownUnloaded = f.media.visibleInTray() && f.shows(vid);
+        f.tabs.setTabLoaded(vid, true);
+        bool const shownWoken = f.media.visibleInTray() && f.shows(vid);
+
+        // Same-video timestamp update keeps session; navigating to a different video clears it.
+        f.tabs.setTabUrlForTesting(vid, QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=45s"));
+        bool const keptSameVideo = f.media.visibleInTray() && f.shows(vid);
+        f.tabs.setTabUrlForTesting(vid, QStringLiteral("https://www.youtube.com/watch?v=oHg5SJYRHA0"));
+        bool const clearedOnNav = !f.shows(vid) && !f.media.visibleInTray();
+
+        // User-paused under 10 s (page click pause OR desktop media key pause) qualifies;
+        // automatic Space-switch pause and dismiss do NOT qualify.
+        int const pagePauseTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=pagepause01"));
+        f.tabs.activateTab(pagePauseTab);
+        f.media.simulateAudioPlayStateForTesting(pagePauseTab, true);
+        answerAll(true, 1.0);
+        f.media.advanceClockForTesting(3'000);
+        f.media.simulateAudioPlayStateForTesting(pagePauseTab, false);
+        answerAll(false, 4.0, /*userPaused=*/true);
+        f.afterHold();
+        f.tabs.activateTab(f.home);
+        bool const pageUserPausedShown = f.media.visibleInTray() && f.shows(pagePauseTab);
+        f.tabs.closeTab(pagePauseTab);
+        bool const clearedOnClose = !f.shows(pagePauseTab) && !f.media.visibleInTray();
+
+        int const keyPauseTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=keypause001"));
+        f.tabs.activateTab(keyPauseTab);
+        f.media.simulateAudioPlayStateForTesting(keyPauseTab, true);
+        answerAll(true, 1.0);
+        f.media.advanceClockForTesting(2'500);
+        mpris.handlePause();
+        f.afterHold();
+        f.tabs.activateTab(f.home);
+        bool const keyUserPausedShown = f.media.visibleInTray() && f.shows(keyPauseTab);
+        f.tabs.closeTab(keyPauseTab);
+
+        f.cfg.setMediaPlayingElsewhere(QStringLiteral("pause"));
+        f.goTo(f.test);
+        int const autoSwitchPauseTab = f.tabIn(f.test, QStringLiteral("https://www.youtube.com/watch?v=autoswitch1"));
+        f.media.simulateAudioPlayStateForTesting(autoSwitchPauseTab, true);
+        answerAll(true, 1.0);
+        f.media.advanceClockForTesting(3'000);
+        f.goTo(f.personal);
+        f.goTo(f.test);
+        bool const autoPauseNotQualified = !f.shows(autoSwitchPauseTab) && !f.media.visibleInTray()
+            && !f.media.isQualifiedForTesting(autoSwitchPauseTab);
+        f.cfg.setMediaPlayingElsewhere(QStringLiteral("follow"));
+
+        int const dismissTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=dismisstab1"));
+        f.media.simulateAudioPlayStateForTesting(dismissTab, true);
+        answerAll(true, 1.0);
+        f.media.advanceClockForTesting(3'000);
+        f.media.dismissItem(dismissTab);
+        bool const dismissNotQualified = !f.shows(dismissTab) && !f.media.visibleInTray()
+            && !f.media.isQualifiedForTesting(dismissTab);
+
+        check(hiddenAfter6s && hiddenAt9s && shownAt10s && pausedQualifiedShows
+                && shownFrozen && shownThawed && unloaded && shownUnloaded && shownWoken
+                && keptSameVideo && clearedOnNav && pageUserPausedShown && clearedOnClose
+                && keyUserPausedShown && autoPauseNotQualified && dismissNotQualified,
+            QStringLiteral("RAV-62 (c): >10s or user-paused qualifies, survives sleep/wake, clears on nav/close "
+                           "(6s=%1 9s=%2 10s=%3 paused=%4 frz=%5 thw=%6 unl=%7 wake=%8 same=%9 nav=%10 pagePause=%11 close=%12 keyPause=%13 auto=%14 dis=%15)")
+                .arg(hiddenAfter6s).arg(hiddenAt9s).arg(shownAt10s).arg(pausedQualifiedShows)
+                .arg(shownFrozen).arg(shownThawed).arg(shownUnloaded).arg(shownWoken)
+                .arg(keptSameVideo).arg(clearedOnNav).arg(pageUserPausedShown).arg(clearedOnClose)
+                .arg(keyUserPausedShown).arg(autoPauseNotQualified).arg(dismissNotQualified)
+                .toUtf8().constData());
+    }
+
+    // (d) While the playing tab is on screen, no other paused video shows.
+    // (e) Music really playing elsewhere does show (and paused media stays hidden).
+    {
+        Rav62Fixture f;
+        int const tabA = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=watchingA01"));
+        int const tabB = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=pausedB0002"));
+        int const tabC = f.tabIn(f.test, QStringLiteral("https://music.example/real-track"));
+        f.pauseInPage(tabB, QStringLiteral("Old Paused Video"));
+        f.media.setMediaStateForTesting(tabB, {
+            { QStringLiteral("title"), QStringLiteral("Old Paused Video") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 45.0 },
+            { QStringLiteral("durationSec"), 600.0 },
+            { QStringLiteral("userPaused"), true },
+            { QStringLiteral("playedMs"), 15'000 },
+        });
+        f.tabs.activateTab(f.home);
+        bool const pausedBShownOnHome = f.media.visibleInTray() && f.shows(tabB);
+
+        // Activate Tab A and start playing video A on screen (both under 10 s and over 10 s).
+        f.tabs.activateTab(tabA);
+        f.media.setMediaStateForTesting(tabA, {
+            { QStringLiteral("title"), QStringLiteral("Watching Now") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 2.0 },
+            { QStringLiteral("durationSec"), 600.0 },
+        });
+        bool const hiddenAt2s = !f.media.visibleInTray() && f.media.itemCount() == 0 && !f.shows(tabB);
+        f.media.advanceClockForTesting(12'000);
+        f.media.runHoldTickForTesting();
+        bool const hiddenAt12s = !f.media.visibleInTray() && f.media.itemCount() == 0 && !f.shows(tabB);
+
+        // Music really playing elsewhere (>= 10 s) DOES show, while paused Tab B stays hidden!
+        f.media.setMediaStateForTesting(tabC, {
+            { QStringLiteral("title"), QStringLiteral("Real Music") },
+            { QStringLiteral("artist"), QStringLiteral("Band") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("hasVideo"), false },
+            { QStringLiteral("positionSec"), 15.0 },
+            { QStringLiteral("durationSec"), 240.0 },
+            { QStringLiteral("playedMs"), 12'000 },
+        });
+        bool const onlyMusicShows = f.media.visibleInTray()
+            && f.media.visibleTabIds() == (QVector<int> { tabC })
+            && !f.shows(tabB) && !f.shows(tabA);
+
+        // Once Tab A pauses (past hold) and music stops, Tab B returns.
+        f.media.dismissItem(tabC);
+        f.media.setMediaStateForTesting(tabA, {
+            { QStringLiteral("title"), QStringLiteral("Watching Now") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 14.0 },
+            { QStringLiteral("durationSec"), 600.0 },
+        });
+        f.afterHold();
+        bool const pausedBReturns = f.media.visibleInTray() && f.shows(tabB);
+
+        check(pausedBShownOnHome && hiddenAt2s && hiddenAt12s && onlyMusicShows && pausedBReturns,
+            QStringLiteral("RAV-62 (d,e): playing tab on screen hides paused media (%1,%2,%3), playing music elsewhere shows (%4), pausing A restores B (%5)")
+                .arg(pausedBShownOnHome).arg(hiddenAt2s).arg(hiddenAt12s).arg(onlyMusicShows).arg(pausedBReturns)
+                .toUtf8().constData());
+    }
+
+    // (f) PiP shows the player card (even for active tab, <10s, or other-Space paused under "stay"),
+    //     drives the PiP video, and returnToPipTab() works;
+    // (g) after PiP closes, normal rules apply again.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaMpris(false);
+        QVector<QPair<int, QString>> commands;
+        f.media.setCommandTransportForTesting([&commands](int tabId, QString const& js) { commands.append({ tabId, js }); });
+        int raised = 0;
+        QObject::connect(&f.media, &Ravel::MediaController::raiseWindowRequested, [&]() { ++raised; });
+
+        Ravel::MprisService mpris;
+        mpris.setConfigForTesting(&f.cfg);
+        mpris.setMediaController(&f.media);
+
+        // 1. Active tab under 10 s entered into PiP shows the player; closing PiP restores hidden state.
+        int const shortActiveVid = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=pipshort001"));
+        f.tabs.activateTab(shortActiveVid);
+        f.media.setMediaStateForTesting(shortActiveVid, {
+            { QStringLiteral("title"), QStringLiteral("Short PiP") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 2.0 },
+            { QStringLiteral("durationSec"), 300.0 },
+        });
+        bool const hiddenBeforePip = !f.media.visibleInTray();
+        bool const enteredShortPip = f.media.enterPip(shortActiveVid);
+        bool const shownWhileInPip = f.media.visibleInTray() && f.shows(shortActiveVid)
+            && f.media.frontIsInPip()
+            && !f.media.itemsModel()->rows().isEmpty() && f.media.itemsModel()->rows().first().isInPip;
+        f.media.dismissPipManually();
+        f.tabs.activateTab(f.home);
+        bool const hiddenAfterUnder10sPipClose = !f.media.visibleInTray() && !f.shows(shortActiveVid);
+
+        // 2. Video in another Space ("test") paused under paused_elsewhere="stay" & keep_paused="off":
+        //    entering PiP shows it in Personal with fromOtherSpace + isInPip, controls drive PiP,
+        //    and returnToPipTab() focuses Test/otherVid and restores normal hide-while-watching rules.
+        f.cfg.setMediaPausedElsewhere(QStringLiteral("stay"));
+        f.cfg.setMediaKeepPaused(QStringLiteral("off"));
+        int const otherVid = f.tabIn(f.test, QStringLiteral("https://www.youtube.com/watch?v=pipother002"));
+        f.media.setMediaStateForTesting(otherVid, {
+            { QStringLiteral("title"), QStringLiteral("Other Space PiP") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 40.0 },
+            { QStringLiteral("durationSec"), 500.0 },
+            { QStringLiteral("playedMs"), 15'000 },
+            { QStringLiteral("userPaused"), true },
+        });
+        f.goTo(f.personal);
+        bool const hiddenPausedBeforePip = !f.media.visibleInTray() && !f.shows(otherVid);
+        bool const enteredOtherPip = f.media.enterPip(otherVid);
+        auto const& rows = f.media.itemsModel()->rows();
+        bool const shownOtherPip = f.media.visibleInTray() && f.media.mediaTabId() == otherVid
+            && f.media.frontIsInPip()
+            && !rows.isEmpty() && rows.first().isInPip && f.media.frontFromOtherSpace()
+            && f.media.frontWorkspaceId() == f.test;
+
+        commands.clear();
+        f.media.togglePlayPause();
+        bool const pipPlayedFromCard = f.media.pipIsPlaying() && !commands.isEmpty() && commands.last().first == otherVid;
+        f.media.seekBy(15.0);
+        bool const pipSeekedFromCard = std::abs(f.media.pipPositionSec() - 55.0) < 0.01;
+        f.media.toggleMute();
+        bool const pipMutedFromCard = f.media.pipIsMuted();
+        f.media.setVolume(0.5);
+        bool const pipUnmutedFromCard = !f.media.pipIsMuted() && std::abs(f.media.volume() - 0.5) < 0.01;
+        f.media.togglePlayPause(); // paused via card
+        f.afterHold();
+
+        // Back-to-tab switches Space to Test, activates otherVid, closes PiP, and hides card while watching.
+        int const raisedBefore = raised;
+        f.media.returnToPipTab();
+        bool const returnedToTab = !f.media.pipActive() && f.tabs.currentWorkspaceId() == f.test
+            && f.tabs.activeTabId() == otherVid && raised > raisedBefore && !f.media.visibleInTray();
+
+        // Switching back to Personal: normal rules (paused_elsewhere="stay", keep_paused="off") hide it again.
+        f.goTo(f.personal);
+        bool const normalAfterReturn = !f.shows(otherVid) && !f.media.visibleInTray();
+
+        // Sandboxed PiP stays out of other Spaces and MPRIS.
+        int const sandVid = f.tabIn(f.sandboxed, QStringLiteral("https://www.youtube.com/watch?v=pipsandbox3"));
+        f.media.setMediaStateForTesting(sandVid, {
+            { QStringLiteral("title"), QStringLiteral("Private PiP") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 20.0 },
+            { QStringLiteral("durationSec"), 300.0 },
+            { QStringLiteral("playedMs"), 15'000 },
+        });
+        f.media.enterPip(sandVid);
+        bool const sandboxBlockedInPersonal = !f.shows(sandVid) && mpris.controlledTabId() != sandVid;
+        f.goTo(f.sandboxed);
+        bool const sandboxShownInOwnSpace = f.shows(sandVid) && mpris.controlledTabId() != sandVid;
+        f.media.dismissPipManually();
+
+        check(hiddenBeforePip && enteredShortPip && shownWhileInPip && hiddenAfterUnder10sPipClose
+                && hiddenPausedBeforePip && enteredOtherPip && shownOtherPip
+                && pipPlayedFromCard && pipSeekedFromCard && pipMutedFromCard && pipUnmutedFromCard
+                && returnedToTab && normalAfterReturn && sandboxBlockedInPersonal && sandboxShownInOwnSpace,
+            QStringLiteral("RAV-62 (f,g): PiP shows card, drives video, returns to tab, restores normal rules after close "
+                           "(hidBefore=%1 entShort=%2 shwPip=%3 hidAfter=%4 hidPaused=%5 entOther=%6 shwOther=%7 "
+                           "play=%8 seek=%9 mute=%10 unmute=%11 ret=%12 norm=%13 sbOut=%14 sbIn=%15)")
+                .arg(hiddenBeforePip).arg(enteredShortPip).arg(shownWhileInPip).arg(hiddenAfterUnder10sPipClose)
+                .arg(hiddenPausedBeforePip).arg(enteredOtherPip).arg(shownOtherPip)
+                .arg(pipPlayedFromCard).arg(pipSeekedFromCard).arg(pipMutedFromCard).arg(pipUnmutedFromCard)
+                .arg(returnedToTab).arg(normalAfterReturn).arg(sandboxBlockedInPersonal).arg(sandboxShownInOwnSpace)
+                .toUtf8().constData());
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -7637,6 +8085,7 @@ int main(int argc, char* argv[])
     test_media_controller_rav62_spaces();
     test_mpris_service_rav62_private_media();
     test_rav62_media_config_keys();
+    test_media_controller_rav62_played_only_and_pip();
     test_split_view_model_and_persistence();
     test_tab_unloading_and_session_persistence();
     test_split_sleeping_pane_collapse_and_site_prefs();

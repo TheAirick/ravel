@@ -3485,6 +3485,10 @@ int main(int argc, char* argv[])
                             failMediaVerify(QStringLiteral("negative case probe timed out: %1").arg(QLatin1String(tc.name)));
                             return;
                         }
+                        if (tc.expectMiniPlayer) {
+                            mediaCtrl->advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+                            mediaCtrl->runHoldTickForTesting();
+                        }
                         if (mediaCtrl->autoPipEligibleForTesting(videoTabId)) {
                             failMediaVerify(QStringLiteral("negative case unexpectedly marked autoPipEligible: %1").arg(QLatin1String(tc.name)));
                             return;
@@ -3590,7 +3594,13 @@ int main(int argc, char* argv[])
                             return;
                         }
                         mediaCtrl->probeTabNow(videoTabId);
-                        if (!waitForProbesToSettle() || !mediaCtrl->hasMedia() || !mediaCtrl->hasVideo()) {
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("hadAudibleVideo reset probe timed out"));
+                            return;
+                        }
+                        mediaCtrl->advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+                        mediaCtrl->runHoldTickForTesting();
+                        if (!mediaCtrl->hasMedia() || !mediaCtrl->hasVideo()) {
                             failMediaVerify(QStringLiteral("hadAudibleVideo reset test failed to detect initial audible video"));
                             return;
                         }
@@ -3636,6 +3646,8 @@ int main(int argc, char* argv[])
                             failMediaVerify(QStringLiteral("live-stream positive case probe timed out"));
                             return;
                         }
+                        mediaCtrl->advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+                        mediaCtrl->runHoldTickForTesting();
                         if (!mediaCtrl->hasMedia() || !mediaCtrl->hasVideo() || !mediaCtrl->isLiveStream()
                             || !mediaCtrl->autoPipEligibleForTesting(videoTabId)) {
                             failMediaVerify(QStringLiteral("live-stream positive case was not detected as Auto-PiP-eligible live video"));
@@ -3683,6 +3695,8 @@ int main(int argc, char* argv[])
                             failMediaVerify(QStringLiteral("finite positive case probe timed out"));
                             return;
                         }
+                        mediaCtrl->advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+                        mediaCtrl->runHoldTickForTesting();
                         if (!mediaCtrl->hasMedia() || !mediaCtrl->hasVideo() || !mediaCtrl->isPlaying()
                             || mediaCtrl->isLiveStream()
                             || !mediaCtrl->autoPipEligibleForTesting(videoTabId)
@@ -3704,6 +3718,7 @@ int main(int argc, char* argv[])
                         { QStringLiteral("videoHeight"), 360 },
                         { QStringLiteral("positionSec"), 24.0 },
                         { QStringLiteral("durationSec"), 180.0 },
+                        { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
                     });
                     mprisSvc->flushPropertyChangesNow();
 

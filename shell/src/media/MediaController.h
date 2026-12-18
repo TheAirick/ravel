@@ -154,6 +154,7 @@ class MediaController : public QObject {
     Q_PROPERTY(QString frontSpaceName READ frontSpaceName NOTIFY frontChanged)
     Q_PROPERTY(QColor frontSpaceAccent READ frontSpaceAccent NOTIFY frontChanged)
     Q_PROPERTY(int frontState READ frontState NOTIFY frontChanged)
+    Q_PROPERTY(bool frontIsInPip READ frontIsInPip NOTIFY frontChanged)
     // Space ids with something playing in this window, from every item (whatever the Playing media
     // setting), never Sandboxed or Automation Spaces, assistant tabs, private sessions or Essentials.
     // A pause shorter than kPauseHoldMs doesn't change it.
@@ -197,6 +198,8 @@ public:
     static constexpr qint64 kKeepPausedDayMs = 24LL * 60 * 60 * 1000;
     // After × on a playing item, its own late "still playing" reports don't bring it back.
     static constexpr qint64 kDismissSettleMs = 1500;
+    // RAV-62: cumulative audible play time required before non-user-paused media qualifies for the player.
+    static constexpr qint64 kMinPlayedMs = 10'000;
 
     // What MPRIS needs to know about one item.
     struct ItemView {
@@ -260,6 +263,7 @@ public:
     QString frontSpaceName() const { return m_front.spaceName; }
     QColor frontSpaceAccent() const { return m_front.spaceAccent; }
     int frontState() const { return m_front.state; }
+    bool frontIsInPip() const { return m_front.isInPip; }
     QStringList playingWorkspaceIds() const { return m_playingWorkspaceIds; }
     int mprisTabId() const { return m_mprisTabId; }
     bool orderFrozen() const { return m_orderFrozen; }
@@ -396,12 +400,23 @@ public:
     Q_INVOKABLE void probeTabNow(int tabId);
     Q_INVOKABLE void setMediaStateForTesting(int tabId, QVariantMap const& state);
     Q_INVOKABLE void clearMediaStateForTesting();
+    qint64 playedMsForTesting(int tabId) const
+    {
+        auto it = m_tabStates.constFind(tabId);
+        return it != m_tabStates.constEnd() ? it->playedMs : 0;
+    }
+    bool isQualifiedForTesting(int tabId) const
+    {
+        auto it = m_tabStates.constFind(tabId);
+        return it != m_tabStates.constEnd() && it->qualified;
+    }
 
     // Pure helpers for MiniMediaPlayer, thumbnail resolution & tests
     Q_INVOKABLE static QString formatDuration(double seconds);
     Q_INVOKABLE static QString youtubeVideoIdForUrl(QString const& url);
     Q_INVOKABLE static QString youtubeThumbnailUrlForUrl(QString const& url);
     Q_INVOKABLE static QString normalizeArtworkUrl(QString const& artworkUrl, QString const& pageUrl);
+    static bool isSameMediaPage(QString const& urlA, QString const& urlB);
 
 signals:
     void tabManagerChanged();
@@ -480,6 +495,14 @@ private:
         qint64 pausedAtMs { -1 }; // when it last went from playing to paused (m_clock); -1: not paused
         qint64 lastPlayedMs { -1 }; // the last time it was seen playing (or first seen); -1: never seen
         QString pausedHereSpaceId; // paused from the player while in this Space (§5.2 "paused here")
+        // RAV-62: "Only media you actually played counts."
+        qint64 playedMs { 0 };
+        qint64 playingSinceMs { -1 };
+        bool userPaused { false };
+        bool qualified { false };
+        bool hadAudiblePlayback { false };
+        bool unloadedForResume { false };
+        QString sessionUrl;
     };
 
     enum class TabSleep {
@@ -508,6 +531,7 @@ private:
     void cancelWake(TabMediaState& st);
     void sendPlayCommand(int tabId, double resumeAtSec = -1.0);
     static quint64 newPlaySeq();
+    void handleTabLoadFinished(int tabId, QString const& loadedUrl);
     void handleWakeLoadFinished(int tabId, QString const& loadedUrl);
     void openTabForTap(int tabId);
     void updateWakeTimer();
@@ -530,7 +554,7 @@ private:
     void playOnTab(int tabId);
     // noHold: the pause isn't a seek or a track change (a Space switch under "Playing media:
     // Pauses"), so the item is paused at once, with no 300 ms hold.
-    void pauseOnTab(int tabId, bool fromPlayer, bool noHold = false);
+    void pauseOnTab(int tabId, bool fromPlayer, bool noHold = false, bool userInitiated = true);
     void seekByOnTab(int tabId, double deltaSec);
     void seekToOnTab(int tabId, double positionSec);
     void setMutedOnTab(int tabId, bool muted);
@@ -540,6 +564,10 @@ private:
     QString resolvedArtworkForState(TabMediaState const& st) const;
     QString resolvedFaviconForTab(int tabId) const;
     // RAV-62
+    bool isValidMediaState(TabMediaState const& st) const;
+    bool isAudiblePlaying(TabMediaState const& st) const;
+    bool isQualifiedForPlayer(TabMediaState const& st) const;
+    bool isActiveTabPlayingOnScreen(qint64 now) const;
     bool isListedItem(TabMediaState const& st) const;
     bool holdActive(TabMediaState const& st, qint64 now) const;
     bool playingHeld(TabMediaState const& st, qint64 now) const;
