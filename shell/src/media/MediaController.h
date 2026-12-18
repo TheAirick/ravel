@@ -386,6 +386,7 @@ public:
         auto it = m_tabStates.constFind(tabId);
         return it != m_tabStates.constEnd() && it->autoPipEligible;
     }
+    bool pipOpenedByAutoForTesting() const { return m_pipOpenedByAuto; }
     Q_INVOKABLE void simulateAudioPlayStateForTesting(int tabId, bool audible);
     // RAV-55 finding 8: the poll only probes tabs that are playing, recently played or were
     // just controlled, the PiP tab, and never a frozen or unloaded tab. Test hooks:
@@ -543,7 +544,8 @@ private:
     void keepPolling(int tabId);
     bool isPollable(int tabId, TabMediaState const& st, qint64 now, bool* playingOut = nullptr) const;
     void cancelPendingAutoPip(int onlyForTabId = -1);
-    void requestDeferredAutoPipProbe(int tabId);
+    void requestDeferredAutoPipProbe(int tabId, bool requireFreshProbe = false);
+    bool enterPipInternal(int tabId, bool openedByAuto);
     void probeTab(int tabId, bool openPipIfVideoFound = false, bool urgent = false);
     void applyProbeResult(int tabId, QString const& jsonStr, quint64 probeSeq, bool openPipIfVideoFound);
     void removeTabState(int tabId);
@@ -640,8 +642,11 @@ private:
     // Picture-in-Picture state
     bool m_pipActive { false };
     int m_pipTabId { -1 };
+    bool m_pipOpenedByAuto { false };
     int m_autoPipSuppressedTabId { -1 };
     int m_pendingAutoPipTabId { -1 };
+    quint64 m_pendingAutoPipMinSeq { 0 };
+    bool m_pendingAutoPipRequireFreshProbe { false };
     bool m_deferPipCssRestore { false };
     int m_pendingCssRestoreTabId { -1 };
     QTimer m_pipCssRestoreFallbackTimer;

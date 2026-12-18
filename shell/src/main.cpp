@@ -3956,7 +3956,12 @@ int main(int argc, char* argv[])
                             return;
                         }
                         tabMgr->activateTab(secondTabId);
-                        QCoreApplication::processEvents();
+                        QElapsedTimer livePipWait;
+                        livePipWait.start();
+                        while ((!mediaCtrl->pipActive() || !pipWin->isVisible() || !webView->pipHosted()) && livePipWait.elapsed() < 1500) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
                         if (!mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId || !pipWin->isVisible() || !webView->pipHosted()) {
                             failMediaVerify(QStringLiteral("live-stream positive case did not trigger Auto-PiP on tab switch"));
                             return;
@@ -4067,7 +4072,12 @@ int main(int argc, char* argv[])
 
                     // 4. Trigger real Auto-PiP by activating the second tab, verify passive hover controls + size restore, let PipWindow render live RavelWebViewItem, then switch back!
                     tabMgr->activateTab(secondTabId);
-                    QCoreApplication::processEvents();
+                    QElapsedTimer autoPipOpenWait;
+                    autoPipOpenWait.start();
+                    while ((!mediaCtrl->pipActive() || !pipWin->isVisible() || !webView->pipHosted()) && autoPipOpenWait.elapsed() < 1500) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
                     if (!mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId || !pipWin->isVisible() || !webView->pipHosted()) {
                         completed = true;
                         renderTimeout.stop();
@@ -4505,7 +4515,18 @@ int main(int argc, char* argv[])
                             webView->runJavaScript(QStringLiteral("if (typeof window.__ravStopYtStyleFight === 'function') window.__ravStopYtStyleFight();"));
                         }
 
+                        // Line 4132 re-entered PiP manually via enterPip(videoTabId); returning to the tab keeps
+                        // manual PiP open, and clicking Back to Tab (returnToPipTab) closes it cleanly.
                         tabMgr->activateTab(videoTabId);
+                        QCoreApplication::processEvents();
+                        if (!mediaCtrl->pipActive() || !pipWin->isVisible() || !webView->pipHosted()) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-media-mpris FAILED (manual PiP unexpectedly closed on returning to video tab)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                        mediaCtrl->returnToPipTab();
                         tabMgr->closeTab(secondTabId);
                         // Allow PipWindow's smooth 130ms OutCubic exit animation to settle deterministically.
                         QElapsedTimer pipExitWait;

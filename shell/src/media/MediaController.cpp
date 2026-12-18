@@ -1160,11 +1160,14 @@ bool MediaController::tabsShareSplitGroup(int tabA, int tabB) const
 
 void MediaController::cancelPendingAutoPip(int onlyForTabId)
 {
-    if (onlyForTabId < 0 || m_pendingAutoPipTabId == onlyForTabId)
+    if (onlyForTabId < 0 || m_pendingAutoPipTabId == onlyForTabId) {
         m_pendingAutoPipTabId = -1;
+        m_pendingAutoPipMinSeq = 0;
+        m_pendingAutoPipRequireFreshProbe = false;
+    }
 }
 
-void MediaController::requestDeferredAutoPipProbe(int tabId)
+void MediaController::requestDeferredAutoPipProbe(int tabId, bool requireFreshProbe)
 {
     if (!m_tabManager || tabId < 0)
         return;
@@ -1177,6 +1180,8 @@ void MediaController::requestDeferredAutoPipProbe(int tabId)
         return;
 
     m_pendingAutoPipTabId = tabId;
+    m_pendingAutoPipMinSeq = m_nextProbeSeq;
+    m_pendingAutoPipRequireFreshProbe = requireFreshProbe;
     probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
 }
 
@@ -1218,16 +1223,19 @@ void MediaController::handleActiveTabChanged()
     if (newId >= 0 && newId == m_autoPipSuppressedTabId)
         m_autoPipSuppressedTabId = -1;
 
-    // Switching back to the PiP tab automatically closes PiP and restores the video into the canvas.
+    // Switching back to an Auto-PiP tab closes PiP and restores the video into the canvas.
+    // PiP opened manually by the user (shortcut, button, menu) stays open when returning.
     if (m_pipActive && newId >= 0 && newId == m_pipTabId) {
-        exitPip(false);
+        if (m_pipOpenedByAuto)
+            exitPip(false);
         return;
     }
 
-    // Auto-PiP: if enabled and the tab we just left has an actively playing, audible,
-    // Auto-PiP-eligible video (and isn't muted or still visible beside the newly active tab
-    // in Split View), automatically open PiP!
+    // Auto-PiP: if enabled, no PiP is already open, and the tab we just left has an actively
+    // playing, audible, Auto-PiP-eligible video (not muted or in Split View with the new tab),
+    // verify the live state before popping out so a just-paused video never triggers Auto-PiP.
     if (autoPipEnabled()
+        && !m_pipActive
         && oldId >= 0
         && oldId != m_autoPipSuppressedTabId
         && !tabsShareSplitGroup(oldId, newId)) {
@@ -1243,7 +1251,15 @@ void MediaController::handleActiveTabChanged()
                 && it->isPlaying
                 && !it->isMuted
                 && it->volume > 0.01) {
-                enterPip(oldId);
+                bool const canLiveProbe = static_cast<bool>(m_probeTransportForTesting)
+                    || (oldTab->webView && oldTab->webView->hasLivePageView());
+                bool const useInjectedFastPath = it->injectedForTesting
+                    && !static_cast<bool>(m_probeTransportForTesting);
+                if (canLiveProbe && !useInjectedFastPath) {
+                    requestDeferredAutoPipProbe(oldId, /*requireFreshProbe=*/true);
+                    return;
+                }
+                enterPipInternal(oldId, /*openedByAuto=*/true);
                 return;
             }
 
@@ -1262,7 +1278,7 @@ void MediaController::handleActiveTabChanged()
             bool const alreadyMutedState = !tabAudibleNow
                 && (it != m_tabStates.constEnd() && it->hasMediaElement && (it->isMuted || it->volume <= 0.01));
             if ((audioPlaying || youtubeVideoCandidate) && !alreadyInjectedIneligible && !alreadyMutedState) {
-                requestDeferredAutoPipProbe(oldId);
+                requestDeferredAutoPipProbe(oldId, /*requireFreshProbe=*/false);
             }
         }
     }
@@ -1687,9 +1703,10 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
             && !tab->agentActive
             && !tabMuted;
 
-        if (stillEligible && confirmedAutoPipEligible && confirmedHasVideo && confirmedPlaying) {
-            m_pendingAutoPipTabId = -1;
-            enterPip(tabId);
+        bool const freshEnough = !m_pendingAutoPipRequireFreshProbe || (probeSeq >= m_pendingAutoPipMinSeq);
+        if (stillEligible && freshEnough && confirmedAutoPipEligible && confirmedHasVideo && confirmedPlaying) {
+            cancelPendingAutoPip();
+            enterPipInternal(tabId, /*openedByAuto=*/true);
             return;
         }
         if (needReprobe && stillEligible) {
@@ -1697,7 +1714,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
             probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/false);
             return;
         }
-        m_pendingAutoPipTabId = -1;
+        cancelPendingAutoPip();
     }
 
     if (needReprobe) {
@@ -1706,7 +1723,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     }
 
     if (openPipIfVideoFound && confirmedHasVideo && !m_pipActive)
-        enterPip(tabId);
+        enterPipInternal(tabId, /*openedByAuto=*/false);
 }
 
 QString MediaController::resolvedTitleForState(TabMediaState const& st) const
@@ -2591,6 +2608,13 @@ void MediaController::playOnTab(int tabId)
     st.needsTapRefused = false;
     st.lastActiveStamp = ++m_monotonicStamp;
     st.playSeq = newPlaySeq();
+    if (st.injectedForTesting) {
+        auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+        bool const tabMuted = tab && (tab->isMuted || (tab->webView && tab->webView->isMuted()));
+        st.autoPipEligible = st.hasVideo && !st.isMuted && !tabMuted && st.volume > 0.01
+            && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
+            && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
+    }
     keepPolling(st);
     st.dismissed = false;
     sendPlayCommand(tabId);
@@ -2618,8 +2642,10 @@ void MediaController::pauseOnTab(int tabId, bool fromPlayer, bool noHold, bool u
         cancelWake(st);
     st.isPlaying = false;
     st.isAudible = false;
+    st.autoPipEligible = false;
     st.hadAudibleVideo = false;
     st.wokenForPlayback = false;
+    cancelPendingAutoPip(tabId);
     st.needsTap = false;
     st.needsTapRefused = false;
     if (noHold) {
@@ -3117,8 +3143,10 @@ void MediaController::stopTab(int tabId)
     auto& st = m_tabStates[tid];
     st.isPlaying = false;
     st.isAudible = false;
+    st.autoPipEligible = false;
     st.hadAudibleVideo = false;
     st.positionSec = 0.0;
+    cancelPendingAutoPip(tid);
     keepPolling(st);
     executeMediaCommandOnTab(
         tid,
@@ -3363,6 +3391,11 @@ void MediaController::applyPipVideoCss(int tabId, bool enable)
 
 bool MediaController::enterPip(int tabId)
 {
+    return enterPipInternal(tabId, /*openedByAuto=*/false);
+}
+
+bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
+{
     if (!m_tabManager)
         return false;
 
@@ -3420,8 +3453,11 @@ bool MediaController::enterPip(int tabId)
     if (!tab || !tab->isLoaded)
         return false;
 
-    if (m_pipActive && m_pipTabId == targetTabId)
+    if (m_pipActive && m_pipTabId == targetTabId) {
+        if (!openedByAuto)
+            m_pipOpenedByAuto = false;
         return true;
+    }
 
     if (m_pipActive && m_pipTabId >= 0 && m_pipTabId != targetTabId) {
         applyPipVideoCss(m_pipTabId, false);
@@ -3438,6 +3474,7 @@ bool MediaController::enterPip(int tabId)
 
     m_pipTabId = targetTabId;
     m_pipActive = true;
+    m_pipOpenedByAuto = openedByAuto;
     auto& pipSt = m_tabStates[targetTabId];
     pipSt.tabId = targetTabId;
     pipSt.hasMediaElement = true;
@@ -3487,6 +3524,7 @@ void MediaController::exitPip(bool focusSourceTab)
     int const prevTabId = m_pipTabId;
     m_pipActive = false;
     m_pipTabId = -1;
+    m_pipOpenedByAuto = false;
     if (m_tabManager && prevTabId >= 0)
         m_tabManager->setTabInPip(prevTabId, false);
     if (prevTabId >= 0) {
@@ -3518,7 +3556,7 @@ bool MediaController::togglePip()
         exitPip(false);
         return false;
     }
-    return enterPip(-1);
+    return enterPipInternal(-1, /*openedByAuto=*/false);
 }
 
 void MediaController::dismissPipManually()
