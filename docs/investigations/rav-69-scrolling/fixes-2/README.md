@@ -2,7 +2,7 @@
 
 - **NullBee:** [RAV-69](https://nullbee.com/f/RAV-69)
 - **Date:** 2026-12-17
-- **Branch:** `TheAirick/rav-69-scroll-fixes-2` (based on `main` `9392f82` after Batch 1 merge, pinned Ladybird `58189a555caa`)
+- **Branch:** `TheAirick/rav-69-scroll-fixes-2` (rebased onto `main` `912b431`; benchmarks measured against Batch 1 `main` `9392f82`, pinned Ladybird `58189a555caa`)
 - **Harness:** Test-only `ravel-scroll-bench` (`shell/tests/scroll_bench_main.cpp`, NOT compiled into shipping `ravel-shell`) driven by [`scripts/bench/rav69_scroll_bench.py`](../../../../scripts/bench/rav69_scroll_bench.py)
 - **Raw data:** [`raw.json`](raw.json) (reproduce the summary table directly with `python3 scripts/bench/rav69_scroll_bench.py --summarize docs/investigations/rav-69-scrolling/fixes-2/raw.json`)
 
@@ -21,7 +21,7 @@
 
 ## Results Table (5 Interleaved Rounds per Configuration — Mouse Wheel First)
 
-Headline (synthetic Qt wheel events, private headless Weston at 165 Hz): signed-out YouTube (`yt_public_channel_wheel`) jumped from **60.0 → 140.3 FPS** (missed refreshes **91.5% → 11.5%**, `dt p50` **16.6 → 6.1 ms**), and local wheel pages jumped from **60.0 → 164.0–165.1 FPS** (missed **100.0% → 0.0–0.7%**). At 60 Hz, all scenarios remained regression-free.
+Headline (synthetic Qt wheel events, private headless Weston at 165 Hz): signed-out YouTube (`yt_public_channel_wheel`) jumped from **60.0 → 140.3 FPS** (missed refreshes **91.5% → 11.5%**, `dt p50` **16.6 → 6.1 ms**), and local wheel pages jumped from **60.0 → 164.0–165.1 FPS** (missed **100.0% → 0.0–0.7%**). At 60 Hz, all scenarios stayed within noise (local pages flat at 60.0 FPS / 0.0% missed; live YouTube 57.0 → 56.0 FPS median with overlapping 55.0–58.2 ranges).
 
 | Hz | Input | Scenario | Config | Runs (ok) | Eff FPS med (min–max) | Missed (>1.5×T) med (min–max) | dt p50 / p95 / max med (ms) | Hold p50 / max med (ms) | GPU crashes (total) | Load1 med | Extra |
 | ---: | --- | --- | --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -96,11 +96,11 @@ Measured across the full process tree (`ravel-scroll-bench`, `ladybird-gpu`, `la
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Static page (no rAF, no timers) | 15.02 s | 60 Hz | 60.0 Hz | 20 ms | 0.13% | 0 | 0 | Identical idle cost |
 | Static page (no rAF, no timers) | 15.02 s | 165 Hz | 165.0 Hz | 20 ms | 0.13% | 0 | 0 | Zero 165 Hz idle ticking |
-| `requestAnimationFrame` box animation | 8.02 s | 60 Hz | 60.0 Hz | 340 ms | 4.24% | 311 | 311 | `ladybird-render`: 140 ms, `ladybird-gpu`: 90 ms |
-| `requestAnimationFrame` box animation | 8.02 s | 165 Hz | 165.0 Hz | 480 ms | 5.98% | 405 | 407 | `ladybird-render`: 340 ms (2.43×), `ladybird-gpu`: 110 ms |
+| `requestAnimationFrame` box animation | 8.02 s | 60 Hz | 60.0 Hz | 340 ms | 4.24% | 311 | 311 | ~39 FPS eff.; `ladybird-render`: 140 ms, `ladybird-gpu`: 90 ms |
+| `requestAnimationFrame` box animation | 8.02 s | 165 Hz | 165.0 Hz | 480 ms | 5.98% | 405 | 407 | ~50 FPS eff. (cost likely understated); `ladybird-render`: 340 ms (2.43×), `ladybird-gpu`: 110 ms |
 
 - **Idle static pages:** Ladybird's `TimerVSyncScheduler` is single-shot and does not tick when nothing animates; over a 15 s window, 165 Hz idle CPU (`20 ms`, `0.13%` of 1 core, `0` frames, `0` swaps) is identical to 60 Hz.
-- **Actively animating pages:** `requestAnimationFrame` callbacks and animations run up to the monitor's refresh rate (here 2.43× renderer CPU time on a continuous `rAF` animation), matching upstream Ladybird, Chrome, and Firefox. An optional 60 fps cap on battery (similar to Safari's Low Power Mode) is a sensible future backlog item.
+- **Actively animating pages:** `requestAnimationFrame` callbacks and animations run up to the monitor's refresh rate (here 2.43× renderer CPU time on a continuous `rAF` animation), matching upstream Ladybird, Chrome, and Firefox. Because this headless Weston `rAF` row only sustained ~39 FPS at 60 Hz (311 frames / 8.02 s) and ~50 FPS at 165 Hz (405 frames / 8.02 s), the 165 Hz animated-page CPU cost at full refresh rate is likely understated here. An optional 60 fps cap on battery (similar to Safari's Low Power Mode) is a sensible future backlog item.
 - **Background / sleeping / frozen tabs:** Hidden tabs receive `VisibilityState::Hidden` and **zero** display-metadata/screen-change IPC while hidden (verified in `ravel-display-metadata-tests` and `--verify-lifecycle`), keeping background tabs at 0% CPU.
 
 ---
