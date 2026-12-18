@@ -553,6 +553,8 @@ EOF
                 ./tests
                 # RAV-60: `ravel launchers connect` embeds the launcher recipes.
                 ./integrations/launchers
+                # RAV-71: config::tests::rav71_example_config_matches_defaults_strictly parses the example config.
+                ./docs/config.example.toml
               ];
             };
 
