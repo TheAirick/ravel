@@ -3,6 +3,7 @@
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "importer/ImportTypes.h"
+#include "model/DownloadsManager.h"
 #include "model/TabManager.h"
 #include "motion/FixedStepAnimationDriver.h"
 
@@ -156,11 +157,17 @@ struct Ctx {
     QList<int> revealTabs;  // reveal-row: rows below the fold
     QList<int> essTabs;     // essentials-reflow, tab-into-essentials: four more Essentials (E1..E4)
     QString otherSpace;     // reuse checks: a second Space with its own rows
+    // RAV-76 / batch 3: three Spaces (default + Work + Media) for pager scenarios.
+    QStringList pagerSpaces;
+    QList<int> pagerSpaceActiveTabs;
+    bool pagerFixtureReady { false };
     QPointer<QQuickItem> capturedA; // a row captured at a step (it leaves the model, the watch keeps it)
     QPointer<QQuickItem> capturedB;
     QPointF dragPt;
 
     QQuickItem* sidebarList() const { return item(QStringLiteral("sidebarList")); }
+    QQuickItem* spaceStrip() const { return item(QStringLiteral("spaceStrip")); }
+    QObject* commandPalette() const { return root->findChild<QObject*>(QStringLiteral("commandPalette")); }
     QQuickItem* rowFor(int tabId) const
     {
         QQuickItem* list = sidebarList();
@@ -439,6 +446,8 @@ struct Scenario {
     // layout of the frame after the model changes and tick from the frame after that, and the
     // reveal scroll waits one more event-loop pass, so list curves may start up to 3 frames late.
     double startSlackMs { 0 };
+    // RAV-76 / batch 3: capture SpaceStrip.traceSnapshot() + active pill / viewport rect per frame.
+    bool recordPagerTrace { false };
 };
 
 struct Sample {
@@ -451,6 +460,10 @@ struct Sample {
     double sinceTriggerMs { 0 };
     bool animating { false }; // a step fired or a watched value moved this frame
     QVector<double> values;
+    QVariantMap pagerSnap;
+    QRectF pillSceneRect;
+    QRectF viewportSceneRect;
+    bool pillVisible { false };
 };
 
 struct RunResult {
@@ -1520,6 +1533,532 @@ void buildListScenario(Ctx& ctx, Scenario& s)
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// RAV-76 / RAV-53 batch 3: Spaces pager, Command Palette, and anchor-origin menus (items 4, 7, 16)
+
+bool isBatch3Scenario(QString const& name)
+{
+    static QStringList const names { QStringLiteral("space-pick"), QStringLiteral("space-jump"),
+        QStringLiteral("space-swipe"), QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
+        QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
+    return names.contains(name);
+}
+
+void ensureBatch3SpaceFixture(Ctx& ctx)
+{
+    ensureRowFixture(ctx);
+    TabManager* tabs = ctx.tabs;
+    if (ctx.pagerFixtureReady && ctx.pagerSpaces.size() == 3)
+        return;
+
+    QString const ws0 = QStringLiteral("default");
+    QString ws1;
+    QString ws2;
+    for (WorkspaceEntry const& ws : tabs->workspaces()) {
+        if (ws.name == QStringLiteral("Work"))
+            ws1 = ws.id;
+        else if (ws.name == QStringLiteral("Media"))
+            ws2 = ws.id;
+    }
+    if (ws1.isEmpty())
+        ws1 = tabs->createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#9ece6a")));
+    if (ws2.isEmpty())
+        ws2 = tabs->createWorkspace(QStringLiteral("Media"), QString(), QColor(QStringLiteral("#bb9af7")));
+
+    QList<std::pair<int, QString>> want;
+    auto ensureSpaceTabs = [&](QString const& wsId, QStringList const& titles) -> int {
+        int firstId = -1;
+        for (TabEntry const& e : tabs->tabs()) {
+            if (!e.isEssential && !e.isDraftTab && e.workspaceId == wsId) {
+                firstId = e.id;
+                break;
+            }
+        }
+        if (firstId < 0) {
+            for (QString const& title : titles) {
+                int const id = tabs->createTabInWorkspace(wsId, dataUrl(title), false);
+                if (firstId < 0)
+                    firstId = id;
+                want << std::make_pair(id, title);
+            }
+        }
+        return firstId;
+    };
+
+    int const a0 = ctx.rowTabs.isEmpty() ? tabs->activeTabId() : ctx.rowTabs.first();
+    int const a1 = ensureSpaceTabs(ws1,
+        { QStringLiteral("NixOS Manual \u00B7 Flakes"), QStringLiteral("GitHub \u00B7 ravel pull requests"),
+            QStringLiteral("Linux cgroup v2"), QStringLiteral("Hacker News") });
+    int const a2 = ensureSpaceTabs(ws2,
+        { QStringLiteral("Wayland Protocols"), QStringLiteral("Lo-fi beats to compile to"),
+            QStringLiteral("MDN \u00B7 View Transitions") });
+
+    if (!want.isEmpty()) {
+        settleFrames(ctx, 20);
+        waitForTitles(ctx, want, 15000);
+    }
+
+    // Seed each Space's lastActiveTabId cleanly so every page shows its active pill during slides.
+    tabs->switchWorkspace(ws2);
+    if (a2 >= 0)
+        tabs->activateTab(a2);
+    settleFrames(ctx, 40);
+    tabs->switchWorkspace(ws1);
+    if (a1 >= 0)
+        tabs->activateTab(a1);
+    settleFrames(ctx, 40);
+    tabs->switchWorkspace(ws0);
+    if (a0 >= 0)
+        tabs->activateTab(a0);
+    settleFrames(ctx, 40);
+
+    ctx.pagerSpaces = { ws0, ws1, ws2 };
+    ctx.pagerSpaceActiveTabs = { a0, a1, a2 };
+    ctx.pagerFixtureReady = true;
+}
+
+int pagerSpaceIndex(Ctx& ctx, QString const& wsId)
+{
+    QQuickItem* strip = ctx.spaceStrip();
+    if (!strip || wsId.isEmpty())
+        return -1;
+    QVariant v;
+    QMetaObject::invokeMethod(strip, "spaceIndexForId", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, wsId));
+    return v.toInt();
+}
+
+void resetBatch3SpaceFixture(Ctx& ctx, int startSpaceSlot = 0)
+{
+    ensureBatch3SpaceFixture(ctx);
+    QString const targetWs = ctx.pagerSpaces.value(startSpaceSlot, QStringLiteral("default"));
+    int const targetTab = ctx.pagerSpaceActiveTabs.value(startSpaceSlot, -1);
+    if (ctx.tabs->activeWorkspaceId() != targetWs)
+        ctx.tabs->switchWorkspace(targetWs);
+    if (targetTab >= 0 && tabExists(ctx, targetTab))
+        ctx.tabs->activateTab(targetTab);
+    if (QObject* pal = ctx.commandPalette())
+        invoke(pal, "closePalette");
+    if (QQuickItem* list = ctx.sidebarList())
+        invoke(list, "closeContextMenus");
+    parkPointer(ctx.window);
+    if (QQmlEngine* engine = qmlEngine(ctx.root))
+        engine->collectGarbage();
+    settleFrames(ctx, 60);
+}
+
+QQuickItem* paletteCardOf(Ctx& ctx)
+{
+    return ctx.item(QStringLiteral("commandPaletteCard"));
+}
+
+QQuickItem* paletteHighlightOf(Ctx& ctx)
+{
+    return ctx.item(QStringLiteral("commandPaletteHighlight"));
+}
+
+QQuickItem* paletteScopeChipOf(Ctx& ctx)
+{
+    return ctx.item(QStringLiteral("commandPaletteScopeChip"));
+}
+
+QQuickItem* paletteRowOf(Ctx& ctx, int idx)
+{
+    return ctx.item(QStringLiteral("commandPaletteRow_%1").arg(idx));
+}
+
+QObject* tabContextMenuOf(Ctx& ctx)
+{
+    QQuickItem* list = ctx.sidebarList();
+    return list ? list->findChild<QObject*>(QStringLiteral("tabContextMenu")) : nullptr;
+}
+
+QQuickItem* popupItemOf(QObject* popup)
+{
+    if (!popup)
+        return nullptr;
+    QQuickItem* content = popup->property("contentItem").value<QQuickItem*>();
+    return content ? content->parentItem() : nullptr;
+}
+
+// Critically damped spring with initial displacement d0 and initial velocity v0 (pages/s),
+// normalized to 0 -> 1 over (fromPos -> toPos).
+Shape velocitySpringShape(double d0, double v0, double responseSec)
+{
+    double const w = (2.0 * std::numbers::pi) / responseSec;
+    return [d0, v0, w](double tMs) {
+        if (std::abs(d0) < 1e-9)
+            return 1.0;
+        double const t = std::max(0.0, tMs / 1000.0);
+        double const rem = (d0 + (v0 + w * d0) * t) * std::exp(-w * t);
+        return 1.0 - (rem / d0);
+    };
+}
+
+// 40 % down to scopeDipScale, 60 % back to 1.0 (emilEaseOut on both legs), normalized to peak dip.
+Shape scopeDipShape(QVariantList const& emilCurve, double totalMs)
+{
+    double const downMs = std::max(1.0, std::round(totalMs * 0.4));
+    double const upMs = std::max(1.0, totalMs - downMs);
+    Shape const down = bezierShape(emilCurve, downMs);
+    Shape const up = bezierShape(emilCurve, upMs);
+    return [downMs, totalMs, down, up](double tMs) {
+        if (tMs <= 0.0 || tMs >= totalMs)
+            return 0.0;
+        if (tMs <= downMs)
+            return down(tMs);
+        return 1.0 - up(tMs - downMs);
+    };
+}
+
+void buildBatch3Scenario(Ctx& ctx, Scenario& s)
+{
+    QString const name = s.name;
+    TabManager* tabs = ctx.tabs;
+    auto emil = [&ctx](double d) { return bezierShape(ctx.motionList("emilEaseOut"), d); };
+    auto easeIn = [&ctx](double d) { return bezierShape(ctx.motionList("easeInCurve"), d); };
+    auto snappy = [&ctx](double d) { return bezierShape(ctx.motionList("snappyCurve"), d); };
+
+    s.readAfterRender = true;
+    s.startSlackMs = 3 * kFrameMs;
+
+    auto stillItemPos = [&ctx](QString const& objName, bool yAxis) {
+        return [&ctx, objName, yAxis]() {
+            QQuickItem* it = ctx.item(objName);
+            if (!it)
+                return kNaN;
+            QPointF const p = it->mapToScene(QPointF(0, 0));
+            return yAxis ? p.y() : p.x();
+        };
+    };
+
+    if (name == QStringLiteral("space-pick") || name == QStringLiteral("space-jump") || name == QStringLiteral("space-swipe")) {
+        ensureBatch3SpaceFixture(ctx);
+        s.recordPagerTrace = true;
+        QString const ws0 = ctx.pagerSpaces.value(0);
+        QString const ws1 = ctx.pagerSpaces.value(1);
+        QString const ws2 = ctx.pagerSpaces.value(2);
+
+        s.watches = {
+            { QStringLiteral("stripPos"), [&ctx]() {
+                 QQuickItem* st = ctx.spaceStrip();
+                 return st ? st->property("position").toDouble() : kNaN;
+             } },
+            { QStringLiteral("activePageX"), [&ctx]() {
+                 QQuickItem* st = ctx.spaceStrip();
+                 QQuickItem* pg = st ? st->findChild<QQuickItem*>(QStringLiteral("spacePagerActivePage")) : nullptr;
+                 return pg ? pg->x() : kNaN;
+             } },
+            { QStringLiteral("featherPx"), [&ctx]() {
+                 QQuickItem* st = ctx.spaceStrip();
+                 return st ? st->property("featherPx").toDouble() : kNaN;
+             } },
+            { QStringLiteral("essentialsX"), stillItemPos(QStringLiteral("essentialsGrid"), false) },
+            { QStringLiteral("essentialsY"), stillItemPos(QStringLiteral("essentialsGrid"), true) },
+            { QStringLiteral("urlPillX"), stillItemPos(QStringLiteral("urlPill"), false) },
+            { QStringLiteral("urlPillY"), stillItemPos(QStringLiteral("urlPill"), true) },
+            { QStringLiteral("bottomStripX"), stillItemPos(QStringLiteral("bottomStrip"), false) },
+            { QStringLiteral("bottomStripY"), stillItemPos(QStringLiteral("bottomStrip"), true) },
+        };
+
+        if (name == QStringLiteral("space-pick")) {
+            s.lengthMs = 1900;
+            s.setup = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
+            s.teardown = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
+            s.steps = {
+                { 400, QStringLiteral("pick 1"), [tabs, ws1]() { tabs->switchWorkspace(ws1); } },
+                { 1100, QStringLiteral("pick 2"), [tabs, ws2]() { tabs->switchWorkspace(ws2); } },
+            };
+            s.curves = [&ctx, ws0, ws1, ws2]() {
+                double const dur = ctx.motionNumber("springPager");
+                double const pitch = ctx.spaceStrip() ? ctx.spaceStrip()->property("pagePitch").toDouble() : 308.0;
+                int const i0 = pagerSpaceIndex(ctx, ws0);
+                int const i1 = pagerSpaceIndex(ctx, ws1);
+                int const i2 = pagerSpaceIndex(ctx, ws2);
+                CurveSpec c1 = curveOf(QStringLiteral("stripPos"), QStringLiteral("pick 1"), dur, springShape(0.205, 1.0, dur));
+                c1.from = [i0]() -> std::optional<double> { return static_cast<double>(i0); };
+                c1.to = [i1]() -> std::optional<double> { return static_cast<double>(i1); };
+                c1.pxPerUnit = pitch;
+                CurveSpec c2 = curveOf(QStringLiteral("stripPos"), QStringLiteral("pick 2"), dur, springShape(0.205, 1.0, dur));
+                c2.from = [i1]() -> std::optional<double> { return static_cast<double>(i1); };
+                c2.to = [i2]() -> std::optional<double> { return static_cast<double>(i2); };
+                c2.pxPerUnit = pitch;
+                return QList<CurveSpec> { c1, c2 };
+            };
+        } else if (name == QStringLiteral("space-jump")) {
+            s.lengthMs = 1100;
+            s.setup = [&ctx]() { resetBatch3SpaceFixture(ctx, 2); };
+            s.teardown = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
+            s.steps = {
+                { 350, QStringLiteral("jump 0"), [tabs, ws0]() { tabs->switchWorkspace(ws0); } },
+            };
+            s.curves = [&ctx, ws0, ws2]() {
+                double const dur = ctx.motionNumber("springPager");
+                double const pitch = ctx.spaceStrip() ? ctx.spaceStrip()->property("pagePitch").toDouble() : 308.0;
+                int const i0 = pagerSpaceIndex(ctx, ws0);
+                int const i2 = pagerSpaceIndex(ctx, ws2);
+                CurveSpec c = curveOf(QStringLiteral("stripPos"), QStringLiteral("jump 0"), dur, springShape(0.205, 1.0, dur));
+                c.from = [i2]() -> std::optional<double> { return static_cast<double>(i2); };
+                c.to = [i0]() -> std::optional<double> { return static_cast<double>(i0); };
+                c.pxPerUnit = pitch;
+                return QList<CurveSpec> { c };
+            };
+        } else { // space-swipe
+            s.lengthMs = 1250;
+            s.setup = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
+            s.teardown = [&ctx]() { resetBatch3SpaceFixture(ctx, 0); };
+            s.steps = {
+                // Rubber-band past start of Space 0 (0.15 resistance), then release back to Space 0.
+                { 180, QStringLiteral("rubber-drag"), [&ctx]() {
+                     if (QQuickItem* st = ctx.spaceStrip())
+                         invoke(st, "updateSwipe", 100.0, 16.0);
+                 } },
+                { 250, QStringLiteral("rubber-release"), [&ctx]() {
+                     if (QQuickItem* st = ctx.spaceStrip())
+                         invoke(st, "endSwipe", 0.0);
+                 } },
+                // Live 1:1 swipe from Space 0 toward Space 1, then release with finger speed 1.5 pages/s.
+                { 560, QStringLiteral("swipe-1"), [&ctx]() {
+                     if (QQuickItem* st = ctx.spaceStrip())
+                         invoke(st, "updateSwipe", -55.0, 16.0);
+                 } },
+                { 590, QStringLiteral("swipe-2"), [&ctx]() {
+                     if (QQuickItem* st = ctx.spaceStrip())
+                         invoke(st, "updateSwipe", -60.0, 16.0);
+                 } },
+                { 620, QStringLiteral("swipe-3"), [&ctx]() {
+                     if (QQuickItem* st = ctx.spaceStrip())
+                         invoke(st, "updateSwipe", -60.0, 16.0);
+                 } },
+                { 650, QStringLiteral("swipe-release"), [&ctx]() {
+                     if (QQuickItem* st = ctx.spaceStrip())
+                         invoke(st, "endSwipe", 1.5);
+                 } },
+            };
+            s.curves = [&ctx, ws0, ws1]() {
+                double const dur = ctx.motionNumber("springPager");
+                double const pitch = ctx.spaceStrip() ? ctx.spaceStrip()->property("pagePitch").toDouble() : 308.0;
+                int const i0 = pagerSpaceIndex(ctx, ws0);
+                int const i1 = pagerSpaceIndex(ctx, ws1);
+                double const startPos = static_cast<double>(i0) + 175.0 / pitch;
+                double const d0 = startPos - static_cast<double>(i1);
+                CurveSpec c = curveOf(QStringLiteral("stripPos"), QStringLiteral("swipe-release"), dur,
+                    velocitySpringShape(d0, 1.5, 0.205));
+                c.from = [startPos]() -> std::optional<double> { return startPos; };
+                c.to = [i1]() -> std::optional<double> { return static_cast<double>(i1); };
+                c.pxPerUnit = pitch;
+                return QList<CurveSpec> { c };
+            };
+        }
+    } else if (name == QStringLiteral("palette-open")) {
+        ensureRowFixture(ctx);
+        s.lengthMs = 1350;
+        s.setup = [&ctx]() {
+            if (QObject* pal = ctx.commandPalette())
+                invoke(pal, "closePalette");
+            parkPointer(ctx.window);
+            settleFrames(ctx, 20);
+        };
+        s.teardown = [&ctx]() {
+            if (QObject* pal = ctx.commandPalette())
+                invoke(pal, "closePalette");
+            settleFrames(ctx, 20);
+        };
+        s.steps = {
+            { 300, QStringLiteral("open"), [&ctx]() { invoke(ctx.root, "openCommandPalette"); } },
+            { 1000, QStringLiteral("close"), [&ctx]() {
+                 if (QObject* pal = ctx.commandPalette())
+                     invoke(pal, "closePalette");
+             } },
+        };
+        s.watches = {
+            { QStringLiteral("cardOpacity"), [&ctx]() {
+                 QQuickItem* c = paletteCardOf(ctx);
+                 return c ? c->property("openOpacity").toDouble() : kNaN;
+             } },
+            { QStringLiteral("cardScale"), [&ctx]() {
+                 QQuickItem* c = paletteCardOf(ctx);
+                 return c ? c->property("openScale").toDouble() : kNaN;
+             } },
+            { QStringLiteral("cardY"), [&ctx]() {
+                 QQuickItem* c = paletteCardOf(ctx);
+                 return c ? c->property("openY").toDouble() : kNaN;
+             } },
+            { QStringLiteral("row0Fade"), [&ctx]() {
+                 QQuickItem* r = paletteRowOf(ctx, 0);
+                 return r ? r->property("rowFade").toDouble() : kNaN;
+             } },
+            { QStringLiteral("row0Y"), [&ctx]() {
+                 QQuickItem* r = paletteRowOf(ctx, 0);
+                 return r ? r->property("rowShiftY").toDouble() : kNaN;
+             } },
+            { QStringLiteral("row3Fade"), [&ctx]() {
+                 QQuickItem* r = paletteRowOf(ctx, 3);
+                 return r ? r->property("rowFade").toDouble() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, emil, easeIn]() {
+            double const inMs = ctx.motionNumber("quick");
+            double const outMs = ctx.motionNumber("fast");
+            CurveSpec opIn = unitCurve(QStringLiteral("cardOpacity"), QStringLiteral("open"), inMs, emil(inMs), 0.0, 1.0);
+            CurveSpec scIn = unitCurve(QStringLiteral("cardScale"), QStringLiteral("open"), inMs, emil(inMs), 0.98, 1.0, 100.0 / 0.02);
+            CurveSpec yIn = curveOf(QStringLiteral("cardY"), QStringLiteral("open"), inMs, emil(inMs));
+            yIn.from = []() -> std::optional<double> { return -4.0; };
+            yIn.to = []() -> std::optional<double> { return 0.0; };
+            CurveSpec r0 = unitCurve(QStringLiteral("row0Fade"), QStringLiteral("open"), inMs, emil(inMs), 0.0, 1.0);
+            r0.delayMs = 40.0;
+            CurveSpec r3 = unitCurve(QStringLiteral("row3Fade"), QStringLiteral("open"), inMs, emil(inMs), 0.0, 1.0);
+            r3.delayMs = 40.0 + 3 * 12.0;
+            CurveSpec opOut = unitCurve(QStringLiteral("cardOpacity"), QStringLiteral("close"), outMs, easeIn(outMs), 1.0, 0.0);
+            CurveSpec scOut = unitCurve(QStringLiteral("cardScale"), QStringLiteral("close"), outMs, easeIn(outMs), 1.0, 0.98, 100.0 / 0.02);
+            return QList<CurveSpec> { opIn, scIn, yIn, r0, r3, opOut, scOut };
+        };
+    } else if (name == QStringLiteral("palette-arrow")) {
+        ensureRowFixture(ctx);
+        s.lengthMs = 1250;
+        s.setup = [&ctx]() {
+            invoke(ctx.root, "openCommandPalette");
+            settleFrames(ctx, 45);
+        };
+        s.teardown = [&ctx]() {
+            if (QObject* pal = ctx.commandPalette())
+                invoke(pal, "closePalette");
+            settleFrames(ctx, 20);
+        };
+        s.steps = {
+            { 250, QStringLiteral("down1"), [&ctx]() { invoke(ctx.commandPalette(), "moveSelection", 1); } },
+            { 550, QStringLiteral("down2"), [&ctx]() { invoke(ctx.commandPalette(), "moveSelection", 1); } },
+            { 850, QStringLiteral("up1"), [&ctx]() { invoke(ctx.commandPalette(), "moveSelection", -1); } },
+        };
+        s.watches = {
+            { QStringLiteral("highlightY"), [&ctx]() {
+                 QQuickItem* h = paletteHighlightOf(ctx);
+                 return h ? h->y() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, snappy]() {
+            double const ms = ctx.motionNumber("selectionGlide");
+            return QList<CurveSpec> {
+                curveOf(QStringLiteral("highlightY"), QStringLiteral("down1"), ms, snappy(ms)),
+                curveOf(QStringLiteral("highlightY"), QStringLiteral("down2"), ms, snappy(ms)),
+                curveOf(QStringLiteral("highlightY"), QStringLiteral("up1"), ms, snappy(ms)),
+            };
+        };
+    } else if (name == QStringLiteral("palette-scope")) {
+        ensureRowFixture(ctx);
+        s.lengthMs = 850;
+        s.setup = [&ctx]() {
+            invoke(ctx.root, "openCommandPalette");
+            settleFrames(ctx, 45);
+        };
+        s.teardown = [&ctx]() {
+            if (QObject* pal = ctx.commandPalette())
+                invoke(pal, "closePalette");
+            settleFrames(ctx, 20);
+        };
+        s.steps = {
+            { 250, QStringLiteral("tab-scope"), [&ctx]() { invoke(ctx.commandPalette(), "cycleScope", false); } },
+        };
+        s.watches = {
+            { QStringLiteral("dipScale"), [&ctx]() {
+                 QQuickItem* c = paletteCardOf(ctx);
+                 return c ? c->property("scopeDipScaleVal").toDouble() : kNaN;
+             } },
+            { QStringLiteral("chipOpacity"), [&ctx]() {
+                 QQuickItem* ch = paletteScopeChipOf(ctx);
+                 return ch ? ch->property("chipOpacity").toDouble() : kNaN;
+             } },
+            { QStringLiteral("chipShiftX"), [&ctx]() {
+                 QQuickItem* ch = paletteScopeChipOf(ctx);
+                 return ch ? ch->property("chipShiftX").toDouble() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, emil]() {
+            double const inMs = ctx.motionNumber("quick");
+            CurveSpec op = unitCurve(QStringLiteral("chipOpacity"), QStringLiteral("tab-scope"), inMs, emil(inMs), 0.0, 1.0);
+            CurveSpec x = curveOf(QStringLiteral("chipShiftX"), QStringLiteral("tab-scope"), inMs, emil(inMs));
+            x.from = []() -> std::optional<double> { return -6.0; };
+            x.to = []() -> std::optional<double> { return 0.0; };
+            // Dip: 1.0 -> 0.97 -> 1.0 over Motion.scopeDip (120 ms, 40% down / 60% up emil).
+            double const dipMs = ctx.motionNumber("scopeDip");
+            double const dipTarget = ctx.motionNumber("scopeDipScale");
+            CurveSpec dip = unitCurve(QStringLiteral("dipScale"), QStringLiteral("tab-scope"), dipMs,
+                scopeDipShape(ctx.motionList("emilEaseOut"), dipMs), 1.0, dipTarget, 100.0 / (1.0 - dipTarget));
+            return QList<CurveSpec> { op, x, dip };
+        };
+    } else if (name == QStringLiteral("menu-open")) {
+        ensureRowFixture(ctx);
+        s.lengthMs = 1050;
+        s.setup = [&ctx]() {
+            if (QQuickItem* list = ctx.sidebarList())
+                invoke(list, "closeContextMenus");
+            parkPointer(ctx.window);
+            settleFrames(ctx, 20);
+        };
+        s.teardown = [&ctx]() {
+            if (QQuickItem* list = ctx.sidebarList())
+                invoke(list, "closeContextMenus");
+            parkPointer(ctx.window);
+            settleFrames(ctx, 20);
+        };
+        s.steps = {
+            { 200, QStringLiteral("open-menu"), [&ctx]() {
+                 QQuickItem* list = ctx.sidebarList();
+                 QQuickItem* row = ctx.rowFor(ctx.rowTabs.value(0));
+                 if (list && row) {
+                     QMetaObject::invokeMethod(list, "openTabContextMenu",
+                         Q_ARG(QVariant, ctx.rowTabs.value(0)),
+                         Q_ARG(QVariant, false),
+                         Q_ARG(QVariant, QString()),
+                         Q_ARG(QVariant, 24.0),
+                         Q_ARG(QVariant, 16.0),
+                         Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
+                 }
+             } },
+            { 500, QStringLiteral("hover-row-1"), [&ctx]() {
+                 QObject* menu = tabContextMenuOf(ctx);
+                 if (!menu)
+                     return;
+                 QVariant v;
+                 QMetaObject::invokeMethod(menu, "rowItemAt", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, 0));
+                 if (QObject* r = v.value<QObject*>())
+                     QMetaObject::invokeMethod(menu, "setHoveredRow", Q_ARG(QVariant, QVariant::fromValue(r)), Q_ARG(QVariant, false));
+             } },
+            { 680, QStringLiteral("hover-row-2"), [&ctx]() {
+                 QObject* menu = tabContextMenuOf(ctx);
+                 if (!menu)
+                     return;
+                 QVariant v;
+                 QMetaObject::invokeMethod(menu, "rowItemAt", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, 2));
+                 if (QObject* r = v.value<QObject*>())
+                     QMetaObject::invokeMethod(menu, "setHoveredRow", Q_ARG(QVariant, QVariant::fromValue(r)), Q_ARG(QVariant, false));
+             } },
+        };
+        s.watches = {
+            { QStringLiteral("menuOpacity"), [&ctx]() {
+                 QQuickItem* pi = popupItemOf(tabContextMenuOf(ctx));
+                 return pi ? pi->opacity() : kNaN;
+             } },
+            { QStringLiteral("menuScale"), [&ctx]() {
+                 QQuickItem* pi = popupItemOf(tabContextMenuOf(ctx));
+                 return pi ? pi->scale() : kNaN;
+             } },
+            { QStringLiteral("highlightY"), [&ctx]() {
+                 QObject* menu = tabContextMenuOf(ctx);
+                 QQuickItem* h = menu ? menu->findChild<QQuickItem*>(QStringLiteral("popoverMenuHighlight")) : nullptr;
+                 return h ? h->y() : kNaN;
+             } },
+        };
+        s.curves = [&ctx, emil]() {
+            double const inMs = ctx.motionNumber("quick");
+            double const glideMs = ctx.motionNumber("menuGlide");
+            CurveSpec op = unitCurve(QStringLiteral("menuOpacity"), QStringLiteral("open-menu"), inMs, emil(inMs), 0.0, 1.0);
+            CurveSpec sc = unitCurve(QStringLiteral("menuScale"), QStringLiteral("open-menu"), inMs, emil(inMs), 0.96, 1.0, 100.0 / 0.04);
+            CurveSpec gl = curveOf(QStringLiteral("highlightY"), QStringLiteral("hover-row-2"), glideMs, emil(glideMs));
+            return QList<CurveSpec> { op, sc, gl };
+        };
+    }
+}
+
 Scenario makeScenario(Ctx& ctx, QString const& name)
 {
     Scenario s;
@@ -1854,11 +2393,13 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
     }
     if (isListScenario(name))
         buildListScenario(ctx, s);
+    if (isBatch3Scenario(name))
+        buildBatch3Scenario(ctx, s);
     // The sidebar and toast scenarios run on the session's own tab, as in batch 1a: a row fixture
     // page left active would be resized with the canvas on every dock frame (web view cost, not
     // motion), and would make these budgets depend on which scenarios ran before.
     bool const rowScenario = name == QStringLiteral("pill-glide") || name == QStringLiteral("pill-glide-move")
-        || name == QStringLiteral("row-press") || isListScenario(name);
+        || name == QStringLiteral("row-press") || isListScenario(name) || isBatch3Scenario(name);
     if (!rowScenario && ctx.homeTab >= 0) {
         auto const inner = s.setup;
         s.setup = [&ctx, inner]() {
@@ -1965,6 +2506,22 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
         qint64 const g1 = clock.nsecsElapsed();
         if (s.readAfterRender)
             readWatches();
+        if (s.recordPagerTrace) {
+            if (QQuickItem* strip = ctx.spaceStrip()) {
+                QVariant snap;
+                QMetaObject::invokeMethod(strip, "traceSnapshot", Q_RETURN_ARG(QVariant, snap));
+                smp.pagerSnap = plain(snap).toMap();
+                if (QQuickItem* vp = strip->findChild<QQuickItem*>(QStringLiteral("spaceStripViewport")))
+                    smp.viewportSceneRect = vp->mapRectToScene(vp->boundingRect());
+            }
+            if (QQuickItem* pill = ctx.pill()) {
+                QQuickItem* body = findInTree(pill, QStringLiteral("sidebarActivePillBody"));
+                if (body && pill->isVisible() && pill->opacity() > 0.05 && body->width() > 1.0) {
+                    smp.pillVisible = true;
+                    smp.pillSceneRect = body->mapRectToScene(body->boundingRect());
+                }
+            }
+        }
         smp.syncSeen = syncEnd >= g0;
         qint64 const polishSync = smp.syncSeen ? (syncEnd - g0) : (g1 - g0);
         smp.guiMs = static_cast<double>((t1 - t0) + polishSync) / 1.0e6;
@@ -2342,6 +2899,21 @@ void checkTokens(Ctx& ctx)
     ctx.report(QStringLiteral("tokens active pill and press"), rowTokens,
         QStringLiteral("pill glide 165 ms emil, pill fade 120 ms, press rows 0.985 / tiles 0.97 on springPress, release on springRelease"));
 
+    // RAV-76 / batch 3 (items 4, 7, 16).
+    double ePager = 0.0;
+    bool const batch3Tokens = ctx.motionNumber("springPager") == 277
+        && splineMatchesSpring(ctx.motionList("criticalCurve"), 0.205, 1.0, 277.0, &ePager)
+        && ctx.motionNumber("pagerFeatherPx") == 16
+        && ctx.motionNumber("pagerSliverHidePx") == 24
+        && ctx.motionNumber("pagerSliverFullPx") == 80
+        && ctx.motionNumber("selectionGlide") == 120
+        && ctx.motionNumber("menuGlide") == 90
+        && ctx.motionNumber("scopeDip") == 120
+        && std::abs(ctx.motionNumber("scopeDipScale") - 0.97) < 1e-9;
+    ctx.report(QStringLiteral("tokens pager, palette and menus"), batch3Tokens,
+        QStringLiteral("springPager 277 ms (err %1), feather 16 px, sliver 24..80 px, selectionGlide 120, menuGlide 90, scopeDip 120/0.97")
+            .arg(ePager, 0, 'f', 4));
+
     // Modes: ms() and fade().
     struct ModeExpect {
         QString mode;
@@ -2391,6 +2963,7 @@ void checkTokens(Ctx& ctx)
 
 void checkRowsReducedAndOff(Ctx& ctx, QString const& mode);
 void checkListReducedAndOff(Ctx& ctx, QString const& mode);
+void checkBatch3ReducedAndOff(Ctx& ctx, QString const& mode);
 
 // Reduced: fades only, nothing moves or scales. Off: everything instant.
 void checkReducedAndOff(Ctx& ctx)
@@ -2490,6 +3063,7 @@ void checkReducedAndOff(Ctx& ctx)
         // RAV-53 items 1 and 2.
         checkRowsReducedAndOff(ctx, mode);
         checkListReducedAndOff(ctx, mode);
+        checkBatch3ReducedAndOff(ctx, mode);
     }
     ctx.config->setMotionMode(QStringLiteral("full"));
     pump();
@@ -4314,6 +4888,489 @@ void encodeClips(QString const& outDir, QString const& scenario)
               << (ok ? "" : " (ffmpeg reported an error)") << "\n";
 }
 
+// ---------------------------------------------------------------------------------------------
+// RAV-76 / RAV-53 batch 3 checks: pager trace invariants, Reduced/Off, menus & downloads, 200-tab budget
+
+void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
+{
+    if (!s.recordPagerTrace || r.samples.isEmpty())
+        return;
+
+    bool allWholePx = true;
+    QString wholePxErr;
+    bool noSlivers = true;
+    QString sliverErr;
+    bool featherOk = true;
+    QString featherErr;
+    bool coverageOk = true;
+    QString coverageErr;
+    bool restExact = true;
+    QString restErr;
+
+    bool sawMidPage = false;
+    bool sawLiveNeighbour = false;
+    double maxRubberPages = 0.0;
+    int near30Frame = -1;
+    double near30Dist = 1e9;
+    bool near30NoStub = false;
+    bool near30Feathered = false;
+    double near30Lead = 0.0;
+
+    int const wEssX = watchIndex(s, QStringLiteral("essentialsX"));
+    int const wEssY = watchIndex(s, QStringLiteral("essentialsY"));
+    int const wUrlX = watchIndex(s, QStringLiteral("urlPillX"));
+    int const wUrlY = watchIndex(s, QStringLiteral("urlPillY"));
+    int const wBotX = watchIndex(s, QStringLiteral("bottomStripX"));
+    int const wBotY = watchIndex(s, QStringLiteral("bottomStripY"));
+    bool siblingsStill = true;
+    QString siblingsErr;
+    double essX0 = kNaN, essY0 = kNaN, urlX0 = kNaN, urlY0 = kNaN, botX0 = kNaN, botY0 = kNaN;
+
+    int const ws1Idx = pagerSpaceIndex(ctx, ctx.pagerSpaces.value(1));
+    int const swipeReleaseFrame = r.triggerIndex.value(QStringLiteral("swipe-release"), -1);
+    int const rubberDragFrame = r.triggerIndex.value(QStringLiteral("rubber-drag"), -1);
+    int const rubberRelFrame = r.triggerIndex.value(QStringLiteral("rubber-release"), -1);
+
+    for (Sample const& smp : r.samples) {
+        auto checkStill = [&](int wi, double& base, char const* label) {
+            if (wi < 0)
+                return;
+            double const v = smp.values.value(wi, kNaN);
+            if (std::isnan(v))
+                return;
+            if (std::isnan(base)) {
+                base = v;
+            } else if (std::abs(v - base) > 0.01 && siblingsStill) {
+                siblingsStill = false;
+                siblingsErr = QStringLiteral("frame %1: %2 moved %3 -> %4").arg(smp.frame).arg(QLatin1StringView(label)).arg(base).arg(v);
+            }
+        };
+        checkStill(wEssX, essX0, "essentials.x");
+        checkStill(wEssY, essY0, "essentials.y");
+        checkStill(wUrlX, urlX0, "urlPill.x");
+        checkStill(wUrlY, urlY0, "urlPill.y");
+        checkStill(wBotX, botX0, "bottomStrip.x");
+        checkStill(wBotY, botY0, "bottomStrip.y");
+
+        QVariantMap const& snap = smp.pagerSnap;
+        if (snap.isEmpty())
+            continue;
+        bool const moving = snap.value(QStringLiteral("moving")).toBool();
+        bool const swiping = snap.value(QStringLiteral("swiping")).toBool();
+        double const vpW = snap.value(QStringLiteral("viewportWidth")).toDouble();
+        double const pitch = snap.value(QStringLiteral("pagePitch")).toDouble();
+        double const dpr = std::max(1.0, snap.value(QStringLiteral("dpr"), 1.0).toDouble());
+        double const leadPx = snap.value(QStringLiteral("leadPx")).toDouble();
+        double const featherPx = snap.value(QStringLiteral("featherPx")).toDouble();
+        double const pos = snap.value(QStringLiteral("position")).toDouble();
+        double const padX = 0.5 * (pitch - vpW);
+        QVariantList const pages = snap.value(QStringLiteral("pages")).toList();
+
+        if (rubberDragFrame >= 0 && rubberRelFrame > rubberDragFrame && smp.frame >= rubberDragFrame && smp.frame < rubberRelFrame)
+            maxRubberPages = std::max(maxRubberPages, std::abs(pos));
+
+        bool hasFullPage = false;
+        double sumVisibleSpan = 0.0;
+        double activeX = 0.0;
+        double maxOtherOpacity = 0.0;
+
+        for (QVariant const& pv : pages) {
+            QVariantMap const pm = pv.toMap();
+            double const px = pm.value(QStringLiteral("x")).toDouble();
+            double const op = pm.value(QStringLiteral("opacity")).toDouble();
+            int const pIdx = pm.value(QStringLiteral("index")).toInt();
+            bool const isAct = pm.value(QStringLiteral("isActive")).toBool();
+
+            // 1. Whole device pixels.
+            double const scaled = px * dpr;
+            if (std::abs(scaled - std::round(scaled)) > 1e-3 && allWholePx) {
+                allWholePx = false;
+                wholePxErr = QStringLiteral("frame %1 page %2 x=%3 dpr=%4").arg(smp.frame).arg(pIdx).arg(px, 0, 'f', 4).arg(dpr);
+            }
+
+            // 2. No slivers (< 24 px visible inside viewport => opacity == 0).
+            double const visContent = vpW - std::abs(px);
+            if (visContent < 24.0 - 0.01 && op > 0.001 && noSlivers) {
+                noSlivers = false;
+                sliverErr = QStringLiteral("frame %1 page %2 vis=%3 px op=%4").arg(smp.frame).arg(pIdx).arg(visContent, 0, 'f', 1).arg(op, 0, 'f', 3);
+            }
+
+            if (isAct)
+                activeX = px;
+            else
+                maxOtherOpacity = std::max(maxOtherOpacity, op);
+
+            if (s.name == QStringLiteral("space-jump") && pIdx == ws1Idx && op > 0.5)
+                sawMidPage = true;
+            if (s.name == QStringLiteral("space-swipe") && swiping && !isAct && swipeReleaseFrame > 0 && smp.frame < swipeReleaseFrame && op > 0.1)
+                sawLiveNeighbour = true;
+
+            // Full page span [px - padX, px + vpW + padX] clipped to [0, vpW].
+            double const left = std::max(0.0, px - padX);
+            double const right = std::min(vpW, px + vpW + padX);
+            if (right > left)
+                sumVisibleSpan += (right - left);
+            if (std::abs(px) <= 1.0 && op >= 0.99)
+                hasFullPage = true;
+        }
+
+        // 3. Never both-or-neither (either a full page at rest or two pages tiling the viewport).
+        // Outside [0, maxSpaceIdx] is rubber-band overscroll past the first/last Space, where no neighbour exists.
+        bool const overscrolled = pos < -0.0001 || pos > static_cast<double>(std::max(0, ctx.tabs->visibleWorkspaceCount() - 1)) + 0.0001;
+        if (!hasFullPage && !overscrolled && std::abs(sumVisibleSpan - vpW) > 1.5 && !swiping && coverageOk) {
+            coverageOk = false;
+            coverageErr = QStringLiteral("frame %1: sumVisibleSpan=%2 vpW=%3 (pages=%4)").arg(smp.frame).arg(sumVisibleSpan, 0, 'f', 1).arg(vpW, 0, 'f', 1).arg(pages.size());
+        }
+
+        // 4. Active pill crossing a viewport edge => feather >= min(16, lead).
+        if (moving && smp.pillVisible && smp.viewportSceneRect.width() > 1.0) {
+            bool const crossing = smp.pillSceneRect.left() < smp.viewportSceneRect.left() - 0.5
+                || smp.pillSceneRect.right() > smp.viewportSceneRect.right() + 0.5;
+            double const wantFeather = std::min(16.0, leadPx);
+            if (crossing && featherPx < wantFeather - 0.5 && featherOk) {
+                featherOk = false;
+                featherErr = QStringLiteral("frame %1: pill %2..%3 crosses vp %4..%5 with feather=%6 (want >= %7)")
+                                 .arg(smp.frame)
+                                 .arg(smp.pillSceneRect.left(), 0, 'f', 1).arg(smp.pillSceneRect.right(), 0, 'f', 1)
+                                 .arg(smp.viewportSceneRect.left(), 0, 'f', 1).arg(smp.viewportSceneRect.right(), 0, 'f', 1)
+                                 .arg(featherPx, 0, 'f', 2).arg(wantFeather, 0, 'f', 2);
+            }
+        }
+
+        // 5. At rest: active page x === 0, feather === 0, layer off, active pill inside viewport.
+        if (!moving) {
+            bool const pillInside = !smp.pillVisible || smp.viewportSceneRect.width() <= 1.0
+                || (smp.pillSceneRect.left() >= smp.viewportSceneRect.left() - 0.5
+                    && smp.pillSceneRect.right() <= smp.viewportSceneRect.right() + 0.5);
+            if ((std::abs(activeX) > 0.01 || featherPx > 0.01 || snap.value(QStringLiteral("layerEnabled")).toBool() || !pillInside) && restExact) {
+                restExact = false;
+                restErr = QStringLiteral("frame %1: activeX=%2 feather=%3 layer=%4 pillInside=%5")
+                              .arg(smp.frame).arg(activeX, 0, 'f', 2).arg(featherPx, 0, 'f', 2)
+                              .arg(snap.value(QStringLiteral("layerEnabled")).toBool()).arg(pillInside);
+            }
+        }
+
+        // 6. space-pick frame where arriving page is ~30 px from rest (Erik's flagged frame).
+        if (s.name == QStringLiteral("space-pick") && moving && activeX > 10.0 && activeX < 60.0) {
+            double const d = std::abs(activeX - 30.0);
+            if (d < near30Dist) {
+                near30Dist = d;
+                near30Frame = smp.frame;
+                near30Lead = activeX;
+                near30NoStub = (maxOtherOpacity <= 0.001);
+                near30Feathered = (featherPx >= std::min(16.0, activeX) - 0.5);
+            }
+        }
+    }
+
+    ctx.report(QStringLiteral("pager %1 whole device-pixel x%2").arg(s.name, tag), allWholePx, wholePxErr);
+    ctx.report(QStringLiteral("pager %1 hides slivers (<24 px)%2").arg(s.name, tag), noSlivers, sliverErr);
+    ctx.report(QStringLiteral("pager %1 feathers active pill crossing viewport edge%2").arg(s.name, tag), featherOk, featherErr);
+    ctx.report(QStringLiteral("pager %1 never both-or-neither%2").arg(s.name, tag), coverageOk, coverageErr);
+    ctx.report(QStringLiteral("pager %1 exact geometry at rest%2").arg(s.name, tag), restExact, restErr);
+    ctx.report(QStringLiteral("pager %1 Essentials, URL pill and bottom strip stay still%2").arg(s.name, tag), siblingsStill, siblingsErr);
+
+    if (s.name == QStringLiteral("space-pick")) {
+        ctx.report(QStringLiteral("pager space-pick frame near 30 px from rest has no left stub and feathered pill%1").arg(tag),
+            near30Frame >= 0 && near30NoStub && near30Feathered,
+            QStringLiteral("frame %1 (lead %2 px), noStub=%3, feathered=%4").arg(near30Frame).arg(near30Lead, 0, 'f', 1).arg(near30NoStub).arg(near30Feathered));
+    }
+    if (s.name == QStringLiteral("space-jump")) {
+        ctx.report(QStringLiteral("pager space-jump slides through intermediate Space%1").arg(tag), sawMidPage);
+    }
+    if (s.name == QStringLiteral("space-swipe")) {
+        bool const rubberOk = maxRubberPages > 0.01 && maxRubberPages <= 0.10;
+        int const endActiveIdx = r.samples.last().pagerSnap.value(QStringLiteral("activeIndex"), -1).toInt();
+        bool const committed = (endActiveIdx == ws1Idx);
+        ctx.report(QStringLiteral("pager space-swipe rubber band 0.15, live neighbour, commits Space%1").arg(tag),
+            rubberOk && sawLiveNeighbour && committed,
+            QStringLiteral("maxRubber=%1 pages, liveNeighbour=%2, committed=%3 (endIdx=%4 want=%5)")
+                .arg(maxRubberPages, 0, 'f', 3).arg(sawLiveNeighbour).arg(committed).arg(endActiveIdx).arg(ws1Idx));
+    }
+}
+
+void checkBatch3ReducedAndOff(Ctx& ctx, QString const& mode)
+{
+    bool const reduced = (mode == QStringLiteral("reduced"));
+    ensureBatch3SpaceFixture(ctx);
+
+    // 1. Space switch: Reduced = 120 ms cross-fade (no slide, x === 0); Off = instant.
+    {
+        resetBatch3SpaceFixture(ctx, 0);
+        QQuickItem* strip = ctx.spaceStrip();
+        ctx.tabs->switchWorkspace(ctx.pagerSpaces.value(1));
+        pump();
+        bool const crossFading = strip && strip->property("reducedCrossFading").toBool();
+        bool noSlide = true;
+        bool sawFade = crossFading;
+        for (int i = 0; i < 30; ++i) {
+            renderFrame(ctx.window, ctx.driver);
+            if (strip) {
+                QQuickItem* ap = strip->findChild<QQuickItem*>(QStringLiteral("spacePagerActivePage"));
+                if (ap && std::abs(ap->x()) > 0.01)
+                    noSlide = false;
+                if (strip->property("reducedCrossFading").toBool())
+                    sawFade = true;
+            }
+        }
+        bool const settled = strip && !strip->property("moving").toBool() && !strip->property("reducedCrossFading").toBool();
+        bool const ok = noSlide && settled && (reduced ? sawFade : !sawFade);
+        ctx.report(QStringLiteral("%1: Space switch %2").arg(mode, reduced ? QStringLiteral("cross-fades 120 ms without sliding") : QStringLiteral("is instant")),
+            ok, QStringLiteral("noSlide=%1 sawFade=%2 settled=%3").arg(noSlide).arg(sawFade).arg(settled));
+        resetBatch3SpaceFixture(ctx, 0);
+    }
+
+    // 2. Command Palette: Reduced = fade only (no scale/y/dip, highlight jumps); Off = instant.
+    {
+        QObject* pal = ctx.commandPalette();
+        invoke(pal, "closePalette");
+        settleFrames(ctx, 15);
+        invoke(ctx.root, "openCommandPalette");
+        pump();
+        QQuickItem* card = paletteCardOf(ctx);
+        bool scaleClean = true;
+        bool yClean = true;
+        bool sawFade = false;
+        for (int i = 0; i < 25; ++i) {
+            renderFrame(ctx.window, ctx.driver);
+            if (card) {
+                if (std::abs(card->scale() - 1.0) > 0.001)
+                    scaleClean = false;
+                if (std::abs(card->y()) > 0.01)
+                    yClean = false;
+                double const op = card->property("openOpacity").toDouble();
+                if (op > 0.01 && op < 0.99)
+                    sawFade = true;
+            }
+        }
+        // Highlight jumps immediately on moveSelection and Tab scope never dips.
+        QQuickItem* hl = paletteHighlightOf(ctx);
+        double const y0 = hl ? hl->y() : 0.0;
+        invoke(pal, "moveSelection", 2);
+        pump();
+        double const y1 = hl ? hl->y() : 0.0;
+        bool const hlJumped = std::abs((y1 - y0) - 88.0) < 0.5;
+        invoke(pal, "cycleScope", false);
+        bool noDip = true;
+        for (int i = 0; i < 20; ++i) {
+            renderFrame(ctx.window, ctx.driver);
+            if (card && std::abs(card->property("scopeDipScaleVal").toDouble() - 1.0) > 0.001)
+                noDip = false;
+        }
+        invoke(pal, "closePalette");
+        settleFrames(ctx, 20);
+        bool const ok = scaleClean && yClean && hlJumped && noDip && (reduced ? sawFade : !sawFade);
+        ctx.report(QStringLiteral("%1: Command Palette %2").arg(mode, reduced ? QStringLiteral("fades without scale, dip or glide") : QStringLiteral("is instant")),
+            ok, QStringLiteral("scaleClean=%1 yClean=%2 hlJumped=%3 noDip=%4 sawFade=%5").arg(scaleClean).arg(yClean).arg(hlJumped).arg(noDip).arg(sawFade));
+    }
+
+    // 3. PopoverCard menu: Reduced = fades only (scale stays 1); Off = instant.
+    {
+        QQuickItem* list = ctx.sidebarList();
+        QQuickItem* row = ctx.rowFor(ctx.rowTabs.value(0));
+        if (list && row) {
+            QMetaObject::invokeMethod(list, "openTabContextMenu",
+                Q_ARG(QVariant, ctx.rowTabs.value(0)), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                Q_ARG(QVariant, 20.0), Q_ARG(QVariant, 16.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
+        }
+        QObject* menu = tabContextMenuOf(ctx);
+        QQuickItem* pi = popupItemOf(menu);
+        bool scaleClean = true;
+        bool sawFade = false;
+        for (int i = 0; i < 25; ++i) {
+            renderFrame(ctx.window, ctx.driver);
+            if (pi) {
+                if (std::abs(pi->scale() - 1.0) > 0.001)
+                    scaleClean = false;
+                if (pi->opacity() > 0.01 && pi->opacity() < 0.99)
+                    sawFade = true;
+            }
+        }
+        if (list)
+            invoke(list, "closeContextMenus");
+        settleFrames(ctx, 20);
+        bool const ok = scaleClean && (reduced ? sawFade : !sawFade);
+        ctx.report(QStringLiteral("%1: PopoverCard menu %2").arg(mode, reduced ? QStringLiteral("fades without scaling") : QStringLiteral("is instant")),
+            ok, QStringLiteral("scaleClean=%1 sawFade=%2").arg(scaleClean).arg(sawFade));
+    }
+}
+
+void checkMenuAndDownloadsDetails(Ctx& ctx)
+{
+    ensureRowFixture(ctx);
+    QQuickItem* list = ctx.sidebarList();
+    QQuickItem* row = ctx.rowFor(ctx.rowTabs.value(0));
+    QObject* menu = tabContextMenuOf(ctx);
+    if (!list || !row || !menu) {
+        ctx.report(QStringLiteral("menu anchor origin & submenu slide"), false, QStringLiteral("missing menu/row"));
+        return;
+    }
+
+    // Top-left click -> TopLeft transformOrigin.
+    QMetaObject::invokeMethod(list, "openTabContextMenu",
+        Q_ARG(QVariant, ctx.rowTabs.value(0)), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+        Q_ARG(QVariant, 12.0), Q_ARG(QVariant, 12.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
+    settleFrames(ctx, 25);
+    int const originTL = menu->property("transformOrigin").toInt();
+    // Bottom-right corner of the window -> clamped upward & left -> BottomRight transformOrigin.
+    QQuickItem* rootItem = ctx.window->contentItem();
+    QMetaObject::invokeMethod(menu, "openAt",
+        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(rootItem))),
+        Q_ARG(QVariant, static_cast<double>(kWindowW - 10)),
+        Q_ARG(QVariant, static_cast<double>(kWindowH - 10)));
+    settleFrames(ctx, 25);
+    int const originBR = menu->property("transformOrigin").toInt();
+    bool const originsOk = (originTL == QQuickItem::TopLeft) && (originBR == QQuickItem::BottomRight);
+    ctx.report(QStringLiteral("menu PopoverCard.transformOrigin follows anchor point"), originsOk,
+        QStringLiteral("topLeft=%1 (want %2), bottomRight=%3 (want %4)")
+            .arg(originTL).arg(QQuickItem::TopLeft).arg(originBR).arg(QQuickItem::BottomRight));
+
+    // Submenu opens right (slideFromX == -4) when space permits, left (+4) near right edge.
+    QVariant subRowVar;
+    QMetaObject::invokeMethod(menu, "findRowById", Q_RETURN_ARG(QVariant, subRowVar), Q_ARG(QVariant, QStringLiteral("move-space")));
+    QObject* subRow = subRowVar.value<QObject*>();
+    QObject* subPopup = menu->property("submenuPopupItem").value<QObject*>();
+    bool subOk = false;
+    double slideRight = 0.0, slideLeft = 0.0;
+    if (subRow && subPopup) {
+        QVariant rowData = subRow->property("modelData");
+        QQuickItem* anchorRow = subRow->property("anchorRow").value<QQuickItem*>();
+        // Near right edge -> submenu opens left (+4).
+        QMetaObject::invokeMethod(menu, "openSubmenuForRow", Q_ARG(QVariant, rowData), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(anchorRow))));
+        pump();
+        slideLeft = subPopup->property("slideFromX").toDouble();
+        // Re-open near left edge -> submenu opens right (-4).
+        QMetaObject::invokeMethod(menu, "openAt",
+            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))), Q_ARG(QVariant, 12.0), Q_ARG(QVariant, 12.0));
+        settleFrames(ctx, 20);
+        QMetaObject::invokeMethod(menu, "findRowById", Q_RETURN_ARG(QVariant, subRowVar), Q_ARG(QVariant, QStringLiteral("move-space")));
+        subRow = subRowVar.value<QObject*>();
+        anchorRow = subRow ? subRow->property("anchorRow").value<QQuickItem*>() : nullptr;
+        if (subRow && anchorRow) {
+            QMetaObject::invokeMethod(menu, "openSubmenuForRow", Q_ARG(QVariant, subRow->property("modelData")), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(anchorRow))));
+            pump();
+            slideRight = subPopup->property("slideFromX").toDouble();
+        }
+        subOk = (std::abs(slideRight + 4.0) < 0.01) && (std::abs(slideLeft - 4.0) < 0.01);
+    }
+    invoke(list, "closeContextMenus");
+    settleFrames(ctx, 20);
+    ctx.report(QStringLiteral("menu submenu slides from x +/-4"), subOk,
+        QStringLiteral("opensRight slideFromX=%1, opensLeft slideFromX=%2").arg(slideRight).arg(slideLeft));
+
+    // Downloads list bottom-first 25 ms stagger and 5 px rise (item 16).
+    QQuickItem* strip = ctx.item(QStringLiteral("bottomStrip"));
+    auto* dlMgr = DownloadsManager::instance();
+    bool dlOk = false;
+    QString dlDetail;
+    if (strip && dlMgr) {
+        dlMgr->upsertDownloadForTesting(QStringLiteral("dl-a"), QStringLiteral("a.tar.gz"),
+            QStringLiteral("https://example.test/a.tar.gz"), QStringLiteral("/tmp/a.tar.gz"),
+            1024, 1024, QStringLiteral("completed"));
+        dlMgr->upsertDownloadForTesting(QStringLiteral("dl-b"), QStringLiteral("b.tar.gz"),
+            QStringLiteral("https://example.test/b.tar.gz"), QStringLiteral("/tmp/b.tar.gz"),
+            2048, 2048, QStringLiteral("completed"));
+        dlMgr->upsertDownloadForTesting(QStringLiteral("dl-c"), QStringLiteral("c.tar.gz"),
+            QStringLiteral("https://example.test/c.tar.gz"), QStringLiteral("/tmp/c.tar.gz"),
+            4096, 4096, QStringLiteral("completed"));
+        pump();
+        invoke(strip, "openDownloadsPopover");
+        pump();
+        // Step 6 frames (~50 ms): bottom row (index 2) should already be rising/fading ahead of top row (index 0).
+        double y0Mid = 5.0, y2Mid = 5.0, op0Mid = 0.0, op2Mid = 0.0;
+        for (int i = 0; i < 6; ++i)
+            renderFrame(ctx.window, ctx.driver);
+        QObject* dlPop = strip->findChild<QObject*>(QStringLiteral("downloadsPopover"));
+        QQuickItem* r0 = dlPop ? findInTree(dlPop->property("contentItem").value<QQuickItem*>(), QStringLiteral("downloadRow_0")) : nullptr;
+        QQuickItem* r2 = dlPop ? findInTree(dlPop->property("contentItem").value<QQuickItem*>(), QStringLiteral("downloadRow_2")) : nullptr;
+        if (r0 && r2) {
+            y0Mid = r0->property("staggerY").toDouble();
+            y2Mid = r2->property("staggerY").toDouble();
+            op0Mid = r0->property("staggerOpacity").toDouble();
+            op2Mid = r2->property("staggerOpacity").toDouble();
+        }
+        settleFrames(ctx, 45);
+        double const y0End = r0 ? r0->property("staggerY").toDouble() : -1.0;
+        double const op0End = r0 ? r0->property("staggerOpacity").toDouble() : -1.0;
+        if (dlPop)
+            invoke(dlPop, "close");
+        dlMgr->clearForTesting();
+        settleFrames(ctx, 20);
+        // Bottom row (r2) starts at 0 ms, top row (r0) starts at +50 ms, so at ~50 ms r2 has progressed much further than r0.
+        dlOk = r0 && r2 && (op2Mid > op0Mid + 0.15) && (y2Mid < y0Mid - 0.5) && std::abs(y0End) < 0.05 && op0End > 0.99;
+        dlDetail = QStringLiteral("at ~50 ms: top(row0) op=%1 y=%2, bottom(row2) op=%3 y=%4; end op=%5 y=%6")
+                       .arg(op0Mid, 0, 'f', 2).arg(y0Mid, 0, 'f', 2)
+                       .arg(op2Mid, 0, 'f', 2).arg(y2Mid, 0, 'f', 2)
+                       .arg(op0End, 0, 'f', 2).arg(y0End, 0, 'f', 2);
+    }
+    ctx.report(QStringLiteral("downloads list rises 5 px bottom-first with 25 ms stagger"), dlOk, dlDetail);
+}
+
+// RAV-76 / item 4 budget: 200-tab Space switch keeps p95 <= 2 ms after the first frame;
+// the first (delegate-creation) frame is reported separately and must stay under 8 ms.
+void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
+{
+    ensureBatch3SpaceFixture(ctx);
+    QString const ws0 = ctx.pagerSpaces.value(0);
+    QString const ws1 = ctx.pagerSpaces.value(1);
+    TabManager* tabs = ctx.tabs;
+    Scenario s;
+    s.name = QStringLiteral("space-pick-200");
+    s.lengthMs = 950;
+    s.readAfterRender = true;
+    s.setup = [&ctx, tabs, ws1]() {
+        tabs->switchWorkspace(ws1);
+        settleFrames(ctx, 50);
+    };
+    s.teardown = [&ctx, tabs, ws0]() {
+        tabs->switchWorkspace(ws0);
+        settleFrames(ctx, 50);
+    };
+    s.steps = {
+        { 250, QStringLiteral("into-200"), [tabs, ws0]() { tabs->switchWorkspace(ws0); } },
+    };
+    s.watches = {
+        { QStringLiteral("stripPos"), [&ctx]() {
+             QQuickItem* st = ctx.spaceStrip();
+             return st ? st->property("position").toDouble() : kNaN;
+         } },
+    };
+
+    collectGarbage(ctx);
+    runScenario(ctx, s, /*realClock=*/true); // warm-up
+
+    QVector<double> firstFrames;
+    QVector<double> slideFrames;
+    bool syncSeen = true;
+    for (int run = 0; run < kBudgetRuns; ++run) {
+        collectGarbage(ctx);
+        RunResult const r = runScenario(ctx, s, /*realClock=*/true);
+        int const trigIdx = r.triggerIndex.value(QStringLiteral("into-200"), -1);
+        for (int i = 0; i < r.samples.size(); ++i) {
+            Sample const& smp = r.samples[i];
+            syncSeen = syncSeen && smp.syncSeen;
+            if (trigIdx >= 0 && i == trigIdx) {
+                firstFrames.append(smp.guiMs);
+            } else if (smp.animating && (trigIdx < 0 || i > trigIdx)) {
+                slideFrames.append(smp.guiMs);
+            }
+        }
+    }
+    Budget const bFirst = budgetOf(firstFrames, syncSeen);
+    Budget const bSlide = budgetOf(slideFrames, syncSeen);
+    constexpr double kDelegateFrameMaxMs = 8.0;
+    ctx.report(QStringLiteral("budget space-pick delegate-creation frame%1").arg(tag),
+        bFirst.frames > 0 && bFirst.max <= kDelegateFrameMaxMs,
+        QStringLiteral("%1 runs: p50 %2 ms, max %3 ms (limit %4 ms)")
+            .arg(bFirst.frames).arg(bFirst.p50, 0, 'f', 3).arg(bFirst.max, 0, 'f', 3).arg(kDelegateFrameMaxMs, 0, 'f', 1));
+    ctx.report(QStringLiteral("budget space-pick after first frame%1").arg(tag),
+        bSlide.frames > 0 && bSlide.p95 <= kBudgetP95Ms && bSlide.max <= kBudgetMaxMs,
+        QStringLiteral("%1 animating frames x %2 runs: p50 %3 ms, p95 %4 ms, max %5 ms (limits p95 %6, max %7)")
+            .arg(bSlide.frames / kBudgetRuns).arg(kBudgetRuns)
+            .arg(bSlide.p50, 0, 'f', 3).arg(bSlide.p95, 0, 'f', 3).arg(bSlide.max, 0, 'f', 3)
+            .arg(kBudgetP95Ms, 0, 'f', 1).arg(kBudgetMaxMs, 0, 'f', 1));
+}
+
 } // namespace
 
 QStringList scenarioNames()
@@ -4323,7 +5380,10 @@ QStringList scenarioNames()
         QStringLiteral("folder-open"), QStringLiteral("folder-close"), QStringLiteral("tab-new"), QStringLiteral("tab-close"),
         QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"), QStringLiteral("reveal-row"),
         QStringLiteral("folder-header"), QStringLiteral("drag-into-folder"), QStringLiteral("essentials-reflow"),
-        QStringLiteral("tab-into-essentials") };
+        QStringLiteral("tab-into-essentials"),
+        QStringLiteral("space-pick"), QStringLiteral("space-jump"), QStringLiteral("space-swipe"),
+        QStringLiteral("palette-open"), QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"),
+        QStringLiteral("menu-open") };
 }
 
 namespace {
@@ -4331,6 +5391,9 @@ QStringList const kListScenarios { QStringLiteral("folder-open"), QStringLiteral
     QStringLiteral("tab-close"), QStringLiteral("pin"), QStringLiteral("to-essentials"), QStringLiteral("drag-drop"),
     QStringLiteral("reveal-row"), QStringLiteral("folder-header"), QStringLiteral("drag-into-folder"),
     QStringLiteral("essentials-reflow"), QStringLiteral("tab-into-essentials") };
+QStringList const kBatch3Scenarios { QStringLiteral("space-pick"), QStringLiteral("space-jump"),
+    QStringLiteral("space-swipe"), QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
+    QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
 }
 
 int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir)
@@ -4423,6 +5486,8 @@ int recordMotion(QQuickWindow* window, QString const& scenario, QString const& o
     std::cout << "PASS recorded " << r.samples.size() << " frames at 120 fps to " << framesDir.toStdString() << "\n";
 
     checkCurves(ctx, s, r, QString());
+    if (s.recordPagerTrace)
+        checkPagerTrace(ctx, s, r, QString());
     encodeClips(outDir, scenario);
     return ctx.failures == 0 ? 0 : 1;
 }
@@ -4472,6 +5537,48 @@ int verifyMotion(QQuickWindow* window)
             checkFolderHeaderFocusRing(ctx);
         if (only.contains(QStringLiteral("clip")))
             checkPillUnclipped(ctx);
+        for (QString const& name : kBatch3Scenarios) {
+            if (!only.contains(name) && !only.contains(QStringLiteral("batch3")))
+                continue;
+            Scenario const s = makeScenario(ctx, name);
+            RunResult const r = runScenario(ctx, s, false);
+            checkCurves(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
+            if (s.recordPagerTrace)
+                checkPagerTrace(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
+        }
+        if (only.contains(QStringLiteral("menu-open")) || only.contains(QStringLiteral("batch3")))
+            checkMenuAndDownloadsDetails(ctx);
+        if (only.contains(QStringLiteral("batch3-reduced")) || only.contains(QStringLiteral("batch3"))) {
+            for (QString const& m : { QStringLiteral("reduced"), QStringLiteral("off") }) {
+                ctx.config->setMotionMode(m);
+                pump();
+                checkBatch3ReducedAndOff(ctx, m);
+            }
+            ctx.config->setMotionMode(QStringLiteral("full"));
+            pump();
+        }
+        if (only.contains(QStringLiteral("batch3-budget"))) {
+            setTrace(ctx, false);
+            ctx.config->setMotionBounce(QStringLiteral("subtle"));
+            pump();
+            QVector<ImportPlanItem> items;
+            items.reserve(kFixtureTabs);
+            for (int i = 0; i < kFixtureTabs; ++i) {
+                ImportPlanItem it;
+                it.url = QStringLiteral("https://motion-fixture.example.test/tab/%1").arg(i);
+                it.title = QStringLiteral("Fixture tab %1").arg(i);
+                it.forceToday = true;
+                items.append(it);
+            }
+            ctx.tabs->applyImportPlan(ctx.tabs->currentWorkspaceId(), false, {}, items);
+            for (int i = 0; i < 20; ++i)
+                pump();
+            runSpaceSwitchBudget(ctx, QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
+            for (QString const& name : { QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
+                     QStringLiteral("palette-scope"), QStringLiteral("menu-open") }) {
+                runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
+            }
+        }
         std::cerr << "verify-motion: partial run, " << ctx.failures << " check(s) failed\n";
         return ctx.failures == 0 ? 0 : 1;
     }
@@ -4635,6 +5742,19 @@ int verifyMotion(QQuickWindow* window)
     // 3d. Step 0: reused rows carry nothing over a Space switch.
     checkReuseSpaceSwitch(ctx);
 
+    // 3e. Batch 3 (RAV-76: items 4, 7, 16): Space pager, Command Palette, anchor-origin menus & Downloads stagger.
+    setTrace(ctx, true);
+    ctx.config->setMotionBounce(QStringLiteral("subtle"));
+    pump();
+    for (QString const& name : kBatch3Scenarios) {
+        Scenario const s = makeScenario(ctx, name);
+        RunResult const r = runScenario(ctx, s, false);
+        checkCurves(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
+        if (s.recordPagerTrace)
+            checkPagerTrace(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
+    }
+    checkMenuAndDownloadsDetails(ctx);
+
     // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space. The press
     // springs run on their real ScaleAnimators here. The list scenarios (batch 2 and Erik's
     // additions) run only in the 200-tab Space: their rows are the same fixture in both, with 200
@@ -4681,6 +5801,11 @@ int verifyMotion(QQuickWindow* window)
     ctx.report(QStringLiteral("fixture %1-tab Space").arg(kFixtureTabs), applied.addedTabs == kFixtureTabs,
         QStringLiteral("%1 unloaded tabs added, %2 tabs in the window").arg(applied.addedTabs).arg(ctx.tabs->rowCount()));
     budgets(QStringLiteral("%1 tabs").arg(kFixtureTabs), true);
+    runSpaceSwitchBudget(ctx, QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
+    for (QString const& name : { QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
+             QStringLiteral("palette-scope"), QStringLiteral("menu-open") }) {
+        runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
+    }
 
     if (ctx.failures == 0)
         std::cout << "verify-motion: all checks passed\n";

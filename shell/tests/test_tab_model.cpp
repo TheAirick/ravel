@@ -10743,6 +10743,42 @@ void test_rav74_cross_site_favicon_clearing()
         "RAV-74 #5: headless navigateActive keeps favicon on same-site navigation and drops it on cross-site navigation");
 }
 
+void test_rav76_workspace_last_active_tab_id()
+{
+    Ravel::TabManager mgr;
+    QString const ws0 = mgr.activeWorkspaceId();
+    QString const ws1 = mgr.createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#9ece6a")));
+    check(mgr.workspaceLastActiveTabId(ws1) == -1,
+        "RAV-76: empty Space has workspaceLastActiveTabId == -1");
+    int const t0 = mgr.createTab(QStringLiteral("https://ravelbrowser.com/a"), true);
+    int const t1 = mgr.createTabInWorkspace(ws1, QStringLiteral("https://nixos.org/b"), false);
+    int const ess = mgr.createTab(QStringLiteral("https://mail.example.test"), false);
+    mgr.setTabEssential(ess, true);
+
+    mgr.activateTab(t0);
+    mgr.switchWorkspace(ws1);
+    check(mgr.workspaceLastActiveTabId(ws0) == t0,
+        "RAV-76: switching away saves the outgoing Space's last active non-Essential tab for pager snapshots");
+
+    mgr.activateTab(t1);
+    mgr.switchWorkspace(ws0);
+    check(mgr.workspaceLastActiveTabId(ws1) == t1,
+        "RAV-76: switching back saves Work Space's last active tab");
+
+    // Closing the saved tab makes workspaceLastActiveTabId return -1 cleanly.
+    mgr.closeTab(t1);
+    check(mgr.workspaceLastActiveTabId(ws1) == -1,
+        "RAV-76: closing a Space's saved lastActiveTabId returns -1");
+
+    // Essential tabs are never stored as Space-local lastActiveTabId.
+    mgr.activateTab(ess);
+    mgr.switchWorkspace(ws1);
+    check(mgr.workspaceLastActiveTabId(ws0) != ess,
+        "RAV-76: an active Essential tab never overwrites a Space's lastActiveTabId");
+    check(mgr.workspaceLastActiveTabId(QStringLiteral("nonexistent-space")) == -1,
+        "RAV-76: nonexistent Space returns -1");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -10808,6 +10844,7 @@ int main(int argc, char* argv[])
     test_rav74_manual_vs_auto_pip_return();
     test_rav74_auto_pip_just_paused_video();
     test_rav74_cross_site_favicon_clearing();
+    test_rav76_workspace_last_active_tab_id();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";
