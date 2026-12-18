@@ -22,6 +22,7 @@
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
+#include "engine/ContentBlockerBridge.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/EmbeddedMetadata.h"
 #include "engine/GlassBridge.h"
@@ -2169,6 +2170,17 @@ int main(int argc, char* argv[])
             return 1;
         }
         webApp = web_app_or_error.release_value();
+        auto lastAppliedPrivacy = config->privacySettings();
+        Ravel::ContentBlockerBridge::applyPolicy(*webApp, lastAppliedPrivacy);
+        QObject::connect(config, &Ravel::RavelConfig::configChanged, &app, [config, &webApp, lastAppliedPrivacy]() mutable {
+            if (!webApp || !WebView::Application::is_initialized())
+                return;
+            auto const nextPrivacy = config->privacySettings();
+            if (nextPrivacy == lastAppliedPrivacy)
+                return;
+            lastAppliedPrivacy = nextPrivacy;
+            Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy);
+        }, Qt::DirectConnection);
         // The engine has already waited for the GPU probe while launching its helpers.
         if (Ravel::debug_graphics_enabled() && !printGraphicsInfo)
             printPresentationGpuDebug();

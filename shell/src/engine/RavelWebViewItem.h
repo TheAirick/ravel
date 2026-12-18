@@ -124,6 +124,7 @@ class RavelWebViewItem : public QQuickItem {
     // The open request's id alone, so QML can check it without copying every row.
     Q_PROPERTY(QString selectDropdownRequestId READ selectDropdownRequestId NOTIFY selectDropdownChanged)
     Q_PROPERTY(bool vimInputBlocked READ vimInputBlocked WRITE setVimInputBlocked NOTIFY vimInputBlockedChanged)
+    Q_PROPERTY(int blockedResourceCount READ blockedResourceCount NOTIFY contentBlockingChanged)
     // RAV-56: the page's renderer crashed (upstream's crash overlay state) or stopped answering.
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashStateChanged)
     Q_PROPERTY(bool crashedForMemory READ crashedForMemory NOTIFY crashStateChanged)
@@ -153,6 +154,7 @@ public:
     void setOverlayCovered(bool covered);
     bool vimInputBlocked() const { return m_vimInputBlocked; }
     void setVimInputBlocked(bool blocked);
+    int blockedResourceCount() const { return m_blockedResourceCount; }
     bool viewportLocked() const { return m_viewportLocked; }
     void setViewportLocked(bool locked);
     bool resizeThrottleActive() const { return m_resizeThrottleActive; }
@@ -459,6 +461,7 @@ signals:
     void pasteConfirmationChanged();
     void selectDropdownChanged();
     void vimInputBlockedChanged();
+    void contentBlockingChanged();
 
 protected:
     void componentComplete() override;
@@ -761,6 +764,7 @@ private:
     QString m_lastConsoleOrigin;
     std::function<bool(QString const& url)> m_consoleOriginValidator;
     bool m_vimInputBlocked { false };
+    int m_blockedResourceCount { 0 };
     bool m_vimProbeInFlight { false };
     quint64 m_vimProbeGeneration { 0 };
     QTimer m_vimProbeTimeoutTimer;

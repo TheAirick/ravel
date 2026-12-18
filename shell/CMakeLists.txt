@@ -430,6 +430,8 @@ qt_add_executable(ravel-shell
     src/automation/AutomationServer.h
     src/automation/AutomationServer.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1000,6 +1002,8 @@ add_executable(ravel-presentation-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1239,6 +1243,8 @@ add_executable(ravel-tabmodel-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1617,6 +1623,8 @@ add_executable(ravel-lifecycle-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1823,6 +1831,8 @@ add_executable(ravel-palette-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -2138,6 +2148,8 @@ add_executable(ravel-essentials-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -2370,6 +2382,8 @@ add_executable(ravel-boosts-vim-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h

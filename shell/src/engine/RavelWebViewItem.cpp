@@ -2116,6 +2116,10 @@ void RavelWebViewItem::ensurePageView()
         cancelPendingJsEvaluations();
         m_consoleEntries.clear();
         ++m_navigationGeneration;
+        if (m_blockedResourceCount != 0) {
+            m_blockedResourceCount = 0;
+            emit contentBlockingChanged();
+        }
         resetHiddenCursor();
         resetFindState();
         setLoadProgress(0.0);
@@ -2172,6 +2176,14 @@ void RavelWebViewItem::ensurePageView()
         emit loadFinished(serialized);
         if (m_pageView && m_pageView->crash_overlay_active())
             scheduleCrashRecoveryRepresent();
+    };
+
+    m_pageView->on_content_blocking_change = [this](WebView::ContentBlockingSnapshot const& snapshot) {
+        int const nextCount = static_cast<int>(snapshot.blocked_resources.size());
+        if (m_blockedResourceCount != nextCount) {
+            m_blockedResourceCount = nextCount;
+            emit contentBlockingChanged();
+        }
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
