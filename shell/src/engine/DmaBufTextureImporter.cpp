@@ -596,7 +596,9 @@ Vector<BackingStoreId> DmaBufTextureImporter::set_active_binding(QSGTexture* tex
             destroy_gpu_fence(prev_fence);
             completed.append(m_active_store);
         } else {
-            void* fence = prev_fence ? prev_fence : create_gpu_fence();
+            if (prev_fence)
+                destroy_gpu_fence(prev_fence);
+            void* fence = create_gpu_fence();
             m_in_flight_stores.push_back({ m_active_store, fence });
             if (m_lease_tracker)
                 m_lease_tracker->add_in_flight_store(m_active_store, this);
@@ -620,6 +622,11 @@ void DmaBufTextureImporter::record_active_draw_fence()
         m_active_draw_fence = nullptr;
     }
     m_active_draw_fence = create_gpu_fence();
+}
+
+void DmaBufTextureImporter::set_fence_hooks_for_testing(FenceHooksForTesting hooks)
+{
+    m_fence_hooks = std::move(hooks);
 }
 
 void DmaBufTextureImporter::prune_except(ReadonlySpan<void const*> live_shared_image_buffers)
@@ -717,6 +724,8 @@ Vector<BackingStoreId> DmaBufTextureImporter::destroy_all_resources()
 
 void* DmaBufTextureImporter::create_gpu_fence() const
 {
+    if (m_fence_hooks.create_fence)
+        return m_fence_hooks.create_fence();
 #if defined(RAVEL_HAS_EGL_DMABUF)
     auto* gl_ctx = QOpenGLContext::currentContext();
     if (!gl_ctx)
@@ -735,6 +744,11 @@ void* DmaBufTextureImporter::create_gpu_fence() const
 
 void DmaBufTextureImporter::destroy_gpu_fence(void* sync) const
 {
+    if (m_fence_hooks.destroy_fence) {
+        if (sync)
+            m_fence_hooks.destroy_fence(sync);
+        return;
+    }
 #if defined(RAVEL_HAS_EGL_DMABUF)
     if (!sync)
         return;
@@ -749,6 +763,8 @@ void DmaBufTextureImporter::destroy_gpu_fence(void* sync) const
 
 bool DmaBufTextureImporter::is_gpu_fence_signaled(void* sync, u64 flush_flag) const
 {
+    if (m_fence_hooks.is_signaled)
+        return !sync || m_fence_hooks.is_signaled(sync, flush_flag);
 #if defined(RAVEL_HAS_EGL_DMABUF)
     if (!sync)
         return true;

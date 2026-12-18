@@ -487,6 +487,113 @@ void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
             "mid-stream fallback: destroy_all_resources releases B and clears all tracker leases");
     }
 
+    // 7b. RAV-69: qt-dmabuf draw-fence ordering and safe fallback.
+    // A store is returned immediately on switch ONLY when a draw fence was recorded after the
+    // frame that last bound it (frameSwapped) AND that fence has already signaled. Otherwise any
+    // unsignaled draw fence is destroyed and a fresh in-flight fence is inserted at sync time.
+    {
+        struct FakeFence {
+            int id { 0 };
+            bool signaled { false };
+            bool destroyed { false };
+        };
+
+        auto tracker = std::make_shared<Ravel::QtDmaBufLeaseTracker>();
+        Ravel::DmaBufTextureImporter importer(tracker);
+
+        std::vector<std::unique_ptr<FakeFence>> fences;
+        bool fencesSupported = true;
+        int nextId = 1;
+        importer.set_fence_hooks_for_testing({
+            .create_fence = [&]() -> void* {
+                if (!fencesSupported)
+                    return nullptr;
+                auto f = std::make_unique<FakeFence>();
+                f->id = nextId++;
+                void* ptr = f.get();
+                fences.push_back(std::move(f));
+                return ptr;
+            },
+            .destroy_fence = [](void* raw) {
+                if (raw)
+                    static_cast<FakeFence*>(raw)->destroyed = true;
+            },
+            .is_signaled = [](void* raw, u64) -> bool {
+                return !raw || static_cast<FakeFence*>(raw)->signaled;
+            },
+        });
+
+        Ravel::BackingStoreId const storeA { 9, 1 };
+        Ravel::BackingStoreId const storeB { 9, 2 };
+        Ravel::BackingStoreId const storeC { 9, 3 };
+        Ravel::BackingStoreId const storeD { 9, 4 };
+
+        // Case 1: Switching A -> B BEFORE frameSwapped records a draw fence must NOT release A immediately.
+        tracker->set_pending_store(storeA);
+        auto imm0 = importer.set_active_binding(nullptr, storeA);
+        check(imm0.is_empty(), "qt-dmabuf fence ordering: initial bind returns no immediate releases");
+        tracker->set_pending_store(storeB);
+        auto immNoDrawFence = importer.set_active_binding(nullptr, storeB);
+        check(immNoDrawFence.is_empty()
+                && tracker->holds(storeA.page_id, storeA.bitmap_id)
+                && importer.has_in_flight_releases()
+                && fences.size() == 1,
+            "qt-dmabuf fence ordering: switch without draw fence keeps A in flight behind a fresh sync fence");
+        check(importer.poll_completed_releases(false).is_empty(),
+            "qt-dmabuf fence ordering: unsignaled sync fence keeps A held");
+        fences[0]->signaled = true;
+        auto polledA = importer.poll_completed_releases(true);
+        check(polledA.contains_slow(storeA) && fences[0]->destroyed && !tracker->holds(storeA.page_id, storeA.bitmap_id),
+            "qt-dmabuf fence ordering: signaled sync fence releases A and destroys fence");
+
+        // Case 2: frameSwapped records draw fence for B; once signaled, switching B -> C releases B immediately.
+        importer.record_active_draw_fence();
+        check(fences.size() == 2, "qt-dmabuf fence ordering: record_active_draw_fence creates draw fence");
+        fences[1]->signaled = true;
+        tracker->set_pending_store(storeC);
+        auto immSignaled = importer.set_active_binding(nullptr, storeC);
+        check(immSignaled.contains_slow(storeB)
+                && fences[1]->destroyed
+                && !importer.has_in_flight_releases()
+                && !tracker->holds(storeB.page_id, storeB.bitmap_id)
+                && tracker->holds(storeC.page_id, storeC.bitmap_id),
+            "qt-dmabuf fence ordering: signaled post-swap draw fence releases B immediately on B -> C");
+
+        // Case 3: frameSwapped records draw fence for C that is NOT yet signaled; switching C -> D must
+        // destroy the old unsignaled draw fence and create a FRESH in-flight fence at sync time.
+        importer.record_active_draw_fence();
+        check(fences.size() == 3 && !fences[2]->signaled,
+            "qt-dmabuf fence ordering: draw fence for C starts unsignaled");
+        tracker->set_pending_store(storeD);
+        auto immUnsignaled = importer.set_active_binding(nullptr, storeD);
+        check(immUnsignaled.is_empty()
+                && fences[2]->destroyed
+                && fences.size() == 4
+                && !fences[3]->destroyed
+                && tracker->holds(storeC.page_id, storeC.bitmap_id)
+                && importer.has_in_flight_releases(),
+            "qt-dmabuf fence ordering: unsignaled draw fence is destroyed and replaced with fresh in-flight fence");
+        fences[3]->signaled = true;
+        auto polledC = importer.poll_completed_releases(true);
+        check(polledC.contains_slow(storeC) && fences[3]->destroyed && !tracker->holds(storeC.page_id, storeC.bitmap_id),
+            "qt-dmabuf fence ordering: fresh in-flight fence releases C once signaled");
+
+        // Case 4: When fences are unsupported (create_fence returns nullptr), fall back to old in-flight path.
+        fencesSupported = false;
+        importer.record_active_draw_fence();
+        tracker->set_pending_store(storeA);
+        auto immUnsupported = importer.set_active_binding(nullptr, storeA);
+        check(immUnsupported.is_empty()
+                && tracker->holds(storeD.page_id, storeD.bitmap_id)
+                && importer.has_in_flight_releases(),
+            "qt-dmabuf fence ordering: unsupported fences fall back to delayed in-flight release path");
+        auto polledD = importer.poll_completed_releases(true);
+        check(polledD.contains_slow(storeD) && !tracker->holds(storeD.page_id, storeD.bitmap_id),
+            "qt-dmabuf fence ordering: fallback poll releases D");
+
+        (void)importer.destroy_all_resources();
+    }
+
     // 8. RoundedWebViewMaterial requires full matrix so Split View items at x > 0 keep local UVs/corners.
     {
         Ravel::RoundedWebViewMaterial material;

@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QMetaObject>
 #include <QQmlParserStatus>
 #include <QQuickWindow>
 #include <QScreen>
@@ -186,8 +187,14 @@ void test_webview_screen_metadata_lifecycle()
     check(syncsAfterInit >= 1, "initial view synced display metadata at least once");
 
     // 2. Window moves from Screen A (164.9 Hz, 1.5x) to Screen B (60.0 Hz, 1.0x).
+    //    Emit the real QWindow::screenChanged signal to verify the Qt signal connection itself.
     reg.set_simulated_screen_for_window(&mainWin, screenB);
-    mainView->notifyScreenChangedForTesting();
+    bool const screenSigOk = QMetaObject::invokeMethod(
+        &mainWin,
+        "screenChanged",
+        Qt::DirectConnection,
+        Q_ARG(QScreen*, mainWin.screen()));
+    check(screenSigOk, "real QWindow::screenChanged signal emitted cleanly");
 
     check(approx(mainView->pageViewPtr()->maximum_frames_per_second(), 60.0),
         "screen change updates view to screen B refresh rate (60.0 Hz)",
@@ -199,10 +206,20 @@ void test_webview_screen_metadata_lifecycle()
         QStringLiteral("got %1").arg(mainView->pageViewPtr()->device_pixel_ratio()));
 
     // 3. Mode / refresh-rate change on the same screen (60.0 -> 143.998 Hz).
+    //    Emit the real QScreen::refreshRateChanged signal when a QScreen is attached.
     Ravel::DisplayMetadataSnapshot screenBMode2 = screenB;
     screenBMode2.refresh_rate = 143.998;
     reg.set_simulated_screen_for_window(&mainWin, screenBMode2);
-    mainView->notifyRefreshRateChangedForTesting();
+    if (QScreen* realScreen = mainWin.screen()) {
+        bool const rateSigOk = QMetaObject::invokeMethod(
+            realScreen,
+            "refreshRateChanged",
+            Qt::DirectConnection,
+            Q_ARG(qreal, static_cast<qreal>(143.998)));
+        check(rateSigOk, "real QScreen::refreshRateChanged signal emitted cleanly");
+    } else {
+        mainView->notifyRefreshRateChangedForTesting();
+    }
 
     check(approx(mainView->pageViewPtr()->maximum_frames_per_second(), 143.998),
         "refreshRateChanged updates view to fractional 143.998 Hz",
