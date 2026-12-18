@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """RAV-69: Fair interleaved scroll benchmark harness (60 Hz & 165 Hz).
 
-Runs a test-only `ravel-scroll-bench` binary (never the shipping `ravel-shell`) inside a fresh
-throwaway HOME/XDG sandbox and a private headless Weston GL compositor configured to 60 Hz or
-165 Hz. Never touches Erik's running Ravel, cgroups, sockets, ~/.config/ravel, or monitors.
+Runs the on-demand test-only `ravel-scroll-bench` binary (build with
+`cmake --build build/shell --target ravel-scroll-bench`; never part of shipping `ravel-shell` or
+default `ravel-tests` builds) inside a fresh throwaway HOME/XDG sandbox and a private headless
+Weston GL compositor (e.g. `nix build nixpkgs#weston -o ~/.cache/ravel/bench/weston`, or pass
+`--weston PATH`) configured to 60 Hz or 165 Hz. Never touches Erik's running Ravel, cgroups,
+sockets, ~/.config/ravel, or monitors.
 
 Features:
 - Interleaved before/after runs (>= 5 rounds per configuration), alternating order per round.

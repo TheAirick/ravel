@@ -2750,10 +2750,12 @@ target_link_libraries(ravel-media-probe-tests PRIVATE
 
 add_test(NAME ravel-media-probe-tests COMMAND ravel-media-probe-tests)
 
-# RAV-69: test-only in-process scroll benchmark harness (not part of shipping ravel-shell, and not a ctest unit test).
+# RAV-69: test-only in-process scroll benchmark harness (not part of shipping ravel-shell, not a ctest
+# unit test, and EXCLUDE_FROM_ALL so default RAVEL_BUILD_TESTS=ON / ravel-tests builds skip it; build
+# on demand via `cmake --build build/shell --target ravel-scroll-bench`).
 get_target_property(_ravel_scroll_bench_sources ravel-presentation-tests SOURCES)
 list(REMOVE_ITEM _ravel_scroll_bench_sources tests/test_wayland_presentation.cpp)
-add_executable(ravel-scroll-bench tests/scroll_bench_main.cpp ${_ravel_scroll_bench_sources})
+add_executable(ravel-scroll-bench EXCLUDE_FROM_ALL tests/scroll_bench_main.cpp ${_ravel_scroll_bench_sources})
 set_target_properties(ravel-scroll-bench PROPERTIES AUTOMOC ON)
 foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
     get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})

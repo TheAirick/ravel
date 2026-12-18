@@ -113,7 +113,11 @@ In `Libraries/LibSandbox/Seccomp.cpp`:
 2. Add `CASE_SYSCALL_NAME(mincore)` to `syscall_name()` so any future diagnostics print `mincore`
    instead of `unknown (27)`.
 
-`mincore(2)` only inspects page residency for the calling process's own address space (since Linux
-5.0, page-cache residency is also restricted to file mappings the caller owns or can write,
-addressing CVE-2019-5489). Returning an errno instead of allowing `mincore` causes `libglvnd` to
-treat the GBM display pointer as invalid and fail WebGL initialization.
+`mincore(2)` only inspects residency for ranges already mapped in the calling process's own address
+space and cannot modify memory or open files. Since Linux 5.2 (commit `134fca9063ad`, *"mm/mincore.c:
+make mincore() more conservative"*, backported to stable kernels, addressing CVE-2019-5489), for
+file mappings the caller neither owns nor can write, the kernel reports every page as resident
+rather than revealing page-cache state. Chromium's Linux GPU and baseline seccomp policies
+(`IsAllowedAddressSpaceAccess` in `syscall_sets.cc`) likewise allow `mincore`. Returning an errno
+instead of allowing `mincore` causes `libglvnd` to treat the GBM display pointer as invalid and
+fail WebGL initialization.
