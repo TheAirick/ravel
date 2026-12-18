@@ -23,5 +23,9 @@ bool runVerifyEssentials(VerifyContext& ctx);
 bool runVerifyAuthRead(VerifyContext& ctx);
 bool runVerifyPrivateSession(VerifyContext& ctx);
 bool runVerifyAgentBridge(VerifyContext& ctx);
+bool runVerifyClipboard(VerifyContext& ctx);
+bool runVerifyRicingOnboarding(VerifyContext& ctx);
+bool runVerifyPopouts(VerifyContext& ctx);
+bool runVerifyTileFolders(VerifyContext& ctx);
 
 } // namespace Ravel
