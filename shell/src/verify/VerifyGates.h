@@ -15,5 +15,7 @@ bool runVerifyPeek(VerifyContext& ctx);
 bool runVerifyThemeSync(VerifyContext& ctx);
 bool runVerifySettings(VerifyContext& ctx);
 bool runVerifyLifecycle(VerifyContext& ctx);
+bool runVerifyIcons(VerifyContext& ctx);
+bool runVerifyPalette(VerifyContext& ctx);
 
 } // namespace Ravel
