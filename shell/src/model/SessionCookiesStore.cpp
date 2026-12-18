@@ -1,0 +1,618 @@
+#include "model/SessionCookiesStore.h"
+
+#include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
+#include "model/SessionStore.h"
+#include "model/SitePrefsStore.h"
+#include "model/TabManager.h"
+
+#include <AK/Time.h>
+#include <LibHTTP/Cookie/Cookie.h>
+#include <LibWebView/Application.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CookieJar.h>
+#include <LibWebView/Profile.h>
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QJsonValue>
+
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <tuple>
+
+#include <pthread.h>
+
+namespace Ravel {
+
+namespace {
+
+struct CookieKey {
+    QString name;
+    QString domain;
+    bool hostOnly { false };
+    QString path;
+    QString partitionKey;
+
+    bool operator==(CookieKey const&) const = default;
+};
+
+size_t qHash(CookieKey const& key, size_t seed = 0)
+{
+    return qHashMulti(seed, key.name, key.domain, key.hostOnly, key.path, key.partitionKey);
+}
+
+QString same_site_to_qstring(HTTP::Cookie::SameSite sameSite)
+{
+    switch (sameSite) {
+    case HTTP::Cookie::SameSite::None:
+        return QStringLiteral("none");
+    case HTTP::Cookie::SameSite::Strict:
+        return QStringLiteral("strict");
+    case HTTP::Cookie::SameSite::Lax:
+        return QStringLiteral("lax");
+    case HTTP::Cookie::SameSite::Default:
+        break;
+    }
+    return QStringLiteral("default");
+}
+
+HTTP::Cookie::SameSite same_site_from_qstring(QString const& value)
+{
+    QString const norm = value.trimmed().toLower();
+    if (norm == QStringLiteral("none"))
+        return HTTP::Cookie::SameSite::None;
+    if (norm == QStringLiteral("strict"))
+        return HTTP::Cookie::SameSite::Strict;
+    if (norm == QStringLiteral("lax"))
+        return HTTP::Cookie::SameSite::Lax;
+    return HTTP::Cookie::SameSite::Default;
+}
+
+qint64 effective_now_ms(qint64 nowMs)
+{
+    return nowMs >= 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+}
+
+} // namespace
+
+SessionCookiesStore::SessionCookiesStore(QObject* parent)
+    : QObject(parent)
+{
+    m_debounceTimer.setSingleShot(true);
+    m_debounceTimer.setInterval(kDebounceMs);
+    connect(&m_debounceTimer, &QTimer::timeout, this, &SessionCookiesStore::saveInBackground);
+}
+
+SessionCookiesStore::~SessionCookiesStore()
+{
+    shutdown();
+}
+
+QString SessionCookiesStore::defaultSnapshotPathForProfileData(QString const& profileDataDir)
+{
+    QString const trimmed = profileDataDir.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    return QDir(trimmed).filePath(QStringLiteral("session-cookies.json"));
+}
+
+QString SessionCookiesStore::defaultSnapshotPath()
+{
+    if (WebView::Application::is_initialized()) {
+        auto const& profile = WebView::Application::profile();
+        if (profile.is_temporary())
+            return {};
+        QString const dataDir = qstring_from_ak_string(profile.paths().data.view());
+        if (!dataDir.isEmpty())
+            return defaultSnapshotPathForProfileData(dataDir);
+    }
+    QString const profileRoot = SitePrefsStore::defaultLadybirdProfilePath();
+    if (profileRoot.isEmpty())
+        return {};
+    return defaultSnapshotPathForProfileData(QDir(profileRoot).filePath(QStringLiteral("data")));
+}
+
+bool SessionCookiesStore::sessionJsonHasRestorableTabs(QJsonObject const& root)
+{
+    QJsonValue const tabsVal = root.value(QStringLiteral("tabs"));
+    if (!tabsVal.isArray())
+        return false;
+    QJsonArray const tabsArr = tabsVal.toArray();
+    for (QJsonValue const& v : tabsArr) {
+        if (!v.isObject())
+            continue;
+        QJsonObject const obj = v.toObject();
+        QString const rawUrl = obj.value(QStringLiteral("url")).toString().trimmed();
+        QString const rawTitle = obj.value(QStringLiteral("title")).toString().trimmed();
+        if (rawUrl.isEmpty()
+            || rawTitle == QStringLiteral("Ravel — Start")
+            || rawUrl.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
+            || rawUrl.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool SessionCookiesStore::shouldRestoreForSession(
+    bool sessionPersistenceEnabled,
+    bool resetSession,
+    QString const& sessionPath)
+{
+    if (!sessionPersistenceEnabled || resetSession || sessionPath.trimmed().isEmpty())
+        return false;
+
+    SessionStore::LoadResult const primary = SessionStore::inspectJsonFile(sessionPath, SessionStore::kSchemaVersion);
+    if (primary.status == SessionStore::LoadStatus::Ok || primary.status == SessionStore::LoadStatus::NewerVersion)
+        return sessionJsonHasRestorableTabs(primary.root);
+
+    if (primary.status == SessionStore::LoadStatus::Missing)
+        return false;
+
+    // Damaged primary session.json: TabManager::loadSession() falls back to the newest good backup.
+    QStringList const candidates = SessionStore::listGoodBackupCandidates(sessionPath);
+    for (QString const& candPath : candidates) {
+        SessionStore::LoadResult const cand = SessionStore::inspectJsonFile(candPath, SessionStore::kSchemaVersion);
+        if (cand.status == SessionStore::LoadStatus::Ok)
+            return sessionJsonHasRestorableTabs(cand.root);
+    }
+    return false;
+}
+
+SessionCookieRecord SessionCookiesStore::fromLadybirdCookie(HTTP::Cookie::Cookie const& cookie)
+{
+    SessionCookieRecord rec;
+    rec.name = qstring_from_ak_string(cookie.name.bytes_as_string_view());
+    rec.value = qstring_from_ak_string(cookie.value.bytes_as_string_view());
+    rec.sameSite = same_site_to_qstring(cookie.same_site);
+    rec.creationTimeMs = static_cast<qint64>(cookie.creation_time.milliseconds_since_epoch());
+    rec.lastAccessTimeMs = static_cast<qint64>(cookie.last_access_time.milliseconds_since_epoch());
+    rec.expiryTimeMs = static_cast<qint64>(cookie.expiry_time.milliseconds_since_epoch());
+    rec.domain = qstring_from_ak_string(cookie.domain.bytes_as_string_view());
+    rec.path = qstring_from_ak_string(cookie.path.bytes_as_string_view());
+    rec.secure = cookie.secure;
+    rec.httpOnly = cookie.http_only;
+    rec.hostOnly = cookie.host_only;
+    rec.partitionKey = qstring_from_utf16_view(cookie.partition_key.utf16_view());
+    return rec;
+}
+
+HTTP::Cookie::Cookie SessionCookiesStore::toLadybirdCookie(SessionCookieRecord const& record)
+{
+    HTTP::Cookie::Cookie cookie;
+    cookie.name = ak_string_from_qstring(record.name);
+    cookie.value = ak_string_from_qstring(record.value);
+    cookie.same_site = same_site_from_qstring(record.sameSite);
+    cookie.creation_time = AK::UnixDateTime::from_milliseconds_since_epoch(record.creationTimeMs);
+    cookie.last_access_time = AK::UnixDateTime::from_milliseconds_since_epoch(record.lastAccessTimeMs);
+    cookie.expiry_time = AK::UnixDateTime::from_milliseconds_since_epoch(record.expiryTimeMs);
+    cookie.domain = ak_string_from_qstring(record.domain);
+    cookie.path = ak_string_from_qstring(record.path.isEmpty() ? QStringLiteral("/") : record.path);
+    cookie.secure = record.secure;
+    cookie.http_only = record.httpOnly;
+    cookie.host_only = record.hostOnly;
+    // Always preserve session-only semantics.
+    cookie.persistent = false;
+    cookie.partition_key = utf16_string_from_qstring(record.partitionKey);
+    return cookie;
+}
+
+QVector<SessionCookieRecord> SessionCookiesStore::captureFromJar(WebView::CookieJar& jar, qint64 nowMs)
+{
+    qint64 const now = effective_now_ms(nowMs);
+    QVector<SessionCookieRecord> records;
+    auto const allCookies = jar.get_all_cookies();
+    records.reserve(static_cast<qsizetype>(allCookies.size()));
+    for (auto const& cookie : allCookies) {
+        if (cookie.persistent)
+            continue;
+        if (cookie.name.is_empty() || cookie.domain.is_empty())
+            continue;
+        if (static_cast<qint64>(cookie.expiry_time.milliseconds_since_epoch()) <= now)
+            continue;
+        records.append(fromLadybirdCookie(cookie));
+    }
+    std::sort(records.begin(), records.end(), [](SessionCookieRecord const& a, SessionCookieRecord const& b) {
+        return std::tie(a.domain, a.path, a.name, a.hostOnly, a.partitionKey)
+            < std::tie(b.domain, b.path, b.name, b.hostOnly, b.partitionKey);
+    });
+    return records;
+}
+
+QByteArray SessionCookiesStore::encodeSnapshot(QVector<SessionCookieRecord> const& cookies)
+{
+    QJsonArray arr;
+    for (SessionCookieRecord const& rec : cookies) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("name"), rec.name);
+        obj.insert(QStringLiteral("value"), rec.value);
+        obj.insert(QStringLiteral("sameSite"), rec.sameSite);
+        obj.insert(QStringLiteral("creationTimeMs"), static_cast<double>(rec.creationTimeMs));
+        obj.insert(QStringLiteral("lastAccessTimeMs"), static_cast<double>(rec.lastAccessTimeMs));
+        obj.insert(QStringLiteral("expiryTimeMs"), static_cast<double>(rec.expiryTimeMs));
+        obj.insert(QStringLiteral("domain"), rec.domain);
+        obj.insert(QStringLiteral("path"), rec.path);
+        obj.insert(QStringLiteral("secure"), rec.secure);
+        obj.insert(QStringLiteral("httpOnly"), rec.httpOnly);
+        obj.insert(QStringLiteral("hostOnly"), rec.hostOnly);
+        if (!rec.partitionKey.isEmpty())
+            obj.insert(QStringLiteral("partitionKey"), rec.partitionKey);
+        arr.append(obj);
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), kSchemaVersion);
+    root.insert(QStringLiteral("cookies"), arr);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+bool SessionCookiesStore::decodeSnapshot(
+    QByteArray const& bytes,
+    QVector<SessionCookieRecord>& outCookies,
+    QString* errorOut)
+{
+    outCookies.clear();
+    if (bytes.trimmed().isEmpty()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("session cookies file is empty");
+        return false;
+    }
+
+    QJsonParseError parseError {};
+    QJsonDocument const doc = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("invalid JSON in session cookies file");
+        return false;
+    }
+
+    QJsonObject const root = doc.object();
+    int const version = root.value(QStringLiteral("version")).toInt(-1);
+    if (version != kSchemaVersion) {
+        if (errorOut)
+            *errorOut = QStringLiteral("unsupported session cookies schema version: %1").arg(version);
+        return false;
+    }
+
+    QJsonValue const arrVal = root.value(QStringLiteral("cookies"));
+    if (!arrVal.isArray()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("missing cookies array in session cookies file");
+        return false;
+    }
+
+    QJsonArray const arr = arrVal.toArray();
+    outCookies.reserve(arr.size());
+    for (QJsonValue const& v : arr) {
+        if (!v.isObject())
+            continue;
+        QJsonObject const obj = v.toObject();
+        SessionCookieRecord rec;
+        rec.name = obj.value(QStringLiteral("name")).toString();
+        rec.value = obj.value(QStringLiteral("value")).toString();
+        rec.domain = obj.value(QStringLiteral("domain")).toString();
+        if (rec.name.isEmpty() || rec.domain.isEmpty())
+            continue;
+        rec.path = obj.value(QStringLiteral("path")).toString();
+        if (rec.path.isEmpty())
+            rec.path = QStringLiteral("/");
+        rec.sameSite = obj.value(QStringLiteral("sameSite")).toString(QStringLiteral("default"));
+        rec.creationTimeMs = static_cast<qint64>(obj.value(QStringLiteral("creationTimeMs")).toDouble(0.0));
+        rec.lastAccessTimeMs = static_cast<qint64>(obj.value(QStringLiteral("lastAccessTimeMs")).toDouble(0.0));
+        rec.expiryTimeMs = static_cast<qint64>(obj.value(QStringLiteral("expiryTimeMs")).toDouble(0.0));
+        rec.secure = obj.value(QStringLiteral("secure")).toBool(false);
+        rec.httpOnly = obj.value(QStringLiteral("httpOnly")).toBool(false);
+        rec.hostOnly = obj.value(QStringLiteral("hostOnly")).toBool(false);
+        rec.partitionKey = obj.value(QStringLiteral("partitionKey")).toString();
+        outCookies.append(std::move(rec));
+    }
+    return true;
+}
+
+bool SessionCookiesStore::saveSnapshotBytes(QString const& path, QByteArray const& bytes, QString* errorOut)
+{
+    return SessionStore::saveBytesToFile(path, bytes, errorOut, SessionStore::DirSync::Yes);
+}
+
+bool SessionCookiesStore::removeSnapshot(QString const& path)
+{
+    if (path.trimmed().isEmpty())
+        return false;
+    if (!QFileInfo::exists(path))
+        return true;
+    return QFile::remove(path);
+}
+
+int SessionCookiesStore::restoreIntoJar(
+    WebView::CookieJar& jar,
+    QVector<SessionCookieRecord> const& cookies,
+    qint64 nowMs)
+{
+    if (cookies.isEmpty())
+        return 0;
+
+    qint64 const now = effective_now_ms(nowMs);
+    struct ExistingTimes {
+        qint64 lastAccessMs { 0 };
+        qint64 creationMs { 0 };
+    };
+    QHash<CookieKey, ExistingTimes> existingByKey;
+    auto const existingCookies = jar.get_all_cookies();
+    existingByKey.reserve(static_cast<qsizetype>(existingCookies.size()));
+    for (auto const& c : existingCookies) {
+        CookieKey key {
+            qstring_from_ak_string(c.name.bytes_as_string_view()),
+            qstring_from_ak_string(c.domain.bytes_as_string_view()),
+            c.host_only,
+            qstring_from_ak_string(c.path.bytes_as_string_view()),
+            qstring_from_utf16_view(c.partition_key.utf16_view()),
+        };
+        existingByKey.insert(
+            std::move(key),
+            ExistingTimes {
+                static_cast<qint64>(c.last_access_time.milliseconds_since_epoch()),
+                static_cast<qint64>(c.creation_time.milliseconds_since_epoch()),
+            });
+    }
+
+    int restored = 0;
+    for (SessionCookieRecord const& rec : cookies) {
+        if (rec.name.isEmpty() || rec.domain.isEmpty())
+            continue;
+        if (rec.expiryTimeMs <= now)
+            continue;
+        CookieKey const key {
+            rec.name,
+            rec.domain,
+            rec.hostOnly,
+            rec.path.isEmpty() ? QStringLiteral("/") : rec.path,
+            rec.partitionKey,
+        };
+        if (auto it = existingByKey.constFind(key); it != existingByKey.constEnd()) {
+            if (it->lastAccessMs > rec.lastAccessTimeMs)
+                continue;
+            if (it->lastAccessMs == rec.lastAccessTimeMs && it->creationMs >= rec.creationTimeMs)
+                continue;
+        }
+        jar.update_cookie(toLadybirdCookie(rec));
+        ++restored;
+    }
+    return restored;
+}
+
+int SessionCookiesStore::restoreFileIntoJar(WebView::CookieJar& jar, QString const& path, qint64 nowMs)
+{
+    if (path.trimmed().isEmpty())
+        return 0;
+    QFile file(path);
+    if (!file.exists() || !file.open(QIODevice::ReadOnly))
+        return 0;
+    QVector<SessionCookieRecord> records;
+    if (!decodeSnapshot(file.readAll(), records))
+        return 0;
+    return restoreIntoJar(jar, records, nowMs);
+}
+
+void SessionCookiesStore::setPersistenceEnabled(bool enabled)
+{
+    m_persistenceEnabled = enabled;
+    if (!m_persistenceEnabled)
+        m_debounceTimer.stop();
+}
+
+void SessionCookiesStore::setSnapshotPath(QString const& path)
+{
+    m_snapshotPath = path.trimmed();
+}
+
+void SessionCookiesStore::bindTabManager(TabManager* tabManager)
+{
+    if (m_tabManager == tabManager)
+        return;
+    disconnectAll();
+    m_tabManager = tabManager;
+    if (!m_tabManager || m_shutdown)
+        return;
+
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::sessionSavedSync, this, [this]() {
+        saveNow();
+    }));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::sessionSavedBackground, this, [this]() {
+        saveInBackground();
+    }));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabWebViewAttached, this, &SessionCookiesStore::attachToWebView));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, &SessionCookiesStore::handleTabClosed));
+
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (tab.webView)
+            attachToWebView(tab.id, tab.webView);
+    }
+}
+
+void SessionCookiesStore::attachToWebView(int tabId, RavelWebViewItem* view)
+{
+    if (!view || tabId < 0 || m_shutdown)
+        return;
+    handleTabClosed(tabId);
+
+    QVector<QMetaObject::Connection> conns;
+    QPointer<RavelWebViewItem> safeView(view);
+    conns.append(connect(view, &RavelWebViewItem::loadFinished, this, [this, safeView](QString const&) {
+        if (!safeView || safeView->privateSession())
+            return;
+        scheduleSave();
+    }));
+    conns.append(connect(view, &RavelWebViewItem::userInteracted, this, [this, safeView]() {
+        if (!safeView || safeView->privateSession())
+            return;
+        scheduleSave();
+    }));
+    conns.append(connect(view, &RavelWebViewItem::destroyed, this, [this, tabId]() {
+        m_webViewConns.remove(tabId);
+    }));
+    m_webViewConns.insert(tabId, std::move(conns));
+}
+
+void SessionCookiesStore::handleTabClosed(int tabId)
+{
+    if (auto it = m_webViewConns.find(tabId); it != m_webViewConns.end()) {
+        for (auto const& conn : it.value())
+            disconnect(conn);
+        m_webViewConns.erase(it);
+    }
+}
+
+void SessionCookiesStore::disconnectAll()
+{
+    for (auto const& conn : m_tabManagerConns)
+        disconnect(conn);
+    m_tabManagerConns.clear();
+    for (auto const& list : m_webViewConns) {
+        for (auto const& conn : list)
+            disconnect(conn);
+    }
+    m_webViewConns.clear();
+}
+
+void SessionCookiesStore::scheduleSave()
+{
+    if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
+        return;
+    if (!m_debounceTimer.isActive())
+        m_debounceTimer.start();
+}
+
+bool SessionCookiesStore::saveNow()
+{
+    m_debounceTimer.stop();
+    if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
+        return false;
+    if (!WebView::Application::is_initialized())
+        return false;
+    auto* jar = WebView::Application::default_session().cookie_jar.ptr();
+    if (!jar)
+        return false;
+
+    QVector<SessionCookieRecord> const records = captureFromJar(*jar);
+    QByteArray const bytes = encodeSnapshot(records);
+
+    quint64 seq = 0;
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_pending.has_value()) {
+            m_pending.reset();
+            m_idle.notify_all();
+        }
+        seq = m_nextSeq++;
+    }
+    std::lock_guard writeLock(m_writeMutex);
+    return writeLocked(m_snapshotPath, bytes, seq, /*skipIfSame=*/true);
+}
+
+void SessionCookiesStore::saveInBackground()
+{
+    m_debounceTimer.stop();
+    if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
+        return;
+    if (!WebView::Application::is_initialized())
+        return;
+    auto* jar = WebView::Application::default_session().cookie_jar.ptr();
+    if (!jar)
+        return;
+
+    QVector<SessionCookieRecord> records = captureFromJar(*jar);
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop)
+            return;
+        m_pending = Job { m_snapshotPath, std::move(records), m_nextSeq++ };
+        if (!m_thread.joinable())
+            m_thread = std::thread([this]() { workerRun(); });
+    }
+    m_wake.notify_one();
+}
+
+bool SessionCookiesStore::writeLocked(QString const& path, QByteArray const& bytes, quint64 seq, bool skipIfSame)
+{
+    if (seq < m_lastCommittedSeq)
+        return true;
+    if (skipIfSame && path == m_lastPath && bytes == m_lastBytes && QFileInfo::exists(path)) {
+        m_lastCommittedSeq = seq;
+        return true;
+    }
+    QString err;
+    bool const ok = saveSnapshotBytes(path, bytes, &err);
+    if (ok) {
+        m_lastCommittedSeq = seq;
+        m_lastPath = path;
+        m_lastBytes = bytes;
+    } else if (!err.isEmpty()) {
+        // Never log cookie names or values — only the filesystem error string.
+        std::cerr << "ravel-shell: failed to save session cookies (" << err.toStdString() << ")\n";
+    }
+    return ok;
+}
+
+void SessionCookiesStore::workerRun()
+{
+    pthread_setname_np(pthread_self(), "ravel-cookies");
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock lock(m_mutex);
+            m_wake.wait(lock, [this]() { return m_stop || m_pending.has_value(); });
+            if (!m_pending.has_value())
+                return;
+            job = std::move(*m_pending);
+            m_pending.reset();
+            m_inFlight = true;
+        }
+
+        QByteArray const bytes = encodeSnapshot(job.records);
+        job.records.clear();
+        {
+            std::lock_guard writeLock(m_writeMutex);
+            writeLocked(job.path, bytes, job.seq, /*skipIfSame=*/true);
+        }
+
+        {
+            std::lock_guard lock(m_mutex);
+            m_inFlight = false;
+        }
+        m_idle.notify_all();
+    }
+}
+
+bool SessionCookiesStore::waitForIdle(int timeoutMs)
+{
+    std::unique_lock lock(m_mutex);
+    return m_idle.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this]() {
+        return !m_inFlight && !m_pending.has_value();
+    });
+}
+
+void SessionCookiesStore::shutdown()
+{
+    m_shutdown = true;
+    m_debounceTimer.stop();
+    disconnectAll();
+    {
+        std::lock_guard lock(m_mutex);
+        m_stop = true;
+        m_pending.reset();
+    }
+    m_wake.notify_all();
+    if (m_thread.joinable())
+        m_thread.join();
+}
+
+} // namespace Ravel

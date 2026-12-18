@@ -993,7 +993,9 @@ bool TabManager::saveSessionNow()
     bool const meaningful = SessionStore::isMeaningfulSession(root);
     QString err;
     bool const ok = m_sessionWriter->writeNow(path, SessionStore::encodeSession(root), &err, meaningful);
-    if (!ok && !err.isEmpty())
+    if (ok)
+        emit sessionSavedSync();
+    else if (!err.isEmpty())
         std::cerr << "ravel-shell: failed to save session (" << err.toStdString() << ")\n";
     return ok;
 }
@@ -1025,6 +1027,7 @@ void TabManager::saveSessionInBackground()
         QJsonObject const root = sessionSnapshotToJson(*snap);
         return { SessionStore::encodeSession(root), SessionStore::isMeaningfulSession(root) };
     });
+    emit sessionSavedBackground();
 }
 
 bool TabManager::waitForSessionWrites(int timeoutMs)

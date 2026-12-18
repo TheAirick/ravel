@@ -883,6 +883,9 @@ signals:
     void privateSessionReset();
     void sessionNoticeChanged();
     void sessionWriteProtectedChanged();
+    // RAV-81: emitted when session.json is saved so SessionCookiesStore stays in step.
+    void sessionSavedSync();
+    void sessionSavedBackground();
 
 private:
     struct CreateTabOptions {
