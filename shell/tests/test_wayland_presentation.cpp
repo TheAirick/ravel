@@ -1952,7 +1952,6 @@ void test_hover_overlay_and_qml_policy()
                                 QMetaObject::invokeMethod(root, "openNewTabAndFocusUrl");
                                 QCoreApplication::processEvents();
                                 auto* urlInput = sidebarItem->findChild<QQuickItem*>(QStringLiteral("urlInput"));
-                                auto* focusedPh = sidebarItem->findChild<QQuickItem*>(QStringLiteral("urlPillFocusedPlaceholder"));
                                 auto* startSearch = root->findChild<QQuickItem*>(QStringLiteral("startPageSearchInput"));
                                 check(tabMgr->startPageState() == QStringLiteral("draft")
                                         && startSearch != nullptr

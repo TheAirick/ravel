@@ -5697,11 +5697,39 @@ int main(int argc, char* argv[])
                         bool invalidRejected = false;
                         bool keptOnCollapse = false;
                         bool infoOpenedAndClosed = false;
+                        bool shortcutsFoldedSearchOnly = false;
+
+                        auto* labelsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_tabs_start_page_shortcut_labels"));
+                        auto* shortcutsSettingRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_tabs_start_page_shortcuts"));
 
                         if (urlRow && urlCtrl && infoBtn) {
                             config->setNewTabPage(QStringLiteral("start-page"));
+                            config->setStartPageLayout(QStringLiteral("full"));
                             config->flushPendingWrites();
                             collapsedInitially = pumpUntil([&]() { return urlRow->height() <= 0.5 && !urlRow->isVisible(); }, 500);
+
+                            bool const expandedForFull = labelsRow && shortcutsSettingRow
+                                && pumpUntil([&]() {
+                                       return labelsRow->height() > 40.0 && labelsRow->isVisible()
+                                           && shortcutsSettingRow->height() > 40.0 && shortcutsSettingRow->isVisible();
+                                   },
+                                    500);
+                            config->setStartPageLayout(QStringLiteral("search-only"));
+                            config->flushPendingWrites();
+                            bool const foldedOnSearchOnly = labelsRow && shortcutsSettingRow
+                                && pumpUntil([&]() {
+                                       return labelsRow->height() <= 0.5 && !labelsRow->isVisible()
+                                           && shortcutsSettingRow->height() <= 0.5 && !shortcutsSettingRow->isVisible();
+                                   },
+                                    500);
+                            config->setStartPageLayout(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            shortcutsFoldedSearchOnly = expandedForFull && foldedOnSearchOnly
+                                && pumpUntil([&]() {
+                                       return labelsRow->height() > 40.0 && labelsRow->isVisible()
+                                           && shortcutsSettingRow->height() > 40.0 && shortcutsSettingRow->isVisible();
+                                   },
+                                    500);
 
                             config->setNewTabPage(QStringLiteral("website"));
                             config->flushPendingWrites();
@@ -5741,14 +5769,15 @@ int main(int argc, char* argv[])
                         }
                         config->setNewTabPage(QStringLiteral("start-page"));
                         config->setNewTabUrl(QString());
+                        config->setStartPageLayout(QStringLiteral("full"));
                         config->flushPendingWrites();
 
                         bool const step2cOk = collapsedInitially && expandedOnWebsite && validSaved
-                            && invalidRejected && keptOnCollapse && infoOpenedAndClosed;
+                            && invalidRejected && keptOnCollapse && infoOpenedAndClosed && shortcutsFoldedSearchOnly;
                         reportStep(QStringLiteral("2c.start-page-group"), step2cOk,
-                            QStringLiteral("collapsed=%1 expanded=%2 valid=%3 invalid=%4 kept=%5 info=%6")
+                            QStringLiteral("collapsed=%1 expanded=%2 valid=%3 invalid=%4 kept=%5 info=%6 foldShortcuts=%7")
                                 .arg(collapsedInitially).arg(expandedOnWebsite).arg(validSaved)
-                                .arg(invalidRejected).arg(keptOnCollapse).arg(infoOpenedAndClosed));
+                                .arg(invalidRejected).arg(keptOnCollapse).arg(infoOpenedAndClosed).arg(shortcutsFoldedSearchOnly));
                     }
                 }
 
@@ -6434,6 +6463,12 @@ int main(int argc, char* argv[])
                         tabMgr->toggleSettings(QString());
                         pumpMs(60);
                     }
+                    int step15WebTab = -1;
+                    if (!tabMgr->activeWebView()) {
+                        step15WebTab = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                        pumpUntil([&]() { return tabMgr->activeWebView() != nullptr; }, 1500);
+                        pumpMs(40);
+                    }
                     auto* webView = tabMgr->activeWebView();
                     bool webViewIgnoredDirect = false;
                     bool webViewFocusOpened = false;
@@ -6480,6 +6515,8 @@ int main(int argc, char* argv[])
                         sendCtrlComma();
                         sidebarFocusOpened = tabMgr->activeInternalPage() == QStringLiteral("settings");
                     }
+                    if (step15WebTab >= 0)
+                        tabMgr->closeTab(step15WebTab);
 
                     bool const step15Ok = webViewIgnoredDirect && webViewFocusOpened
                         && settingsFocusClosed && urlBarFocusOpened && sidebarFocusOpened && qmlWarnings.isEmpty();

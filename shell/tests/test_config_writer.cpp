@@ -1146,8 +1146,16 @@ void testStartPageConfig()
     cfg.setNewTabPage(QStringLiteral("website"));
     expect(cfg.setNewTabUrl(QStringLiteral("kagi.com")) && cfg.newTabUrl() == QStringLiteral("https://kagi.com"),
         QStringLiteral("setNewTabUrl normalizes bare host to https://"));
-    expect(!cfg.setNewTabUrl(QStringLiteral("data:text/html,hi")) && cfg.newTabUrl() == QStringLiteral("https://kagi.com"),
+    expect(cfg.setNewTabUrl(QStringLiteral("localhost:8080/home"))
+            && cfg.newTabUrl() == QStringLiteral("https://localhost:8080/home"),
+        QStringLiteral("setNewTabUrl normalizes bare host:port with path to https://"));
+    expect(!cfg.setNewTabUrl(QStringLiteral("javascript:123"))
+            && cfg.newTabUrl() == QStringLiteral("https://localhost:8080/home"),
+        QStringLiteral("setNewTabUrl rejects javascript:123 scheme"));
+    expect(!cfg.setNewTabUrl(QStringLiteral("data:text/html,hi"))
+            && cfg.newTabUrl() == QStringLiteral("https://localhost:8080/home"),
         QStringLiteral("setNewTabUrl refuses data: URL"));
+    cfg.setNewTabUrl(QStringLiteral("kagi.com"));
     cfg.setStartPageLayout(QStringLiteral("search-and-shortcuts"));
     cfg.setStartPageShortcutLabels(true);
     cfg.setStartPageShortcuts(QStringLiteral("custom"));

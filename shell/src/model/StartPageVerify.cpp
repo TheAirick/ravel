@@ -3,12 +3,14 @@
 #include "config/RavelConfig.h"
 #include "model/StartPageController.h"
 #include "model/TabManager.h"
+#include "palette/PaletteProvider.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QJSValue>
+#include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QThread>
@@ -363,19 +365,45 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
 
     // ---- 5. Edge cases (Peek, Automation, Private, Ctrl+Shift+T, Multi-Window, Zero-Chrome, Split Draft) ----
     {
-        // Peek window empty uses compact StartPage without spawning WebContent or touching main window
+        // Peek window empty uses compact StartPage without spawning WebContent, and reopening
+        // Peek with no URL while a page is already loaded preserves that page.
         int const mainLiveBefore = countLiveWebViews(tabs);
         QMetaObject::invokeMethod(rootObj, "openPeekWindow", Q_ARG(QVariant, QString()), Q_ARG(QVariant, true));
         QObject* peekWin = rootObj->findChild<QObject*>(QStringLiteral("peekWindow"));
-        auto* peekWinQuick = qobject_cast<QWindow*>(peekWin);
-        bool const peekOk = pumpUntil([&]() {
+        auto* peekWinQuick = qobject_cast<QQuickWindow*>(peekWin);
+        bool const peekEmptyOk = pumpUntil([&]() {
             if (!peekWinQuick || !peekWinQuick->isVisible())
                 return false;
             auto* pStart = findItem(peekWinQuick->contentItem(), QStringLiteral("peekStartPage"));
             return pStart && pStart->isVisible() && pStart->property("compact").toBool();
         }, 600) && (countLiveWebViews(tabs) == mainLiveBefore);
+        QMetaObject::invokeMethod(rootObj, "openPeekWindow", Q_ARG(QVariant, dataUrl(QStringLiteral("Peek Loaded"))), Q_ARG(QVariant, false));
+        bool const peekLoadedPage = pumpUntil([&]() {
+            if (!peekWinQuick)
+                return false;
+            auto* pView = findItem(peekWinQuick->contentItem(), QStringLiteral("peekWebView"));
+            auto* pStart = findItem(peekWinQuick->contentItem(), QStringLiteral("peekStartPage"));
+            return pView && (!pStart || !pStart->isVisible());
+        }, 1200);
+        QMetaObject::invokeMethod(rootObj, "openPeekWindow", Q_ARG(QVariant, QString()), Q_ARG(QVariant, true));
+        pumpMs(40);
+        auto* peekViewAfterReopen = peekWinQuick ? findItem(peekWinQuick->contentItem(), QStringLiteral("peekWebView")) : nullptr;
+        auto* peekStartAfterReopen = peekWinQuick ? findItem(peekWinQuick->contentItem(), QStringLiteral("peekStartPage")) : nullptr;
+        bool const peekPreserveOk = peekLoadedPage
+            && peekViewAfterReopen != nullptr
+            && (!peekStartAfterReopen || !peekStartAfterReopen->isVisible());
+        bool const peekOk = peekEmptyOk && peekPreserveOk;
         QMetaObject::invokeMethod(rootObj, "dismissPeekWindow");
         pumpMs(40);
+
+        // Palette "action:new-tab" triggers Draft Start Page without creating a blank real tab.
+        int const countBeforePal = tabs->count();
+        QVariantMap const palNewRes = PaletteProvider::instance()->execute(QStringLiteral("action:new-tab"));
+        bool const paletteNewTabOk = palNewRes.value(QStringLiteral("ok")).toBool()
+            && pumpUntil([&]() { return tabs->startPageState() == QStringLiteral("draft"); }, 400)
+            && tabs->count() == countBeforePal;
+        tabs->cancelDraft();
+        pumpMs(30);
 
         // Automation Space: agent close stays quietResting without opening Search Box modal
         QString const autoWs = tabs->ensureAutomationSpace();
@@ -423,7 +451,11 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->closeTab(reopenedOlder);
         tabs->beginDraft();
         int const reopenedNewest = tabs->reopenLastClosedTab();
-        bool const ctrlShiftTOk = (reopenedNewest > 0 && tabs->activeTabId() == reopenedNewest && tabs->startPageState() == QStringLiteral("none"));
+        bool const handoffStarted = (reopenedNewest > 0 && tabs->activeTabId() == reopenedNewest
+            && (tabs->startPageState() == QStringLiteral("handoff") || tabs->startPageState() == QStringLiteral("none")));
+        bool const ctrlShiftTOk = handoffStarted && pumpUntil([&]() {
+            return tabs->startPageState() == QStringLiteral("none");
+        }, 2200);
         tabs->closeTab(reopenedNewest);
         tabs->clearClosedTabsForTesting();
 
@@ -466,11 +498,11 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->closeTab(hostTab);
         tabs->clearClosedTabsForTesting();
 
-        bool const ok5 = peekOk && autoOk && privateOk && reopenClickOk && ctrlShiftTOk
+        bool const ok5 = peekOk && paletteNewTabOk && autoOk && privateOk && reopenClickOk && ctrlShiftTOk
             && multiWinOk && zeroChromeOk && splitDraftOk;
         c.step(QStringLiteral("5.edge-cases"), ok5,
-            QStringLiteral("peek=%1 auto=%2 priv=%3 reopenAt=%4 ctrlShiftT=%5 multi=%6 zeroChrome=%7 splitDraft=%8")
-                .arg(peekOk).arg(autoOk).arg(privateOk).arg(reopenClickOk).arg(ctrlShiftTOk)
+            QStringLiteral("peek=%1 palNew=%2 auto=%3 priv=%4 reopenAt=%5 ctrlShiftT=%6 multi=%7 zeroChrome=%8 splitDraft=%9")
+                .arg(peekOk).arg(paletteNewTabOk).arg(autoOk).arg(privateOk).arg(reopenClickOk).arg(ctrlShiftTOk)
                 .arg(multiWinOk).arg(zeroChromeOk).arg(splitDraftOk));
     }
 
@@ -582,7 +614,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         config->setNewTabPage(QStringLiteral("website"));
         config->setNewTabUrl(QStringLiteral("https://kagi.com"));
         config->flushPendingWrites();
-        tabs->openSettings(QStringLiteral("tabs#tabs-new-tab-page"));
+        tabs->openSettings(QStringLiteral("tabs#tabs_new_tab_page"));
         pumpUntil([&]() {
             return tabs->activeInternalPage() == QStringLiteral("settings")
                 && findItem(content, QStringLiteral("settingsRow_tabs_new_tab_page")) != nullptr;
