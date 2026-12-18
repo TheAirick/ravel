@@ -7,6 +7,7 @@
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "WaylandPageSurface.h"
+#include "WheelInput.h"
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialMatcher.h"
@@ -87,6 +88,10 @@
 #include <csignal>
 #include <iostream>
 #include <sys/stat.h>
+#ifdef RAVEL_SCROLL_BENCH
+#include <chrono>
+#include <iomanip>
+#endif
 
 namespace Ravel {
 
@@ -267,69 +272,13 @@ Web::UIEvents::KeyCode to_web_keycode(QKeyEvent const& event)
     return Web::UIEvents::Key_Invalid;
 }
 
-bool is_running_on_wayland()
+#ifdef RAVEL_SCROLL_BENCH
+double scroll_bench_trace_ms()
 {
-    static bool const wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
-    return wayland;
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
-
-bool wheel_scrolls_continuously(QWheelEvent const& event)
-{
-    if (event.phase() != Qt::NoScrollPhase)
-        return true;
-    if (is_running_on_wayland())
-        return event.source() != Qt::MouseEventNotSynthesized;
-    auto const* device = event.pointingDevice();
-    return device && device->type() == QInputDevice::DeviceType::TouchPad;
-}
-
-struct ComputedWheelDelta {
-    QPointF delta;
-    QPointF tick_120ths;
-    Web::WheelDeltaPrecision precision { Web::WheelDeltaPrecision::Discrete };
-};
-
-ComputedWheelDelta compute_wheel_delta(QWheelEvent const& event)
-{
-    auto make_precise = [](QPointF pixel_delta) -> ComputedWheelDelta {
-        return {
-            pixel_delta,
-            {
-                Web::wheel_tick_120ths_from_pixel_delta(pixel_delta.x(), Web::WheelDeltaPrecision::Precise),
-                Web::wheel_tick_120ths_from_pixel_delta(pixel_delta.y(), Web::WheelDeltaPrecision::Precise),
-            },
-            Web::WheelDeltaPrecision::Precise,
-        };
-    };
-
-    if (is_running_on_wayland() && wheel_scrolls_continuously(event)) {
-        constexpr double gain = 4.0;
-        constexpr double angle_units_per_axis_unit = 12.0;
-        auto const angle = -event.angleDelta();
-        if (!angle.isNull())
-            return make_precise(QPointF(angle) * (gain / angle_units_per_axis_unit));
-        return make_precise(QPointF(-event.pixelDelta()) * gain);
-    }
-
-    auto const pixel_delta = -event.pixelDelta();
-    if (!pixel_delta.isNull() && wheel_scrolls_continuously(event))
-        return make_precise(pixel_delta);
-
-    auto const angle_delta = -event.angleDelta();
-    if (!angle_delta.isNull()) {
-        constexpr double wheel_lines = 3.0;
-        constexpr double line_px = 40.0;
-        constexpr double ticks_per_notch = 120.0;
-        QPointF const notch_120ths(-static_cast<double>(angle_delta.x()), static_cast<double>(angle_delta.y()));
-        return {
-            notch_120ths * ((wheel_lines * line_px) / ticks_per_notch),
-            notch_120ths,
-            Web::WheelDeltaPrecision::Discrete,
-        };
-    }
-
-    return make_precise(pixel_delta);
-}
+#endif
 
 Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
 {
@@ -1580,6 +1529,10 @@ void RavelWebViewItem::initWaylandPageSurface()
         if (!index.has_value())
             return;
         auto entry = m_backingStoresWaitingForRelease.take(*index);
+#ifdef RAVEL_SCROLL_BENCH
+        std::cerr << "SCROLL_TRACE release_sent " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+                  << " bmp=" << entry.bitmap_id << " deferred=1\n";
+#endif
         if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
             m_pageView->release_backing_store_now(entry.bitmap_id);
         } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
@@ -1889,6 +1842,10 @@ void RavelWebViewItem::releaseCompletedQtDmaBufStores(Vector<BackingStoreId> con
         if (!index.has_value())
             continue;
         auto entry = m_backingStoresWaitingForRelease.take(*index);
+#ifdef RAVEL_SCROLL_BENCH
+        std::cerr << "SCROLL_TRACE release_sent " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+                  << " bmp=" << entry.bitmap_id << " deferred=1\n";
+#endif
         if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
             m_pageView->release_backing_store_now(entry.bitmap_id);
         } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
@@ -1946,8 +1903,18 @@ bool RavelWebViewItem::deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositor
 
     bool const heldByWayland = m_pageSurface && m_pageSurface->holds_backing_store(pageId, bitmapId);
     bool const heldByQtDmaBuf = m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(pageId, bitmapId);
-    if (!heldByWayland && !heldByQtDmaBuf)
+    if (!heldByWayland && !heldByQtDmaBuf) {
+#ifdef RAVEL_SCROLL_BENCH
+        std::cerr << "SCROLL_TRACE release_sent " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+                  << " bmp=" << bitmapId << " deferred=0\n";
+#endif
         return false;
+    }
+
+#ifdef RAVEL_SCROLL_BENCH
+    std::cerr << "SCROLL_TRACE defer_release " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+              << " bmp=" << bitmapId << " qt=" << (heldByQtDmaBuf ? 1 : 0) << " wl=" << (heldByWayland ? 1 : 0) << '\n';
+#endif
 
     if (!m_backingStoresWaitingForRelease.contains([&](auto const& entry) {
             return entry.page_id == pageId && entry.bitmap_id == bitmapId;
@@ -4985,6 +4952,12 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             // the next frame via window->update() if any fence is still in flight.
             auto completed = importer->poll_completed_releases(/*flush_commands=*/isFrameSwapped);
             bool const stillPending = isFrameSwapped && importer->has_in_flight_releases();
+#ifdef RAVEL_SCROLL_BENCH
+            std::cerr << "SCROLL_TRACE poll_fence " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+                      << " swapped=" << (isFrameSwapped ? 1 : 0)
+                      << " done=" << completed.size()
+                      << " pending=" << (stillPending ? 1 : 0) << '\n';
+#endif
             RavelWebViewItem::postQtDmaBufReleasesToGui(state, move(completed), stillPending);
         };
 
@@ -5022,6 +4995,9 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
 
 void RavelWebViewItem::handleFrameReady()
 {
+#ifdef RAVEL_SCROLL_BENCH
+    std::cerr << "SCROLL_TRACE frame_ready " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms() << '\n';
+#endif
     if (m_pageView)
         m_pageView->clear_readback_cache();
     QSize const presentedSize = presentCurrentFrame(true);
@@ -5399,6 +5375,11 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 importer->set_active_binding(
                     importResult.texture,
                     { m_pendingQtDmaBufFrame.page_id, m_pendingQtDmaBufFrame.bitmap_id });
+#ifdef RAVEL_SCROLL_BENCH
+                std::cerr << "SCROLL_TRACE paint_node " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+                          << " mode=qt-dmabuf bmp=" << m_pendingQtDmaBufFrame.bitmap_id
+                          << " hit=" << (importResult.cache_hit ? 1 : 0) << '\n';
+#endif
 
                 auto const liveBuffers = m_pageView->backing_stores().shared_image_buffers();
                 Vector<void const*> livePtrs;
@@ -5959,6 +5940,13 @@ void RavelWebViewItem::wheelEvent(QWheelEvent* event)
     };
 
     auto const delta = compute_wheel_delta(*event);
+#ifdef RAVEL_SCROLL_BENCH
+    std::cerr << "SCROLL_TRACE wheel_in " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+              << " dx=" << delta.delta.x() << " dy=" << delta.delta.y()
+              << " ty=" << delta.tick_120ths.y()
+              << " prec=" << (delta.precision == Web::WheelDeltaPrecision::Discrete ? "D" : "P")
+              << " phase=" << static_cast<int>(event->phase()) << '\n';
+#endif
     m_pageView->enqueue_input_event(Web::MouseEvent {
         Web::MouseEvent::Type::MouseWheel,
         pos,

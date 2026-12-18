@@ -8,10 +8,12 @@ an API Ravel uses (like `0001-download-request-hook.patch`) doesn't: without it 
 so the nightly stops with `build-broke`, and someone moves Ravel to upstream's way and deletes the
 patch by hand.
 
-Today the queue holds one patch, `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel
-before it writes a download a page started, naming the view, so a flood of files can be held behind
-one prompt). Besides it there is the NixOS packaging patch in `pins/patches/`, which is a distro
-packaging change, not an engine fix.
+Today the queue holds two patches:
+
+- `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel before it writes a download a page started, naming the view, so a flood of files can be held behind one prompt);
+- `0002-allow-gpu-mincore.patch` (RAV-69: WebGL pages crash the graphics helper under the Linux GPU seccomp sandbox because `libglvnd`'s `eglGetDisplay()` calls `mincore()`).
+
+Besides them there is the NixOS packaging patch in `pins/patches/`, which is a distro packaging change, not an engine fix.
 
 ## Rules
 
