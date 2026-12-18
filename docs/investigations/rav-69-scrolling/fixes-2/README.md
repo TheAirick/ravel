@@ -122,7 +122,72 @@ Measured across the full process tree (`ravel-scroll-bench`, `ladybird-gpu`, `la
 
 ### Cloud Test (`scripts/cloud-test.sh` on AMD Zen 3)
 
-*(Added immediately after the cloud-test run on the final commit completes.)*
+Run on commit `bb0649e` (the final code + measurement commit before adding this table) on `runic-builder` (AMD EPYC 7B13, 16 CPUs, kernel `6.1.0-59-cloud-amd64`, CPU has AVX-512: **no**), 2026-12-18T11:49Z:
+
+- **Result:** **0 step(s) failed, 0 skipped, 0 retried once for timing**
+- **Built closures:** `/nix/store/x9x5c9iqx9qx2fd44dz57yayfl2jgsj2-ravel-0.1.0`, `/nix/store/rvr5ial1qg9pszb3afbrhdida3svpxsl-ravel-tests-0.1.0`
+- **Logs:** `/home/builder/ravel-cloud-test/runs/bb0649e-20261218-024337-1214508/logs` on `runic-builder`
+
+| Step | Result | Time | Detail |
+| --- | --- | ---: | --- |
+| host has swap or zram (lifecycle 4b) | PASS | 0s | `/dev/zram0 8025 MB` |
+| `nix build .#ravel .#ravel-tests` | PASS | 2950s | `x9x5c9iqx9qx2fd44dz57yayfl2jgsj2-ravel-0.1.0` |
+| engine has no AVX-512 (zmm) | PASS | 41s | 67 ELF files; zmm only in CPUID-dispatched code (imagedecoders 15918, gpu 26, gfx 26, web 26) |
+| `ravel-actions-tests` | PASS | 3s | `ravel-actions-tests: ALL PASSED` |
+| `ravel-app-icon-tests` | PASS | 0s | `All ravel-app-icon-tests passed!` |
+| `ravel-auth-read-tests` | PASS | 1s | `All ravel-auth-read-tests passed!` |
+| `ravel-boosts-vim-tests` | PASS | 0s | `ravel-boosts-vim-tests OK` |
+| `ravel-browser-discovery-tests` | PASS | 0s | `All ravel-browser-discovery-tests passed!` |
+| `ravel-config-parity-tests` | PASS | 1s | `ravel-config-parity-tests: all 1030 checks passed` |
+| `ravel-config-writer-tests` | PASS | 1s | `All ravel-config-writer-tests passed!` |
+| `ravel-credentials-tests` | PASS | 1s | `OK: all credentials matcher, backend parser, Secret Service, and security tests passed` |
+| `ravel-display-metadata-tests` | PASS | 0s | `OK: all per-screen display metadata checks passed` |
+| `ravel-download-gate-tests` | PASS | 1s | `OK: all RAV-57 download gate tests passed` |
+| `ravel-essentials-tests` | PASS | 0s | `OK: all RAV-35 essentials unit tests passed` |
+| `ravel-importer-tests` | PASS | 0s | `ravel-importer-tests OK` |
+| `ravel-known-bugs-tests` | PASS | 0s | `ravel-known-bugs-tests: 0 known bug(s) still reproduce, 0 look fixed` |
+| `ravel-lifecycle-tests` | PASS | 2s | `All ravel-lifecycle-tests passed!` |
+| `ravel-media-probe-tests` | PASS | 0s | `ravel-media-probe-tests: PASS` |
+| `ravel-palette-tests` | PASS | 0s | `All ravel-palette-tests passed!` |
+| `ravel-presentation-tests` | PASS | 17s | `OK: all Wayland presentation & zero-telemetry checks passed` |
+| `ravel-reader-tests` | PASS | 0s | `All ravel-reader-tests passed!` |
+| `ravel-rules-tests` | PASS | 4s | `All ravel-rules-tests passed (164 checks)!` |
+| `ravel-tabmodel-tests` | PASS | 2s | `OK: all TabManager, RavelConfig, and GlassBridge tests passed` |
+| `ravel-update-watcher-tests` | PASS | 0s | `UpdateWatcher tests complete: 78 passed, 0 failed.` |
+| `ravel-url-tests` | PASS | 0s | `OK: all URL parsing checks passed` |
+| `ravel-wheel-input-tests` | PASS | 1s | `ravel-wheel-input-tests: PASS` |
+| `ravel-wonder-icons-tests` | PASS | 0s | `OK: all Lucide Icons parity & integrity checks passed (68 single-centerline 24x24 glyphs)` |
+| gates listed in AGENTS.md section 4 | PASS | 0s | 24 gates discovered |
+| `ravel-shell --smoke-test` | PASS | 0s | `ravel-shell: open file limit raised from 1024 to 1048576` |
+| `--verify-settings` | PASS | 39s | `verify-settings OK (22/22 checks passed)` |
+| `--verify-lifecycle` | PASS | 28s | `verify-lifecycle OK (all steps passed, sysfsThawMs=0.082)` |
+| `--verify-sleep-ui` | PASS | 27s | `verify-sleep-ui OK (all steps passed)` |
+| `--verify-media-spaces` | PASS | 17s | `verify-media-spaces: all checks passed` |
+| `--verify-palette` | PASS | 1s | `verify-palette OK (6/6 checks passed, median=0.809ms, p95=7.701ms, warnings=0)` |
+| `--verify-icons` | PASS | 2s | `verify-icons OK (7/7 checks passed, warnings=0)` |
+| `--verify-context-actions` | PASS | 1s | `verify-context-actions OK (6/6 checks passed, warnings=0)` |
+| `--verify-autofill` | PASS | 2s | `verify-autofill OK (9/9 checks passed, warnings=0)` |
+| `--verify-essentials` | PASS | 2s | `verify-essentials OK (6/6 checks passed, warnings=0)` |
+| `--verify-clipboard` | PASS | 3s | `verify-clipboard OK (6/6 checks passed, warnings=0)` |
+| `--verify-auth-read` | PASS | 8s | `verify-auth-read OK (7/7 checks passed, warnings=0)` |
+| `--verify-private-session` | PASS | 5s | `verify-private-session OK (6/6 checks passed)` |
+| `--verify-agent-bridge` | PASS | 15s | `verify-agent-bridge OK (13/13 checks passed, warnings=0)` |
+| `--verify-ricing-onboarding` | PASS | 2s | `verify-ricing-onboarding OK (6/6 checks passed, warnings=0)` |
+| `--verify-popouts` | PASS | 10s | `verify-popouts OK (23/23 checks passed, warnings=0)` |
+| `--verify-tile-folders` | PASS | 2s | `verify-tile-folders OK (8/8 checks passed, warnings=0)` |
+| `--verify-import` | PASS | 2s | `verify-import OK (17/17 checks passed, warnings=0)` |
+| `--verify-reader` | PASS | 7s | `verify-reader OK (20/20 checks passed, warnings=0)` |
+| `--verify-space-organizer` | PASS | 6s | `verify-space-organizer OK (20/20 checks passed, warnings=0)` |
+| `--verify-theme-sync` | PASS | 2s | `verify-theme-sync OK (darkMatched=true, liveLightSwitch=true, liveDarkRestore=true)` |
+| `--verify-crash` | PASS | 127s | `verify-crash OK (crash card, memory card, reload, hang notice, wait, reload)` |
+| `--verify-select` | PASS | 39s | `verify-select OK (opens at the select at scale 1.0 and 1.33, mouse and keyboard)` |
+| `--verify-download-flood` | PASS | 18s | `verify-download-flood OK (first file saved, burst held and asked once)` |
+| `--verify-motion` | PASS | 490s | `verify-motion: all checks passed` |
+| `--verify-resume` (tests-on shell) | PASS | 39s | `--verify-resume: all smart resume checks passed` |
+| `python3 scripts/changelog.py --check` | PASS | 4s | `changelog: OK (43 unreleased fragments)` |
+| `python3 scripts/test_changelog.py` | PASS | 2s | `OK` |
+| cloud-test rules (sent = commit's) | PASS | 4s | `cloud-test-steps: all checks passed (race reproduced and fixed, cargo 1.99.0)` |
+| `cargo test --workspace` | PASS | 23s | `197 passed, 0 failed; 3 workspace crate(s)` |
 
 ---
 
