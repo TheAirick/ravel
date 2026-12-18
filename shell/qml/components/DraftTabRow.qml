@@ -39,7 +39,8 @@ Item {
     signal cancelRequested()
 
     height: Theme.rowH
-    opacity: listFade
+    visible: !pooled
+    opacity: pooled ? 0.0 : listFade
 
     transform: [
         Translate {
@@ -91,6 +92,7 @@ Item {
 
     HoverHandler {
         id: rowHover
+        enabled: !draftRow.pooled
     }
 
     Item {
@@ -148,6 +150,7 @@ Item {
     MouseArea {
         id: rowMouse
         anchors.fill: parent
+        enabled: !draftRow.pooled
         cursorShape: Qt.PointingHandCursor
         onClicked: draftRow.focusDraftRequested()
     }
@@ -176,6 +179,7 @@ Item {
             id: closeMouse
             objectName: "draftTabCloseMouse"
             anchors.fill: parent
+            enabled: !draftRow.pooled
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: draftRow.cancelRequested()
