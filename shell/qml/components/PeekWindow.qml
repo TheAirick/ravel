@@ -317,7 +317,7 @@ Window {
                 peekWin._launchInitialUrl = nextUrl
                 if (peekWin.activeWebView)
                     peekWin.activeWebView.loadUrl(nextUrl)
-            } else {
+            } else if (peekWin.currentUrl.length === 0) {
                 peekWin.targetUrl = ""
                 peekWin._launchInitialUrl = ""
             }

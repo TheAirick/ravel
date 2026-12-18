@@ -182,7 +182,6 @@ bool StartPageController::cancelDraft()
     if (retId >= 0
         && m_tabManager
         && m_tabManager->isTabAwake(retId)
-        && !m_tabManager->isTabInCollapsedFolder(retId)
         && !m_tabManager->activeTabIdsInOtherWindows(m_windowKey).contains(retId)) {
         m_localActiveTabId = retId;
         m_localDraftReturnTabId = -1;

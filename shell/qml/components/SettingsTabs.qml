@@ -145,7 +145,7 @@ Column {
                     anchors.verticalCenter: parent.verticalCenter
                     name: "check"
                     opticalSize: 14
-                    color: "#9ECE6A"
+                    color: Theme.success
                 }
 
                 Text {
@@ -214,6 +214,8 @@ Column {
             objectName: "settingsRow_tabs_start_page_shortcut_labels"
             title: qsTr("Shortcut labels")
             subtitle: qsTr("Show site names under shortcut icons.")
+            indent: true
+            rowExpanded: RavelConfig.startPageLayout !== "search-only"
             stacked: tabsRoot.stacked
             clickableRow: true
             rowEnabled: tabsRoot.controlsEnabled
@@ -234,6 +236,8 @@ Column {
             infoText: qsTr("Your Essentials: mirrors your sidebar Essentials.\n\nYour own: a separate set stored per Space. Add tiles with the + button or right-click a tab and pick Add to start page.\n\nBoth: shows your Essentials first, then your own shortcuts for this Space.")
             infoAccessibleName: qsTr("About Shortcuts show")
             infoClampContainer: tabsRoot.clampContainer
+            indent: true
+            rowExpanded: RavelConfig.startPageLayout !== "search-only"
             stacked: tabsRoot.stacked
             rowEnabled: tabsRoot.controlsEnabled
 

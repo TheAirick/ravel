@@ -2164,8 +2164,6 @@ QString RavelConfig::normalizeNewTabUrl(QString const& raw, QString* errorOut)
             return failUrl(QStringLiteral("Use an https:// or http:// website address."));
         normalized = trimmed;
     } else {
-        if (trimmed.contains(QLatin1Char(':')))
-            return failUrl(QStringLiteral("Use an https:// or http:// website address."));
         qsizetype firstEnd = trimmed.size();
         for (char sep : { '/', '?', '#' }) {
             qsizetype const idx = trimmed.indexOf(QLatin1Char(sep));
@@ -2173,7 +2171,22 @@ QString RavelConfig::normalizeNewTabUrl(QString const& raw, QString* errorOut)
                 firstEnd = idx;
         }
         QString const firstSeg = trimmed.left(firstEnd);
-        if (firstSeg.isEmpty()
+        qsizetype const segColon = firstSeg.indexOf(QLatin1Char(':'));
+        if (segColon >= 0) {
+            QString const hostPart = firstSeg.left(segColon);
+            QString const portPart = firstSeg.mid(segColon + 1);
+            bool const validHost = hostPart.contains(QLatin1Char('.'))
+                || hostPart.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0;
+            bool validPort = !portPart.isEmpty();
+            for (QChar ch : portPart) {
+                if (ch.unicode() < '0' || ch.unicode() > '9') {
+                    validPort = false;
+                    break;
+                }
+            }
+            if (!validHost || !validPort)
+                return failUrl(QStringLiteral("Use an https:// or http:// website address."));
+        } else if (firstSeg.isEmpty()
             || (!firstSeg.contains(QLatin1Char('.'))
                 && firstSeg.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) != 0)) {
             return failUrl(QStringLiteral("Enter a website address such as kagi.com or https://example.com."));

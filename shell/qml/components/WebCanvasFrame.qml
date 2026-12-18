@@ -878,11 +878,14 @@ Item {
                                 var tid = paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
                                 if (canvasFrame.tabManager && tid >= 0) {
                                     canvasFrame.tabManager.activateTab(tid)
-                                    canvasFrame.tabManager.promoteDraftTab(tid)
                                     canvasFrame.tabManager.navigateActive(rawUrl)
                                 }
                             }
                             onEscapePressed: {
+                                if (canvasFrame.tabManager && canvasFrame.tabManager.startPageState === "draft") {
+                                    canvasFrame.tabManager.cancelDraft()
+                                    return
+                                }
                                 var tid = paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
                                 if (canvasFrame.tabManager && tid >= 0)
                                     canvasFrame.tabManager.closeTab(tid)

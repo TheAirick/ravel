@@ -35,6 +35,8 @@ Item {
     property var recentClosed: []
     property string contextMenuShortcutUrl: ""
     property string addShortcutError: ""
+    property bool _shortcutsDirty: true
+    property bool _recentDirty: true
 
     readonly property string effectiveStartPageState: startPage.startPageController
         ? String(startPage.startPageController.startPageState || "none")
@@ -89,6 +91,11 @@ Item {
     }
 
     function rebuildShortcuts() {
+        if (!startPage.visible) {
+            startPage._shortcutsDirty = true
+            return
+        }
+        startPage._shortcutsDirty = false
         var list = []
         if (compact || layoutMode === "search-only") {
             shortcutTiles = list
@@ -146,6 +153,11 @@ Item {
     }
 
     function rebuildRecentClosed() {
+        if (!startPage.visible) {
+            startPage._recentDirty = true
+            return
+        }
+        startPage._recentDirty = false
         if (compact || isPrivate || layoutMode !== "full" || !tabManager) {
             recentClosed = []
             return
@@ -208,8 +220,19 @@ Item {
     }
 
     Component.onCompleted: {
-        rebuildShortcuts()
-        rebuildRecentClosed()
+        if (startPage.visible) {
+            rebuildShortcuts()
+            rebuildRecentClosed()
+        }
+    }
+
+    onVisibleChanged: {
+        if (startPage.visible) {
+            if (startPage._shortcutsDirty)
+                rebuildShortcuts()
+            if (startPage._recentDirty)
+                rebuildRecentClosed()
+        }
     }
 
     onTabManagerChanged: {
@@ -459,11 +482,9 @@ Item {
                     width: parent.width
                     height: startPage.compact ? 44 : 48
                     radius: 14
-                    color: searchInput.activeFocus
-                        ? (Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(1, 1, 1, 0.92))
-                        : (Theme.dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.035))
+                    color: searchInput.activeFocus ? Theme.fillMuted : Theme.inkA(0.06)
                     border.width: 1
-                    border.color: searchInput.activeFocus ? Theme.focusRing : Theme.stroke
+                    border.color: searchInput.activeFocus ? Theme.focusRing : Theme.inkA(0.10)
 
                     Behavior on border.color {
                         enabled: Motion.fadesAllowed
@@ -629,8 +650,7 @@ Item {
                     Rectangle {
                         anchors.fill: parent
                         radius: 12
-                        color: Theme.dark ? Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, 0.96)
-                                          : Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, 0.98)
+                        color: Theme.withA(Theme.popover, Theme.dark ? 0.96 : 0.98)
                         border.width: 1
                         border.color: Theme.popoverStroke
 
@@ -690,11 +710,9 @@ Item {
                             width: 48
                             height: 48
                             radius: 13
-                            color: shortcutTile.hovered
-                                ? Theme.fillStrong
-                                : (Theme.dark ? Qt.rgba(1, 1, 1, 0.055) : Qt.rgba(0, 0, 0, 0.035))
+                            color: shortcutTile.hovered ? Theme.fillStrong : Theme.inkA(0.055)
                             border.width: 1
-                            border.color: shortcutTile.hovered ? Theme.strokeHover : Theme.stroke
+                            border.color: shortcutTile.hovered ? Theme.strokeHover : Theme.inkA(0.10)
 
                             Image {
                                 id: tileFav
@@ -848,7 +866,7 @@ Item {
                     width: parent.width
                     height: recentClosedListCol.implicitHeight
                     radius: 12
-                    color: Theme.dark ? Qt.rgba(1, 1, 1, 0.032) : Qt.rgba(0, 0, 0, 0.024)
+                    color: Theme.settingsCardFill
                     border.width: 1
                     border.color: Theme.settingsRowDivider
                     clip: true

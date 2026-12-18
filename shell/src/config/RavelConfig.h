@@ -377,7 +377,7 @@ public:
     bool newTabUrlValid() const;
     QString newTabUrlError() const;
     Q_INVOKABLE QString validateNewTabUrl(QString const& url) const;
-    Q_INVOKABLE static QString normalizeNewTabUrl(QString const& raw, QString* errorOut = nullptr);
+    static QString normalizeNewTabUrl(QString const& raw, QString* errorOut = nullptr);
     QString startPageLayout() const { return m_state.startPageLayout; }
     Q_INVOKABLE void setStartPageLayout(QString const& layout);
     bool startPageShortcutLabels() const { return m_state.startPageShortcutLabels; }

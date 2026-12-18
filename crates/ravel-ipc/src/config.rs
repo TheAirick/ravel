@@ -135,13 +135,19 @@ pub fn validate_new_tab_url(raw: &str) -> Result<String, ConfigError> {
         }
         trimmed.to_owned()
     } else {
-        if trimmed.contains(':') {
-            return Err(ConfigError::Validation(
-                "tabs.new_tab_url must use https:// or http://".to_owned(),
-            ));
-        }
         let first_seg = trimmed.split(['/', '?', '#']).next().unwrap_or("");
-        if first_seg.is_empty() || (!first_seg.contains('.') && !first_seg.eq_ignore_ascii_case("localhost")) {
+        if let Some((host_part, port_part)) = first_seg.split_once(':') {
+            let valid_host =
+                host_part.contains('.') || host_part.eq_ignore_ascii_case("localhost");
+            let valid_port = !port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit());
+            if !valid_host || !valid_port {
+                return Err(ConfigError::Validation(
+                    "tabs.new_tab_url must use https:// or http://".to_owned(),
+                ));
+            }
+        } else if first_seg.is_empty()
+            || (!first_seg.contains('.') && !first_seg.eq_ignore_ascii_case("localhost"))
+        {
             return Err(ConfigError::Validation(
                 "tabs.new_tab_url must have a valid hostname".to_owned(),
             ));
@@ -4629,6 +4635,10 @@ mod tests {
         assert_eq!(cfg.tabs.start_page_layout, StartPageLayout::SearchAndShortcuts);
         assert!(cfg.tabs.start_page_shortcut_labels);
         assert_eq!(cfg.tabs.start_page_shortcuts, StartPageShortcuts::Both);
+        assert_eq!(
+            validate_new_tab_url("localhost:8080/home"),
+            Ok("https://localhost:8080/home".to_owned())
+        );
 
         for (name, bad) in [
             ("bad new_tab_page", "[tabs]\nnew_tab_page = \"clock\"\n"),
@@ -4636,6 +4646,7 @@ mod tests {
             ("bad shortcuts", "[tabs]\nstart_page_shortcuts = \"none\"\n"),
             ("non-bool shortcut labels", "[tabs]\nstart_page_shortcut_labels = \"yes\"\n"),
             ("javascript new_tab_url", "[tabs]\nnew_tab_url = \"javascript:alert(1)\"\n"),
+            ("javascript numeric", "[tabs]\nnew_tab_url = \"javascript:123\"\n"),
             ("file new_tab_url", "[tabs]\nnew_tab_url = \"file:///etc/passwd\"\n"),
             ("data new_tab_url", "[tabs]\nnew_tab_url = \"data:text/html,x\"\n"),
             ("bare invalid host", "[tabs]\nnew_tab_url = \"notahost\"\n"),

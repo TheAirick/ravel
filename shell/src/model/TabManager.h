@@ -177,6 +177,9 @@ struct TabEntry {
     bool recentlySpawned { false };
     // Monotonic activation stamp for strict recent-sort ordering.
     qint64 lastActivatedMs { 0 };
+    // RAV-67: tracks explicit user visits separately from background tab creation (Decision #1 & #2).
+    bool userVisited { false };
+    qint64 lastVisitedMs { 0 };
     // Wall-clock timestamp (ms since epoch) when the tab entered background / last became idle (RAV-7).
     qint64 lastIdleSinceMs { 0 };
     // Wall-clock timestamp (ms since epoch) updated on create/activate for Today auto-archive (§4.4).
@@ -451,7 +454,9 @@ public:
         QSet<int> const& exclude = {},
         int preferredSplitSiblingId = -1,
         QString const& forWindowKey = QStringLiteral("main"),
-        bool allowEssentials = true) const;
+        bool allowEssentials = true,
+        int immediatePreviousTabId = -1,
+        int closingTabId = -1) const;
     void registerWindowActiveTab(QString const& windowKey, int tabId);
     void unregisterWindowActiveTab(QString const& windowKey);
     QSet<int> activeTabIdsInOtherWindows(QString const& forWindowKey) const;
@@ -899,7 +904,7 @@ private:
     int createDraftWebsiteTab(QString const& url);
     int newTabInsertIndexForWorkspace(QString const& workspaceId) const;
     int reopenClosedRecordAtIndex(int closedIdx);
-    void removeUntouchedDraftTabs();
+    void removeUntouchedDraftTabs(int* adjustIndex = nullptr);
     void deactivateActiveTabInternal();
     void showNextAfterLeaving(int preferredSplitSiblingId = -1, QSet<int> const& exclude = {}, bool quiet = false);
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
@@ -1084,6 +1089,7 @@ private:
     qint64 m_lastActivationStamp { 0 };
     QString m_startPageState { QStringLiteral("resting") };
     int m_draftReturnTabId { -1 };
+    int m_previousVisitedTabId { -1 };
     bool m_quietResting { false };
     QTimer m_startPageHandoffTimer;
     QHash<QString, int> m_windowActiveTabs;

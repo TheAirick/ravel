@@ -1491,6 +1491,9 @@ Window {
 
     Connections {
         target: PaletteProvider
+        function onNewTabRequested() {
+            root.openNewTabAndFocusUrl()
+        }
         function onOpenSettingsRequested(section) {
             root.openSettings(section)
         }
