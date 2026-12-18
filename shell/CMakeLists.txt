@@ -464,6 +464,8 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerInternal.h
     src/model/TabManagerSession.cpp
     src/model/TabManagerSpaces.cpp
+    src/model/TabManagerSplit.cpp
+    src/model/TabManagerStacks.cpp
     src/model/TabManagerToday.cpp
 )
 
