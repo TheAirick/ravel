@@ -460,6 +460,7 @@ set(RAVEL_VERIFY_SOURCES
 set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManager.cpp
     src/model/TabManagerAgent.cpp
+    src/model/TabManagerClose.cpp
     src/model/TabManagerFolders.cpp
     src/model/TabManagerImport.cpp
     src/model/TabManagerInternal.h
@@ -468,6 +469,7 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerSpaces.cpp
     src/model/TabManagerSplit.cpp
     src/model/TabManagerStacks.cpp
+    src/model/TabManagerStartPage.cpp
     src/model/TabManagerToday.cpp
 )
 
