@@ -113,8 +113,12 @@ Item {
     property real listShiftX: 0.0
     property real listShiftY: 0.0
     property bool pooled: false
+    property int _activeDragCount: 0
+    property bool _destroying: false
+    readonly property bool holdingDrag: _activeDragCount > 0
 
-    opacity: listFade
+    visible: !pooled || holdingDrag
+    opacity: pooled ? 0.0 : listFade
 
     height: _displayHeight
 
@@ -128,6 +132,14 @@ Item {
     }
 
     onHeightChanged: grid.layoutChanged()
+
+    Component.onDestruction: {
+        _destroying = true
+        if (_activeDragCount > 0) {
+            _activeDragCount = 0
+            grid.tileDragEnded(-1, -1)
+        }
+    }
 
     transform: [
         Translate {
@@ -407,6 +419,21 @@ Item {
             travelHiddenTabId: grid.travelHiddenTabId
             travelReveal: grid.travelReveal
             pooled: grid.pooled
+            property bool _countedDrag: false
+            onHoldingDragChanged: {
+                if (holdingDrag !== _countedDrag) {
+                    _countedDrag = holdingDrag
+                    if (grid)
+                        grid._activeDragCount = Math.max(0, grid._activeDragCount + (holdingDrag ? 1 : -1))
+                }
+            }
+            Component.onDestruction: {
+                if (_countedDrag) {
+                    _countedDrag = false
+                    if (grid)
+                        grid._activeDragCount = Math.max(0, grid._activeDragCount - 1)
+                }
+            }
 
             required property int index
             required kind
@@ -525,7 +552,10 @@ Item {
                 grid.splitTileDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
             }
             onDragMoved: function(gx, gy) { grid.tileDragMoved(gx, gy) }
-            onDragEnded: function(gx, gy) { grid.tileDragEnded(gx, gy) }
+            onDragEnded: function(gx, gy) {
+                if (grid && !grid._destroying)
+                    grid.tileDragEnded(gx, gy)
+            }
         }
     }
 }

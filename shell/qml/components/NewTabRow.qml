@@ -40,11 +40,13 @@ Rectangle {
 
     HoverHandler {
         id: rowHover
+        enabled: !newTabRow.pooled
     }
 
     // Reused by SidebarList's ListView (RAV-53 step 0): come back at rest. While pooled its mouse
     // areas are off, so a press held when it left lets go instead of clicking later.
     property bool pooled: false
+    visible: !pooled
     ListView.onPooled: newTabRow.pooled = true
     ListView.onReused: {
         newTabSpring.rest()

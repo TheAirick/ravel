@@ -147,7 +147,7 @@ Item {
         landingPopAnim.restart()
     }
 
-    activeFocusOnTab: true
+    activeFocusOnTab: !pooled
     Accessible.role: Accessible.Button
     Accessible.name: title.length > 0 ? title : RavelConfig.displayHostForUrl(url)
     Accessible.description: folderName.length > 0 ? qsTr("In folder %1").arg(folderName) : ""
@@ -160,6 +160,7 @@ Item {
 
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
+    readonly property bool holdingDrag: tileMouse.dragging
 
     onPressVisualChanged: tile.pressHeldChanged(pressVisual)
     PressSpring {
@@ -190,6 +191,11 @@ Item {
     }
 
     Component.onDestruction: {
+        if (tileMouse.dragging) {
+            tileMouse.dragging = false
+            tileMouse.openedOnPress = false
+            tile.dragEnded(-1, -1)
+        }
         if (pressVisual)
             tile.pressHeldChanged(false)
         if (isHovered)
@@ -376,6 +382,7 @@ Item {
 
         HoverHandler {
             id: tileHover
+            enabled: !tile.pooled
         }
 
         MouseArea {

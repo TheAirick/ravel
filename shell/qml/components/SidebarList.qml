@@ -2497,8 +2497,13 @@ Item {
                         property real listFade: 1.0
                         property real listShiftX: 0.0
                         property real listShiftY: 0.0
-                        opacity: listFade
+                        opacity: pooled ? 0.0 : listFade
                         ListView.onPooled: {
+                            listFade = 1.0
+                            listShiftX = 0.0
+                            listShiftY = 0.0
+                        }
+                        ListView.onReused: {
                             listFade = 1.0
                             listShiftX = 0.0
                             listShiftY = 0.0
@@ -2548,8 +2553,13 @@ Item {
                         property real listFade: 1.0
                         property real listShiftX: 0.0
                         property real listShiftY: 0.0
-                        opacity: listFade
+                        opacity: pooled ? 0.0 : listFade
                         ListView.onPooled: {
+                            listFade = 1.0
+                            listShiftX = 0.0
+                            listShiftY = 0.0
+                        }
+                        ListView.onReused: {
                             listFade = 1.0
                             listShiftX = 0.0
                             listShiftY = 0.0

@@ -39,6 +39,9 @@ Item {
     property real listShiftX: 0.0
     property real listShiftY: 0.0
     property bool pooled: false
+    property int _activeDragCount: 0
+    property bool _destroying: false
+    readonly property bool holdingDrag: _activeDragCount > 0
     readonly property real travelOpacity: {
         if (travelHiddenTabId < 0 || !splitPanes)
             return 1.0
@@ -68,7 +71,8 @@ Item {
     readonly property bool rowHovered: forceHoverForTesting || splitRowHover.hovered
 
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
-    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity
+    visible: !pooled || holdingDrag
+    opacity: pooled ? 0.0 : ((isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity)
 
     transform: [
         Translate {
@@ -100,6 +104,18 @@ Item {
         pressedScale: Motion.pressScaleRow
     }
     Component.onDestruction: {
+        _destroying = true
+        panePressed = false
+        var hadExternalDrag = _activeDragCount > 0 && intraDragPaneIndex < 0
+        if (intraDragPaneIndex >= 0) {
+            intraDragPaneIndex = -1
+            intraDragTargetIndex = -1
+            intraDragOffsetX = 0.0
+        }
+        if (_activeDragCount > 0)
+            _activeDragCount = 0
+        if (hadExternalDrag)
+            splitRow.dragEnded(-1, -1)
         if (rowHovered && !splitRow.pooled)
             splitRow.hoverStateChanged(false)
     }
@@ -141,6 +157,7 @@ Item {
 
     HoverHandler {
         id: splitRowHover
+        enabled: !splitRow.pooled
     }
 
     onSplitDropTargetActiveChanged: {
@@ -343,6 +360,7 @@ Item {
 
                     HoverHandler {
                         id: pillHover
+                        enabled: !splitRow.pooled
                     }
 
                     MouseArea {
@@ -360,6 +378,7 @@ Item {
                         property real pressY: 0
                         property real pressCapsuleX: 0
                         property string dragMode: "none" // "none" | "intraSwap" | "external"
+                        property bool _countedDrag: false
 
                         function resetIntraSwap() {
                             splitRow.intraDragPaneIndex = -1
@@ -380,8 +399,30 @@ Item {
                         }
                         // A press that becomes a drag (swap or move) springs back at once.
                         onDragModeChanged: {
-                            if (dragMode !== "none")
+                            var active = dragMode !== "none"
+                            if (active && splitRow)
                                 splitRow.panePressed = false
+                            if (active !== _countedDrag) {
+                                _countedDrag = active
+                                if (splitRow)
+                                    splitRow._activeDragCount = Math.max(0, splitRow._activeDragCount + (active ? 1 : -1))
+                            }
+                        }
+                        Component.onDestruction: {
+                            var mode = dragMode
+                            if (mode !== "none")
+                                dragMode = "none"
+                            if (_countedDrag) {
+                                _countedDrag = false
+                                if (splitRow)
+                                    splitRow._activeDragCount = Math.max(0, splitRow._activeDragCount - 1)
+                            }
+                            if (!splitRow || splitRow._destroying)
+                                return
+                            if (mode === "intraSwap")
+                                resetIntraSwap()
+                            else if (mode === "external")
+                                splitRow.dragEnded(-1, -1)
                         }
 
                         onPositionChanged: function(mouse) {

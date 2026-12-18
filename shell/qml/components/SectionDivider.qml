@@ -11,6 +11,11 @@ Item {
     property bool pinnedCollapsed: false
     property int pinnedCount: 0
     property int todayCount: 0
+    property bool pooled: false
+
+    visible: !pooled
+    ListView.onPooled: dividerRow.pooled = true
+    ListView.onReused: dividerRow.pooled = false
 
     signal togglePinnedCollapsed()
     signal tidyToday()
@@ -35,6 +40,7 @@ Item {
 
     HoverHandler {
         id: dividerHover
+        enabled: !dividerRow.pooled
     }
 
     // Left control: "⌄ Pinned" (flips to "› Pinned (N)" when collapsed)
@@ -100,7 +106,7 @@ Item {
             id: pinnedMouse
             objectName: "dividerPinnedMouse"
             anchors.fill: parent
-            enabled: dividerRow.showLeftControl
+            enabled: !dividerRow.pooled && dividerRow.showLeftControl
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: dividerRow.togglePinnedCollapsed()
@@ -184,7 +190,7 @@ Item {
             MouseArea {
                 id: tidyMouse
                 anchors.fill: parent
-                enabled: dividerRow.showRightControls
+                enabled: !dividerRow.pooled && dividerRow.showRightControls
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
@@ -236,7 +242,7 @@ Item {
             MouseArea {
                 id: clearMouse
                 anchors.fill: parent
-                enabled: dividerRow.showRightControls
+                enabled: !dividerRow.pooled && dividerRow.showRightControls
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: dividerRow.clearToday()

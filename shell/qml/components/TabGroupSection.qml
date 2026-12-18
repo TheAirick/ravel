@@ -61,8 +61,9 @@ Item {
     readonly property bool rowHovered: forceHoverForTesting || groupHover.hovered || viewToggle.hovered
 
     height: Theme.rowH
-    activeFocusOnTab: true
-    opacity: (isBeingDragged ? 0.35 : 1.0) * listFade
+    activeFocusOnTab: !pooled
+    visible: !pooled || groupHeaderMouse.dragging
+    opacity: pooled ? 0.0 : ((isBeingDragged ? 0.35 : 1.0) * listFade)
     scale: (dropTargetActive && !isExpanded) ? 1.015 : 1.0
 
     Behavior on scale {
@@ -97,6 +98,11 @@ Item {
             groupRow.hoverStateChanged(rowHovered)
     }
     Component.onDestruction: {
+        if (groupHeaderMouse.dragging) {
+            groupHeaderMouse.dragging = false
+            groupHeaderMouse.dragEligible = false
+            groupRow.groupDragEnded(-1, -1)
+        }
         if (rowHovered && !groupRow.pooled)
             groupRow.hoverStateChanged(false)
     }
@@ -268,6 +274,7 @@ Item {
 
     HoverHandler {
         id: groupHover
+        enabled: !groupRow.pooled
     }
 
     MouseArea {
@@ -412,7 +419,8 @@ Item {
         anchors.rightMargin: (groupRow.depth > 0 ? 6 : 0) + Theme.closeBtnInset
         anchors.verticalCenter: parent.verticalCenter
         z: 2
-        activeFocusOnTab: true
+        enabled: !groupRow.pooled
+        activeFocusOnTab: !groupRow.pooled
         Accessible.role: Accessible.Button
         Accessible.name: tooltipText
         iconName: groupRow.viewMode === "grid" ? "list" : "layout-grid"
