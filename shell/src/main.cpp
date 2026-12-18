@@ -1798,62 +1798,6 @@ int main(int argc, char* argv[])
             }
         }
 
-
-
-
-
-
-
-        // End-to-end RAV-35 offscreen verification (`--verify-essentials`):
-        // Find-in-Page, Per-Site Page Zoom, Real Downloads, History & Reopen Closed Tab,
-        // Quick Copy URL, Native File Picker (<input type="file">), and strict XDG/Downloads isolation.
-
-        // End-to-end RAV-37 offscreen verification (`--verify-auth-read`):
-        // 1. Kill switch (automation.enabled=false -> no socket bound, automation_disabled)
-        // 2. Policy & read-only guard (auth_not_allowed, read_only_violation, domain_not_allowed + cross-domain 302)
-        // 3. Live signed-in cookie sharing in Automation Space + immediate teardown + 0 focus steal
-        // 4. Login redirect & CAPTCHA -> needs_attention (surfaced=false default, surfaced=true with surface_on_auth)
-        // 5. Embedded YouTube captionTracks zero-click extraction + open_visible reconnect tab
-        // 6. Zero QML warnings, zero touches to real ~/.config/ravel, ~/.local/state/ravel, /run/user/1000/ravel
-
-        // RAV-54 Step A (`--verify-private-session`): a Sandboxed login survives unloading every
-        // Sandboxed tab, and Ravel holds no private session when no Sandboxed Space could use one.
-        // Merge gate for later RAV-54 steps (AGENTS.md §4).
-
-        // End-to-end RAV-11b offscreen interactive Agent Bridge verification (`--verify-agent-bridge`):
-        // Proves all 6 checks: kill switch, read-only vs full-control + domain guards, full interactive
-        // snapshot/fill/type/click/key/wait/console/screenshot + password redaction + Agent Rim/Pill UI + CAPTCHA,
-        // 1-click Pause & Take Over, split/switch_space/sleep_tab, and zero warnings / strict isolation.
-
-        // End-to-end RAV-35 / RAV-39 offscreen clipboard verification (`--verify-clipboard`):
-        // Proves real round-trip copy & paste across Ladybird tabs (Gmail -> Netflix OTP input & onpaste),
-        // external-to-web paste (Ctrl+V & context menu), Ctrl+X cut, Ctrl+Shift+V plain-text paste,
-        // and editable web context menu actions.
-
-        // End-to-end RAV-12 offscreen verification (`--verify-ricing-onboarding`):
-        // 1. Boost CSS load + live hot-reload + domain disable removal
-        // 2. Boost JS opt-in (allow_js=false blocks, allow_js=true runs once on http://) & scheme safety
-        // 3. Vim link hints `f` + editable element guard + button click
-        // 4. Vim background-tab hints `F` + http:// open + javascript: refusal
-        // 5. Onboarding Wizard 5-step flow & read-only config.toml tolerance
-        // 6. Zero QML warnings & live user config/state untouched
-
-        // End-to-end RAV-40 offscreen pop-outs verification (`--verify-popouts`):
-        // 21-step gate covering URL pill hover reveal, Site Controls frosted card, concentric
-        // geometry & right-sidebar mirroring, real C++ API wiring, and TabHoverPopover dwell/glide/grace/bridge/tiles.
-
-        // End-to-end RAV-43 offscreen Tile-Grid Folders verification (`--verify-tile-folders`):
-
-
-        // End-to-end RAV-45 offscreen Native Reader Mode verification (`--verify-reader`):
-        // 20-step gate covering extraction, XSS/URL/trap hygiene, virtualized rendering,
-        // Light/Dark/Sepia/Match + font/size/width persistence, per-tab scoping, exit on
-        // navigation/fragment vs pushState, zero reload on exit, non-article fallback,
-        // internal page guard, 3,000-paragraph performance, palette action, wheel isolation,
-        // rapid re-entry race, 4-corner zero white fringe pixel check, and 0 warnings.
-
-        // End-to-end RAV-47 offscreen Space Organizer & cross-Space move gate (`--verify-space-organizer`):
-
         exitCode = app.exec();
         for (auto& cleanup : verifyCtx.afterExecCleanups)
             cleanup();

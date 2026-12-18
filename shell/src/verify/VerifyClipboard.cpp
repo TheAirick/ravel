@@ -40,6 +40,10 @@
 
 namespace Ravel {
 
+// End-to-end RAV-35 / RAV-39 offscreen clipboard verification (`--verify-clipboard`):
+// Proves real round-trip copy & paste across Ladybird tabs (Gmail -> Netflix OTP input & onpaste),
+// external-to-web paste (Ctrl+V & context menu), Ctrl+X cut, Ctrl+Shift+V plain-text paste,
+// and editable web context menu actions.
 bool runVerifyClipboard(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

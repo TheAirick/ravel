@@ -47,6 +47,13 @@
 
 namespace Ravel {
 
+// End-to-end RAV-12 offscreen verification (`--verify-ricing-onboarding`):
+// 1. Boost CSS load + live hot-reload + domain disable removal
+// 2. Boost JS opt-in (allow_js=false blocks, allow_js=true runs once on http://) & scheme safety
+// 3. Vim link hints `f` + editable element guard + button click
+// 4. Vim background-tab hints `F` + http:// open + javascript: refusal
+// 5. Onboarding Wizard 5-step flow & read-only config.toml tolerance
+// 6. Zero QML warnings & live user config/state untouched
 bool runVerifyRicingOnboarding(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

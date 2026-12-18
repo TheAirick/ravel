@@ -40,6 +40,13 @@
 
 namespace Ravel {
 
+// End-to-end RAV-37 offscreen verification (`--verify-auth-read`):
+// 1. Kill switch (automation.enabled=false -> no socket bound, automation_disabled)
+// 2. Policy & read-only guard (auth_not_allowed, read_only_violation, domain_not_allowed + cross-domain 302)
+// 3. Live signed-in cookie sharing in Automation Space + immediate teardown + 0 focus steal
+// 4. Login redirect & CAPTCHA -> needs_attention (surfaced=false default, surfaced=true with surface_on_auth)
+// 5. Embedded YouTube captionTracks zero-click extraction + open_visible reconnect tab
+// 6. Zero QML warnings, zero touches to real ~/.config/ravel, ~/.local/state/ravel, /run/user/1000/ravel
 bool runVerifyAuthRead(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

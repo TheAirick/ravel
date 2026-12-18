@@ -68,7 +68,6 @@ struct VerifyThemeSyncState final : std::enable_shared_from_this<VerifyThemeSync
                 return false;
             }
 
-                                                                                    
             auto failTheme = [&, self](QString const& reason) {
                 if (completed)
                     return;

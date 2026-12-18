@@ -47,6 +47,9 @@
 
 namespace Ravel {
 
+// End-to-end RAV-40 offscreen pop-outs verification (`--verify-popouts`):
+// 21-step gate covering URL pill hover reveal, Site Controls frosted card, concentric
+// geometry & right-sidebar mirroring, real C++ API wiring, and TabHoverPopover dwell/glide/grace/bridge/tiles.
 bool runVerifyPopouts(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

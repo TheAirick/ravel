@@ -28,6 +28,9 @@
 
 namespace Ravel {
 
+// RAV-54 Step A (`--verify-private-session`): a Sandboxed login survives unloading every
+// Sandboxed tab, and Ravel holds no private session when no Sandboxed Space could use one.
+// Merge gate for later RAV-54 steps (AGENTS.md §4).
 bool runVerifyPrivateSession(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

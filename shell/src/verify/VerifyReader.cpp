@@ -50,6 +50,12 @@
 
 namespace Ravel {
 
+// End-to-end RAV-45 offscreen Native Reader Mode verification (`--verify-reader`):
+// 20-step gate covering extraction, XSS/URL/trap hygiene, virtualized rendering,
+// Light/Dark/Sepia/Match + font/size/width persistence, per-tab scoping, exit on
+// navigation/fragment vs pushState, zero reload on exit, non-article fallback,
+// internal page guard, 3,000-paragraph performance, palette action, wheel isolation,
+// rapid re-entry race, 4-corner zero white fringe pixel check, and 0 warnings.
 bool runVerifyReader(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

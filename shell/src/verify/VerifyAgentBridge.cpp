@@ -51,6 +51,10 @@
 
 namespace Ravel {
 
+// End-to-end RAV-11b offscreen interactive Agent Bridge verification (`--verify-agent-bridge`):
+// Proves all 6 checks: kill switch, read-only vs full-control + domain guards, full interactive
+// snapshot/fill/type/click/key/wait/console/screenshot + password redaction + Agent Rim/Pill UI + CAPTCHA,
+// 1-click Pause & Take Over, split/switch_space/sleep_tab, and zero warnings / strict isolation.
 bool runVerifyAgentBridge(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

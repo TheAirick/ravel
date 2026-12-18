@@ -36,6 +36,7 @@
 
 namespace Ravel {
 
+// End-to-end RAV-47 offscreen Space Organizer & cross-Space move gate (`--verify-space-organizer`):
 bool runVerifySpaceOrganizer(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

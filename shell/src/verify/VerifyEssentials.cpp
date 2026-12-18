@@ -42,6 +42,9 @@
 
 namespace Ravel {
 
+// End-to-end RAV-35 offscreen verification (`--verify-essentials`):
+// Find-in-Page, Per-Site Page Zoom, Real Downloads, History & Reopen Closed Tab,
+// Quick Copy URL, Native File Picker (<input type="file">), and strict XDG/Downloads isolation.
 bool runVerifyEssentials(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {

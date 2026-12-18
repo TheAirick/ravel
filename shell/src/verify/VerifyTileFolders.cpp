@@ -39,6 +39,7 @@
 
 namespace Ravel {
 
+// End-to-end RAV-43 offscreen Tile-Grid Folders verification (`--verify-tile-folders`):
 bool runVerifyTileFolders(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {
