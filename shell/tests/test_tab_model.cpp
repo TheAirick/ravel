@@ -8520,8 +8520,11 @@ void test_rav67_start_page_and_next_tab_rule()
     // 6. Automation Space: background agent tab on empty browser never steals activeTabId, and
     //    closeTabFromAgent sets quietResting without waking sleeping tabs.
     {
+        Ravel::RavelConfig cfg(false);
+        cfg.setAutomationEnabled(true);
         Ravel::TabManager m;
         m.setAutoSaveEnabled(false);
+        m.setConfigForTesting(&cfg);
         QString const autoWs = m.ensureAutomationSpace();
         m.enterRestingStartPage(false);
         int const agentBg = m.createAgentTab(autoWs, QStringLiteral("https://auto.example/1"));
