@@ -11,10 +11,10 @@
 # ("Sandbox violation in .ladybird-gpu-w: disallowed syscall ... (27)") and restarts. After 3
 # crashes in a session, Ladybird permanently falls back to CPU painting.
 #
-# Exit 0: the WebGL page loaded with zero sandbox violations and zero ladybird-gpu crashes.
+# Exit 0: a WebGL context was created (WEBGL_OK) with zero sandbox violations and zero ladybird-gpu crashes.
 # Exit 1: ladybird-gpu hit a sandbox violation or died while loading the WebGL page.
-# Exit 77: the test could not run (missing engine, or the page did not finish loading).
-# Runs locally only, at low priority; it never uses the cloud builder.
+# Exit 77: the test could not run (missing engine, page did not finish loading, or WebGL is unavailable here).
+# Runs locally only; it never uses the cloud builder.
 set -uo pipefail
 
 main() {
@@ -102,7 +102,7 @@ HTML
     QT_QPA_PLATFORM=offscreen \
     DBUS_SESSION_BUS_ADDRESS=disabled: \
     timeout --kill-after=10 "$timeout" \
-    nice -n 19 "$work/prefix/libexec/ladybird-hub-real" \
+    "$work/prefix/libexec/ladybird-hub-real" \
       --headless=text --temporary-profile "file://$work/webgl.html" \
     >"$out_log" 2>"$err_log"
   status=$?
@@ -121,6 +121,10 @@ HTML
 
   local line
   line=$(grep -m1 'WEBGL_DONE:' "$out_log")
+  if ! printf '%s\n' "$line" | grep -q 'WEBGL_DONE:WEBGL_OK:'; then
+    echo "gpu-seccomp-mincore: WebGL context not created here ($line); can't tell" >&2
+    return 77
+  fi
   echo "gpu-seccomp-mincore: PASS ($line, 0 compositor crashes)"
   return 0
 }
