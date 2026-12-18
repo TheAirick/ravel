@@ -89,6 +89,8 @@ struct TabGroupEntry {
     // Stored with the folder in session.json so it follows renames, moves and restarts.
     QString sleepLevel;
     QString sleepUnloadAfter;
+    // RAV-4: tab IDs kept visible under this folder while collapsed (persisted in session.json).
+    QVector<int> collapsedKeptTabIds;
 };
 
 // RAV-43: strict normalizer shared by the invokable and session restore.
@@ -900,6 +902,11 @@ private:
     void removeEssentialSlotKey(QString const& slotKey);
     bool isTabAwake(TabEntry const& tab) const;
     bool isTabInCollapsedFolder(TabEntry const& tab) const;
+    bool isTabInGroupSubtree(TabEntry const& tab, QString const& groupId) const;
+    QVector<int> activeTabIdsInGroupSubtree(QString const& groupId) const;
+    bool recordActiveTabInCollapsedAncestors(int tabId);
+    void pruneCollapsedKeptTabs();
+    void syncCollapsedKeptTabs();
     bool closeTabInternal(int tabId, bool quiet);
     int createDraftWebsiteTab(QString const& url);
     int newTabInsertIndexForWorkspace(QString const& workspaceId) const;

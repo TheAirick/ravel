@@ -581,7 +581,6 @@ void resetListFixture(Ctx& ctx)
     if (ctx.closingTab >= 0 && tabExists(ctx, ctx.closingTab))
         tabs->closeTab(ctx.closingTab);
     ctx.closingTab = -1;
-    tabs->setGroupExpanded(ctx.folderId, false);
     QVector<TabEntry> const all = tabs->tabs(); // a copy: the calls below change the list
     for (TabEntry const& e : all) {
         if (e.id != ctx.travelTab)
@@ -594,6 +593,8 @@ void resetListFixture(Ctx& ctx)
     if (!ctx.rowTabs.isEmpty() && tabIndexOf(ctx, ctx.travelTab) != tabIndexOf(ctx, ctx.rowTabs.last()) + 1)
         tabs->reorderTabRelative(ctx.travelTab, ctx.rowTabs.last(), true);
     tabs->activateTab(ctx.rowTabs.first());
+    // Activate t1 before collapsing the folder so RAV-4 does not keep a previously active child visible.
+    tabs->setGroupExpanded(ctx.folderId, false);
     if (QQuickItem* view = listViewOf(ctx))
         QMetaObject::invokeMethod(view, "positionViewAtBeginning");
     parkPointer(ctx.window);
