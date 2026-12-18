@@ -462,6 +462,7 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerImport.cpp
     src/model/TabManagerInternal.h
     src/model/TabManagerSession.cpp
+    src/model/TabManagerSpaces.cpp
 )
 
 qt_add_executable(ravel-shell
