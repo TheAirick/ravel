@@ -280,9 +280,20 @@ void testExecuteAndAllowListSecurity()
         QStringLiteral("action:toggle-theme cycles theme mode"));
 
     int const countBeforeNew = mgr.rowCount();
+    QVariantMap const resNewDirect = provider.execute(QStringLiteral("action:new-tab"));
+    expect(resNewDirect.value(QStringLiteral("ok")).toBool()
+            && mgr.rowCount() == countBeforeNew
+            && mgr.startPageState() == QStringLiteral("draft"),
+        QStringLiteral("RAV-67: action:new-tab opens draft without creating an empty tab row"));
+    mgr.cancelDraft();
+
+    int newTabSignals = 0;
+    QObject::connect(&provider, &PaletteProvider::newTabRequested, [&]() { ++newTabSignals; });
     QVariantMap const resNew = provider.execute(QStringLiteral("action:new-tab"));
-    expect(resNew.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == countBeforeNew + 1,
-        QStringLiteral("action:new-tab opens a tab"));
+    expect(resNew.value(QStringLiteral("ok")).toBool()
+            && newTabSignals == 1
+            && mgr.rowCount() == countBeforeNew,
+        QStringLiteral("RAV-67: action:new-tab emits newTabRequested when connected"));
 
     int archiveSignals = 0;
     QObject::connect(&provider, &PaletteProvider::openArchiveRequested, [&]() { ++archiveSignals; });

@@ -314,6 +314,8 @@ void ensureRowFixture(Ctx& ctx)
 {
     if (ctx.rowTabs.isEmpty()) {
         ctx.homeTab = ctx.tabs->activeTabId();
+        if (ctx.homeTab < 0)
+            ctx.homeTab = ctx.tabs->createTab(dataUrl(QStringLiteral("Home")), true, -1, true);
         for (QString const& title : { QStringLiteral("Composed for Linux"), QStringLiteral("Ravel Documentation"),
                  QStringLiteral("Ladybird Release Notes"), QStringLiteral("Wayland Protocols"),
                  QStringLiteral("Linux cgroup v2"), QStringLiteral("NixOS Manual \u00B7 Flakes") })
@@ -4094,6 +4096,16 @@ void checkReuseSpaceSwitch(Ctx& ctx)
             items.append(it);
         }
         tabs->applyImportPlan(ctx.otherSpace, false, {}, items);
+        int firstOtherTab = -1;
+        for (auto const& t : tabs->tabs()) {
+            if (!t.isEssential && t.workspaceId == ctx.otherSpace) {
+                firstOtherTab = t.id;
+                break;
+            }
+        }
+        tabs->switchWorkspace(ctx.otherSpace);
+        if (firstOtherTab >= 0)
+            tabs->activateTab(firstOtherTab);
         tabs->switchWorkspace(home);
         settleFrames(ctx, 40);
     }

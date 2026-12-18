@@ -23,7 +23,12 @@ Item {
 
     Shortcut {
         sequence: "Ctrl+W"
-        onActivated: shortcutsRoot.tabManager.closeTab(shortcutsRoot.tabManager.activeTabId)
+        onActivated: {
+            if (shortcutsRoot.tabManager.startPageState === "draft")
+                shortcutsRoot.tabManager.cancelDraft()
+            else if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.tabManager.closeTab(shortcutsRoot.tabManager.activeTabId)
+        }
     }
 
     // Reopen Closed Tab (RAV-35)
@@ -34,17 +39,26 @@ Item {
 
     Shortcut {
         sequence: "Alt+Left"
-        onActivated: shortcutsRoot.tabManager.goBack()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.tabManager.goBack()
+        }
     }
 
     Shortcut {
         sequence: "Alt+Right"
-        onActivated: shortcutsRoot.tabManager.goForward()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.tabManager.goForward()
+        }
     }
 
     Shortcut {
         sequences: ["Ctrl+R", StandardKey.Refresh, "F5"]
-        onActivated: shortcutsRoot.tabManager.reload()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.tabManager.reload()
+        }
     }
 
     Shortcut {
@@ -123,7 +137,10 @@ Item {
     // Find in Page (RAV-35)
     Shortcut {
         sequence: "Ctrl+F"
-        onActivated: shortcutsRoot.targetRoot.openFindBar()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.targetRoot.openFindBar()
+        }
     }
     Shortcut {
         sequence: "F3"
@@ -139,21 +156,33 @@ Item {
         sequence: "Ctrl+Alt+R"
         context: Qt.WindowShortcut
         enabled: !shortcutsRoot.targetRoot.mainWindowClosing
-        onActivated: shortcutsRoot.targetRoot.toggleReaderMode()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.targetRoot.toggleReaderMode()
+        }
     }
 
     // Per-Site Page Zoom (RAV-35)
     Shortcut {
         sequences: ["Ctrl+=", "Ctrl++"]
-        onActivated: shortcutsRoot.targetRoot.zoomInActiveTab()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.targetRoot.zoomInActiveTab()
+        }
     }
     Shortcut {
         sequence: "Ctrl+-"
-        onActivated: shortcutsRoot.targetRoot.zoomOutActiveTab()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.targetRoot.zoomOutActiveTab()
+        }
     }
     Shortcut {
         sequence: "Ctrl+0"
-        onActivated: shortcutsRoot.targetRoot.resetZoomActiveTab()
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.targetRoot.resetZoomActiveTab()
+        }
     }
 
     // Quick Copy URL (RAV-35)
@@ -179,11 +208,8 @@ Item {
     Shortcut {
         sequence: "Ctrl+Alt+S"
         onActivated: {
-            if (shortcutsRoot.tabManager.activeTabId >= 0) {
-                var newPaneId = shortcutsRoot.tabManager.createSplitWithNewTab(shortcutsRoot.tabManager.activeTabId)
-                if (newPaneId >= 0)
-                    shortcutsRoot.targetRoot.focusUrlBarAndReveal()
-            }
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.tabManager.createSplitWithNewTab(shortcutsRoot.tabManager.activeTabId)
         }
     }
     Shortcut {

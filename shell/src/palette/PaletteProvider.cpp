@@ -909,9 +909,12 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
         if (target == QStringLiteral("new-tab")) {
             if (!m_tabManager)
                 return makeExecResult(false, trimmed, target, QStringLiteral("Tab manager unavailable"));
-            int const id = m_tabManager->createTab(QString(), true);
+            if (receivers(SIGNAL(newTabRequested())) > 0)
+                emit newTabRequested();
+            else
+                m_tabManager->beginDraft();
             emit raiseMainWindowRequested();
-            return makeExecResult(id >= 0, trimmed, target, QStringLiteral("Opened new tab %1").arg(id));
+            return makeExecResult(true, trimmed, target, QStringLiteral("Opened new tab"));
         }
         if (target == QStringLiteral("settings")) {
             if (receivers(SIGNAL(openSettingsRequested(QString))) > 0) {

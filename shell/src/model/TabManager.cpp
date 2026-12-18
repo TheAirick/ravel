@@ -66,6 +66,40 @@ QColor parse_optional_color(QString const& hex)
     return (c.isValid() && c.alpha() > 0) ? c : QColor();
 }
 
+QString normalize_start_page_shortcut_url(QString const& raw)
+{
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QString candidate = trimmed;
+    if (!candidate.contains(QStringLiteral("://"))) {
+        if (candidate.contains(QLatin1Char(':')) || candidate.contains(QLatin1Char(' ')) || !candidate.contains(QLatin1Char('.')))
+            return {};
+        candidate = QStringLiteral("https://") + candidate;
+    }
+    if (!TabManager::isWebNavigableUrl(candidate))
+        return {};
+    QUrl const parsed = QUrl::fromUserInput(candidate);
+    if (!parsed.isValid())
+        return {};
+    QString const scheme = parsed.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+        return {};
+    if (parsed.host().trimmed().isEmpty())
+        return {};
+    return parsed.toString(QUrl::RemoveUserInfo);
+}
+
+QString configured_new_tab_page(RavelConfig const* cfg)
+{
+    return cfg ? cfg->newTabPage() : QStringLiteral("start-page");
+}
+
+QString configured_new_tab_url(RavelConfig const* cfg)
+{
+    return cfg ? cfg->newTabUrl() : QString();
+}
+
 QString sanitize_session_url(QString const& rawUrl)
 {
     QString const trimmed = rawUrl.trimmed();
@@ -133,6 +167,9 @@ TabManager::TabManager(QObject* parent)
     connect(&m_sessionSaveTimer, &QTimer::timeout, this, [this]() {
         saveSessionInBackground();
     });
+    m_startPageHandoffTimer.setSingleShot(true);
+    m_startPageHandoffTimer.setInterval(1500);
+    connect(&m_startPageHandoffTimer, &QTimer::timeout, this, &TabManager::finishStartPageHandoff);
     m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
@@ -388,6 +425,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.readerState;
     case ReaderOnRole:
         return tab.readerState == QStringLiteral("on");
+    case IsDraftRole:
+        return tab.isDraftTab;
     default:
         return {};
     }
@@ -431,6 +470,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { PaneIndexRole, QByteArrayLiteral("paneIndex") },
         { ReaderStateRole, QByteArrayLiteral("readerState") },
         { ReaderOnRole, QByteArrayLiteral("readerOn") },
+        { IsDraftRole, QByteArrayLiteral("isDraft") },
     };
 }
 
@@ -1160,14 +1200,22 @@ int TabManager::todayCount() const
 
 int TabManager::createTabInternal(CreateTabOptions const& opts)
 {
-    int const row = (opts.insertIndex < 0 || opts.insertIndex > m_tabs.size())
-        ? static_cast<int>(m_tabs.size())
-        : opts.insertIndex;
+    bool const shouldActivate = opts.activate;
+    int insertIdx = opts.insertIndex;
+    if (shouldActivate && !opts.isDraftTab)
+        removeUntouchedDraftTabs(insertIdx >= 0 ? &insertIdx : nullptr);
 
-    bool const shouldActivate = opts.activate || m_tabs.isEmpty();
+    int const row = (insertIdx < 0 || insertIdx > m_tabs.size())
+        ? static_cast<int>(m_tabs.size())
+        : insertIdx;
+
     if (shouldActivate && m_activeTabId >= 0)
         exitTabHtmlFullscreen(m_activeTabId);
     int const prevActiveRow = shouldActivate ? findIndexById(m_activeTabId) : -1;
+    int const prevNonDraftId = (prevActiveRow >= 0 && !m_tabs.at(prevActiveRow).isDraftTab)
+        ? m_tabs.at(prevActiveRow).id
+        : -1;
+    int const savedDraftReturn = m_draftReturnTabId;
 
     TabEntry entry;
     entry.id = m_nextTabId++;
@@ -1187,12 +1235,18 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     entry.isLoaded = true;
     entry.lifecycleState = shouldActivate ? LifecycleState::Active : LifecycleState::Awake;
     entry.isEssential = opts.isEssential;
+    entry.isDraftTab = opts.isDraftTab;
     entry.isPinned = opts.isEssential ? false : opts.isPinned;
     entry.groupId = opts.isEssential ? QString() : opts.groupId;
     entry.workspaceId = opts.workspaceId.isEmpty() ? m_currentWorkspaceId : opts.workspaceId;
     entry.spawnedFromTabId = opts.spawnedFromTabId;
     entry.recentlySpawned = opts.recentlySpawned && !shouldActivate;
-    entry.lastActivatedMs = nextActivationTimestamp();
+    // RAV-67: keep monotonic lastActivatedMs for Recent sort and Palette ranking,
+    // while userVisited/lastVisitedMs govern MRU close fallback.
+    qint64 const stamp = nextActivationTimestamp();
+    entry.lastActivatedMs = stamp;
+    entry.userVisited = shouldActivate && !opts.isDraftTab;
+    entry.lastVisitedMs = entry.userVisited ? stamp : 0;
     entry.lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     entry.lastIdleSinceMs = entry.lastActiveMs;
     applyInternalPageDefaults(entry);
@@ -1215,13 +1269,32 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     emit countChanged();
 
     if (shouldActivate) {
+        m_startPageHandoffTimer.stop();
         m_activeTabId = entry.id;
-        if (!entry.isEssential) {
+        if (!entry.isEssential && !entry.isDraftTab) {
             if (auto* ws = mutableWorkspaceById(entry.workspaceId))
                 ws->lastActiveTabId = entry.id;
         }
+        bool stateChanged = false;
+        if (opts.isDraftTab) {
+            if (m_startPageState != QLatin1String("draft") || m_quietResting) {
+                m_startPageState = QStringLiteral("draft");
+                m_quietResting = false;
+                stateChanged = true;
+            }
+        } else {
+            m_previousVisitedTabId = (prevNonDraftId >= 0) ? prevNonDraftId : savedDraftReturn;
+            if (m_startPageState != QLatin1String("none") || m_draftReturnTabId != -1 || m_quietResting) {
+                m_startPageState = QStringLiteral("none");
+                m_draftReturnTabId = -1;
+                m_quietResting = false;
+                stateChanged = true;
+            }
+        }
         emit activeTabChanged();
         emit activeTabStateChanged();
+        if (stateChanged)
+            emit startPageStateChanged();
     }
 
     emit workspacesChanged();
@@ -1488,25 +1561,47 @@ int TabManager::createTabInGroup(QString const& groupId, QString const& url, boo
     if (!group)
         return createTab(url, activate);
 
+    // A folder in a Space that isn't on screen (API, automation) gets the tab without making it
+    // the active one; it becomes that Space's tab to show when the user switches there (RAV-56).
+    bool const folderOnScreen = group->workspaceId == m_currentWorkspaceId;
+    bool const isEmptyFolderDraft = url.trimmed().isEmpty() && activate && folderOnScreen;
+    int draftReturnId = -1;
+    if (isEmptyFolderDraft) {
+        if (m_startPageState == QLatin1String("handoff"))
+            finishStartPageHandoff();
+        if (m_activeTabId >= 0) {
+            if (auto const* active = tabById(m_activeTabId); active && !active->isDraftTab && isTabAwake(*active))
+                draftReturnId = active->id;
+        } else {
+            draftReturnId = m_draftReturnTabId;
+        }
+        removeUntouchedDraftTabs();
+    }
+
     int insertIdx = -1;
     for (int i = 0; i < m_tabs.size(); ++i) {
         if (m_tabs.at(i).groupId == groupId)
             insertIdx = i + 1;
     }
 
-    // A folder in a Space that isn't on screen (API, automation) gets the tab without making it
-    // the active one; it becomes that Space's tab to show when the user switches there (RAV-56).
-    bool const folderOnScreen = group->workspaceId == m_currentWorkspaceId;
     QString const folderWorkspaceId = group->workspaceId;
     CreateTabOptions opts;
     opts.url = url;
     opts.activate = activate && folderOnScreen;
     opts.insertIndex = insertIdx;
+    opts.skipStartPage = isEmptyFolderDraft;
     opts.isPinned = group->isPinned;
+    opts.isDraftTab = isEmptyFolderDraft;
     opts.groupId = group->id;
     opts.workspaceId = folderWorkspaceId;
+    if (isEmptyFolderDraft) {
+        m_draftReturnTabId = draftReturnId;
+        m_quietResting = false;
+    }
     int const createdId = createTabInternal(opts);
-    if (createdId >= 0 && activate && !folderOnScreen) {
+    if (createdId >= 0 && isEmptyFolderDraft) {
+        emit draftStarted();
+    } else if (createdId >= 0 && activate && !folderOnScreen) {
         if (auto* ws = mutableWorkspaceById(folderWorkspaceId))
             ws->lastActiveTabId = createdId;
     }
@@ -1547,37 +1642,72 @@ bool TabManager::activateTab(int tabId)
     if (targetRow < 0)
         return false;
 
+    int const prevActiveId = m_activeTabId;
+    auto const* prevActiveEntry = (prevActiveId >= 0 && prevActiveId != tabId) ? tabById(prevActiveId) : nullptr;
+    int const literalPrev = (prevActiveId >= 0 && prevActiveId != tabId)
+        ? ((prevActiveEntry && prevActiveEntry->isDraftTab) ? m_draftReturnTabId : prevActiveId)
+        : (m_startPageState == QLatin1String("draft") ? m_draftReturnTabId : -1);
+
+    // Switching to another tab discards any untouched draft tab silently.
+    if (m_activeTabId >= 0 && m_activeTabId != tabId) {
+        if (auto const* active = tabById(m_activeTabId); active && active->isDraftTab)
+            removeUntouchedDraftTabs();
+    }
+
+    int const updatedTargetRow = findIndexById(tabId);
+    if (updatedTargetRow < 0)
+        return false;
+
     // Synchronously thaw the tab's WebContent PID BEFORE waking/showing it (< 5 ms wake).
     notifyBeforeTabWake(tabId);
 
+    m_startPageHandoffTimer.stop();
+    bool startPageChanged = false;
+    bool const targetIsOverlayDraft = m_tabs.at(updatedTargetRow).isDraftTab && m_tabs.at(updatedTargetRow).splitGroupId.isEmpty();
+    QString const desiredState = targetIsOverlayDraft ? QStringLiteral("draft") : QStringLiteral("none");
+    if (m_startPageState != desiredState || (!targetIsOverlayDraft && m_draftReturnTabId != -1) || m_quietResting) {
+        m_startPageState = desiredState;
+        if (!targetIsOverlayDraft)
+            m_draftReturnTabId = -1;
+        m_quietResting = false;
+        startPageChanged = true;
+    }
+
     if (m_activeTabId == tabId) {
-        bool const wasDeferred = !m_tabs[targetRow].isLoaded;
-        bool const stateChanged = (m_tabs[targetRow].lifecycleState != LifecycleState::Active);
-        if (wasDeferred && m_tabs[targetRow].initialUrl.isEmpty() && !m_tabs[targetRow].url.isEmpty()) {
-            m_tabs[targetRow].initialUrl = m_tabs[targetRow].url;
-            emitRowDataChanged(targetRow, { InitialUrlRole });
+        bool const wasDeferred = !m_tabs[updatedTargetRow].isLoaded;
+        bool const stateChanged = (m_tabs[updatedTargetRow].lifecycleState != LifecycleState::Active);
+        if (wasDeferred && m_tabs[updatedTargetRow].initialUrl.isEmpty() && !m_tabs[updatedTargetRow].url.isEmpty()) {
+            m_tabs[updatedTargetRow].initialUrl = m_tabs[updatedTargetRow].url;
+            emitRowDataChanged(updatedTargetRow, { InitialUrlRole });
         }
-        m_tabs[targetRow].isLoaded = true;
-        m_tabs[targetRow].explicitlyUnloaded = false;
-        m_tabs[targetRow].lifecycleState = LifecycleState::Active;
-        m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
-        m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
-        m_tabs[targetRow].lastIdleSinceMs = m_tabs[targetRow].lastActiveMs;
-        if (!m_tabs[targetRow].stackId.isEmpty()) {
-            if (auto* st = mutableStackById(m_tabs[targetRow].stackId))
+        m_tabs[updatedTargetRow].isLoaded = true;
+        m_tabs[updatedTargetRow].explicitlyUnloaded = false;
+        m_tabs[updatedTargetRow].lifecycleState = LifecycleState::Active;
+        qint64 const stamp = nextActivationTimestamp();
+        m_tabs[updatedTargetRow].lastActivatedMs = stamp;
+        if (!m_tabs[updatedTargetRow].isDraftTab) {
+            m_tabs[updatedTargetRow].userVisited = true;
+            m_tabs[updatedTargetRow].lastVisitedMs = stamp;
+        }
+        m_tabs[updatedTargetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+        m_tabs[updatedTargetRow].lastIdleSinceMs = m_tabs[updatedTargetRow].lastActiveMs;
+        if (!m_tabs[updatedTargetRow].stackId.isEmpty()) {
+            if (auto* st = mutableStackById(m_tabs[updatedTargetRow].stackId))
                 st->mruTabId = tabId;
         }
-        if (m_tabs[targetRow].webView && m_tabs[targetRow].webView->deferredLoad())
-            m_tabs[targetRow].webView->setDeferredLoad(false);
+        if (m_tabs[updatedTargetRow].webView && m_tabs[updatedTargetRow].webView->deferredLoad())
+            m_tabs[updatedTargetRow].webView->setDeferredLoad(false);
         if (wasDeferred || stateChanged) {
-            emitRowDataChanged(targetRow, { IsLoadedRole, LifecycleStateRole });
+            emitRowDataChanged(updatedTargetRow, { IsLoadedRole, LifecycleStateRole });
             if (stateChanged)
                 emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
             emit activeTabStateChanged();
             emit structureChanged();
         }
-        if (!m_tabs[targetRow].splitGroupId.isEmpty())
-            wakeSplitGroupPanes(m_tabs[targetRow].splitGroupId);
+        if (!m_tabs[updatedTargetRow].splitGroupId.isEmpty())
+            wakeSplitGroupPanes(m_tabs[updatedTargetRow].splitGroupId);
+        if (startPageChanged)
+            emit startPageStateChanged();
         return true;
     }
 
@@ -1606,7 +1736,13 @@ bool TabManager::activateTab(int tabId)
     bool const wasDeferred = !m_tabs[resolvedTargetRow].isLoaded;
     bool const targetStateChanged = (m_tabs[resolvedTargetRow].lifecycleState != LifecycleState::Active);
     m_tabs[resolvedTargetRow].isActive = true;
-    m_tabs[resolvedTargetRow].lastActivatedMs = nextActivationTimestamp();
+    qint64 const stamp = nextActivationTimestamp();
+    m_tabs[resolvedTargetRow].lastActivatedMs = stamp;
+    if (!m_tabs[resolvedTargetRow].isDraftTab) {
+        m_tabs[resolvedTargetRow].userVisited = true;
+        m_tabs[resolvedTargetRow].lastVisitedMs = stamp;
+        m_previousVisitedTabId = literalPrev;
+    }
     m_tabs[resolvedTargetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     m_tabs[resolvedTargetRow].lastIdleSinceMs = m_tabs[resolvedTargetRow].lastActiveMs;
     if (wasDeferred && m_tabs[resolvedTargetRow].initialUrl.isEmpty() && !m_tabs[resolvedTargetRow].url.isEmpty())
@@ -1618,7 +1754,7 @@ bool TabManager::activateTab(int tabId)
             st->mruTabId = tabId;
     }
 
-    if (!m_tabs[resolvedTargetRow].isEssential) {
+    if (!m_tabs[resolvedTargetRow].isEssential && !m_tabs[resolvedTargetRow].isDraftTab) {
         if (auto* ws = mutableWorkspaceById(m_tabs[resolvedTargetRow].workspaceId))
             ws->lastActiveTabId = tabId;
     }
@@ -1647,6 +1783,8 @@ bool TabManager::activateTab(int tabId)
 
     emit activeTabStateChanged();
     emit structureChanged();
+    if (startPageChanged)
+        emit startPageStateChanged();
     return true;
 }
 
@@ -1793,6 +1931,144 @@ void TabManager::wakeSplitGroupPanes(QString const& splitGroupId)
     }
 }
 
+bool TabManager::isTabAwake(TabEntry const& tab) const
+{
+    if (!tab.isLoaded)
+        return false;
+    return tab.lifecycleState == LifecycleState::Active
+        || tab.lifecycleState == LifecycleState::Awake
+        || tab.lifecycleState == LifecycleState::Dozing;
+}
+
+bool TabManager::isTabAwake(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && isTabAwake(*tab);
+}
+
+bool TabManager::isTabInCollapsedFolder(TabEntry const& tab) const
+{
+    if (tab.isEssential || tab.groupId.isEmpty())
+        return false;
+    QSet<QString> visited;
+    QString gid = tab.groupId;
+    while (!gid.isEmpty() && !visited.contains(gid)) {
+        visited.insert(gid);
+        auto const* grp = groupById(gid);
+        if (!grp)
+            break;
+        if (!grp->isExpanded)
+            return true;
+        gid = grp->parentGroupId;
+    }
+    return false;
+}
+
+bool TabManager::isTabInCollapsedFolder(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && isTabInCollapsedFolder(*tab);
+}
+
+void TabManager::registerWindowActiveTab(QString const& windowKey, int tabId)
+{
+    if (windowKey.isEmpty())
+        return;
+    if (tabId < 0)
+        m_windowActiveTabs.remove(windowKey);
+    else
+        m_windowActiveTabs.insert(windowKey, tabId);
+}
+
+void TabManager::unregisterWindowActiveTab(QString const& windowKey)
+{
+    if (!windowKey.isEmpty())
+        m_windowActiveTabs.remove(windowKey);
+}
+
+QSet<int> TabManager::activeTabIdsInOtherWindows(QString const& forWindowKey) const
+{
+    QSet<int> out;
+    for (auto it = m_windowActiveTabs.cbegin(); it != m_windowActiveTabs.cend(); ++it) {
+        if (it.key() != forWindowKey && it.value() >= 0)
+            out.insert(it.value());
+    }
+    return out;
+}
+
+int TabManager::pickNextTabId(
+    QString const& workspaceId,
+    QSet<int> const& exclude,
+    int preferredSplitSiblingId,
+    QString const& forWindowKey,
+    bool allowEssentials,
+    int immediatePreviousTabId,
+    int closingTabId) const
+{
+    bool const sandboxed = isWorkspaceSandboxed(workspaceId);
+    QSet<int> const otherWindowTabs = activeTabIdsInOtherWindows(forWindowKey);
+
+    auto qualifiesBase = [&](TabEntry const& cand) -> bool {
+        if (cand.isDraftTab)
+            return false;
+        if (exclude.contains(cand.id) || otherWindowTabs.contains(cand.id))
+            return false;
+        bool const inSpace = !cand.isEssential && cand.workspaceId == workspaceId;
+        bool const allowedEssential = allowEssentials && !sandboxed && cand.isEssential;
+        if (!inSpace && !allowedEssential)
+            return false;
+        return isTabAwake(cand);
+    };
+
+    auto qualifiesPool = [&](TabEntry const& cand) -> bool {
+        return qualifiesBase(cand) && !isTabInCollapsedFolder(cand);
+    };
+
+    // 1. Split View: closing the focused pane keeps its awake surviving sibling (even inside a collapsed folder).
+    if (preferredSplitSiblingId >= 0) {
+        if (auto const* sib = tabById(preferredSplitSiblingId); sib && qualifiesBase(*sib))
+            return sib->id;
+    }
+
+    // 2. Decision 1: go back to an awake pinned tab or Essential ONLY when it was literally used just before.
+    if (immediatePreviousTabId >= 0 && !exclude.contains(immediatePreviousTabId)) {
+        if (auto const* prev = tabById(immediatePreviousTabId);
+            prev && (prev->isPinned || prev->isEssential) && prev->userVisited && qualifiesPool(*prev)) {
+            return prev->id;
+        }
+    }
+
+    // 3. Decision 1: ordinary tabs fall back down the awake most-recently-visited list.
+    int bestId = -1;
+    qint64 bestVisited = 0;
+    for (auto const& cand : m_tabs) {
+        if (cand.isPinned || cand.isEssential || !cand.userVisited || cand.lastVisitedMs <= 0)
+            continue;
+        if (!qualifiesPool(cand))
+            continue;
+        if (cand.lastVisitedMs > bestVisited) {
+            bestVisited = cand.lastVisitedMs;
+            bestId = cand.id;
+        }
+    }
+    if (bestId >= 0)
+        return bestId;
+
+    // 4. Decision 2: awake Ctrl+click child tabs that were never visited count before showing the Start Page.
+    int fallbackChildId = -1;
+    for (auto const& cand : m_tabs) {
+        if (cand.isPinned || cand.isEssential || cand.userVisited || cand.agentOpened || cand.spawnedFromTabId < 0)
+            continue;
+        if (!qualifiesPool(cand))
+            continue;
+        if (closingTabId >= 0 && cand.spawnedFromTabId == closingTabId)
+            return cand.id;
+        if (fallbackChildId < 0)
+            fallbackChildId = cand.id;
+    }
+    return fallbackChildId;
+}
+
 int TabManager::pickFallbackTabIdForWorkspace(QString const& workspaceId) const
 {
     return pickFallbackTabIdForWorkspace(workspaceId, {});
@@ -1800,31 +2076,59 @@ int TabManager::pickFallbackTabIdForWorkspace(QString const& workspaceId) const
 
 int TabManager::pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<int> const& exclude) const
 {
-    if (auto const* ws = workspaceById(workspaceId)) {
-        if (ws->lastActiveTabId >= 0 && !exclude.contains(ws->lastActiveTabId)) {
-            if (auto const* t = tabById(ws->lastActiveTabId); t && !t->isEssential && t->workspaceId == workspaceId)
-                return t->id;
-        }
-    }
-    for (auto const& tab : m_tabs) {
-        if (!tab.isEssential && tab.workspaceId == workspaceId && !exclude.contains(tab.id))
-            return tab.id;
-    }
-    for (auto const& tab : m_tabs) {
-        if (tab.isEssential && !exclude.contains(tab.id))
-            return tab.id;
-    }
-    // Never fall back to a tab belonging to a different Workspace (M4).
-    return -1;
+    return pickNextTabId(workspaceId, exclude, -1, QStringLiteral("main"), !isWorkspaceSandboxed(workspaceId));
 }
 
-void TabManager::activateFallbackOnScreen(QSet<int> const& leaving)
+void TabManager::deactivateActiveTabInternal()
 {
-    int const fallbackId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId, leaving);
-    if (fallbackId >= 0)
-        activateTab(fallbackId);
-    else
-        createTab(QString(), true);
+    if (m_activeTabId < 0)
+        return;
+    int const prevRow = findIndexById(m_activeTabId);
+    if (prevRow >= 0) {
+        m_tabs[prevRow].isActive = false;
+        m_tabs[prevRow].lastIdleSinceMs = QDateTime::currentMSecsSinceEpoch();
+        LifecycleState const nextState = m_tabs[prevRow].isLoaded
+            ? LifecycleState::Awake
+            : LifecycleState::Discarded;
+        bool const stateChanged = (m_tabs[prevRow].lifecycleState != nextState);
+        m_tabs[prevRow].lifecycleState = nextState;
+        emitRowDataChanged(prevRow, { IsActiveRole, LifecycleStateRole });
+        if (stateChanged)
+            emit tabLifecycleStateChanged(m_tabs[prevRow].id, lifecycleStateToString(nextState));
+    }
+    m_activeTabId = -1;
+    emit activeTabChanged();
+    emit activeTabStateChanged();
+}
+
+void TabManager::showNextAfterLeaving(int preferredSplitSiblingId, QSet<int> const& exclude, bool quiet)
+{
+    int const literalPrev = (!exclude.contains(m_previousVisitedTabId) && tabById(m_previousVisitedTabId) != nullptr)
+        ? m_previousVisitedTabId
+        : -1;
+    int const closingId = (m_activeTabId >= 0 && exclude.contains(m_activeTabId)) ? m_activeTabId : -1;
+    int const nextId = m_tabs.isEmpty()
+        ? -1
+        : pickNextTabId(
+              m_currentWorkspaceId,
+              exclude,
+              preferredSplitSiblingId,
+              QStringLiteral("main"),
+              true,
+              literalPrev,
+              closingId);
+    if (nextId >= 0) {
+        activateTab(nextId);
+    } else {
+        deactivateActiveTabInternal();
+        emit structureChanged();
+        enterRestingStartPage(quiet);
+    }
+}
+
+void TabManager::activateFallbackOnScreen(QSet<int> const& leaving, bool quiet)
+{
+    showNextAfterLeaving(-1, leaving, quiet);
 }
 
 QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
@@ -1875,13 +2179,23 @@ QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
 
 bool TabManager::closeTab(int tabId)
 {
+    return closeTabInternal(tabId, /*quiet=*/false);
+}
+
+bool TabManager::closeTabFromAgent(int tabId)
+{
+    return closeTabInternal(tabId, /*quiet=*/true);
+}
+
+bool TabManager::closeTabInternal(int tabId, bool quiet)
+{
     int const row = findIndexById(tabId);
     if (row < 0)
         return false;
 
     bool const wasActive = (m_activeTabId == tabId);
     bool const wasEssential = m_tabs.at(row).isEssential;
-    QString const tabWorkspace = m_tabs.at(row).workspaceId;
+    bool const wasDraftTab = m_tabs.at(row).isDraftTab;
     QString const activeSplitBefore = activeSplitGroupId();
 
     // Capture a Reopen Closed Tab record (Ctrl+Shift+T, RAV-35) for real non-internal web tabs,
@@ -1890,8 +2204,10 @@ bool TabManager::closeTab(int tabId)
     {
         TabEntry const& closing = m_tabs.at(row);
         QString const trimmedUrl = closing.url.trimmed();
-        // RAV-42 §1.2: Agent-opened tabs skip m_closedTabs so Ctrl+Shift+T never resurrects them.
+        // RAV-42 §1.2 & RAV-67: Agent-opened and untouched draft tabs skip m_closedTabs so
+        // Ctrl+Shift+T never resurrects them.
         if (!closing.agentOpened
+            && !closing.isDraftTab
             && closing.internalPage.isEmpty()
             && !trimmedUrl.isEmpty()
             && !isInternalUrl(trimmedUrl)
@@ -1925,6 +2241,7 @@ bool TabManager::closeTab(int tabId)
                 rec.isPinned = closing.isPinned;
                 rec.isEssential = closing.isEssential;
                 rec.index = row;
+                rec.closedAtMs = QDateTime::currentMSecsSinceEpoch();
                 closedRecord = std::move(rec);
             }
         }
@@ -1976,6 +2293,7 @@ bool TabManager::closeTab(int tabId)
         m_closedTabs.append(std::move(*closedRecord));
         while (m_closedTabs.size() > kMaxClosedTabs)
             m_closedTabs.removeFirst();
+        ++m_closedTabsRevision;
         emit closedTabsChanged();
     }
 
@@ -1983,6 +2301,11 @@ bool TabManager::closeTab(int tabId)
         if (ws.lastActiveTabId == tabId)
             ws.lastActiveTabId = -1;
     }
+    int const literalPrev = (m_previousVisitedTabId != tabId && tabById(m_previousVisitedTabId) != nullptr)
+        ? m_previousVisitedTabId
+        : -1;
+    if (m_previousVisitedTabId == tabId)
+        m_previousVisitedTabId = -1;
     if (m_hoveredPaneTabId == tabId)
         m_hoveredPaneTabId = -1;
 
@@ -1990,45 +2313,64 @@ bool TabManager::closeTab(int tabId)
     emit tabClosed(tabId);
     emit workspacesChanged();
 
+    auto maybeOpenWebsiteDraftOnClose = [&]() -> bool {
+        if (quiet || wasDraftTab)
+            return false;
+        auto const* cfg = effectiveConfig();
+        if (configured_new_tab_page(cfg) != QLatin1String("website"))
+            return false;
+        QString const websiteUrl = RavelConfig::normalizeNewTabUrl(configured_new_tab_url(cfg));
+        if (websiteUrl.isEmpty())
+            return false;
+        m_startPageHandoffTimer.stop();
+        m_draftReturnTabId = -1;
+        m_quietResting = false;
+        if (createDraftWebsiteTab(websiteUrl) >= 0) {
+            emit draftStarted();
+            return true;
+        }
+        return false;
+    };
+
     if (m_tabs.isEmpty()) {
-        m_activeTabId = -1;
-        // Keep the browser alive with a fresh welcome tab when the last tab closes.
-        createTab(QString(), true);
+        if (wasActive) {
+            deactivateActiveTabInternal();
+            emit structureChanged();
+            if (!maybeOpenWebsiteDraftOnClose())
+                enterRestingStartPage(quiet);
+            if (wasDraftTab)
+                emit draftCancelled();
+        } else {
+            emit structureChanged();
+            if (quiet && m_startPageState == QLatin1String("resting") && !m_quietResting) {
+                m_quietResting = true;
+                emit startPageStateChanged();
+            }
+        }
         return true;
     }
 
     if (wasActive) {
-        // Prefer surviving sibling pane of the closed split group, then an adjacent tab
-        // in the active Workspace, then global Essentials; never cross into another Workspace (M4).
-        int nextTabId = -1;
-        if (splitSiblingFallbackId >= 0 && findIndexById(splitSiblingFallbackId) >= 0) {
-            nextTabId = splitSiblingFallbackId;
-        }
-        if (nextTabId < 0 && !wasEssential && tabWorkspace == m_currentWorkspaceId) {
-            for (int i = removeRow; i < m_tabs.size(); ++i) {
-                if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == m_currentWorkspaceId) {
-                    nextTabId = m_tabs.at(i).id;
-                    break;
-                }
-            }
-            if (nextTabId < 0) {
-                for (int i = std::min(removeRow - 1, static_cast<int>(m_tabs.size()) - 1); i >= 0; --i) {
-                    if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == m_currentWorkspaceId) {
-                        nextTabId = m_tabs.at(i).id;
-                        break;
-                    }
-                }
-            }
-        }
-        if (nextTabId < 0)
-            nextTabId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId);
-
-        m_activeTabId = -1;
-        if (nextTabId >= 0) {
-            activateTab(nextTabId);
+        // RAV-67: Use shared awake-MRU rule (split sibling first, immediate-previous awake pinned/Essential,
+        // MRU awake ordinary tab, or awake Ctrl+click child; never wake sleeping tabs or collapsed folders).
+        int const nextId = pickNextTabId(
+            m_currentWorkspaceId,
+            {},
+            splitSiblingFallbackId,
+            QStringLiteral("main"),
+            true,
+            literalPrev,
+            tabId);
+        if (nextId >= 0) {
+            activateTab(nextId);
         } else {
-            createTab(QString(), true);
+            deactivateActiveTabInternal();
+            emit structureChanged();
+            if (!maybeOpenWebsiteDraftOnClose())
+                enterRestingStartPage(quiet);
         }
+        if (wasDraftTab)
+            emit draftCancelled();
     } else {
         if (!closingSplitId.isEmpty() && closingSplitId == activeSplitBefore)
             emit activeTabStateChanged();
@@ -2043,22 +2385,40 @@ int TabManager::reopenLastClosedTab()
     if (m_closedTabs.isEmpty())
         return -1;
 
-    // Scope Ctrl+Shift+T strictly to the active Space (plus global Essentials and tabs
-    // orphaned by a deleted Space) so reopening in Space A never yanks the user into Space B (RAV-35).
+    // Scope Ctrl+Shift+T strictly to the active Space (plus non-sandboxed global Essentials
+    // and tabs orphaned by a deleted Space) so reopening in Space A never yanks the user into Space B (RAV-35).
+    bool const activeSandboxed = isWorkspaceSandboxed(m_currentWorkspaceId);
     int matchIdx = -1;
     for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0; --i) {
         ClosedTabRecord const& candidate = m_closedTabs.at(i);
-        if (candidate.isEssential
-            || candidate.workspaceId == m_currentWorkspaceId
-            || workspaceById(candidate.workspaceId) == nullptr) {
+        if (candidate.workspaceId == m_currentWorkspaceId
+            || (!activeSandboxed && (candidate.isEssential || workspaceById(candidate.workspaceId) == nullptr))) {
             matchIdx = i;
             break;
         }
     }
     if (matchIdx < 0)
         return -1;
+    return reopenClosedRecordAtIndex(matchIdx);
+}
 
-    ClosedTabRecord const rec = m_closedTabs.takeAt(matchIdx);
+int TabManager::reopenClosedTabAt(int closedIndex)
+{
+    if (closedIndex < 0 || closedIndex >= m_closedTabs.size())
+        return -1;
+    return reopenClosedRecordAtIndex(closedIndex);
+}
+
+int TabManager::reopenClosedRecordAtIndex(int closedIdx)
+{
+    if (closedIdx < 0 || closedIdx >= m_closedTabs.size())
+        return -1;
+
+    bool const fromStartPage = (m_activeTabId < 0
+        && (m_startPageState == QLatin1String("resting") || m_startPageState == QLatin1String("draft")));
+
+    ClosedTabRecord const rec = m_closedTabs.takeAt(closedIdx);
+    ++m_closedTabsRevision;
     emit closedTabsChanged();
 
     QString targetWorkspace = workspaceById(rec.workspaceId) ? rec.workspaceId : m_currentWorkspaceId;
@@ -2089,6 +2449,11 @@ int TabManager::reopenLastClosedTab()
     opts.titleOverride = rec.title;
     opts.faviconOverride = rec.faviconSource;
     int const reopenedId = createTabInternal(opts);
+    if (reopenedId >= 0 && fromStartPage) {
+        m_startPageState = QStringLiteral("handoff");
+        m_startPageHandoffTimer.start();
+        emit startPageStateChanged();
+    }
     if (reopenedId < 0 || rec.stackId.isEmpty())
         return reopenedId;
 
@@ -2149,11 +2514,59 @@ int TabManager::reopenLastClosedTab()
     return reopenedId;
 }
 
+QString TabManager::formatClosedRelativeTime(qint64 closedAtMs, qint64 nowMs)
+{
+    if (closedAtMs <= 0)
+        return QStringLiteral("Just now");
+    qint64 const now = (nowMs > 0) ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    qint64 const deltaSec = std::max<qint64>(0, (now - closedAtMs) / 1000LL);
+    if (deltaSec < 60)
+        return QStringLiteral("Just now");
+    qint64 const mins = deltaSec / 60;
+    if (mins < 60)
+        return QStringLiteral("%1m ago").arg(mins);
+    qint64 const hours = mins / 60;
+    if (hours < 24)
+        return QStringLiteral("%1h ago").arg(hours);
+    qint64 const days = hours / 24;
+    return QStringLiteral("%1d ago").arg(days);
+}
+
+QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int limit) const
+{
+    QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
+    if (isWorkspaceSandboxed(wsId))
+        return {};
+    int const maxRows = std::max(0, limit);
+    if (maxRows == 0 || m_closedTabs.isEmpty())
+        return {};
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    QVariantList out;
+    out.reserve(std::min<int>(maxRows, static_cast<int>(m_closedTabs.size())));
+    for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0 && out.size() < maxRows; --i) {
+        ClosedTabRecord const& rec = m_closedTabs.at(i);
+        if (rec.workspaceId != wsId && !(rec.isEssential || workspaceById(rec.workspaceId) == nullptr))
+            continue;
+        QVariantMap row;
+        row.insert(QStringLiteral("index"), i);
+        row.insert(QStringLiteral("url"), rec.url);
+        QString const host = displayHostForUrl(rec.url);
+        row.insert(QStringLiteral("host"), host);
+        row.insert(QStringLiteral("title"), rec.title.isEmpty() ? (host.isEmpty() ? rec.url : host) : rec.title);
+        row.insert(QStringLiteral("faviconSource"), rec.faviconSource);
+        row.insert(QStringLiteral("closedAtMs"), rec.closedAtMs);
+        row.insert(QStringLiteral("relativeTime"), formatClosedRelativeTime(rec.closedAtMs, nowMs));
+        out.append(row);
+    }
+    return out;
+}
+
 void TabManager::clearClosedTabsForTesting()
 {
     if (m_closedTabs.isEmpty())
         return;
     m_closedTabs.clear();
+    ++m_closedTabsRevision;
     emit closedTabsChanged();
 }
 
@@ -2207,6 +2620,22 @@ void TabManager::navigateActive(QString const& rawUrl)
             TabEntry& tab = m_tabs[curRow];
             if (tab.webView)
                 tab.webView->unloadPageView();
+            bool const wasDraft = tab.isDraftTab;
+            if (wasDraft) {
+                tab.isDraftTab = false;
+                qint64 const stamp = nextActivationTimestamp();
+                tab.lastActivatedMs = stamp;
+                tab.userVisited = true;
+                tab.lastVisitedMs = stamp;
+                if (!tab.isEssential) {
+                    if (auto* ws = mutableWorkspaceById(tab.workspaceId))
+                        ws->lastActiveTabId = tab.id;
+                }
+                if (m_draftReturnTabId >= 0) {
+                    m_previousVisitedTabId = m_draftReturnTabId;
+                    m_draftReturnTabId = -1;
+                }
+            }
             tab.url = normalizeInternalUrl(trimmed);
             applyInternalPageDefaults(tab);
             emitRowDataChanged(curRow, {
@@ -2218,7 +2647,14 @@ void TabManager::navigateActive(QString const& rawUrl)
                 ThemeColorRole,
                 IsLoadedRole,
                 SkipStartPageRole,
+                IsDraftRole,
             });
+            if (wasDraft || m_startPageState != QLatin1String("none")) {
+                m_startPageHandoffTimer.stop();
+                m_startPageState = QStringLiteral("none");
+                m_quietResting = false;
+                emit startPageStateChanged();
+            }
             emit activeTabStateChanged();
             emit structureChanged();
             scheduleSessionSave();
@@ -2238,10 +2674,12 @@ void TabManager::navigateActive(QString const& rawUrl)
         && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true)) {
         return;
     }
-    if (m_tabs.isEmpty()) {
-        createTab(resolvedUrl, true);
+    if (m_activeTabId < 0) {
+        commitDraft(trimmed);
         return;
     }
+    if (auto const* active = tabById(m_activeTabId); active && active->isDraftTab)
+        promoteDraftTab(m_activeTabId);
     int const activeRow = activeIndex();
     if (activeRow >= 0 && !m_tabs[activeRow].internalPage.isEmpty()) {
         TabEntry& tab = m_tabs[activeRow];
@@ -2300,12 +2738,401 @@ void TabManager::navigateActive(QString const& rawUrl)
     }
 }
 
-void TabManager::loadStartPageActive()
+int TabManager::newTabInsertIndexForWorkspace(QString const& workspaceId) const
 {
-    if (m_activeTabId >= 0)
-        notifyBeforeTabWake(m_activeTabId);
-    if (auto* view = activeWebView())
-        view->loadStartPage();
+    auto const* cfg = effectiveConfig();
+    if (cfg && cfg->newTabPosition() == QLatin1String("top")) {
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            auto const& t = m_tabs.at(i);
+            if (!t.isEssential && !t.isPinned && t.workspaceId == workspaceId)
+                return i;
+        }
+        return static_cast<int>(m_tabs.size());
+    }
+    return -1;
+}
+
+void TabManager::removeUntouchedDraftTabs(int* adjustIndex)
+{
+    bool clearedActive = false;
+    for (int i = static_cast<int>(m_tabs.size()) - 1; i >= 0; --i) {
+        if (!m_tabs.at(i).isDraftTab)
+            continue;
+        int const tabId = m_tabs.at(i).id;
+        QString const splitId = m_tabs.at(i).splitGroupId;
+        if (!splitId.isEmpty())
+            removeTabFromSplitInternal(tabId);
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            continue;
+        if (adjustIndex && *adjustIndex > row)
+            --(*adjustIndex);
+        notifyBeforeTabWake(tabId);
+        clearReaderModelSilent(m_tabs[row]);
+        m_testNavGenOverrides.remove(tabId);
+        disconnectTabConnections(m_tabs[row]);
+        if (m_tabs[row].webView)
+            m_tabs[row].webView->shutdown();
+        beginRemoveRows(QModelIndex(), row, row);
+        m_tabs.remove(row);
+        endRemoveRows();
+        for (auto& ws : m_workspaces) {
+            if (ws.lastActiveTabId == tabId)
+                ws.lastActiveTabId = -1;
+        }
+        if (m_activeTabId == tabId) {
+            m_activeTabId = -1;
+            clearedActive = true;
+        }
+        emit countChanged();
+        emit tabClosed(tabId);
+    }
+    if (clearedActive) {
+        emit activeTabChanged();
+        emit activeTabStateChanged();
+    }
+}
+
+int TabManager::createDraftWebsiteTab(QString const& url)
+{
+    QString const normalized = RavelConfig::normalizeNewTabUrl(url);
+    if (normalized.isEmpty())
+        return -1;
+    CreateTabOptions opts;
+    opts.url = normalized;
+    opts.activate = true;
+    opts.insertIndex = newTabInsertIndexForWorkspace(m_currentWorkspaceId);
+    opts.skipStartPage = true;
+    opts.isDraftTab = true;
+    opts.workspaceId = m_currentWorkspaceId;
+    return createTabInternal(opts);
+}
+
+void TabManager::enterRestingStartPage(bool quiet)
+{
+    m_startPageHandoffTimer.stop();
+    bool const changed = (m_startPageState != QLatin1String("resting"))
+        || (m_draftReturnTabId != -1)
+        || (m_quietResting != quiet);
+    m_startPageState = QStringLiteral("resting");
+    m_draftReturnTabId = -1;
+    m_previousVisitedTabId = -1;
+    m_quietResting = quiet;
+    if (changed)
+        emit startPageStateChanged();
+}
+
+void TabManager::beginDraft()
+{
+    if (m_startPageState == QLatin1String("draft")) {
+        emit draftFocusRequested();
+        return;
+    }
+    if (m_startPageState == QLatin1String("handoff"))
+        finishStartPageHandoff();
+
+    auto const* cfg = effectiveConfig();
+    QString const mode = configured_new_tab_page(cfg);
+    int returnId = -1;
+    if (m_activeTabId >= 0) {
+        if (auto const* active = tabById(m_activeTabId); active && !active->isDraftTab && isTabAwake(*active))
+            returnId = active->id;
+    }
+
+    if (mode == QLatin1String("website")) {
+        QString const websiteUrl = RavelConfig::normalizeNewTabUrl(configured_new_tab_url(cfg));
+        if (!websiteUrl.isEmpty()) {
+            m_draftReturnTabId = returnId;
+            m_quietResting = false;
+            if (createDraftWebsiteTab(websiteUrl) >= 0) {
+                emit draftStarted();
+                return;
+            }
+        }
+    }
+
+    m_startPageHandoffTimer.stop();
+    m_draftReturnTabId = returnId;
+    m_quietResting = false;
+    deactivateActiveTabInternal();
+    bool const changed = (m_startPageState != QLatin1String("draft"));
+    m_startPageState = QStringLiteral("draft");
+    if (changed)
+        emit startPageStateChanged();
+    emit structureChanged();
+    emit draftStarted();
+}
+
+void TabManager::promoteRestingToDraft()
+{
+    if (m_startPageState != QLatin1String("resting"))
+        return;
+    m_startPageHandoffTimer.stop();
+    m_draftReturnTabId = -1;
+    m_quietResting = false;
+    m_startPageState = QStringLiteral("draft");
+    emit startPageStateChanged();
+    emit structureChanged();
+    emit draftStarted();
+}
+
+int TabManager::commitDraft(QString const& rawUrl)
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty())
+        return -1;
+
+    if (isInternalUrl(trimmed)) {
+        QString const prevState = m_startPageState;
+        int const prevReturn = m_draftReturnTabId;
+        navigateActive(trimmed);
+        if (m_activeTabId >= 0) {
+            m_startPageHandoffTimer.stop();
+            m_draftReturnTabId = -1;
+            m_quietResting = false;
+            if (m_startPageState != QLatin1String("none")) {
+                m_startPageState = QStringLiteral("none");
+                emit startPageStateChanged();
+            }
+        } else if (prevState == QLatin1String("draft")) {
+            m_draftReturnTabId = prevReturn;
+            m_quietResting = false;
+            if (m_startPageState != QLatin1String("draft")) {
+                m_startPageState = QStringLiteral("draft");
+                emit startPageStateChanged();
+            }
+        } else {
+            enterRestingStartPage(/*quiet=*/false);
+        }
+        return m_activeTabId;
+    }
+
+    auto* cfg = effectiveConfig();
+    QString const resolvedUrl = cfg
+        ? cfg->resolveAddressInput(trimmed)
+        : RavelConfig::instance()->resolveAddressInput(trimmed);
+    if (resolvedUrl.isEmpty())
+        return -1;
+
+    QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(resolvedUrl);
+    if (!fallbackCandidate.isEmpty()
+        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/true, m_draftReturnTabId, /*activateNewTab=*/true)) {
+        cancelDraft();
+        return -1;
+    }
+
+    if (m_activeTabId >= 0) {
+        if (auto const* active = tabById(m_activeTabId); active && active->isDraftTab) {
+            promoteDraftTab(m_activeTabId);
+            navigateActive(resolvedUrl);
+            focusActiveWebView();
+            return m_activeTabId;
+        }
+    }
+
+    CreateTabOptions opts;
+    opts.url = resolvedUrl;
+    opts.activate = true;
+    opts.insertIndex = newTabInsertIndexForWorkspace(m_currentWorkspaceId);
+    opts.skipStartPage = true;
+    opts.workspaceId = m_currentWorkspaceId;
+    int const createdId = createTabInternal(opts);
+    if (createdId >= 0) {
+        m_startPageState = QStringLiteral("handoff");
+        m_draftReturnTabId = -1;
+        m_quietResting = false;
+        m_startPageHandoffTimer.start();
+        emit startPageStateChanged();
+        focusActiveWebView();
+    }
+    return createdId;
+}
+
+void TabManager::finishStartPageHandoff()
+{
+    m_startPageHandoffTimer.stop();
+    if (m_startPageState != QLatin1String("handoff"))
+        return;
+    m_startPageState = QStringLiteral("none");
+    emit startPageStateChanged();
+}
+
+bool TabManager::cancelDraft()
+{
+    if (m_startPageState != QLatin1String("draft"))
+        return false;
+
+    int const returnId = m_draftReturnTabId;
+    int const savedPrevVisited = m_previousVisitedTabId;
+    removeUntouchedDraftTabs();
+
+    auto canReturnToTab = [&](int tid) -> bool {
+        if (tid < 0)
+            return false;
+        auto const* t = tabById(tid);
+        if (!t || t->isDraftTab)
+            return false;
+        if (!t->isEssential && t->workspaceId != m_currentWorkspaceId)
+            return false;
+        if (t->isEssential && isWorkspaceSandboxed(m_currentWorkspaceId))
+            return false;
+        return isTabAwake(*t);
+    };
+
+    if (canReturnToTab(returnId)) {
+        activateTab(returnId);
+        m_previousVisitedTabId = (savedPrevVisited != returnId) ? savedPrevVisited : -1;
+        focusActiveWebView();
+    } else {
+        deactivateActiveTabInternal();
+        enterRestingStartPage(/*quiet=*/true);
+        emit structureChanged();
+    }
+    emit draftCancelled();
+    return true;
+}
+
+bool TabManager::promoteDraftTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || !m_tabs.at(row).isDraftTab)
+        return false;
+    m_tabs[row].isDraftTab = false;
+    qint64 const stamp = nextActivationTimestamp();
+    m_tabs[row].lastActivatedMs = stamp;
+    m_tabs[row].userVisited = true;
+    m_tabs[row].lastVisitedMs = stamp;
+    if (!m_tabs.at(row).isEssential) {
+        if (auto* ws = mutableWorkspaceById(m_tabs.at(row).workspaceId))
+            ws->lastActiveTabId = tabId;
+    }
+    if (m_activeTabId == tabId)
+        m_previousVisitedTabId = m_draftReturnTabId;
+    if (m_activeTabId == tabId && m_startPageState == QLatin1String("draft")) {
+        m_startPageState = QStringLiteral("none");
+        m_draftReturnTabId = -1;
+        m_quietResting = false;
+        emit startPageStateChanged();
+    }
+    emitRowDataChanged(row, { IsDraftRole });
+    emit activeTabStateChanged();
+    emit structureChanged();
+    scheduleSessionSave();
+    return true;
+}
+
+bool TabManager::addStartPageShortcut(
+    QString const& url,
+    QString const& title,
+    QString const& faviconSource,
+    QString const& workspaceId)
+{
+    QString const normalized = normalize_start_page_shortcut_url(url);
+    if (normalized.isEmpty())
+        return false;
+    QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
+    auto* ws = mutableWorkspaceById(wsId);
+    if (!ws)
+        return false;
+
+    QString cleanTitle = title.trimmed();
+    if (cleanTitle.isEmpty())
+        cleanTitle = displayHostForUrl(normalized);
+    if (cleanTitle.isEmpty())
+        cleanTitle = normalized;
+
+    for (auto& existing : ws->startPageShortcuts) {
+        if (existing.url == normalized) {
+            existing.title = cleanTitle;
+            if (!faviconSource.trimmed().isEmpty())
+                existing.faviconSource = faviconSource.trimmed();
+            ++m_startPageShortcutsRevision;
+            emit startPageShortcutsChanged();
+            emit workspacesChanged();
+            scheduleSessionSave();
+            return true;
+        }
+    }
+    if (ws->startPageShortcuts.size() >= kMaxStartPageShortcuts)
+        return false;
+
+    StartPageShortcut entry;
+    entry.url = normalized;
+    entry.title = cleanTitle;
+    entry.faviconSource = faviconSource.trimmed();
+    ws->startPageShortcuts.append(std::move(entry));
+    ++m_startPageShortcutsRevision;
+    emit startPageShortcutsChanged();
+    emit workspacesChanged();
+    scheduleSessionSave();
+    return true;
+}
+
+bool TabManager::addTabToStartPage(int tabId)
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || tab->isDraftTab || !tab->internalPage.isEmpty())
+        return false;
+    QString const targetWs = tab->isEssential ? m_currentWorkspaceId : tab->workspaceId;
+    return addStartPageShortcut(tab->url, tab->title, tab->faviconSource, targetWs);
+}
+
+bool TabManager::removeStartPageShortcut(QString const& url, QString const& workspaceId)
+{
+    QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
+    auto* ws = mutableWorkspaceById(wsId);
+    if (!ws)
+        return false;
+    QString const normalized = normalize_start_page_shortcut_url(url);
+    QString const target = normalized.isEmpty() ? url.trimmed() : normalized;
+    for (int i = 0; i < ws->startPageShortcuts.size(); ++i) {
+        if (ws->startPageShortcuts.at(i).url == target || ws->startPageShortcuts.at(i).url == url.trimmed()) {
+            ws->startPageShortcuts.remove(i);
+            ++m_startPageShortcutsRevision;
+            emit startPageShortcutsChanged();
+            emit workspacesChanged();
+            scheduleSessionSave();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TabManager::isUrlOnStartPage(QString const& url, QString const& workspaceId) const
+{
+    QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
+    auto const* ws = workspaceById(wsId);
+    if (!ws)
+        return false;
+    QString const normalized = normalize_start_page_shortcut_url(url);
+    QString const target = normalized.isEmpty() ? url.trimmed() : normalized;
+    if (target.isEmpty())
+        return false;
+    for (auto const& s : ws->startPageShortcuts) {
+        if (s.url == target)
+            return true;
+    }
+    return false;
+}
+
+QVariantList TabManager::startPageShortcutsForWorkspace(QString const& workspaceId) const
+{
+    QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
+    auto const* ws = workspaceById(wsId);
+    if (!ws)
+        return {};
+    QVariantList out;
+    out.reserve(ws->startPageShortcuts.size());
+    for (auto const& s : ws->startPageShortcuts) {
+        QVariantMap item;
+        item.insert(QStringLiteral("url"), s.url);
+        QString const host = displayHostForUrl(s.url);
+        item.insert(QStringLiteral("host"), host);
+        item.insert(QStringLiteral("title"), s.title.isEmpty() ? host : s.title);
+        item.insert(QStringLiteral("faviconSource"), s.faviconSource);
+        out.append(item);
+    }
+    return out;
 }
 
 void TabManager::goBack()
@@ -3148,58 +3975,30 @@ bool TabManager::unloadTab(int tabId)
     emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Discarded));
 
     if (wasActive) {
-        int nextLoadedTabId = -1;
-
-        // 1. If in a split group, prefer another already-loaded sibling pane in the same split group.
+        int preferredSplitSib = -1;
         if (!targetSplitGroupId.isEmpty()) {
             if (auto const* sg = splitGroupById(targetSplitGroupId)) {
                 for (int paneId : sg->paneTabIds) {
-                    if (paneId == tabId)
-                        continue;
-                    if (auto const* p = tabById(paneId); p && p->isLoaded) {
-                        nextLoadedTabId = paneId;
+                    if (paneId != tabId) {
+                        preferredSplitSib = paneId;
                         break;
                     }
                 }
             }
         }
-
-        // 2. Otherwise pick the nearest loaded sibling tab in the same workspace (visible order).
-        if (nextLoadedTabId < 0) {
-            QVector<int> const visibleOrder = visibleTabOrderForActiveWorkspace();
-            int const pos = visibleOrder.indexOf(tabId);
-            if (pos >= 0) {
-                for (int dist = 1; dist < visibleOrder.size(); ++dist) {
-                    if (pos + dist < visibleOrder.size()) {
-                        int const candId = visibleOrder.at(pos + dist);
-                        if (auto const* c = tabById(candId); c && c->isLoaded) {
-                            nextLoadedTabId = candId;
-                            break;
-                        }
-                    }
-                    if (pos - dist >= 0) {
-                        int const candId = visibleOrder.at(pos - dist);
-                        if (auto const* c = tabById(candId); c && c->isLoaded) {
-                            nextLoadedTabId = candId;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Fallback: scan any loaded tab in the same workspace.
-        if (nextLoadedTabId < 0) {
-            for (auto const& cand : m_tabs) {
-                if (cand.id != tabId && cand.isLoaded && !cand.isEssential && cand.workspaceId == targetWorkspaceId) {
-                    nextLoadedTabId = cand.id;
-                    break;
-                }
-            }
-        }
-
-        if (nextLoadedTabId >= 0) {
-            activateTab(nextLoadedTabId);
+        int const literalPrev = (m_previousVisitedTabId != tabId && tabById(m_previousVisitedTabId) != nullptr)
+            ? m_previousVisitedTabId
+            : -1;
+        int const nextAwakeTabId = pickNextTabId(
+            targetWorkspaceId,
+            { tabId },
+            preferredSplitSib,
+            QStringLiteral("main"),
+            /*allowEssentials=*/true,
+            literalPrev,
+            tabId);
+        if (nextAwakeTabId >= 0) {
+            activateTab(nextAwakeTabId);
         } else {
             emit activeTabStateChanged();
             emit structureChanged();
@@ -3727,19 +4526,14 @@ bool TabManager::closeStack(QString const& stackId)
     emit workspacesChanged();
 
     if (m_tabs.isEmpty()) {
-        m_activeTabId = -1;
-        createTab(QString(), true);
+        deactivateActiveTabInternal();
+        emit structureChanged();
+        enterRestingStartPage(/*quiet=*/false);
         return true;
     }
 
     if (closedActive) {
-        int const fallbackId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId);
-        m_activeTabId = -1;
-        if (fallbackId >= 0) {
-            activateTab(fallbackId);
-        } else {
-            createTab(QString(), true);
-        }
+        showNextAfterLeaving();
     } else {
         emit structureChanged();
     }
@@ -4561,14 +5355,8 @@ QVariantMap TabManager::applyWorkspaceMove(
     bool const affectedActiveSplit = !activeSplitBefore.isEmpty() && unit.splitGroupIds.contains(activeSplitBefore);
 
     // Step 4: Active-tab fallback before mutating/unloading so WebCanvasFrame never flashes.
-    if (!activateOption && dest != m_currentWorkspaceId && unitTabSet.contains(m_activeTabId)) {
-        int const fallbackId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId, unitTabSet);
-        if (fallbackId >= 0) {
-            activateTab(fallbackId);
-        } else {
-            createTab(QString(), true);
-        }
-    }
+    if (!activateOption && dest != m_currentWorkspaceId && unitTabSet.contains(m_activeTabId))
+        showNextAfterLeaving(-1, unitTabSet, /*quiet=*/false);
 
     // Step 5: Boundary unload synchronously BEFORE workspaceId/isEssential flips (B1-B3).
     if (crossing) {
@@ -5503,6 +6291,8 @@ int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool 
     opts.url = url;
     opts.activate = false;
     opts.insertIndex = sourceRow + 1;
+    opts.skipStartPage = true;
+    opts.isDraftTab = url.trimmed().isEmpty();
     opts.isPinned = source.isPinned;
     opts.isEssential = false;
     opts.groupId = source.groupId;
@@ -5701,18 +6491,14 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
     emit workspacesChanged();
 
     if (m_tabs.isEmpty()) {
-        m_activeTabId = -1;
-        createTab(QString(), true);
+        deactivateActiveTabInternal();
+        emit structureChanged();
+        enterRestingStartPage(/*quiet=*/false);
         return true;
     }
 
     if (closedActive) {
-        int const fallbackId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId);
-        m_activeTabId = -1;
-        if (fallbackId >= 0)
-            activateTab(fallbackId);
-        else
-            createTab(QString(), true);
+        showNextAfterLeaving();
     } else {
         emit activeTabStateChanged();
         emit structureChanged();
@@ -6154,6 +6940,8 @@ bool TabManager::deleteWorkspace(QString const& id)
     // was closed with the deleted Space, pick a new one in the Space on screen (RAV-56 bug 10).
     if (m_activeTabId >= 0 && tabById(m_activeTabId) == nullptr) {
         m_activeTabId = -1;
+        emit activeTabChanged();
+        emit activeTabStateChanged();
         activateFallbackOnScreen();
     }
 
@@ -6192,29 +6980,47 @@ bool TabManager::switchWorkspace(QString const& id)
     if (m_activeTabId >= 0)
         exitTabHtmlFullscreen(m_activeTabId);
 
+    removeUntouchedDraftTabs();
+
     // Save outgoing workspace's last active non-Essential tab.
-    if (auto const* active = tabById(m_activeTabId); active && !active->isEssential && active->workspaceId == m_currentWorkspaceId) {
+    if (auto const* active = tabById(m_activeTabId); active && !active->isEssential && !active->isDraftTab && active->workspaceId == m_currentWorkspaceId) {
         if (auto* prevWs = mutableWorkspaceById(m_currentWorkspaceId))
             prevWs->lastActiveTabId = active->id;
     }
 
     m_currentWorkspaceId = id;
+    m_previousVisitedTabId = -1;
     dismissWorkspaceMoveUndo();
     clearSpaceAttention(id);
     emit activeWorkspaceChanged();
     emit workspacesChanged();
+    emit startPageShortcutsChanged();
 
-    // Activate incoming workspace's lastActiveTabId, else its first non-Essential tab, else create one.
+    // RAV-67: Activate incoming workspace's lastActiveTabId or MRU tab ONLY if already awake
+    // and not in a collapsed folder; never wake a sleeping tab on Space switch.
     int targetTabId = -1;
+    QSet<int> const otherWindowTabs = activeTabIdsInOtherWindows(QStringLiteral("main"));
     if (auto const* nextWs = workspaceById(id); nextWs && nextWs->lastActiveTabId >= 0) {
-        if (auto const* t = tabById(nextWs->lastActiveTabId); t && !t->isEssential && t->workspaceId == id)
+        if (auto const* t = tabById(nextWs->lastActiveTabId);
+            t && !t->isEssential && !t->isDraftTab && t->workspaceId == id
+            && isTabAwake(*t) && !isTabInCollapsedFolder(*t) && !otherWindowTabs.contains(t->id)) {
             targetTabId = t->id;
+        }
     }
-    if (targetTabId < 0) {
-        for (auto const& tab : m_tabs) {
-            if (!tab.isEssential && tab.workspaceId == id) {
-                targetTabId = tab.id;
-                break;
+    if (targetTabId < 0)
+        targetTabId = pickNextTabId(id, {}, -1, QStringLiteral("main"), /*allowEssentials=*/false);
+    if (targetTabId < 0 && isAutomationWorkspace(id)) {
+        // Live Peek into Automation Space: show the newest awake agent tab instead of a Start Page,
+        // while still never waking any sleeping tab.
+        qint64 bestStamp = 0;
+        for (auto const& t : m_tabs) {
+            if (t.isEssential || t.isDraftTab || t.workspaceId != id)
+                continue;
+            if (!isTabAwake(t) || isTabInCollapsedFolder(t) || otherWindowTabs.contains(t.id))
+                continue;
+            if (t.lastActivatedMs >= bestStamp) {
+                bestStamp = t.lastActivatedMs;
+                targetTabId = t.id;
             }
         }
     }
@@ -6222,7 +7028,9 @@ bool TabManager::switchWorkspace(QString const& id)
     if (targetTabId >= 0) {
         activateTab(targetTabId);
     } else {
-        createTab(QString(), true);
+        deactivateActiveTabInternal();
+        emit structureChanged();
+        enterRestingStartPage(/*quiet=*/true);
     }
     return true;
 }
@@ -6832,18 +7640,14 @@ bool TabManager::closeGroup(QString const& groupId)
     emit workspacesChanged();
 
     if (m_tabs.isEmpty()) {
-        m_activeTabId = -1;
-        createTab(QString(), true);
+        deactivateActiveTabInternal();
+        emit structureChanged();
+        enterRestingStartPage(/*quiet=*/false);
         return true;
     }
 
     if (closedActive) {
-        int const fallbackId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId);
-        m_activeTabId = -1;
-        if (fallbackId >= 0)
-            activateTab(fallbackId);
-        else
-            createTab(QString(), true);
+        showNextAfterLeaving();
     } else {
         emit structureChanged();
     }
@@ -7497,6 +8301,11 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         }
     });
 
+    connectProp(&RavelWebViewItem::userInteracted, [this, tabId]() {
+        if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
+            promoteDraftTab(tabId);
+    });
+
     connectProp(&RavelWebViewItem::navigationStarted, [this, tabId]() {
         auto const* tab = tabById(tabId);
         if (tab && tab->readerState != QStringLiteral("off"))
@@ -7695,8 +8504,11 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
 
     syncTabFromWebView(tabId, view);
     emit tabWebViewAttached(tabId, view);
-    if (m_activeTabId == tabId)
+    if (m_activeTabId == tabId) {
         emit activeTabChanged();
+        if (m_startPageState == QLatin1String("handoff") || (entry->isDraftTab && !entry->url.isEmpty()))
+            focusActiveWebView();
+    }
 }
 
 void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
@@ -8229,6 +9041,21 @@ void TabManager::setTabUrlForTesting(int tabId, QString const& url)
         emit activeTabStateChanged();
 }
 
+void TabManager::setTabPresentationForTesting(int tabId, QString const& title, QString const& faviconSource)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    if (!title.isEmpty())
+        m_tabs[row].title = title;
+    if (!faviconSource.isEmpty())
+        m_tabs[row].faviconSource = faviconSource;
+    emitRowDataChanged(row, { TitleRole, FaviconSourceRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
 void TabManager::bumpTabNavigationGenerationForTesting(int tabId)
 {
     m_testNavGenOverrides[tabId] = m_testNavGenOverrides.value(tabId, 0) + 1;
@@ -8451,16 +9278,21 @@ bool TabManager::toggleSettings(QString const& section)
             emit internalPageFocusRequested(active->id);
             return true;
         }
-        // Switch back to the MRU previous non-Settings tab in the current Space (or Essential).
+        // Switch back to the MRU awake previous non-Settings tab in the current Space (or Essential).
+        bool const activeSandboxed = isWorkspaceSandboxed(m_currentWorkspaceId);
         int bestId = -1;
-        qint64 bestStamp = -1;
+        qint64 bestStamp = 0;
         for (auto const& tab : m_tabs) {
-            if (tab.id == m_activeTabId || tab.internalPage == QStringLiteral("settings"))
+            if (tab.id == m_activeTabId || tab.isDraftTab || tab.internalPage == QStringLiteral("settings"))
                 continue;
             if (!tab.isEssential && tab.workspaceId != m_currentWorkspaceId)
                 continue;
-            if (tab.lastActivatedMs > bestStamp) {
-                bestStamp = tab.lastActivatedMs;
+            if (tab.isEssential && activeSandboxed)
+                continue;
+            if (!tab.userVisited || !isTabAwake(tab) || isTabInCollapsedFolder(tab))
+                continue;
+            if (tab.lastVisitedMs > bestStamp) {
+                bestStamp = tab.lastVisitedMs;
                 bestId = tab.id;
             }
         }
@@ -8728,7 +9560,7 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
     snap->workspaceLastActive.reserve(m_workspaces.size());
     for (auto const& ws : m_workspaces) {
         int savedLastActive = ws.lastActiveTabId;
-        if (auto const* lastTab = tabById(savedLastActive); lastTab && lastTab->agentOpened)
+        if (auto const* lastTab = tabById(savedLastActive); lastTab && (lastTab->agentOpened || lastTab->isDraftTab))
             savedLastActive = -1;
         snap->workspaceLastActive.append(savedLastActive);
     }
@@ -8741,8 +9573,8 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
 
     snap->tabs.reserve(m_tabs.size());
     for (auto const& tab : m_tabs) {
-        // RAV-42 §1.2: Agent-opened tabs are ephemeral and excluded from session.json.
-        if (tab.agentOpened) {
+        // RAV-42 §1.2 & RAV-67: Agent-opened and untouched draft tabs are ephemeral and excluded from session.json.
+        if (tab.agentOpened || tab.isDraftTab) {
             snap->agentOpenedTabIds.insert(tab.id);
             continue;
         }
@@ -8770,7 +9602,7 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         snap->tabs.append(std::move(t));
     }
     int savedActiveTabId = m_activeTabId;
-    if (auto const* active = tabById(savedActiveTabId); active && active->agentOpened)
+    if (auto const* active = tabById(savedActiveTabId); active && (active->agentOpened || active->isDraftTab))
         savedActiveTabId = -1;
     snap->activeTabId = savedActiveTabId;
     return snap;
@@ -8801,6 +9633,18 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
             (ws.accent.isValid() && ws.accent.alpha() > 0) ? ws.accent.name(QColor::HexRgb) : QString());
         obj.insert(QStringLiteral("lastActiveTabId"), snap.workspaceLastActive.value(i, -1));
         obj.insert(QStringLiteral("profileKey"), ws.profileKey);
+        if (!ws.startPageShortcuts.isEmpty()) {
+            QJsonArray shortcutsArr;
+            for (auto const& sc : ws.startPageShortcuts) {
+                QJsonObject scObj;
+                scObj.insert(QStringLiteral("url"), sc.url);
+                scObj.insert(QStringLiteral("title"), sc.title);
+                if (!sc.faviconSource.isEmpty())
+                    scObj.insert(QStringLiteral("faviconSource"), sc.faviconSource);
+                shortcutsArr.append(scObj);
+            }
+            obj.insert(QStringLiteral("startPageShortcuts"), shortcutsArr);
+        }
         workspacesArr.append(obj);
     }
     root.insert(QStringLiteral("workspaces"), workspacesArr);
@@ -8971,6 +9815,31 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         ws.profileKey = obj.value(QStringLiteral("profileKey")).toString().trimmed();
         if (ws.profileKey.isEmpty())
             ws.profileKey = QStringLiteral("space-%1").arg(id);
+        QJsonArray const scArr = obj.value(QStringLiteral("startPageShortcuts")).toArray();
+        for (auto const& scVal : scArr) {
+            if (!scVal.isObject() || ws.startPageShortcuts.size() >= kMaxStartPageShortcuts)
+                continue;
+            QJsonObject const scObj = scVal.toObject();
+            QString const scUrl = normalize_start_page_shortcut_url(scObj.value(QStringLiteral("url")).toString());
+            if (scUrl.isEmpty())
+                continue;
+            bool dup = false;
+            for (auto const& existing : ws.startPageShortcuts) {
+                if (existing.url == scUrl) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+            StartPageShortcut sc;
+            sc.url = scUrl;
+            sc.title = scObj.value(QStringLiteral("title")).toString().trimmed();
+            if (sc.title.isEmpty())
+                sc.title = displayHostForUrl(scUrl);
+            sc.faviconSource = scObj.value(QStringLiteral("faviconSource")).toString().trimmed();
+            ws.startPageShortcuts.append(std::move(sc));
+        }
         nextWorkspaces.append(ws);
     }
     if (nextWorkspaces.isEmpty()) {
@@ -9040,16 +9909,27 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         seenTabIds.insert(id);
         maxTabId = std::max(maxTabId, id);
 
+        QString const rawUrl = obj.value(QStringLiteral("url")).toString().trimmed();
+        QString const sanitizedUrl = sanitize_session_url(rawUrl);
+        QString const rawTitle = obj.value(QStringLiteral("title")).toString().trimmed();
+        QString const parsedInternal = internalPageForUrl(sanitizedUrl);
+        // RAV-67 session migration: drop legacy empty / "Ravel — Start" / blank / about:srcdoc tabs
+        // so starting on a Space with no real tabs calmly opens the Start Page.
+        bool const isLegacyStartTab = parsedInternal.isEmpty()
+            && (sanitizedUrl.isEmpty()
+                || rawTitle == QStringLiteral("Ravel — Start")
+                || rawUrl.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
+                || rawUrl.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0);
+        if (isLegacyStartTab)
+            continue;
+
         TabEntry tab;
         tab.id = id;
-        tab.url = sanitize_session_url(obj.value(QStringLiteral("url")).toString());
+        tab.url = sanitizedUrl;
         tab.initialUrl = tab.url;
-        tab.title = obj.value(QStringLiteral("title")).toString().trimmed();
-        if (tab.title.isEmpty()
-            || (tab.url.isEmpty()
-                && (tab.title.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) == 0
-                    || tab.title.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0))) {
-            tab.title = tab.url.isEmpty() ? QStringLiteral("New Tab") : displayHostForUrl(tab.url);
+        tab.title = rawTitle;
+        if (tab.title.isEmpty()) {
+            tab.title = displayHostForUrl(tab.url);
             if (tab.title.isEmpty())
                 tab.title = QStringLiteral("New Tab");
         }
@@ -9267,17 +10147,18 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         }
     }
 
-    int nextActiveTabId = root.value(QStringLiteral("activeTabId")).toInt(-1);
+    bool const hasExplicitActiveTabId = root.contains(QStringLiteral("activeTabId"));
+    int nextActiveTabId = hasExplicitActiveTabId ? root.value(QStringLiteral("activeTabId")).toInt(-1) : -1;
     if (findNextTabIdx(nextActiveTabId) < 0) {
         nextActiveTabId = -1;
-        for (auto const& tab : nextTabs) {
-            if (!tab.isEssential && tab.workspaceId == nextActiveWsId) {
-                nextActiveTabId = tab.id;
-                break;
+        if (!hasExplicitActiveTabId) {
+            for (auto const& tab : nextTabs) {
+                if (!tab.isEssential && !tab.explicitlyUnloaded && tab.workspaceId == nextActiveWsId) {
+                    nextActiveTabId = tab.id;
+                    break;
+                }
             }
         }
-        if (nextActiveTabId < 0 && !nextTabs.isEmpty())
-            nextActiveTabId = nextTabs.first().id;
     }
 
     QString activeSplitId;
@@ -9288,6 +10169,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         bool const active = (tab.id == nextActiveTabId);
         bool const inActiveSplit = !activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId;
         tab.isActive = active;
+        tab.userVisited = active;
+        tab.lastVisitedMs = active ? tab.lastActivatedMs : 0;
         // Active tab (and all non-unloaded panes of an active split group!) load immediately
         // (unless caller defers all because a CLI URL will be activated next, or the tab was
         // explicitly unloaded before saving); all other restored tabs start lazily deferred.
@@ -9356,6 +10239,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_tidyUndoState = {};
     m_currentWorkspaceId = nextActiveWsId;
     m_activeTabId = nextActiveTabId;
+    m_previousVisitedTabId = -1;
     m_hoveredPaneTabId = -1;
     m_pinnedCollapsed = nextPinnedCollapsed;
     m_nextTabId = std::max(1, maxTabId + 1);
@@ -9397,15 +10281,17 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     emit structureChanged();
 
     m_restoringSession = false;
-    if (m_tabs.isEmpty()) {
-        // Zero saved tabs: keep the restored structure and open the welcome tab, exactly as
-        // closing the last tab does. With deferAllTabs the caller opens a link (or Peek) itself,
-        // so a welcome tab would only sit next to it.
-        if (!deferAllTabs)
-            createTab(QString(), true);
-    } else if (healedAutomationIcon) {
-        scheduleSessionSave();
+    if (m_activeTabId < 0) {
+        enterRestingStartPage(/*quiet=*/true);
+    } else {
+        m_startPageHandoffTimer.stop();
+        m_startPageState = QStringLiteral("none");
+        m_draftReturnTabId = -1;
+        m_quietResting = false;
+        emit startPageStateChanged();
     }
+    if (healedAutomationIcon)
+        scheduleSessionSave();
     return true;
 }
 

@@ -971,7 +971,7 @@ void RavelWebViewItem::unloadPageView()
     resetFindState();
     closeActiveFileDialog();
 
-    if (!m_url.isEmpty() && !m_showingStartPage) {
+    if (!m_url.isEmpty()) {
         if (m_initialUrl != m_url) {
             m_initialUrl = m_url;
             emit initialUrlChanged();
@@ -1184,7 +1184,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     m_autofillFocusProbeTimer.setSingleShot(true);
     m_autofillFocusProbeTimer.setInterval(65);
     QObject::connect(&m_autofillFocusProbeTimer, &QTimer::timeout, this, [this]() {
-        if (!m_pageView || m_showingStartPage || !isVisible())
+        if (!m_pageView || !isVisible())
             return;
         auto* cfg = RavelConfig::instance();
         if (!cfg || !cfg->credentialsEnabled() || !cfg->credentialsInlinePopup())
@@ -2039,13 +2039,6 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_url_change = [this](URL::URL const& new_url) {
         auto const serialized = qstring_from_ak_string(new_url.serialize());
-        if (m_showingStartPage
-            && (serialized == QStringLiteral("about:blank")
-                || serialized == QStringLiteral("about:srcdoc")
-                || serialized.startsWith(QStringLiteral("data:")))) {
-            return;
-        }
-        m_showingStartPage = false;
         if (m_url != serialized) {
             QString const prevOrigin = normalizedOriginKey(m_url);
             QString const nextOrigin = normalizedOriginKey(serialized);
@@ -2108,10 +2101,7 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
         auto const serialized = qstring_from_ak_string(loaded_url.serialize());
-        bool const isStartPageInternal = serialized == QStringLiteral("about:blank")
-            || serialized == QStringLiteral("about:srcdoc")
-            || serialized.startsWith(QStringLiteral("data:"));
-        if (!(m_showingStartPage && isStartPageInternal) && m_url != serialized) {
+        if (m_url != serialized) {
             QString const prevOrigin = normalizedOriginKey(m_url);
             QString const nextOrigin = normalizedOriginKey(serialized);
             if (prevOrigin != nextOrigin) {
@@ -2119,7 +2109,6 @@ void RavelWebViewItem::ensurePageView()
                 m_lastConsoleOrigin = nextOrigin;
             }
             ++m_navigationGeneration;
-            m_showingStartPage = false;
             m_url = serialized;
             emit urlChanged();
         }
@@ -2583,8 +2572,6 @@ void RavelWebViewItem::ensurePageView()
         loadUrl(m_initialUrl);
     } else if (!m_url.isEmpty()) {
         loadUrl(m_url);
-    } else if (!m_skipInitialStartPage) {
-        loadStartPage();
     }
 }
 
@@ -2607,7 +2594,6 @@ void RavelWebViewItem::loadUrl(QString const& url)
     if (!m_pageView) {
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
-        m_showingStartPage = false;
         if (m_url != trimmed) {
             m_url = trimmed;
             emit urlChanged();
@@ -2624,7 +2610,6 @@ void RavelWebViewItem::loadUrl(QString const& url)
     emit aboutToNavigate();
     if (!m_pageView)
         return;
-    m_showingStartPage = false;
     auto const normalized = qstring_from_ak_string(parsed->serialize());
     if (m_url != normalized) {
         m_url = normalized;
@@ -2644,28 +2629,7 @@ void RavelWebViewItem::loadHtml(QString const& html)
     emit aboutToNavigate();
     if (!m_pageView)
         return;
-    m_showingStartPage = false;
     auto const utf8 = ak_byte_string_from_qstring(html);
-    m_pageView->load_html(utf8.view());
-}
-
-void RavelWebViewItem::loadStartPage()
-{
-    if (!m_pageView) {
-        m_pendingHtml = startPageHtml();
-        m_pendingUrl.clear();
-        return;
-    }
-
-    emit aboutToNavigate();
-    if (!m_pageView)
-        return;
-    m_showingStartPage = true;
-    if (!m_url.isEmpty()) {
-        m_url.clear();
-        emit urlChanged();
-    }
-    auto const utf8 = ak_byte_string_from_qstring(startPageHtml());
     m_pageView->load_html(utf8.view());
 }
 
@@ -2691,10 +2655,6 @@ void RavelWebViewItem::reload()
 {
     if (!m_pageView)
         return;
-    if (m_showingStartPage) {
-        loadStartPage();
-        return;
-    }
     emit aboutToNavigate();
     if (m_pageView)
         m_pageView->reload();
@@ -3071,7 +3031,7 @@ QRectF RavelWebViewItem::mapCssRectToLogicalItem(
 
 void RavelWebViewItem::scheduleAutofillFocusProbe()
 {
-    if (!m_pageView || m_showingStartPage || m_url.isEmpty())
+    if (!m_pageView || m_url.isEmpty())
         return;
     auto* cfg = RavelConfig::instance();
     if (!cfg || !cfg->credentialsEnabled() || !cfg->credentialsInlinePopup())
@@ -3121,7 +3081,7 @@ void RavelWebViewItem::probeAutofillField(
     fallback.insert(QStringLiteral("hasOtpField"), false);
     fallback.insert(QStringLiteral("manualTrigger"), manualTrigger);
 
-    if (!m_pageView || m_showingStartPage || m_privateSession || !parsedOrigin.eligible) {
+    if (!m_pageView || m_privateSession || !parsedOrigin.eligible) {
         callback(fallback);
         return;
     }
@@ -3535,7 +3495,7 @@ bool RavelWebViewItem::fillCredentials(
     bool totpOnly,
     QString const& targetFieldKind)
 {
-    if (!m_pageView || m_showingStartPage || m_privateSession)
+    if (!m_pageView || m_privateSession)
         return false;
     ParsedAutofillOrigin const canonicalExpected = CredentialMatcher::parseEligibleOrigin(expectedOrigin);
     if (!canonicalExpected.eligible || !CredentialMatcher::originsMatchExactly(m_url, canonicalExpected.origin))
@@ -3976,7 +3936,7 @@ void RavelWebViewItem::extractReadabilityPayload(
     fallback.insert(QStringLiteral("page_markdown"), QString());
     fallback.insert(QStringLiteral("link_text"), QString());
 
-    if (!m_pageView || m_showingStartPage || m_url.isEmpty()) {
+    if (!m_pageView || m_url.isEmpty()) {
         callback(fallback);
         return;
     }
@@ -4174,7 +4134,7 @@ void RavelWebViewItem::extractReaderArticle(
 
     QString const pageUrlSnapshot = m_url;
     quint64 const navGenSnapshot = m_navigationGeneration;
-    if (!m_pageView || m_showingStartPage || !ReaderExtractor::isEligibleUrl(pageUrlSnapshot)) {
+    if (!m_pageView || !ReaderExtractor::isEligibleUrl(pageUrlSnapshot)) {
         callback(QString(), navGenSnapshot, pageUrlSnapshot);
         return;
     }
@@ -4506,7 +4466,7 @@ void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot
 {
     if (!callback)
         return;
-    if (!m_pageView || m_showingStartPage || m_url.isEmpty()) {
+    if (!m_pageView || m_url.isEmpty()) {
         DiscardSnapshot empty;
         empty.url = m_url;
         callback(std::move(empty));
@@ -4559,7 +4519,10 @@ void RavelWebViewItem::beginDiscard(
     quint64 const generation = ++m_discardGeneration;
     QPointer<RavelWebViewItem> safeThis(this);
 
-    bool const hasPage = m_pageView && m_pageView->has_traversable() && !m_showingStartPage && !m_url.isEmpty();
+    bool const isBlankUrl = m_url.isEmpty()
+        || m_url.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0
+        || m_url.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) == 0;
+    bool const hasPage = m_pageView && m_pageView->has_traversable() && !isBlankUrl;
     if (!hasPage) {
         // Nothing the user would miss: the tab unloads as it is, without asking upstream.
         m_discardPhase = DiscardPhase::Capturing;
@@ -5622,6 +5585,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
         VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() != Qt::NoButton) {
+        emit userInteracted();
         emit activateRequested();
         // RAV-57: only a left click lets the page start a download; a right or middle click could be
         // used to unlock one (a page sees those buttons too).
@@ -6135,6 +6099,19 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     // Never swallow Ravel's browser Settings (Ctrl+,) or Autofill (Ctrl+Shift+\ / Ctrl+Shift+| / Ctrl+|)
     // shortcuts into WebContent (RAV-33, RAV-9).
     auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (!event->isAutoRepeat()
+        && event->key() != Qt::Key_Escape
+        && (cleanMods == Qt::NoModifier || cleanMods == Qt::ShiftModifier)
+        && (!event->text().isEmpty()
+            || event->key() == Qt::Key_Return
+            || event->key() == Qt::Key_Enter
+            || event->key() == Qt::Key_Space
+            || event->key() == Qt::Key_Backspace
+            || event->key() == Qt::Key_Delete
+            || event->key() == Qt::Key_Tab
+            || (event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down))) {
+        emit userInteracted();
+    }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
         event->ignore();
         return;
@@ -6275,6 +6252,19 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
 {
     auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (!event->isAutoRepeat()
+        && event->key() != Qt::Key_Escape
+        && (cleanMods == Qt::NoModifier || cleanMods == Qt::ShiftModifier)
+        && (!event->text().isEmpty()
+            || event->key() == Qt::Key_Return
+            || event->key() == Qt::Key_Enter
+            || event->key() == Qt::Key_Space
+            || event->key() == Qt::Key_Backspace
+            || event->key() == Qt::Key_Delete
+            || event->key() == Qt::Key_Tab
+            || (event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down))) {
+        emit userInteracted();
+    }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
         event->ignore();
         return;
@@ -6490,128 +6480,6 @@ void RavelWebViewItem::updateCursorFromLadybird(int standardCursor)
         break;
     }
     applyWebCursor(shape);
-}
-
-QString RavelWebViewItem::startPageHtml()
-{
-    return QStringLiteral(R"HTML(<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>Ravel — Start</title>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --bg: #111318;
-      --surface: #171a21;
-      --surface-hover: #1f2430;
-      --border: #2a303c;
-      --text: #eceff4;
-      --muted: #9aa5b4;
-      --accent: #7aa2f7;
-    }
-    @media (prefers-color-scheme: light) {
-      :root {
-        --bg: #f6f7fa;
-        --surface: #ffffff;
-        --surface-hover: #eef1f7;
-        --border: #dce1ec;
-        --text: #151822;
-        --muted: #5b6476;
-        --accent: #3d6fe0;
-      }
-    }
-    * { box-sizing: border-box; }
-    html, body {
-      margin: 0;
-      padding: 0;
-      min-height: 100vh;
-      background: var(--bg);
-      color: var(--text);
-      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    main {
-      width: min(680px, 92vw);
-      padding: 40px 32px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-    }
-    h1 {
-      margin: 0 0 8px 0;
-      font-size: 32px;
-      font-weight: 600;
-      letter-spacing: -0.02em;
-    }
-    p.tagline {
-      margin: 0 0 28px 0;
-      color: var(--muted);
-      font-size: 15px;
-      line-height: 1.5;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px;
-      margin-bottom: 24px;
-    }
-    a.card {
-      display: block;
-      padding: 14px 16px;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      color: var(--text);
-      text-decoration: none;
-    }
-    a.card:hover {
-      background: var(--surface-hover);
-      border-color: var(--accent);
-    }
-    .card-title {
-      font-size: 14px;
-      font-weight: 600;
-      margin-bottom: 4px;
-    }
-    .card-url {
-      font-size: 12px;
-      color: var(--muted);
-    }
-    footer {
-      font-size: 12px;
-      color: var(--muted);
-    }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Ravel</h1>
-    <p class="tagline">Composed for Linux. Powered by pinned upstream Ladybird.</p>
-    <div class="grid">
-      <a class="card" href="https://example.com">
-        <div class="card-title">Example Domain</div>
-        <div class="card-url">example.com</div>
-      </a>
-      <a class="card" href="https://ladybird.org">
-        <div class="card-title">Ladybird</div>
-        <div class="card-url">ladybird.org</div>
-      </a>
-      <a class="card" href="https://news.ycombinator.com">
-        <div class="card-title">Hacker News</div>
-        <div class="card-url">news.ycombinator.com</div>
-      </a>
-      <a class="card" href="https://nixos.org">
-        <div class="card-title">NixOS</div>
-        <div class="card-url">nixos.org</div>
-      </a>
-    </div>
-    <footer>Search or enter any address in the sidebar, or click a link to browse.</footer>
-  </main>
-</body>
-</html>)HTML");
 }
 
 }

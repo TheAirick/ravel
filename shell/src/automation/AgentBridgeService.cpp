@@ -2426,7 +2426,7 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
 
     clearTabAgentTimer(tabId);
     cancelOpsForTab(tabId, QStringLiteral("tab_closed"), QStringLiteral("Tab was closed."), false);
-    m_tabManager->closeTab(tabId);
+    m_tabManager->closeTabFromAgent(tabId);
 
     QJsonObject res;
     res.insert(QStringLiteral("ok"), true);

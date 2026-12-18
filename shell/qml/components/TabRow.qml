@@ -27,6 +27,7 @@ Item {
     property bool isMuted: false
     property bool isPinned: false
     property bool isPeek: false
+    property bool isDraft: false
     property bool recentlySpawned: false
     property string groupId: ""
     // Stacked Pinned Tab roles (§3.5)
@@ -99,6 +100,7 @@ Item {
     readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
     // Live drag displacement (the Translate below), so the shared pill follows it.
     readonly property real shiftY: rowShift.y
+    readonly property real pillOpacity: isDraft ? 0.50 : 1.0
     // RAV-53 item 2: the row is held down (left button, not dragging). Drives the press spring,
     // the pressed fill, and the shared pill's press.
     readonly property bool pressVisual: rowMouse.pressed && (rowMouse.pressedButtons & Qt.LeftButton) && !rowMouse.dragging
@@ -622,7 +624,7 @@ Item {
         width: Theme.favicon
         height: Theme.favicon
         anchors.verticalCenter: parent.verticalCenter
-        opacity: !tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0)
+        opacity: tabRow.isDraft ? 0.55 : (!tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0))
 
         Behavior on opacity {
             enabled: Motion.scale > 0.0 && !tabRow.pooled
@@ -770,13 +772,15 @@ Item {
         height: parent.height
         rightInset: tabRow.trailingInset
         text: tabRow.title.length > 0 ? tabRow.title : qsTr("New Tab")
-        color: tabRow.isActive
-            ? (tabRow.isLoaded ? Theme.textActive : Theme.textSecondary)
-            : (!tabRow.isLoaded
-                ? Theme.inkA(Theme.dark ? 0.50 : 0.48)
-                : (tabRow.archiveSoon
-                    ? Theme.inkA(0.55)
-                    : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow)))
+        color: tabRow.isDraft
+            ? Theme.inkA(0.60)
+            : (tabRow.isActive
+                ? (tabRow.isLoaded ? Theme.textActive : Theme.textSecondary)
+                : (!tabRow.isLoaded
+                    ? Theme.inkA(Theme.dark ? 0.50 : 0.48)
+                    : (tabRow.archiveSoon
+                        ? Theme.inkA(0.55)
+                        : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow))))
         fontPixelSize: Theme.fontBody
         fontWeight: Theme.fontWeightMedium
     }

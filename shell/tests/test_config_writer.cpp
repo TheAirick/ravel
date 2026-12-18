@@ -501,6 +501,26 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig&) {},
             [](RavelConfig& c) { c.setTabHoverCards(false); },
             QStringLiteral("[tabs]"), QStringLiteral("hover_cards = false") },
+        { QStringLiteral("tabs.new_tab_page"),
+            [](RavelConfig& c) { c.setNewTabPage(QStringLiteral("clock")); },
+            [](RavelConfig& c) { c.setNewTabPage(QStringLiteral("website")); },
+            QStringLiteral("[tabs]"), QStringLiteral("new_tab_page = \"website\"") },
+        { QStringLiteral("tabs.new_tab_url"),
+            [](RavelConfig& c) { c.setNewTabUrl(QStringLiteral("javascript:alert(1)")); },
+            [](RavelConfig& c) { c.setNewTabUrl(QStringLiteral("kagi.com")); },
+            QStringLiteral("[tabs]"), QStringLiteral("new_tab_url = \"https://kagi.com\"") },
+        { QStringLiteral("tabs.start_page_layout"),
+            [](RavelConfig& c) { c.setStartPageLayout(QStringLiteral("grid")); },
+            [](RavelConfig& c) { c.setStartPageLayout(QStringLiteral("search-only")); },
+            QStringLiteral("[tabs]"), QStringLiteral("start_page_layout = \"search-only\"") },
+        { QStringLiteral("tabs.start_page_shortcut_labels"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setStartPageShortcutLabels(true); },
+            QStringLiteral("[tabs]"), QStringLiteral("start_page_shortcut_labels = true") },
+        { QStringLiteral("tabs.start_page_shortcuts"),
+            [](RavelConfig& c) { c.setStartPageShortcuts(QStringLiteral("none")); },
+            [](RavelConfig& c) { c.setStartPageShortcuts(QStringLiteral("both")); },
+            QStringLiteral("[tabs]"), QStringLiteral("start_page_shortcuts = \"both\"") },
         { QStringLiteral("tabs.archive_after"),
             [](RavelConfig& c) { c.setArchiveAfter(QStringLiteral("2h")); },
             [](RavelConfig& c) { c.setArchiveAfter(QStringLiteral("7d")); },
@@ -1091,6 +1111,75 @@ void testTabHoverCardsConfig()
     expect(cfg.tabHoverCards(), QStringLiteral("resetCategory(tabs) restores tabs.hover_cards to true"));
 }
 
+void testStartPageConfig()
+{
+    RavelConfig defCfg(false);
+    expect(defCfg.newTabPage() == QStringLiteral("start-page")
+            && defCfg.newTabUrl().isEmpty()
+            && defCfg.startPageLayout() == QStringLiteral("full")
+            && !defCfg.startPageShortcutLabels()
+            && defCfg.startPageShortcuts() == QStringLiteral("essentials"),
+        QStringLiteral("RAV-67: start page config defaults match specification"));
+
+    RavelConfig badCfg(false);
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nnew_tab_page = \"clock\"\n")),
+        QStringLiteral("tabs.new_tab_page rejects unknown value"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nstart_page_layout = \"grid\"\n")),
+        QStringLiteral("tabs.start_page_layout rejects unknown value"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nstart_page_shortcuts = \"none\"\n")),
+        QStringLiteral("tabs.start_page_shortcuts rejects unknown value"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nstart_page_shortcut_labels = \"yes\"\n")),
+        QStringLiteral("tabs.start_page_shortcut_labels rejects non-bool"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nnew_tab_url = \"javascript:alert(1)\"\n")),
+        QStringLiteral("tabs.new_tab_url rejects javascript: URL"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nnew_tab_url = \"file:///etc/passwd\"\n")),
+        QStringLiteral("tabs.new_tab_url rejects file: URL"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nnew_tab_url = \"notahost\"\n")),
+        QStringLiteral("tabs.new_tab_url rejects invalid bare host"));
+
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+    cfg.setNewTabPage(QStringLiteral("website"));
+    expect(cfg.setNewTabUrl(QStringLiteral("kagi.com")) && cfg.newTabUrl() == QStringLiteral("https://kagi.com"),
+        QStringLiteral("setNewTabUrl normalizes bare host to https://"));
+    expect(cfg.setNewTabUrl(QStringLiteral("localhost:8080/home"))
+            && cfg.newTabUrl() == QStringLiteral("https://localhost:8080/home"),
+        QStringLiteral("setNewTabUrl normalizes bare host:port with path to https://"));
+    expect(!cfg.setNewTabUrl(QStringLiteral("javascript:123"))
+            && cfg.newTabUrl() == QStringLiteral("https://localhost:8080/home"),
+        QStringLiteral("setNewTabUrl rejects javascript:123 scheme"));
+    expect(!cfg.setNewTabUrl(QStringLiteral("data:text/html,hi"))
+            && cfg.newTabUrl() == QStringLiteral("https://localhost:8080/home"),
+        QStringLiteral("setNewTabUrl refuses data: URL"));
+    cfg.setNewTabUrl(QStringLiteral("kagi.com"));
+    cfg.setStartPageLayout(QStringLiteral("search-and-shortcuts"));
+    cfg.setStartPageShortcutLabels(true);
+    cfg.setStartPageShortcuts(QStringLiteral("custom"));
+    cfg.flushPendingWrites();
+
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.newTabPage() == QStringLiteral("website")
+            && reloaded.newTabUrl() == QStringLiteral("https://kagi.com")
+            && reloaded.startPageLayout() == QStringLiteral("search-and-shortcuts")
+            && reloaded.startPageShortcutLabels()
+            && reloaded.startPageShortcuts() == QStringLiteral("custom"),
+        QStringLiteral("RAV-67: all 5 start page config keys round-trip from disk"));
+
+    cfg.resetCategory(QStringLiteral("tabs"));
+    cfg.flushPendingWrites();
+    expect(cfg.newTabPage() == QStringLiteral("start-page")
+            && cfg.newTabUrl().isEmpty()
+            && cfg.startPageLayout() == QStringLiteral("full")
+            && !cfg.startPageShortcutLabels()
+            && cfg.startPageShortcuts() == QStringLiteral("essentials"),
+        QStringLiteral("resetCategory(tabs) restores all 5 start page keys to defaults"));
+}
+
 void testSpaceLoginsConfig()
 {
     RavelConfig defCfg(false);
@@ -1658,6 +1747,7 @@ int main(int argc, char** argv)
     testPersistenceDefaultOffAndThemeFilePrecedence();
     testSearchConfigAndAddressResolution();
     testTabHoverCardsConfig();
+    testStartPageConfig();
     testSpaceLoginsConfig();
     testReaderConfig();
     testAppearanceStrictness();

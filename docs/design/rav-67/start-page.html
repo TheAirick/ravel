@@ -1,0 +1,183 @@
+<!doctype html><html><head><meta charset="utf-8"><title>RAV-67 start page</title>
+<meta name="shot" content="1500x1010">
+<link rel="stylesheet" href="kit/mock.css">
+<style>body { width: 1500px; }</style>
+</head><body>
+<script src="kit/icons.js"></script>
+<div id="root"></div>
+<script>
+// Scenes: #optA #optB (= mockup a) #optC #b #b-norow #c1 #c2 #d #f1 #f2
+const scene = (location.hash || "#optB").slice(1);
+
+const SPACES = {
+  home:   { name: "Home",   rgb: "122 162 247", rgbLight: "61 111 224", dot: 0 },
+  studio: { name: "Studio", rgb: "255 90 54",   rgbLight: "232 74 38",  dot: 1 },
+};
+const F = (letter, bg, fg) => `<span class="fav" style="background:${bg};${fg ? "color:" + fg : ""}">${letter}</span>`;
+const FL = (letter, bg, fg) => `<span class="fav lg" style="background:${bg};${fg ? "color:" + fg : ""}">${letter}</span>`;
+const ESS = [
+  ["M", "#EA4335", null, "Gmail"], ["C", "#4285F4", null, "Calendar"], ["K", "#FFB319", "#1a1300", "Kagi"],
+  ["▶", "#FF0033", null, "YouTube"], ["G", "#2b3137", null, "GitHub"], ["D", "#5865F2", null, "Discord"],
+];
+const RECENT = [
+  ["L", "#3b3f4a", "Ladybird nightly notes", "github.com", "4 min ago"],
+  ["A", "#1793D1", "PipeWire latency tuning", "wiki.archlinux.org", "18 min ago"],
+  ["H", "#00A39B", "Hyprland 0.52 release", "hyprland.org", "1 hr ago"],
+];
+
+function sidebar(o) {
+  const util = `<div class="util"><span class="b">${ic("more", 18)}</span><span class="b">${ic("sidebar", 18)}</span>
+    <span class="sp"></span><span class="b ${o.canBack ? "" : "dim"}">${ic("arrow-left", 18)}</span>
+    <span class="b dim">${ic("arrow-right", 18)}</span><span class="b ${o.canReload ? "" : "dim"}">${ic("refresh", 17)}</span>
+    <span class="b">${ic("minus", 16)}</span><span class="b">${ic("square", 14)}</span><span class="b">${ic("close", 16)}</span></div>`;
+  const url = o.url
+    ? `<div class="url">${o.url[0]}<span class="path">${o.url[1] || ""}</span><span class="more">${ic("more", 16)}</span></div>`
+    : `<div class="url empty">${ic("search", 14)}Search or enter address</div>`;
+  const ess = `<div class="ess">${ESS.map(e => `<div class="tile asleep">${F(e[0], e[1], e[2])}</div>`).join("")}</div>`;
+  const rows = o.rows.map(r => {
+    if (r === "div") return `<div class="divider"><i></i></div>`;
+    if (r.folder) return `<div class="row folder">${ic("folder-open", 16)}<span>${r.folder}</span><span class="chev">${ic("chevron-down", 14)}</span></div>`;
+    if (r.newtab) return `<div class="row newtab">${ic("plus", 18)}<span>New Tab</span><span class="chev2">${ic("chevron-down", 14)}</span></div>`;
+    if (r.draft) return `<div class="row draft" id="${r.id || ""}">${ic("globe", 16)}<span class="ttl">New Tab</span></div>`;
+    return `<div class="row ${r.indent ? "indent" : ""} ${r.cls || ""}" id="${r.id || ""}">${r.fav}<span class="ttl">${r.t}</span></div>`;
+  }).join("");
+  const dots = `<div class="spacebar">${[0, 1, 2].map(i => `<span class="d ${i === o.dot ? "on" : ""}"></span>`).join("")}</div>`;
+  return `<aside class="sidebar">${util}${url}${ess}<div class="list">${rows}</div>${dots}</aside>`;
+}
+
+const HOME_PINNED = [
+  { folder: "Daily" },
+  { indent: true, cls: "asleep", fav: F("Y", "#FF6600"), t: "Hacker News" },
+  { indent: true, cls: "asleep", fav: F("r", "#FF4500"), t: "r/linux · Wayland 2.0 is here" },
+  { cls: "asleep", fav: F("K", "#2E7D32"), t: "Kernel Newbies" },
+  { cls: "asleep", fav: F("A", "#1793D1"), t: "ArchWiki" },
+  "div",
+];
+const STUDIO_PINNED = [
+  { folder: "Clients" },
+  { indent: true, cls: "asleep", fav: F("F", "#A259FF"), t: "Figma · Brand system v3" },
+  { indent: true, cls: "asleep", fav: F("N", "#111", null), t: "Notion · Shot list" },
+  { cls: "asleep", fav: F("D", "#EA4C89"), t: "Dribbble" },
+  { cls: "asleep", fav: F("A", "#555"), t: "Are.na · Moodboard" },
+  "div",
+];
+
+function searchBox(o) {
+  const inner = o.typed
+    ? `<span><span class="typed">${o.typed}</span><span class="caret"></span></span>`
+    : (o.focus ? `<span><span class="caret" style="margin:0 1px 0 0"></span><span class="ph">Search or enter address</span></span>`
+               : `<span class="ph">Search or enter address</span>`);
+  return `<div class="search ${o.focus ? "focus" : ""} ${o.open ? "open" : ""}" id="search">${ic("search", 18)}${inner}</div>`;
+}
+const essRow = (labels) => labels
+  ? `<div class="essrow" style="gap:6px">${ESS.map(e => `<div class="ewrap"><div class="etile">${FL(e[0], e[1], e[2])}</div><span class="lbl">${e[3]}</span></div>`).join("")}</div>`
+  : `<div class="essrow" id="ess">${ESS.map((e, i) => `<div class="etile">${FL(e[0], e[1], e[2])}</div>`).join("")}</div>`;
+const recentList = (hoverIdx) => `<div class="sect" id="recent"><div class="h">Recently closed</div>${RECENT.map((r, i) =>
+  `<div class="rc ${i === hoverIdx ? "hover" : ""}">${F(r[0], r[1])}<span class="ttl">${r[2]} <span class="dom">· ${r[3]}</span></span>${
+    i === hoverIdx ? `<span class="ic" style="color:var(--icon1)">${ic("rotate-ccw", 15)}</span>` : `<span class="when">${r[4]}</span>`}</div>`).join("")}</div>`;
+const spaceName = (sp, icon) => `<div class="spacename"><span class="sdot"></span>${sp.name}</div>`;
+
+function startPage(kind, sp, o = {}) {
+  let col = "";
+  if (kind === "A") {
+    col = `<div class="col" style="top:250px">${spaceName(sp)}${searchBox(o)}${essRow(true)}
+      <div style="display:flex;justify-content:center;margin-top:22px"><span class="textbtn">${ic("history", 14)}Recently closed (3)</span></div></div>`;
+  } else if (kind === "B") {
+    col = `<div class="col" style="top:226px">${spaceName(sp)}${searchBox(o)}${o.sugg || ""}${o.sugg ? "" : essRow(false) + recentList(o.hover)}</div>`;
+  } else if (kind === "C") {
+    col = `<div class="col" style="top:318px">${spaceName(sp)}${searchBox(o)}
+      <div class="hint" style="margin-top:16px">Your Essentials and recently closed tabs show up here when you click in.</div></div>`;
+  } else if (kind === "bare") {
+    col = "";
+  }
+  return `<div class="start">${col}</div>`;
+}
+
+const SUGG = `<div class="sugg" id="sugg">
+  <div class="si sel"><span class="gl">${F("k", "#F2C14E", "#1a1300")}</span><span class="ttl"><b>kern</b>el.org</span><span class="sub">The Linux Kernel Archives</span><span class="tag">${ic("corner-down-left", 13)}Open</span></div>
+  <div class="si"><span class="gl">${F("K", "#2E7D32")}</span><span class="ttl"><b>Kern</b>el Newbies</span><span class="sub">kernelnewbies.org</span><span class="tag">${ic("pin", 12)}Pinned tab</span></div>
+  <div class="si"><span class="gl">${F("L", "#444a55")}</span><span class="ttl">Linux cgroup v2</span><span class="sub">docs.<b>kern</b>el.org</span><span class="tag">Today tab</span></div>
+  <div class="sep" style="margin-top:4px"></div>
+  <div class="si"><span class="gl">${ic("search", 13)}</span><span class="ttl"><b>kern</b></span><span class="sub">Search with Kagi</span></div>
+  <div class="si"><span class="gl">${ic("search", 13)}</span><span class="ttl"><b>kern</b>el 6.18 changelog</span><span class="sub">Search with Kagi</span></div>
+</div>`;
+
+const S = {
+  optA: { cap: ["Option A", "Search and labelled Essentials", "Recently closed sits behind one quiet button"], kind: "A",
+    note: "Option A. Space name, the search box, then your Essentials as labelled tiles. Recently closed tabs are one click away behind <b>Recently closed (3)</b>, which opens a small list. Feels like a home screen; the labels repeat what the sidebar already shows." },
+  optB: { cap: ["a · Option B (recommended)", "Closing the last ordinary tab", "Space colour, search, Essentials, a short Recently closed list"], kind: "B", hover: -1,
+    note: "<b>Closed the last Today tab</b> in a Space that has pinned tabs and Essentials. Nothing in the sidebar is highlighted and nothing woke up: the pinned tabs and Essentials stay dimmed exactly as they were (no markers, no loading). The canvas shows Ravel's own start page, drawn in QML, with no web process behind it. Typing, clicking an Essential, or picking a closed tab opens a real tab." },
+  optC: { cap: ["Option C", "Nearly empty", "Space colour and the search box, nothing else until you click in"], kind: "C",
+    note: "Option C. Only the Space name and the search box on the Space colour. Essentials and recently closed tabs appear in the drop-down when the box is focused and empty. The calmest look, but after closing your last tab you see none of the things Erik asked for until you click." },
+  b: { cap: ["b", "Pressing New Tab", "The draft: a faint row in the sidebar, focus in the search box"], kind: "B", focus: true, draft: true,
+    note: "<b>New Tab (Ctrl+T)</b> from \"Wayland Protocols\". The page is the same as after closing the last tab, but it is a <b>draft</b>: the sidebar shows one faint row where the tab will land (the active pill at 50 %), and the search box has focus. Nothing is created yet. The URL bar steps back to a quiet placeholder; there is only one place to type. <b>Esc</b> or clicking any tab goes back and the faint row folds away." },
+  "b-norow": { cap: ["b · alternative", "Pressing New Tab with no draft row", "Nothing in the sidebar until you commit"], kind: "B", focus: true, draft: false,
+    note: "The alternative to the faint row: no row at all until you type an address or pick something. It's closer to Arc, but the sidebar has no highlighted tab, so it reads as \"nothing is open\" and the new tab appears from nowhere when you press Enter. We recommend the faint row (previous image)." },
+  c1: { cap: ["c · 1", "Typing a few letters", "Suggestions hang from the search box; still a draft"], kind: "B", focus: true, draft: true, typed: "kern",
+    note: "Typing <b>kern</b>. Suggestions hang from the search box, in the palette's look: the best match first (Enter opens it), then your own tabs (\"Pinned tab\", \"Today tab\": picking one <b>switches</b> to it and the draft folds away), then searches. Still nothing created; Esc clears the text, a second Esc leaves." },
+  c2: { cap: ["c · 2", "The moment it becomes a real tab", "Enter: the faint row turns solid and the page loads in it"], kind: "page", draftDone: true,
+    note: "One beat after <b>Enter</b>. The faint row fills in to a normal active tab (opacity 0.5 to 1, title cross-fades to the page title, favicon pops in) and the start page fades out as the page paints its first frame (until then the start page stays up, so there is no white flash). Only now does Ravel start a web process. The address bar shows the real address again." },
+  d: { cap: ["d", "\"Just the search box\" mode", "After closing the last tab: the Space colour and the search pop-up"], kind: "bare", palette: true,
+    note: "<b>New tabs open: Just the search box.</b> After closing the last tab the canvas shows only the Space colour, and the search pop-up (the Ctrl+K palette, in its address mode) opens ready to type. Esc closes the pop-up and leaves the empty Space colour with one hint line; typing anywhere, Ctrl+T or Ctrl+L brings it back. New Tab in this mode opens the same pop-up over the current page, with the same faint draft row." },
+  f1: { cap: ["f · 1", "Light mode", "Same page; the wash drops to 12 %"], kind: "B", light: true, hover: 1,
+    note: "Light mode. The canvas is white with the Space colour washed in from the top at 12 % (dark mode uses 22 %). The search box turns into a white field with a hairline; Essentials become white tiles. Shown with the pointer over a closed tab: the time swaps for a reopen arrow." },
+  f2: { cap: ["f · 2", "A Space with a strong colour", "Studio, #FF5A36: the page belongs to the Space"], kind: "B", space: "studio", focus: true,
+    note: "A Space with a strong custom colour. The same wash rule (22 % at the top, fading by two-thirds of the way down) keeps loud colours calm; the caret, the focus ring (shown focused here) and the Space dot pick the colour up. If Spaces later get their own background image, it goes behind the page with a 55 % canvas veil so text stays readable." },
+};
+
+const s = S[scene];
+const sp = SPACES[s.space || "home"];
+const light = !!s.light;
+const rgb = light ? sp.rgbLight : sp.rgb;
+let rows = (s.space === "studio" ? STUDIO_PINNED : HOME_PINNED).slice();
+let url = null, canBack = false, canReload = false;
+if (scene.startsWith("b") || scene === "c1") {
+  rows.push({ fav: F("W", "#F0A30A", "#1a1300"), t: "Wayland Protocols", id: "prev" });
+  rows.push({ cls: "asleep", fav: F("L", "#444a55"), t: "Linux cgroup v2" });
+  if (s.draft) rows.push({ draft: true, id: "draft" });
+}
+if (scene === "c2") {
+  rows.push({ fav: F("W", "#F0A30A", "#1a1300"), t: "Wayland Protocols" });
+  rows.push({ cls: "asleep", fav: F("L", "#444a55"), t: "Linux cgroup v2" });
+  rows.push({ cls: "active", fav: F("k", "#F2C14E", "#1a1300"), t: "The Linux Kernel Archives", id: "newrow" });
+  url = ["kernel.org", ""]; canReload = true;
+}
+rows.push({ newtab: true });
+
+let canvas;
+if (s.kind === "page") {
+  canvas = `<div class="page"><div class="top"><span class="logo"></span><span class="nav"></span><span class="nav"></span><span class="nav"></span></div>
+    <div class="body"><div class="h"></div>${[92, 88, 95, 60, 0, 90, 84, 70].map(w => w ? `<div class="l" style="width:${w}%"></div>` : `<div style="height:16px"></div>`).join("")}</div></div>
+    <div class="loadline"></div>`;
+} else {
+  canvas = startPage(s.kind, sp, { focus: s.focus, typed: s.typed, open: !!s.typed, sugg: s.typed ? SUGG : "", hover: s.hover });
+  if (s.palette) canvas += `<div class="palette" style="top:200px"><div class="bar">${ic("search", 20)}<span><span class="caret" style="display:inline-block;width:1.5px;height:18px;background:rgb(var(--space-rgb));margin-right:1px;vertical-align:-4px"></span><span class="ph">Search or enter address</span></span></div></div>`;
+}
+
+document.getElementById("root").innerHTML = `
+  <div class="caption"><span class="k">RAV-67 · ${s.cap[0]}</span><span class="t">${s.cap[1]}</span><span class="s">${s.cap[2]}</span></div>
+  <div class="window ${light ? "light" : ""}" style="--space-rgb:${rgb}">
+    ${sidebar({ rows, url, dot: sp.dot, canBack, canReload })}
+    <main class="canvas">${canvas}</main>
+  </div>
+  <div class="note">${s.note}</div>`;
+if (light) document.body.classList.add("paper");
+
+// Callouts (design notes drawn over the mock, not product UI)
+function callout(n, text, x, y, w) {
+  const d = document.createElement("div"); d.className = "callout"; d.dataset.n = n; d.innerHTML = text;
+  d.style.left = x + "px"; d.style.top = y + "px"; if (w) d.style.maxWidth = w + "px";
+  document.querySelector(".window").appendChild(d);
+}
+if (scene === "optB") {
+  callout(1, "← Pinned tabs and Essentials stay asleep: no wake, no marker.", 330, 300, 210);
+  callout(2, "← Nothing is highlighted: no tab is open in this Space.", 330, 470, 210);
+}
+if (scene === "b") {
+  callout(1, "← The draft: one faint row where the tab will land (New Tab Position).", 330, 540, 220);
+  callout(2, "Focus is here. The URL bar in the sidebar shows a quiet placeholder.", 700, 150, 260);
+}
+if (scene === "c2") callout(1, "← The faint row is now a real tab. Only now does a web process start.", 330, 540, 230);
+if (scene === "d") callout(1, "Opens by itself after closing the last tab, so the screen is never a dead end.", 640, 300, 260);
+</script>
+</body></html>

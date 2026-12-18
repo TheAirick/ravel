@@ -1,0 +1,51 @@
+<!doctype html><html><head><meta charset="utf-8"><title>RAV-67 draft row lifecycle</title>
+<meta name="shot" content="1800x620">
+<link rel="stylesheet" href="kit/mock.css">
+<style>
+body { width: 1800px; }
+.strip { display: flex; gap: 14px; align-items: flex-start; }
+.cell { width: 300px; }
+.cell .lbl { font-size: 11px; font-weight: 600; letter-spacing: .3px; color: #7AA2F7; text-transform: uppercase; margin: 0 0 4px 2px; }
+.cell .d { font-size: 12px; opacity: .6; margin: 0 0 10px 2px; height: 34px; line-height: 1.4; }
+.mini { position: relative; height: 360px; border-radius: 12px; overflow: hidden; }
+.mini .sidebar { width: 300px; }
+.mini .list { margin-top: 0; }
+.arrowcol { width: 24px; align-self: center; text-align: center; opacity: .4; font-size: 18px; padding-top: 60px; }
+.tm { font-size: 11px; opacity: .55; margin: 8px 2px 0; line-height: 1.5; }
+.mono { font-size: 10.5px; }
+.ghost { opacity: .22; }
+.row.draft.grow { height: 20px; opacity: .25; }
+.pillghost { position: absolute; left: 8px; right: 8px; height: 34px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); opacity: .35; }
+.fold { height: 14px; opacity: .15; transform: translateX(-8px); }
+</style>
+</head><body>
+<script src="kit/icons.js"></script>
+<div class="caption"><span class="k">RAV-67 · c · 3</span><span class="t">The draft row, start to finish</span><span class="s">Sidebar only (Today section). Arrows show what moves; tokens are from Motion.qml</span></div>
+<div class="strip" id="strip"></div>
+<div class="note">The faint row is never a real tab: it has no web view, no session entry and no Ctrl+Shift+T record. It exists only while the draft is open, and there is at most one per window. If the New Tab Position is <b>Top</b>, it grows at the top of Today instead. With <b>Reduced motion</b> the row and pill don't move; the row just fades in and out (Motion.rowFadeIn / rowFadeOut) and the pill jumps.</div>
+<script>
+const F = (l, bg, fg) => `<span class="fav" style="background:${bg};${fg ? "color:" + fg : ""}">${l}</span>`;
+const W = (cls) => `<div class="row ${cls}">${F("W", "#F0A30A", "#1a1300")}<span class="ttl">Wayland Protocols</span></div>`;
+const L = `<div class="row asleep">${F("L", "#444a55")}<span class="ttl">Linux cgroup v2</span></div>`;
+const NT = `<div class="row newtab">${ic("plus", 18)}<span>New Tab</span><span class="chev2">${ic("chevron-down", 14)}</span></div>`;
+const pinnedRows = `<div class="row asleep">${F("K", "#2E7D32")}<span class="ttl">Kernel Newbies</span></div><div class="row asleep">${F("A", "#1793D1")}<span class="ttl">ArchWiki</span></div><div class="divider"><i></i></div>`;
+const cells = [
+  ["1 · before", "You are on Wayland Protocols.", W("active") + L + NT, ""],
+  ["2 · New Tab, 0–180 ms", "The faint row grows in above New Tab; the pill glides onto it.",
+    W("") + L + `<div class="row draft" style="height:22px;opacity:.28">${ic("globe", 16)}<span class="ttl">New Tab</span></div>` + NT,
+    "Row height: <span class='mono'>rowGrow</span> 180 ms, emilEaseOut. Fade: <span class='mono'>rowFadeIn</span> 140 ms after <span class='mono'>rowFadeDelay</span> 50 ms, to 0.5. Pill: <span class='mono'>pillGlide</span> 165 ms."],
+  ["3 · the draft", "Resting state while you type. One faint row, 50 %.", W("") + L + `<div class="row draft">${ic("globe", 16)}<span class="ttl">New Tab</span></div>` + NT,
+    "Rows below shift with <span class='mono'>listMove</span> 220 ms (snappyCurve)."],
+  ["4a · Enter or pick", "It turns solid: opacity 0.5 → 1, title and favicon arrive.",
+    W("") + L + `<div class="row active">${F("k", "#F2C14E", "#1a1300")}<span class="ttl">The Linux Kernel Archives</span></div>` + NT,
+    "Opacity <span class='mono'>pillFade</span> 120 ms. Title cross-fade <span class='mono'>iconFadeOut</span>/<span class='mono'>iconFadeIn</span> 120/160 ms. Favicon <span class='mono'>springPop</span> (iconPop curve), scale 0.6 → 1."],
+  ["4b · Esc or click away", "It folds and slides 8 px left; the pill glides back.",
+    W("active") + L + `<div class="row draft" style="height:16px;opacity:.12;transform:translateX(-8px)">${ic("globe", 16)}<span class="ttl">New Tab</span></div>` + NT,
+    "Fold: <span class='mono'>rowFold</span> 200 ms after <span class='mono'>rowFoldDelay</span> 60 ms; fade <span class='mono'>rowFadeOut</span> 120 ms; slide <span class='mono'>rowSlideOutPx</span> 8. Pill back: <span class='mono'>pillGlide</span> 165 ms."],
+];
+document.getElementById("strip").innerHTML = cells.map((c, i) => `${i ? `<div class="arrowcol">${i === 4 ? "or" : "→"}</div>` : ""}
+  <div class="cell"><div class="lbl">${c[0]}</div><div class="d">${c[1]}</div>
+    <div class="window mini" style="--space-rgb:122 162 247;width:300px;height:360px"><aside class="sidebar" style="padding-top:12px"><div class="list">${pinnedRows}${c[2]}</div></aside></div>
+    <div class="tm">${c[3]}</div></div>`).join("");
+</script>
+</body></html>

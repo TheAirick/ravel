@@ -267,6 +267,7 @@ foreach(_comp
     BottomStrip.qml
     ChromeHost.qml
     CommandPalette.qml
+    DraftTabRow.qml
     DragGhost.qml
     DropSlot.qml
     EssentialTile.qml
@@ -291,6 +292,7 @@ foreach(_comp
     NewTabRow.qml
     OnboardingWizard.qml
     PageProblemCard.qml
+    PaletteResultRow.qml
     PeekWindow.qml
     PermissionPromptBar.qml
     PipWindow.qml
@@ -351,6 +353,8 @@ foreach(_comp
     SpaceSwitcher.qml
     SplitTabRow.qml
     StackPopover.qml
+    StartPage.qml
+    StartSuggestions.js
     TabGroupSection.qml
     TabHoverPopover.qml
     TabRow.qml
@@ -591,6 +595,10 @@ qt_add_qml_module(ravel-shell
         src/model/SidebarListModel.cpp
         src/model/SitePrefsStore.h
         src/model/SitePrefsStore.cpp
+        src/model/StartPageController.h
+        src/model/StartPageController.cpp
+        src/model/StartPageVerify.h
+        src/model/StartPageVerify.cpp
         src/model/TabManager.h
         src/model/TabManager.cpp
         src/model/WorkspacesModel.h
@@ -643,6 +651,7 @@ qt_add_qml_module(ravel-shell
         qml/components/BottomStrip.qml
         qml/components/ChromeHost.qml
         qml/components/CommandPalette.qml
+        qml/components/DraftTabRow.qml
         qml/components/DragGhost.qml
         qml/components/DropSlot.qml
         qml/components/EssentialTile.qml
@@ -666,6 +675,7 @@ qt_add_qml_module(ravel-shell
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
         qml/components/OnboardingWizard.qml
+        qml/components/PaletteResultRow.qml
         qml/components/PeekWindow.qml
         qml/components/PermissionPromptBar.qml
         qml/components/PipWindow.qml
@@ -722,6 +732,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SpaceSwitcher.qml
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml
+        qml/components/StartPage.qml
         qml/components/TabGroupSection.qml
         qml/components/TabHoverPopover.qml
         qml/components/TabRow.qml
@@ -755,6 +766,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsShortcutCatalog.js
         qml/components/SettingsIndex.js
         qml/components/SleepMenu.js
+        qml/components/StartSuggestions.js
         qml/components/TileReflow.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
@@ -1100,6 +1112,8 @@ add_executable(ravel-presentation-tests
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
     src/model/SitePrefsStore.cpp
+    src/model/StartPageController.h
+    src/model/StartPageController.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
     src/model/WorkspacesModel.h
@@ -1341,6 +1355,8 @@ add_executable(ravel-tabmodel-tests
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
     src/model/SitePrefsStore.cpp
+    src/model/StartPageController.h
+    src/model/StartPageController.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
     src/model/WorkspacesModel.h

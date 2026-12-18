@@ -86,8 +86,10 @@ QVector<Violation> check_invariants(Ravel::TabManager const& m)
         ids.insert(t.id);
     }
 
-    if (m.tabs().isEmpty() != (m.activeTabId() < 0))
-        add(QStringLiteral("active-tab"), QStringLiteral("tabs=%1 active=%2").arg(m.tabs().size()).arg(m.activeTabId()));
+    if (m.tabs().isEmpty() && m.activeTabId() >= 0)
+        add(QStringLiteral("active-tab"), QStringLiteral("tabs=0 active=%1").arg(m.activeTabId()));
+    else if (m.activeTabId() < 0 && m.startPageState() == QLatin1String("none"))
+        add(QStringLiteral("active-tab-no-start-page"), QStringLiteral("tabs=%1 active=%2 state=%3").arg(m.tabs().size()).arg(m.activeTabId()).arg(m.startPageState()));
     else if (m.activeTabId() >= 0 && !ids.contains(m.activeTabId()))
         add(QStringLiteral("active-tab-missing"), QString::number(m.activeTabId()));
     if (!wsIds.contains(m.activeWorkspaceId()))
@@ -243,7 +245,7 @@ QString structure_fingerprint(Ravel::TabManager const& m)
     }
     lines << QStringLiteral("slots %1").arg(m.essentialSlots().join(QLatin1Char(',')));
     for (auto const& t : m.tabs()) {
-        if (t.agentOpened)
+        if (t.agentOpened || t.isDraftTab)
             continue;
         lines << QStringLiteral("tab %1 %2 ws=%3 folder=%4 stack=%5 split=%6 pinned=%7 ess=%8")
                      .arg(t.id)

@@ -114,6 +114,87 @@ pub fn validate_search_custom_url(raw: &str) -> Result<String, ConfigError> {
     Ok(trimmed.to_owned())
 }
 
+/// Validates and normalizes `[tabs] new_tab_url` (`https://...` or `http://...`; bare domains
+/// like `"kagi.com"` default to `"https://kagi.com"`). Empty string is permitted.
+pub fn validate_new_tab_url(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) || trimmed.chars().any(char::is_whitespace) {
+        return Err(ConfigError::Validation(
+            "tabs.new_tab_url must not contain control characters or whitespace".to_owned(),
+        ));
+    }
+    let normalized = if let Some(scheme_end) = trimmed.find("://") {
+        let scheme = trimmed[..scheme_end].to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            return Err(ConfigError::Validation(
+                "tabs.new_tab_url must use https:// or http://".to_owned(),
+            ));
+        }
+        trimmed.to_owned()
+    } else {
+        let first_seg = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+        if let Some((host_part, port_part)) = first_seg.split_once(':') {
+            let valid_host = host_part.contains('.') || host_part.eq_ignore_ascii_case("localhost");
+            let valid_port = !port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit());
+            if !valid_host || !valid_port {
+                return Err(ConfigError::Validation(
+                    "tabs.new_tab_url must use https:// or http://".to_owned(),
+                ));
+            }
+        } else if first_seg.is_empty()
+            || (!first_seg.contains('.') && !first_seg.eq_ignore_ascii_case("localhost"))
+        {
+            return Err(ConfigError::Validation(
+                "tabs.new_tab_url must have a valid hostname".to_owned(),
+            ));
+        }
+        format!("https://{trimmed}")
+    };
+    let lower = normalized.to_ascii_lowercase();
+    let scheme_len = if lower.starts_with("https://") { 8 } else { 7 };
+    let rest = &normalized[scheme_len..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(ConfigError::Validation(
+            "tabs.new_tab_url must have a valid host without userinfo".to_owned(),
+        ));
+    }
+    let host_raw = if authority.starts_with('[') {
+        return Err(ConfigError::Validation(
+            "tabs.new_tab_url must use a hostname or IPv4 address".to_owned(),
+        ));
+    } else if let Some((h, port)) = authority.split_once(':') {
+        let port_num: u16 = port.parse().map_err(|_| {
+            ConfigError::Validation("tabs.new_tab_url contains an invalid port".to_owned())
+        })?;
+        if port_num == 0 {
+            return Err(ConfigError::Validation(
+                "tabs.new_tab_url contains an invalid port".to_owned(),
+            ));
+        }
+        h
+    } else {
+        authority
+    };
+    let host = host_raw.to_ascii_lowercase();
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return Err(ConfigError::Validation(
+            "tabs.new_tab_url contains an invalid host".to_owned(),
+        ));
+    }
+    Ok(normalized)
+}
+
 /// Validates and lowercases a `[fallback] domains` pattern (`"netflix.com"` or `"*.spotify.com"`).
 pub fn normalize_fallback_domain_pattern(raw: &str) -> Result<String, ConfigError> {
     let trimmed = raw.trim();
@@ -583,6 +664,11 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
             "link_open_position",
             "inherit_folder",
             "hover_cards",
+            "new_tab_page",
+            "new_tab_url",
+            "start_page_layout",
+            "start_page_shortcut_labels",
+            "start_page_shortcuts",
         ],
     ),
     (
@@ -1105,6 +1191,7 @@ impl RavelConfig {
                 self.tabs.archive_after
             )));
         }
+        let _ = validate_new_tab_url(&self.tabs.new_tab_url)?;
         if !matches!(
             self.lifecycle.freeze_after.as_str(),
             "30s" | "1m" | "2m" | "5m" | "10m" | "30m" | "never"
@@ -1224,6 +1311,7 @@ impl RavelConfig {
     fn normalize_in_place(&mut self) -> Result<(), ConfigError> {
         self.palette.shortcut = self.palette.shortcut.trim().to_owned();
         self.search.custom_url = validate_search_custom_url(&self.search.custom_url)?;
+        self.tabs.new_tab_url = validate_new_tab_url(&self.tabs.new_tab_url)?;
         let mut normalized_disabled = Vec::with_capacity(self.actions.disabled.len());
         for raw in &self.actions.disabled {
             let clean = raw.trim().to_owned();
@@ -1556,6 +1644,11 @@ pub struct TabsConfig {
     pub link_open_position: LinkOpenPosition,
     pub inherit_folder: bool,
     pub hover_cards: bool,
+    pub new_tab_page: NewTabPage,
+    pub new_tab_url: String,
+    pub start_page_layout: StartPageLayout,
+    pub start_page_shortcut_labels: bool,
+    pub start_page_shortcuts: StartPageShortcuts,
 }
 
 impl Default for TabsConfig {
@@ -1570,8 +1663,43 @@ impl Default for TabsConfig {
             link_open_position: LinkOpenPosition::BelowActive,
             inherit_folder: true,
             hover_cards: true,
+            new_tab_page: NewTabPage::StartPage,
+            new_tab_url: String::new(),
+            start_page_layout: StartPageLayout::Full,
+            start_page_shortcut_labels: false,
+            start_page_shortcuts: StartPageShortcuts::Essentials,
         }
     }
+}
+
+/// What New Tab and closing the last tab open (`[tabs] new_tab_page`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NewTabPage {
+    #[default]
+    StartPage,
+    Website,
+    SearchBox,
+}
+
+/// Layout shown on Ravel's calm Start Page (`[tabs] start_page_layout`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartPageLayout {
+    SearchOnly,
+    SearchAndShortcuts,
+    #[default]
+    Full,
+}
+
+/// Which shortcuts row items appear on the Start Page (`[tabs] start_page_shortcuts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartPageShortcuts {
+    #[default]
+    Essentials,
+    Custom,
+    Both,
 }
 
 /// Visual ring glow style for active Essential tiles (`[tabs] essential_glow`).
@@ -2380,6 +2508,14 @@ mod tests {
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::BelowActive);
         assert!(cfg.tabs.inherit_folder);
         assert!(cfg.tabs.hover_cards);
+        assert_eq!(cfg.tabs.new_tab_page, NewTabPage::StartPage);
+        assert!(cfg.tabs.new_tab_url.is_empty());
+        assert_eq!(cfg.tabs.start_page_layout, StartPageLayout::Full);
+        assert!(!cfg.tabs.start_page_shortcut_labels);
+        assert_eq!(
+            cfg.tabs.start_page_shortcuts,
+            StartPageShortcuts::Essentials
+        );
         assert!(cfg.lifecycle.enabled);
         assert_eq!(cfg.lifecycle.freeze_after, "2m");
         assert_eq!(cfg.lifecycle.discard_after, "30m");
@@ -4483,5 +4619,62 @@ mod tests {
         let parsed = RavelConfig::from_toml_str(&raw)
             .expect("docs/config.example.toml must parse under strict schema");
         assert_eq!(parsed, RavelConfig::default());
+    }
+
+    #[test]
+    fn rav67_start_page_tabs_config_validates_and_round_trips() {
+        let raw = r#"
+            [tabs]
+            new_tab_page = "website"
+            new_tab_url = "kagi.com"
+            start_page_layout = "search-and-shortcuts"
+            start_page_shortcut_labels = true
+            start_page_shortcuts = "both"
+        "#;
+        let cfg = RavelConfig::from_toml_str(raw).expect("valid start page config");
+        assert_eq!(cfg.tabs.new_tab_page, NewTabPage::Website);
+        assert_eq!(cfg.tabs.new_tab_url, "https://kagi.com");
+        assert_eq!(
+            cfg.tabs.start_page_layout,
+            StartPageLayout::SearchAndShortcuts
+        );
+        assert!(cfg.tabs.start_page_shortcut_labels);
+        assert_eq!(cfg.tabs.start_page_shortcuts, StartPageShortcuts::Both);
+        assert_eq!(
+            validate_new_tab_url("localhost:8080/home").expect("localhost:port valid"),
+            "https://localhost:8080/home"
+        );
+
+        for (name, bad) in [
+            ("bad new_tab_page", "[tabs]\nnew_tab_page = \"clock\"\n"),
+            ("bad layout", "[tabs]\nstart_page_layout = \"grid\"\n"),
+            ("bad shortcuts", "[tabs]\nstart_page_shortcuts = \"none\"\n"),
+            (
+                "non-bool shortcut labels",
+                "[tabs]\nstart_page_shortcut_labels = \"yes\"\n",
+            ),
+            (
+                "javascript new_tab_url",
+                "[tabs]\nnew_tab_url = \"javascript:alert(1)\"\n",
+            ),
+            (
+                "javascript numeric",
+                "[tabs]\nnew_tab_url = \"javascript:123\"\n",
+            ),
+            (
+                "file new_tab_url",
+                "[tabs]\nnew_tab_url = \"file:///etc/passwd\"\n",
+            ),
+            (
+                "data new_tab_url",
+                "[tabs]\nnew_tab_url = \"data:text/html,x\"\n",
+            ),
+            ("bare invalid host", "[tabs]\nnew_tab_url = \"notahost\"\n"),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(bad).is_err(),
+                "{name} must be rejected strictly"
+            );
+        }
     }
 }

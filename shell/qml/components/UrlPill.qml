@@ -17,6 +17,7 @@ Rectangle {
     property bool isLoading: false
     property real loadProgress: 0.0
     property bool quickActionsEnabled: true
+    property bool startPageActive: false
     property bool siteControlsOpen: false
     property bool forceRevealForTesting: false
     property string readerState: "off"
@@ -32,6 +33,7 @@ Rectangle {
 
     signal navigate(string rawUrl)
     signal cancelEdit()
+    signal startPageFocusRequested()
     signal openSettingsRequested(string section)
     signal siteControlsToggleRequested(Item anchor)
     signal siteControlsFocusThisSiteRequested(Item anchor)
@@ -59,7 +61,9 @@ Rectangle {
             return ""
         return s
     }
-    readonly property string searchPlaceholder: qsTr("Search with %1 or enter URL").arg(RavelConfig.searchEngineDisplayName)
+    readonly property string searchPlaceholder: pill.startPageActive
+        ? qsTr("Search or enter address")
+        : qsTr("Search with %1 or enter URL").arg(RavelConfig.searchEngineDisplayName)
 
     readonly property bool showSiteControlsBtn: pill.showMore
         && (pill.urlKind === "web" || pill.urlKind === "insecure" || pill.urlKind === "file" || pill.urlKind === "internal")
@@ -117,12 +121,20 @@ Rectangle {
         && hostMetrics.advanceWidth > pill.hostSafeWidth
 
     function refreshParts(): void {
+        if (pill.startPageActive) {
+            pill.parts = ({ host: "", path: "", kind: "blank", secure: true, showMore: false })
+            pill.boostState = ({ eligible: false, host: "", exists: false, domain: "", hasCss: false, hasJs: false, enabled: false, fileLabel: "" })
+            pill.autofillEligible = false
+            return
+        }
         pill.parts = RavelConfig.urlDisplayParts(pill.url)
         pill.boostState = BoostsManager.boostStateForUrl(pill.url)
         pill.autofillEligible = RavelConfig.credentialsEnabled
             && pill.url.length > 0
             && CredentialManager.isOriginEligible(pill.url)
     }
+
+    onStartPageActiveChanged: pill.refreshParts()
 
     function syncRevealState(): void {
         if (!pill.quickActionsEnabled || pill.editing || !pill.showMore) {
@@ -228,7 +240,9 @@ Rectangle {
     radius: Theme.radiusControl
     color: pill.editing
         ? Theme.fillStrong
-        : (pill.hovered ? Theme.fillUrlHover : Theme.fillMuted)
+        : (pill.startPageActive
+            ? Theme.inkA(0.045)
+            : (pill.hovered ? Theme.fillUrlHover : Theme.fillMuted))
     border.width: Theme.borderWidth
     border.color: pill.editing
         ? Theme.withA(Theme.workspaceAccent, 0.55)
@@ -342,6 +356,8 @@ Rectangle {
         onClicked: function(mouse) {
             if (mouse.button === Qt.RightButton)
                 pill.openUrlContextMenu(mouse.x, mouse.y)
+            else if (pill.startPageActive)
+                pill.startPageFocusRequested()
             else
                 pill.focusAndSelect()
         }

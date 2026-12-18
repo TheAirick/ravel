@@ -793,7 +793,7 @@ void SelectVerify::run(QList<QQmlError> const& qmlWarnings)
 
     // ---- 18. Split View: the other pane's select opens at its own place ----
     {
-        int const splitTab = m_tabs->createSplitWithNewTab(tab, QString(), true);
+        int const splitTab = m_tabs->createSplitWithNewTab(tab, QStringLiteral("about:blank"), true);
         RavelWebViewItem* paneView = splitTab >= 0 ? loadFixture(splitTab) : nullptr;
         bool opened = false;
         QString problem = QStringLiteral("no split pane");

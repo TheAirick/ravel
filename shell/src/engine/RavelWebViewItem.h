@@ -276,7 +276,6 @@ public:
 
     Q_INVOKABLE void loadUrl(QString const& url);
     Q_INVOKABLE void loadHtml(QString const& html);
-    Q_INVOKABLE void loadStartPage();
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
@@ -385,7 +384,6 @@ public:
 
     void shutdown();
 
-    static QString startPageHtml();
     // Maps a Ladybird device-pixel context menu point (already scaled by DPR * zoom)
     // into clamped QML logical item DIPs, and back to CSS pixels for elementFromPoint().
     static QPointF mapDevicePointToLogicalItem(
@@ -454,6 +452,7 @@ signals:
     void activateRequested();
     void closeRequested();
     void navigationStarted();
+    void userInteracted();
     // RAV-57 M6: the user left-clicked, or pressed Enter or Space outside a text field, in this view
     // (DownloadGuard's gesture signal).
     void userGesture();
@@ -645,7 +644,6 @@ private:
     bool m_canGoBack { false };
     bool m_canGoForward { false };
     bool m_hasFrame { false };
-    bool m_showingStartPage { false };
     bool m_skipInitialStartPage { false };
     bool m_deferredLoad { false };
     bool m_pipHosted { false };

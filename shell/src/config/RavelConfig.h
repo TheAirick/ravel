@@ -74,6 +74,13 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString linkOpenPosition READ linkOpenPosition WRITE setLinkOpenPosition NOTIFY configChanged)
     Q_PROPERTY(bool inheritFolder READ inheritFolder WRITE setInheritFolder NOTIFY configChanged)
     Q_PROPERTY(bool tabHoverCards READ tabHoverCards WRITE setTabHoverCards NOTIFY configChanged)
+    Q_PROPERTY(QString newTabPage READ newTabPage WRITE setNewTabPage NOTIFY configChanged)
+    Q_PROPERTY(QString newTabUrl READ newTabUrl WRITE setNewTabUrl NOTIFY configChanged)
+    Q_PROPERTY(bool newTabUrlValid READ newTabUrlValid NOTIFY configChanged)
+    Q_PROPERTY(QString newTabUrlError READ newTabUrlError NOTIFY configChanged)
+    Q_PROPERTY(QString startPageLayout READ startPageLayout WRITE setStartPageLayout NOTIFY configChanged)
+    Q_PROPERTY(bool startPageShortcutLabels READ startPageShortcutLabels WRITE setStartPageShortcutLabels NOTIFY configChanged)
+    Q_PROPERTY(QString startPageShortcuts READ startPageShortcuts WRITE setStartPageShortcuts NOTIFY configChanged)
 
     Q_PROPERTY(bool lifecycleEnabled READ lifecycleEnabled WRITE setLifecycleEnabled NOTIFY configChanged)
     Q_PROPERTY(QString lifecycleFreezeAfter READ lifecycleFreezeAfter WRITE setLifecycleFreezeAfter NOTIFY configChanged)
@@ -363,6 +370,20 @@ public:
     Q_INVOKABLE void setInheritFolder(bool inherit);
     bool tabHoverCards() const { return m_state.tabHoverCards; }
     Q_INVOKABLE void setTabHoverCards(bool enabled);
+    QString newTabPage() const { return m_state.newTabPage; }
+    Q_INVOKABLE void setNewTabPage(QString const& page);
+    QString newTabUrl() const { return m_state.newTabUrl; }
+    Q_INVOKABLE bool setNewTabUrl(QString const& url);
+    bool newTabUrlValid() const;
+    QString newTabUrlError() const;
+    Q_INVOKABLE QString validateNewTabUrl(QString const& url) const;
+    static QString normalizeNewTabUrl(QString const& raw, QString* errorOut = nullptr);
+    QString startPageLayout() const { return m_state.startPageLayout; }
+    Q_INVOKABLE void setStartPageLayout(QString const& layout);
+    bool startPageShortcutLabels() const { return m_state.startPageShortcutLabels; }
+    Q_INVOKABLE void setStartPageShortcutLabels(bool show);
+    QString startPageShortcuts() const { return m_state.startPageShortcuts; }
+    Q_INVOKABLE void setStartPageShortcuts(QString const& shortcuts);
 
     bool lifecycleEnabled() const { return m_state.lifecycleEnabled; }
     Q_INVOKABLE void setLifecycleEnabled(bool enabled);
@@ -658,6 +679,11 @@ private:
         QString linkOpenPosition { QStringLiteral("below-active") };
         bool inheritFolder { true };
         bool tabHoverCards { true };
+        QString newTabPage { QStringLiteral("start-page") };
+        QString newTabUrl;
+        QString startPageLayout { QStringLiteral("full") };
+        bool startPageShortcutLabels { false };
+        QString startPageShortcuts { QStringLiteral("essentials") };
 
         bool lifecycleEnabled { true };
         QString lifecycleFreezeAfter { QStringLiteral("2m") };

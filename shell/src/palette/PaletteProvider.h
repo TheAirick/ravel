@@ -141,6 +141,7 @@ public:
 signals:
     void launchersChanged();
     void stateChanged();
+    void newTabRequested();
     void openSettingsRequested(QString const& section);
     void openPeekRequested();
     void toggleSidebarRequested();

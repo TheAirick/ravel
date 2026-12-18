@@ -56,6 +56,7 @@
 #include "model/SettingsRoutes.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
+#include "model/StartPageVerify.h"
 #include "model/TabManager.h"
 #include "palette/PaletteProvider.h"
 #include "palette/PaletteServer.h"
@@ -1426,6 +1427,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
+    const QCommandLineOption verifyStartPageOption(
+        QStringLiteral("verify-start-page"),
+        QStringLiteral("Verify RAV-67 next-tab awake-MRU rule, QML StartPage overlay, draft row lifecycle, Settings options, and edge cases; screenshots to $RAVEL_START_PAGE_SHOT_DIR."));
     const QCommandLineOption verifyMotionOption(
         QStringLiteral("verify-motion"),
         QStringLiteral("Verify RAV-53 motion: tokens and Bounce sets, live switching, Reduced/Off/System, curve checks at every Bounce level, and the 2 ms GUI-thread budget (p95 <= 2 ms, max <= 4 ms) for every scenario, with the default session and a 200-tab Space."));
@@ -1505,6 +1509,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyImportOption);
     parser.addOption(verifyReaderOption);
     parser.addOption(verifySpaceOrganizerOption);
+    parser.addOption(verifyStartPageOption);
     parser.addOption(verifyCrashOption);
     parser.addOption(verifySelectOption);
     parser.addOption(verifyDownloadFloodOption);
@@ -1587,6 +1592,7 @@ int main(int argc, char* argv[])
     const bool verifyImport = parser.isSet(verifyImportOption);
     const bool verifyReader = parser.isSet(verifyReaderOption);
     const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
+    const bool verifyStartPage = parser.isSet(verifyStartPageOption);
     const bool verifyCrash = parser.isSet(verifyCrashOption);
     const bool verifySelect = parser.isSet(verifySelectOption);
     const bool verifyDownloadFlood = parser.isSet(verifyDownloadFloodOption);
@@ -1612,7 +1618,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker
         || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -1827,7 +1833,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1869,7 +1875,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -2025,7 +2031,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -5322,6 +5328,27 @@ int main(int argc, char* argv[])
                     }
                     return nullptr;
                 };
+                auto findVisibleQuickItem = [](QQuickItem* root, QString const& objName) -> QQuickItem* {
+                    if (!root || !root->isVisible())
+                        return nullptr;
+                    if (root->objectName() == objName)
+                        return root;
+                    QVector<QQuickItem*> stack;
+                    stack.append(root);
+                    while (!stack.isEmpty()) {
+                        QQuickItem* cur = stack.takeLast();
+                        if (!cur || !cur->isVisible())
+                            continue;
+                        if (cur->objectName() == objName)
+                            return cur;
+                        auto const children = cur->childItems();
+                        for (QQuickItem* ch : children) {
+                            if (ch && ch->isVisible())
+                                stack.append(ch);
+                        }
+                    }
+                    return nullptr;
+                };
 
                 auto findAllQuickItems = [](QQuickItem* root, QString const& prefix) -> QVector<QQuickItem*> {
                     QVector<QQuickItem*> out;
@@ -5441,6 +5468,14 @@ int main(int argc, char* argv[])
                             QStringLiteral("playful"), QStringLiteral("bounce = \"playful\""), QStringLiteral("\"none\""), QStringLiteral("none") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_essential_glow"), QStringLiteral("tabs"), QStringLiteral("essential_glow"),
                             QStringLiteral("workspace"), QStringLiteral("essential_glow = \"workspace\""), QStringLiteral("\"os-theme\""), QStringLiteral("os-theme") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_new_tab_page"), QStringLiteral("tabs"), QStringLiteral("new_tab_page"),
+                            QStringLiteral("website"), QStringLiteral("new_tab_page = \"website\""), QStringLiteral("\"start-page\""), QStringLiteral("start-page") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_start_page_layout"), QStringLiteral("tabs"), QStringLiteral("start_page_layout"),
+                            QStringLiteral("search-only"), QStringLiteral("start_page_layout = \"search-only\""), QStringLiteral("\"full\""), QStringLiteral("full") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_start_page_shortcut_labels"), QStringLiteral("tabs"), QStringLiteral("start_page_shortcut_labels"),
+                            true, QStringLiteral("start_page_shortcut_labels = true"), QStringLiteral("false"), false },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_start_page_shortcuts"), QStringLiteral("tabs"), QStringLiteral("start_page_shortcuts"),
+                            QStringLiteral("both"), QStringLiteral("start_page_shortcuts = \"both\""), QStringLiteral("\"essentials\""), QStringLiteral("essentials") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_close_button_behavior"), QStringLiteral("tabs"), QStringLiteral("close_button_behavior"),
                             QStringLiteral("close"), QStringLiteral("close_button_behavior = \"close\""), QStringLiteral("\"unload-then-close\""), QStringLiteral("unload-then-close") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_show_close_on_active"), QStringLiteral("tabs"), QStringLiteral("show_close_on_active"),
@@ -5662,6 +5697,107 @@ int main(int argc, char* argv[])
                             bounceFailure.isEmpty()
                                 ? QStringLiteral("None/Playful/Subtle write motion.bounce and switch springPop live; disabled under Reduced and a reducing desktop; invalid value keeps Subtle")
                                 : bounceFailure);
+                    }
+
+                    // ---- Step 2c (RAV-67): Start page group collapsible Website Address, live check, and (i) popover ----
+                    {
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
+                        QQuickItem* urlRow = nullptr;
+                        QQuickItem* urlCtrl = nullptr;
+                        QQuickItem* infoBtn = nullptr;
+                        pumpUntil([&]() {
+                            urlRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_tabs_new_tab_url"));
+                            urlCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_tabs_new_tab_url"));
+                            infoBtn = findVisibleQuickItem(settingsPage, QStringLiteral("settingsInfoButton_tabs_new_tab_page"));
+                            return urlRow && urlCtrl && infoBtn;
+                        }, 800);
+
+                        bool collapsedInitially = false;
+                        bool expandedOnWebsite = false;
+                        bool validSaved = false;
+                        bool invalidRejected = false;
+                        bool keptOnCollapse = false;
+                        bool infoOpenedAndClosed = false;
+                        bool shortcutsFoldedSearchOnly = false;
+
+                        auto* labelsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_tabs_start_page_shortcut_labels"));
+                        auto* shortcutsSettingRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_tabs_start_page_shortcuts"));
+
+                        if (urlRow && urlCtrl && infoBtn) {
+                            config->setNewTabPage(QStringLiteral("start-page"));
+                            config->setStartPageLayout(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            collapsedInitially = pumpUntil([&]() { return urlRow->height() <= 0.5 && !urlRow->isVisible(); }, 500);
+
+                            bool const expandedForFull = labelsRow && shortcutsSettingRow
+                                && pumpUntil([&]() {
+                                       return labelsRow->height() > 40.0 && labelsRow->isVisible()
+                                           && shortcutsSettingRow->height() > 40.0 && shortcutsSettingRow->isVisible();
+                                   },
+                                    500);
+                            config->setStartPageLayout(QStringLiteral("search-only"));
+                            config->flushPendingWrites();
+                            bool const foldedOnSearchOnly = labelsRow && shortcutsSettingRow
+                                && pumpUntil([&]() {
+                                       return labelsRow->height() <= 0.5 && !labelsRow->isVisible()
+                                           && shortcutsSettingRow->height() <= 0.5 && !shortcutsSettingRow->isVisible();
+                                   },
+                                    500);
+                            config->setStartPageLayout(QStringLiteral("full"));
+                            config->flushPendingWrites();
+                            shortcutsFoldedSearchOnly = expandedForFull && foldedOnSearchOnly
+                                && pumpUntil([&]() {
+                                       return labelsRow->height() > 40.0 && labelsRow->isVisible()
+                                           && shortcutsSettingRow->height() > 40.0 && shortcutsSettingRow->isVisible();
+                                   },
+                                    500);
+
+                            config->setNewTabPage(QStringLiteral("website"));
+                            config->flushPendingWrites();
+                            expandedOnWebsite = pumpUntil([&]() { return urlRow->height() > 40.0 && urlRow->isVisible(); }, 500);
+
+                            auto* tabsCategory = findQuickItem(settingsPage, QStringLiteral("settingsCategory_tabs"));
+                            if (tabsCategory) {
+                                urlCtrl->setProperty("text", QStringLiteral("kagi.com"));
+                                QMetaObject::invokeMethod(tabsCategory, "applyNewTabUrlText", Q_ARG(QVariant, QStringLiteral("kagi.com")));
+                                config->flushPendingWrites();
+                                auto* validIcon = findQuickItem(settingsPage, QStringLiteral("settingsNewTabUrlValidIcon"));
+                                validSaved = (config->newTabUrl() == QStringLiteral("https://kagi.com"))
+                                    && urlRow->property("caption").toString().isEmpty()
+                                    && (validIcon && validIcon->isVisible());
+
+                                urlCtrl->setProperty("text", QStringLiteral("javascript:alert(1)"));
+                                QMetaObject::invokeMethod(tabsCategory, "applyNewTabUrlText", Q_ARG(QVariant, QStringLiteral("javascript:alert(1)")));
+                                pumpMs(30);
+                                invalidRejected = !urlRow->property("caption").toString().isEmpty()
+                                    && urlRow->property("captionDanger").toBool()
+                                    && (!validIcon || !validIcon->isVisible())
+                                    && (config->newTabUrl() == QStringLiteral("https://kagi.com"));
+                            }
+
+                            config->setNewTabPage(QStringLiteral("start-page"));
+                            config->flushPendingWrites();
+                            keptOnCollapse = pumpUntil([&]() { return urlRow->height() <= 0.5 && !urlRow->isVisible(); }, 500)
+                                && (config->newTabUrl() == QStringLiteral("https://kagi.com"));
+
+                            bool const tabFocusOk = infoBtn->activeFocusOnTab();
+                            QMetaObject::invokeMethod(infoBtn, "openPinned");
+                            bool const opened = pumpUntil([&]() { return infoBtn->property("tipOpen").toBool(); }, 400);
+                            QMetaObject::invokeMethod(infoBtn, "closeTip");
+                            bool const closed = pumpUntil([&]() { return !infoBtn->property("tipOpen").toBool(); }, 400);
+                            infoOpenedAndClosed = tabFocusOk && opened && closed;
+                        }
+                        config->setNewTabPage(QStringLiteral("start-page"));
+                        config->setNewTabUrl(QString());
+                        config->setStartPageLayout(QStringLiteral("full"));
+                        config->flushPendingWrites();
+
+                        bool const step2cOk = collapsedInitially && expandedOnWebsite && validSaved
+                            && invalidRejected && keptOnCollapse && infoOpenedAndClosed && shortcutsFoldedSearchOnly;
+                        reportStep(QStringLiteral("2c.start-page-group"), step2cOk,
+                            QStringLiteral("collapsed=%1 expanded=%2 valid=%3 invalid=%4 kept=%5 info=%6 foldShortcuts=%7")
+                                .arg(collapsedInitially).arg(expandedOnWebsite).arg(validSaved)
+                                .arg(invalidRejected).arg(keptOnCollapse).arg(infoOpenedAndClosed).arg(shortcutsFoldedSearchOnly));
                     }
                 }
 
@@ -6347,6 +6483,12 @@ int main(int argc, char* argv[])
                         tabMgr->toggleSettings(QString());
                         pumpMs(60);
                     }
+                    int step15WebTab = -1;
+                    if (!tabMgr->activeWebView()) {
+                        step15WebTab = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                        pumpUntil([&]() { return tabMgr->activeWebView() != nullptr; }, 1500);
+                        pumpMs(40);
+                    }
                     auto* webView = tabMgr->activeWebView();
                     bool webViewIgnoredDirect = false;
                     bool webViewFocusOpened = false;
@@ -6393,6 +6535,8 @@ int main(int argc, char* argv[])
                         sendCtrlComma();
                         sidebarFocusOpened = tabMgr->activeInternalPage() == QStringLiteral("settings");
                     }
+                    if (step15WebTab >= 0)
+                        tabMgr->closeTab(step15WebTab);
 
                     bool const step15Ok = webViewIgnoredDirect && webViewFocusOpened
                         && settingsFocusClosed && urlBarFocusOpened && sidebarFocusOpened && qmlWarnings.isEmpty();
@@ -9099,6 +9243,8 @@ int main(int argc, char* argv[])
             });
         } else if (verifySleepUi) {
             QTimer::singleShot(0, &app, [&]() { Ravel::runSleepUiVerify(engine); });
+        } else if (verifyStartPage) {
+            QTimer::singleShot(0, &app, [&]() { Ravel::runStartPageVerify(engine); });
         } else if (verifyMediaSpaces) {
             QTimer::singleShot(0, &app, [&]() { Ravel::runMediaSpacesVerify(engine); });
         } else if (!verifyResumeRestartPhase.isEmpty()) {
@@ -19421,7 +19567,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

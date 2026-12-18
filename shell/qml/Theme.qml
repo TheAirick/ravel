@@ -63,6 +63,7 @@ QtObject {
     readonly property color accentText: RavelConfig.accentText
     readonly property color danger: RavelConfig.danger
     readonly property color dangerHover: withA(danger, 0.85)
+    readonly property color success: dark ? "#9ECE6A" : "#38701C"
     property color workspaceAccent: accent
     Behavior on workspaceAccent {
         ColorAnimation {
