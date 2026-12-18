@@ -481,8 +481,8 @@ Column {
         SettingsRow {
             objectName: "settingsRow_lifecycle_memory_budget"
             title: qsTr("Memory limit")
-            subtitle: qsTr("Unloads older sleeping tabs early when Ravel grows past this target.")
-            infoTip: qsTr("Default is 15% of your RAM (2–4 GB). Unloads the largest sleeping tabs first; never touches active, Split View, playing media, Doze, or Essentials tabs.")
+            subtitle: qsTr("Unloads sleeping tabs early when Ravel uses more than this.")
+            infoTip: qsTr("Default is 15% of your RAM (2–4 GB). Unloads the largest sleeping tabs first; never touches active, Split View, sound-protected, Doze, or Essentials tabs.")
             stacked: performanceRoot.stacked
             rowEnabled: performanceRoot.controlsEnabled && RavelConfig.lifecycleEnabled
 

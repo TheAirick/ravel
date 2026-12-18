@@ -1309,6 +1309,13 @@ error, the tester, and the "never applies" hint).
     also needs its folder (and the real file's folder) not writable by others unless sticky.
   - Known gap, left for RAV-56: `rules = { enabled = false }` and `rules.enabled = false` are read
     by the CLI (real TOML) but not by the browser's config reader.
+- **RAV-70 updates (2026-12-17, memory budget & swap guard):**
+  - Default Today tab unload time shortened from `30m` to `15m` (`[lifecycle.today] unload_after`; existing user configs keep their value).
+  - Soft memory limit (`[lifecycle] memory_budget = "auto"`, default 15% of RAM clamped to 2–4 GB, configurable in Settings → Performance with an info tooltip) plus swap guard (`SwapFree < 20%` of `SwapTotal` while Ravel holds `> 1 GB` of swap). Footprint is read from Ravel's own cgroups (`memory.current - active_file - inactive_file` + `memory.swap.current`) so disk cache from downloads never triggers false unloads; a no-progress backoff pauses budget-only unloads if unloads stop lowering the footprint.
+  - Pressure unloading now uses a 2.5 min hidden floor and a 2.5 s precise burst timer, unloading largest eligible tabs first, prioritizing ordinary Today/Global tabs ahead of Pinned/Folder/Rule Unload-level tabs under soft budget/swap pressure. When systemd cgroup freezing is unavailable, hidden Unload-level tabs older than 2.5 min are eligible even while awake so non-systemd setups still honor the memory budget.
+  - Already-frozen tabs that still report `Loading` (e.g. stuck ad trackers) may be stopped and unloaded under budget/swap/pressure; awake loading tabs keep their 10 min exemption.
+  - Stale form-result tabs (`PostResult`) may unload on inactivity as well as memory pressure and reopen by plain GET (never re-submitting the form); typed-but-unsent form text (`UserEdits`) stays protected.
+  - Faster squeeze queue: compress delay shortened `60s -> 20s`, next frozen tab chains immediately on reclaim finish, `kReadyScopes` raised `4 -> 16`, and launcher scope wait raised `250ms -> 500ms`.
 
 ---
 

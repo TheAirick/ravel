@@ -4070,9 +4070,10 @@ void testRav70MemoryBudgetAndSwapGuard()
         expect(!fx.tabs.isTabUnloaded(active), QStringLiteral("active tab untouched"));
     }
 
-    // 5. Full exemption matrix, swap guard, Loading < 10m vs >= 10m, largest-first, and 2.5 s cooldown.
+    // 5. Full exemption matrix, swap guard, frozen vs awake Loading, largest-first, and 2.5 s cooldown.
     {
         QHash<int, quint32> blockers;
+        QSet<int> stoppedTabs;
         QHash<int, quint64> sizes;
         Ravel::PressureSample sample {
             .someAvg10 = 0.0, .fullAvg10 = 0.0,
@@ -4096,7 +4097,8 @@ void testRav70MemoryBudgetAndSwapGuard()
         int const splitPartner = tabs.createTab(QStringLiteral("https://split.example"), false);
         int const audioTab = tabs.createTab(QStringLiteral("https://music.example"), false);
         int const formEdit = tabs.createTab(QStringLiteral("https://form.example"), false);
-        int const loadingRecent = tabs.createTab(QStringLiteral("https://loading-recent.example"), false);
+        int const loadingFrozen = tabs.createTab(QStringLiteral("https://loading-frozen.example"), false);
+        int const loadingAwake = tabs.createTab(QStringLiteral("https://loading-awake.example"), false);
         int const loadingStuck = tabs.createTab(QStringLiteral("https://loading-stuck.example"), false);
         int const alwaysAwake = tabs.createTab(QStringLiteral("https://awake-level.example"), false);
         int const notifDoze = tabs.createTab(QStringLiteral("https://gmail.example"), false);
@@ -4114,7 +4116,8 @@ void testRav70MemoryBudgetAndSwapGuard()
 
         blockers = {
             { formEdit, DiscardBlocker::UserEdits },
-            { loadingRecent, DiscardBlocker::Loading },
+            { loadingFrozen, DiscardBlocker::Loading },
+            { loadingAwake, DiscardBlocker::Loading },
             { loadingStuck, DiscardBlocker::Loading },
             { notifDoze, DiscardBlocker::MayShowNotifications },
         };
@@ -4125,31 +4128,35 @@ void testRav70MemoryBudgetAndSwapGuard()
                 return blockers.value(tabId, DiscardBlocker::None);
             },
             [](int) { return true; });
-        fx.mgr.setStopLoadingForTesting([&](int tabId) { blockers.remove(tabId); });
+        fx.mgr.setStopLoadingForTesting([&](int tabId) {
+            stoppedTabs.insert(tabId);
+            blockers.remove(tabId);
+        });
 
         sizes = {
             { active, 5000 * kMiB },
             { splitPartner, 5000 * kMiB },
             { audioTab, 5000 * kMiB },
             { formEdit, 4000 * kMiB },
-            { loadingRecent, 3500 * kMiB },
+            { loadingAwake, 3600 * kMiB },
             { alwaysAwake, 4500 * kMiB },
             { notifDoze, 4500 * kMiB },
             { essential, 4500 * kMiB },
             { recentHidden, 3800 * kMiB },
             { awakeUnfrozen, 3700 * kMiB },
             { candLarge, 1800 * kMiB },
+            { loadingFrozen, 900 * kMiB },
             { candSmall, 400 * kMiB },
             { loadingStuck, 300 * kMiB },
         };
         fx.mgr.setTabMemoryProviderForTesting([&](int tabId) -> quint64 { return sizes.value(tabId, 0); });
 
         pid_t pid = 98001;
-        for (int tid : { active, splitPartner, audioTab, formEdit, loadingRecent, loadingStuck, alwaysAwake, notifDoze, essential, recentHidden, awakeUnfrozen, candSmall, candLarge })
+        for (int tid : { active, splitPartner, audioTab, formEdit, loadingFrozen, loadingAwake, loadingStuck, alwaysAwake, notifDoze, essential, recentHidden, awakeUnfrozen, candSmall, candLarge })
             fx.mgr.freezer().associateTabWithPid(tid, pid++);
 
         // Age tabs: most hidden 5 min (frozen), loadingStuck hidden 12 min, recentHidden hidden 90 s.
-        for (int tid : { splitPartner, audioTab, formEdit, loadingRecent, alwaysAwake, notifDoze, essential, candSmall, candLarge })
+        for (int tid : { splitPartner, audioTab, formEdit, loadingFrozen, loadingAwake, alwaysAwake, notifDoze, essential, candSmall, candLarge })
             tabs.setTabLastActivatedMsForTesting(tid, fx.now - 5 * kMin);
         tabs.setTabLastActivatedMsForTesting(loadingStuck, fx.now - 12 * kMin);
         tabs.setTabLastActivatedMsForTesting(recentHidden, fx.now - 90'000);
@@ -4157,11 +4164,14 @@ void testRav70MemoryBudgetAndSwapGuard()
         tabs.setTabLastActivatedMsForTesting(awakeUnfrozen, fx.now - 5 * kMin);
 
         fx.sweep();
-        // Thaw awakeUnfrozen without changing its hidden timestamp so it simulates an unfrozen tab hidden 5m.
+        // Thaw awakeUnfrozen and loadingAwake without changing their hidden timestamp so they simulate
+        // unfrozen tabs hidden 5m (testing frozenOnly and the awake-Loading 10m exemption).
         fx.mgr.thawTabNow(awakeUnfrozen);
+        fx.mgr.thawTabNow(loadingAwake);
         expect(tabs.tabLifecycleState(candLarge) == QStringLiteral("frozen")
                 && tabs.tabLifecycleState(candSmall) == QStringLiteral("frozen")
-                && tabs.tabLifecycleState(loadingRecent) == QStringLiteral("frozen")
+                && tabs.tabLifecycleState(loadingFrozen) == QStringLiteral("frozen")
+                && tabs.tabLifecycleState(loadingAwake) == QStringLiteral("awake")
                 && tabs.tabLifecycleState(loadingStuck) == QStringLiteral("frozen")
                 && tabs.tabLifecycleState(essential) == QStringLiteral("frozen")
                 && tabs.tabLifecycleState(notifDoze) == QStringLiteral("dozing")
@@ -4179,15 +4189,18 @@ void testRav70MemoryBudgetAndSwapGuard()
         expect(fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("swap guard triggers when SwapFree < 20% and Ravel swap > 1 GB"));
         expect(tabs.isTabUnloaded(candLarge), QStringLiteral("largest eligible frozen tab (candLarge) unloaded first"));
 
-        // Burst cooldown: 1 s later must NOT unload another tab; 2.5 s later unloads candSmall!
+        // Burst cooldown: 1 s later must NOT unload another tab; 2.5 s later unloads loadingFrozen (900 MiB) via stopLoading!
         fx.now += 1000;
-        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !tabs.isTabUnloaded(candSmall),
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !tabs.isTabUnloaded(loadingFrozen),
             QStringLiteral("2.5s burst cooldown suppresses unload at +1s"));
         fx.now += 1500;
-        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && tabs.isTabUnloaded(candSmall),
-            QStringLiteral("next largest frozen tab (candSmall) unloads once 2.5s cooldown passes"));
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && tabs.isTabUnloaded(loadingFrozen) && stoppedTabs.contains(loadingFrozen),
+            QStringLiteral("frozen Loading tab hidden 5m unloads via stopLoading once 2.5s cooldown passes"));
 
-        // Next at +2.5s: loadingStuck (hidden 12m >= 10m) unloads; loadingRecent (hidden 5m < 10m) is PROTECTED!
+        // Next at +2.5s: candSmall (400 MiB) unloads; then +2.5s: loadingStuck (300 MiB) unloads.
+        fx.now += 2500;
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && tabs.isTabUnloaded(candSmall),
+            QStringLiteral("next largest frozen tab (candSmall) unloads"));
         fx.now += 2500;
         expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && tabs.isTabUnloaded(loadingStuck),
             QStringLiteral("stuck Loading tab hidden >= 10m unloads"));
@@ -4195,13 +4208,13 @@ void testRav70MemoryBudgetAndSwapGuard()
         // Now NO eligible Unload-level frozen tabs remain: every protected tab must stay loaded!
         fx.now += 2500;
         expect(!fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("no further unload when only protected tabs remain"));
-        for (int protectedTab : { active, splitPartner, audioTab, formEdit, loadingRecent, alwaysAwake, notifDoze, essential, recentHidden, awakeUnfrozen }) {
+        for (int protectedTab : { active, splitPartner, audioTab, formEdit, loadingAwake, alwaysAwake, notifDoze, essential, recentHidden, awakeUnfrozen }) {
             expect(!tabs.isTabUnloaded(protectedTab),
                 QStringLiteral("protected tab %1 stays loaded under budget/swap guard").arg(protectedTab));
         }
 
         // Case C: RAM critically low (< 5%): Freeze-level Essential may unload as last resort;
-        // Always awake, Doze, active, Split View, playing media, and UserEdits STILL stay loaded!
+        // Always awake, Doze, active, Split View, playing media, awake Loading (< 10m), and UserEdits STILL stay loaded!
         sample.memAvailableBytes = 1 * kGiB; // 3.3% < 5%
         fx.now += 2500;
         // First awakeUnfrozen (Unload-level, 5m hidden) goes because low RAM isn't frozen-only;
@@ -4213,10 +4226,429 @@ void testRav70MemoryBudgetAndSwapGuard()
             QStringLiteral("critical RAM (< 5%) unloads Freeze-level Essential as last resort"));
         fx.now += 2500;
         expect(!fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("nothing left to unload after Essential"));
-        for (int untouchable : { active, splitPartner, audioTab, formEdit, loadingRecent, alwaysAwake, notifDoze, recentHidden }) {
+        for (int untouchable : { active, splitPartner, audioTab, formEdit, loadingAwake, alwaysAwake, notifDoze, recentHidden }) {
             expect(!tabs.isTabUnloaded(untouchable),
                 QStringLiteral("untouchable tab %1 stays loaded even at critical RAM").arg(untouchable));
         }
+        expect(!stoppedTabs.contains(loadingAwake), QStringLiteral("awake Loading tab (< 10m) was never stopped"));
+    }
+}
+
+void testRav70RealTimerBurstUnloadsWithoutSweep()
+{
+    constexpr quint64 kMiB = 1024ULL * 1024ULL;
+    constexpr quint64 kGiB = 1024ULL * kMiB;
+
+    // Declare state before LifecycleFixture so captured lambdas outlive ~TabLifecycleManager().
+    QVector<int> targets;
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "psi_discard = true\n"
+        "memory_budget = \"2gb\"\n"));
+
+    // Use real wall clock (no fake clock) so Qt::PreciseTimer + cooldown re-arm are exercised for real.
+    fx.mgr.setClockForTesting(nullptr);
+    qint64 const realNow = QDateTime::currentMSecsSinceEpoch();
+
+    Ravel::SleepDefaults defaults;
+    defaults.today.unloadAfterMs = 2 * kHour;
+    fx.mgr.setSleepDefaultsForTesting(defaults);
+
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const t1 = fx.tabs.createTab(QStringLiteral("https://burst1.example"), false);
+    int const t2 = fx.tabs.createTab(QStringLiteral("https://burst2.example"), false);
+    int const t3 = fx.tabs.createTab(QStringLiteral("https://burst3.example"), false);
+    targets = { t1, t2, t3 };
+    fx.tabs.activateTab(active);
+
+    fx.mgr.setDiscardSignalsForTesting([](int, DiscardReason) { return quint32(DiscardBlocker::None); }, [](int) { return true; });
+    pid_t pid = 98201;
+    for (int tid : { active, t1, t2, t3 })
+        fx.mgr.freezer().associateTabWithPid(tid, pid++);
+    for (int tid : targets)
+        fx.tabs.setTabLastActivatedMsForTesting(tid, realNow - 5 * kMin);
+
+    // Freeze the three tabs via one initial sweep, then NEVER call sweep again.
+    fx.mgr.runLifecycleSweepNow(realNow);
+    expect(fx.tabs.tabLifecycleState(t1) == QStringLiteral("frozen")
+            && fx.tabs.tabLifecycleState(t2) == QStringLiteral("frozen")
+            && fx.tabs.tabLifecycleState(t3) == QStringLiteral("frozen"),
+        QStringLiteral("real-timer burst: all three tabs start frozen"));
+
+    fx.mgr.psiMonitor().setSampleProviderForTesting([]() {
+        return Ravel::PressureSample {
+            .someAvg10 = 0.0, .fullAvg10 = 0.0,
+            .memAvailableBytes = 20 * kGiB, .memTotalBytes = 30 * kGiB,
+            .swapFreeBytes = 8 * kGiB, .swapTotalBytes = 8 * kGiB,
+        };
+    });
+    // Stay over 2 GB budget while any of the 3 targets is still loaded; drop by 1 GiB per unload
+    // so no-progress backoff never interferes.
+    fx.mgr.setBrowserFootprintProviderForTesting([&]() {
+        int remaining = 0;
+        for (int tid : targets) {
+            if (!fx.tabs.isTabUnloaded(tid))
+                ++remaining;
+        }
+        quint64 const tabBytes = static_cast<quint64>(remaining) * 1000 * kMiB;
+        return Ravel::CgroupFreezer::CgroupMemoryFootprint {
+            .residentBytes = 1500 * kMiB + tabBytes,
+            .swapBytes = 0,
+            .shellResidentBytes = 1500 * kMiB,
+            .shellSwapBytes = 0,
+            .valid = true,
+        };
+    });
+    fx.mgr.setTabMemoryProviderForTesting([](int) { return 1000 * kMiB; });
+
+    // Trigger ONCE, then pump the Qt event loop for up to 7.5 s without calling sweep.
+    expect(fx.mgr.runMemoryPressureCheckNow(), QStringLiteral("real-timer burst: first unload fires immediately"));
+    QElapsedTimer wall;
+    wall.start();
+    while (wall.elapsed() < 7500) {
+        if (fx.tabs.isTabUnloaded(t1) && fx.tabs.isTabUnloaded(t2) && fx.tabs.isTabUnloaded(t3))
+            break;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        QThread::msleep(20);
+    }
+    expect(fx.tabs.isTabUnloaded(t1) && fx.tabs.isTabUnloaded(t2) && fx.tabs.isTabUnloaded(t3),
+        QStringLiteral("real-timer burst: all 3 frozen tabs unloaded via PreciseTimer within 7.5s without calling sweep (elapsed=%1ms)")
+            .arg(wall.elapsed()));
+    expect(!fx.tabs.isTabUnloaded(active), QStringLiteral("real-timer burst: active tab untouched"));
+}
+
+void testRav70PageCacheExcludedAndNoProgressBackoff()
+{
+    constexpr quint64 kMiB = 1024ULL * 1024ULL;
+    constexpr quint64 kGiB = 1024ULL * kMiB;
+
+    // A. Disk page cache (active_file + inactive_file) in shell cgroup is subtracted from memory.current.
+    {
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "enabled = true\n"
+            "freeze_after = \"2m\"\n"
+            "psi_discard = true\n"
+            "memory_budget = \"2gb\"\n"),
+            /*fakeCgroupTree=*/true);
+        Ravel::SleepDefaults defaults;
+        defaults.today.unloadAfterMs = 2 * kHour;
+        fx.mgr.setSleepDefaultsForTesting(defaults);
+
+        int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+        int const t1 = fx.tabs.createTab(QStringLiteral("https://cache1.example"), false);
+        int const t2 = fx.tabs.createTab(QStringLiteral("https://cache2.example"), false);
+        fx.tabs.activateTab(active);
+        fx.mgr.setDiscardSignalsForTesting([](int, DiscardReason) { return quint32(DiscardBlocker::None); }, [](int) { return true; });
+
+        fx.mgr.freezer().adoptProcess(98301);
+        fx.mgr.freezer().adoptProcess(98302);
+        fx.mgr.freezer().adoptProcess(98303);
+        fx.mgr.freezer().setTabPids(active, { 98301 }, 98301);
+        fx.mgr.freezer().setTabPids(t1, { 98302 }, 98302);
+        fx.mgr.freezer().setTabPids(t2, { 98303 }, 98303);
+        fx.tabs.setTabLastActivatedMsForTesting(t1, fx.now - 5 * kMin);
+        fx.tabs.setTabLastActivatedMsForTesting(t2, fx.now - 5 * kMin);
+        fx.sweep();
+        expect(fx.tabs.tabLifecycleState(t1) == QStringLiteral("frozen")
+                && fx.tabs.tabLifecycleState(t2) == QStringLiteral("frozen"),
+            QStringLiteral("page-cache test: tabs frozen"));
+
+        // Shell cgroup has 5 GiB memory.current, of which 4 GiB inactive_file + 256 MiB active_file is
+        // reclaimable disk cache (e.g. a 4 GB ISO download). Real anon+shmem = 768 MiB.
+        QString const shellDir = fx.mgr.freezer().cgroupRoot()
+            + QStringLiteral("/app.slice/ravel-shell-%1.scope").arg(static_cast<qint64>(fx.mgr.freezer().shellPid()));
+        QDir().mkpath(shellDir);
+        writeFileBytes(shellDir + QStringLiteral("/memory.current"), QByteArray::number(5 * kGiB) + "\n");
+        writeFileBytes(shellDir + QStringLiteral("/memory.swap.current"), "0\n");
+        writeFileBytes(shellDir + QStringLiteral("/memory.stat"),
+            "anon " + QByteArray::number(768 * kMiB) + "\n"
+            "active_file " + QByteArray::number(256 * kMiB) + "\n"
+            "inactive_file " + QByteArray::number(4 * kGiB) + "\n");
+
+        QString const dirActive = fakeScopeDir(fx.fakeRoot, fx.mgr.freezer(), 98301);
+        QString const dir1 = fakeScopeDir(fx.fakeRoot, fx.mgr.freezer(), 98302);
+        QString const dir2 = fakeScopeDir(fx.fakeRoot, fx.mgr.freezer(), 98303);
+        writeFileBytes(dirActive + QStringLiteral("/memory.current"), QByteArray::number(200 * kMiB) + "\n");
+        writeFileBytes(dir1 + QStringLiteral("/memory.current"), QByteArray::number(300 * kMiB) + "\n");
+        writeFileBytes(dir1 + QStringLiteral("/memory.stat"), "inactive_file " + QByteArray::number(100 * kMiB) + "\n");
+        writeFileBytes(dir2 + QStringLiteral("/memory.current"), QByteArray::number(200 * kMiB) + "\n");
+
+        auto const fp = fx.mgr.readBrowserMemoryFootprint();
+        // Shell: 5 GiB - 4.25 GiB = 768 MiB. Tabs: 200 + (300 - 100) + 200 = 600 MiB. Total = 1368 MiB < 2048 MiB.
+        expect(fp.valid && fp.shellResidentBytes == 768 * kMiB && fp.residentBytes == (768 + 600) * kMiB,
+            QStringLiteral("page-cache subtracted from shell and tab scopes (shell=%1M total=%2M)")
+                .arg(fp.shellResidentBytes / kMiB).arg(fp.residentBytes / kMiB));
+        expect(fx.mgr.tabMemoryBytes(t1) == 200 * kMiB,
+            QStringLiteral("tabMemoryBytes also subtracts inactive_file (got %1M)").arg(fx.mgr.tabMemoryBytes(t1) / kMiB));
+
+        fx.mgr.psiMonitor().setSampleProviderForTesting([]() {
+            return Ravel::PressureSample {
+                .someAvg10 = 0.0, .fullAvg10 = 0.0,
+                .memAvailableBytes = 20 * kGiB, .memTotalBytes = 30 * kGiB,
+                .swapFreeBytes = 8 * kGiB, .swapTotalBytes = 8 * kGiB,
+            };
+        });
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !fx.tabs.isTabUnloaded(t1) && !fx.tabs.isTabUnloaded(t2),
+            QStringLiteral("4 GB download page cache does NOT trigger false budget unloads"));
+    }
+
+    // B. Shell-only over budget (tabs hold < 25% of budget) and no-progress backoff.
+    {
+        Ravel::CgroupFreezer::CgroupMemoryFootprint fp;
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "enabled = true\n"
+            "freeze_after = \"2m\"\n"
+            "psi_discard = true\n"
+            "memory_budget = \"2gb\"\n"));
+        Ravel::SleepDefaults defaults;
+        defaults.today.unloadAfterMs = 2 * kHour;
+        fx.mgr.setSleepDefaultsForTesting(defaults);
+
+        int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+        int const t1 = fx.tabs.createTab(QStringLiteral("https://np1.example"), false);
+        int const t2 = fx.tabs.createTab(QStringLiteral("https://np2.example"), false);
+        int const t3 = fx.tabs.createTab(QStringLiteral("https://np3.example"), false);
+        int const t4 = fx.tabs.createTab(QStringLiteral("https://np4.example"), false);
+        fx.tabs.activateTab(active);
+        fx.mgr.setDiscardSignalsForTesting([](int, DiscardReason) { return quint32(DiscardBlocker::None); }, [](int) { return true; });
+        pid_t pid = 98350;
+        for (int tid : { active, t1, t2, t3, t4 })
+            fx.mgr.freezer().associateTabWithPid(tid, pid++);
+        for (int tid : { t1, t2, t3, t4 })
+            fx.tabs.setTabLastActivatedMsForTesting(tid, fx.now - 5 * kMin);
+        fx.sweep();
+
+        fx.mgr.psiMonitor().setSampleProviderForTesting([]() {
+            return Ravel::PressureSample {
+                .someAvg10 = 0.0, .fullAvg10 = 0.0,
+                .memAvailableBytes = 20 * kGiB, .memTotalBytes = 30 * kGiB,
+                .swapFreeBytes = 8 * kGiB, .swapTotalBytes = 8 * kGiB,
+            };
+        });
+        fx.mgr.setBrowserFootprintProviderForTesting([&]() { return fp; });
+        fx.mgr.setTabMemoryProviderForTesting([](int) { return 400 * kMiB; });
+
+        // Shell alone holds 2.5 GiB while tabs hold only 200 MiB (< 512 MiB) -> skip budget-only unloads.
+        fp = { .residentBytes = 2700 * kMiB, .swapBytes = 0, .shellResidentBytes = 2500 * kMiB, .shellSwapBytes = 0, .valid = true };
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !fx.tabs.isTabUnloaded(t1),
+            QStringLiteral("shell-only over budget skips unloading tiny sleeping tabs"));
+
+        // Now tabs appear large (3 GiB total, shell 500 MiB), but footprint NEVER decreases after unloads ->
+        // unloads 2 tabs, then backs off for 5 minutes leaving the rest untouched.
+        fp = { .residentBytes = 3500 * kMiB, .swapBytes = 0, .shellResidentBytes = 500 * kMiB, .shellSwapBytes = 0, .valid = true };
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("no-progress: 1st unload runs"));
+        fx.now += 2500;
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("no-progress: 2nd unload runs"));
+        fx.now += 2500;
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now),
+            QStringLiteral("no-progress: 3rd check backs off after 2 unloads without lowering footprint"));
+        int unloadedCount = 0;
+        for (int tid : { t1, t2, t3, t4 })
+            unloadedCount += fx.tabs.isTabUnloaded(tid) ? 1 : 0;
+        expect(unloadedCount == 2, QStringLiteral("no-progress backoff spared remaining 2 tabs (unloaded=%1)").arg(unloadedCount));
+
+        // Still backed off 1 minute later; once footprint drops below budget and rises again, backoff resets.
+        fx.now += 60 * 1000;
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("no-progress backoff holds during 5m window"));
+        fp.residentBytes = 1500 * kMiB;
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("under budget clears backoff"));
+        fp.residentBytes = 3500 * kMiB;
+        fx.now += 2500;
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("budget unloads resume after backoff cleared"));
+    }
+}
+
+void testRav70FrozenLoadingTieringAndEdgeCases()
+{
+    constexpr quint64 kMiB = 1024ULL * 1024ULL;
+    constexpr quint64 kGiB = 1024ULL * kMiB;
+
+    // A. Frozen+Loading stubborn stop-load backoff (60s) vs awake+Loading (< 10m).
+    {
+        QHash<int, quint32> blockers;
+        int stopCalls = 0;
+        Ravel::PressureSample sample {
+            .someAvg10 = 0.0, .fullAvg10 = 0.0,
+            .memAvailableBytes = 20 * kGiB, .memTotalBytes = 30 * kGiB,
+            .swapFreeBytes = 8 * kGiB, .swapTotalBytes = 8 * kGiB,
+        };
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "enabled = true\n"
+            "freeze_after = \"2m\"\n"
+            "psi_discard = true\n"
+            "memory_budget = \"2gb\"\n"));
+        Ravel::SleepDefaults defaults;
+        defaults.today.unloadAfterMs = 2 * kHour;
+        fx.mgr.setSleepDefaultsForTesting(defaults);
+
+        int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+        int const frozenStubborn = fx.tabs.createTab(QStringLiteral("https://apnews-stuck.example"), false);
+        int const awakeLoading = fx.tabs.createTab(QStringLiteral("https://fresh-load.example"), false);
+        fx.tabs.activateTab(active);
+        blockers = {
+            { frozenStubborn, DiscardBlocker::Loading },
+            { awakeLoading, DiscardBlocker::Loading },
+        };
+        fx.mgr.setDiscardSignalsForTesting(
+            [&](int tabId, DiscardReason) { return blockers.value(tabId, DiscardBlocker::None); },
+            [](int) { return true; });
+        // Simulate async IPC where stopLoading does NOT immediately clear Loading.
+        fx.mgr.setStopLoadingForTesting([&](int) { ++stopCalls; });
+
+        fx.mgr.freezer().associateTabWithPid(active, 98401);
+        fx.mgr.freezer().associateTabWithPid(frozenStubborn, 98402);
+        fx.mgr.freezer().associateTabWithPid(awakeLoading, 98403);
+        fx.tabs.setTabLastActivatedMsForTesting(frozenStubborn, fx.now - 3 * kMin);
+        fx.tabs.setTabLastActivatedMsForTesting(awakeLoading, fx.now - 3 * kMin);
+        fx.sweep();
+        fx.mgr.thawTabNow(awakeLoading);
+
+        fx.mgr.psiMonitor().setSampleProviderForTesting([&]() { return sample; });
+        fx.mgr.setBrowserFootprintProviderForTesting([]() {
+            return Ravel::CgroupFreezer::CgroupMemoryFootprint { .residentBytes = 3 * kGiB, .swapBytes = 0, .valid = true };
+        });
+        fx.mgr.setTabMemoryProviderForTesting([](int) { return 1500 * kMiB; });
+
+        // First check: picks frozenStubborn, calls stopLoading, refreezes with 60s retry backoff.
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && stopCalls == 1 && !fx.tabs.isTabUnloaded(frozenStubborn)
+                && fx.tabs.tabLifecycleState(frozenStubborn) == QStringLiteral("frozen"),
+            QStringLiteral("frozen stubborn Loading tab gets stopLoading and refreezes on first attempt"));
+        // 30s later: still in 60s retry backoff -> skipped.
+        fx.now += 30 * 1000;
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !fx.tabs.isTabUnloaded(frozenStubborn),
+            QStringLiteral("frozen stubborn Loading tab respects 60s retry backoff"));
+        // 35s later (65s total): retry fires and unloads even though Loading stayed set!
+        fx.now += 35 * 1000;
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && fx.tabs.isTabUnloaded(frozenStubborn),
+            QStringLiteral("frozen stubborn Loading tab unloads after 60s retry backoff"));
+        // Even under low RAM (< 10%), awakeLoading (hidden ~4m < 10m) stays loaded.
+        sample.memAvailableBytes = 2 * kGiB; // 6.7% < 10%
+        fx.now += 2500;
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !fx.tabs.isTabUnloaded(awakeLoading),
+            QStringLiteral("awake Loading tab hidden < 10m stays protected even under low RAM"));
+    }
+
+    // B. Tiering under soft budget (Today before Pinned/Folder/Tab-rule) vs low RAM (single pool by size).
+    {
+        QHash<int, quint64> sizes;
+        Ravel::PressureSample sample {
+            .someAvg10 = 0.0, .fullAvg10 = 0.0,
+            .memAvailableBytes = 20 * kGiB, .memTotalBytes = 30 * kGiB,
+            .swapFreeBytes = 8 * kGiB, .swapTotalBytes = 8 * kGiB,
+        };
+        quint64 fpBytes = 5 * kGiB;
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "enabled = true\n"
+            "freeze_after = \"2m\"\n"
+            "psi_discard = true\n"
+            "memory_budget = \"2gb\"\n"));
+        Ravel::SleepDefaults defaults;
+        defaults.today.unloadAfterMs = 2 * kHour;
+        fx.mgr.setSleepDefaultsForTesting(defaults);
+
+        int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+        int const todaySmall = fx.tabs.createTab(QStringLiteral("https://today-small.example"), false);
+        int const todayTiny = fx.tabs.createTab(QStringLiteral("https://today-tiny.example"), false);
+        int const pinnedBig = fx.tabs.createTab(QStringLiteral("https://pinned-big.example"), false);
+        fx.tabs.setTabPinned(pinnedBig, true);
+        QString const folder = fx.tabs.createGroup(QStringLiteral("Work"), false);
+        int const folderBig = fx.tabs.createTabInGroup(folder, QStringLiteral("https://folder-big.example"), false);
+        int const tabOverrideBig = fx.tabs.createTab(QStringLiteral("https://override-big.example"), false);
+        fx.tabs.setTabSleepLevel(tabOverrideBig, QStringLiteral("unload"), QStringLiteral("4h"));
+        fx.tabs.activateTab(active);
+
+        fx.mgr.setDiscardSignalsForTesting([](int, DiscardReason) { return quint32(DiscardBlocker::None); }, [](int) { return true; });
+        sizes = {
+            { todaySmall, 400 * kMiB },
+            { todayTiny, 200 * kMiB },
+            { pinnedBig, 2000 * kMiB },
+            { folderBig, 2200 * kMiB },
+            { tabOverrideBig, 2400 * kMiB },
+        };
+        fx.mgr.setTabMemoryProviderForTesting([&](int tid) { return sizes.value(tid, 0); });
+        pid_t pid = 98450;
+        for (int tid : { active, todaySmall, todayTiny, pinnedBig, folderBig, tabOverrideBig })
+            fx.mgr.freezer().associateTabWithPid(tid, pid++);
+        for (int tid : { todaySmall, todayTiny, pinnedBig, folderBig, tabOverrideBig })
+            fx.tabs.setTabLastActivatedMsForTesting(tid, fx.now - 5 * kMin);
+        fx.sweep();
+
+        fx.mgr.psiMonitor().setSampleProviderForTesting([&]() { return sample; });
+        fx.mgr.setBrowserFootprintProviderForTesting([&]() {
+            return Ravel::CgroupFreezer::CgroupMemoryFootprint { .residentBytes = fpBytes, .swapBytes = 0, .valid = true };
+        });
+
+        // Under soft budget: todaySmall (400 MiB) goes BEFORE 2+ GiB Pinned/Folder/Tab-override tabs!
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && fx.tabs.isTabUnloaded(todaySmall) && !fx.tabs.isTabUnloaded(tabOverrideBig),
+            QStringLiteral("soft budget tiering unloads Today tab before larger Pinned/Folder/Override tabs"));
+        fpBytes -= 400 * kMiB;
+        // Under real low RAM (< 10%): single pool largest-first, so tabOverrideBig (2400 MiB) beats todayTiny (200 MiB)!
+        sample.memAvailableBytes = 2 * kGiB; // 6.7% < 10%
+        fx.now += 2500;
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && fx.tabs.isTabUnloaded(tabOverrideBig) && !fx.tabs.isTabUnloaded(todayTiny),
+            QStringLiteral("low RAM uses single largest-first pool across Today and Pinned/Override tabs"));
+        // Back to soft budget: remaining Today tab (todayTiny) goes before folderBig/pinnedBig, then folderBig (2200M) before pinnedBig (2000M).
+        sample.memAvailableBytes = 20 * kGiB;
+        fpBytes -= 1000 * kMiB;
+        fx.now += 2500;
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && fx.tabs.isTabUnloaded(todayTiny),
+            QStringLiteral("soft budget clears last Today tab before retained tier"));
+        fpBytes -= 200 * kMiB;
+        fx.now += 2500;
+        expect(fx.mgr.runMemoryPressureCheckNow(fx.now) && fx.tabs.isTabUnloaded(folderBig) && !fx.tabs.isTabUnloaded(pinnedBig),
+            QStringLiteral("within retained tier, largest frozen tab unloads first"));
+    }
+
+    // C. Edge cases: footprint.valid == false, and memory_budget = "off" (with psi_discard = false skips footprint read).
+    {
+        int footprintCalls = 0;
+        Ravel::CgroupFreezer::CgroupMemoryFootprint fp { .residentBytes = 10 * kGiB, .swapBytes = 4 * kGiB, .valid = false };
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "enabled = true\n"
+            "freeze_after = \"2m\"\n"
+            "psi_discard = true\n"
+            "memory_budget = \"2gb\"\n"));
+        int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+        int const t1 = fx.tabs.createTab(QStringLiteral("https://edge1.example"), false);
+        fx.tabs.activateTab(active);
+        fx.mgr.setDiscardSignalsForTesting([](int, DiscardReason) { return quint32(DiscardBlocker::None); }, [](int) { return true; });
+        fx.mgr.freezer().associateTabWithPid(active, 98501);
+        fx.mgr.freezer().associateTabWithPid(t1, 98502);
+        fx.tabs.setTabLastActivatedMsForTesting(t1, fx.now - 5 * kMin);
+        fx.sweep();
+        fx.mgr.psiMonitor().setSampleProviderForTesting([]() {
+            return Ravel::PressureSample {
+                .someAvg10 = 0.0, .fullAvg10 = 0.0,
+                .memAvailableBytes = 20 * kGiB, .memTotalBytes = 30 * kGiB,
+                .swapFreeBytes = 500 * kMiB, .swapTotalBytes = 8 * kGiB, // low swap
+            };
+        });
+        fx.mgr.setBrowserFootprintProviderForTesting([&]() {
+            ++footprintCalls;
+            return fp;
+        });
+
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !fx.tabs.isTabUnloaded(t1),
+            QStringLiteral("footprint.valid == false triggers neither budget nor swap guard"));
+
+        // memory_budget = "off" with valid 10 GiB footprint and healthy swap -> no unload.
+        fx.cfg.loadFromTomlStrings(QStringLiteral(
+            "[lifecycle]\n"
+            "enabled = true\n"
+            "freeze_after = \"2m\"\n"
+            "psi_discard = false\n"
+            "memory_budget = \"off\"\n"));
+        fp.valid = true;
+        int const callsBefore = footprintCalls;
+        expect(!fx.mgr.runMemoryPressureCheckNow(fx.now) && !fx.tabs.isTabUnloaded(t1) && footprintCalls == callsBefore,
+            QStringLiteral("memory_budget = 'off' with psi_discard = false skips footprint read and unloads nothing"));
     }
 }
 
@@ -4274,6 +4706,9 @@ int main(int argc, char** argv)
     testMenuInfoAndKindDefaults();
     testRav30MediaWakeFromAnotherSpace();
     testRav70MemoryBudgetAndSwapGuard();
+    testRav70RealTimerBurstUnloadsWithoutSweep();
+    testRav70PageCacheExcludedAndNoProgressBackoff();
+    testRav70FrozenLoadingTieringAndEdgeCases();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

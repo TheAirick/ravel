@@ -5467,6 +5467,8 @@ int main(int argc, char* argv[])
                             QStringLiteral("doze"), QStringLiteral("sleep = \"doze\""), QStringLiteral("\"always-awake\""), QStringLiteral("always-awake") },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_notifications_doze"), QStringLiteral("lifecycle"), QStringLiteral("notifications_doze"),
                             false, QStringLiteral("notifications_doze = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_memory_budget"), QStringLiteral("lifecycle"), QStringLiteral("memory_budget"),
+                            QStringLiteral("3gb"), QStringLiteral("memory_budget = \"3gb\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_psi_discard"), QStringLiteral("lifecycle"), QStringLiteral("psi_discard"),
                             false, QStringLiteral("psi_discard = false"), QStringLiteral("true"), true },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_pinned"), QStringLiteral("lifecycle.pinned"), QStringLiteral("sleep"),
