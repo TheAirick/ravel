@@ -30,6 +30,7 @@ pub struct RavelConfig {
     pub vim: VimConfig,
     pub reader: ReaderConfig,
     pub workspaces: WorkspacesConfig,
+    pub privacy: PrivacyConfig,
     pub automation: AutomationConfig,
     pub rules: RulesConfig,
 }
@@ -295,15 +296,43 @@ fn is_bare_common_public_suffix(host: &str) -> bool {
 ///
 /// Strictly rejects wildcards (`*`), schemes, userinfo (`@`), ports (`:`), paths/queries,
 /// bare TLDs, and malformed labels.
-pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
+fn is_valid_ipv4(lowered: &str) -> bool {
+    let mut parts = lowered.split('.');
+    let mut count = 0usize;
+    for part in &mut parts {
+        count += 1;
+        if count > 4 || part.is_empty() || part.len() > 3 {
+            return false;
+        }
+        if part.len() > 1 && part.starts_with('0') {
+            return false;
+        }
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if part.parse::<u16>().ok().is_none_or(|octet| octet > 255) {
+            return false;
+        }
+    }
+    count == 4
+}
+
+fn normalize_host_domain_entry(
+    raw: &str,
+    field_label: &str,
+    allow_any_ipv4: bool,
+) -> Result<String, ConfigError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 253 {
-        return Err(ConfigError::Validation(
-            "automation allowed_domains entries must be non-empty valid domains".to_owned(),
-        ));
+        return Err(ConfigError::Validation(format!(
+            "{field_label} entries must be non-empty valid domains"
+        )));
     }
     let lowered = trimmed.to_ascii_lowercase();
-    if lowered == "localhost" || lowered == "127.0.0.1" {
+    if lowered == "localhost"
+        || lowered == "127.0.0.1"
+        || (allow_any_ipv4 && is_valid_ipv4(&lowered))
+    {
         return Ok(lowered);
     }
     if lowered.contains('*')
@@ -319,35 +348,44 @@ pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
     {
+        let examples = if allow_any_ipv4 {
+            "'example.com', 'localhost', or '127.0.0.1'"
+        } else {
+            "'netflix.com', 'localhost', or '127.0.0.1'"
+        };
         return Err(ConfigError::Validation(format!(
-            "invalid automation allowed_domains entry '{raw}' (expected domain like 'netflix.com', 'localhost', or '127.0.0.1')"
+            "invalid {field_label} entry '{raw}' (expected domain like {examples})"
         )));
     }
     let labels: Vec<&str> = lowered.split('.').collect();
     if labels.len() < 2 {
         return Err(ConfigError::Validation(format!(
-            "invalid automation allowed_domains entry '{raw}' (bare TLD or single-label host is not allowed)"
+            "invalid {field_label} entry '{raw}' (bare TLD or single-label host is not allowed)"
         )));
     }
     for label in &labels {
         if label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-') {
             return Err(ConfigError::Validation(format!(
-                "invalid automation allowed_domains entry '{raw}'"
+                "invalid {field_label} entry '{raw}'"
             )));
         }
     }
     let tld = labels[labels.len() - 1];
     if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_lowercase()) {
         return Err(ConfigError::Validation(format!(
-            "invalid automation allowed_domains entry '{raw}' (invalid top-level domain)"
+            "invalid {field_label} entry '{raw}' (invalid top-level domain)"
         )));
     }
     if is_bare_common_public_suffix(&lowered) {
         return Err(ConfigError::Validation(format!(
-            "invalid automation allowed_domains entry '{raw}' (bare public suffix is not allowed)"
+            "invalid {field_label} entry '{raw}' (bare public suffix is not allowed)"
         )));
     }
     Ok(lowered)
+}
+
+pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
+    normalize_host_domain_entry(raw, "automation allowed_domains", false)
 }
 
 /// Validates and lowercases a `[boosts]` domain (`"example.com"`, `"sub.example.com"`,
@@ -356,12 +394,14 @@ pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
 /// Strictly rejects wildcards (`*`), schemes, userinfo (`@`), ports (`:`), paths/queries,
 /// bare TLDs, bare public suffixes, and malformed labels.
 pub fn normalize_boost_domain(raw: &str) -> Result<String, ConfigError> {
-    normalize_automation_domain(raw).map_err(|err| {
-        let ConfigError::Validation(msg) = err else {
-            return err;
-        };
-        ConfigError::Validation(msg.replace("automation allowed_domains", "boosts"))
-    })
+    normalize_host_domain_entry(raw, "boosts", false)
+}
+
+/// Validates and lowercases a `[privacy] allowed_sites` hostname (`"example.com"`,
+/// `"www.example.com"`, `"localhost"`, or dotted-quad IPv4 such as `"127.0.0.1"` /
+/// `"192.168.1.10"`). Preserves subdomains including `www.` to match per-host blocking.
+pub fn normalize_privacy_site(raw: &str) -> Result<String, ConfigError> {
+    normalize_host_domain_entry(raw, "privacy.allowed_sites", true)
 }
 
 /// Default Vim link hint alphabet (`[vim] hint_chars`).
@@ -608,6 +648,15 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
     ),
     ("workspaces", &["default_workspace"]),
     ("rules", &["enabled", "allow_run", "editor"]),
+    (
+        "privacy",
+        &[
+            "block_ads_and_trackers",
+            "hide_cookie_popups",
+            "update_lists_daily",
+            "allowed_sites",
+        ],
+    ),
     (
         "automation",
         &[
@@ -1155,6 +1204,9 @@ impl RavelConfig {
                 "reader.line_height must be between 1.4 and 2.0".to_owned(),
             ));
         }
+        for site in &self.privacy.allowed_sites {
+            let _ = normalize_privacy_site(site)?;
+        }
         for (space_key, policy) in &self.automation.spaces {
             let normalized_key = normalize_space_automation_key(space_key)?;
             if normalized_key != *space_key {
@@ -1198,6 +1250,14 @@ impl RavelConfig {
         }
         self.boosts.disabled_domains = normalized_boost_disabled;
         self.vim.hint_chars = normalize_vim_hint_chars(&self.vim.hint_chars)?;
+        let mut normalized_allowed_sites = Vec::with_capacity(self.privacy.allowed_sites.len());
+        for raw in &self.privacy.allowed_sites {
+            let clean = normalize_privacy_site(raw)?;
+            if !normalized_allowed_sites.contains(&clean) {
+                normalized_allowed_sites.push(clean);
+            }
+        }
+        self.privacy.allowed_sites = normalized_allowed_sites;
         for policy in self.automation.spaces.values_mut() {
             let mut normalized_domains = Vec::with_capacity(policy.allowed_domains.len());
             for raw in &policy.allowed_domains {
@@ -2085,6 +2145,31 @@ impl Default for WorkspacesConfig {
     }
 }
 
+/// Offline ad, tracker, and cookie-banner blocking configuration (`[privacy]`, RAV-71).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacyConfig {
+    /// Block ads and tracking scripts using bundled offline EasyList + EasyPrivacy rules.
+    pub block_ads_and_trackers: bool,
+    /// Hide cookie consent banners using the bundled offline EasyList Cookie list.
+    pub hide_cookie_popups: bool,
+    /// Opt-in daily background refresh of block lists (off by default).
+    pub update_lists_daily: bool,
+    /// Exact hostnames (including `localhost` and IPv4 addresses) where blocking is turned off.
+    pub allowed_sites: Vec<String>,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            block_ads_and_trackers: true,
+            hide_cookie_popups: true,
+            update_lists_daily: false,
+            allowed_sites: Vec::new(),
+        }
+    }
+}
+
 /// Local Unix socket and automation kill switch configuration.
 ///
 /// Defaults strictly to `enabled = false` (no socket, no agent access, zero AI UI).
@@ -2531,6 +2616,13 @@ mod tests {
         );
         assert!(valid.config.fallback.auto_redirect);
         assert_eq!(valid.config.workspaces.default_workspace, "Work");
+        assert!(!valid.config.privacy.block_ads_and_trackers);
+        assert!(valid.config.privacy.hide_cookie_popups);
+        assert!(!valid.config.privacy.update_lists_daily);
+        assert_eq!(
+            valid.config.privacy.allowed_sites,
+            vec!["news.example.com".to_owned(), "192.168.1.20".to_owned()]
+        );
         assert!(!valid.config.automation.enabled);
 
         let invalid_top_chrome =
@@ -4294,5 +4386,102 @@ mod tests {
         );
         assert_eq!(cfg.motion.mode, MotionMode::System);
         assert_eq!(cfg.motion.bounce, MotionBounce::Subtle);
+    }
+
+    #[test]
+    fn rav71_privacy_config_defaults_parsing_normalization_and_validation() {
+        let defaults = RavelConfig::from_toml_str("").expect("empty config parses with defaults");
+        assert!(defaults.privacy.block_ads_and_trackers);
+        assert!(defaults.privacy.hide_cookie_popups);
+        assert!(!defaults.privacy.update_lists_daily);
+        assert!(defaults.privacy.allowed_sites.is_empty());
+
+        let parsed = RavelConfig::from_toml_str(
+            r#"
+            [privacy]
+            block_ads_and_trackers = false
+            hide_cookie_popups = false
+            update_lists_daily = true
+            allowed_sites = ["Example.COM", "www.news.example.com", "example.com", "192.168.1.10", "localhost"]
+            "#,
+        )
+        .expect("valid [privacy] config must parse");
+        assert!(!parsed.privacy.block_ads_and_trackers);
+        assert!(!parsed.privacy.hide_cookie_popups);
+        assert!(parsed.privacy.update_lists_daily);
+        assert_eq!(
+            parsed.privacy.allowed_sites,
+            vec![
+                "example.com".to_owned(),
+                "www.news.example.com".to_owned(),
+                "192.168.1.10".to_owned(),
+                "localhost".to_owned(),
+            ]
+        );
+
+        for (label, toml_str) in [
+            ("unknown privacy field", "[privacy]\nextra = true\n"),
+            (
+                "uppercase privacy section",
+                "[Privacy]\nblock_ads_and_trackers = false\n",
+            ),
+            (
+                "invalid block_ads_and_trackers bool",
+                "[privacy]\nblock_ads_and_trackers = \"yes\"\n",
+            ),
+            (
+                "invalid hide_cookie_popups bool",
+                "[privacy]\nhide_cookie_popups = 1\n",
+            ),
+            (
+                "invalid update_lists_daily bool",
+                "[privacy]\nupdate_lists_daily = \"true\"\n",
+            ),
+            (
+                "wildcard site",
+                "[privacy]\nallowed_sites = [\"*.example.com\"]\n",
+            ),
+            (
+                "site with port",
+                "[privacy]\nallowed_sites = [\"example.com:8443\"]\n",
+            ),
+            (
+                "site with scheme",
+                "[privacy]\nallowed_sites = [\"https://example.com\"]\n",
+            ),
+            (
+                "site with path",
+                "[privacy]\nallowed_sites = [\"example.com/news\"]\n",
+            ),
+            ("bare tld", "[privacy]\nallowed_sites = [\"com\"]\n"),
+            (
+                "bare public suffix",
+                "[privacy]\nallowed_sites = [\"co.uk\"]\n",
+            ),
+            (
+                "invalid ipv4 octet",
+                "[privacy]\nallowed_sites = [\"256.1.1.1\"]\n",
+            ),
+            (
+                "leading zero ipv4",
+                "[privacy]\nallowed_sites = [\"192.168.01.10\"]\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(toml_str).is_err(),
+                "must reject {label} strictly"
+            );
+        }
+    }
+
+    #[test]
+    fn rav71_example_config_matches_defaults_strictly() {
+        let example_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/config.example.toml");
+        let raw = fs::read_to_string(&example_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", example_path.display()));
+        let parsed = RavelConfig::from_toml_str(&raw)
+            .expect("docs/config.example.toml must parse under strict schema");
+        assert_eq!(parsed, RavelConfig::default());
     }
 }

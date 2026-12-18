@@ -1,0 +1,39 @@
+{
+  "repo": "easylist/easylist",
+  "url": "https://github.com/easylist/easylist",
+  "rev": "63b9d3c5f4cdd59e26d76815da7adb9902d7e2e1",
+  "commit_date": "2026-12-18T05:16:21Z",
+  "src_hash": "sha256-fnQNohiIbRw+pkYVfnhnOk5AtMyshw8kHkJmj/kzV34=",
+  "lists": [
+    {
+      "id": "easyList",
+      "name": "EasyList",
+      "template": "easylist.template",
+      "filename": "easyList.txt",
+      "upstream_url": "https://easylist.to/easylist/easylist.txt",
+      "license": "GPL-3.0-or-later OR CC-BY-SA-3.0",
+      "sha256": "b2ab01285a738561ac694e40cb7b2b410a10dea5ec3b480ed4efe5284de65a50",
+      "bytes": 2171279
+    },
+    {
+      "id": "easyPrivacy",
+      "name": "EasyPrivacy",
+      "template": "easyprivacy.template",
+      "filename": "easyPrivacy.txt",
+      "upstream_url": "https://easylist.to/easylist/easyprivacy.txt",
+      "license": "GPL-3.0-or-later OR CC-BY-SA-3.0",
+      "sha256": "6e72fb5f3919d82b8253db056336da4af74236ee8d996a34d1c8704f29b164dd",
+      "bytes": 1529411
+    },
+    {
+      "id": "easyListCookie",
+      "name": "EasyList Cookie List",
+      "template": "fanboy-cookie.template",
+      "filename": "easyListCookie.txt",
+      "upstream_url": "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+      "license": "GPL-3.0-or-later OR CC-BY-SA-3.0",
+      "sha256": "c56a691c36ca12b465ff5ff4cfa1c7f847ff79661720cfe647f92f57ebc89a1d",
+      "bytes": 907628
+    }
+  ]
+}

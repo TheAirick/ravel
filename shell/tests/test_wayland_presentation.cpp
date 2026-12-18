@@ -932,6 +932,7 @@ void test_hover_overlay_and_qml_policy()
                  "HexColorField",
                  "HistoryPopover",
                  "IconButton",
+                 "InfoTip",
                  "LoadingLine",
                  "MediaFunnelShape",
                  "MediaSpaceChip",
@@ -973,6 +974,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsPage",
                  "SettingsPasswords",
                  "SettingsPerformance",
+                 "SettingsPrivacy",
                  "SettingsRail",
                  "SettingsResetFooter",
                  "SettingsSearchResults",
@@ -10098,6 +10100,153 @@ void test_hover_overlay_and_qml_policy()
 
                     ravelCfg->setThemeMode(prevTheme40);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                    // RAV-71: Shared InfoTip component (hover, pinned click, Tab focus, Space/Enter toggle, Esc close, Accessible.Button)
+                    int const warningsBeforeInfoTip = static_cast<int>(warnings.size());
+                    QQmlComponent infoTipComp(&engine);
+                    infoTipComp.setData(
+                        "import QtQuick\n"
+                        "import QtQuick.Controls\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    id: infoWin\n"
+                        "    width: 360; height: 220; visible: true\n"
+                        "    RavelToolTipHost { id: tipHost; anchors.fill: parent }\n"
+                        "    Rectangle { anchors.fill: parent; color: Theme.bgBase }\n"
+                        "    FocusScope {\n"
+                        "        anchors.fill: parent\n"
+                        "        focus: true\n"
+                        "        InfoTip {\n"
+                        "            id: tip\n"
+                        "            objectName: 'testSharedInfoTip'\n"
+                        "            x: 120; y: 120\n"
+                        "            text: 'Stored offline on your device.'\n"
+                        "            accessibleName: 'More information about offline lists'\n"
+                        "            readonly property bool a11yRoleOk: Accessible.role === Accessible.Button\n"
+                        "            readonly property string a11yNameCheck: Accessible.name\n"
+                        "        }\n"
+                        "    }\n"
+                        "    property alias sharedInfoTip: tip\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav71_shared_infotip.qml")));
+                    QScopedPointer<QObject> infoWinObj(infoTipComp.create());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* infoWin = qobject_cast<QQuickWindow*>(infoWinObj.data());
+                    auto* infoItem = infoWin ? findVis40(infoWin->contentItem(), QStringLiteral("testSharedInfoTip")) : nullptr;
+                    auto* infoPopup = infoItem ? infoItem->findChild<QObject*>(QStringLiteral("infoTipPopup")) : nullptr;
+                    if (infoWin) {
+                        infoWin->requestActivate();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    }
+                    bool const infoInstOk = infoWin != nullptr && infoItem != nullptr && infoPopup != nullptr
+                        && infoItem->activeFocusOnTab()
+                        && infoItem->property("a11yRoleOk").toBool()
+                        && infoItem->property("a11yNameCheck").toString() == QStringLiteral("More information about offline lists")
+                        && !infoItem->property("tipOpen").toBool()
+                        && !infoPopup->property("visible").toBool();
+                    check(infoInstOk, "RAV-71 InfoTip: shared component mounts with activeFocusOnTab, Accessible.Button, and closed tooltip");
+
+                    if (infoInstOk) {
+                        auto sendKey = [&](Qt::Key key) {
+                            QKeyEvent kp(QEvent::KeyPress, key, Qt::NoModifier);
+                            QKeyEvent kr(QEvent::KeyRelease, key, Qt::NoModifier);
+                            QCoreApplication::sendEvent(infoWin, &kp);
+                            QCoreApplication::sendEvent(infoWin, &kr);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        };
+                        auto sendMouseClick = [&](QPointF scenePt) {
+                            QPointF const globalPt = infoWin->mapToGlobal(scenePt);
+                            QMouseEvent mp(QEvent::MouseButtonPress, scenePt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent mr(QEvent::MouseButtonRelease, scenePt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(infoWin, &mp);
+                            QCoreApplication::sendEvent(infoWin, &mr);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        };
+
+                        // Keyboard focus opens tooltip; Esc closes; Space opens; Return closes.
+                        infoItem->forceActiveFocus(Qt::TabFocusReason);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        bool const openOnFocus = infoItem->hasActiveFocus()
+                            && infoItem->property("tipOpen").toBool()
+                            && infoPopup->property("visible").toBool();
+                        sendKey(Qt::Key_Escape);
+                        bool const closedOnEsc = !infoItem->property("tipOpen").toBool()
+                            && !infoPopup->property("visible").toBool();
+                        sendKey(Qt::Key_Space);
+                        bool const openOnSpace = infoItem->property("tipOpen").toBool()
+                            && infoPopup->property("visible").toBool();
+                        sendKey(Qt::Key_Return);
+                        bool const closedOnReturn = !infoItem->property("tipOpen").toBool()
+                            && !infoPopup->property("visible").toBool();
+                        check(openOnFocus && closedOnEsc && openOnSpace && closedOnReturn,
+                            "RAV-71 InfoTip: keyboard focus opens tooltip, Esc closes it, and Space/Return toggle it");
+
+                        // Click pins open even after mouse moves away; second click closes.
+                        QPointF const centerPt = infoItem->mapToScene(QPointF(infoItem->width() * 0.5, infoItem->height() * 0.5));
+                        QHoverEvent hoverIn(QEvent::HoverMove, centerPt, centerPt, centerPt, Qt::NoModifier);
+                        QCoreApplication::sendEvent(infoWin, &hoverIn);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        sendMouseClick(centerPt);
+                        bool const pinnedAfterClick = infoItem->property("pinnedOpen").toBool()
+                            && infoItem->property("tipOpen").toBool()
+                            && infoPopup->property("visible").toBool();
+                        QPointF const outsidePt(10, 10);
+                        QHoverEvent hoverOut(QEvent::HoverMove, outsidePt, centerPt, outsidePt, Qt::NoModifier);
+                        QCoreApplication::sendEvent(infoWin, &hoverOut);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        bool const staysPinnedOnExit = infoItem->property("pinnedOpen").toBool()
+                            && infoItem->property("tipOpen").toBool()
+                            && infoPopup->property("visible").toBool();
+                        QHoverEvent hoverBack(QEvent::HoverMove, centerPt, outsidePt, centerPt, Qt::NoModifier);
+                        QCoreApplication::sendEvent(infoWin, &hoverBack);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        sendMouseClick(centerPt);
+                        bool const unpinnedOnSecondClick = !infoItem->property("pinnedOpen").toBool()
+                            && !infoItem->property("tipOpen").toBool()
+                            && !infoPopup->property("visible").toBool();
+                        check(pinnedAfterClick && staysPinnedOnExit && unpinnedOnSecondClick,
+                            "RAV-71 InfoTip: click pins tooltip across mouse leave and second click closes it");
+
+                        // Under full motion (100ms enter, 80ms exit fade), Space mid-fade after Esc must reopen cleanly.
+                        QHoverEvent hoverAway(QEvent::HoverMove, outsidePt, centerPt, outsidePt, Qt::NoModifier);
+                        QCoreApplication::sendEvent(infoWin, &hoverAway);
+                        ravelCfg->setMotionMode(QStringLiteral("full"));
+                        infoItem->setFocus(false);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        infoItem->forceActiveFocus(Qt::TabFocusReason);
+                        QElapsedTimer tEnter;
+                        tEnter.start();
+                        while (tEnter.elapsed() < 250 && !infoPopup->property("opened").toBool()) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                            QThread::msleep(10);
+                        }
+                        bool const fullOpenFocus = infoItem->property("tipOpen").toBool()
+                            && infoPopup->property("visible").toBool()
+                            && infoPopup->property("opened").toBool();
+                        sendKey(Qt::Key_Escape);
+                        bool const fullEscClosed = !infoItem->property("tipOpen").toBool()
+                            && !infoPopup->property("opened").toBool();
+                        QThread::msleep(30);
+                        sendKey(Qt::Key_Space);
+                        tEnter.restart();
+                        while (tEnter.elapsed() < 250 && !infoPopup->property("opened").toBool()) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                            QThread::msleep(10);
+                        }
+                        bool const fullSpaceOpened = infoItem->property("tipOpen").toBool()
+                            && infoPopup->property("visible").toBool()
+                            && infoPopup->property("opened").toBool();
+                        sendKey(Qt::Key_Return);
+                        bool const fullReturnClosed = !infoItem->property("tipOpen").toBool()
+                            && !infoPopup->property("opened").toBool();
+                        check(fullOpenFocus && fullEscClosed && fullSpaceOpened && fullReturnClosed,
+                            "RAV-71 InfoTip: rapid Esc -> Space -> Return toggles cleanly during full-motion exit transition");
+
+                        infoWin->close();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    }
+                    check(warnings.size() == warningsBeforeInfoTip,
+                        "RAV-71 InfoTip: shared InfoTip checks emit 0 QML warnings");
                 }
 
                 ravelCfg->setMotionMode(prevMotion40);

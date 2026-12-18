@@ -30,6 +30,7 @@ inline QStringList const& settings_page_slugs()
         QStringLiteral("tabs"),
         QStringLiteral("performance"),
         QStringLiteral("passwords"),
+        QStringLiteral("privacy"),
         QStringLiteral("boosts"),
         QStringLiteral("media"),
         QStringLiteral("fallback"),
@@ -66,6 +67,8 @@ inline QString settings_page_title(QString const& page, QString const& sub = QSt
         return QStringLiteral("Performance");
     if (page == QStringLiteral("passwords"))
         return QStringLiteral("Passwords & Autofill");
+    if (page == QStringLiteral("privacy"))
+        return QStringLiteral("Privacy");
     if (page == QStringLiteral("boosts"))
         return QStringLiteral("Site Boosts");
     if (page == QStringLiteral("media"))

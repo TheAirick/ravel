@@ -1,0 +1,2 @@
+"privacy"."block_ads_and_trackers" = false
+privacy = { hide_cookie_popups = false, update_lists_daily = true, allowed_sites = ["Sub.Example.Org", "127.0.0.1"] }

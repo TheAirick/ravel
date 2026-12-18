@@ -91,6 +91,13 @@ QJsonObject summarize(QTemporaryDir const& dir, QByteArray const& bytes)
     }
     return QJsonObject {
         { QStringLiteral("ok"), true },
+        { QStringLiteral("privacy"),
+            QJsonObject {
+                { QStringLiteral("block_ads_and_trackers"), cfg.privacyBlockAdsAndTrackers() },
+                { QStringLiteral("hide_cookie_popups"), cfg.privacyHideCookiePopups() },
+                { QStringLiteral("update_lists_daily"), cfg.privacyUpdateListsDaily() },
+                { QStringLiteral("allowed_sites"), QJsonArray::fromStringList(cfg.privacyAllowedSites()) },
+            } },
         { QStringLiteral("automation"),
             QJsonObject {
                 { QStringLiteral("enabled"), cfg.automationEnabled() },

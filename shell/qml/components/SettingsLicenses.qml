@@ -18,7 +18,8 @@ Column {
         { key: "qt", name: "Qt", license: "LGPL-3.0", what: qsTr("Interface toolkit") },
         { key: "inter", name: "Inter", license: "SIL OFL 1.1", what: qsTr("Interface typeface") },
         { key: "lucide", name: "Lucide", license: "ISC", what: qsTr("Icons") },
-        { key: "tomlplusplus", name: "toml++", license: "MIT", what: qsTr("Settings file reader") }
+        { key: "tomlplusplus", name: "toml++", license: "MIT", what: qsTr("Settings file reader") },
+        { key: "easylist", name: "EasyList", license: "GPL-3.0 / CC BY-SA 3.0", what: qsTr("Ad, tracker, and cookie-notice block lists (the EasyList authors)") }
     ]
 
     width: parent ? parent.width : 0

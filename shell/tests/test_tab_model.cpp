@@ -2,6 +2,7 @@
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
+#include "engine/ContentBlockerBridge.h"
 #include "engine/FaviconPalette.h"
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
@@ -56,6 +57,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <ctime>
 #include <iostream>
 
 namespace {
@@ -835,6 +837,11 @@ family = "Inter Variable"
     check(cfg.workspacePrevKey() == QStringLiteral("Ctrl+Alt+Left")
             && cfg.workspaceNextKey() == QStringLiteral("Ctrl+Alt+Right"),
         "shared fixture parses [keys] workspace_prev and workspace_next");
+    check(!cfg.privacyBlockAdsAndTrackers()
+            && cfg.privacyHideCookiePopups()
+            && !cfg.privacyUpdateListsDaily()
+            && cfg.privacyAllowedSites() == QStringList({ QStringLiteral("news.example.com"), QStringLiteral("192.168.1.20") }),
+        "shared fixture parses [privacy]");
 
     // Shared invalid fixture (top-level chrome key + out-of-range bounds) is rejected and falls back to safe defaults.
     cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-invalid.toml"), QString(), false);
@@ -8157,6 +8164,112 @@ void test_media_controller_rav62_played_only_and_pip()
     }
 }
 
+static void test_rav71_content_blocker_bridge_manifest_and_counts()
+{
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "RAV-71 bridge: temp dir created");
+    if (!tmp.isValid())
+        return;
+
+    auto writeBundle = [](QString const& dirPath, QString const& rev, QString const& commitDate, QByteArray const& body) {
+        QDir().mkpath(dirPath);
+        for (char const* fname : { "easyList.txt", "easyPrivacy.txt", "easyListCookie.txt" }) {
+            QFile f(QDir(dirPath).filePath(QString::fromLatin1(fname)));
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(body);
+        }
+        QJsonObject obj;
+        obj.insert(QStringLiteral("rev"), rev);
+        obj.insert(QStringLiteral("commit_date"), commitDate);
+        QFile mf(QDir(dirPath).filePath(QStringLiteral("manifest.json")));
+        if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            mf.write(QJsonDocument(obj).toJson());
+    };
+    auto readFileBytes = [](QString const& path) -> QByteArray {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray {};
+    };
+    auto setFileMtimeUtc = [](QString const& path, qint64 secs) {
+        struct timespec times[2] {};
+        times[0].tv_sec = secs;
+        times[1].tv_sec = secs;
+        QByteArray const utf8 = path.toUtf8();
+        ::utimensat(AT_FDCWD, utf8.constData(), times, 0);
+    };
+
+    QString const targetDir = tmp.filePath(QStringLiteral("Lists"));
+    QString const bundled1 = tmp.filePath(QStringLiteral("bundled1"));
+    QDateTime const date1 = QDateTime::fromString(QStringLiteral("2026-12-10T12:00:00Z"), Qt::ISODate).toUTC();
+    writeBundle(bundled1, QStringLiteral("rev-1"), QStringLiteral("2026-12-10T12:00:00Z"), "bundled-rev1\n");
+
+    bool wrote = false;
+    bool const seed1Ok = Ravel::ContentBlockerBridge::seedBundledListsFromDir(bundled1, targetDir, true, &wrote);
+    bool mtime1Match = true;
+    for (char const* fname : { "easyList.txt", "easyPrivacy.txt", "easyListCookie.txt" }) {
+        QFileInfo const info(QDir(targetDir).filePath(QString::fromLatin1(fname)));
+        if (!info.exists() || info.lastModified().toUTC() != date1)
+            mtime1Match = false;
+    }
+    check(seed1Ok && wrote && mtime1Match,
+        "RAV-71 bridge: commit_date from manifest.json sets initial seeded list mtime");
+
+    // Simulate daily update writing a newer easyList.txt before Ravel updates to rev-2 (commit_date 2026-12-12).
+    QString const targetEasyList = QDir(targetDir).filePath(QStringLiteral("easyList.txt"));
+    QByteArray const dailyFresh = "daily-fresh-list\n";
+    {
+        QFile f(targetEasyList);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write(dailyFresh);
+    }
+    QDateTime const dailyDate = QDateTime::fromString(QStringLiteral("2026-12-15T12:00:00Z"), Qt::ISODate).toUTC();
+    setFileMtimeUtc(targetEasyList, dailyDate.toSecsSinceEpoch());
+
+    QString const bundled2 = tmp.filePath(QStringLiteral("bundled2"));
+    QDateTime const date2 = QDateTime::fromString(QStringLiteral("2026-12-12T12:00:00Z"), Qt::ISODate).toUTC();
+    writeBundle(bundled2, QStringLiteral("rev-2"), QStringLiteral("2026-12-12T12:00:00Z"), "bundled-rev2\n");
+    wrote = false;
+    bool const seed2Ok = Ravel::ContentBlockerBridge::seedBundledListsFromDir(bundled2, targetDir, true, &wrote);
+    check(seed2Ok && wrote
+            && readFileBytes(targetEasyList) == dailyFresh
+            && QFileInfo(targetEasyList).lastModified().toUTC() == dailyDate
+            && readFileBytes(QDir(targetDir).filePath(QStringLiteral("easyPrivacy.txt"))) == QByteArray("bundled-rev2\n")
+            && QFileInfo(QDir(targetDir).filePath(QStringLiteral("easyPrivacy.txt"))).lastModified().toUTC() == date2
+            && readFileBytes(QDir(targetDir).filePath(QStringLiteral("easyListCookie.txt"))) == QByteArray("bundled-rev2\n")
+            && QFileInfo(QDir(targetDir).filePath(QStringLiteral("easyListCookie.txt"))).lastModified().toUTC() == date2,
+        "RAV-71 bridge: with daily updates on, Ravel update preserves newer daily-updated list and updates older ones");
+
+    // With daily updates off, a Ravel update overwrites bundled lists regardless of mtime.
+    QString const bundled3 = tmp.filePath(QStringLiteral("bundled3"));
+    writeBundle(bundled3, QStringLiteral("rev-3"), QStringLiteral("2026-12-13T12:00:00Z"), "bundled-rev3\n");
+    wrote = false;
+    bool const seed3Ok = Ravel::ContentBlockerBridge::seedBundledListsFromDir(bundled3, targetDir, false, &wrote);
+    check(seed3Ok && wrote && readFileBytes(targetEasyList) == QByteArray("bundled-rev3\n"),
+        "RAV-71 bridge: with daily updates off, Ravel update replaces bundled lists");
+
+    // Blocked host summarization: empty, duplicate requests from one site, mixed case + empty, and 100-entry cap.
+    auto const emptySum = Ravel::ContentBlockerBridge::summarizeBlockedHosts({});
+    check(emptySum.distinctSiteCount == 0 && emptySum.pairCount == 0 && !emptySum.capped,
+        "RAV-71 bridge: summarizeBlockedHosts handles empty list");
+
+    auto const sameSiteSum = Ravel::ContentBlockerBridge::summarizeBlockedHosts(
+        { QStringLiteral("127.0.0.2"), QStringLiteral("127.0.0.2"), QStringLiteral("127.0.0.2") });
+    check(sameSiteSum.distinctSiteCount == 1 && sameSiteSum.pairCount == 3 && !sameSiteSum.capped,
+        "RAV-71 bridge: summarizeBlockedHosts collapses duplicate requests on same host to 1 distinct site");
+
+    auto const mixedSum = Ravel::ContentBlockerBridge::summarizeBlockedHosts(
+        { QStringLiteral("Ads.Example"), QStringLiteral("ads.example"), QStringLiteral("tracker.net"), QString() });
+    check(mixedSum.distinctSiteCount == 2 && mixedSum.pairCount == 4 && !mixedSum.capped,
+        "RAV-71 bridge: summarizeBlockedHosts deduplicates case-insensitively and ignores empty hosts");
+
+    QList<QString> cappedHosts;
+    cappedHosts.reserve(100);
+    for (int i = 0; i < 100; ++i)
+        cappedHosts.append(QStringLiteral("host%1.example").arg(i % 42));
+    auto const cappedSum = Ravel::ContentBlockerBridge::summarizeBlockedHosts(cappedHosts);
+    check(cappedSum.distinctSiteCount == 42 && cappedSum.pairCount == 100 && cappedSum.capped,
+        "RAV-71 bridge: summarizeBlockedHosts marks lists at >=100 pairs as capped");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -8212,6 +8325,7 @@ int main(int argc, char* argv[])
     test_rav55_session_saves_off_gui_thread();
     test_rav55_media_poll_parks_paused_tabs();
     test_rav56_open_file_limit_and_session_save_without_fds();
+    test_rav71_content_blocker_bridge_manifest_and_counts();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

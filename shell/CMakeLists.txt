@@ -280,6 +280,7 @@ foreach(_comp
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
+    InfoTip.qml
     LoadingLine.qml
     MicroFolderGlyph.qml
     MicroSplitGlyph.qml
@@ -323,6 +324,7 @@ foreach(_comp
     SettingsPage.qml
     SettingsPasswords.qml
     SettingsPerformance.qml
+    SettingsPrivacy.qml
     SettingsRail.qml
     SettingsRow.qml
     SettingsRules.qml
@@ -373,7 +375,7 @@ foreach(_comp
     )
 endforeach()
 
-foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt tomlplusplus.txt)
+foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt tomlplusplus.txt easylist.txt)
     set_source_files_properties("qml/licenses/${_license_txt}"
         PROPERTIES
             QT_RESOURCE_ALIAS "licenses/${_license_txt}"
@@ -430,6 +432,8 @@ qt_add_executable(ravel-shell
     src/automation/AutomationServer.h
     src/automation/AutomationServer.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -551,6 +555,8 @@ qt_add_qml_module(ravel-shell
         src/engine/PageProblemVerify.cpp
         src/engine/SelectDropdownVerify.h
         src/engine/SelectDropdownVerify.cpp
+        src/engine/ContentBlockerVerify.h
+        src/engine/ContentBlockerVerify.cpp
         src/engine/DownloadFloodVerify.h
         src/engine/DownloadFloodVerify.cpp
         src/lifecycle/SleepPolicy.h
@@ -650,6 +656,7 @@ qt_add_qml_module(ravel-shell
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
+        qml/components/InfoTip.qml
         qml/components/LoadingLine.qml
         qml/components/MicroFolderGlyph.qml
         qml/components/MicroSplitGlyph.qml
@@ -690,6 +697,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsPage.qml
         qml/components/SettingsPasswords.qml
         qml/components/SettingsPerformance.qml
+        qml/components/SettingsPrivacy.qml
         qml/components/SettingsRail.qml
         qml/components/SettingsRow.qml
         qml/components/SettingsRules.qml
@@ -753,6 +761,7 @@ qt_add_qml_module(ravel-shell
         qml/licenses/inter.txt
         qml/licenses/lucide.txt
         qml/licenses/tomlplusplus.txt
+        qml/licenses/easylist.txt
 )
 
 # RAV-48 step 5: the commented starter rules.toml ("Create rules.toml" in Settings → Rules).
@@ -1002,6 +1011,8 @@ add_executable(ravel-presentation-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1243,6 +1254,8 @@ add_executable(ravel-tabmodel-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1623,6 +1636,8 @@ add_executable(ravel-lifecycle-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -1831,6 +1846,8 @@ add_executable(ravel-palette-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -2148,6 +2165,8 @@ add_executable(ravel-essentials-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h
@@ -2382,6 +2401,8 @@ add_executable(ravel-boosts-vim-tests
     src/credentials/SecretServiceClient.h
     src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EmbeddedMetadata.h

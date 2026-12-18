@@ -194,12 +194,18 @@ See [packaging/README.md](packaging/README.md) for all Home-Manager options, app
 
 ## Configuration & Opt-In CLI
 
-Ravel reads optional configuration from `~/.config/ravel/config.toml` (hot-reloaded live) and keeps local automation disabled by default. Settings an older build doesn't recognize (for example, written by a newer Ravel) are skipped with a warning in Settings and on stderr instead of breaking the file; `raveld --check-config` stays strict:
+Ravel reads optional configuration from `~/.config/ravel/config.toml` (hot-reloaded live, see [docs/config.example.toml](docs/config.example.toml)) and keeps local automation disabled by default. Built-in ad, tracker, and cookie-banner blocking (`[privacy]`) uses bundled offline lists with daily network updates turned off by default. Settings an older build doesn't recognize (for example, written by a newer Ravel) are skipped with a warning in Settings and on stderr instead of breaking the file; `raveld --check-config` stays strict:
 
 ```toml
 [theme]
 mode = "dark"
 accent = "#7AA2F7"
+
+[privacy]
+block_ads_and_trackers = true
+hide_cookie_popups = true
+update_lists_daily = false
+allowed_sites = []
 
 [automation]
 enabled = false # flip to true to enable $XDG_RUNTIME_DIR/ravel/socket

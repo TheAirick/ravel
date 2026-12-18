@@ -22,6 +22,8 @@
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
+#include "engine/ContentBlockerBridge.h"
+#include "engine/ContentBlockerVerify.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/EmbeddedMetadata.h"
 #include "engine/GlassBridge.h"
@@ -1418,6 +1420,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyDownloadFloodOption(
         QStringLiteral("verify-download-flood"),
         QStringLiteral("Verify RAV-57 M6 multiple downloads: a page starting 12 downloads saves the first and holds the rest behind one prompt (nothing written); Allow saves all and is remembered, Block saves nothing more and is remembered, leaving the page drops held files, a click allows one more. Screenshots to $RAVEL_DOWNLOAD_SHOT_DIR."));
+    const QCommandLineOption verifyContentBlockerOption(
+        QStringLiteral("verify-content-blocker"),
+        QStringLiteral("Verify RAV-71 built-in offline ad, tracker, and cookie-banner blocking, Site Controls per-site switch and reload, Settings Privacy UI, zero startup network updates, private session parity, and restart/headless persistence."));
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
@@ -1503,6 +1508,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyCrashOption);
     parser.addOption(verifySelectOption);
     parser.addOption(verifyDownloadFloodOption);
+    parser.addOption(verifyContentBlockerOption);
     parser.addOption(verifyMotionOption);
     parser.addOption(recordMotionOption);
     parser.addOption(recordMotionOutOption);
@@ -1584,6 +1590,7 @@ int main(int argc, char* argv[])
     const bool verifyCrash = parser.isSet(verifyCrashOption);
     const bool verifySelect = parser.isSet(verifySelectOption);
     const bool verifyDownloadFlood = parser.isSet(verifyDownloadFloodOption);
+    const bool verifyContentBlocker = parser.isSet(verifyContentBlockerOption);
     const bool verifyMotion = parser.isSet(verifyMotionOption);
     const bool recordMotion = parser.isSet(recordMotionOption);
     const QString recordMotionScenario = parser.value(recordMotionOption).trimmed();
@@ -1605,7 +1612,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker
         || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -1820,7 +1827,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1862,7 +1869,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -2018,7 +2025,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash && !verifySelect && !verifyDownloadFlood && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -2169,6 +2176,17 @@ int main(int argc, char* argv[])
             return 1;
         }
         webApp = web_app_or_error.release_value();
+        auto lastAppliedPrivacy = config->privacySettings();
+        Ravel::ContentBlockerBridge::applyPolicy(*webApp, lastAppliedPrivacy);
+        QObject::connect(config, &Ravel::RavelConfig::configChanged, &app, [config, &webApp, lastAppliedPrivacy]() mutable {
+            if (!webApp || !WebView::Application::is_initialized())
+                return;
+            auto const nextPrivacy = config->privacySettings();
+            if (nextPrivacy == lastAppliedPrivacy)
+                return;
+            lastAppliedPrivacy = nextPrivacy;
+            Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy);
+        }, Qt::DirectConnection);
         // The engine has already waited for the GPU probe while launching its helpers.
         if (Ravel::debug_graphics_enabled() && !printGraphicsInfo)
             printPresentationGpuDebug();
@@ -2431,6 +2449,12 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        Ravel::ContentBlockerFixtureServer contentBlockerServer;
+        if (verifyContentBlocker && !contentBlockerServer.start(0x7f000002u)) {
+            std::cerr << "ravel-shell: verify-content-blocker fixture server failed to start\n";
+            return 1;
+        }
+
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
@@ -2449,6 +2473,8 @@ int main(int argc, char* argv[])
             initialProps.insert(QStringLiteral("initialUrl"), pageProblemServer.baseUrl() + QStringLiteral("/crash-page"));
         } else if (verifyDownloadFlood) {
             initialProps.insert(QStringLiteral("initialUrl"), downloadFloodSiteA.baseUrl() + QStringLiteral("/flood?n=12&t=a"));
+        } else if (verifyContentBlocker) {
+            initialProps.insert(QStringLiteral("initialUrl"), contentBlockerServer.baseUrl() + QStringLiteral("/"));
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
@@ -2770,6 +2796,10 @@ int main(int argc, char* argv[])
         std::atomic<bool> notifiedRendered { false };
         bool pageLoaded = false;
         bool sceneGraphRendered = false;
+        bool renderCheckSettleScheduled = false;
+        bool renderCheckSettled = false;
+        int const renderCheckSettleMs = qMax(0, qEnvironmentVariableIntValue("RAVEL_RENDER_CHECK_SETTLE_MS"));
+        QString const renderCheckShot = qEnvironmentVariable("RAVEL_RENDER_CHECK_SHOT").trimmed();
         int lastWidth = 0;
         int lastHeight = 0;
         std::function<void()> finishRenderCheck;
@@ -2921,6 +2951,114 @@ int main(int argc, char* argv[])
                           << ", nonUniform=" << (hasVariance ? "true" : "false");
                 if (contentWait.isValid())
                     std::cout << ", waitedForContentMs=" << contentWait.elapsed();
+                {
+                    auto addProcMemKb = [](pid_t targetPid, qint64& rssOut, qint64& pssOut) {
+                        // procfs files report st_size == 0, so QFile::atEnd() returns true before reading.
+                        QFile statusFile(QStringLiteral("/proc/%1/status").arg(targetPid));
+                        if (statusFile.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : statusFile.readAll().split('\n')) {
+                                if (line.startsWith("VmRSS:")) {
+                                    QList<QByteArray> const toks = line.simplified().split(' ');
+                                    if (toks.size() >= 2)
+                                        rssOut += toks.at(1).toLongLong();
+                                    break;
+                                }
+                            }
+                        }
+                        QFile smapsFile(QStringLiteral("/proc/%1/smaps_rollup").arg(targetPid));
+                        if (smapsFile.open(QIODevice::ReadOnly)) {
+                            for (QByteArray const& line : smapsFile.readAll().split('\n')) {
+                                if (line.startsWith("Pss:")) {
+                                    QList<QByteArray> const toks = line.simplified().split(' ');
+                                    if (toks.size() >= 2)
+                                        pssOut += toks.at(1).toLongLong();
+                                    break;
+                                }
+                            }
+                        }
+                    };
+
+                    int childProcs = 0;
+                    int webContentProcs = 0;
+                    qint64 childRssKb = 0;
+                    qint64 childPssKb = 0;
+                    qint64 shellRssKb = 0;
+                    qint64 shellPssKb = 0;
+                    pid_t const selfPid = ::getpid();
+                    addProcMemKb(selfPid, shellRssKb, shellPssKb);
+
+                    QSet<pid_t> placeholderPids;
+                    if (auto* lifecycleMgr = Ravel::TabLifecycleManager::instance())
+                        placeholderPids = lifecycleMgr->freezer().placeholderPids();
+
+                    QMap<pid_t, QVector<pid_t>> childrenMap;
+                    QMap<pid_t, QString> procComm;
+                    QDir procDir(QStringLiteral("/proc"));
+                    for (QString const& entry : procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                        bool ok = false;
+                        pid_t const pid = static_cast<pid_t>(entry.toLongLong(&ok));
+                        if (!ok || pid <= 0)
+                            continue;
+                        QFile sf(QStringLiteral("/proc/%1/stat").arg(pid));
+                        if (!sf.open(QIODevice::ReadOnly))
+                            continue;
+                        QByteArray const statBytes = sf.readAll();
+                        qsizetype const lp = statBytes.indexOf('(');
+                        qsizetype const rp = statBytes.lastIndexOf(')');
+                        if (lp < 0 || rp <= lp)
+                            continue;
+                        QString const comm = QString::fromUtf8(statBytes.mid(lp + 1, rp - lp - 1));
+                        QList<QByteArray> const rest = statBytes.mid(rp + 2).trimmed().split(' ');
+                        if (rest.size() < 2)
+                            continue;
+                        pid_t const ppid = static_cast<pid_t>(rest.at(1).toLongLong());
+                        childrenMap[ppid].append(pid);
+                        procComm.insert(pid, comm);
+                    }
+                    QVector<pid_t> queue = childrenMap.value(selfPid);
+                    QSet<pid_t> seen;
+                    for (qsizetype idx = 0; idx < queue.size(); ++idx) {
+                        pid_t const pid = queue.at(idx);
+                        if (seen.contains(pid))
+                            continue;
+                        seen.insert(pid);
+                        for (pid_t const grandChild : childrenMap.value(pid)) {
+                            if (!seen.contains(grandChild))
+                                queue.append(grandChild);
+                        }
+                        QString const comm = procComm.value(pid);
+                        // Leave CLONE_VM scope-holder placeholders out of child counts and memory sums.
+                        if (placeholderPids.contains(pid)
+                            || comm == QLatin1String(Ravel::CgroupFreezer::kPlaceholderComm))
+                            continue;
+                        ++childProcs;
+                        QByteArray cmdlineBytes;
+                        {
+                            QFile cmdFile(QStringLiteral("/proc/%1/cmdline").arg(pid));
+                            if (cmdFile.open(QIODevice::ReadOnly))
+                                cmdlineBytes = cmdFile.readAll();
+                        }
+                        if (cmdlineBytes.contains("WebContent") || cmdlineBytes.contains("ladybird-render")
+                            || comm.contains(QStringLiteral("WebContent")) || comm.contains(QStringLiteral("ladybird-rende")))
+                            ++webContentProcs;
+                        addProcMemKb(pid, childRssKb, childPssKb);
+                    }
+                    std::cout << ", blockedResources=" << webView->blockedResourceCount()
+                              << ", blockedSites=" << webView->blockedSiteCount()
+                              << ", blockedSitesCapped=" << (webView->blockedSitesCapped() ? "true" : "false")
+                              << ", childProcs=" << childProcs
+                              << ", webContentProcs=" << webContentProcs
+                              << ", childRssKb=" << childRssKb
+                              << ", childPssKb=" << childPssKb
+                              << ", shellRssKb=" << shellRssKb
+                              << ", shellPssKb=" << shellPssKb;
+                }
+                if (!renderCheckShot.isEmpty()) {
+                    QFileInfo const shotInfo(renderCheckShot);
+                    QDir().mkpath(shotInfo.absolutePath());
+                    QImage const shot = rootWindow->grabWindow();
+                    shot.save(renderCheckShot);
+                }
                 std::cout << ", title=\"" << webView->title().toStdString() << "\")\n"
                           << std::flush;
                 if (verifyMediaMpris) {
@@ -4548,6 +4686,22 @@ int main(int argc, char* argv[])
                     }
                 }
 
+                if (renderCheckSettleMs > 0 && !renderCheckSettled && !verifyMediaMpris && !verifyHtmlFullscreen && !verifyUnload) {
+                    if (!renderCheckSettleScheduled) {
+                        renderCheckSettleScheduled = true;
+                        renderTimeout.stop();
+                        QTimer::singleShot(renderCheckSettleMs, &app, [&, rootWindow, webView]() {
+                            if (completed)
+                                return;
+                            renderCheckSettled = true;
+                            webView->update();
+                            rootWindow->update();
+                            finishRenderCheck();
+                        });
+                    }
+                    return;
+                }
+
                 finishRenderCheck();
             };
 
@@ -4612,7 +4766,7 @@ int main(int argc, char* argv[])
                           << ", sceneGraphRendered=" << (sceneGraphRendered ? "true" : "false") << ")\n";
                 QCoreApplication::exit(1);
             });
-            renderTimeout.start(15000);
+            renderTimeout.start(std::max(15000, renderCheckSettleMs + 30000));
         }
 
         if (verifyPeek) {
@@ -6869,12 +7023,14 @@ int main(int argc, char* argv[])
                         watcher->resetForTesting();
                         // Open-source licenses: every listed component's text is bundled in the binary
                         // (RAV-57: toml++ is compiled in to read config.toml and theme.toml).
-                        for (char const* key : { "ladybird", "qt", "inter", "lucide", "tomlplusplus" }) {
+                        for (char const* key : { "ladybird", "qt", "inter", "lucide", "tomlplusplus", "easylist" }) {
                             if (Ravel::BuildInfo::licenseText(QString::fromLatin1(key)).isEmpty())
                                 fail18(QStringLiteral("licenses: no bundled license text for %1").arg(QString::fromLatin1(key)));
                         }
                         if (!Ravel::BuildInfo::licenseText(QStringLiteral("tomlplusplus")).contains(QStringLiteral("Mark Gillard")))
                             fail18(QStringLiteral("licenses: toml++ text is not its MIT license"));
+                        if (!Ravel::BuildInfo::licenseText(QStringLiteral("easylist")).contains(QStringLiteral("EasyList")))
+                            fail18(QStringLiteral("licenses: easylist text missing EasyList attribution"));
                         if (!(versionOk && engineOk && channelOk && upToDate && readyShown && backToCurrent)) {
                             fail18(QStringLiteral("about version=%1 engine=%2('%3' pin %4) channel=%5('%6') upToDate=%7 ready=%8 back=%9")
                                        .arg(versionOk).arg(engineOk).arg(engineValue, pinRev.left(7)).arg(channelOk).arg(channelValue)
@@ -8970,6 +9126,12 @@ int main(int argc, char* argv[])
         if (verifyDownloadFlood) {
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runDownloadFloodVerify(engine, downloadFloodSiteA, downloadFloodSiteB, qmlWarnings);
+            });
+        }
+
+        if (verifyContentBlocker) {
+            QTimer::singleShot(0, &app, [&]() {
+                Ravel::runContentBlockerVerify(engine, contentBlockerServer, qmlWarnings);
             });
         }
 
@@ -19259,7 +19421,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

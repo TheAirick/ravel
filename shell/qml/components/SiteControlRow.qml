@@ -14,6 +14,8 @@ Item {
     property bool clickableRow: false
     property bool rowEnabled: true
     property string tooltipText: ""
+    property string infoTip: ""
+    property string infoTipObjectName: ""
 
     default property alias trailing: trailingSlot.data
 
@@ -91,17 +93,40 @@ Item {
         anchors.rightMargin: 8
         anchors.verticalCenter: parent.verticalCenter
         spacing: 1
+        z: 1
 
-        Text {
+        Item {
             width: parent.width
-            text: row.title
-            color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
-            font.weight: Theme.fontWeightSemiBold
-            font.hintingPreference: Font.PreferNoHinting
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
+            height: titleText.implicitHeight
+
+            Text {
+                id: titleText
+                width: Math.min(
+                    implicitWidth,
+                    Math.max(40, parent.width - (rowInfoTip.visible ? rowInfoTip.width + 6 : 0)))
+                text: row.title
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.weight: Theme.fontWeightSemiBold
+                font.hintingPreference: Font.PreferNoHinting
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+            }
+
+            InfoTip {
+                id: rowInfoTip
+                objectName: row.infoTipObjectName
+                text: row.infoTip
+                accessibleName: row.title.length > 0
+                    ? qsTr("More information about %1").arg(row.title)
+                    : qsTr("More information")
+                buttonSize: 18
+                iconSize: 12
+                enabled: row.rowEnabled
+                x: titleText.width + 6
+                y: Math.max(0, (titleText.implicitHeight - height) / 2)
+            }
         }
 
         Text {

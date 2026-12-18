@@ -351,5 +351,17 @@ Column {
             font.pixelSize: 12
             font.hintingPreference: Font.PreferNoHinting
         }
+
+        Text {
+            objectName: "settingsAboutEasyListCredit"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            text: qsTr("Built-in ad, tracker, and cookie lists by the EasyList authors (GPL-3.0 / CC BY-SA 3.0).")
+            color: Theme.textTertiary
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            font.hintingPreference: Font.PreferNoHinting
+        }
     }
 }

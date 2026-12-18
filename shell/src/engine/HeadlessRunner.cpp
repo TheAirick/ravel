@@ -3,7 +3,9 @@
 #include "automation/AuthReadPolicy.h"
 
 #include "PageExtractScripts.h"
+#include "ContentBlockerBridge.h"
 #include "RavelWebApplication.h"
+#include "config/RavelConfig.h"
 #include "StringUtils.h"
 
 #include <AK/JsonArray.h>
@@ -432,6 +434,10 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
         return 1;
     }
     auto app = app_or_error.release_value();
+
+    auto privacy = RavelConfig::loadPrivacySettingsFromFile(RavelConfig::defaultConfigPath());
+    privacy.updateListsDaily = false;
+    ContentBlockerBridge::applyPolicy(*app, privacy);
 
     auto theme_or_error = RavelWebApplication::load_default_system_theme();
     if (theme_or_error.is_error()) {

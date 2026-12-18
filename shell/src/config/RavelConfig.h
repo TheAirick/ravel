@@ -151,6 +151,12 @@ class RavelConfig : public QObject {
     Q_PROPERTY(int readerMaxWidth READ readerMaxWidth WRITE setReaderMaxWidth NOTIFY configChanged)
     Q_PROPERTY(qreal readerLineHeight READ readerLineHeight WRITE setReaderLineHeight NOTIFY configChanged)
 
+    // Offline ad, tracker, and cookie-banner blocking (RAV-71)
+    Q_PROPERTY(bool privacyBlockAdsAndTrackers READ privacyBlockAdsAndTrackers WRITE setPrivacyBlockAdsAndTrackers NOTIFY configChanged)
+    Q_PROPERTY(bool privacyHideCookiePopups READ privacyHideCookiePopups WRITE setPrivacyHideCookiePopups NOTIFY configChanged)
+    Q_PROPERTY(bool privacyUpdateListsDaily READ privacyUpdateListsDaily WRITE setPrivacyUpdateListsDaily NOTIFY configChanged)
+    Q_PROPERTY(QStringList privacyAllowedSites READ privacyAllowedSites NOTIFY configChanged)
+
     // Opt-in local automation & per-Space access policy (RAV-37)
     Q_PROPERTY(bool automationEnabled READ automationEnabled WRITE setAutomationEnabled NOTIFY configChanged)
     // RAV-48 step 5: [rules] (read-only here; edited by hand in config.toml).
@@ -202,6 +208,9 @@ public:
     static QString extractAutomationDomainFromUserInput(QString const& raw, bool* ok = nullptr);
     static QString normalizeBoostDomain(QString const& raw, bool* ok = nullptr);
     static QString extractBoostDomainFromUserInput(QString const& raw, bool* ok = nullptr);
+    static QString normalizePrivacySitePattern(QString const& raw, bool* ok = nullptr);
+    static QString extractPrivacySiteFromUserInput(QString const& raw, bool* ok = nullptr);
+    static QString siteHostForPrivacyUrl(QString const& urlStr);
     static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidLoginsMode(QString const& mode);
@@ -212,6 +221,17 @@ public:
     static QString searchEngineDisplayNameFor(QString const& engine);
     static QString searchTemplateForEngine(QString const& engine, QString const& customUrl = QString());
     static QString resolveAddressInput(QString const& rawInput, QString const& searchTemplate);
+
+    struct PrivacySettings {
+        bool blockAdsAndTrackers { true };
+        bool hideCookiePopups { true };
+        bool updateListsDaily { false };
+        QStringList allowedSites;
+
+        bool operator==(PrivacySettings const& other) const = default;
+    };
+
+    static PrivacySettings loadPrivacySettingsFromFile(QString const& configPath);
 
     struct SpaceAutomationPolicy {
         std::optional<QString> trust; // "off" | "read-only" | "full-control"
@@ -485,6 +505,19 @@ public:
     qreal readerLineHeight() const { return m_state.readerLineHeight; }
     Q_INVOKABLE void setReaderLineHeight(qreal lineHeight);
 
+    PrivacySettings privacySettings() const;
+    bool privacyBlockAdsAndTrackers() const { return m_state.privacyBlockAdsAndTrackers; }
+    Q_INVOKABLE void setPrivacyBlockAdsAndTrackers(bool enabled);
+    bool privacyHideCookiePopups() const { return m_state.privacyHideCookiePopups; }
+    Q_INVOKABLE void setPrivacyHideCookiePopups(bool enabled);
+    bool privacyUpdateListsDaily() const { return m_state.privacyUpdateListsDaily; }
+    Q_INVOKABLE void setPrivacyUpdateListsDaily(bool enabled);
+    QStringList privacyAllowedSites() const { return m_state.privacyAllowedSites; }
+    Q_INVOKABLE bool setPrivacySiteAllowed(QString const& site, bool allowed);
+    Q_INVOKABLE bool isPrivacySiteAllowed(QString const& site) const;
+    Q_INVOKABLE QString normalizePrivacySite(QString const& raw) const;
+    Q_INVOKABLE QString privacySiteHostForUrl(QString const& urlStr) const;
+
     bool automationEnabled() const { return m_state.automationEnabled; }
     bool rulesEnabled() const { return m_state.rulesEnabled; }
     bool rulesAllowRun() const { return m_state.rulesAllowRun; }
@@ -700,6 +733,11 @@ private:
         int readerFontSize { 18 };
         int readerMaxWidth { 680 };
         double readerLineHeight { 1.65 };
+
+        bool privacyBlockAdsAndTrackers { true };
+        bool privacyHideCookiePopups { true };
+        bool privacyUpdateListsDaily { false };
+        QStringList privacyAllowedSites;
 
         bool automationEnabled { false };
         bool rulesEnabled { true };

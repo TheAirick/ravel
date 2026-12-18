@@ -1,0 +1,5 @@
+[privacy]
+block_ads_and_trackers = false
+hide_cookie_popups = true
+update_lists_daily = true
+allowed_sites = ["Example.COM", "www.news.example.com", "example.com", "192.168.1.10", "localhost"]

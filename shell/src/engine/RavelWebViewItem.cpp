@@ -1,5 +1,6 @@
 #include "RavelWebViewItem.h"
 
+#include "ContentBlockerBridge.h"
 #include "EmbeddedMetadata.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
@@ -2083,6 +2084,12 @@ void RavelWebViewItem::ensurePageView()
         cancelPendingJsEvaluations();
         m_consoleEntries.clear();
         ++m_navigationGeneration;
+        if (m_blockedResourceCount != 0 || m_blockedSiteCount != 0 || m_blockedSitesCapped) {
+            m_blockedResourceCount = 0;
+            m_blockedSiteCount = 0;
+            m_blockedSitesCapped = false;
+            emit contentBlockingChanged();
+        }
         resetHiddenCursor();
         resetFindState();
         setLoadProgress(0.0);
@@ -2139,6 +2146,18 @@ void RavelWebViewItem::ensurePageView()
         emit loadFinished(serialized);
         if (m_pageView && m_pageView->crash_overlay_active())
             scheduleCrashRecoveryRepresent();
+    };
+
+    m_pageView->on_content_blocking_change = [this](WebView::ContentBlockingSnapshot const& snapshot) {
+        auto const summary = ContentBlockerBridge::summarizeBlockedSnapshot(snapshot);
+        if (m_blockedResourceCount != summary.pairCount
+            || m_blockedSiteCount != summary.distinctSiteCount
+            || m_blockedSitesCapped != summary.capped) {
+            m_blockedResourceCount = summary.pairCount;
+            m_blockedSiteCount = summary.distinctSiteCount;
+            m_blockedSitesCapped = summary.capped;
+            emit contentBlockingChanged();
+        }
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {

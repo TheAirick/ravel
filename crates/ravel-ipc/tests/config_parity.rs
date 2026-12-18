@@ -53,6 +53,12 @@ fn summary(bytes: &[u8]) -> Value {
     }
     json!({
         "ok": true,
+        "privacy": {
+            "block_ads_and_trackers": cfg.privacy.block_ads_and_trackers,
+            "hide_cookie_popups": cfg.privacy.hide_cookie_popups,
+            "update_lists_daily": cfg.privacy.update_lists_daily,
+            "allowed_sites": cfg.privacy.allowed_sites,
+        },
         "automation": {
             "enabled": a.enabled,
             "automation_space_enabled": a.automation_space_enabled,

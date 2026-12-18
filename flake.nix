@@ -22,6 +22,7 @@
           }
         );
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
+      blockListsPin = builtins.fromJSON (builtins.readFile ./pins/content-blocker-lists.json);
       # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
       ladybirdQueuePatches =
         let
@@ -525,6 +526,9 @@ EOF
               "--set"
               "LADYBIRD_LIBEXEC_DIR"
               "${ladybirdEngine}/libexec"
+              "--set-default"
+              "RAVEL_CONTENT_BLOCKER_LISTS_DIR"
+              "${ravelBlockLists}/share/ravel/content-blocking"
             ];
 
             meta = {
@@ -549,6 +553,8 @@ EOF
                 ./tests
                 # RAV-60: `ravel launchers connect` embeds the launcher recipes.
                 ./integrations/launchers
+                # RAV-71: config::tests::rav71_example_config_matches_defaults_strictly parses the example config.
+                ./docs/config.example.toml
               ];
             };
 
@@ -562,6 +568,39 @@ EOF
               mainProgram = "ravel";
             };
           };
+
+          easylistSrc = pkgs.fetchFromGitHub {
+            owner = "easylist";
+            repo = "easylist";
+            rev = blockListsPin.rev;
+            hash = blockListsPin.src_hash;
+          };
+
+          # RAV-71: Offline bundled EasyList, EasyPrivacy, and EasyList Cookie List.
+          # Built from the pinned easylist/easylist checkout and shipped as separate
+          # data files under their own GPL-3.0-or-later / CC-BY-SA-3.0 licenses.
+          ravelBlockLists =
+            pkgs.runCommand
+              "ravel-content-blocker-lists-${builtins.substring 0 8 blockListsPin.rev}"
+              {
+                nativeBuildInputs = [ pkgs.python3 ];
+                meta = {
+                  description = "Bundled offline content-blocking filter lists (EasyList, EasyPrivacy, EasyList Cookie List)";
+                  homepage = "https://easylist.to/";
+                  license = [
+                    pkgs.lib.licenses.gpl3Plus
+                    pkgs.lib.licenses.cc-by-sa-30
+                  ];
+                  platforms = supportedSystems;
+                };
+              }
+              ''
+                python3 ${./scripts/build-block-lists.py} \
+                  --src ${easylistSrc} \
+                  --pin ${./pins/content-blocker-lists.json} \
+                  --licenses ${./packaging/content-blocking} \
+                  --out "$out/share/ravel/content-blocking"
+              '';
 
           ravelAssets = pkgs.runCommand "ravel-desktop-assets-${ravelVersion}" { } ''
             install -Dm644 ${./packaging/com.ravelbrowser.ravel.desktop} "$out/share/applications/com.ravelbrowser.ravel.desktop"
@@ -643,11 +682,13 @@ EOF
               ravelShell
               ravelRust
               ravelAssets
+              ravelBlockLists
             ];
             passthru = {
               shell = ravelShell;
               rust = ravelRust;
               assets = ravelAssets;
+              blockLists = ravelBlockLists;
               engine = ladybirdEngine;
               sdk = ladybirdSdk;
             };
@@ -696,6 +737,7 @@ EOF
           ravel-shell = ravelShell;
           ravel-tests = ravelTests;
           ravel-rust = ravelRust;
+          content-blocker-lists = ravelBlockLists;
           inherit ravel ravel-portable;
           # NixOS and RunicOS install `ravel`; other distros want `ravel-portable` (README).
           default = ravel;
@@ -720,6 +762,7 @@ EOF
         let
           ladybirdEngine = self.packages.${system}.ladybird-engine;
           ladybirdSdk = self.packages.${system}.ladybird-sdk;
+          ravelBlockLists = self.packages.${system}.content-blocker-lists;
           qtPackages = [
             pkgs.qt6.qtbase
             pkgs.qt6.qtdeclarative
@@ -780,6 +823,7 @@ EOF
             LADYBIRD_LIBEXEC_DIR = "${ladybirdSdk}/libexec";
             LADYBIRD_PIN_REV = ladybirdPin.rev;
             LADYBIRD_PIN_VERSION = ladybirdPin.version;
+            RAVEL_CONTENT_BLOCKER_LISTS_DIR = "${ravelBlockLists}/share/ravel/content-blocking";
             FONTCONFIG_FILE = "${fontsConf}";
 
             shellHook = ''
@@ -824,6 +868,7 @@ EOF
         let
           ladybirdEngine = self.packages.${system}.ladybird-engine;
           ladybirdSdk = self.packages.${system}.ladybird-sdk;
+          ravelBlockLists = self.packages.${system}.content-blocker-lists;
         in
         {
           ladybird-pin-check = pkgs.runCommand "ravel-ladybird-pin-check" { } ''

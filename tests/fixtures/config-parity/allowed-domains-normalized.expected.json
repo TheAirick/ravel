@@ -19,6 +19,12 @@
     }
   },
   "ok": true,
+  "privacy": {
+    "allowed_sites": [],
+    "block_ads_and_trackers": true,
+    "hide_cookie_popups": true,
+    "update_lists_daily": false
+  },
   "rules": {
     "allow_run": false,
     "enabled": true

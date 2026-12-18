@@ -218,12 +218,15 @@ void RavelWebApplication::enforce_zero_telemetry_defaults()
 {
     // Zero-telemetry guardrail (AGENTS.md): disable upstream Ladybird's
     // UpdateChecker so it never pings download.ladybird.org/releases.json,
-    // and keep crash report submission disabled.
+    // keep crash report submission disabled, and keep automatic filter-list
+    // downloads disabled until ContentBlockerBridge applies [privacy].
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     settings().set_update_checks_enabled(false);
     if (auto* checker = update_checker())
         checker->settings_changed();
 #endif
+    settings().set_filter_list_updates_enabled(false);
+    settings().set_background_networking_enabled(false);
     settings().set_crash_report_sending(WebView::CrashReportSending::NeverSend);
 }
 

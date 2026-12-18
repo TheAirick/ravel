@@ -26,6 +26,7 @@ Item {
     // RAV-62: a child row of the row above it (indented), and a NEW tag after the title.
     property bool indent: false
     property bool isNew: false
+    property string infoTip: ""
     readonly property real indentX: indent ? Theme.settingsRowIndent : 0
     readonly property string rowId: objectName.indexOf("settingsRow_") === 0 ? objectName.slice(12) : ""
     readonly property string trailingGlyph: kind === "link" ? "arrow-up-right" : (kind === "page" ? "chevron-right" : "")
@@ -485,7 +486,12 @@ Item {
         Text {
             id: titleText
             objectName: parent.labelName
-            width: Math.min(implicitWidth, parent.width - (newTag.visible ? newTag.width + 8 : 0))
+            width: Math.min(
+                implicitWidth,
+                Math.max(40,
+                    parent.width
+                        - (newTag.visible ? newTag.width + 8 : 0)
+                        - (infoBtn.visible ? infoBtn.width + 6 : 0)))
             text: parent.row ? parent.row.title : ""
             textFormat: Text.PlainText
             color: Theme.textPrimary
@@ -518,6 +524,20 @@ Item {
                 font.letterSpacing: 0.3
                 font.hintingPreference: Font.PreferNoHinting
             }
+        }
+
+        InfoTip {
+            id: infoBtn
+            objectName: parent.row && parent.row.rowId.length > 0
+                ? ("settingsInfoButton_" + parent.row.rowId)
+                : (parent.labelName.length > 0 ? "settingsRowInfoButton" : "")
+            text: parent.row ? parent.row.infoTip : ""
+            accessibleName: parent.row && parent.row.title.length > 0
+                ? qsTr("More information about %1").arg(parent.row.title)
+                : qsTr("More information")
+            enabled: parent.row ? parent.row.rowEnabled : true
+            x: titleText.width + (newTag.visible ? newTag.width + 8 : 0) + 6
+            y: Math.max(0, (Math.min(titleText.implicitHeight, titleText.font.pixelSize * 1.4) - height) / 2)
         }
     }
 }
