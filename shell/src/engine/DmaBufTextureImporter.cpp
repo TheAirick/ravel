@@ -584,19 +584,42 @@ DmaBufTextureImporter::ImportResult DmaBufTextureImporter::import_or_get(
 #endif
 }
 
-void DmaBufTextureImporter::set_active_binding(QSGTexture* texture, BackingStoreId store)
+Vector<BackingStoreId> DmaBufTextureImporter::set_active_binding(QSGTexture* texture, BackingStoreId store)
 {
+    Vector<BackingStoreId> completed;
+
     if (m_active_store.bitmap_id >= 0 && m_active_store != store) {
-        void* fence = create_gpu_fence();
-        m_in_flight_stores.push_back({ m_active_store, fence });
-        if (m_lease_tracker)
-            m_lease_tracker->add_in_flight_store(m_active_store, this);
+        void* prev_fence = m_active_draw_fence;
+        m_active_draw_fence = nullptr;
+
+        if (prev_fence && is_gpu_fence_signaled(prev_fence, 0ULL)) {
+            destroy_gpu_fence(prev_fence);
+            completed.append(m_active_store);
+        } else {
+            void* fence = prev_fence ? prev_fence : create_gpu_fence();
+            m_in_flight_stores.push_back({ m_active_store, fence });
+            if (m_lease_tracker)
+                m_lease_tracker->add_in_flight_store(m_active_store, this);
+        }
     }
 
     m_active_texture = texture;
     m_active_store = store;
     if (m_lease_tracker)
         m_lease_tracker->mark_bound_store(store, this);
+
+    return completed;
+}
+
+void DmaBufTextureImporter::record_active_draw_fence()
+{
+    if (m_active_store.bitmap_id < 0)
+        return;
+    if (m_active_draw_fence) {
+        destroy_gpu_fence(m_active_draw_fence);
+        m_active_draw_fence = nullptr;
+    }
+    m_active_draw_fence = create_gpu_fence();
 }
 
 void DmaBufTextureImporter::prune_except(ReadonlySpan<void const*> live_shared_image_buffers)
@@ -654,11 +677,15 @@ Vector<BackingStoreId> DmaBufTextureImporter::destroy_all_resources()
     Vector<BackingStoreId> released;
 
     auto* gl_ctx = QOpenGLContext::currentContext();
-    if (gl_ctx && (!m_in_flight_stores.empty() || !m_retired_textures.empty() || !m_cache.empty())) {
+    if (gl_ctx && (m_active_draw_fence || !m_in_flight_stores.empty() || !m_retired_textures.empty() || !m_cache.empty())) {
         if (auto* funcs = gl_ctx->functions())
             funcs->glFinish();
     }
 
+    if (m_active_draw_fence) {
+        destroy_gpu_fence(m_active_draw_fence);
+        m_active_draw_fence = nullptr;
+    }
     if (m_active_store.bitmap_id >= 0) {
         released.append(m_active_store);
         m_active_store = {};

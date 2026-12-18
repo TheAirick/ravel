@@ -126,9 +126,17 @@ public:
         ReadonlySpan<DmaBufPlaneSpec> planes);
 
     // Records which backing store is now bound to the active scene graph node.
-    // If switching away from a previous backing store, inserts a GPU fence so the previous
-    // backing store is not returned to ladybird-gpu until the GPU finishes sampling it.
-    void set_active_binding(QSGTexture* texture, BackingStoreId store);
+    // If switching away from a previous backing store:
+    // - When a draw fence from the previous frame's afterRendering is already signaled,
+    //   returns that store immediately so the GUI thread can release it before the new frame
+    //   renders or blocks in eglSwapBuffers().
+    // - Otherwise tracks the previous backing store in flight behind a GPU fence until the
+    //   GPU finishes sampling it.
+    Vector<BackingStoreId> set_active_binding(QSGTexture* texture, BackingStoreId store);
+
+    // Records a GPU completion fence after Qt Quick submits draw commands sampling the
+    // currently bound backing store (called from QQuickWindow::afterRendering).
+    void record_active_draw_fence();
 
     // Retires any cached textures whose backing SharedImageBuffer is no longer alive.
     void prune_except(ReadonlySpan<void const*> live_shared_image_buffers);
@@ -181,6 +189,7 @@ private:
 
     QSGTexture* m_active_texture { nullptr };
     BackingStoreId m_active_store;
+    void* m_active_draw_fence { nullptr };
     std::vector<CachedTexture> m_cache;
     std::vector<RetiredTexture> m_retired_textures;
     std::vector<InFlightStore> m_in_flight_stores;

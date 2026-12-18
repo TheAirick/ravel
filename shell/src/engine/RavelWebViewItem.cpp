@@ -5100,20 +5100,25 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                 std::lock_guard<std::mutex> lock(state->mutex);
                 importer = state->importer.lock();
             }
-            if (!importer || !importer->has_in_flight_releases() || !QOpenGLContext::currentContext())
+            if (!importer || !QOpenGLContext::currentContext())
                 return;
 
-            // Always poll non-blockingly (0 ns timeout); flush on frameSwapped and retry on
-            // the next frame via window->update() if any fence is still in flight.
-            auto completed = importer->poll_completed_releases(/*flush_commands=*/isFrameSwapped);
-            bool const stillPending = isFrameSwapped && importer->has_in_flight_releases();
+            if (importer->has_in_flight_releases()) {
+                // Always poll non-blockingly (0 ns timeout) with flush so completed fences
+                // release before eglSwapBuffers() can block waiting for the next vsync.
+                auto completed = importer->poll_completed_releases(/*flush_commands=*/true);
+                bool const stillPending = isFrameSwapped && importer->has_in_flight_releases();
 #ifdef RAVEL_SCROLL_BENCH
-            std::cerr << "SCROLL_TRACE poll_fence " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
-                      << " swapped=" << (isFrameSwapped ? 1 : 0)
-                      << " done=" << completed.size()
-                      << " pending=" << (stillPending ? 1 : 0) << '\n';
+                std::cerr << "SCROLL_TRACE poll_fence " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
+                          << " swapped=" << (isFrameSwapped ? 1 : 0)
+                          << " done=" << completed.size()
+                          << " pending=" << (stillPending ? 1 : 0) << '\n';
 #endif
-            RavelWebViewItem::postQtDmaBufReleasesToGui(state, move(completed), stillPending);
+                RavelWebViewItem::postQtDmaBufReleasesToGui(state, move(completed), stillPending);
+            }
+
+            if (!isFrameSwapped)
+                importer->record_active_draw_fence();
         };
 
         m_afterRenderingConnection = QObject::connect(
@@ -5531,9 +5536,11 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                     return rootNode;
                 }
 
-                importer->set_active_binding(
+                auto immediateReleases = importer->set_active_binding(
                     importResult.texture,
                     { m_pendingQtDmaBufFrame.page_id, m_pendingQtDmaBufFrame.bitmap_id });
+                if (!immediateReleases.is_empty())
+                    RavelWebViewItem::postQtDmaBufReleasesToGui(m_renderState, move(immediateReleases), false);
 #ifdef RAVEL_SCROLL_BENCH
                 std::cerr << "SCROLL_TRACE paint_node " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
                           << " mode=qt-dmabuf bmp=" << m_pendingQtDmaBufFrame.bitmap_id
