@@ -1,0 +1,578 @@
+#include "model/TabManager.h"
+
+#include "config/FallbackLauncher.h"
+#include "config/RavelConfig.h"
+#include "credentials/CredentialManager.h"
+#include "credentials/CredentialMatcher.h"
+#include "engine/RavelWebApplication.h"
+#include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
+#include "model/DownloadGuard.h"
+
+#include <LibWebView/Application.h>
+
+#include <QDateTime>
+#include <QMetaObject>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QTimer>
+#include <QUrl>
+
+namespace Ravel {
+
+void TabManager::disconnectTabConnections(TabEntry& entry)
+{
+    for (auto const& conn : entry.connections)
+        QObject::disconnect(conn);
+    entry.connections.clear();
+}
+
+void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
+{
+    if (!view)
+        return;
+    auto* entry = mutableTabById(tabId);
+    if (!entry)
+        return;
+    if (entry->webView == view)
+        return;
+
+    disconnectTabConnections(*entry);
+    entry->webView = view;
+    // A tab unloaded with a kept state may get a new view (its delegate was recreated).
+    if (!entry->isLoaded && entry->discardSnapshot.has_value() && entry->discardSnapshot->kept && view->deferredLoad())
+        view->setPendingDiscardRestore(entry->discardSnapshot->kept, entry->url, entry->discardSnapshot->resumeUrl());
+    QString const curActiveSplitId = activeSplitGroupId();
+    if (!curActiveSplitId.isEmpty() && entry->splitGroupId == curActiveSplitId
+        && !entry->explicitlyUnloaded && view->deferredLoad()) {
+        view->setDeferredLoad(false);
+        entry->isLoaded = true;
+    } else if (!view->deferredLoad()) {
+        entry->isLoaded = true;
+    }
+    view->setWorkspaceProfileKey(profileKeyForWorkspace(entry->workspaceId));
+    if (entry->isMuted)
+        view->setMuted(true);
+
+    auto connectProp = [&](auto signal, auto handler) {
+        entry->connections.append(QObject::connect(view, signal, this, handler));
+    };
+
+    connectProp(&RavelWebViewItem::titleChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        QString const t = view->title().isEmpty()
+            ? (view->url().isEmpty() ? QStringLiteral("New Tab") : displayHostForUrl(view->url()))
+            : view->title();
+        if (m_tabs[row].title != t) {
+            m_tabs[row].title = t;
+            emitRowDataChanged(row, { TitleRole });
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+            emit structureChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::urlChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].url != view->url()) {
+            QString const prevUrl = m_tabs[row].url;
+            QString const nextUrl = view->url();
+            m_tabs[row].url = nextUrl;
+            bool clearedFavicon = false;
+            if (!m_tabs[row].faviconSource.isEmpty()
+                && !prevUrl.isEmpty()
+                && !nextUrl.isEmpty()
+                && !RavelWebViewItem::isSameSiteForFavicon(prevUrl, nextUrl)
+                && view->faviconSource().isEmpty()) {
+                m_tabs[row].faviconSource.clear();
+                clearedFavicon = true;
+            }
+            if (m_tabs[row].readerState != QStringLiteral("off")) {
+                QString const newNoFrag = stripUrlFragment(m_tabs[row].url);
+                if (newNoFrag != m_tabs[row].readerUrlNoFragment)
+                    exitReaderMode(tabId, QStringLiteral("navigation"));
+            }
+            QList<int> changedRoles { UrlRole };
+            if (clearedFavicon)
+                changedRoles.append(FaviconSourceRole);
+            emitRowDataChanged(row, changedRoles);
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+            emit structureChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::userInteracted, [this, tabId]() {
+        if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
+            promoteDraftTab(tabId);
+    });
+
+    connectProp(&RavelWebViewItem::navigationStarted, [this, tabId]() {
+        auto const* tab = tabById(tabId);
+        if (tab && tab->readerState != QStringLiteral("off"))
+            exitReaderMode(tabId, QStringLiteral("navigation"));
+    });
+
+    connectProp(&RavelWebViewItem::pageViewUnloaded, [this, tabId]() {
+        auto const* tab = tabById(tabId);
+        if (tab && tab->readerState != QStringLiteral("off"))
+            exitReaderMode(tabId, QStringLiteral("unloaded"));
+    });
+
+    connectProp(&RavelWebViewItem::isLoadingChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].isLoading != view->isLoading()) {
+            m_tabs[row].isLoading = view->isLoading();
+            emitRowDataChanged(row, { IsLoadingRole });
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+            emit structureChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::loadProgressChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        m_tabs[row].loadProgress = view->loadProgress();
+        emitRowDataChanged(row, { LoadProgressRole });
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+    });
+
+    connectProp(&RavelWebViewItem::canGoBackChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].canGoBack != view->canGoBack()) {
+            m_tabs[row].canGoBack = view->canGoBack();
+            emitRowDataChanged(row, { CanGoBackRole });
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::canGoForwardChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].canGoForward != view->canGoForward()) {
+            m_tabs[row].canGoForward = view->canGoForward();
+            emitRowDataChanged(row, { CanGoForwardRole });
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::faviconSourceChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].faviconSource != view->faviconSource()) {
+            m_tabs[row].faviconSource = view->faviconSource();
+            emitRowDataChanged(row, { FaviconSourceRole });
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+            emit structureChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::themeColorChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].themeColor != view->themeColor()) {
+            m_tabs[row].themeColor = view->themeColor();
+            emitRowDataChanged(row, { ThemeColorRole });
+            emit structureChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::isAudibleChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].isAudible != view->isAudible()) {
+            m_tabs[row].isAudible = view->isAudible();
+            emitRowDataChanged(row, { IsAudibleRole });
+            emit structureChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::isMutedChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].isMuted != view->isMuted()) {
+            m_tabs[row].isMuted = view->isMuted();
+            emitRowDataChanged(row, { IsMutedRole });
+            emit structureChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::zoomLevelChanged, [this, tabId]() {
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+    });
+
+    connectProp(&RavelWebViewItem::findInPageChanged, [this, tabId]() {
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+    });
+
+    connectProp(&RavelWebViewItem::hoveredUrlChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].hoveredUrl != view->hoveredUrl()) {
+            m_tabs[row].hoveredUrl = view->hoveredUrl();
+            if (!m_tabs[row].hoveredUrl.isEmpty())
+                m_hoveredPaneTabId = tabId;
+            else if (m_hoveredPaneTabId == tabId)
+                m_hoveredPaneTabId = -1;
+            emitRowDataChanged(row, { HoveredUrlRole });
+            QString const curActiveSplitId = activeSplitGroupId();
+            bool const inActiveSplit = !curActiveSplitId.isEmpty() && m_tabs[row].splitGroupId == curActiveSplitId;
+            if (m_activeTabId == tabId || inActiveSplit)
+                emit activeTabStateChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::presentationModeChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        if (m_tabs[row].presentationMode != view->presentationMode()) {
+            m_tabs[row].presentationMode = view->presentationMode();
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::htmlFullscreenChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        bool const fs = view->htmlFullscreen();
+        if (fs && m_activeTabId != tabId) {
+            view->exitHtmlFullscreen();
+            return;
+        }
+        if (m_tabs[row].htmlFullscreen != fs) {
+            m_tabs[row].htmlFullscreen = fs;
+            if (fs && m_tabs[row].readerState != QStringLiteral("off"))
+                exitReaderMode(tabId, QStringLiteral("fullscreen"));
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::activateRequested, [this, tabId]() {
+        // RAV-42 §1.4 G5: A page's window.focus() must NEVER pull the user across Spaces
+        // or steal focus from an agent-driven / agent-opened tab.
+        auto const* tab = tabById(tabId);
+        if (!tab)
+            return;
+        if ((!tab->isEssential && tab->workspaceId != m_currentWorkspaceId)
+            || tab->agentOpened
+            || tab->agentActive) {
+            return;
+        }
+        activateTab(tabId);
+    });
+
+    connectProp(&RavelWebViewItem::closeRequested, [this, tabId]() {
+        QMetaObject::invokeMethod(
+            this,
+            [this, tabId]() { handleTabCloseRequested(tabId); },
+            Qt::QueuedConnection);
+    });
+
+    connectProp(&RavelWebViewItem::beforeUnloadRequested, [this, tabId]() {
+        handleTabBeforeUnloadRequested(tabId);
+    });
+
+    connectProp(&RavelWebViewItem::beforeUnloadAnswered, [this, tabId](bool leave) {
+        handleTabBeforeUnloadAnswered(tabId, leave);
+    });
+
+    connectProp(&RavelWebViewItem::beforeUnloadDismissed, [this, tabId]() {
+        handleTabBeforeUnloadDismissed(tabId);
+    });
+
+    connectProp(&RavelWebViewItem::crashStateChanged, [this, tabId, view]() {
+        if (view->crashed())
+            handleTabWebContentCrashed(tabId);
+    });
+
+    connectProp(&RavelWebViewItem::loadFinished, [this, tabId, view](QString const& loadedUrl) {
+        int const row = findIndexById(tabId);
+        if (row < 0 || !m_tabs[row].discardSnapshot.has_value())
+            return;
+        if (m_tabs[row].discardSnapshot->matchesUrl(loadedUrl)) {
+            DiscardSnapshot snap = std::move(*m_tabs[row].discardSnapshot);
+            m_tabs[row].discardSnapshot.reset();
+            view->applyDiscardSnapshot(snap);
+        } else if (!loadedUrl.isEmpty() && loadedUrl != QStringLiteral("about:blank")) {
+            m_tabs[row].discardSnapshot.reset();
+        }
+    });
+
+    syncTabFromWebView(tabId, view);
+    emit tabWebViewAttached(tabId, view);
+    if (m_activeTabId == tabId) {
+        emit activeTabChanged();
+        if (m_startPageState == QLatin1String("handoff") || (entry->isDraftTab && !entry->url.isEmpty()))
+            focusActiveWebView();
+    }
+}
+
+void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
+{
+    auto* entry = mutableTabById(tabId);
+    if (!entry || entry->webView != view)
+        return;
+    if (entry->readerState != QStringLiteral("off"))
+        exitReaderMode(tabId, QStringLiteral("unloaded"));
+    emit tabWebViewDetaching(tabId);
+    bool const wasFullscreen = entry->htmlFullscreen;
+    entry->htmlFullscreen = false;
+    disconnectTabConnections(*entry);
+    entry->webView = nullptr;
+    if (m_activeTabId == tabId) {
+        if (wasFullscreen)
+            emit activeTabStateChanged();
+        emit activeTabChanged();
+    }
+}
+
+void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || !view)
+        return;
+
+    auto& tab = m_tabs[row];
+    QString const prevUrl = tab.url;
+    if (!view->title().isEmpty())
+        tab.title = view->title();
+    if (!view->url().isEmpty())
+        tab.url = view->url();
+    tab.isLoading = view->isLoading();
+    tab.loadProgress = view->loadProgress();
+    tab.canGoBack = view->canGoBack();
+    tab.canGoForward = view->canGoForward();
+    if (!view->faviconSource().isEmpty()) {
+        tab.faviconSource = view->faviconSource();
+    } else if (!tab.faviconSource.isEmpty()
+        && !prevUrl.isEmpty()
+        && !tab.url.isEmpty()
+        && !RavelWebViewItem::isSameSiteForFavicon(prevUrl, tab.url)) {
+        tab.faviconSource.clear();
+    }
+    if (view->themeColor().isValid())
+        tab.themeColor = view->themeColor();
+    tab.isAudible = view->isAudible();
+    tab.isMuted = view->isMuted();
+    tab.hoveredUrl = view->hoveredUrl();
+    tab.presentationMode = view->presentationMode();
+    tab.htmlFullscreen = (m_activeTabId == tabId) && view->htmlFullscreen();
+
+    emitRowDataChanged(row, {
+        TitleRole,
+        UrlRole,
+        IsLoadingRole,
+        LoadProgressRole,
+        CanGoBackRole,
+        CanGoForwardRole,
+        FaviconSourceRole,
+        ThemeColorRole,
+        IsAudibleRole,
+        IsMutedRole,
+        HoveredUrlRole,
+    });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
+int TabManager::tabIdForPageView(WebView::ViewImplementation const* pageView) const
+{
+    if (!pageView)
+        return -1;
+    for (auto const& tab : m_tabs) {
+        if (tab.webView && tab.webView->pageViewPtr() == pageView)
+            return tab.id;
+    }
+    return -1;
+}
+
+void TabManager::bindToWebApplication()
+{
+    if (m_boundToWebApp)
+        return;
+    m_boundToWebApp = true;
+
+    // Gentle 5-minute periodic Today auto-archive sweep in live browser sessions (§4.4).
+    m_autoArchiveTimer.start();
+
+    // Wire native CredentialManager fill & sandbox callbacks directly in C++ so secrets never enter QML
+    // and navigation-race origin checks + explicit fieldKind flow end-to-end (RAV-9, RAV-42 §2.1).
+    QPointer<TabManager> selfForCreds(this);
+    CredentialManager::instance()->setIsTabSandboxedCallback([selfForCreds](int tabId) -> bool {
+        return selfForCreds && selfForCreds->isTabInSandboxedSpace(tabId);
+    });
+    CredentialManager::instance()->setFillTabCallback(
+        [selfForCreds](
+            int tabId,
+            QString const& expectedOrigin,
+            CredentialSecret const& secret,
+            bool totpOnly,
+            QString const& fieldKind,
+            QString& detailOut) -> CredentialManager::FillOutcome {
+            if (!selfForCreds) {
+                detailOut = QStringLiteral("Browser window closed before autofill completed.");
+                return CredentialManager::FillOutcome::Failed;
+            }
+            return selfForCreds->fillAutofillCredential(tabId, expectedOrigin, secret, totpOnly, fieldKind, detailOut);
+        });
+
+    RavelWebViewItem::setNewWebViewCallback(
+        [this](int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
+            std::optional<bool> parentIsPrivate;
+            if (auto const* sourceTab = tabById(sourceTabId); sourceTab && sourceTab->webView)
+                parentIsPrivate = sourceTab->webView->isPageViewPrivate();
+            RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate);
+            int const newTabId = openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
+            RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt);
+            auto const* entry = tabById(newTabId);
+            if (entry && entry->webView)
+                return entry->webView->pageViewHandle();
+            return {};
+        });
+
+    if (!WebView::Application::is_initialized())
+        return;
+
+    RavelWebApplication::the().set_open_url_in_new_tab_handler(
+        [this](URL::URL const& url, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) {
+            QString const serialized = qstring_from_ak_string(url.serialize());
+            bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
+            int const sourceId = tabIdForPageView(source_view);
+            QMetaObject::invokeMethod(
+                this,
+                [this, serialized, activate, sourceId]() {
+                    if (isInternalUrl(serialized))
+                        return;
+                    openUrlFromSource(serialized, activate, sourceId, /*skipStartPage=*/false);
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void TabManager::focusActiveWebView()
+{
+    if (auto const* active = tabById(m_activeTabId); active && active->readerState == QStringLiteral("on")) {
+        emit readerFocusRequested(m_activeTabId);
+        return;
+    }
+    if (auto const* active = tabById(m_activeTabId); active && !active->internalPage.isEmpty()) {
+        emit internalPageFocusRequested(m_activeTabId);
+        return;
+    }
+    if (auto* view = activeWebView()) {
+        view->forceActiveFocus(Qt::OtherFocusReason);
+        view->syncSystemFocus();
+    }
+}
+
+
+void TabManager::setTabUrlForTesting(int tabId, QString const& url)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    if (m_tabs[row].url == url)
+        return;
+    m_tabs[row].url = url;
+    if (m_tabs[row].readerState != QStringLiteral("off")) {
+        if (stripUrlFragment(url) != m_tabs[row].readerUrlNoFragment)
+            exitReaderMode(tabId, QStringLiteral("navigation"));
+    }
+    emitRowDataChanged(row, { UrlRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+}
+
+void TabManager::setTabPresentationForTesting(int tabId, QString const& title, QString const& faviconSource)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    if (!title.isEmpty())
+        m_tabs[row].title = title;
+    if (!faviconSource.isEmpty())
+        m_tabs[row].faviconSource = faviconSource;
+    emitRowDataChanged(row, { TitleRole, FaviconSourceRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
+void TabManager::bumpTabNavigationGenerationForTesting(int tabId)
+{
+    m_testNavGenOverrides[tabId] = m_testNavGenOverrides.value(tabId, 0) + 1;
+}
+
+CredentialManager::FillOutcome TabManager::fillAutofillCredential(
+    int tabId,
+    QString const& expectedOrigin,
+    CredentialSecret const& secret,
+    bool totpOnly,
+    QString const& fieldKind,
+    QString& detailOut)
+{
+    auto const* entry = tabById(tabId);
+    if (!entry || !entry->isLoaded || !entry->internalPage.isEmpty()) {
+        detailOut = QStringLiteral("Tab is no longer active for autofill.");
+        return CredentialManager::FillOutcome::Failed;
+    }
+    if (!entry->isEssential && isWorkspaceSandboxed(entry->workspaceId)) {
+        detailOut = QStringLiteral("Saved logins are off in Sandboxed Spaces.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+    }
+    if (m_activeTabId != tabId) {
+        detailOut = QStringLiteral("Switched away from tab before autofill completed.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+    }
+    RavelWebViewItem* view = webViewForTab(tabId);
+    if (!view || !view->hasLivePageView()) {
+        detailOut = QStringLiteral("Page is not ready for autofill.");
+        return CredentialManager::FillOutcome::Failed;
+    }
+    if (!CredentialMatcher::originsMatchExactly(view->url(), expectedOrigin)) {
+        detailOut = QStringLiteral("Page navigated to a different origin before autofill completed.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+    }
+    bool const ok = view->fillCredentials(
+        expectedOrigin,
+        secret.username,
+        secret.password,
+        secret.totp,
+        totpOnly,
+        fieldKind);
+    if (!ok) {
+        detailOut = QStringLiteral("Page origin changed before autofill completed.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+    }
+    return CredentialManager::FillOutcome::Succeeded;
+}
+
+
+} // namespace Ravel

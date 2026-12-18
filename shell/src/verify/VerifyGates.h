@@ -1,0 +1,34 @@
+#pragma once
+
+#include <QString>
+
+namespace Ravel {
+
+struct VerifyContext;
+
+QString defaultRenderCheckUrl(QString const& initialUrl, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris);
+
+// Return false to abort main() with exit code 1 before app.exec().
+bool runVerifySmoke(VerifyContext& ctx);
+bool runVerifyRenderCheck(VerifyContext& ctx);
+bool runVerifyPeek(VerifyContext& ctx);
+bool runVerifyThemeSync(VerifyContext& ctx);
+bool runVerifySettings(VerifyContext& ctx);
+bool runVerifyLifecycle(VerifyContext& ctx);
+bool runVerifyIcons(VerifyContext& ctx);
+bool runVerifyPalette(VerifyContext& ctx);
+bool runVerifyContextActions(VerifyContext& ctx);
+bool runVerifyAutofill(VerifyContext& ctx);
+bool runVerifyEssentials(VerifyContext& ctx);
+bool runVerifyAuthRead(VerifyContext& ctx);
+bool runVerifyPrivateSession(VerifyContext& ctx);
+bool runVerifyAgentBridge(VerifyContext& ctx);
+bool runVerifyClipboard(VerifyContext& ctx);
+bool runVerifyRicingOnboarding(VerifyContext& ctx);
+bool runVerifyPopouts(VerifyContext& ctx);
+bool runVerifyTileFolders(VerifyContext& ctx);
+bool runVerifyImport(VerifyContext& ctx);
+bool runVerifyReader(VerifyContext& ctx);
+bool runVerifySpaceOrganizer(VerifyContext& ctx);
+
+} // namespace Ravel

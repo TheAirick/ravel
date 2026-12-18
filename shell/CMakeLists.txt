@@ -425,8 +425,60 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
         QT_RESOURCE_ALIAS icons/wonder/WonderPaths.js
 )
 
+# RAV-77: extracted built-in --verify-* / --smoke-test harness sources (kept in one block
+# to avoid merge friction with feature branches editing QML or src/motion/).
+set(RAVEL_VERIFY_SOURCES
+    src/verify/LoopbackVerifyHttpServer.h
+    src/verify/LoopbackVerifyHttpServer.cpp
+    src/verify/VerifyAgentBridge.cpp
+    src/verify/VerifyAuthRead.cpp
+    src/verify/VerifyAutofill.cpp
+    src/verify/VerifyClipboard.cpp
+    src/verify/VerifyContext.h
+    src/verify/VerifyContext.cpp
+    src/verify/VerifyContextActions.cpp
+    src/verify/VerifyEssentials.cpp
+    src/verify/VerifyGates.h
+    src/verify/VerifyIcons.cpp
+    src/verify/VerifyImport.cpp
+    src/verify/VerifyLifecycle.cpp
+    src/verify/VerifyPalette.cpp
+    src/verify/VerifyPeek.cpp
+    src/verify/VerifyPopouts.cpp
+    src/verify/VerifyPrivateSession.cpp
+    src/verify/VerifyReader.cpp
+    src/verify/VerifyRenderCheck.cpp
+    src/verify/VerifyRicingOnboarding.cpp
+    src/verify/VerifySettings.cpp
+    src/verify/VerifySmoke.cpp
+    src/verify/VerifySpaceOrganizer.cpp
+    src/verify/VerifyThemeSync.cpp
+    src/verify/VerifyTileFolders.cpp
+)
+
+# RAV-77: TabManager partial implementation files (shared by ravel-shell and test targets).
+set(RAVEL_TABMANAGER_SOURCES
+    src/model/TabManager.cpp
+    src/model/TabManagerAgent.cpp
+    src/model/TabManagerClose.cpp
+    src/model/TabManagerFolders.cpp
+    src/model/TabManagerImport.cpp
+    src/model/TabManagerInternal.h
+    src/model/TabManagerReader.cpp
+    src/model/TabManagerSession.cpp
+    src/model/TabManagerSettings.cpp
+    src/model/TabManagerSleep.cpp
+    src/model/TabManagerSpaces.cpp
+    src/model/TabManagerSplit.cpp
+    src/model/TabManagerStacks.cpp
+    src/model/TabManagerStartPage.cpp
+    src/model/TabManagerToday.cpp
+    src/model/TabManagerWebView.cpp
+)
+
 qt_add_executable(ravel-shell
     src/main.cpp
+    ${RAVEL_VERIFY_SOURCES}
     src/automation/AgentBridgeService.h
     src/automation/AgentBridgeService.cpp
     src/automation/AuthReadPolicy.h
@@ -603,7 +655,7 @@ qt_add_qml_module(ravel-shell
         src/model/StartPageVerify.h
         src/model/StartPageVerify.cpp
         src/model/TabManager.h
-        src/model/TabManager.cpp
+        ${RAVEL_TABMANAGER_SOURCES}
         src/model/WorkspacesModel.h
         src/model/WorkspacesModel.cpp
         src/palette/LauncherDiscovery.h
@@ -803,6 +855,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/rules"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/verify"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
@@ -1143,7 +1196,7 @@ add_executable(ravel-presentation-tests
     src/model/StartPageController.h
     src/model/StartPageController.cpp
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
     src/palette/LauncherDiscovery.h
@@ -1390,7 +1443,7 @@ add_executable(ravel-tabmodel-tests
     src/model/StartPageController.h
     src/model/StartPageController.cpp
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
     src/palette/LauncherDiscovery.h
@@ -1749,7 +1802,7 @@ add_executable(ravel-lifecycle-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/reader/ReaderArticleModel.h
     src/reader/ReaderArticleModel.cpp
     src/reader/ReaderExtractor.h
@@ -1954,7 +2007,7 @@ add_executable(ravel-palette-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
     src/palette/LauncherDiscovery.h
@@ -2270,7 +2323,7 @@ add_executable(ravel-essentials-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/palette/LauncherDiscovery.h
     src/palette/LauncherDiscovery.cpp
     src/reader/ReaderArticleModel.h
@@ -2499,7 +2552,7 @@ add_executable(ravel-boosts-vim-tests
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/model/TabManager.h
-    src/model/TabManager.cpp
+    ${RAVEL_TABMANAGER_SOURCES}
     src/palette/LauncherDiscovery.h
     src/palette/LauncherDiscovery.cpp
     src/reader/ReaderArticleModel.h
