@@ -1551,6 +1551,98 @@ void testMotionConfig()
         QStringLiteral("RAV-53: resetCategory(appearance) restores system + subtle"));
 }
 
+void testPrivacyConfig()
+{
+    RavelConfig def(false);
+    expect(def.privacyBlockAdsAndTrackers()
+            && def.privacyHideCookiePopups()
+            && !def.privacyUpdateListsDaily()
+            && def.privacyAllowedSites().isEmpty(),
+        QStringLiteral("RAV-71: [privacy] defaults block ads & cookies on, daily updates off, empty allow list"));
+
+    RavelConfig parsed(false);
+    expect(parsed.loadFromTomlStrings(QStringLiteral(
+               "[privacy]\n"
+               "block_ads_and_trackers = false\n"
+               "hide_cookie_popups = false\n"
+               "update_lists_daily = true\n"
+               "allowed_sites = [\"Example.COM\", \"www.news.example.com\", \"example.com\", \"192.168.1.10\", \"localhost\"]\n"))
+            && !parsed.privacyBlockAdsAndTrackers()
+            && !parsed.privacyHideCookiePopups()
+            && parsed.privacyUpdateListsDaily()
+            && parsed.privacyAllowedSites() == QStringList({
+                   QStringLiteral("example.com"),
+                   QStringLiteral("www.news.example.com"),
+                   QStringLiteral("192.168.1.10"),
+                   QStringLiteral("localhost"),
+               }),
+        QStringLiteral("RAV-71: [privacy] parses booleans, preserves www/IPv4/localhost, normalizes & dedupes"));
+
+    expect(RavelConfig::siteHostForPrivacyUrl(QStringLiteral("https://WWW.Example.com/article?a=1"))
+            == QStringLiteral("www.example.com"),
+        QStringLiteral("RAV-71: siteHostForPrivacyUrl preserves www. for exact host matching"));
+    expect(RavelConfig::siteHostForPrivacyUrl(QStringLiteral("http://127.0.0.1:45678/page"))
+            == QStringLiteral("127.0.0.1"),
+        QStringLiteral("RAV-71: siteHostForPrivacyUrl extracts IPv4 host even with port"));
+    expect(RavelConfig::siteHostForPrivacyUrl(QStringLiteral("ravel://settings")).isEmpty(),
+        QStringLiteral("RAV-71: siteHostForPrivacyUrl returns empty for non-http(s) URLs"));
+
+    for (QString const& badToml : {
+             QStringLiteral("[privacy]\nblock_ads_and_trackers = \"yes\"\n"),
+             QStringLiteral("[privacy]\nhide_cookie_popups = 1\n"),
+             QStringLiteral("[privacy]\nupdate_lists_daily = \"true\"\n"),
+             QStringLiteral("[privacy]\nallowed_sites = [\"*.example.com\"]\n"),
+             QStringLiteral("[privacy]\nallowed_sites = [\"example.com:8443\"]\n"),
+             QStringLiteral("[privacy]\nallowed_sites = [\"https://example.com\"]\n"),
+             QStringLiteral("[privacy]\nallowed_sites = [\"co.uk\"]\n"),
+             QStringLiteral("[privacy]\nallowed_sites = [\"256.1.1.1\"]\n"),
+             QStringLiteral("[privacy]\nallowed_sites = [\"192.168.01.10\"]\n"),
+         }) {
+        expect(!parsed.loadFromTomlStrings(badToml),
+            QStringLiteral("RAV-71: rejects invalid [privacy] config: %1").arg(badToml.trimmed()));
+    }
+
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("RAV-71: temp dir valid for privacy round-trip"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    expect(RavelConfig::loadPrivacySettingsFromFile(cfgPath) == RavelConfig::PrivacySettings {},
+        QStringLiteral("RAV-71: loadPrivacySettingsFromFile returns defaults when file missing"));
+
+    RavelConfig writer(false);
+    writer.loadFromPaths(cfgPath, themePath, false);
+    writer.setPersistenceEnabled(true);
+    writer.setPrivacyBlockAdsAndTrackers(false);
+    writer.setPrivacyHideCookiePopups(false);
+    writer.setPrivacyUpdateListsDaily(true);
+    expect(writer.setPrivacySiteAllowed(QStringLiteral("www.Example.com"), true),
+        QStringLiteral("RAV-71: setPrivacySiteAllowed inserts normalized site"));
+    expect(!writer.setPrivacySiteAllowed(QStringLiteral("*.example.com"), true),
+        QStringLiteral("RAV-71: setPrivacySiteAllowed rejects wildcard"));
+    expect(writer.isPrivacySiteAllowed(QStringLiteral("WWW.EXAMPLE.COM")),
+        QStringLiteral("RAV-71: isPrivacySiteAllowed matches case-insensitively"));
+    writer.flushPendingWrites();
+
+    RavelConfig reader(false);
+    reader.loadFromPaths(cfgPath, themePath, false);
+    expect(reader.lastConfigValid()
+            && !reader.privacyBlockAdsAndTrackers()
+            && !reader.privacyHideCookiePopups()
+            && reader.privacyUpdateListsDaily()
+            && reader.privacyAllowedSites() == QStringList({ QStringLiteral("www.example.com") }),
+        QStringLiteral("RAV-71: [privacy] persists and reloads across instances"));
+    expect(RavelConfig::loadPrivacySettingsFromFile(cfgPath) == reader.privacySettings(),
+        QStringLiteral("RAV-71: loadPrivacySettingsFromFile matches RavelConfig instance"));
+
+    writer.resetCategory(QStringLiteral("page:privacy"));
+    writer.flushPendingWrites();
+    expect(writer.privacyBlockAdsAndTrackers()
+            && writer.privacyHideCookiePopups()
+            && !writer.privacyUpdateListsDaily()
+            && writer.privacyAllowedSites().isEmpty(),
+        QStringLiteral("RAV-71: resetCategory(page:privacy) restores defaults"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1571,6 +1663,7 @@ int main(int argc, char** argv)
     testAppearanceStrictness();
     testAutomationSpaceEnabledConfig();
     testMotionConfig();
+    testPrivacyConfig();
     testLifecycleKindTablesAndMigration();
     testUseDefaultKeepsMigratedLegacyMeaning();
 

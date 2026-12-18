@@ -66,6 +66,7 @@ QStringList const kKnownConfigSections = {
     QStringLiteral("reader"),
     QStringLiteral("workspaces"),
     QStringLiteral("rules"),
+    QStringLiteral("privacy"),
     QStringLiteral("automation"),
 };
 
@@ -715,7 +716,29 @@ QString RavelConfig::extractFallbackDomainFromUserInput(QString const& raw, bool
     return normalizeFallbackDomainPattern(host, ok);
 }
 
-QString RavelConfig::normalizeAutomationDomainPattern(QString const& raw, bool* ok)
+static bool isValidIpv4Literal(QString const& lowered)
+{
+    QStringList const parts = lowered.split(QLatin1Char('.'));
+    if (parts.size() != 4)
+        return false;
+    for (QString const& part : parts) {
+        if (part.isEmpty() || part.size() > 3)
+            return false;
+        if (part.size() > 1 && part.startsWith(QLatin1Char('0')))
+            return false;
+        bool ok = false;
+        int const octet = part.toInt(&ok, 10);
+        if (!ok || octet < 0 || octet > 255)
+            return false;
+        for (QChar const ch : part) {
+            if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+                return false;
+        }
+    }
+    return true;
+}
+
+static QString normalizeHostDomainPattern(QString const& raw, bool allowAnyIpv4, bool* ok)
 {
     auto fail = [&]() -> QString {
         if (ok)
@@ -727,7 +750,9 @@ QString RavelConfig::normalizeAutomationDomainPattern(QString const& raw, bool* 
         return fail();
 
     QString const lowered = trimmed.toLower();
-    if (lowered == QStringLiteral("localhost") || lowered == QStringLiteral("127.0.0.1")) {
+    if (lowered == QStringLiteral("localhost")
+        || lowered == QStringLiteral("127.0.0.1")
+        || (allowAnyIpv4 && isValidIpv4Literal(lowered))) {
         if (ok)
             *ok = true;
         return lowered;
@@ -779,6 +804,11 @@ QString RavelConfig::normalizeAutomationDomainPattern(QString const& raw, bool* 
     return lowered;
 }
 
+QString RavelConfig::normalizeAutomationDomainPattern(QString const& raw, bool* ok)
+{
+    return normalizeHostDomainPattern(raw, false, ok);
+}
+
 QString RavelConfig::extractAutomationDomainFromUserInput(QString const& raw, bool* ok)
 {
     auto fail = [&]() -> QString {
@@ -821,6 +851,42 @@ QString RavelConfig::extractBoostDomainFromUserInput(QString const& raw, bool* o
     return normalizeBoostDomain(host, ok);
 }
 
+QString RavelConfig::normalizePrivacySitePattern(QString const& raw, bool* ok)
+{
+    return normalizeHostDomainPattern(raw, true, ok);
+}
+
+QString RavelConfig::extractPrivacySiteFromUserInput(QString const& raw, bool* ok)
+{
+    auto fail = [&]() -> QString {
+        if (ok)
+            *ok = false;
+        return {};
+    };
+
+    QString host;
+    if (!extract_host_from_user_url_input(raw, host))
+        return fail();
+
+    return normalizePrivacySitePattern(host, ok);
+}
+
+QString RavelConfig::siteHostForPrivacyUrl(QString const& urlStr)
+{
+    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return {};
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    bool ok = false;
+    QString const normalized = normalizePrivacySitePattern(host, &ok);
+    return ok ? normalized : QString();
+}
+
 QString RavelConfig::normalizeVimHintChars(QString const& raw, bool* ok)
 {
     static const QString kDefaultHintChars = QStringLiteral("asdfghjkl");
@@ -856,6 +922,48 @@ QString RavelConfig::normalizeAutomationDomain(QString const& raw) const
     bool ok = false;
     QString const normalized = extractAutomationDomainFromUserInput(raw, &ok);
     return ok ? normalized : QString();
+}
+
+QString RavelConfig::normalizePrivacySite(QString const& raw) const
+{
+    bool ok = false;
+    QString const normalized = extractPrivacySiteFromUserInput(raw, &ok);
+    return ok ? normalized : QString();
+}
+
+QString RavelConfig::privacySiteHostForUrl(QString const& urlStr) const
+{
+    return siteHostForPrivacyUrl(urlStr);
+}
+
+RavelConfig::PrivacySettings RavelConfig::privacySettings() const
+{
+    return PrivacySettings {
+        m_state.privacyBlockAdsAndTrackers,
+        m_state.privacyHideCookiePopups,
+        m_state.privacyUpdateListsDaily,
+        m_state.privacyAllowedSites,
+    };
+}
+
+RavelConfig::PrivacySettings RavelConfig::loadPrivacySettingsFromFile(QString const& configPath)
+{
+    PrivacySettings defaults;
+    if (configPath.isEmpty())
+        return defaults;
+    ReadFileResult const cfgRead = readRegularFileUtf8(configPath, kMaxConfigFileBytes);
+    if (cfgRead.status != ReadFileStatus::Ok || !Toml::isValidUtf8(cfgRead.rawBytes) || cfgRead.content.isEmpty())
+        return defaults;
+    ConfigState parsed;
+    QString err;
+    if (!applyConfigToml(parsed, cfgRead.content, err))
+        return defaults;
+    return PrivacySettings {
+        parsed.privacyBlockAdsAndTrackers,
+        parsed.privacyHideCookiePopups,
+        parsed.privacyUpdateListsDaily,
+        parsed.privacyAllowedSites,
+    };
 }
 
 int RavelConfig::defaultSidebarWidthForDensityValue(QString const& density)
@@ -2378,6 +2486,71 @@ bool RavelConfig::isBoostDomainDisabled(QString const& domain) const
     bool ok = false;
     QString const clean = normalizeBoostDomain(domain, &ok);
     return ok && m_state.boostsDisabledDomains.contains(clean);
+}
+
+void RavelConfig::setPrivacyBlockAdsAndTrackers(bool enabled)
+{
+    if (m_state.privacyBlockAdsAndTrackers == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("privacy"),
+        QStringLiteral("block_ads_and_trackers"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.privacyBlockAdsAndTrackers = enabled; });
+}
+
+void RavelConfig::setPrivacyHideCookiePopups(bool enabled)
+{
+    if (m_state.privacyHideCookiePopups == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("privacy"),
+        QStringLiteral("hide_cookie_popups"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.privacyHideCookiePopups = enabled; });
+}
+
+void RavelConfig::setPrivacyUpdateListsDaily(bool enabled)
+{
+    if (m_state.privacyUpdateListsDaily == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("privacy"),
+        QStringLiteral("update_lists_daily"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.privacyUpdateListsDaily = enabled; });
+}
+
+bool RavelConfig::setPrivacySiteAllowed(QString const& site, bool allowed)
+{
+    bool ok = false;
+    QString const clean = normalizePrivacySitePattern(site, &ok);
+    if (!ok)
+        return false;
+
+    bool const currentlyAllowed = m_state.privacyAllowedSites.contains(clean);
+    if (currentlyAllowed == allowed)
+        return false;
+
+    QStringList updated = m_state.privacyAllowedSites;
+    if (allowed)
+        updated.append(clean);
+    else
+        updated.removeAll(clean);
+
+    commitSetting(
+        QStringLiteral("privacy"),
+        QStringLiteral("allowed_sites"),
+        ConfigTomlValue::fromStringArray(updated),
+        [updated](ConfigState& s) { s.privacyAllowedSites = updated; });
+    return true;
+}
+
+bool RavelConfig::isPrivacySiteAllowed(QString const& site) const
+{
+    bool ok = false;
+    QString const clean = normalizePrivacySitePattern(site, &ok);
+    return ok && m_state.privacyAllowedSites.contains(clean);
 }
 
 void RavelConfig::setVimEnabled(bool enabled)
@@ -4080,6 +4253,25 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("privacy")) {
+        if (key == QStringLiteral("block_ads_and_trackers")) {
+            s.privacyBlockAdsAndTrackers = true;
+            return true;
+        }
+        if (key == QStringLiteral("hide_cookie_popups")) {
+            s.privacyHideCookiePopups = true;
+            return true;
+        }
+        if (key == QStringLiteral("update_lists_daily")) {
+            s.privacyUpdateListsDaily = false;
+            return true;
+        }
+        if (key == QStringLiteral("allowed_sites")) {
+            s.privacyAllowedSites.clear();
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("automation")) {
         if (key == QStringLiteral("enabled")) {
             s.automationEnabled = false;
@@ -4306,6 +4498,13 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("credentials"), QStringLiteral("provider") },
             { QStringLiteral("credentials"), QStringLiteral("inline_popup") },
             { QStringLiteral("credentials"), QStringLiteral("fill_totp") },
+        };
+    } else if (category == QStringLiteral("privacy") || category == QStringLiteral("page:privacy")) {
+        keys = {
+            { QStringLiteral("privacy"), QStringLiteral("block_ads_and_trackers") },
+            { QStringLiteral("privacy"), QStringLiteral("hide_cookie_popups") },
+            { QStringLiteral("privacy"), QStringLiteral("update_lists_daily") },
+            { QStringLiteral("privacy"), QStringLiteral("allowed_sites") },
         };
     } else if (category == QStringLiteral("automation")) {
         keys = {
@@ -5206,6 +5405,50 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("workspaces.default_workspace must not be empty"));
                 } else {
                     unknown(QStringLiteral("workspaces.") + key);
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("privacy")) {
+                if (key == QStringLiteral("block_ads_and_trackers")) {
+                    bool b = true;
+                    if (!parse_toml_bool(rawValue, b))
+                        fail(QStringLiteral("privacy.block_ads_and_trackers must be a boolean"));
+                    else
+                        target.privacyBlockAdsAndTrackers = b;
+                } else if (key == QStringLiteral("hide_cookie_popups")) {
+                    bool b = true;
+                    if (!parse_toml_bool(rawValue, b))
+                        fail(QStringLiteral("privacy.hide_cookie_popups must be a boolean"));
+                    else
+                        target.privacyHideCookiePopups = b;
+                } else if (key == QStringLiteral("update_lists_daily")) {
+                    bool b = false;
+                    if (!parse_toml_bool(rawValue, b))
+                        fail(QStringLiteral("privacy.update_lists_daily must be a boolean"));
+                    else
+                        target.privacyUpdateListsDaily = b;
+                } else if (key == QStringLiteral("allowed_sites")) {
+                    QStringList rawSites;
+                    if (!parse_toml_string_array(rawValue, rawSites)) {
+                        fail(QStringLiteral("privacy.allowed_sites must be a string array"));
+                    } else {
+                        QStringList normalized;
+                        normalized.reserve(rawSites.size());
+                        for (QString const& item : rawSites) {
+                            bool siteOk = false;
+                            QString const clean = normalizePrivacySitePattern(item, &siteOk);
+                            if (!siteOk) {
+                                fail(QStringLiteral("invalid privacy.allowed_sites entry '%1'").arg(item));
+                                return;
+                            }
+                            if (!normalized.contains(clean))
+                                normalized.append(clean);
+                        }
+                        target.privacyAllowedSites = normalized;
+                    }
+                } else {
+                    unknown(QStringLiteral("privacy.") + key);
                 }
                 return;
             }

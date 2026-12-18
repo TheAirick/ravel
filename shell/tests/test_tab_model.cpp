@@ -835,6 +835,11 @@ family = "Inter Variable"
     check(cfg.workspacePrevKey() == QStringLiteral("Ctrl+Alt+Left")
             && cfg.workspaceNextKey() == QStringLiteral("Ctrl+Alt+Right"),
         "shared fixture parses [keys] workspace_prev and workspace_next");
+    check(!cfg.privacyBlockAdsAndTrackers()
+            && cfg.privacyHideCookiePopups()
+            && !cfg.privacyUpdateListsDaily()
+            && cfg.privacyAllowedSites() == QStringList({ QStringLiteral("news.example.com"), QStringLiteral("192.168.1.20") }),
+        "shared fixture parses [privacy]");
 
     // Shared invalid fixture (top-level chrome key + out-of-range bounds) is rejected and falls back to safe defaults.
     cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-invalid.toml"), QString(), false);
