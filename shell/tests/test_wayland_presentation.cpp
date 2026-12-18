@@ -6560,16 +6560,35 @@ void test_hover_overlay_and_qml_policy()
                                                 }
                                             }
 
-                                            // Switching back to vidTab closes PipWindow and restores RavelWebViewItem to its WebCanvasFrame slot & size
+                                            // Manual PiP stays open when returning to vidTab; Auto-PiP closes and restores vidTab
                                             tabMgr->activateTab(vidTab);
                                             QCoreApplication::processEvents();
-                                            check(!mediaCtrl->pipActive() && !pipWin->isVisible()
+                                            bool const manualKeptOnReturn = mediaCtrl->pipActive()
+                                                && mediaCtrl->pipTabId() == vidTab
+                                                && pipWin->isVisible()
+                                                && vidWebView != nullptr && vidWebView->pipHosted();
+                                            check(manualKeptOnReturn,
+                                                "RAV-74 #3: manual PiP opened via enterPip stays open when returning to video tab");
+
+                                            mediaCtrl->exitPip(false);
+                                            QCoreApplication::processEvents();
+                                            tabMgr->activateTab(docTab);
+                                            QCoreApplication::processEvents();
+                                            bool const autoPipReopened = mediaCtrl->pipActive()
+                                                && mediaCtrl->pipTabId() == vidTab
+                                                && mediaCtrl->pipOpenedByAutoForTesting();
+
+                                            // Switching back to vidTab closes Auto-PiP and restores RavelWebViewItem to its WebCanvasFrame slot & size
+                                            tabMgr->activateTab(vidTab);
+                                            QCoreApplication::processEvents();
+                                            check(autoPipReopened
+                                                    && !mediaCtrl->pipActive() && !pipWin->isVisible()
                                                     && vidWebView != nullptr
                                                     && vidWebView->parentItem() == origParent
                                                     && !vidWebView->pipHosted()
                                                     && std::abs(vidWebView->width() - webCanvas->width()) < 0.5
                                                     && std::abs(vidWebView->height() - webCanvas->height()) < 0.5,
-                                                "RAV-30: returning to video tab closes PipWindow and restores RavelWebViewItem parent & main-canvas dimensions seamlessly");
+                                                "RAV-30: returning to video tab closes Auto-PiP and restores RavelWebViewItem parent & main-canvas dimensions seamlessly");
 
                                             // Manual PiP while viewing vidTab displays the source placeholder card with Return to tab button
                                             auto findVisualChild = [](QQuickItem* parent, QString const& name) -> QQuickItem* {
@@ -11957,6 +11976,247 @@ void test_hover_overlay_and_qml_policy()
                 qInstallMessageHandler(prevRav47Handler);
                 check(rav47BindingLoops == 0 && warnings.size() == warningsBeforeRav47,
                     "RAV-47 §6.2: zero QML warnings and zero binding loops across Space Organizer presentation tests");
+            }
+
+            // RAV-74 #2: Sidebar focus must never get stranded, and FindBar must take first keystrokes immediately
+            if (!engine.rootObjects().isEmpty()) {
+                auto* root = engine.rootObjects().first();
+                auto* rootWin = qobject_cast<QQuickWindow*>(root);
+                auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* curSidebarList = root->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+                auto* curTabList = curSidebarList ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
+                auto* ravelCfg = Ravel::RavelConfig::instance();
+                int const warningsBeforeRav74 = static_cast<int>(warnings.size());
+
+                if (rootWin && tabMgr && curSidebarList && curTabList) {
+                    QString const prevWsId = tabMgr->activeWorkspaceId();
+                    QString const prevMotionMode = ravelCfg->motionMode();
+                    ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n[chrome]\nmode = \"sidebar\"\n[sidebar]\nside = \"left\"\ncollapsed = false\n"));
+                    rootWin->show();
+                    rootWin->requestActivate();
+                    QCoreApplication::processEvents();
+
+                    QString const wsA = tabMgr->createWorkspace(QStringLiteral("RAV74FocusA"));
+                    QString const wsB = tabMgr->createWorkspace(QStringLiteral("RAV74FocusB"));
+                    tabMgr->switchWorkspace(wsA);
+                    int const tabA1 = tabMgr->createTab(QStringLiteral("https://a1.ravel.test/"), true);
+                    int const tabA2 = tabMgr->createTab(QStringLiteral("https://a2.ravel.test/"), false);
+                    QString const g1 = tabMgr->createGroup(QStringLiteral("FocusFold"), false);
+                    tabMgr->createTabInGroup(g1, QStringLiteral("https://af.ravel.test/"), false);
+                    int const tabB1 = tabMgr->createTabInWorkspace(wsB, QStringLiteral("https://b1.ravel.test/"), true);
+                    Q_UNUSED(tabB1);
+
+                    tabMgr->switchWorkspace(wsA);
+                    tabMgr->activateTab(tabA1);
+                    QCoreApplication::processEvents();
+                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                    QCoreApplication::processEvents();
+
+                    auto getGroupRow = [&](QString const& gid) -> QQuickItem* {
+                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                        QCoreApplication::processEvents();
+                        QVariant rv;
+                        QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup",
+                            Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, gid));
+                        return qobject_cast<QQuickItem*>(rv.value<QObject*>());
+                    };
+
+                    // 1. Clicking a folder header toggles it and gives focus back to the page
+                    QQuickItem* grpRow = getGroupRow(g1);
+                    bool folderExpandedBefore = tabMgr->groupById(g1) && tabMgr->groupById(g1)->isExpanded;
+                    if (grpRow) {
+                        QPointF const pt = grpRow->mapToScene(QPointF(grpRow->width() * 0.4, grpRow->height() * 0.5));
+                        QPointF const gpt = rootWin->mapToGlobal(pt);
+                        QMouseEvent press(QEvent::MouseButtonPress, pt, gpt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent rel(QEvent::MouseButtonRelease, pt, gpt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWin, &press);
+                        QCoreApplication::sendEvent(rootWin, &rel);
+                        QCoreApplication::processEvents();
+                    }
+                    bool const folderExpandedAfter = tabMgr->groupById(g1) && tabMgr->groupById(g1)->isExpanded;
+                    auto* viewA1 = tabMgr->activeWebView();
+                    check(grpRow != nullptr
+                            && folderExpandedAfter != folderExpandedBefore
+                            && viewA1 != nullptr && viewA1->hasActiveFocus()
+                            && !grpRow->hasActiveFocus(),
+                        "RAV-74 #2: clicking a folder header returns keyboard focus to the active page");
+
+                    // 2. Switching Space returns keyboard focus from sidebar to the Space's active page
+                    grpRow = getGroupRow(g1);
+                    if (grpRow) {
+                        grpRow->forceActiveFocus();
+                        QCoreApplication::processEvents();
+                    }
+                    bool const focusedBeforeSpaceSwitch = grpRow && grpRow->hasActiveFocus();
+                    tabMgr->switchWorkspace(wsB);
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    auto* viewB1 = tabMgr->activeWebView();
+                    check(focusedBeforeSpaceSwitch && viewB1 != nullptr && viewB1->hasActiveFocus(),
+                        "RAV-74 #2: switching Space returns keyboard focus from sidebar to the active page");
+
+                    // 3. Closing an inactive or active tab while sidebar has focus returns focus to the page
+                    tabMgr->switchWorkspace(wsA);
+                    tabMgr->activateTab(tabA1);
+                    QCoreApplication::processEvents();
+                    grpRow = getGroupRow(g1);
+                    if (grpRow) {
+                        grpRow->forceActiveFocus();
+                        QCoreApplication::processEvents();
+                    }
+                    tabMgr->closeTab(tabA2);
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    bool const focusAfterInactiveClose = tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus();
+
+                    int const tabExtra = tabMgr->createTab(QStringLiteral("https://extra.ravel.test/"), true);
+                    QCoreApplication::processEvents();
+                    grpRow = getGroupRow(g1);
+                    if (grpRow) {
+                        grpRow->forceActiveFocus();
+                        QCoreApplication::processEvents();
+                    }
+                    tabMgr->closeTab(tabExtra);
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    bool const focusAfterActiveClose = tabMgr->activeTabId() == tabA1
+                        && tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus();
+                    check(focusAfterInactiveClose && focusAfterActiveClose,
+                        "RAV-74 #2: closing an inactive or active tab returns keyboard focus from sidebar to the page");
+
+                    // 4. Dismissing a sidebar context menu returns focus to the page
+                    grpRow = getGroupRow(g1);
+                    auto* grpMenu = curSidebarList->findChild<QObject*>(QStringLiteral("groupContextMenu"));
+                    if (grpRow && grpMenu) {
+                        QMetaObject::invokeMethod(curSidebarList, "openGroupContextMenu",
+                            Q_ARG(QVariant, g1), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(grpRow))));
+                        QCoreApplication::processEvents();
+                        QMetaObject::invokeMethod(grpMenu, "close");
+                        QCoreApplication::processEvents();
+                        QCoreApplication::processEvents();
+                    }
+                    check(tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus(),
+                        "RAV-74 #2: dismissing a sidebar context menu returns keyboard focus to the page");
+
+                    // 5. Dismissing StackPopover returns focus to the page instead of anchoring on the sidebar tile
+                    int const e1 = tabMgr->createTab(QStringLiteral("https://ess1.ravel.test/"), false);
+                    int const e2 = tabMgr->createTab(QStringLiteral("https://ess2.ravel.test/"), false);
+                    tabMgr->setTabEssential(e1, true);
+                    tabMgr->setTabEssential(e2, true);
+                    QString const stackId = tabMgr->stackTabs(e1, e2);
+                    QCoreApplication::processEvents();
+                    auto* stackPop = root->findChild<QObject*>(QStringLiteral("stackPopover"));
+                    auto* essGrid = root->findChild<QQuickItem*>(QStringLiteral("essentialsGrid"));
+                    QQuickItem* stackTile = nullptr;
+                    if (essGrid) {
+                        int const tileCount = essGrid->property("count").toInt();
+                        for (int idx = 0; idx < tileCount; ++idx) {
+                            QVariant tileVar;
+                            QMetaObject::invokeMethod(essGrid, "tileAt", Q_RETURN_ARG(QVariant, tileVar), Q_ARG(QVariant, idx));
+                            auto* cand = qobject_cast<QQuickItem*>(tileVar.value<QObject*>());
+                            if (cand && cand->property("stackId").toString() == stackId) {
+                                stackTile = cand;
+                                break;
+                            }
+                        }
+                    }
+                    bool stackClosedAndFocusedPage = false;
+                    if (stackPop && stackTile) {
+                        stackTile->forceActiveFocus();
+                        QCoreApplication::processEvents();
+                        QMetaObject::invokeMethod(stackPop, "openForStack",
+                            Q_ARG(QVariant, stackId),
+                            Q_ARG(QVariant, QStringLiteral("Stack")),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(stackTile))),
+                            Q_ARG(QVariant, false));
+                        wait_until([&]() { return stackPop->property("visible").toBool(); });
+                        QMetaObject::invokeMethod(stackPop, "close");
+                        stackClosedAndFocusedPage = wait_until([&]() {
+                            return !stackPop->property("visible").toBool()
+                                && tabMgr->activeWebView() != nullptr
+                                && tabMgr->activeWebView()->hasActiveFocus();
+                        });
+                    }
+                    check(stackPop != nullptr && stackTile != nullptr && stackClosedAndFocusedPage,
+                        "RAV-74 #2: dismissing StackPopover returns keyboard focus to the active page");
+                    tabMgr->closeStack(stackId);
+                    tabMgr->activateTab(tabA1);
+                    QCoreApplication::processEvents();
+
+                    // 6. Pressing Escape in the docked sidebar returns focus to the page
+                    grpRow = getGroupRow(g1);
+                    if (grpRow) {
+                        grpRow->forceActiveFocus();
+                        QCoreApplication::processEvents();
+                    }
+                    bool const grpHadFocus = grpRow && grpRow->hasActiveFocus();
+                    QKeyEvent escPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QKeyEvent escRel(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                    QCoreApplication::sendEvent(rootWin, &escPress);
+                    QCoreApplication::sendEvent(rootWin, &escRel);
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    check(grpHadFocus && tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus(),
+                        "RAV-74 #2: pressing Escape in the docked sidebar returns keyboard focus to the page");
+
+                    // 7. Folder rename text field keeps focus when another tab closes, and Escape finishes rename & returns focus to page
+                    curSidebarList->setProperty("renamingGroupId", g1);
+                    QCoreApplication::processEvents();
+                    grpRow = getGroupRow(g1);
+                    QQuickItem* renameInput = grpRow ? grpRow->findChild<QQuickItem*>(QStringLiteral("groupRenameInput")) : nullptr;
+                    bool const renameStartedFocused = renameInput != nullptr && renameInput->hasActiveFocus();
+                    int const tabBg = tabMgr->createTab(QStringLiteral("https://bg.ravel.test/"), false);
+                    QCoreApplication::processEvents();
+                    tabMgr->closeTab(tabBg);
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    bool const renameKeptFocusOnTabClose = renameInput != nullptr && renameInput->hasActiveFocus();
+                    QKeyEvent escRenPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QKeyEvent escRenRel(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                    QCoreApplication::sendEvent(rootWin, &escRenPress);
+                    QCoreApplication::sendEvent(rootWin, &escRenRel);
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                    check(renameStartedFocused && renameKeptFocusOnTabClose
+                            && curSidebarList->property("renamingGroupId").toString().isEmpty()
+                            && tabMgr->activeWebView() != nullptr && tabMgr->activeWebView()->hasActiveFocus(),
+                        "RAV-74 #2: sidebar rename keeps focus across tab close and Escape returns focus to the page");
+
+                    // 8. Ctrl+F / openFindBar gives FindBar input synchronous focus so the very first keystrokes land in Find
+                    auto* findBar = root->findChild<QQuickItem*>(QStringLiteral("findBar"));
+                    auto* findInput = findBar ? findBar->findChild<QQuickItem*>(QStringLiteral("findBarInput")) : nullptr;
+                    if (tabMgr->activeWebView()) {
+                        tabMgr->activeWebView()->forceActiveFocus();
+                        QCoreApplication::processEvents();
+                    }
+                    QMetaObject::invokeMethod(root, "openFindBar");
+                    // Intentionally NO processEvents() before checking focus and sending first keystrokes!
+                    bool const findFocusedImmediately = findInput != nullptr && findInput->hasActiveFocus();
+                    for (char ch : { 'a', 'b', 'c' }) {
+                        int const qtKey = Qt::Key_A + (ch - 'a');
+                        QString const txt(QChar::fromLatin1(ch));
+                        QKeyEvent kp(QEvent::KeyPress, qtKey, Qt::NoModifier, txt);
+                        QKeyEvent kr(QEvent::KeyRelease, qtKey, Qt::NoModifier, txt);
+                        QCoreApplication::sendEvent(rootWin, &kp);
+                        QCoreApplication::sendEvent(rootWin, &kr);
+                    }
+                    QString const typedImmediately = findInput ? findInput->property("text").toString() : QString();
+                    QMetaObject::invokeMethod(root, "closeFindBar");
+                    QCoreApplication::processEvents();
+                    check(findFocusedImmediately && typedImmediately == QStringLiteral("abc"),
+                        "RAV-74 #2: FindBar takes focus synchronously so first keystrokes after Ctrl+F reach the search box");
+
+                    tabMgr->switchWorkspace(prevWsId);
+                    tabMgr->deleteWorkspace(wsB);
+                    tabMgr->deleteWorkspace(wsA);
+                    tabMgr->clearClosedTabsForTesting();
+                    ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"%1\"\n[chrome]\nmode = \"sidebar\"\n[sidebar]\nside = \"left\"\n").arg(prevMotionMode));
+                    QCoreApplication::processEvents();
+                }
+
+                check(warnings.size() == warningsBeforeRav74,
+                    "RAV-74 #2: sidebar focus & FindBar checks emit 0 QML warnings");
             }
         }
     }
