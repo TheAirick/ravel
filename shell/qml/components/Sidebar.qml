@@ -31,7 +31,7 @@ Item {
     readonly property bool pointerHeld: sidebarList.pressHeld || essentialsGrid.pressHeld
     readonly property QtObject dragModel: dragState
     readonly property bool siteControlsOpen: siteControls.visible
-    readonly property bool hasOpenOverlay: utilityRow.hasOpenOverlay
+    readonly property bool hasInteractiveOverlay: utilityRow.hasOpenOverlay
         || sidebarList.hasOpenOverlay
         || essentialsGrid.hasOpenMenu
         || urlPill.hasOpenMenu
@@ -39,11 +39,12 @@ Item {
         || stackPopover.hasSubmenuOpen
         || siteControls.visible
         || siteControls.hasSubmenuOpen
-        || tabHoverCard.visible
         || archiveDrawer.open
         || sidebarTray.hasOpenOverlay
         || bottomStrip.hasOpenOverlay
         || boundaryConfirm.visible
+    readonly property bool hasOpenOverlay: hasInteractiveOverlay
+        || tabHoverCard.visible
         || dragState.active
 
     // Tab hover card suppression (§4.2): intentionally excludes tabHoverCard.visible itself.

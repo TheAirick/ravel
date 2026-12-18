@@ -139,6 +139,7 @@ Item {
         ? Boolean(sidebarItem.siteControlsOpen)
         : false
     readonly property bool sidebarHasOpenOverlay: sidebarItem ? Boolean(sidebarItem.hasOpenOverlay) : false
+    readonly property bool sidebarInteractiveOverlay: sidebarItem ? Boolean(sidebarItem.hasInteractiveOverlay) : false
     readonly property bool zeroChromeBarOpen: zeroChromeCommandBar.open
 
     anchors.fill: parent

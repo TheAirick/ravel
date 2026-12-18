@@ -43,6 +43,7 @@ Item {
     signal renameCancelled(string groupId)
     signal contextMenuRequested(string groupId, real localX, real localY, Item anchorItem)
     signal focusedGroupChanged(string groupId)
+    signal focusPageRequested()
     signal hoverStateChanged(bool hovered)
     // Came back from the reuse pool with (possibly) another folder's data.
     signal reusedFromPool()
@@ -174,9 +175,8 @@ Item {
         groupRow.renameCancelled(groupRow.groupId)
     }
 
-    // Keyboard-only focus ring: a plain Item has no focusReason (only Controls do), so a pointer
-    // press on the row marks the focus that follows it as the pointer's; any other focus (Tab,
-    // Shift+Tab) shows the ring.
+    // Keyboard-only focus ring: Tab/keyboard focus shows the ring while pointer clicks clear it
+    // and return focus to the page rather than focusing the header.
     property bool _pointerFocus: false
     property bool keyboardFocus: false
 
@@ -299,7 +299,7 @@ Item {
         onPressed: function(mouse) {
             if (groupRow.pooled && !dragging)
                 return
-            groupRow._pointerFocus = !groupRow.activeFocus
+            groupRow._pointerFocus = false
             groupRow.keyboardFocus = false
             dragging = false
             dragEligible = (mouse.button === Qt.LeftButton) && !_isOverChevron(mouse.x, mouse.y)
@@ -341,12 +341,13 @@ Item {
                 return
             }
             dragEligible = false
-            groupRow.forceActiveFocus()
             groupRow.focusedGroupChanged(groupRow.groupId)
-            if (mouse.button === Qt.RightButton)
+            if (mouse.button === Qt.RightButton) {
                 groupRow.contextMenuRequested(groupRow.groupId, mouse.x, mouse.y, groupRow)
-            else if (mouse.button === Qt.LeftButton)
+            } else if (mouse.button === Qt.LeftButton) {
                 groupRow.toggleRequested(groupRow.groupId)
+                groupRow.focusPageRequested()
+            }
         }
 
         onCanceled: {

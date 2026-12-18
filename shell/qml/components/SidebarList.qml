@@ -2408,6 +2408,10 @@ Item {
                         onFocusedGroupChanged: function(gid) {
                             sidebarList.lastFocusedGroupId = gid
                         }
+                        onFocusPageRequested: {
+                            if (!sidebarList.organizerMode && sidebarList.tabManager && sidebarList.renamingGroupId.length === 0)
+                                sidebarList.tabManager.focusActiveWebView()
+                        }
                     }
                 }
 

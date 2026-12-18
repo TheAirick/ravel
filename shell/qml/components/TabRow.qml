@@ -531,6 +531,7 @@ Item {
             if (tabRow.isStack) {
                 if (!tabRow.isActive && tabRow.tabManager) {
                     openedOnPress = true
+                    focusOnRelease = true
                     tabRow.tabManager.activateStack(tabRow.stackId)
                 }
             } else {
@@ -596,10 +597,12 @@ Item {
                     return
                 // §3.5: Stacked Pinned row clicks follow §3.1 (inactive -> activate MRU; active -> open StackPopover)
                 if (tabRow.isStack) {
-                    if (tabRow.isActive)
+                    if (tabRow.isActive) {
                         tabRow.openStackRequested(tabRow.stackId, tabRow.stackName, tabRow)
-                    else if (tabRow.tabManager)
+                    } else if (tabRow.tabManager) {
                         tabRow.tabManager.activateStack(tabRow.stackId)
+                        tabRow.focusPageRequested()
+                    }
                 } else {
                     tabRow.activateRequested(tabRow.tabId, true)
                 }
