@@ -1687,10 +1687,15 @@ Item {
     }
 
     // Calm Ravel-drawn Start Page overlay (RAV-67): zero WebContent process until user commits.
+    // Width/height short-circuit to 0 while hidden so QML unsubscribes from parent geometry
+    // during canvas resize animations (e.g. sidebar-dock).
     StartPage {
         id: mainStartPage
         objectName: "startPageRoot"
-        anchors.fill: parent
+        x: 0
+        y: 0
+        width: visible ? parent.width : 0
+        height: visible ? parent.height : 0
         z: 12
         tabManager: canvasFrame.tabManager
         startPageController: canvasFrame.startPageController

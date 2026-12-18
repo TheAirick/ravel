@@ -232,6 +232,9 @@ Item {
                 rebuildShortcuts()
             if (startPage._recentDirty)
                 rebuildRecentClosed()
+        } else {
+            startPage._shortcutsDirty = true
+            startPage._recentDirty = true
         }
     }
 
@@ -259,7 +262,7 @@ Item {
 
     EssentialsModel {
         id: essentialsModel
-        tabManager: startPage.tabManager
+        tabManager: startPage.visible ? startPage.tabManager : null
         onModelReset: startPage.rebuildShortcuts()
         onRowsInserted: startPage.rebuildShortcuts()
         onRowsRemoved: startPage.rebuildShortcuts()
@@ -267,7 +270,7 @@ Item {
     }
 
     Connections {
-        target: startPage.tabManager
+        target: startPage.visible ? startPage.tabManager : null
         function onActiveWorkspaceChanged() {
             startPage.rebuildShortcuts()
             startPage.rebuildRecentClosed()
@@ -290,7 +293,7 @@ Item {
     Shape {
         id: washShape
         anchors.fill: parent
-        visible: width > 0 && height > 0
+        visible: startPage.visible && width > 0 && height > 0
 
         readonly property real topAlpha: Theme.dark ? 0.22 : 0.12
         readonly property real bottomAlpha: Theme.dark ? 0.13 : 0.07
@@ -298,6 +301,8 @@ Item {
         ShapePath {
             strokeColor: "transparent"
             strokeWidth: -1
+            startX: 0
+            startY: 0
             fillGradient: RadialGradient {
                 centerX: washShape.width * 0.24
                 centerY: washShape.height * 0.14
@@ -308,12 +313,17 @@ Item {
                 GradientStop { position: 0.55; color: Theme.withA(startPage.accentColor, washShape.topAlpha * 0.28) }
                 GradientStop { position: 1.0; color: "transparent" }
             }
-            PathSvg { path: "M 0 0 H " + Math.max(1, washShape.width) + " V " + Math.max(1, washShape.height) + " H 0 Z" }
+            PathLine { x: Math.max(1, washShape.width); y: 0 }
+            PathLine { x: Math.max(1, washShape.width); y: Math.max(1, washShape.height) }
+            PathLine { x: 0; y: Math.max(1, washShape.height) }
+            PathLine { x: 0; y: 0 }
         }
 
         ShapePath {
             strokeColor: "transparent"
             strokeWidth: -1
+            startX: 0
+            startY: 0
             fillGradient: RadialGradient {
                 centerX: washShape.width * 0.80
                 centerY: washShape.height * 0.86
@@ -323,7 +333,10 @@ Item {
                 GradientStop { position: 0.0; color: Theme.withA(startPage.accentColor, washShape.bottomAlpha) }
                 GradientStop { position: 1.0; color: "transparent" }
             }
-            PathSvg { path: "M 0 0 H " + Math.max(1, washShape.width) + " V " + Math.max(1, washShape.height) + " H 0 Z" }
+            PathLine { x: Math.max(1, washShape.width); y: 0 }
+            PathLine { x: Math.max(1, washShape.width); y: Math.max(1, washShape.height) }
+            PathLine { x: 0; y: Math.max(1, washShape.height) }
+            PathLine { x: 0; y: 0 }
         }
     }
 
