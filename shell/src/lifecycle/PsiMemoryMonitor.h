@@ -21,10 +21,17 @@ struct PressureSample {
     double fullAvg10 { 0.0 };
     quint64 memAvailableBytes { 0 };
     quint64 memTotalBytes { 0 };
+    quint64 swapFreeBytes { 0 };
+    quint64 swapTotalBytes { 0 };
 
     double availableFraction() const
     {
         return memTotalBytes > 0 ? static_cast<double>(memAvailableBytes) / static_cast<double>(memTotalBytes) : 1.0;
+    }
+
+    double swapFreeFraction() const
+    {
+        return swapTotalBytes > 0 ? static_cast<double>(swapFreeBytes) / static_cast<double>(swapTotalBytes) : 1.0;
     }
 };
 
@@ -34,8 +41,8 @@ class PsiMemoryMonitor : public QObject {
 public:
     static constexpr int kDefaultWindowMs = 1000;
     static constexpr int kUnprivilegedWindowMs = 2000;
-    // RAV-48 step 2: at most one pressure unload per 30 s (was 5 s).
-    static constexpr int kDefaultCooldownMs = 30000;
+    // RAV-70: 2.5 s burst cooldown so sustained memory/swap pressure sheds tabs faster than they open.
+    static constexpr int kDefaultCooldownMs = 2500;
     static constexpr int kMinStallMs = 20;
     static constexpr int kMaxStallMs = 500;
 
@@ -60,6 +67,12 @@ public:
     static double parseAvg10(QByteArray const& pressureContent, QByteArray const& kind);
     // Returns false when MemTotal is missing.
     static bool parseMemInfo(QByteArray const& meminfo, quint64& availableBytes, quint64& totalBytes);
+    static bool parseMemInfo(
+        QByteArray const& meminfo,
+        quint64& availableBytes,
+        quint64& totalBytes,
+        quint64& swapFreeBytes,
+        quint64& swapTotalBytes);
     double readCurrentSomeAvg10() const;
     PressureSample sample() const;
     void setSampleProviderForTesting(std::function<PressureSample()> provider);

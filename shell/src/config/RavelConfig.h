@@ -94,6 +94,8 @@ class RavelConfig : public QObject {
     // Essentials freeze" (design §3.2); Settings shows a one-time note about it (step 4).
     Q_PROPERTY(bool lifecycleExemptPinnedMigrated READ lifecycleExemptPinnedMigrated NOTIFY configChanged)
     Q_PROPERTY(bool lifecycleNotificationsDoze READ lifecycleNotificationsDoze WRITE setLifecycleNotificationsDoze NOTIFY configChanged)
+    Q_PROPERTY(QString lifecycleMemoryBudget READ lifecycleMemoryBudget WRITE setLifecycleMemoryBudget NOTIFY configChanged)
+    Q_PROPERTY(QString lifecycleAutoMemoryBudgetLabel READ lifecycleAutoMemoryBudgetLabel CONSTANT)
     // RAV-48 step 4: true while config.toml still has an explicit exempt_pinned or discard_after.
     Q_PROPERTY(bool lifecycleHasLegacyKeys READ lifecycleHasLegacyKeys NOTIFY configChanged)
 
@@ -408,6 +410,14 @@ public:
     Q_INVOKABLE QString lifecycleKindSleep(QString const& kind) const;
     Q_INVOKABLE QString lifecycleKindUnloadAfter(QString const& kind) const;
     Q_INVOKABLE void setLifecycleNotificationsDoze(bool doze);
+    QString lifecycleMemoryBudget() const { return m_state.lifecycleMemoryBudget; }
+    Q_INVOKABLE void setLifecycleMemoryBudget(QString const& value);
+    QString lifecycleAutoMemoryBudgetLabel() const;
+    static std::optional<quint64> parseMemoryBudgetMib(QString const& value);
+    static bool isValidMemoryBudget(QString const& value);
+    static quint64 autoMemoryBudgetBytes(quint64 memTotalBytes);
+    static quint64 readSystemMemTotalBytes();
+    static QString formatMemoryBudgetLabel(quint64 bytes);
     // RAV-48 step 4 (Settings → Performance, the group Sleep menus): writes [lifecycle.<kind>]
     // `sleep` and `unload_after`. level "" removes both keys (Ravel's default applies again);
     // unload_after is only kept with "unload" ("" = the kind's built-in time). The first write also
@@ -687,7 +697,7 @@ private:
 
         bool lifecycleEnabled { true };
         QString lifecycleFreezeAfter { QStringLiteral("2m") };
-        QString lifecycleDiscardAfter { QStringLiteral("30m") };
+        QString lifecycleDiscardAfter { QStringLiteral("15m") };
         bool lifecyclePsiDiscard { true };
         QString lifecyclePsiLevel { QStringLiteral("some") };
         int lifecyclePsiStallMs { 100 };
@@ -696,6 +706,7 @@ private:
         bool lifecycleExemptPinnedExplicit { false };
         bool lifecycleDiscardAfterExplicit { false };
         bool lifecycleNotificationsDoze { true };
+        QString lifecycleMemoryBudget { QStringLiteral("auto") };
         QString lifecycleEssentialsSleep;
         QString lifecycleEssentialsUnloadAfter;
         QString lifecyclePinnedSleep;

@@ -275,11 +275,11 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         QObject* def = sub(tabMenu, p + QStringLiteral("default"));
         QObject* unloadRow = sub(tabMenu, p + QStringLiteral("row-unload"));
         QObject* freezeRow = sub(tabMenu, p + QStringLiteral("level|freeze"));
-        QObject* chip30 = nullptr;
+        QObject* chip15 = nullptr;
         for (QObject* popup : { tabMenu, tabMenu->property("submenuPopupItem").value<QObject*>() }) {
             auto* content = popup ? popup->property("contentItem").value<QQuickItem*>() : nullptr;
-            if (QQuickItem* found = findItem(content, QStringLiteral("menuChip_") + p + QStringLiteral("unload|30m")))
-                chip30 = found;
+            if (QQuickItem* found = findItem(content, QStringLiteral("menuChip_") + p + QStringLiteral("unload|15m")))
+                chip15 = found;
         }
         {
             auto* overlay = tabMenu->property("_overlayParent").value<QQuickItem*>();
@@ -301,16 +301,16 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
                 .arg(tabMenuScroll ? tabMenuScroll->property("contentHeight").toDouble() : -1)
                 .arg(tabMenuScroll ? tabMenuScroll->height() : -1));
         bool const ok = parent && pm.value(QStringLiteral("label")).toString() == QStringLiteral("Sleep")
-            && pm.value(QStringLiteral("detail")).toString() == QStringLiteral("Unload 30m")
+            && pm.value(QStringLiteral("detail")).toString() == QStringLiteral("Unload 15m")
             && isChecked(def) && !isChecked(unloadRow) && isInherited(unloadRow) && !isChecked(freezeRow) && !isInherited(freezeRow)
-            && hint == QStringLiteral("Unload 30m · Today") && noPauseRows
-            && chip30 && chip30->property("inherited").toBool()
+            && hint == QStringLiteral("Unload 15m · Today") && noPauseRows
+            && chip15 && chip15->property("inherited").toBool()
             && submenuHas(tabMenu, [&](QVariantMap const& m) { return m.value(QStringLiteral("id")).toString() == p + QStringLiteral("now")
                                                                     && m.value(QStringLiteral("label")).toString() == QStringLiteral("Sleep now"); });
         c.step(QStringLiteral("2.tab-menu-inherits-today"), ok,
-            QStringLiteral("detail='%1' default=%2 hint='%3' unloadInherited=%4 chip30Inherited=%5 noPause=%6")
+            QStringLiteral("detail='%1' default=%2 hint='%3' unloadInherited=%4 chip15Inherited=%5 noPause=%6")
                 .arg(pm.value(QStringLiteral("detail")).toString()).arg(isChecked(def)).arg(hint).arg(isInherited(unloadRow))
-                .arg(chip30 ? chip30->property("inherited").toBool() : false).arg(noPauseRows));
+                .arg(chip15 ? chip15->property("inherited").toBool() : false).arg(noPauseRows));
         shooter.shot(QStringLiteral("tab-menu"), menuBoxes(tabMenu));
 
         // Picking Freeze sets the tab's own level.
@@ -398,7 +398,7 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         QObject* row = callObj(todayMenu, "findRowById", QStringLiteral("sleep-menu-today"));
         QVariantMap const m = modelDataOf(row);
         c.step(QStringLiteral("6.today-menu"), row && m.value(QStringLiteral("label")).toString() == QStringLiteral("Sleep: Today tabs")
-                && m.value(QStringLiteral("detail")).toString() == QStringLiteral("Unload 30m"),
+                && m.value(QStringLiteral("detail")).toString() == QStringLiteral("Unload 15m"),
             QStringLiteral("'%1' '%2'").arg(m.value(QStringLiteral("label")).toString(), m.value(QStringLiteral("detail")).toString()));
         closeMenu(todayMenu);
     }
@@ -432,7 +432,7 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
     QRegularExpression const mb(QStringLiteral("^(\\d+ MB|\\d+\\.\\d GB) · "));
     std::vector<MeterCase> const cases {
         { QStringLiteral("awake-visible"), tabActive, LifecycleState::Active,
-            QRegularExpression(QStringLiteral("^((\\d+ MB|\\d+\\.\\d GB) · )?Awake( · \\d+% CPU)?$")), QRegularExpression(QStringLiteral("^Unload after 30 min$")) },
+            QRegularExpression(QStringLiteral("^((\\d+ MB|\\d+\\.\\d GB) · )?Awake( · \\d+% CPU)?$")), QRegularExpression(QStringLiteral("^Unload after 15 min$")) },
         { QStringLiteral("awake-grace"), tabToday, LifecycleState::Awake,
             QRegularExpression(QStringLiteral("^((\\d+ MB|\\d+\\.\\d GB) · )?Awake( · \\d+% CPU)?$")), QRegularExpression(lifecycle->freezer().isAvailable() ? QStringLiteral("^(Freezes in \\d+ min|Freezes soon|Kept awake: .+)$")
                                                                  : QStringLiteral("^(Unloads in \\d+ min|Kept awake: .+)$")) },
@@ -604,8 +604,10 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         auto* stat = perf ? findItem(perf, QStringLiteral("settingsPerformanceStat_sleeping")) : nullptr;
         c.step(QStringLiteral("10b.performance-overview"), stat && stat->property("valueText").toString().contains(QStringLiteral(" of ")),
             stat ? stat->property("valueText").toString() : QStringLiteral("missing"));
+        auto* budgetRow = perf ? findItem(perf, QStringLiteral("settingsRow_lifecycle_memory_budget")) : nullptr;
         bool const defaultsOk = perf && findItem(perf, QStringLiteral("settingsRow_lifecycle_essentials"))
             && findItem(perf, QStringLiteral("settingsRow_lifecycle_pinned")) && findItem(perf, QStringLiteral("settingsRow_lifecycle_today"))
+            && budgetRow && findItem(budgetRow, QStringLiteral("settingsInfoButton_lifecycle_memory_budget"))
             && !findItem(perf, QStringLiteral("settingsRow_lifecycle_exempt_pinned"));
         c.step(QStringLiteral("10c.defaults-card-replaces-old-toggle"), defaultsOk);
 

@@ -683,6 +683,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
             "exempt_pinned",
             "exempt_audio",
             "notifications_doze",
+            "memory_budget",
             "essentials",
             "pinned",
             "today",
@@ -1228,6 +1229,12 @@ impl RavelConfig {
                 "lifecycle.psi_stall_ms must be between 20 and 500".to_owned(),
             ));
         }
+        if !is_valid_memory_budget(&self.lifecycle.memory_budget) {
+            return Err(ConfigError::Validation(format!(
+                "invalid lifecycle.memory_budget '{}' (expected \"auto\", \"off\", or a size like \"2gb\" or \"1536mb\" between 512mb and 128gb)",
+                self.lifecycle.memory_budget
+            )));
+        }
         if self.palette.shortcut.trim().is_empty()
             || self.palette.shortcut.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
@@ -1756,13 +1763,15 @@ pub struct LifecycleConfig {
     pub exempt_audio: bool,
     /// Sites allowed to show notifications doze instead of freezing (RAV-48).
     pub notifications_doze: bool,
+    /// Soft memory budget for Ravel itself (`"auto"`, `"off"`, or `<n>mb`/`<n>gb`, RAV-70).
+    pub memory_budget: String,
     /// `[lifecycle.essentials]`: Essentials (default: freeze, never unload).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub essentials: Option<SleepKindConfig>,
     /// `[lifecycle.pinned]`: pinned tabs and tabs in folders (default: unload after 2h).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<SleepKindConfig>,
-    /// `[lifecycle.today]`: other tabs (default: unload after 30m).
+    /// `[lifecycle.today]`: other tabs (default: unload after 15m).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub today: Option<SleepKindConfig>,
 }
@@ -1772,13 +1781,14 @@ impl Default for LifecycleConfig {
         Self {
             enabled: true,
             freeze_after: "2m".to_owned(),
-            discard_after: "30m".to_owned(),
+            discard_after: "15m".to_owned(),
             psi_discard: true,
             psi_level: PsiLevel::Some,
             psi_stall_ms: 100,
             exempt_pinned: true,
             exempt_audio: true,
             notifications_doze: true,
+            memory_budget: "auto".to_owned(),
             essentials: None,
             pinned: None,
             today: None,
@@ -1827,6 +1837,31 @@ pub fn parse_sleep_duration_minutes(value: &str) -> Option<u64> {
         _ => return None,
     };
     (1..=7 * 24 * 60).contains(&minutes).then_some(minutes)
+}
+
+/// Explicit memory budget in MiB (`<n>mb` or `<n>gb`, from 512 MiB to 128 GiB, RAV-70).
+///
+/// The one grammar shared with the shell (`RavelConfig::parseMemoryBudgetMib`):
+/// 1 to 6 ASCII digits, then `mb` or `gb`, no spaces.
+#[must_use]
+pub fn parse_memory_budget_mib(value: &str) -> Option<u64> {
+    let (digits, mult) = if let Some(d) = value.strip_suffix("mb") {
+        (d, 1u64)
+    } else {
+        (value.strip_suffix("gb")?, 1024u64)
+    };
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u64 = digits.parse().ok()?;
+    let mib = n.checked_mul(mult)?;
+    (512..=128 * 1024).contains(&mib).then_some(mib)
+}
+
+/// Whether a `[lifecycle] memory_budget` value is valid (`"auto"`, `"off"`, or `<n>mb`/`<n>gb`).
+#[must_use]
+pub fn is_valid_memory_budget(value: &str) -> bool {
+    value == "auto" || value == "off" || parse_memory_budget_mib(value).is_some()
 }
 
 /// Linux PSI memory pressure threshold class (`[lifecycle] psi_level`).
@@ -2518,12 +2553,13 @@ mod tests {
         );
         assert!(cfg.lifecycle.enabled);
         assert_eq!(cfg.lifecycle.freeze_after, "2m");
-        assert_eq!(cfg.lifecycle.discard_after, "30m");
+        assert_eq!(cfg.lifecycle.discard_after, "15m");
         assert!(cfg.lifecycle.psi_discard);
         assert_eq!(cfg.lifecycle.psi_level, PsiLevel::Some);
         assert_eq!(cfg.lifecycle.psi_stall_ms, 100);
         assert!(cfg.lifecycle.exempt_pinned);
         assert!(cfg.lifecycle.exempt_audio);
+        assert_eq!(cfg.lifecycle.memory_budget, "auto");
         assert!(cfg.palette.enabled);
         assert_eq!(cfg.palette.provider, PaletteProviderMode::Builtin);
         assert!(cfg.palette.disable_builtin_when_external);
@@ -3190,6 +3226,7 @@ mod tests {
             psi_stall_ms = 250
             exempt_pinned = false
             exempt_audio = false
+            memory_budget = "3gb"
             "#,
         )
         .expect("parse valid [lifecycle] config");
@@ -3201,6 +3238,14 @@ mod tests {
         assert_eq!(cfg.lifecycle.psi_stall_ms, 250);
         assert!(!cfg.lifecycle.exempt_pinned);
         assert!(!cfg.lifecycle.exempt_audio);
+        assert_eq!(cfg.lifecycle.memory_budget, "3gb");
+
+        for valid in ["auto", "off", "512mb", "1536mb", "2gb", "16gb", "128gb"] {
+            let parsed =
+                RavelConfig::from_toml_str(&format!("[lifecycle]\nmemory_budget = \"{valid}\"\n"))
+                    .unwrap_or_else(|e| panic!("expected valid memory_budget '{valid}': {e}"));
+            assert_eq!(parsed.lifecycle.memory_budget, valid);
+        }
 
         for (label, toml_str) in [
             (
@@ -3221,6 +3266,26 @@ mod tests {
             ("uppercase psi_level", "[lifecycle]\npsi_level = \"Full\"\n"),
             ("psi_stall_ms too low", "[lifecycle]\npsi_stall_ms = 19\n"),
             ("psi_stall_ms too high", "[lifecycle]\npsi_stall_ms = 501\n"),
+            (
+                "memory_budget too low",
+                "[lifecycle]\nmemory_budget = \"256mb\"\n",
+            ),
+            (
+                "memory_budget too high",
+                "[lifecycle]\nmemory_budget = \"256gb\"\n",
+            ),
+            (
+                "memory_budget uppercase",
+                "[lifecycle]\nmemory_budget = \"4GB\"\n",
+            ),
+            (
+                "memory_budget with space",
+                "[lifecycle]\nmemory_budget = \"4 gb\"\n",
+            ),
+            (
+                "memory_budget non-string",
+                "[lifecycle]\nmemory_budget = 4096\n",
+            ),
         ] {
             RavelConfig::from_toml_str(toml_str)
                 .expect_err(&format!("must reject {label} strictly"));

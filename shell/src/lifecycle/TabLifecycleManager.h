@@ -56,17 +56,29 @@ class TabLifecycleManager : public QObject {
 
 public:
     static constexpr int kSweepIntervalMs = 15000;
-    // Calmer PSI (design §6 step 2): pressure unloads only tabs hidden at least 10 minutes (like
-    // upstream's TabDiscarder), at most one per 30 s, and only when the whole system is short of
-    // memory: full avg10 > 5 or MemAvailable < 10%. Freeze tabs only when full avg10 > 5 AND
-    // MemAvailable < 5%.
-    static constexpr qint64 kMinPsiHiddenMs = 10LL * 60LL * 1000LL;
-    static constexpr qint64 kPsiDiscardCooldownMs = 30LL * 1000LL;
+    // RAV-70: memory budget, swap guard, and PSI thresholds.
+    // Hidden floor for budget/swap/PSI unloads: 2m 30s (after the default 2m freeze grace period).
+    static constexpr qint64 kMinPressureHiddenMs = 150LL * 1000LL;
+    static constexpr qint64 kMinPsiHiddenMs = kMinPressureHiddenMs;
+    // Keep the Loading exemption below 10 minutes so background loads aren't killed prematurely;
+    // after 10 minutes still loading counts as stuck and may be stopped and unloaded.
+    static constexpr qint64 kStuckLoadingPressureMinHiddenMs = 10LL * 60LL * 1000LL;
+    // Burst cooldown while over budget, swap tight, or under real memory pressure (2.5 s).
+    static constexpr qint64 kPressureDiscardCooldownMs = 2500LL;
+    static constexpr qint64 kPsiDiscardCooldownMs = kPressureDiscardCooldownMs;
     static constexpr double kPsiFullAvg10Threshold = 5.0;
     static constexpr double kPsiLowAvailableFraction = 0.10;
     static constexpr double kPsiCriticalAvailableFraction = 0.05;
-    // Freeze compression: 60 s after freezing, unless the tab was woken in the last 5 minutes.
-    static constexpr qint64 kCompressDelayMs = 60LL * 1000LL;
+    // Swap guard: trigger when SwapFree < 20% of SwapTotal while Ravel holds > 1 GiB in swap.
+    static constexpr double kSwapLowFreeFraction = 0.20;
+    static constexpr quint64 kSwapTriggerMinRavelBytes = 1ULL * 1024ULL * 1024ULL * 1024ULL;
+    // Budget no-progress guard (RAV-70 review): if budget-only unloads stop lowering the footprint
+    // by at least 16 MiB twice in a row (with no new loaded tabs), pause budget-only unloads for 5 min.
+    static constexpr quint64 kMinBudgetProgressBytes = 16ULL * 1024ULL * 1024ULL;
+    static constexpr int kMaxBudgetNoProgressUnloads = 2;
+    static constexpr qint64 kBudgetNoProgressBackoffMs = 5LL * 60LL * 1000LL;
+    // Fast squeeze queue (RAV-70): compress 20 s after freezing (was 60 s), unless woken in the last 5 min.
+    static constexpr qint64 kCompressDelayMs = 20LL * 1000LL;
     static constexpr qint64 kCompressSkipIfWokenWithinMs = 5LL * 60LL * 1000LL;
     // Soak bug 6: memory drifts back into a long-frozen tab's scope (pages swapped back in are
     // charged there). While it stays frozen, compress again every 10 min, if at least 4 MB is
@@ -186,10 +198,29 @@ public:
     Q_INVOKABLE void thawAllAndShutdown();
 
     bool isTabExempt(int tabId, bool forFreeze) const;
+    // RAV-70: candidate selection for memory budget, swap guard, and PSI memory pressure.
+    struct DiscardCandidateOptions {
+        bool allowFreezeLastResort { false };
+        bool frozenOnly { false };
+        // Under soft budget/swap-only pressure, unload ordinary Today/Global tabs before
+        // Pinned, Folder, Rule, or per-tab Unload-level tabs (RAV-70 review).
+        bool preferTodayFirst { false };
+        qint64 minHiddenMs { kMinPressureHiddenMs };
+    };
+    int selectPressureDiscardCandidate(DiscardCandidateOptions const& opts) const;
     // Memory pressure: which tab to unload next. Tabs whose unload ends a process first, then the
     // biggest (resident plus swapped memory of its processes), then the longest hidden.
     int selectPsiDiscardCandidate(bool allowFreezeLastResort = false) const;
-    // Resident plus swapped anonymous memory of the tab's processes, in bytes (0 when unknown).
+    // Check memory budget, swap guard, and system memory pressure now; unloads at most one tab
+    // (respecting the burst cooldown) and arms the burst timer if pressure persists.
+    Q_INVOKABLE bool runMemoryPressureCheckNow(qint64 nowMs = -1);
+    quint64 effectiveMemoryBudgetBytes(quint64 memTotalBytes = 0) const;
+    CgroupFreezer::CgroupMemoryFootprint readBrowserMemoryFootprint() const;
+    void setBrowserFootprintProviderForTesting(std::function<CgroupFreezer::CgroupMemoryFootprint()> provider)
+    {
+        m_browserFootprintForTesting = std::move(provider);
+    }
+    // Resident plus swapped memory of the tab's processes, in bytes (0 when unknown).
     quint64 tabMemoryBytes(int tabId) const;
     void setTabMemoryProviderForTesting(std::function<quint64(int tabId)> provider) { m_tabMemoryForTesting = std::move(provider); }
 
@@ -228,8 +259,10 @@ public:
     // else empty. For the hover meter, the palette socket and `ravel status --verbose`.
     QString unloadedReason(int tabId) const;
     static constexpr char kFormResultUnloadedReason[] = "form result unloaded for memory; reopens by its address, the form isn't sent again";
+    static constexpr char kFormResultInactivityUnloadedReason[] = "form result unloaded after inactivity; reopens by its address, the form isn't sent again";
     // The blockers an automatic unload for `reason` respects: discardBlockersForTab, except that
-    // memory pressure may unload a form result (Erik's rule; it reopens by a plain GET).
+    // stale form results may unload (Erik's Dec 16 rule; they reopen by a plain GET without
+    // re-sending the form). Typed-but-unsent form text (UserEdits) stays protected.
     quint32 automaticDiscardBlockers(int tabId, DiscardReason reason) const;
     // How the last unload request of a tab was prepared (DiscardPreparation), or -1.
     int lastDiscardPreparation(int tabId) const { return m_lastDiscardPreparation.value(tabId, -1); }
@@ -265,8 +298,17 @@ public:
     static qint64 discardThresholdMs(QString const& setting);
 
     void setClockForTesting(std::function<qint64()> clockMs);
-    // Verify gates: the next memory-pressure pulse may act at once (one unload per 30 s otherwise).
-    void resetPsiCooldownForTesting() { m_lastPsiAttemptMs = 0; }
+    // Verify gates: the next memory-pressure pulse may act at once (one unload per cooldown otherwise).
+    void resetPsiCooldownForTesting()
+    {
+        m_lastPsiAttemptMs = 0;
+        m_budgetLastFootprintBytes = 0;
+        m_budgetLastLoadedTabs = 0;
+        m_budgetNoProgressCount = 0;
+        m_budgetBackoffUntilMs = 0;
+        m_budgetLoggedNoProgress = false;
+        m_budgetLoggedShellOver = false;
+    }
 
 signals:
     void statsChanged();
@@ -298,6 +340,11 @@ private:
     void syncConfigToMonitors();
     void handleTabFrozenChanged(int tabId, bool frozen);
     void handleMemoryPressure(QString const& level, double avg10);
+    bool evaluateAndUnloadUnderPressure(qint64 now, QString const& psiLevel = {}, double psiAvg10 = -1.0);
+    void armPressureBurstTimer(int delayMs = -1);
+    void resetBudgetProgressState();
+    void scheduleNextReclaim();
+    bool pumpNextReclaim(qint64 nowMs = -1);
     quint32 rawDiscardBlockers(int tabId, DiscardReason reason) const;
     quint32 keptAwakeBlockers(TabEntry const& tab) const;
     void markFrozen(int tabId);
@@ -330,10 +377,14 @@ private:
     std::function<quint32(int, DiscardReason)> m_discardBlockersForTesting;
     std::function<bool(int)> m_endsAProcessForTesting;
     std::function<quint64(int)> m_tabMemoryForTesting;
+    std::function<CgroupFreezer::CgroupMemoryFootprint()> m_browserFootprintForTesting;
 
     CgroupFreezer m_freezer;
     PsiMemoryMonitor m_psiMonitor;
     QTimer m_sweepTimer;
+    QTimer m_pressureBurstTimer;
+    bool m_reclaimPumpPending { false };
+    bool m_shuttingDown { false };
     QSet<int> m_discardInFlightTabs;
     QHash<int, qint64> m_discardInFlightSinceMs;
     QHash<int, qint64> m_discardRetryAfterMs;
@@ -344,6 +395,12 @@ private:
     int m_frozenTabCount { 0 };
     int m_dozingTabCount { 0 };
     qint64 m_lastPsiAttemptMs { 0 };
+    quint64 m_budgetLastFootprintBytes { 0 };
+    int m_budgetLastLoadedTabs { 0 };
+    int m_budgetNoProgressCount { 0 };
+    qint64 m_budgetBackoffUntilMs { 0 };
+    bool m_budgetLoggedNoProgress { false };
+    bool m_budgetLoggedShellOver { false };
     QHash<int, SleepRuntime> m_sleepRuntime;
     std::optional<SleepDefaults> m_sleepDefaultsForTesting;
     SleepRuleProvider m_sleepRuleProvider;

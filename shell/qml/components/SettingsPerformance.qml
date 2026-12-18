@@ -102,8 +102,33 @@ Column {
         var info = TabLifecycleManager.kindSleepInfo(kind)
         var level = String(info.level || "")
         if (level === "unload")
-            return "unload:" + String(info.unloadAfter || "30m")
+            return "unload:" + String(info.unloadAfter || "15m")
         return level
+    }
+    function memoryBudgetModel(current: string): var {
+        var choices = [
+            { value: "auto", label: qsTr("Automatic (%1)").arg(RavelConfig.lifecycleAutoMemoryBudgetLabel) },
+            { value: "2gb", label: qsTr("2 GB") },
+            { value: "3gb", label: qsTr("3 GB") },
+            { value: "4gb", label: qsTr("4 GB") },
+            { value: "6gb", label: qsTr("6 GB") },
+            { value: "8gb", label: qsTr("8 GB") },
+            { value: "12gb", label: qsTr("12 GB") },
+            { value: "16gb", label: qsTr("16 GB") },
+            { value: "off", label: qsTr("No limit") }
+        ]
+        var known = false
+        for (var i = 0; i < choices.length; ++i) {
+            if (choices[i].value === current) {
+                known = true
+                break
+            }
+        }
+        if (current.length > 0 && !known) {
+            var pretty = current.replace(/gb$/i, " GB").replace(/mb$/i, " MB")
+            choices.splice(choices.length - 1, 0, { value: current, label: pretty })
+        }
+        return choices
     }
     function applyKind(kind: string, value: string): bool {
         if (value.indexOf("unload:") === 0)
@@ -454,9 +479,27 @@ Column {
         }
 
         SettingsRow {
+            objectName: "settingsRow_lifecycle_memory_budget"
+            title: qsTr("Memory limit")
+            subtitle: qsTr("Unloads sleeping tabs early when Ravel uses more than this.")
+            infoTip: qsTr("Default is 15% of your RAM (2–4 GB). Unloads the largest sleeping tabs first; never touches active, Split View, sound-protected, Doze, or Essentials tabs.")
+            stacked: performanceRoot.stacked
+            rowEnabled: performanceRoot.controlsEnabled && RavelConfig.lifecycleEnabled
+
+            SettingsDropdown {
+                objectName: "settingsControl_lifecycle_memory_budget"
+                clampContainer: performanceRoot.clampContainer
+                minButtonWidth: 140
+                currentValue: RavelConfig.lifecycleMemoryBudget
+                model: performanceRoot.memoryBudgetModel(RavelConfig.lifecycleMemoryBudget)
+                onActivated: function(v) { RavelConfig.setLifecycleMemoryBudget(String(v)) }
+            }
+        }
+
+        SettingsRow {
             objectName: "settingsRow_lifecycle_psi_discard"
             title: qsTr("Free memory when the system runs low")
-            subtitle: qsTr("Unloads idle “Unload after” tabs early, never Doze or Freeze tabs.")
+            subtitle: qsTr("Also unloads older sleeping tabs early when your computer runs short of memory.")
             stacked: performanceRoot.stacked
             clickableRow: true
             rowEnabled: performanceRoot.controlsEnabled && RavelConfig.lifecycleEnabled

@@ -22,7 +22,7 @@ qint64 clampUnload(qint64 ms)
 qint64 SleepPolicy::kindUnloadMs(TabKind kind, SleepDefaults const& defaults)
 {
     SleepSetting const* own = nullptr;
-    qint64 fallback = 30 * SleepDefaults::kMinute;
+    qint64 fallback = 15 * SleepDefaults::kMinute;
     switch (kind) {
     case TabKind::Essential:
         own = &defaults.essentials;
@@ -34,7 +34,7 @@ qint64 SleepPolicy::kindUnloadMs(TabKind kind, SleepDefaults const& defaults)
         break;
     case TabKind::Today:
         own = &defaults.today;
-        fallback = 30 * SleepDefaults::kMinute;
+        fallback = 15 * SleepDefaults::kMinute;
         break;
     }
     if (own && own->unloadAfterMs > 0)
@@ -88,7 +88,7 @@ ResolvedSleep SleepPolicy::resolve(SleepFacts const& facts, SleepDefaults const&
     // 6. The global default.
     if (defaults.global.isSet())
         return finish(defaults.global, SleepSource::Global);
-    return finish(SleepSetting::of(SleepLevel::Unload, 30 * SleepDefaults::kMinute), SleepSource::Global);
+    return finish(SleepSetting::of(SleepLevel::Unload, 15 * SleepDefaults::kMinute), SleepSource::Global);
 }
 
 QString SleepPolicy::levelToString(SleepLevel level)
