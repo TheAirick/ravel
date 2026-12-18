@@ -413,6 +413,81 @@ bool RavelConfig::isValidSleepDuration(QString const& value)
     return minutes >= 1 && minutes <= 7 * 24 * 60;
 }
 
+std::optional<quint64> RavelConfig::parseMemoryBudgetMib(QString const& value)
+{
+    // Exact, like ravel_ipc::parse_memory_budget_mib: 1 to 6 ASCII digits, then "mb" or "gb",
+    // from 512 MiB to 128 GiB. No spaces.
+    static QRegularExpression const re(QStringLiteral("^([0-9]{1,6})(mb|gb)$"));
+    QRegularExpressionMatch const m = re.match(value);
+    if (!m.hasMatch())
+        return std::nullopt;
+    bool ok = false;
+    quint64 const n = m.captured(1).toULongLong(&ok);
+    if (!ok)
+        return std::nullopt;
+    quint64 const mult = (m.captured(2) == QStringLiteral("gb")) ? 1024ULL : 1ULL;
+    if (n > (128ULL * 1024ULL) / mult)
+        return std::nullopt;
+    quint64 const mib = n * mult;
+    if (mib < 512ULL || mib > 128ULL * 1024ULL)
+        return std::nullopt;
+    return mib;
+}
+
+bool RavelConfig::isValidMemoryBudget(QString const& value)
+{
+    return value == QStringLiteral("auto") || value == QStringLiteral("off")
+        || parseMemoryBudgetMib(value).has_value();
+}
+
+quint64 RavelConfig::autoMemoryBudgetBytes(quint64 memTotalBytes)
+{
+    constexpr quint64 kMin = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+    constexpr quint64 kMax = 4ULL * 1024ULL * 1024ULL * 1024ULL;
+    constexpr quint64 kFallback = 3ULL * 1024ULL * 1024ULL * 1024ULL;
+    if (memTotalBytes == 0)
+        return kFallback;
+    quint64 const target = static_cast<quint64>(static_cast<double>(memTotalBytes) * 0.15);
+    return std::clamp(target, kMin, kMax);
+}
+
+quint64 RavelConfig::readSystemMemTotalBytes()
+{
+    QFile f(QStringLiteral("/proc/meminfo"));
+    if (!f.open(QIODevice::ReadOnly))
+        return 0;
+    for (QByteArray const& rawLine : f.read(8192).split('\n')) {
+        QList<QByteArray> const parts = rawLine.simplified().split(' ');
+        if (parts.size() >= 2 && parts.at(0) == "MemTotal:") {
+            bool ok = false;
+            quint64 const kb = parts.at(1).toULongLong(&ok);
+            if (ok)
+                return kb * 1024ULL;
+        }
+    }
+    return 0;
+}
+
+QString RavelConfig::formatMemoryBudgetLabel(quint64 bytes)
+{
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    constexpr double kMiB = 1024.0 * 1024.0;
+    if (bytes >= 1024ULL * 1024ULL * 1024ULL) {
+        double const gb = static_cast<double>(bytes) / kGiB;
+        double const rounded = std::round(gb * 10.0) / 10.0;
+        if (std::abs(rounded - std::round(rounded)) < 0.05)
+            return QStringLiteral("%1 GB").arg(static_cast<qint64>(std::round(rounded)));
+        return QStringLiteral("%1 GB").arg(QString::number(rounded, 'f', 1));
+    }
+    quint64 const mb = std::max<quint64>(1, static_cast<quint64>(std::round(static_cast<double>(bytes) / kMiB)));
+    return QStringLiteral("%1 MB").arg(mb);
+}
+
+QString RavelConfig::lifecycleAutoMemoryBudgetLabel() const
+{
+    return formatMemoryBudgetLabel(autoMemoryBudgetBytes(readSystemMemTotalBytes()));
+}
+
 QString RavelConfig::lifecycleKindSleep(QString const& kind) const
 {
     if (kind == QStringLiteral("essentials"))
@@ -2254,6 +2329,19 @@ void RavelConfig::setLifecycleNotificationsDoze(bool doze)
         [doze](ConfigState& s) { s.lifecycleNotificationsDoze = doze; });
 }
 
+void RavelConfig::setLifecycleMemoryBudget(QString const& value)
+{
+    if (!isValidMemoryBudget(value))
+        return;
+    if (m_state.lifecycleMemoryBudget == value)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("memory_budget"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.lifecycleMemoryBudget = value; });
+}
+
 void RavelConfig::writeLifecycleKind(QString const& kind, QString const& level, QString const& unloadAfter)
 {
     QString const section = QStringLiteral("lifecycle.") + kind;
@@ -2302,7 +2390,7 @@ bool RavelConfig::migrateLegacyLifecycleKeys()
         }
         commitSetting(QStringLiteral("lifecycle"), QStringLiteral("discard_after"), ConfigTomlValue::remove(),
             [](ConfigState& s) {
-                s.lifecycleDiscardAfter = QStringLiteral("30m");
+                s.lifecycleDiscardAfter = QStringLiteral("15m");
                 s.lifecycleDiscardAfterExplicit = false;
             });
         changed = true;
@@ -4038,7 +4126,7 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             return true;
         }
         if (key == QStringLiteral("discard_after")) {
-            s.lifecycleDiscardAfter = QStringLiteral("30m");
+            s.lifecycleDiscardAfter = QStringLiteral("15m");
             s.lifecycleDiscardAfterExplicit = false;
             return true;
         }
@@ -4061,6 +4149,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         if (key == QStringLiteral("notifications_doze")) {
             s.lifecycleNotificationsDoze = true;
+            return true;
+        }
+        if (key == QStringLiteral("memory_budget")) {
+            s.lifecycleMemoryBudget = QStringLiteral("auto");
             return true;
         }
         if (key == QStringLiteral("exempt_audio")) {
@@ -4374,6 +4466,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
             { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
             { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
+            { QStringLiteral("lifecycle"), QStringLiteral("memory_budget") },
         };
     } else if (category == QStringLiteral("search")) {
         keys = {
@@ -4389,7 +4482,9 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("lifecycle"), QStringLiteral("psi_level") },
             { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
             { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
-            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },            { QStringLiteral("lifecycle"), QStringLiteral("notifications_doze") },
+            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
+            { QStringLiteral("lifecycle"), QStringLiteral("notifications_doze") },
+            { QStringLiteral("lifecycle"), QStringLiteral("memory_budget") },
             { QStringLiteral("lifecycle.essentials"), QStringLiteral("sleep") },
             { QStringLiteral("lifecycle.essentials"), QStringLiteral("unload_after") },
             { QStringLiteral("lifecycle.pinned"), QStringLiteral("sleep") },
@@ -4973,6 +5068,14 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("lifecycle.notifications_doze must be a boolean"));
                     else
                         target.lifecycleNotificationsDoze = doze;
+                } else if (key == QStringLiteral("memory_budget")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidMemoryBudget(v)) {
+                        fail(QStringLiteral("invalid lifecycle.memory_budget '%1' (expected \"auto\", \"off\", or a size like \"2gb\" or \"1536mb\" between 512mb and 128gb)")
+                                 .arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.lifecycleMemoryBudget = v;
+                    }
                 } else if (kLifecycleKindTables.contains(key)) {
                     if (!rawValue.isTable())
                         fail(QStringLiteral("lifecycle.%1 must be a table").arg(key));

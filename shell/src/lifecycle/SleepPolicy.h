@@ -56,11 +56,11 @@ struct SleepDefaults {
 
     bool notificationsDoze { true };
     // Erik's defaults: Essentials freeze (never unload), pinned & folder tabs unload after 2 h,
-    // Today tabs after 30 min.
+    // Today tabs after 15 min (RAV-70).
     SleepSetting essentials { SleepLevel::Freeze, 0 };
     SleepSetting pinned { SleepLevel::Unload, 2 * kHour };
-    SleepSetting today { SleepLevel::Unload, 30 * kMinute };
-    SleepSetting global { SleepLevel::Unload, 30 * kMinute };
+    SleepSetting today { SleepLevel::Unload, 15 * kMinute };
+    SleepSetting global { SleepLevel::Unload, 15 * kMinute };
 
     bool operator==(SleepDefaults const&) const = default;
 };

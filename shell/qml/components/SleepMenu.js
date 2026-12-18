@@ -68,7 +68,7 @@ function buildItems(target, id, info) {
 
     // "Unload after" picks the highlighted chip: the one in use, else 30m.
     var isUnload = level === "unload"
-    var pick = isUnload && unloadAfter.length > 0 ? unloadAfter : "30m"
+    var pick = isUnload && unloadAfter.length > 0 ? unloadAfter : "15m"
     var unloadRowId = p + "row-unload"
     items.push({
         id: unloadRowId,
