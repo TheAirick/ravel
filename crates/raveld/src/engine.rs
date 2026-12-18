@@ -473,6 +473,7 @@ impl ShellEngineBridge {
             .arg(url)
             .envs(extra_env.iter().copied())
             .env("TMPDIR", &run_dir.0)
+            .env_remove("RAVEL_BUILD_VERSION")
             .env_remove("RAVEL_BUILD_TIMESTAMP")
             .env_remove("RAVEL_BUILD_REV")
             .env_remove("RAVEL_LAUNCH_WRAPPER")
@@ -741,6 +742,7 @@ impl EngineBridge for ShellEngineBridge {
         let shell_bin = self.resolve_shell_binary()?;
         let mut cmd = Command::new(&shell_bin);
         cmd.arg(url)
+            .env_remove("RAVEL_BUILD_VERSION")
             .env_remove("RAVEL_BUILD_TIMESTAMP")
             .env_remove("RAVEL_BUILD_REV")
             .env_remove("RAVEL_LAUNCH_WRAPPER")

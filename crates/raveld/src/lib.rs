@@ -123,7 +123,7 @@ pub fn run(args: DaemonArgs) -> Result<String, DaemonError> {
     if !automation_enabled {
         return Ok(format!(
             "raveld {} — local automation is disabled by default (automation.enabled = false in {}).\nNo Unix socket was created or bound.\nTo opt in, set `enabled = true` under `[automation]` in {} or start with `raveld --enable-automation`.",
-            env!("CARGO_PKG_VERSION"),
+            ravel_ipc::build_version(),
             loaded.path.display(),
             loaded.path.display(),
         ));
@@ -150,7 +150,7 @@ pub fn run(args: DaemonArgs) -> Result<String, DaemonError> {
     )?;
     eprintln!(
         "raveld {} listening on {} (pid={}, press Ctrl-C or send SIGTERM to stop)",
-        env!("CARGO_PKG_VERSION"),
+        ravel_ipc::build_version(),
         server.socket_path().display(),
         std::process::id()
     );
@@ -158,7 +158,7 @@ pub fn run(args: DaemonArgs) -> Result<String, DaemonError> {
 
     Ok(format!(
         "raveld {} shut down cleanly (removed {})",
-        env!("CARGO_PKG_VERSION"),
+        ravel_ipc::build_version(),
         socket_path.display()
     ))
 }

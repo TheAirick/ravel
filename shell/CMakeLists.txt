@@ -868,6 +868,7 @@ set(RAVEL_LADYBIRD_REV "" CACHE STRING "Pinned Ladybird commit shown in Settings
 set(RAVEL_LADYBIRD_DATE "" CACHE STRING "Pinned Ladybird commit date shown in Settings > About")
 set(RAVEL_BUILD_TIMESTAMP "" CACHE STRING "Optional override for source commit timestamp (Unix epoch seconds)")
 set(RAVEL_BUILD_REV "" CACHE STRING "Optional override for source commit short hash")
+set(RAVEL_BUILD_VERSION "" CACHE STRING "Optional override for display version string (e.g. 0.1.0-nightly.6)")
 if(DEFINED ENV{IN_NIX_SHELL})
     set(_ravel_built_with_default "Nix")
 else()
@@ -903,6 +904,9 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}"
         "-DOUTPUT=${_ravel_build_stamp_header}"
         "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DBASE_VERSION=${PROJECT_VERSION}"
+        "-DCHANNEL=${RAVEL_CHANNEL}"
+        "-DOVERRIDE_VERSION=${RAVEL_BUILD_VERSION}"
         "-DOVERRIDE_TIMESTAMP=${RAVEL_BUILD_TIMESTAMP}"
         "-DOVERRIDE_REV=${RAVEL_BUILD_REV}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateBuildStamp.cmake"

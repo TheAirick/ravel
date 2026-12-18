@@ -159,7 +159,7 @@ Column {
             objectName: "settingsAboutVersion"
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            // RAV-72: "Version 0.1.0 · built Dec 18, 2026" (plain "Version 0.1.0" if build date is unknown; no hash).
+            // RAV-72 / RAV-82: "Version 0.1.0-nightly.N · built Dec 18, 2026" (omits date if unknown; no hash).
             text: BuildInfo.versionLine
             color: Theme.textTertiary
             font.family: Theme.fontFamily

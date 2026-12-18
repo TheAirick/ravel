@@ -6,6 +6,8 @@
 #include <QLocale>
 #include <QString>
 #include <QTimeZone>
+#include <QUrl>
+#include <QUrlQuery>
 
 #include <iostream>
 
@@ -163,6 +165,16 @@ int main(int argc, char* argv[])
     check(Ravel::BuildInfo::sanitizeBuildRev(QStringLiteral("abc;rm")).isEmpty(),
         "sanitizeBuildRev: rejects shell metacharacters");
 
+    for (char const* good : { "0.1.0", "0.1.0-nightly.6", "0.1.0-nightly.12+dev", "1.2.3-rc.1+build.4", "  0.1.0-nightly.5+dev \n" }) {
+        QString const expected = QString::fromUtf8(good).trimmed();
+        check(Ravel::BuildInfo::sanitizeBuildVersion(QString::fromUtf8(good)) == expected,
+            "sanitizeBuildVersion: accepts valid version");
+    }
+    for (char const* bad : { "", "not-a-version", "0.1", "0.1.0-", "0.1.0+", "0.1.0-nightly..6", "0.1.0\nbad", "0.1.0;rm", "01.1.0", "0.1.0-nightly.12+dev..1" }) {
+        check(Ravel::BuildInfo::sanitizeBuildVersion(QString::fromUtf8(bad)).isEmpty(),
+            "sanitizeBuildVersion: rejects invalid version");
+    }
+
     // -------------------------------------------------------------------------
     // 5. Runtime wrapper env override + immediate unset (for Nix symlinkJoin)
     // -------------------------------------------------------------------------
@@ -170,34 +182,53 @@ int main(int argc, char* argv[])
         QLocale const savedDefault;
         QLocale::setDefault(enUs);
 
+        qputenv("RAVEL_BUILD_VERSION", "0.1.0-nightly.12");
         qputenv("RAVEL_BUILD_TIMESTAMP", "1797636600");
         qputenv("RAVEL_BUILD_REV", "abc1234");
         Ravel::BuildInfo::initFromEnvironment();
 
-        check(!qEnvironmentVariableIsSet("RAVEL_BUILD_TIMESTAMP")
+        check(!qEnvironmentVariableIsSet("RAVEL_BUILD_VERSION")
+                && !qEnvironmentVariableIsSet("RAVEL_BUILD_TIMESTAMP")
                 && !qEnvironmentVariableIsSet("RAVEL_BUILD_REV"),
-            "initFromEnvironment: unsets RAVEL_BUILD_TIMESTAMP and RAVEL_BUILD_REV");
-        check(Ravel::BuildInfo::buildTimestamp() == 1797636600LL
+            "initFromEnvironment: unsets RAVEL_BUILD_VERSION, RAVEL_BUILD_TIMESTAMP, and RAVEL_BUILD_REV");
+        check(Ravel::BuildInfo::version() == QStringLiteral("0.1.0-nightly.12")
+                && Ravel::BuildInfo::buildTimestamp() == 1797636600LL
                 && Ravel::BuildInfo::buildDateIso() == QStringLiteral("2026-12-18")
                 && Ravel::BuildInfo::buildDate().timeZone() == QTimeZone::utc()
                 && Ravel::BuildInfo::buildRev() == QStringLiteral("abc1234"),
-            "initFromEnvironment: exposes runtime UTC date and short hash");
-        check(Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0 · built Dec 18, 2026")
+            "initFromEnvironment: exposes runtime version, UTC date, and short hash");
+        check(Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0-nightly.12 · built Dec 18, 2026")
                 && !Ravel::BuildInfo::versionLine().contains(QStringLiteral("abc1234")),
-            "initFromEnvironment: About line uses runtime UTC date without hash");
-        check(Ravel::BuildInfo::versionInfoText().contains(QStringLiteral("abc1234"))
-                && Ravel::BuildInfo::versionInfoText().contains(QStringLiteral("2026-12-18"))
-                && Ravel::BuildInfo::cliVersion() == QStringLiteral("0.1.0 (abc1234, 2026-12-18)"),
-            "initFromEnvironment: copy text and cliVersion reflect runtime stamp");
+            "initFromEnvironment: About line uses runtime nightly version and UTC date without hash");
+        QString const copiedInfo = Ravel::BuildInfo::versionInfoText();
+        QString const reportBody = QUrlQuery(QUrl(Ravel::BuildInfo::reportProblemUrl()))
+                                       .queryItemValue(QStringLiteral("body"), QUrl::FullyDecoded);
+        check(copiedInfo.startsWith(QStringLiteral("Ravel 0.1.0-nightly.12 ("))
+                && copiedInfo.contains(QStringLiteral("abc1234"))
+                && copiedInfo.contains(QStringLiteral("2026-12-18"))
+                && reportBody.contains(QStringLiteral("Ravel 0.1.0-nightly.12"))
+                && Ravel::BuildInfo::cliVersion() == QStringLiteral("0.1.0-nightly.12 (abc1234, 2026-12-18)"),
+            "initFromEnvironment: copy text, report body, and cliVersion reflect runtime stamp");
 
-        // Explicit 1980 runtime value must fall back to plain version rather than leaking compiled-in stamp.
+        // +dev runtime version propagates consistently across About, copy info, report body, and CLI.
+        qputenv("RAVEL_BUILD_VERSION", "0.1.0-nightly.12+dev");
+        qputenv("RAVEL_BUILD_TIMESTAMP", "1797636600");
+        qputenv("RAVEL_BUILD_REV", "abc1234");
+        Ravel::BuildInfo::initFromEnvironment();
+        check(Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0-nightly.12+dev · built Dec 18, 2026")
+                && Ravel::BuildInfo::cliVersion().startsWith(QStringLiteral("0.1.0-nightly.12+dev")),
+            "initFromEnvironment: +dev version propagates to versionLine and cliVersion");
+
+        // Explicit invalid runtime values must fall back to plain version rather than leaking compiled-in stamp.
+        qputenv("RAVEL_BUILD_VERSION", "bad\nver");
         qputenv("RAVEL_BUILD_TIMESTAMP", "315532800");
         qputenv("RAVEL_BUILD_REV", "bad rev\n");
         Ravel::BuildInfo::initFromEnvironment();
-        check(Ravel::BuildInfo::buildTimestamp() == 0
+        check(Ravel::BuildInfo::version() == QStringLiteral("0.1.0")
+                && Ravel::BuildInfo::buildTimestamp() == 0
                 && Ravel::BuildInfo::buildRev().isEmpty()
                 && Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0"),
-            "initFromEnvironment: rejects 1980 epoch and invalid rev without falling back");
+            "initFromEnvironment: rejects invalid version, 1980 epoch, and invalid rev without falling back");
 
         Ravel::BuildInfo::resetRuntimeBuildInfoForTesting();
         QLocale::setDefault(savedDefault);

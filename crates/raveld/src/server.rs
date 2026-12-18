@@ -905,7 +905,7 @@ impl DaemonState {
             id,
             ResponsePayload::Pong {
                 ok: true,
-                version: env!("CARGO_PKG_VERSION").to_owned(),
+                version: ravel_ipc::build_version(),
                 protocol_version: PROTOCOL_VERSION,
                 daemon_pid: self.daemon_pid,
                 socket_path: self.socket_path.display().to_string(),
@@ -932,7 +932,7 @@ impl DaemonState {
             id,
             ResponsePayload::Status {
                 ok: true,
-                version: env!("CARGO_PKG_VERSION").to_owned(),
+                version: ravel_ipc::build_version(),
                 protocol_version: PROTOCOL_VERSION,
                 daemon_pid: self.daemon_pid,
                 socket_path: self.socket_path.display().to_string(),

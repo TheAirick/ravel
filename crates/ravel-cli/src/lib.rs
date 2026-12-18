@@ -1910,7 +1910,7 @@ fn run_status(
     let report = match live_status {
         Some((version, daemon_pid, active_tabs, shell_connected)) => StatusReport {
             ok: true,
-            cli_version: env!("CARGO_PKG_VERSION").to_owned(),
+            cli_version: ravel_ipc::build_version(),
             build_rev: ravel_ipc::build_rev(),
             build_date: ravel_ipc::build_date(),
             protocol_version: PROTOCOL_VERSION,
@@ -1929,7 +1929,7 @@ fn run_status(
         },
         None => StatusReport {
             ok: false,
-            cli_version: env!("CARGO_PKG_VERSION").to_owned(),
+            cli_version: ravel_ipc::build_version(),
             build_rev: ravel_ipc::build_rev(),
             build_date: ravel_ipc::build_date(),
             protocol_version: PROTOCOL_VERSION,

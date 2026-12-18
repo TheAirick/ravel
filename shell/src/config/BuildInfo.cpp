@@ -31,6 +31,9 @@
 #ifndef RAVEL_BUILT_WITH
 #    define RAVEL_BUILT_WITH "CMake"
 #endif
+#ifndef RAVEL_BUILD_VERSION
+#    define RAVEL_BUILD_VERSION ""
+#endif
 #ifndef RAVEL_BUILD_TIMESTAMP
 #    define RAVEL_BUILD_TIMESTAMP ""
 #endif
@@ -52,11 +55,52 @@ bool is_date_separator(QChar c)
 }
 
 struct RuntimeBuildStamp {
+    bool hasVersion { false };
+    QString rawVersion;
     bool hasTimestamp { false };
     QString rawTimestamp;
     bool hasRev { false };
     QString rawRev;
 };
+
+bool is_valid_semver_uint(QStringView part)
+{
+    if (part.isEmpty())
+        return false;
+    if (part.size() > 1 && part[0] == QLatin1Char('0'))
+        return false;
+    for (QChar ch : part) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+            return false;
+    }
+    return true;
+}
+
+bool is_valid_dot_ident(QStringView text)
+{
+    if (text.isEmpty())
+        return false;
+    qsizetype start = 0;
+    while (true) {
+        qsizetype const dot = text.indexOf(QLatin1Char('.'), start);
+        QStringView const seg = dot < 0 ? text.mid(start) : text.mid(start, dot - start);
+        if (seg.isEmpty())
+            return false;
+        for (QChar ch : seg) {
+            ushort const u = ch.unicode();
+            bool const ok = (u >= '0' && u <= '9')
+                || (u >= 'a' && u <= 'z')
+                || (u >= 'A' && u <= 'Z')
+                || u == '-';
+            if (!ok)
+                return false;
+        }
+        if (dot < 0)
+            break;
+        start = dot + 1;
+    }
+    return true;
+}
 
 RuntimeBuildStamp& runtime_stamp()
 {
@@ -179,7 +223,13 @@ BuildInfo* BuildInfo::create(QQmlEngine*, QJSEngine*)
     return info;
 }
 
-QString BuildInfo::version() { return QStringLiteral(RAVEL_SHELL_VERSION); }
+QString BuildInfo::version()
+{
+    RuntimeBuildStamp const& stamp = runtime_stamp();
+    QString const raw = stamp.hasVersion ? stamp.rawVersion : QStringLiteral(RAVEL_BUILD_VERSION);
+    QString const clean = sanitizeBuildVersion(raw);
+    return clean.isEmpty() ? QStringLiteral(RAVEL_SHELL_VERSION) : clean;
+}
 
 QString BuildInfo::channel()
 {
@@ -256,6 +306,44 @@ QString BuildInfo::formatCliVersion(QString const& version, qint64 epochSeconds,
     return QStringLiteral("%1 (%2)").arg(version, meta.join(QStringLiteral(", ")));
 }
 
+QString BuildInfo::sanitizeBuildVersion(QString const& raw)
+{
+    QString const s = raw.trimmed();
+    if (s.isEmpty() || s.size() > 64)
+        return {};
+
+    QStringView coreAndPre = s;
+    qsizetype const plusIdx = s.indexOf(QLatin1Char('+'));
+    if (plusIdx >= 0) {
+        QStringView const buildMeta = QStringView(s).mid(plusIdx + 1);
+        if (buildMeta.contains(QLatin1Char('+')) || !is_valid_dot_ident(buildMeta))
+            return {};
+        coreAndPre = QStringView(s).left(plusIdx);
+    }
+
+    QStringView core = coreAndPre;
+    qsizetype const dashIdx = coreAndPre.indexOf(QLatin1Char('-'));
+    if (dashIdx >= 0) {
+        QStringView const pre = coreAndPre.mid(dashIdx + 1);
+        if (!is_valid_dot_ident(pre))
+            return {};
+        core = coreAndPre.left(dashIdx);
+    }
+
+    qsizetype const dot1 = core.indexOf(QLatin1Char('.'));
+    if (dot1 < 0)
+        return {};
+    qsizetype const dot2 = core.indexOf(QLatin1Char('.'), dot1 + 1);
+    if (dot2 < 0 || core.indexOf(QLatin1Char('.'), dot2 + 1) >= 0)
+        return {};
+    if (!is_valid_semver_uint(core.left(dot1))
+        || !is_valid_semver_uint(core.mid(dot1 + 1, dot2 - dot1 - 1))
+        || !is_valid_semver_uint(core.mid(dot2 + 1))) {
+        return {};
+    }
+    return s;
+}
+
 QString BuildInfo::sanitizeBuildRev(QString const& raw)
 {
     QString const s = raw.trimmed();
@@ -276,6 +364,11 @@ QString BuildInfo::sanitizeBuildRev(QString const& raw)
 void BuildInfo::initFromEnvironment()
 {
     RuntimeBuildStamp& stamp = runtime_stamp();
+    QString const ver = QString::fromUtf8(HostEnvironment::takeForRavel("RAVEL_BUILD_VERSION")).trimmed();
+    if (!ver.isEmpty()) {
+        stamp.hasVersion = true;
+        stamp.rawVersion = ver;
+    }
     QString const ts = QString::fromUtf8(HostEnvironment::takeForRavel("RAVEL_BUILD_TIMESTAMP")).trimmed();
     if (!ts.isEmpty()) {
         stamp.hasTimestamp = true;

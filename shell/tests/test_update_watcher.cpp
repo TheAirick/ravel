@@ -344,11 +344,20 @@ int main(int argc, char* argv[])
         nixEnv.insert(QStringLiteral("QML_IMPORT_PATH"), QStringLiteral("/nix/store/632q773prsq0p8rgnkcsvm886dqm38f7-qtdeclarative/lib/qt-6/qml"));
         nixEnv.insert(QStringLiteral("QML2_IMPORT_PATH"), QStringLiteral("/nix/store/632q773prsq0p8rgnkcsvm886dqm38f7-qtdeclarative/lib/qt-6/qml"));
         nixEnv.insert(QStringLiteral("NIXPKGS_QT6_QML_IMPORT_PATH"), QStringLiteral("/nix/store/632q773prsq0p8rgnkcsvm886dqm38f7-qtdeclarative/lib/qt-6/qml"));
+        nixEnv.insert(QStringLiteral("RAVEL_BUILD_VERSION"), QStringLiteral("0.1.0-nightly.5"));
+        nixEnv.insert(QStringLiteral("RAVEL_BUILD_TIMESTAMP"), QStringLiteral("1797636600"));
+        nixEnv.insert(QStringLiteral("RAVEL_BUILD_REV"), QStringLiteral("aaa1111"));
+        nixEnv.insert(QStringLiteral("RAVEL_LAUNCH_WRAPPER"), QStringLiteral("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ravel-0.1.0/bin/ravel-shell"));
         nixEnv.insert(QStringLiteral("USER_CUSTOM_VAR"), QStringLiteral("keep-me"));
 
         QProcessEnvironment const cleaned = Ravel::UpdateWatcher::sanitizedRestartEnvironment(nixEnv, true, nixRunningWrapped);
         check(!cleaned.contains(QStringLiteral("FONTCONFIG_FILE")),
             "Env sanitize: strips /nix/store/ FONTCONFIG_FILE on Nix symlink restart");
+        check(!cleaned.contains(QStringLiteral("RAVEL_BUILD_VERSION"))
+                && !cleaned.contains(QStringLiteral("RAVEL_BUILD_TIMESTAMP"))
+                && !cleaned.contains(QStringLiteral("RAVEL_BUILD_REV"))
+                && !cleaned.contains(QStringLiteral("RAVEL_LAUNCH_WRAPPER")),
+            "Env sanitize: strips stale RAVEL_BUILD_* and RAVEL_LAUNCH_WRAPPER on Nix symlink restart");
         check(!cleaned.contains(QStringLiteral("LADYBIRD_PREFIX"))
                 && !cleaned.contains(QStringLiteral("LADYBIRD_LIBEXEC_DIR"))
                 && !cleaned.contains(QStringLiteral("RAVEL_LADYBIRD_RUNTIME_PREFIX")),

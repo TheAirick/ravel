@@ -10,7 +10,8 @@ pub mod public_web;
 pub mod rules;
 
 pub use build_info::{
-    build_date, build_rev, build_timestamp, cli_version, format_cli_version, format_status_header,
+    build_date, build_rev, build_timestamp, build_version, cli_version, format_cli_version,
+    format_status_header,
 };
 
 pub use config::{

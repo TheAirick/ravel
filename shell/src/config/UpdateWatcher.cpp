@@ -374,6 +374,16 @@ QProcessEnvironment UpdateWatcher::sanitizedRestartEnvironment(
     if (!symlinkMode || !is_immutable_store_path(runningCanonical))
         return env;
 
+    // Drop wrapper-injected build stamp vars so a restarted generation always reads its own wrapper stamp.
+    for (QString const& var : {
+             QStringLiteral("RAVEL_BUILD_VERSION"),
+             QStringLiteral("RAVEL_BUILD_TIMESTAMP"),
+             QStringLiteral("RAVEL_BUILD_REV"),
+             QStringLiteral("RAVEL_LAUNCH_WRAPPER"),
+         }) {
+        env.remove(var);
+    }
+
     // Drop single-path Nix wrapper env vars (--set-default / --set) when they point
     // into /nix/store/ so relaunch never inherits a stale generation's store paths
     // (e.g. a GC'd fonts.conf), while keeping user-configured non-Nix overrides intact.

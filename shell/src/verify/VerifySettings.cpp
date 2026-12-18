@@ -61,6 +61,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
@@ -2032,12 +2033,17 @@ bool runVerifySettings(VerifyContext& ctx)
                         QString const buildRev = Ravel::BuildInfo::buildRev();
                         QString const buildDateIso = Ravel::BuildInfo::buildDateIso();
                         QString const copiedInfo = Ravel::BuildInfo::versionInfoText();
+                        QString const reportBody = QUrlQuery(QUrl(Ravel::BuildInfo::reportProblemUrl()))
+                                                       .queryItemValue(QStringLiteral("body"), QUrl::FullyDecoded);
                         bool const versionOk = p
                             && versionText == expectedVersionLine
                             && versionText.startsWith(QStringLiteral("Version ") + Ravel::BuildInfo::version())
                             && !versionText.contains(QStringLiteral("1980"))
                             && !versionText.contains(QStringLiteral("1970"))
                             && (buildRev.isEmpty() || !versionText.contains(buildRev))
+                            && copiedInfo.contains(Ravel::BuildInfo::version())
+                            && Ravel::BuildInfo::cliVersion().startsWith(Ravel::BuildInfo::version())
+                            && reportBody.contains(Ravel::BuildInfo::version())
                             && (buildRev.isEmpty() || copiedInfo.contains(buildRev))
                             && (buildDateIso.isEmpty() || copiedInfo.contains(buildDateIso));
                         bool const engineOk = pinRev.size() >= 7
