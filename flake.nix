@@ -23,6 +23,20 @@
         );
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
       blockListsPin = builtins.fromJSON (builtins.readFile ./pins/content-blocker-lists.json);
+      # RAV-72: source commit date & short hash for Settings > About and CLI version output.
+      # Reject Nix's synthetic 1970/1980 epochs (<= 1980-01-02T00:00:00Z = 315619200).
+      ravelBuildEpoch =
+        if self ? lastModified && builtins.isInt self.lastModified && self.lastModified > 315619200 then
+          toString self.lastModified
+        else
+          "";
+      ravelBuildRev =
+        if self ? shortRev then
+          self.shortRev
+        else if self ? dirtyShortRev then
+          self.dirtyShortRev
+        else
+          "";
       # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
       ladybirdQueuePatches =
         let
@@ -496,6 +510,8 @@ EOF
               (pkgs.lib.cmakeFeature "RAVEL_BUILT_WITH" "Nix")
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_REV" ladybirdPin.rev)
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_DATE" ladybirdPin.commit_date)
+              (pkgs.lib.cmakeFeature "RAVEL_BUILD_TIMESTAMP" ravelBuildEpoch)
+              (pkgs.lib.cmakeFeature "RAVEL_BUILD_REV" ravelBuildRev)
             ];
 
             preConfigure = ''
@@ -559,6 +575,9 @@ EOF
             };
 
             cargoLock.lockFile = ./Cargo.lock;
+
+            RAVEL_BUILD_TIMESTAMP = ravelBuildEpoch;
+            RAVEL_BUILD_REV = ravelBuildRev;
 
             meta = {
               description = "Ravel CLI and opt-in local automation daemon";

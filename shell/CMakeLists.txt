@@ -805,10 +805,12 @@ target_include_directories(ravel-shell PRIVATE
 )
 
 # RAV-51 §7: About page build facts. The Nix package passes these explicitly (its source is
-# shell/ only); dev-shell builds read them from ../pins/ladybird.json.
+# shell/ only); dev-shell builds read them from ../pins/ladybird.json and git.
 set(RAVEL_CHANNEL "Development" CACHE STRING "Release channel shown in Settings > About (Development, Nightly, Stable)")
 set(RAVEL_LADYBIRD_REV "" CACHE STRING "Pinned Ladybird commit shown in Settings > About")
 set(RAVEL_LADYBIRD_DATE "" CACHE STRING "Pinned Ladybird commit date shown in Settings > About")
+set(RAVEL_BUILD_TIMESTAMP "" CACHE STRING "Source commit timestamp (Unix epoch seconds) shown in Settings > About")
+set(RAVEL_BUILD_REV "" CACHE STRING "Source commit short hash included in copyable version info and CLI --version")
 if(DEFINED ENV{IN_NIX_SHELL})
     set(_ravel_built_with_default "Nix")
 else()
@@ -818,6 +820,45 @@ set(RAVEL_BUILT_WITH "${_ravel_built_with_default}" CACHE STRING "Build system s
 set(_ravel_pin_file "${CMAKE_CURRENT_SOURCE_DIR}/../pins/ladybird.json")
 set(_ravel_lb_rev "${RAVEL_LADYBIRD_REV}")
 set(_ravel_lb_date "${RAVEL_LADYBIRD_DATE}")
+set(_ravel_build_timestamp "${RAVEL_BUILD_TIMESTAMP}")
+set(_ravel_build_rev "${RAVEL_BUILD_REV}")
+if(_ravel_build_timestamp STREQUAL "" OR _ravel_build_rev STREQUAL "")
+    find_package(Git QUIET)
+    if(Git_FOUND)
+        if(_ravel_build_timestamp STREQUAL "")
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" log -1 --format=%ct
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                OUTPUT_VARIABLE _ravel_git_ts
+                ERROR_QUIET
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE _ravel_git_ts_rc
+            )
+            if(_ravel_git_ts_rc EQUAL 0)
+                set(_ravel_build_timestamp "${_ravel_git_ts}")
+            endif()
+        endif()
+        if(_ravel_build_rev STREQUAL "")
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                OUTPUT_VARIABLE _ravel_git_rev
+                ERROR_QUIET
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE _ravel_git_rev_rc
+            )
+            if(_ravel_git_rev_rc EQUAL 0)
+                set(_ravel_build_rev "${_ravel_git_rev}")
+            endif()
+        endif()
+    endif()
+endif()
+if(NOT _ravel_build_timestamp MATCHES "^[0-9]+$")
+    set(_ravel_build_timestamp "")
+endif()
+if(NOT _ravel_build_rev MATCHES "^[0-9A-Za-z._-]+$")
+    set(_ravel_build_rev "")
+endif()
 if(EXISTS "${_ravel_pin_file}")
     file(READ "${_ravel_pin_file}" _ravel_pin_json)
     if(_ravel_lb_rev STREQUAL "")
@@ -837,12 +878,18 @@ if(_ravel_lb_date MATCHES "NOTFOUND")
     set(_ravel_lb_date "")
 endif()
 
-target_compile_definitions(ravel-shell PRIVATE
+set(_ravel_build_info_defs
     "RAVEL_SHELL_VERSION=\"${PROJECT_VERSION}\""
     "RAVEL_CHANNEL=\"${RAVEL_CHANNEL}\""
     "RAVEL_LADYBIRD_REV=\"${_ravel_lb_rev}\""
     "RAVEL_LADYBIRD_DATE=\"${_ravel_lb_date}\""
     "RAVEL_BUILT_WITH=\"${RAVEL_BUILT_WITH}\""
+    "RAVEL_BUILD_TIMESTAMP=\"${_ravel_build_timestamp}\""
+    "RAVEL_BUILD_REV=\"${_ravel_build_rev}\""
+)
+
+target_compile_definitions(ravel-shell PRIVATE
+    ${_ravel_build_info_defs}
     "RAVEL_PIN_FILE_FOR_VERIFY=\"${RAVEL_PIN_FILE_FOR_VERIFY}\""
 )
 if(RAVEL_EMBED_DEV_QT_PATHS)
@@ -1178,6 +1225,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
 
 target_compile_definitions(ravel-presentation-tests PRIVATE
     "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+    ${_ravel_build_info_defs}
 )
 if(RAVEL_EMBED_DEV_QT_PATHS)
     if(NOT RAVEL_DEV_QML_IMPORT_PATH STREQUAL "")
@@ -2697,6 +2745,39 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
+
+add_executable(ravel-build-info-tests
+    tests/test_build_info.cpp
+    src/config/BuildInfo.h
+    src/config/BuildInfo.cpp
+)
+
+set_target_properties(ravel-build-info-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-build-info-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+)
+
+target_compile_definitions(ravel-build-info-tests PRIVATE
+    ${_ravel_build_info_defs}
+)
+
+target_compile_options(ravel-build-info-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-build-info-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+)
+
+add_test(NAME ravel-build-info-tests COMMAND ravel-build-info-tests)
 
 # RAV-56: known-bug repros (expected-fail). The binary exits 0 while every listed bug still
 # reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.

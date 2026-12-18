@@ -677,3 +677,62 @@ fn launchers_connect_refuses_a_linked_file_and_exits_non_zero() {
     assert_eq!(fs::read_to_string(&dotfile).expect("read"), "-- mine\n");
     assert_eq!(fs::read_dir(&menus).expect("menus").count(), 1);
 }
+
+#[test]
+fn cli_version_and_status_include_build_metadata() {
+    let version_out = ProcessCommand::new(ravel_bin())
+        .arg("--version")
+        .output()
+        .expect("run ravel --version");
+    assert!(version_out.status.success());
+    let version_stdout = String::from_utf8_lossy(&version_out.stdout);
+    assert!(
+        version_stdout.contains(ravel_ipc::CLI_VERSION),
+        "expected '{}' in {version_stdout:?}",
+        ravel_ipc::CLI_VERSION
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let socket_path = dir.path().join("ravel").join("socket");
+
+    let text_out = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("status")
+        .output()
+        .expect("run ravel status");
+    assert!(text_out.status.success());
+    let text_stdout = String::from_utf8_lossy(&text_out.stdout);
+    let expected_header = ravel_ipc::format_status_header(
+        env!("CARGO_PKG_VERSION"),
+        ravel_ipc::BUILD_REV,
+        ravel_ipc::BUILD_DATE,
+        ravel_ipc::PROTOCOL_VERSION,
+    );
+    assert!(
+        text_stdout.starts_with(&expected_header),
+        "expected status to start with '{expected_header}', got {text_stdout:?}"
+    );
+
+    let json_out = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("--json")
+        .arg("status")
+        .output()
+        .expect("run ravel status --json");
+    assert!(json_out.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("json");
+    if let Some(rev) = ravel_ipc::BUILD_REV {
+        assert_eq!(parsed["build_rev"].as_str(), Some(rev));
+    }
+    if let Some(date) = ravel_ipc::BUILD_DATE {
+        assert_eq!(parsed["build_date"].as_str(), Some(date));
+        assert!(!date.starts_with("1980"));
+    }
+}

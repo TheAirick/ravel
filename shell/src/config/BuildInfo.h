@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QDateTime>
+#include <QLocale>
 #include <QObject>
 #include <QQmlEngine>
 #include <QString>
@@ -14,6 +16,11 @@ class BuildInfo : public QObject {
 
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString channel READ channel CONSTANT)
+    Q_PROPERTY(QDateTime buildDate READ buildDate CONSTANT)
+    Q_PROPERTY(qint64 buildTimestamp READ buildTimestamp CONSTANT)
+    Q_PROPERTY(QString buildDateText READ buildDateText CONSTANT)
+    Q_PROPERTY(QString buildRev READ buildRev CONSTANT)
+    Q_PROPERTY(QString versionLine READ versionLine CONSTANT)
     Q_PROPERTY(QString engineRev READ engineRev CONSTANT)
     Q_PROPERTY(QString engineRevFull READ engineRevFull CONSTANT)
     Q_PROPERTY(QString engineDate READ engineDate CONSTANT)
@@ -31,6 +38,13 @@ public:
 
     static QString version();
     static QString channel();
+    static QDateTime buildDate();
+    static qint64 buildTimestamp();
+    static QString buildDateText();
+    static QString buildDateIso();
+    static QString buildRev();
+    static QString versionLine();
+    static QString cliVersion();
     static QString engineRev();
     static QString engineRevFull();
     static QString engineDate();
@@ -39,6 +53,12 @@ public:
     static QString releaseNotesUrl();
     static QString repositoryUrl();
     static QString websiteUrl();
+
+    static qint64 parseBuildTimestamp(QString const& raw);
+    static QString formatBuildDate(qint64 epochSeconds, QLocale const& locale = QLocale());
+    static QString formatVersionLine(QString const& version, qint64 epochSeconds, QLocale const& locale = QLocale());
+    static QString formatVersionInfoHeader(QString const& version, QString const& channel, qint64 epochSeconds, QString const& buildRev);
+    static QString formatCliVersion(QString const& version, qint64 epochSeconds, QString const& buildRev);
 
     // Plain-text block for "Copy version info" and the bug report body. No paths, user or host names.
     Q_INVOKABLE static QString versionInfoText();

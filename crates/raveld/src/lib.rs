@@ -18,7 +18,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
 #[command(
     name = "raveld",
-    version,
+    version = ravel_ipc::CLI_VERSION,
     about = "Ravel core browser daemon (state, lifecycle, and opt-in local IPC)"
 )]
 pub struct DaemonArgs {

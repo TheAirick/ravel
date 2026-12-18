@@ -159,7 +159,8 @@ Column {
             objectName: "settingsAboutVersion"
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Version %1").arg(BuildInfo.version)
+            // RAV-72: "Version 0.1.0 · built Dec 18, 2026" (plain "Version 0.1.0" if build date is unknown; no hash).
+            text: BuildInfo.versionLine
             color: Theme.textTertiary
             font.family: Theme.fontFamily
             font.pixelSize: 12

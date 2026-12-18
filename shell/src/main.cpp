@@ -1281,7 +1281,7 @@ int main(int argc, char* argv[])
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Ravel"));
     QGuiApplication::setOrganizationName(QStringLiteral("Ravel"));
     QGuiApplication::setOrganizationDomain(QStringLiteral("ravelbrowser.com"));
-    QGuiApplication::setApplicationVersion(QStringLiteral(RAVEL_SHELL_VERSION));
+    QGuiApplication::setApplicationVersion(Ravel::BuildInfo::cliVersion());
     QGuiApplication::setDesktopFileName(QStringLiteral("com.ravelbrowser.ravel"));
 
     QCommandLineParser parser;
@@ -7142,7 +7142,19 @@ int main(int argc, char* argv[])
                             pinRev = QJsonDocument::fromJson(pinFile.readAll()).object().value(QStringLiteral("rev")).toString();
                         QString const engineValue = p ? textOf(p, QStringLiteral("settingsValue_about_engine")) : QString();
                         QString const channelValue = p ? textOf(p, QStringLiteral("settingsValue_about_channel")) : QString();
-                        bool const versionOk = p && textOf(p, QStringLiteral("settingsAboutVersion")) == QStringLiteral("Version ") + QStringLiteral(RAVEL_SHELL_VERSION);
+                        QString const versionText = p ? textOf(p, QStringLiteral("settingsAboutVersion")) : QString();
+                        QString const expectedVersionLine = Ravel::BuildInfo::versionLine();
+                        QString const buildRev = Ravel::BuildInfo::buildRev();
+                        QString const buildDateIso = Ravel::BuildInfo::buildDateIso();
+                        QString const copiedInfo = Ravel::BuildInfo::versionInfoText();
+                        bool const versionOk = p
+                            && versionText == expectedVersionLine
+                            && versionText.startsWith(QStringLiteral("Version ") + Ravel::BuildInfo::version())
+                            && !versionText.contains(QStringLiteral("1980"))
+                            && !versionText.contains(QStringLiteral("1970"))
+                            && (buildRev.isEmpty() || !versionText.contains(buildRev))
+                            && (buildRev.isEmpty() || copiedInfo.contains(buildRev))
+                            && (buildDateIso.isEmpty() || copiedInfo.contains(buildDateIso));
                         bool const engineOk = pinRev.size() >= 7
                             ? (engineValue.contains(pinRev.left(7)) && Ravel::BuildInfo::engineRev() == pinRev.left(7))
                             : !Ravel::BuildInfo::engineRev().isEmpty();

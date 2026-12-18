@@ -1,5 +1,6 @@
 #include "config/BuildInfo.h"
 
+#include <QDate>
 #include <QFile>
 #include <QGuiApplication>
 #include <QProcessEnvironment>
@@ -26,10 +27,97 @@
 #ifndef RAVEL_BUILT_WITH
 #    define RAVEL_BUILT_WITH "CMake"
 #endif
+#ifndef RAVEL_BUILD_TIMESTAMP
+#    define RAVEL_BUILD_TIMESTAMP ""
+#endif
+#ifndef RAVEL_BUILD_REV
+#    define RAVEL_BUILD_REV ""
+#endif
 
 namespace Ravel {
 
 namespace {
+
+// 1980-01-02T00:00:00Z: rejects 0, 1970, and Nix synthetic SOURCE_DATE_EPOCH (1980-01-01, 315532800/315532801)
+// in every timezone.
+constexpr qint64 kMinValidBuildEpoch = 315619200LL;
+
+bool is_date_separator(QChar c)
+{
+    return c == QLatin1Char(',') || c == QChar(0x060C) || c == QChar(0x3001) || c == QChar(0xFF0C);
+}
+
+// Qt 6 QLocale::FormatType provides Long/Short/Narrow (no MediumFormat); derive a medium date pattern
+// from the locale's LongFormat by omitting weekday tokens and shortening MMMM -> MMM.
+QString medium_date_format_pattern(QLocale const& locale)
+{
+    QString const pattern = locale.dateFormat(QLocale::LongFormat);
+    QString out;
+    out.reserve(pattern.size());
+
+    qsizetype i = 0;
+    qsizetype const n = pattern.size();
+    while (i < n) {
+        if (pattern[i] == QLatin1Char('\'')) {
+            out += pattern[i++];
+            while (i < n) {
+                QChar const ch = pattern[i++];
+                out += ch;
+                if (ch == QLatin1Char('\''))
+                    break;
+            }
+            continue;
+        }
+        if (pattern[i] == QLatin1Char('d')) {
+            qsizetype j = i;
+            while (j < n && pattern[j] == QLatin1Char('d'))
+                ++j;
+            qsizetype const count = j - i;
+            if (count >= 3) {
+                if ((out.endsWith(QLatin1Char('(')) || out.endsWith(QChar(0xFF08)))
+                    && j < n && (pattern[j] == QLatin1Char(')') || pattern[j] == QChar(0xFF09))) {
+                    out.chop(1);
+                    ++j;
+                    while (!out.isEmpty() && out.back().isSpace())
+                        out.chop(1);
+                } else if (out.trimmed().isEmpty()) {
+                    out.clear();
+                    while (j < n && (pattern[j].isSpace() || is_date_separator(pattern[j])))
+                        ++j;
+                } else {
+                    while (!out.isEmpty() && (out.back().isSpace() || is_date_separator(out.back())))
+                        out.chop(1);
+                }
+            } else {
+                out += pattern.mid(i, count);
+            }
+            i = j;
+            continue;
+        }
+        if (pattern[i] == QLatin1Char('M')) {
+            qsizetype j = i;
+            while (j < n && pattern[j] == QLatin1Char('M'))
+                ++j;
+            qsizetype const count = j - i;
+            if (count == 4)
+                out += QStringLiteral("MMM");
+            else
+                out += pattern.mid(i, count);
+            i = j;
+            continue;
+        }
+        out += pattern[i++];
+    }
+
+    QString trimmed = out.trimmed();
+    while (trimmed.startsWith(QLatin1Char(',')))
+        trimmed = trimmed.mid(1).trimmed();
+    while (trimmed.endsWith(QLatin1Char(','))) {
+        trimmed.chop(1);
+        trimmed = trimmed.trimmed();
+    }
+    return trimmed;
+}
 
 QString graphics_api_name()
 {
@@ -75,6 +163,112 @@ QString BuildInfo::channel()
     return c.isEmpty() ? QStringLiteral("Development") : c;
 }
 
+qint64 BuildInfo::parseBuildTimestamp(QString const& raw)
+{
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return 0;
+    bool ok = false;
+    qint64 const value = trimmed.toLongLong(&ok, 10);
+    if (!ok || value <= kMinValidBuildEpoch)
+        return 0;
+    return value;
+}
+
+QString BuildInfo::formatBuildDate(qint64 epochSeconds, QLocale const& locale)
+{
+    if (epochSeconds <= kMinValidBuildEpoch)
+        return {};
+    QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds).date();
+    if (!date.isValid())
+        return {};
+    QString const pattern = medium_date_format_pattern(locale);
+    QString formatted = pattern.isEmpty() ? QString() : locale.toString(date, pattern).trimmed();
+    if (formatted.isEmpty())
+        formatted = locale.toString(date, QLocale::ShortFormat).trimmed();
+    return formatted;
+}
+
+QString BuildInfo::formatVersionLine(QString const& version, qint64 epochSeconds, QLocale const& locale)
+{
+    QString const dateText = formatBuildDate(epochSeconds, locale);
+    if (dateText.isEmpty())
+        return tr("Version %1").arg(version);
+    return tr("Version %1 · built %2").arg(version, dateText);
+}
+
+QString BuildInfo::formatVersionInfoHeader(
+    QString const& version,
+    QString const& channel,
+    qint64 epochSeconds,
+    QString const& buildRev)
+{
+    QString const cleanChannel = channel.trimmed().isEmpty() ? QStringLiteral("Development") : channel.trimmed();
+    QStringList meta { cleanChannel };
+    QString const rev = buildRev.trimmed();
+    if (!rev.isEmpty())
+        meta << rev;
+    if (epochSeconds > kMinValidBuildEpoch) {
+        QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds).date();
+        if (date.isValid())
+            meta << date.toString(Qt::ISODate);
+    }
+    return QStringLiteral("Ravel %1 (%2)").arg(version, meta.join(QStringLiteral(" · ")));
+}
+
+QString BuildInfo::formatCliVersion(QString const& version, qint64 epochSeconds, QString const& buildRev)
+{
+    QStringList meta;
+    QString const rev = buildRev.trimmed();
+    if (!rev.isEmpty())
+        meta << rev;
+    if (epochSeconds > kMinValidBuildEpoch) {
+        QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds).date();
+        if (date.isValid())
+            meta << date.toString(Qt::ISODate);
+    }
+    if (meta.isEmpty())
+        return version;
+    return QStringLiteral("%1 (%2)").arg(version, meta.join(QStringLiteral(", ")));
+}
+
+qint64 BuildInfo::buildTimestamp()
+{
+    return parseBuildTimestamp(QStringLiteral(RAVEL_BUILD_TIMESTAMP));
+}
+
+QDateTime BuildInfo::buildDate()
+{
+    qint64 const ts = buildTimestamp();
+    return ts > 0 ? QDateTime::fromSecsSinceEpoch(ts) : QDateTime();
+}
+
+QString BuildInfo::buildDateText()
+{
+    return formatBuildDate(buildTimestamp());
+}
+
+QString BuildInfo::buildDateIso()
+{
+    QDateTime const dt = buildDate();
+    return dt.isValid() ? dt.date().toString(Qt::ISODate) : QString();
+}
+
+QString BuildInfo::buildRev()
+{
+    return QStringLiteral(RAVEL_BUILD_REV).trimmed();
+}
+
+QString BuildInfo::versionLine()
+{
+    return formatVersionLine(version(), buildTimestamp());
+}
+
+QString BuildInfo::cliVersion()
+{
+    return formatCliVersion(version(), buildTimestamp(), buildRev());
+}
+
 QString BuildInfo::engineRevFull() { return QStringLiteral(RAVEL_LADYBIRD_REV).trimmed(); }
 
 QString BuildInfo::engineRev() { return engineRevFull().left(7); }
@@ -118,7 +312,7 @@ QString BuildInfo::versionInfoText()
     QString const platform = QGuiApplication::platformName();
 
     QStringList lines;
-    lines << QStringLiteral("Ravel %1 (%2)").arg(version(), channel());
+    lines << formatVersionInfoHeader(version(), channel(), buildTimestamp(), buildRev());
     lines << QStringLiteral("Web engine: Ladybird %1%2")
                  .arg(engineRev().isEmpty() ? QStringLiteral("unknown") : engineRev(),
                      engineDate().isEmpty() ? QString() : (QStringLiteral(" · ") + engineDate()));

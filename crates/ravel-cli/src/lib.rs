@@ -37,7 +37,7 @@ const PALETTE_IO_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
 #[command(
     name = "ravel",
-    version,
+    version = ravel_ipc::CLI_VERSION,
     about = "CLI client for Ravel — Composed for Linux"
 )]
 pub struct CliArgs {
@@ -503,6 +503,10 @@ impl From<CliReadFormat> for ReadFormat {
 pub struct StatusReport {
     pub ok: bool,
     pub cli_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_rev: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_date: Option<String>,
     pub protocol_version: u32,
     pub config_path: String,
     pub automation_enabled: bool,
@@ -1907,6 +1911,8 @@ fn run_status(
         Some((version, daemon_pid, active_tabs, shell_connected)) => StatusReport {
             ok: true,
             cli_version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_rev: ravel_ipc::BUILD_REV.map(str::to_owned),
+            build_date: ravel_ipc::BUILD_DATE.map(str::to_owned),
             protocol_version: PROTOCOL_VERSION,
             config_path: config_path.display().to_string(),
             automation_enabled: true,
@@ -1924,6 +1930,8 @@ fn run_status(
         None => StatusReport {
             ok: false,
             cli_version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_rev: ravel_ipc::BUILD_REV.map(str::to_owned),
+            build_date: ravel_ipc::BUILD_DATE.map(str::to_owned),
             protocol_version: PROTOCOL_VERSION,
             config_path: config_path.display().to_string(),
             automation_enabled: config.automation.enabled,
@@ -1948,12 +1956,16 @@ fn run_status(
         .socket_path
         .as_deref()
         .unwrap_or("<unset: XDG_RUNTIME_DIR not set or invalid>");
+    let status_header = ravel_ipc::format_status_header(
+        &report.cli_version,
+        report.build_rev.as_deref(),
+        report.build_date.as_deref(),
+        report.protocol_version,
+    );
 
     let base = if report.daemon_running {
         format!(
-            "ravel {} (IPC v{})\ndaemon: running (raveld {}, pid={})\nworkspace: {}\nautomation.enabled: true\nactive_tabs: {}\nshell_connected: {}\nsocket: {}",
-            report.cli_version,
-            report.protocol_version,
+            "{status_header}\ndaemon: running (raveld {}, pid={})\nworkspace: {}\nautomation.enabled: true\nactive_tabs: {}\nshell_connected: {}\nsocket: {}",
             sanitize_terminal_single_line(report.daemon_version.as_deref().unwrap_or("unknown")),
             report.daemon_pid.unwrap_or(0),
             sanitize_terminal_single_line(&report.default_workspace),
@@ -1963,18 +1975,14 @@ fn run_status(
         )
     } else if !report.automation_enabled {
         format!(
-            "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: false (off by default)\nsocket: {}\nhint: enable `[automation] enabled = true` in {} and start `raveld` (or run `raveld --enable-automation`).",
-            report.cli_version,
-            report.protocol_version,
+            "{status_header}\ndaemon: not running\nworkspace: {}\nautomation.enabled: false (off by default)\nsocket: {}\nhint: enable `[automation] enabled = true` in {} and start `raveld` (or run `raveld --enable-automation`).",
             sanitize_terminal_single_line(&report.default_workspace),
             sanitize_terminal_single_line(socket_display),
             sanitize_terminal_single_line(&report.config_path),
         )
     } else {
         format!(
-            "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: true\nsocket: {}\nhint: start the daemon with `raveld`.",
-            report.cli_version,
-            report.protocol_version,
+            "{status_header}\ndaemon: not running\nworkspace: {}\nautomation.enabled: true\nsocket: {}\nhint: start the daemon with `raveld`.",
             sanitize_terminal_single_line(&report.default_workspace),
             sanitize_terminal_single_line(socket_display),
         )
