@@ -454,6 +454,7 @@ signals:
     void activateRequested();
     void closeRequested();
     void navigationStarted();
+    void userInteracted();
     // RAV-57 M6: the user left-clicked, or pressed Enter or Space outside a text field, in this view
     // (DownloadGuard's gesture signal).
     void userGesture();

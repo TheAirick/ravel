@@ -591,6 +591,8 @@ qt_add_qml_module(ravel-shell
         src/model/SidebarListModel.cpp
         src/model/SitePrefsStore.h
         src/model/SitePrefsStore.cpp
+        src/model/StartPageController.h
+        src/model/StartPageController.cpp
         src/model/TabManager.h
         src/model/TabManager.cpp
         src/model/WorkspacesModel.h
@@ -1100,6 +1102,8 @@ add_executable(ravel-presentation-tests
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
     src/model/SitePrefsStore.cpp
+    src/model/StartPageController.h
+    src/model/StartPageController.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
     src/model/WorkspacesModel.h
@@ -1341,6 +1345,8 @@ add_executable(ravel-tabmodel-tests
     src/model/SidebarListModel.cpp
     src/model/SitePrefsStore.h
     src/model/SitePrefsStore.cpp
+    src/model/StartPageController.h
+    src/model/StartPageController.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
     src/model/WorkspacesModel.h

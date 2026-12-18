@@ -5622,6 +5622,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
         VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() != Qt::NoButton) {
+        emit userInteracted();
         emit activateRequested();
         // RAV-57: only a left click lets the page start a download; a right or middle click could be
         // used to unlock one (a page sees those buttons too).
@@ -6135,6 +6136,19 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     // Never swallow Ravel's browser Settings (Ctrl+,) or Autofill (Ctrl+Shift+\ / Ctrl+Shift+| / Ctrl+|)
     // shortcuts into WebContent (RAV-33, RAV-9).
     auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (!event->isAutoRepeat()
+        && event->key() != Qt::Key_Escape
+        && (cleanMods == Qt::NoModifier || cleanMods == Qt::ShiftModifier)
+        && (!event->text().isEmpty()
+            || event->key() == Qt::Key_Return
+            || event->key() == Qt::Key_Enter
+            || event->key() == Qt::Key_Space
+            || event->key() == Qt::Key_Backspace
+            || event->key() == Qt::Key_Delete
+            || event->key() == Qt::Key_Tab
+            || (event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down))) {
+        emit userInteracted();
+    }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
         event->ignore();
         return;
@@ -6275,6 +6289,19 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
 {
     auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (!event->isAutoRepeat()
+        && event->key() != Qt::Key_Escape
+        && (cleanMods == Qt::NoModifier || cleanMods == Qt::ShiftModifier)
+        && (!event->text().isEmpty()
+            || event->key() == Qt::Key_Return
+            || event->key() == Qt::Key_Enter
+            || event->key() == Qt::Key_Space
+            || event->key() == Qt::Key_Backspace
+            || event->key() == Qt::Key_Delete
+            || event->key() == Qt::Key_Tab
+            || (event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down))) {
+        emit userInteracted();
+    }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
         event->ignore();
         return;

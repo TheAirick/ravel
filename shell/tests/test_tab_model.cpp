@@ -17,6 +17,7 @@
 #include "model/SessionStore.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
+#include "model/StartPageController.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
 
@@ -109,11 +110,10 @@ void test_tab_creation_switching_and_closing()
     check(manager.closeTab(t1) && manager.rowCount() == 1 && manager.activeTabId() == t3,
         "closing inactive tab keeps active tab unchanged");
 
-    // Closing the last remaining tab creates a fresh welcome tab.
-    check(manager.closeTab(t3) && manager.rowCount() == 1 && manager.activeTabId() != t3,
-        "closing last remaining tab spawns a fresh welcome tab");
-    check(manager.activeUrl().isEmpty() && manager.activeTitle() == QStringLiteral("New Tab"),
-        "fresh welcome tab after last close has empty URL and New Tab title");
+    // Closing the last remaining tab enters the calm Start Page (zero welcome tabs).
+    check(manager.closeTab(t3) && manager.rowCount() == 0 && manager.activeTabId() == -1
+            && manager.startPageState() == QStringLiteral("resting"),
+        "RAV-67: closing last remaining tab enters resting Start Page with 0 tabs");
 }
 
 void test_middle_click_smart_placement()
@@ -325,10 +325,11 @@ void test_tab_groups_crud_and_utilities()
             && manager.tabById(t1) == nullptr && manager.tabById(t2) == nullptr,
         "closeGroup removes parent group, child subgroup, and all member tabs");
 
-    // Closing the last remaining group spawns a fresh welcome tab (last-tab invariant).
+    // Closing the last remaining group leaves zero tabs and enters the Start Page.
     check(manager.closeGroup(pinnedFromTodayGrp), "closeGroup closes final group");
-    check(manager.rowCount() == 1 && manager.activeTabId() > 0 && manager.activeUrl().isEmpty(),
-        "closing final group preserves last-tab invariant with a fresh welcome tab");
+    check(manager.rowCount() == 0 && manager.activeTabId() == -1
+            && manager.startPageState() == QStringLiteral("resting"),
+        "RAV-67: closing final group enters resting Start Page instead of creating a welcome tab");
 }
 
 void test_today_clear_sort_and_tidy()
@@ -1285,12 +1286,13 @@ void test_essentials_and_stacks()
             && manager.stackMembers(pinnedStack).size() == 2,
         "moveTabToToday demotes pinned tab to Today and removes it from its stack");
 
-    // Closing the last stack when it holds all remaining tabs preserves last-tab invariant
+    // Closing the last stack when it holds all remaining tabs enters the resting Start Page.
     manager.closeTab(t3);
     manager.closeTab(tToday);
     manager.closeTab(p3);
-    check(manager.closeStack(pinnedStack) && manager.rowCount() == 1 && manager.activeTabId() > 0,
-        "closeStack preserves last-tab invariant when closing all remaining tabs");
+    check(manager.closeStack(pinnedStack) && manager.rowCount() == 0 && manager.activeTabId() == -1
+            && manager.startPageState() == QStringLiteral("resting"),
+        "RAV-67: closeStack enters resting Start Page when closing all remaining tabs");
 }
 
 void test_workspaces_and_isolation()
@@ -1377,20 +1379,22 @@ void test_workspaces_and_isolation()
         int const b1 = isoMgr.activeTabId();
         check(b1 > 0 && isoMgr.tabById(b1)->workspaceId == spaceB, "Space B starts with its own tab b1");
 
-        // Closing the ONLY tab in Space B (with no Essentials) must spawn a fresh tab in Space B,
+        // Closing the ONLY tab in Space B (with no Essentials) must show Space B's Start Page,
         // NEVER activating Space A's tabs!
         isoMgr.closeTab(b1);
         check(isoMgr.activeWorkspaceId() == spaceB
-                && isoMgr.activeTabId() != a1 && isoMgr.activeTabId() != a2
-                && isoMgr.tabById(isoMgr.activeTabId()) != nullptr
-                && isoMgr.tabById(isoMgr.activeTabId())->workspaceId == spaceB,
-            "M4: closing last tab in Space B spawns fresh tab in Space B without crossing into Space A");
+                && isoMgr.activeTabId() == -1
+                && isoMgr.startPageState() == QStringLiteral("resting")
+                && isoMgr.activeTabId() != a1 && isoMgr.activeTabId() != a2,
+            "RAV-67 M4: closing last tab in Space B shows Space B Start Page without crossing into Space A");
 
         // Ctrl+Tab / Ctrl+Shift+Tab only walk visible tabs in active Space (Essentials + Space B), never Space A!
-        int const bFresh = isoMgr.activeTabId();
+        int const bFresh = isoMgr.createTab(QStringLiteral("https://space-b-1.example.com"), true);
         int const b2 = isoMgr.createTab(QStringLiteral("https://space-b-2.example.com"), false);
         int const ess = isoMgr.createTab(QStringLiteral("https://global-ess.example.com"), false);
         isoMgr.setTabEssential(ess, true);
+        isoMgr.activateTab(b2);
+        isoMgr.activateTab(bFresh);
 
         QSet<int> visitedNext;
         isoMgr.activateTab(bFresh);
@@ -1411,12 +1415,12 @@ void test_workspaces_and_isolation()
                 && !visitedPrev.contains(a1) && !visitedPrev.contains(a2),
             "M4: cyclePreviousTab stays strictly within active Space + global Essentials");
 
-        // Closing active Essential while in Space B falls back to Space B tab, never Space A.
+        // Closing active Essential while in Space B falls back to MRU awake Space B tab, never Space A.
         isoMgr.activateTab(ess);
         isoMgr.closeTab(ess);
         check(isoMgr.activeWorkspaceId() == spaceB
-                && (isoMgr.activeTabId() == bFresh || isoMgr.activeTabId() == b2),
-            "M4: closing active Essential falls back to current Space tab, never another Space");
+                && isoMgr.activeTabId() == bFresh,
+            "RAV-67 M4: closing active Essential returns to MRU awake Space B tab, never another Space");
     }
 }
 
@@ -1878,71 +1882,45 @@ void test_session_persistence_and_lazy_restore()
             "Session backup: unsupported-version session.json is preserved at session.json.bak before fresh overwrite");
 
         writeRaw("{\"version\": 1, \"tabs\": []}");
-        check(mgr.loadSession() && mgr.rowCount() == 1 && mgr.tabById(mgr.activeTabId()) != nullptr
-                && mgr.tabById(mgr.activeTabId())->url.isEmpty() && QFileInfo::exists(badPath),
-            "Session restore: empty tabs array is a valid session that opens one welcome tab (no .bak, RAV-56)");
+        check(mgr.loadSession() && mgr.rowCount() == 0 && mgr.activeTabId() == -1
+                && mgr.startPageState() == QStringLiteral("resting") && QFileInfo::exists(badPath),
+            "RAV-67 Session restore: empty tabs array enters resting Start Page cleanly (no .bak)");
     }
 
-    // 5. Start-page tabs (`""`, `about:srcdoc`, `about:blank`) serialize & restore cleanly as `url == ""`!
+    // 5. Session migration removes legacy empty / "Ravel — Start" / about:srcdoc / about:blank tabs!
     {
-        QString const startPath = tempDir.filePath(QStringLiteral("startpage/session.json"));
-        Ravel::TabManager src;
-        src.setSessionPathForTesting(startPath);
-        int const startTabId = src.createTab(QString(), true);
-        int const srcdocTabId = src.createTab(QStringLiteral("about:srcdoc"), false);
-        int const blankTabId = src.createTab(QStringLiteral("about:blank"), false);
-        int const realTabId = src.createTab(QStringLiteral("https://ravelbrowser.com/"), false);
-
-        QJsonObject const serialized = src.serializeSessionToJson();
-        QJsonArray const serializedTabs = serialized.value(QStringLiteral("tabs")).toArray();
-        bool allStartUrlsBlank = (serializedTabs.size() == 4);
-        for (auto const& v : serializedTabs) {
-            QJsonObject const obj = v.toObject();
-            int const tid = obj.value(QStringLiteral("id")).toInt();
-            QString const u = obj.value(QStringLiteral("url")).toString();
-            if ((tid == startTabId || tid == srcdocTabId || tid == blankTabId) && !u.isEmpty())
-                allStartUrlsBlank = false;
-            if (tid == realTabId && u != QStringLiteral("https://ravelbrowser.com/"))
-                allStartUrlsBlank = false;
-        }
-        check(allStartUrlsBlank,
-            "Session start-page sanitization: serializeSessionToJson writes \"\" for Start/about:srcdoc/about:blank tabs");
-
-        check(src.saveSessionNow(), "Session start-page round-trip saves cleanly");
-
-        Ravel::TabManager dst;
-        dst.setSessionPathForTesting(startPath);
-        check(dst.loadSession()
-                && dst.tabById(startTabId) != nullptr && dst.tabById(startTabId)->url.isEmpty()
-                && dst.tabById(srcdocTabId) != nullptr && dst.tabById(srcdocTabId)->url.isEmpty()
-                && dst.tabById(blankTabId) != nullptr && dst.tabById(blankTabId)->url.isEmpty()
-                && dst.tabById(realTabId) != nullptr && dst.tabById(realTabId)->url == QStringLiteral("https://ravelbrowser.com/"),
-            "Session start-page round-trip restores Start/about:srcdoc/about:blank tabs cleanly as url == \"\"");
-
-        // Legacy/hand-edited session containing raw `about:srcdoc` also maps to `""` on load!
         QJsonObject legacyRoot;
         legacyRoot.insert(QStringLiteral("version"), Ravel::SessionStore::kSchemaVersion);
         QJsonArray legacyTabs;
-        QJsonObject legacyTab;
-        legacyTab.insert(QStringLiteral("id"), 1);
-        legacyTab.insert(QStringLiteral("title"), QStringLiteral("about:srcdoc"));
-        legacyTab.insert(QStringLiteral("url"), QStringLiteral("about:srcdoc"));
-        legacyTabs.append(legacyTab);
+        auto mkTab = [](int id, QString const& title, QString const& url) {
+            QJsonObject o;
+            o.insert(QStringLiteral("id"), id);
+            o.insert(QStringLiteral("title"), title);
+            o.insert(QStringLiteral("url"), url);
+            return o;
+        };
+        legacyTabs.append(mkTab(1, QStringLiteral("about:srcdoc"), QStringLiteral("about:srcdoc")));
+        legacyTabs.append(mkTab(2, QStringLiteral("Ravel \u2014 Start"), QString()));
+        legacyTabs.append(mkTab(3, QStringLiteral("New Tab"), QStringLiteral("about:blank")));
+        legacyTabs.append(mkTab(4, QStringLiteral("Ravel"), QStringLiteral("https://ravelbrowser.com/")));
         legacyRoot.insert(QStringLiteral("tabs"), legacyTabs);
-        legacyRoot.insert(QStringLiteral("activeTabId"), 1);
+        legacyRoot.insert(QStringLiteral("activeTabId"), 2);
 
         Ravel::TabManager legacyDst;
         check(legacyDst.restoreSessionFromJson(legacyRoot)
-                && legacyDst.tabById(1) != nullptr
-                && legacyDst.tabById(1)->url.isEmpty()
-                && legacyDst.tabById(1)->initialUrl.isEmpty()
-                && legacyDst.tabById(1)->title == QStringLiteral("New Tab"),
-            "Session restore maps legacy about:srcdoc entries to empty start-page URL and clean New Tab title");
+                && legacyDst.rowCount() == 1
+                && legacyDst.tabById(1) == nullptr
+                && legacyDst.tabById(2) == nullptr
+                && legacyDst.tabById(3) == nullptr
+                && legacyDst.tabById(4) != nullptr
+                && legacyDst.tabById(4)->url == QStringLiteral("https://ravelbrowser.com/")
+                && legacyDst.activeTabId() == -1
+                && legacyDst.startPageState() == QStringLiteral("resting"),
+            "RAV-67: Session restore migrates away legacy empty / Ravel — Start / about:srcdoc tabs while preserving real tabs");
     }
 
-    // 6. RAV-56 bug 3: agent tabs are never saved, so closing your last own tab while looking at
-    // an agent tab saves zero tabs. Restore must keep Spaces, folders and the archive, then open
-    // the welcome tab (it used to back session.json up to .bak and start fresh).
+    // 6. RAV-56 bug 3 + RAV-67: agent tabs are never saved, so closing your last own tab while
+    // looking at an agent tab saves zero tabs. Restore keeps Spaces, folders and archive, and enters Start Page.
     {
         QString const path = tempDir.filePath(QStringLiteral("agent-only/session.json"));
         Ravel::TabManager m;
@@ -1953,10 +1931,10 @@ void test_session_persistence_and_lazy_restore()
         m.clearTodayTabs(); // archives the inactive Today tab
         QString const work = m.createWorkspace(QStringLiteral("Work"));
         m.switchWorkspace(work);
-        int const workWelcome = m.activeTabId(); // switching into an empty Space opens a tab there
+        int const workTab = m.createTab(QStringLiteral("https://work-temp.example/"), true);
         QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
         m.switchWorkspace(QStringLiteral("default"));
-        m.closeTab(workWelcome);
+        m.closeTab(workTab);
         int const agent = m.createAgentTab(QStringLiteral("default"), QStringLiteral("https://docs.example/"));
         m.activateTab(agent); // the user looks at what the agent opened
         m.closeTab(own);
@@ -1969,13 +1947,12 @@ void test_session_persistence_and_lazy_restore()
         next.setAutoSaveEnabled(false);
         next.setSessionPathForTesting(path);
         bool const loaded = next.loadSession();
-        auto const* welcome = next.tabById(next.activeTabId());
         check(saved && savedZeroTabs && loaded && next.workspaceById(work) != nullptr && next.groupById(folder) != nullptr
                 && next.archivedCount() == m.archivedCount() && next.archivedCount() >= 1
-                && next.rowCount() == 1 && welcome && welcome->url.isEmpty() && !welcome->agentOpened
-                && welcome->workspaceId == next.activeWorkspaceId()
+                && next.rowCount() == 0 && next.activeTabId() == -1
+                && next.startPageState() == QStringLiteral("resting")
                 && !QFileInfo::exists(path + QStringLiteral(".bak")),
-            "Session restore with zero saved tabs keeps Spaces, folders and the archive, then opens the welcome tab (RAV-56)");
+            "RAV-67: Session restore with zero saved tabs keeps Spaces, folders and archive, and starts at resting Start Page");
 
         // Opening a link at startup (deferAllTabs): the link tab is the only tab, no blank
         // welcome tab next to it (as Main.qml does for `ravel-shell <url>`).
@@ -2029,25 +2006,31 @@ void test_rav56_folder_kind_and_active_tab()
             "RAV-56: undoing a Space move into a folder that moved to Today restores the tab as a Today tab");
     }
 
-    // Bug 10: undoing a move into the Space on screen picks a new active tab on screen, and
-    // deleting the other Space afterwards leaves a valid active tab.
+    // Bug 10: undoing a move into the Space on screen picks a new active tab (or resting Start Page)
+    // on screen, and deleting the other Space afterwards leaves valid state (never a dangling tab id).
     {
         Ravel::TabManager m;
         m.setAutoSaveEnabled(false);
-        int const fromDefault = m.createTab(QStringLiteral("https://moved.example/"), false);
+        int const fromDefault = m.createTab(QStringLiteral("https://moved.example/"), true);
         QString const work = m.createWorkspace(QStringLiteral("Work"));
         m.switchWorkspace(work);
         int const workTab = m.createTab(QStringLiteral("https://work.example/"), true);
         m.moveTabToWorkspace(fromDefault, work, { { QStringLiteral("confirmBoundary"), true } });
+        m.activateTab(fromDefault);
+        m.activateTab(workTab);
         m.closeTab(workTab);
         bool const setupOk = m.activeTabId() == fromDefault;
         m.undoLastWorkspaceMove();
         auto const* active = m.tabById(m.activeTabId());
-        check(setupOk && active && (active->isEssential || active->workspaceId == m.activeWorkspaceId()),
-            "RAV-56: undoing a move into the Space on screen keeps the active tab on screen");
+        bool const validAfterUndo = (m.activeTabId() < 0 && m.startPageState() == QStringLiteral("resting"))
+            || (active && (active->isEssential || active->workspaceId == m.activeWorkspaceId()));
+        check(setupOk && validAfterUndo,
+            "RAV-56: undoing a move into the Space on screen keeps valid active tab or Start Page");
 
         bool const deleted = m.deleteWorkspace(QStringLiteral("default"));
-        check(deleted && m.tabById(m.activeTabId()) != nullptr && m.activeWorkspaceId() == work,
+        check(deleted && m.activeWorkspaceId() == work
+                && ((m.activeTabId() < 0 && m.startPageState() == QStringLiteral("resting"))
+                    || m.tabById(m.activeTabId()) != nullptr),
             "RAV-56: deleting a Space never leaves an active tab id that points nowhere");
     }
 
@@ -5769,7 +5752,7 @@ void test_cross_space_mutators_refuse()
     QString const splitInSpace1 = tm.splitTabs(tabA, tabA2);
 
     tm.switchWorkspace(space2);
-    int const tabB = tm.activeTabId();
+    int const tabB = tm.createTab(QStringLiteral("https://b.example.com"), true);
     QString const groupInSpace2 = tm.createGroup(QStringLiteral("WorkFolder"), true);
     tm.switchWorkspace(space1);
 
@@ -5828,7 +5811,7 @@ void test_sidebar_list_model_workspace_targeting()
     tm.setTabPinned(s1Pin, true);
 
     tm.switchWorkspace(space2);
-    int const s2Tab = tm.activeTabId();
+    int const s2Tab = tm.createTab(QStringLiteral("https://s2.example.com"), true);
     QString const s2GridGrp = tm.createGroup(QStringLiteral("WorkGrid"), true);
     tm.setGroupViewMode(s2GridGrp, QStringLiteral("grid"));
     int const s2GridTab1 = tm.createTabInGroup(s2GridGrp, QStringLiteral("https://wg1.example.com"), false);
@@ -8270,6 +8253,285 @@ static void test_rav71_content_blocker_bridge_manifest_and_counts()
         "RAV-71 bridge: summarizeBlockedHosts marks lists at >=100 pairs as capped");
 }
 
+void test_rav67_start_page_and_next_tab_rule()
+{
+    // 1. Closing last ordinary tab NEVER wakes a sleeping/unloaded or Frozen pinned tab or Essential.
+    {
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.setConfigForTesting(&cfg);
+
+        int const pUnloaded = m.createTab(QStringLiteral("https://pinned-unloaded.example/"), true);
+        m.setTabPinned(pUnloaded, true);
+        int const pFrozen = m.createTab(QStringLiteral("https://pinned-frozen.example/"), true);
+        m.setTabPinned(pFrozen, true);
+        int const essSleeping = m.createTab(QStringLiteral("https://ess-sleeping.example/"), true);
+        m.setTabEssential(essSleeping, true);
+        int const today = m.createTab(QStringLiteral("https://today.example/"), true);
+
+        m.unloadTab(pUnloaded);
+        m.setTabLifecycleState(pFrozen, Ravel::LifecycleState::Frozen);
+        m.unloadTab(essSleeping);
+
+        int wakeCalls = 0;
+        m.setBeforeTabWakeCallback([&](int tid) {
+            if (tid == pUnloaded || tid == pFrozen || tid == essSleeping)
+                ++wakeCalls;
+        });
+
+        check(m.closeTab(today) && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting")
+                && wakeCalls == 0
+                && !m.tabById(pUnloaded)->isLoaded
+                && m.tabById(pFrozen)->lifecycleState == Ravel::LifecycleState::Frozen
+                && !m.tabById(essSleeping)->isLoaded,
+            "RAV-67: closing last ordinary tab never wakes unloaded/frozen pinned tab or Essential");
+    }
+
+    // 2. MRU rule across Today tabs, awake Pinned/Essential ONLY when MRU, background unvisited skipped,
+    //    and tabs inside collapsed folders (direct & nested) always skipped.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+
+        int const essVisited = m.createTab(QStringLiteral("https://ess.example/"), true);
+        m.setTabEssential(essVisited, true);
+        int const tBgUnvisited = m.createTab(QStringLiteral("https://unvisited-bg.example/"), false);
+        int const t1 = m.createTab(QStringLiteral("https://t1.example/"), true);
+        QString const parentFolder = m.createGroup(QStringLiteral("ParentFolder"), /*isPinned=*/true);
+        QString const childFolder = m.createGroup(QStringLiteral("ChildFolder"), /*isPinned=*/true, QColor(), parentFolder);
+        int const foldedTab = m.createTabInGroup(childFolder, QStringLiteral("https://folded.example/"), true);
+        int const awakePinned = m.createTab(QStringLiteral("https://pinned-awake.example/"), true);
+        m.setTabPinned(awakePinned, true);
+        int const t2 = m.createTab(QStringLiteral("https://t2.example/"), true);
+
+        // Collapse ancestor folder -> foldedTab stays awake but hidden, must NEVER be selected.
+        m.setGroupExpanded(parentFolder, false);
+        m.activateTab(awakePinned);
+        m.activateTab(t1);
+        m.activateTab(t2);
+
+        // Closing t2 goes to t1 (MRU), NOT tBgUnvisited or foldedTab or model-adjacent.
+        check(m.closeTab(t2) && m.activeTabId() == t1,
+            "RAV-67: closing tab picks MRU awake tab over unvisited/model-adjacent tabs");
+        // Closing t1 goes to awakePinned because it IS the tab used just before t1!
+        check(m.closeTab(t1) && m.activeTabId() == awakePinned,
+            "RAV-67: closing tab returns to awake pinned tab when it was the MRU tab");
+        // Closing awakePinned -> skips hidden foldedTab and tBgUnvisited, picks awake essVisited (MRU).
+        check(m.closeTab(awakePinned) && m.activeTabId() == essVisited,
+            "RAV-67: closing tab skips awake tab inside nested collapsed folder and unvisited background tab");
+        // Closing essVisited leaves only foldedTab (hidden in collapsed folder) and tBgUnvisited -> resting Start Page!
+        check(m.closeTab(essVisited) && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting")
+                && m.tabById(foldedTab) != nullptr && m.tabById(tBgUnvisited) != nullptr,
+            "RAV-67: enters resting Start Page when only collapsed-folder or unvisited background tabs remain");
+    }
+
+    // 3. Split View: closing active pane keeps surviving awake sibling pane on screen.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        int const other = m.createTab(QStringLiteral("https://other.example/"), true);
+        int const p1 = m.createTab(QStringLiteral("https://pane1.example/"), true);
+        int const p2 = m.createTab(QStringLiteral("https://pane2.example/"), true);
+        m.splitTabs(p1, p2);
+        m.activateTab(other); // give other higher recent stamp than p1
+        m.activateTab(p2);
+        check(m.closeTab(p2) && m.activeTabId() == p1,
+            "RAV-67: closing active Split View pane keeps surviving awake sibling pane");
+    }
+
+    // 4. Space switch: switching to a Space whose tabs are all asleep or empty shows resting Start Page
+    //    without waking any tab.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://s1.example/"), true);
+        QString const wsSleep = m.createWorkspace(QStringLiteral("SleepingSpace"));
+        int const sleepPin = m.createTabInWorkspace(wsSleep, QStringLiteral("https://sleep-pin.example/"), false);
+        m.setTabPinned(sleepPin, true);
+        m.unloadTab(sleepPin);
+        QString const wsEmpty = m.createWorkspace(QStringLiteral("EmptySpace"));
+
+        check(m.switchWorkspace(wsSleep) && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting")
+                && !m.tabById(sleepPin)->isLoaded,
+            "RAV-67: switching to Space with only sleeping tabs shows Start Page without waking");
+        check(m.switchWorkspace(wsEmpty) && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting"),
+            "RAV-67: switching to empty Space shows resting Start Page");
+    }
+
+    // 5. Draft lifecycle (beginDraft, single-draft cap, cancelDraft, commitDraft, promoteRestingToDraft,
+    //    and Website draft tab).
+    {
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.setConfigForTesting(&cfg);
+
+        int const page = m.createTab(QStringLiteral("https://reading.example/"), true);
+        int draftStartedCount = 0;
+        int draftFocusCount = 0;
+        int draftCancelledCount = 0;
+        QObject::connect(&m, &Ravel::TabManager::draftStarted, &m, [&]() { ++draftStartedCount; });
+        QObject::connect(&m, &Ravel::TabManager::draftFocusRequested, &m, [&]() { ++draftFocusCount; });
+        QObject::connect(&m, &Ravel::TabManager::draftCancelled, &m, [&]() { ++draftCancelledCount; });
+
+        m.beginDraft();
+        check(m.startPageState() == QStringLiteral("draft") && m.draftReturnTabId() == page
+                && m.activeTabId() == -1 && draftStartedCount == 1 && m.rowCount() == 1,
+            "RAV-67: beginDraft enters draft state without creating a real tab row");
+        m.beginDraft();
+        check(draftStartedCount == 1 && draftFocusCount == 1 && m.startPageState() == QStringLiteral("draft"),
+            "RAV-67: calling beginDraft while already in draft refocuses without duplicating draft");
+        check(m.cancelDraft() && m.activeTabId() == page && m.startPageState() == QStringLiteral("none")
+                && draftCancelledCount == 1,
+            "RAV-67: cancelDraft restores awake return tab");
+
+        // Cancelling draft when no return tab qualifies goes cleanly to resting.
+        m.closeTab(page);
+        check(m.startPageState() == QStringLiteral("resting"), "RAV-67: closes back to resting");
+        m.promoteRestingToDraft();
+        check(m.startPageState() == QStringLiteral("draft"), "RAV-67: promoteRestingToDraft promotes to draft");
+        int const committed = m.commitDraft(QStringLiteral("example.org"));
+        check(committed > 0 && m.activeTabId() == committed
+                && m.tabById(committed)->skipStartPage
+                && m.startPageState() == QStringLiteral("handoff"),
+            "RAV-67: commitDraft opens real tab and enters handoff");
+        m.finishStartPageHandoff();
+        check(m.startPageState() == QStringLiteral("none"),
+            "RAV-67: finishStartPageHandoff settles to none");
+
+        // Website draft mode: created draft tab never enters session.json or closedTabs on cancel/switch,
+        // and promotes cleanly on promoteDraftTab.
+        cfg.setProperty("newTabPage", QStringLiteral("website"));
+        cfg.setProperty("newTabUrl", QStringLiteral("kagi.com"));
+        m.beginDraft();
+        int const draftWebId = m.activeTabId();
+        check(draftWebId > 0 && m.tabById(draftWebId)->isDraftTab
+                && m.tabById(draftWebId)->url == QStringLiteral("https://kagi.com")
+                && m.startPageState() == QStringLiteral("draft"),
+            "RAV-67: website mode beginDraft opens draft Website tab");
+        QJsonArray const savedDraftArr = m.serializeSessionToJson().value(QStringLiteral("tabs")).toArray();
+        bool savedHasDraft = false;
+        for (auto const& v : savedDraftArr) {
+            if (v.toObject().value(QStringLiteral("id")).toInt() == draftWebId)
+                savedHasDraft = true;
+        }
+        check(!savedHasDraft, "RAV-67: untouched Website draft tab is excluded from session snapshot");
+        m.clearClosedTabsForTesting();
+        check(m.cancelDraft() && m.tabById(draftWebId) == nullptr && m.closedTabCount() == 0
+                && m.activeTabId() == committed,
+            "RAV-67: cancelling Website draft tab removes it cleanly without adding to closedTabs");
+
+        m.beginDraft();
+        int const promotedDraftId = m.activeTabId();
+        check(m.promoteDraftTab(promotedDraftId) && !m.tabById(promotedDraftId)->isDraftTab
+                && m.startPageState() == QStringLiteral("none"),
+            "RAV-67: promoteDraftTab converts Website draft tab into a real tab");
+    }
+
+    // 6. Automation Space: background agent tab on empty browser never steals activeTabId, and
+    //    closeTabFromAgent sets quietResting without waking sleeping tabs.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        QString const autoWs = m.ensureAutomationSpace();
+        m.enterRestingStartPage(false);
+        int const agentBg = m.createAgentTab(autoWs, QStringLiteral("https://auto.example/1"));
+        check(agentBg > 0 && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting")
+                && m.tabById(agentBg)->lastActivatedMs == 0,
+            "RAV-67: createAgentTab on empty browser never steals focus and leaves lastActivatedMs == 0");
+
+        int const pinAuto = m.createTabInWorkspace(autoWs, QStringLiteral("https://auto-pin.example/"), true);
+        m.setTabPinned(pinAuto, true);
+        m.unloadTab(pinAuto);
+        m.switchWorkspace(autoWs);
+        int const agentLive = m.createAgentTab(autoWs, QStringLiteral("https://auto.example/live"));
+        m.activateTab(agentLive);
+        check(m.closeTabFromAgent(agentLive) && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting")
+                && m.quietResting()
+                && !m.tabById(pinAuto)->isLoaded,
+            "RAV-67: closeTabFromAgent enters quietResting without waking sleeping tabs");
+    }
+
+    // 7. Per-Space custom Start Page shortcuts, URL validation, Recently Closed list + reopenClosedTabAt,
+    //    and multi-window StartPageController isolation.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        QString const workWs = m.createWorkspace(QStringLiteral("Work"));
+        int const t = m.createTab(QStringLiteral("https://docs.example/page"), true);
+
+        check(!m.addStartPageShortcut(QStringLiteral("javascript:alert(1)"))
+                && !m.addStartPageShortcut(QStringLiteral("file:///etc/passwd"))
+                && !m.addStartPageShortcut(QStringLiteral("data:text/html,hi")),
+            "RAV-67: custom Start Page shortcuts reject non-http(s) URLs");
+        check(m.addTabToStartPage(t)
+                && m.addStartPageShortcut(QStringLiteral("kagi.com"), QStringLiteral("Kagi"))
+                && m.isUrlOnStartPage(QStringLiteral("https://docs.example/page"))
+                && m.startPageShortcutsForWorkspace().size() == 2
+                && m.startPageShortcutsForWorkspace(workWs).isEmpty(),
+            "RAV-67: custom Start Page shortcuts store cleanly per Space");
+
+        QJsonObject const saved = m.serializeSessionToJson();
+        Ravel::TabManager restored;
+        restored.setAutoSaveEnabled(false);
+        check(restored.restoreSessionFromJson(saved)
+                && restored.startPageShortcutsForWorkspace().size() == 2
+                && restored.startPageShortcutsForWorkspace(workWs).isEmpty(),
+            "RAV-67: per-Space Start Page shortcuts survive session.json round-trip");
+
+        check(m.removeStartPageShortcut(QStringLiteral("https://kagi.com"))
+                && m.startPageShortcutsForWorkspace().size() == 1,
+            "RAV-67: removeStartPageShortcut deletes shortcut cleanly");
+
+        // Recently closed list + click reopen from Start Page.
+        m.clearClosedTabsForTesting();
+        int const r1 = m.createTab(QStringLiteral("https://first-closed.example/"), true);
+        int const r2 = m.createTab(QStringLiteral("https://second-closed.example/"), true);
+        m.closeTab(r1);
+        m.closeTab(r2);
+        QVariantList const recent = m.closedTabsForWorkspace(QStringLiteral("default"), 4);
+        check(recent.size() == 2
+                && recent.at(0).toMap().value(QStringLiteral("url")).toString() == QStringLiteral("https://second-closed.example/")
+                && recent.at(1).toMap().value(QStringLiteral("url")).toString() == QStringLiteral("https://first-closed.example/"),
+            "RAV-67: closedTabsForWorkspace returns Space-scoped entries newest first");
+        int const oldClosedIdx = recent.at(1).toMap().value(QStringLiteral("index")).toInt();
+        int const reopenedSpecific = m.reopenClosedTabAt(oldClosedIdx);
+        check(reopenedSpecific > 0 && m.activeTabId() == reopenedSpecific
+                && m.tabById(reopenedSpecific)->url == QStringLiteral("https://first-closed.example/"),
+            "RAV-67: reopenClosedTabAt reopens the specific recently closed row");
+
+        // Multi-window StartPageController isolation: closing tab in Window 2 never steals Window 1's active tab.
+        m.closeTab(t);
+        m.closeTab(reopenedSpecific);
+        int const w1Tab = m.createTab(QStringLiteral("https://win1.example/"), true);
+        int const w2Tab = m.createTab(QStringLiteral("https://win2.example/"), false);
+        Ravel::StartPageController win1;
+        win1.setWindowKey(QStringLiteral("win-1"));
+        win1.setIsPrimaryWindow(true);
+        win1.setTabManager(&m);
+        Ravel::StartPageController win2;
+        win2.setWindowKey(QStringLiteral("win-2"));
+        win2.setIsPrimaryWindow(false);
+        win2.setTabManager(&m);
+        win2.setWindowActiveTabId(w2Tab);
+        check(win1.windowActiveTabId() == w1Tab && win2.windowActiveTabId() == w2Tab,
+            "RAV-67: secondary StartPageController tracks independent active tab");
+        check(win2.closeWindowActiveTab(QStringLiteral("default"))
+                && win2.windowActiveTabId() == -1
+                && win2.startPageState() == QStringLiteral("resting")
+                && win1.windowActiveTabId() == w1Tab
+                && win1.startPageState() == QStringLiteral("none"),
+            "RAV-67: secondary window closing its active tab skips primary window's active tab and enters resting Start Page");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -8326,6 +8588,7 @@ int main(int argc, char* argv[])
     test_rav55_media_poll_parks_paused_tabs();
     test_rav56_open_file_limit_and_session_save_without_fds();
     test_rav71_content_blocker_bridge_manifest_and_counts();
+    test_rav67_start_page_and_next_tab_rule();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

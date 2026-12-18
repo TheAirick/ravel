@@ -36,6 +36,12 @@ class ReaderArticleModel;
 class SessionWriter;
 struct SessionSnapshot;
 
+struct StartPageShortcut {
+    QString url;
+    QString title;
+    QString faviconSource;
+};
+
 struct WorkspaceEntry {
     QString id;
     QString name;
@@ -43,6 +49,8 @@ struct WorkspaceEntry {
     QColor accent;
     int lastActiveTabId { -1 };
     QString profileKey;
+    // RAV-67: custom Start Page shortcut tiles stored per Space and persisted in session.json.
+    QVector<StartPageShortcut> startPageShortcuts;
 };
 
 struct TabStackEntry {
@@ -195,6 +203,8 @@ struct TabEntry {
     quint64 readerRequestSeq { 0 };
     QString readerUnavailableUrl;
     QString readerUnavailableReason;
+    // RAV-67: active transient draft tab ("website" new_tab_page mode); never saved or added to closed tabs.
+    bool isDraftTab { false };
     // RAV-51: per-tab Settings history (in memory only; session restore keeps just the URL).
     QVector<SettingsHistoryEntry> settingsHistory;
     int settingsHistoryIndex { -1 };
@@ -260,14 +270,21 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString tidyNoticeText READ tidyNoticeText NOTIFY tidyNoticeChanged)
     Q_PROPERTY(bool hasTidyUndo READ hasTidyUndo NOTIFY tidyNoticeChanged)
     Q_PROPERTY(int closedTabCount READ closedTabCount NOTIFY closedTabsChanged)
+    Q_PROPERTY(int closedTabsRevision READ closedTabsRevision NOTIFY closedTabsChanged)
     Q_PROPERTY(bool hasWorkspaceMoveUndo READ hasWorkspaceMoveUndo NOTIFY workspaceMoveUndoChanged)
     Q_PROPERTY(QString lastWorkspaceMoveKind READ lastWorkspaceMoveKind NOTIFY workspaceMoveUndoChanged)
+    // RAV-67: Start Page & draft lifecycle state ("none" | "resting" | "draft" | "handoff")
+    Q_PROPERTY(QString startPageState READ startPageState NOTIFY startPageStateChanged)
+    Q_PROPERTY(int draftReturnTabId READ draftReturnTabId NOTIFY startPageStateChanged)
+    Q_PROPERTY(bool quietResting READ quietResting NOTIFY startPageStateChanged)
+    Q_PROPERTY(int startPageShortcutsRevision READ startPageShortcutsRevision NOTIFY startPageShortcutsChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
     static constexpr int kMaxSplitPanes = 3;
     static constexpr qreal kMinSplitPaneRatio = 0.18;
     static constexpr int kMaxClosedTabs = 25;
+    static constexpr int kMaxStartPageShortcuts = 24;
 
     enum Roles {
         TabIdRole = Qt::UserRole + 1,
@@ -305,6 +322,7 @@ public:
         PaneIndexRole,
         ReaderStateRole,
         ReaderOnRole,
+        IsDraftRole,
     };
     Q_ENUM(Roles)
 
@@ -377,6 +395,11 @@ public:
     QString tidyNoticeText() const { return m_tidyUndoState.summaryText; }
     bool hasTidyUndo() const { return !m_tidyUndoState.summaryText.isEmpty() && m_tidyUndoState.affectedCount > 0; }
     int closedTabCount() const { return static_cast<int>(m_closedTabs.size()); }
+    int closedTabsRevision() const { return m_closedTabsRevision; }
+    QString startPageState() const { return m_startPageState; }
+    int draftReturnTabId() const { return m_draftReturnTabId; }
+    bool quietResting() const { return m_quietResting; }
+    int startPageShortcutsRevision() const { return m_startPageShortcutsRevision; }
 
     Q_INVOKABLE int createTab(
         QString const& url = QString(),
@@ -405,10 +428,43 @@ public:
     Q_INVOKABLE bool activateTab(int tabId);
     Q_INVOKABLE bool activateTabAt(int index);
     Q_INVOKABLE bool closeTab(int tabId);
+    Q_INVOKABLE bool closeTabFromAgent(int tabId);
     Q_INVOKABLE int reopenLastClosedTab();
+    Q_INVOKABLE int reopenClosedTabAt(int closedIndex);
+    Q_INVOKABLE QVariantList closedTabsForWorkspace(QString const& workspaceId = QString(), int limit = 4) const;
     Q_INVOKABLE void clearClosedTabsForTesting();
     Q_INVOKABLE void cycleNextTab();
     Q_INVOKABLE void cyclePreviousTab();
+
+    // RAV-67: Calm Start Page, Draft lifecycle & per-Space Start Page shortcuts
+    Q_INVOKABLE void beginDraft();
+    Q_INVOKABLE void promoteRestingToDraft();
+    Q_INVOKABLE int commitDraft(QString const& rawUrl);
+    Q_INVOKABLE bool cancelDraft();
+    Q_INVOKABLE void finishStartPageHandoff();
+    Q_INVOKABLE void enterRestingStartPage(bool quiet = false);
+    Q_INVOKABLE bool promoteDraftTab(int tabId);
+    Q_INVOKABLE bool isTabAwake(int tabId) const;
+    Q_INVOKABLE bool isTabInCollapsedFolder(int tabId) const;
+    Q_INVOKABLE int pickNextTabId(
+        QString const& workspaceId,
+        QSet<int> const& exclude = {},
+        int preferredSplitSiblingId = -1,
+        QString const& forWindowKey = QStringLiteral("main"),
+        bool allowEssentials = true) const;
+    void registerWindowActiveTab(QString const& windowKey, int tabId);
+    void unregisterWindowActiveTab(QString const& windowKey);
+    QSet<int> activeTabIdsInOtherWindows(QString const& forWindowKey) const;
+    Q_INVOKABLE bool addStartPageShortcut(
+        QString const& url,
+        QString const& title = QString(),
+        QString const& faviconSource = QString(),
+        QString const& workspaceId = QString());
+    Q_INVOKABLE bool addTabToStartPage(int tabId);
+    Q_INVOKABLE bool removeStartPageShortcut(QString const& url, QString const& workspaceId = QString());
+    Q_INVOKABLE bool isUrlOnStartPage(QString const& url, QString const& workspaceId = QString()) const;
+    Q_INVOKABLE QVariantList startPageShortcutsForWorkspace(QString const& workspaceId = QString()) const;
+    Q_INVOKABLE static QString formatClosedRelativeTime(qint64 closedAtMs, qint64 nowMs = 0);
 
     Q_INVOKABLE void navigateActive(QString const& rawUrl);
     Q_INVOKABLE void loadStartPageActive();
@@ -744,6 +800,11 @@ signals:
     void archiveChanged();
     void tidyNoticeChanged();
     void closedTabsChanged();
+    void startPageStateChanged();
+    void draftStarted();
+    void draftFocusRequested();
+    void draftCancelled();
+    void startPageShortcutsChanged();
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
     void tabUnloaded(int tabId);
@@ -781,6 +842,7 @@ private:
         bool skipStartPage { false };
         bool isPinned { false };
         bool isEssential { false };
+        bool isDraftTab { false };
         QString groupId;
         QString workspaceId { QStringLiteral("default") };
         int spawnedFromTabId { -1 };
@@ -831,11 +893,20 @@ private:
     void wakeSplitGroupPanes(QString const& splitGroupId);
     static QVector<qreal> normalizeSplitRatios(QVector<qreal> const& ratios, int count);
     void removeEssentialSlotKey(QString const& slotKey);
+    bool isTabAwake(TabEntry const& tab) const;
+    bool isTabInCollapsedFolder(TabEntry const& tab) const;
+    bool closeTabInternal(int tabId, bool quiet);
+    int createDraftWebsiteTab(QString const& url);
+    int newTabInsertIndexForWorkspace(QString const& workspaceId) const;
+    int reopenClosedRecordAtIndex(int closedIdx);
+    void removeUntouchedDraftTabs();
+    void deactivateActiveTabInternal();
+    void showNextAfterLeaving(int preferredSplitSiblingId = -1, QSet<int> const& exclude = {}, bool quiet = false);
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
     int pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<int> const& exclude) const;
-    // Activates a tab in the Space on screen (or a new tab) instead of the active one, which is
-    // leaving the screen; `leaving` are never picked (RAV-56).
-    void activateFallbackOnScreen(QSet<int> const& leaving = {});
+    // Activates a tab in the Space on screen (or enters resting Start Page) instead of the
+    // active one, which is leaving the screen; `leaving` are never picked (RAV-56 / RAV-67).
+    void activateFallbackOnScreen(QSet<int> const& leaving = {}, bool quiet = false);
     void unloadForSessionBoundary(int tabId);
     bool sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const;
     QString createGroupInWorkspace(
@@ -970,6 +1041,7 @@ private:
         bool isPinned { false };
         bool isEssential { false };
         int index { -1 };
+        qint64 closedAtMs { 0 };
     };
 
     struct ImportBatchRecord {
@@ -1010,6 +1082,13 @@ private:
     int m_activeTabId { -1 };
     int m_hoveredPaneTabId { -1 };
     qint64 m_lastActivationStamp { 0 };
+    QString m_startPageState { QStringLiteral("resting") };
+    int m_draftReturnTabId { -1 };
+    bool m_quietResting { false };
+    QTimer m_startPageHandoffTimer;
+    QHash<QString, int> m_windowActiveTabs;
+    int m_closedTabsRevision { 0 };
+    int m_startPageShortcutsRevision { 0 };
     bool m_pinnedCollapsed { false };
     QString m_currentWorkspaceId { QStringLiteral("default") };
     QString m_todaySortMode { QStringLiteral("manual") };
