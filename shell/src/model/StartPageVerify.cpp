@@ -139,7 +139,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             return startPage && startPage->isVisible() && startPage->opacity() > 0.99;
         }, 1000);
         bool const stepOk = ready
-            && tabs->count() == 0
+            && tabs->rowCount() == 0
             && tabs->activeTabId() == -1
             && tabs->startPageState() == QStringLiteral("resting")
             && countLiveWebViews(tabs) == 0
@@ -147,7 +147,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             && (urlPill && urlPill->property("startPageActive").toBool());
         c.step(QStringLiteral("1.zero-tab-startup"), stepOk,
             QStringLiteral("count=%1 active=%2 state=%3 liveViews=%4 reloadEnabled=%5 urlStartActive=%6")
-                .arg(tabs->count())
+                .arg(tabs->rowCount())
                 .arg(tabs->activeTabId())
                 .arg(tabs->startPageState())
                 .arg(countLiveWebViews(tabs))
@@ -214,21 +214,21 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
     {
         int const baseTab = tabs->createTab(dataUrl(QStringLiteral("Base Tab")), true);
         pumpMs(40);
-        int const countBeforeDraft = tabs->count();
+        int const countBeforeDraft = tabs->rowCount();
 
         QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
         pumpMs(50);
         auto* draftRow = findItem(content, QStringLiteral("draftTabRow"));
         auto* searchInput = findItem(content, QStringLiteral("startPageSearchInput"));
         bool const draftShown = (tabs->startPageState() == QStringLiteral("draft"))
-            && (tabs->count() == countBeforeDraft)
+            && (tabs->rowCount() == countBeforeDraft)
             && draftRow && draftRow->isVisible()
             && searchInput && searchInput->hasActiveFocus()
             && searchInput->property("text").toString().isEmpty();
 
         QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
         pumpMs(30);
-        bool const idempotentDraft = (tabs->count() == countBeforeDraft)
+        bool const idempotentDraft = (tabs->rowCount() == countBeforeDraft)
             && (tabs->startPageState() == QStringLiteral("draft"))
             && searchInput && searchInput->hasActiveFocus();
 
@@ -397,11 +397,11 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         pumpMs(40);
 
         // Palette "action:new-tab" triggers Draft Start Page without creating a blank real tab.
-        int const countBeforePal = tabs->count();
+        int const countBeforePal = tabs->rowCount();
         QVariantMap const palNewRes = PaletteProvider::instance()->execute(QStringLiteral("action:new-tab"));
         bool const paletteNewTabOk = palNewRes.value(QStringLiteral("ok")).toBool()
             && pumpUntil([&]() { return tabs->startPageState() == QStringLiteral("draft"); }, 400)
-            && tabs->count() == countBeforePal;
+            && tabs->rowCount() == countBeforePal;
         tabs->cancelDraft();
         pumpMs(30);
 
