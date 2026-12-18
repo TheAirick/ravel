@@ -283,6 +283,8 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int draftReturnTabId READ draftReturnTabId NOTIFY startPageStateChanged)
     Q_PROPERTY(bool quietResting READ quietResting NOTIFY startPageStateChanged)
     Q_PROPERTY(int startPageShortcutsRevision READ startPageShortcutsRevision NOTIFY startPageShortcutsChanged)
+    Q_PROPERTY(QString sessionNotice READ sessionNotice NOTIFY sessionNoticeChanged)
+    Q_PROPERTY(bool sessionWriteProtected READ sessionWriteProtected NOTIFY sessionWriteProtectedChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -730,11 +732,14 @@ public:
 
     // Automatic XDG session persistence with lazy background restore (§RAV-4)
     QJsonObject serializeSessionToJson() const;
-    bool restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs = false);
+    bool restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs = false, bool allowNewerVersion = false);
     Q_INVOKABLE void setSessionPathForTesting(QString const& path);
     Q_INVOKABLE QString sessionPath() const;
     Q_INVOKABLE bool loadSession(bool deferAllTabs = false);
     Q_INVOKABLE bool saveSessionNow();
+    QString sessionNotice() const { return m_sessionNotice; }
+    Q_INVOKABLE void clearSessionNotice();
+    bool sessionWriteProtected() const { return m_sessionWriteProtected; }
     // RAV-55: the debounced save. Snapshot on the GUI thread, encode + write + fsync on the
     // session writer's thread. Coalesces with a write already in flight.
     void saveSessionInBackground();
@@ -840,6 +845,8 @@ signals:
     void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
     // RAV-54: Clear Sandbox replaced the private session; PrivateSessionKeeper drops the old one.
     void privateSessionReset();
+    void sessionNoticeChanged();
+    void sessionWriteProtectedChanged();
 
 private:
     struct CreateTabOptions {
@@ -1125,6 +1132,8 @@ private:
     qint64 m_sessionSnapshotNsMax { 0 };
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
+    bool m_sessionWriteProtected { false };
+    QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     bool m_lastAutomationSpaceConfigEnabled { true };
     bool m_lastAutomationSpaceEffective { false };

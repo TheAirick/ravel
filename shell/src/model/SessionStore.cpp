@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QSaveFile>
@@ -13,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <utility>
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -24,6 +26,8 @@ namespace {
 
 std::mutex g_midWriteHookMutex;
 std::function<void()> g_midWriteHook;
+std::mutex g_dateMutex;
+QDate g_dateOverride;
 std::atomic<int> g_directorySyncCount { 0 };
 
 // fsync the directory after the rename so the new name itself survives a power cut.
@@ -36,6 +40,124 @@ void sync_directory(QString const& dirPath)
     (void)::fsync(fd);
     ::close(fd);
     g_directorySyncCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool write_bytes_atomically(
+    QString const& filePath,
+    QByteArray const& payload,
+    QString* errorOut,
+    SessionStore::DirSync dirSync,
+    bool runMidWriteHook)
+{
+    if (filePath.trimmed().isEmpty()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("empty session path");
+        return false;
+    }
+
+    QFileInfo const info(filePath);
+    QString const dirPath = info.absolutePath();
+    QDir dir;
+    if (!dir.mkpath(dirPath)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("failed to create state directory: %1").arg(dirPath);
+        return false;
+    }
+
+    // Best-effort 0700 owner-only permissions on the Ravel state directory.
+    QFile::setPermissions(
+        dirPath,
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+    // RAV-56: out of file descriptors (EMFILE), the save uses the few held back for it, then
+    // holds them back again (if it can) when it is done, saved or not. The reserve is guarded by
+    // a mutex, so the RAV-55 save thread uses it too.
+    struct RearmReserve {
+        ~RearmReserve() { OpenFileLimit::armReserve(); }
+    } const rearm;
+    // QSaveFile writes a temporary file next to the target, flushes it to disk and only then
+    // renames it over the target. A kill at any point before the rename leaves the previous
+    // file untouched.
+    QSaveFile file(filePath);
+    file.setDirectWriteFallback(false);
+    bool opened = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!opened && OpenFileLimit::releaseReserve())
+        opened = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!opened) {
+        if (errorOut)
+            *errorOut = QStringLiteral("failed to open temp session file: %1").arg(file.errorString());
+        return false;
+    }
+
+    std::function<void()> hook;
+    if (runMidWriteHook) {
+        std::lock_guard lock(g_midWriteHookMutex);
+        hook = g_midWriteHook;
+    }
+    qsizetype const firstPart = hook ? payload.size() / 2 : payload.size();
+    bool writeOk = file.write(payload.constData(), firstPart) == firstPart;
+    if (writeOk && hook) {
+        file.flush();
+        hook();
+        qsizetype const rest = payload.size() - firstPart;
+        writeOk = file.write(payload.constData() + firstPart, rest) == rest;
+    }
+    if (!writeOk) {
+        file.cancelWriting();
+        if (errorOut)
+            *errorOut = QStringLiteral("failed to write session payload: %1").arg(file.errorString());
+        return false;
+    }
+
+    if (!file.commit()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("failed to atomically commit session file: %1").arg(file.errorString());
+        return false;
+    }
+    if (dirSync == SessionStore::DirSync::Yes)
+        sync_directory(dirPath);
+
+    // Restrict saved file to owner read/write (0600).
+    QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
+}
+
+struct DailyBackupEntry {
+    QDate date;
+    QString path;
+};
+
+QVector<DailyBackupEntry> list_daily_backups_sorted(QString const& filePath)
+{
+    QVector<DailyBackupEntry> entries;
+    if (filePath.trimmed().isEmpty())
+        return entries;
+
+    QFileInfo const info(filePath);
+    QDir const dir = info.absoluteDir();
+    if (!dir.exists())
+        return entries;
+
+    QString const prefix = info.fileName() + QStringLiteral(".daily-");
+    QFileInfoList const files = dir.entryInfoList(
+        QStringList { prefix + QLatin1Char('*') },
+        QDir::Files | QDir::Hidden | QDir::NoSymLinks);
+    for (QFileInfo const& fi : files) {
+        QString const name = fi.fileName();
+        if (!name.startsWith(prefix))
+            continue;
+        QString const datePart = name.mid(prefix.size());
+        if (datePart.size() != 10)
+            continue;
+        QDate const d = QDate::fromString(datePart, QStringLiteral("yyyy-MM-dd"));
+        if (!d.isValid())
+            continue;
+        entries.append(DailyBackupEntry { d, fi.absoluteFilePath() });
+    }
+    std::sort(entries.begin(), entries.end(), [](DailyBackupEntry const& a, DailyBackupEntry const& b) {
+        return a.date > b.date;
+    });
+    return entries;
 }
 
 }
@@ -81,130 +203,221 @@ bool SessionStore::saveJsonToFile(QString const& filePath, QJsonObject const& ro
 
 bool SessionStore::saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut, DirSync dirSync)
 {
-    if (filePath.trimmed().isEmpty()) {
-        if (errorOut)
-            *errorOut = QStringLiteral("empty session path");
-        return false;
-    }
-
-    QFileInfo const info(filePath);
-    QString const dirPath = info.absolutePath();
-    QDir dir;
-    if (!dir.mkpath(dirPath)) {
-        if (errorOut)
-            *errorOut = QStringLiteral("failed to create state directory: %1").arg(dirPath);
-        return false;
-    }
-
-    // Best-effort 0700 owner-only permissions on the Ravel state directory.
-    QFile::setPermissions(
-        dirPath,
-        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-
-    // RAV-56: out of file descriptors (EMFILE), the save uses the few held back for it, then
-    // holds them back again (if it can) when it is done, saved or not. The reserve is guarded by
-    // a mutex, so the RAV-55 save thread uses it too.
-    struct RearmReserve {
-        ~RearmReserve() { OpenFileLimit::armReserve(); }
-    } const rearm;
-    // QSaveFile writes a temporary file next to the session, flushes it to disk and only then
-    // renames it over session.json. A kill at any point before the rename leaves the previous
-    // session.json untouched.
-    QSaveFile file(filePath);
-    file.setDirectWriteFallback(false);
-    bool opened = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-    if (!opened && OpenFileLimit::releaseReserve())
-        opened = file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-    if (!opened) {
-        if (errorOut)
-            *errorOut = QStringLiteral("failed to open temp session file: %1").arg(file.errorString());
-        return false;
-    }
-
-    std::function<void()> hook;
-    {
-        std::lock_guard lock(g_midWriteHookMutex);
-        hook = g_midWriteHook;
-    }
-    qsizetype const firstPart = hook ? payload.size() / 2 : payload.size();
-    bool writeOk = file.write(payload.constData(), firstPart) == firstPart;
-    if (writeOk && hook) {
-        file.flush();
-        hook();
-        qsizetype const rest = payload.size() - firstPart;
-        writeOk = file.write(payload.constData() + firstPart, rest) == rest;
-    }
-    if (!writeOk) {
-        file.cancelWriting();
-        if (errorOut)
-            *errorOut = QStringLiteral("failed to write session payload: %1").arg(file.errorString());
-        return false;
-    }
-
-    if (!file.commit()) {
-        if (errorOut)
-            *errorOut = QStringLiteral("failed to atomically commit session file: %1").arg(file.errorString());
-        return false;
-    }
-    if (dirSync == DirSync::Yes)
-        sync_directory(dirPath);
-
-    // Restrict saved session file (which contains browsing URLs) to owner read/write (0600).
-    QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    return true;
+    return write_bytes_atomically(filePath, payload, errorOut, dirSync, /*runMidWriteHook=*/true);
 }
 
-bool SessionStore::loadJsonFromFile(QString const& filePath, QJsonObject& outRoot, QString* errorOut)
+bool SessionStore::saveBackupBytesToFile(QString const& backupPath, QByteArray const& payload, QString* errorOut)
 {
-    outRoot = {};
+    return write_bytes_atomically(backupPath, payload, errorOut, DirSync::No, /*runMidWriteHook=*/false);
+}
+
+SessionStore::LoadResult SessionStore::inspectJsonFile(QString const& filePath, int expectedVersion)
+{
+    LoadResult res;
     if (filePath.trimmed().isEmpty()) {
-        if (errorOut)
-            *errorOut = QStringLiteral("empty session path");
-        return false;
+        res.status = LoadStatus::Damaged;
+        res.error = QStringLiteral("empty session path");
+        return res;
     }
 
     QFile file(filePath);
     if (!file.exists()) {
-        if (errorOut)
-            errorOut->clear();
-        return false;
+        res.status = LoadStatus::Missing;
+        return res;
     }
 
     if (!file.open(QIODevice::ReadOnly)) {
-        if (errorOut)
-            *errorOut = QStringLiteral("failed to open session file: %1").arg(file.errorString());
-        return false;
+        res.status = LoadStatus::Damaged;
+        res.error = QStringLiteral("failed to open session file: %1").arg(file.errorString());
+        return res;
     }
 
     QByteArray const bytes = file.readAll();
     if (bytes.trimmed().isEmpty()) {
-        if (errorOut)
-            *errorOut = QStringLiteral("session file is empty");
-        return false;
+        res.status = LoadStatus::Damaged;
+        res.error = QStringLiteral("session file is empty");
+        return res;
     }
 
     QJsonParseError parseError {};
     QJsonDocument const doc = QJsonDocument::fromJson(bytes, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        if (errorOut) {
-            *errorOut = QStringLiteral("invalid JSON in session file (%1)")
-                            .arg(parseError.error != QJsonParseError::NoError
-                                    ? parseError.errorString()
-                                    : QStringLiteral("root is not an object"));
-        }
-        return false;
+        res.status = LoadStatus::Damaged;
+        res.error = QStringLiteral("invalid JSON in session file (%1)")
+                        .arg(parseError.error != QJsonParseError::NoError
+                                ? parseError.errorString()
+                                : QStringLiteral("root is not an object"));
+        return res;
     }
 
     QJsonObject const obj = doc.object();
     int const version = obj.value(QStringLiteral("version")).toInt(-1);
-    if (version != kSchemaVersion) {
-        if (errorOut)
-            *errorOut = QStringLiteral("unsupported session schema version: %1").arg(version);
-        return false;
+    res.schemaVersion = version;
+    if (version < 1) {
+        res.status = LoadStatus::Damaged;
+        res.error = QStringLiteral("unsupported session schema version: %1").arg(version);
+        return res;
+    }
+    if (version > expectedVersion) {
+        res.status = LoadStatus::NewerVersion;
+        res.root = obj;
+        res.error = QStringLiteral("unsupported session schema version: %1").arg(version);
+        return res;
+    }
+    if (version != expectedVersion) {
+        res.status = LoadStatus::Damaged;
+        res.error = QStringLiteral("unsupported session schema version: %1").arg(version);
+        return res;
     }
 
-    outRoot = obj;
-    return true;
+    res.status = LoadStatus::Ok;
+    res.root = obj;
+    return res;
+}
+
+bool SessionStore::loadJsonFromFile(QString const& filePath, QJsonObject& outRoot, QString* errorOut)
+{
+    outRoot = {};
+    LoadResult res = inspectJsonFile(filePath, kSchemaVersion);
+    if (errorOut)
+        *errorOut = res.error;
+    if (res.status == LoadStatus::Ok) {
+        outRoot = std::move(res.root);
+        return true;
+    }
+    return false;
+}
+
+QDate SessionStore::currentBackupDate()
+{
+    std::lock_guard lock(g_dateMutex);
+    if (g_dateOverride.isValid())
+        return g_dateOverride;
+    return QDate::currentDate();
+}
+
+void SessionStore::setDateForTesting(QDate date)
+{
+    std::lock_guard lock(g_dateMutex);
+    g_dateOverride = date;
+}
+
+QString SessionStore::lastGoodBackupPath(QString const& filePath)
+{
+    if (filePath.trimmed().isEmpty())
+        return {};
+    return filePath + QStringLiteral(".last-good");
+}
+
+QString SessionStore::dailyBackupPath(QString const& filePath, QDate date)
+{
+    if (filePath.trimmed().isEmpty() || !date.isValid())
+        return {};
+    return filePath + QStringLiteral(".daily-") + date.toString(QStringLiteral("yyyy-MM-dd"));
+}
+
+QStringList SessionStore::listGoodBackupCandidates(QString const& filePath)
+{
+    QStringList out;
+    QString const lastGood = lastGoodBackupPath(filePath);
+    if (!lastGood.isEmpty() && QFileInfo::exists(lastGood))
+        out.append(lastGood);
+    QVector<DailyBackupEntry> const daily = list_daily_backups_sorted(filePath);
+    for (DailyBackupEntry const& entry : daily)
+        out.append(entry.path);
+    return out;
+}
+
+bool SessionStore::isMeaningfulSession(QJsonObject const& root)
+{
+    if (root.value(QStringLiteral("version")).toInt(-1) != kSchemaVersion)
+        return false;
+    if (root.value(QStringLiteral("workspaces")).toArray().size() > 1)
+        return true;
+    if (!root.value(QStringLiteral("groups")).toArray().isEmpty())
+        return true;
+    if (!root.value(QStringLiteral("archivedTabs")).toArray().isEmpty())
+        return true;
+    QJsonArray const tabs = root.value(QStringLiteral("tabs")).toArray();
+    if (tabs.size() >= 2)
+        return true;
+    if (tabs.size() == 1) {
+        QJsonObject const tab = tabs.first().toObject();
+        QString const url = tab.value(QStringLiteral("url")).toString().trimmed();
+        if (!url.isEmpty()
+            && url.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) != 0
+            && url.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) != 0) {
+            return true;
+        }
+        if (tab.value(QStringLiteral("isPinned")).toBool(false)
+            || tab.value(QStringLiteral("isEssential")).toBool(false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SessionStore::isMeaningfulSessionBytes(QByteArray const& bytes)
+{
+    QJsonParseError err {};
+    QJsonDocument const doc = QJsonDocument::fromJson(bytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    return isMeaningfulSession(doc.object());
+}
+
+void SessionStore::updateSessionBackups(QString const& sessionPath, QByteArray const& bytes)
+{
+    if (sessionPath.trimmed().isEmpty() || !isMeaningfulSessionBytes(bytes))
+        return;
+
+    QString const lastGood = lastGoodBackupPath(sessionPath);
+    if (!lastGood.isEmpty())
+        saveBackupBytesToFile(lastGood, bytes);
+
+    QDate const today = currentBackupDate();
+    QString const todayDaily = dailyBackupPath(sessionPath, today);
+    if (!todayDaily.isEmpty()
+        && (!QFileInfo::exists(todayDaily) || inspectJsonFile(todayDaily).status != LoadStatus::Ok)) {
+        saveBackupBytesToFile(todayDaily, bytes);
+    }
+
+    QVector<DailyBackupEntry> const daily = list_daily_backups_sorted(sessionPath);
+    for (int i = kMaxDailyBackups; i < daily.size(); ++i)
+        QFile::remove(daily.at(i).path);
+}
+
+bool SessionStore::quarantineDamagedFile(QString const& filePath, QString* quarantinedPathOut)
+{
+    if (filePath.trimmed().isEmpty() || !QFile::exists(filePath))
+        return false;
+
+    QString const dateStr = currentBackupDate().toString(QStringLiteral("yyyy-MM-dd"));
+    QString const base = filePath + QStringLiteral(".damaged-") + dateStr;
+    QString dest;
+    for (int suffix = 1;; ++suffix) {
+        QString const candidate = (suffix == 1)
+            ? base
+            : QStringLiteral("%1-%2").arg(base).arg(suffix);
+        QFileInfo const fi(candidate);
+        if (!fi.exists() && !fi.isSymLink()) {
+            dest = candidate;
+            break;
+        }
+    }
+
+    bool ok = QFile::rename(filePath, dest);
+    if (!ok) {
+        ok = QFile::copy(filePath, dest);
+        if (ok)
+            QFile::remove(filePath);
+    }
+    if (ok) {
+        QFile::setPermissions(dest, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        if (quarantinedPathOut)
+            *quarantinedPathOut = dest;
+    }
+    return ok;
 }
 
 bool SessionStore::backupSessionFile(QString const& filePath, QString* backupPathOut)
@@ -295,6 +508,7 @@ bool SessionWriter::writeLocked(QString const& path, QByteArray const& bytes, qu
     }
     bool const ok = SessionStore::saveBytesToFile(path, bytes, errorOut, SessionStore::DirSync::Yes);
     if (ok) {
+        SessionStore::updateSessionBackups(path, bytes);
         m_lastCommittedSeq = seq;
         m_lastPath = path;
         m_lastBytes = bytes;

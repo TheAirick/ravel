@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDate>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <condition_variable>
 #include <functional>
@@ -20,6 +22,21 @@ namespace Ravel {
 class SessionStore {
 public:
     static constexpr int kSchemaVersion = 1;
+    static constexpr int kMaxDailyBackups = 5;
+
+    enum class LoadStatus {
+        Ok,
+        Missing,
+        Damaged,
+        NewerVersion,
+    };
+
+    struct LoadResult {
+        LoadStatus status { LoadStatus::Missing };
+        QJsonObject root;
+        int schemaVersion { -1 };
+        QString error;
+    };
 
     static QString defaultSessionPath();
     static bool isSessionDisabledByEnvironment();
@@ -37,10 +54,23 @@ public:
     // thread (it touches no Qt objects but its own QSaveFile).
     static bool saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut = nullptr,
         DirSync dirSync = DirSync::No);
+    // Atomic 0600 backup write without directory fsync or test mid-write hooks.
+    static bool saveBackupBytesToFile(QString const& backupPath, QByteArray const& payload, QString* errorOut = nullptr);
     // How many directory fsyncs saveBytesToFile has done in this process (for tests).
     static int directorySyncCountForTesting();
+    static LoadResult inspectJsonFile(QString const& filePath, int expectedVersion = kSchemaVersion);
     static bool loadJsonFromFile(QString const& filePath, QJsonObject& outRoot, QString* errorOut = nullptr);
     static bool backupSessionFile(QString const& filePath, QString* backupPathOut = nullptr);
+
+    static QDate currentBackupDate();
+    static void setDateForTesting(QDate date);
+    static QString lastGoodBackupPath(QString const& filePath);
+    static QString dailyBackupPath(QString const& filePath, QDate date);
+    static QStringList listGoodBackupCandidates(QString const& filePath);
+    static bool isMeaningfulSession(QJsonObject const& root);
+    static bool isMeaningfulSessionBytes(QByteArray const& bytes);
+    static void updateSessionBackups(QString const& sessionPath, QByteArray const& bytes);
+    static bool quarantineDamagedFile(QString const& filePath, QString* quarantinedPathOut = nullptr);
 
     // Test hook: runs after the first half of the payload is written to the temporary file and
     // before the rest is written and the file is renamed into place. Tests use it to kill the

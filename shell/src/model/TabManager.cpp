@@ -21,6 +21,8 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QHash>
 #include <QJsonArray>
@@ -9609,6 +9611,18 @@ QVariantMap TabManager::settingsViewState(int tabId) const
 void TabManager::setSessionPathForTesting(QString const& path)
 {
     m_sessionPathOverride = path.trimmed();
+    if (m_sessionWriteProtected) {
+        m_sessionWriteProtected = false;
+        emit sessionWriteProtectedChanged();
+    }
+}
+
+void TabManager::clearSessionNotice()
+{
+    if (m_sessionNotice.isEmpty())
+        return;
+    m_sessionNotice.clear();
+    emit sessionNoticeChanged();
 }
 
 QString TabManager::sessionPath() const
@@ -9629,7 +9643,7 @@ void TabManager::setAutoSaveEnabled(bool enabled)
 
 void TabManager::scheduleSessionSave()
 {
-    if (!m_autoSaveEnabled || m_restoringSession)
+    if (!m_autoSaveEnabled || m_restoringSession || m_sessionWriteProtected)
         return;
     m_sessionSaveTimer.start();
 }
@@ -9907,9 +9921,12 @@ QJsonObject TabManager::serializeSessionToJson() const
     return sessionSnapshotToJson(*captureSessionSnapshot());
 }
 
-bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs)
+bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs, bool allowNewerVersion)
 {
-    if (root.value(QStringLiteral("version")).toInt(-1) != SessionStore::kSchemaVersion)
+    int const version = root.value(QStringLiteral("version")).toInt(-1);
+    if (version < 1 || (!allowNewerVersion && version != SessionStore::kSchemaVersion))
+        return false;
+    if (!root.contains(QStringLiteral("tabs")) || !root.value(QStringLiteral("tabs")).isArray())
         return false;
 
     // An empty `tabs` array is still a real session (RAV-56 bug 3): agent tabs are never saved,
@@ -10446,30 +10463,73 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
 
 bool TabManager::loadSession(bool deferAllTabs)
 {
+    if (m_sessionWriteProtected) {
+        m_sessionWriteProtected = false;
+        emit sessionWriteProtectedChanged();
+    }
+    if (!m_sessionNotice.isEmpty()) {
+        m_sessionNotice.clear();
+        emit sessionNoticeChanged();
+    }
+
     QString const path = sessionPath();
-    QJsonObject root;
-    QString err;
-    if (!SessionStore::loadJsonFromFile(path, root, &err)) {
-        if (!err.isEmpty()) {
-            QString bakPath;
-            bool const backedUp = SessionStore::backupSessionFile(path, &bakPath);
-            std::cerr << "ravel-shell: ignoring invalid session file (" << err.toStdString() << ")";
-            if (backedUp)
-                std::cerr << " — backed up to " << bakPath.toStdString();
-            std::cerr << "; starting fresh\n";
+    SessionStore::LoadResult const res = SessionStore::inspectJsonFile(path, SessionStore::kSchemaVersion);
+    if (res.status == SessionStore::LoadStatus::Missing)
+        return false;
+
+    if (res.status == SessionStore::LoadStatus::NewerVersion) {
+        m_sessionWriteProtected = true;
+        emit sessionWriteProtectedChanged();
+        m_sessionSaveTimer.stop();
+        bool const loadedReadable = restoreSessionFromJson(res.root, deferAllTabs, /*allowNewerVersion=*/true);
+        m_sessionNotice = QStringLiteral("Your saved tabs are from a newer Ravel, so this version won't overwrite them.");
+        emit sessionNoticeChanged();
+        std::cerr << "ravel-shell: session file uses newer schema version " << res.schemaVersion
+                  << "; keeping file untouched on disk\n";
+        return loadedReadable;
+    }
+
+    if (res.status == SessionStore::LoadStatus::Ok) {
+        if (restoreSessionFromJson(res.root, deferAllTabs)) {
+            if ((!QFileInfo::exists(SessionStore::lastGoodBackupPath(path))
+                    || !QFileInfo::exists(SessionStore::dailyBackupPath(path, SessionStore::currentBackupDate())))
+                && SessionStore::isMeaningfulSession(res.root)) {
+                QFile rawFile(path);
+                if (rawFile.open(QIODevice::ReadOnly))
+                    SessionStore::updateSessionBackups(path, rawFile.readAll());
+            }
+            return true;
         }
-        return false;
     }
-    if (!restoreSessionFromJson(root, deferAllTabs)) {
-        QString bakPath;
-        bool const backedUp = SessionStore::backupSessionFile(path, &bakPath);
-        std::cerr << "ravel-shell: saved session contained no restorable tabs";
-        if (backedUp)
-            std::cerr << " — backed up to " << bakPath.toStdString();
-        std::cerr << "; starting fresh\n";
-        return false;
+
+    // Damaged or unparseable session: keep the bad file aside and restore from the newest good backup.
+    QString damagedPath;
+    bool const quarantined = SessionStore::quarantineDamagedFile(path, &damagedPath);
+    QString const err = res.error.isEmpty() ? QStringLiteral("saved session could not be read") : res.error;
+    std::cerr << "ravel-shell: ignoring damaged session file (" << err.toStdString() << ")";
+    if (quarantined)
+        std::cerr << " — moved aside to " << damagedPath.toStdString();
+
+    QStringList const candidates = SessionStore::listGoodBackupCandidates(path);
+    for (QString const& candPath : candidates) {
+        SessionStore::LoadResult const cand = SessionStore::inspectJsonFile(candPath, SessionStore::kSchemaVersion);
+        if (cand.status != SessionStore::LoadStatus::Ok)
+            continue;
+        QFile candFile(candPath);
+        if (!candFile.open(QIODevice::ReadOnly))
+            continue;
+        QByteArray const candBytes = candFile.readAll();
+        if (!restoreSessionFromJson(cand.root, deferAllTabs))
+            continue;
+        SessionStore::saveBytesToFile(path, candBytes, nullptr, SessionStore::DirSync::Yes);
+        m_sessionNotice = QStringLiteral("Your tabs were restored from a backup.");
+        emit sessionNoticeChanged();
+        std::cerr << "; restored from backup " << candPath.toStdString() << "\n";
+        return true;
     }
-    return true;
+
+    std::cerr << "; starting fresh\n";
+    return false;
 }
 
 bool TabManager::saveSessionNow()
@@ -10478,7 +10538,7 @@ bool TabManager::saveSessionNow()
     // fsynced and renamed into place before this returns. Any queued background save is
     // dropped (this one is newer) and an in-flight one is waited for, never overtaken.
     m_sessionSaveTimer.stop();
-    if (m_restoringSession)
+    if (m_restoringSession || m_sessionWriteProtected)
         return false;
     QString const path = sessionPath();
     if (path.isEmpty())
@@ -10496,7 +10556,7 @@ void TabManager::saveSessionInBackground()
     // runs on the GUI thread; JSON building, encoding, the write and the fsync run on the
     // session writer's thread.
     m_sessionSaveTimer.stop();
-    if (m_restoringSession)
+    if (m_restoringSession || m_sessionWriteProtected)
         return;
     QString const path = sessionPath();
     if (path.isEmpty())

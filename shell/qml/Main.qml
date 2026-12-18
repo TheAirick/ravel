@@ -997,6 +997,12 @@ Window {
         }
         if (Chrome.lastError.length > 0)
             chromeToast.showMessage(Chrome.lastError)
+        if (tabManager.sessionNotice.length > 0) {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.pendingSecondaryAction = ""
+            actionToast.showToast(tabManager.sessionNotice, true, "", "", "info")
+            tabManager.clearSessionNotice()
+        }
         if (root.initialShowOnboarding)
             OnboardingManager.openWizard()
     }

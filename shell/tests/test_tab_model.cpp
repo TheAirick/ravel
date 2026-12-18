@@ -75,6 +75,14 @@ void check(bool condition, char const* name)
     std::cout << "PASS: " << name << '\n';
 }
 
+QByteArray read_file_bytes(QString const& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.readAll();
+}
+
 void test_tab_creation_switching_and_closing()
 {
     Ravel::TabManager manager;
@@ -1878,15 +1886,19 @@ void test_session_persistence_and_lazy_restore()
         check(!mgr.loadSession() && mgr.rowCount() == 0,
             "Session fallback: empty session.json returns false cleanly");
 
-        writeRaw("{\"version\": 99, \"tabs\": [{\"id\": 1, \"url\": \"https://x.test\"}]}");
+        writeRaw("{\"version\": 0, \"tabs\": [{\"id\": 1, \"url\": \"https://x.test\"}]}");
         check(!mgr.loadSession() && mgr.rowCount() == 0,
-            "Session fallback: unsupported schema version returns false cleanly");
-        QString const bakPath = badPath + QStringLiteral(".bak");
-        QByteArray bakBytes;
-        if (QFile bf(bakPath); bf.open(QIODevice::ReadOnly))
-            bakBytes = bf.readAll();
-        check(QFileInfo::exists(bakPath) && bakBytes.contains("\"version\": 99") && !QFileInfo::exists(badPath),
-            "Session backup: unsupported-version session.json is preserved at session.json.bak before fresh overwrite");
+            "Session fallback: unsupported schema version 0 returns false cleanly");
+        QString const damagedDate = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+        check(!QFileInfo::exists(badPath) && QFileInfo::exists(badPath + QStringLiteral(".damaged-") + damagedDate + QStringLiteral("-3")),
+            "Session quarantine: damaged session.json is moved aside with date suffix without overwriting earlier copies");
+
+        QByteArray const futureRaw = R"({"version": 99, "tabs": [{"id": 1, "url": "https://x.test"}]})";
+        writeRaw(futureRaw);
+        check(mgr.loadSession() && mgr.rowCount() == 1
+                && mgr.tabById(mgr.activeTabId())->url == QStringLiteral("https://x.test")
+                && read_file_bytes(badPath) == futureRaw,
+            "Session downgrade: newer version 99 loads readable tabs and keeps session.json untouched on disk");
 
         writeRaw("{\"version\": 1, \"tabs\": []}");
         check(mgr.loadSession() && mgr.rowCount() == 0 && mgr.activeTabId() == -1
@@ -6473,14 +6485,6 @@ void test_config_reads_toml_like_raveld()
 
 // ---- RAV-55: session saves off the GUI thread ----
 
-QByteArray read_file_bytes(QString const& path)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
-    return f.readAll();
-}
-
 QJsonArray session_tabs_on_disk(QString const& path)
 {
     return QJsonDocument::fromJson(read_file_bytes(path)).object().value(QStringLiteral("tabs")).toArray();
@@ -9290,6 +9294,225 @@ void test_rav4_collapsed_folder_keep_visible()
     }
 }
 
+void test_session_backup_and_recovery()
+{
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "RAV-73 session: QTemporaryDir created");
+    if (!tempDir.isValid())
+        return;
+
+    QString const sessionPath = tempDir.filePath(QStringLiteral("state/session.json"));
+    QString const lastGoodPath = sessionPath + QStringLiteral(".last-good");
+    QString const todayStr = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+    QString const dailyPath = sessionPath + QStringLiteral(".daily-") + todayStr;
+
+    QByteArray goodBytes;
+    QString workWsId;
+    QString docsGroupId;
+    {
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager src;
+        src.setConfigForTesting(&cfg);
+        src.setSessionPathForTesting(sessionPath);
+
+        src.createTab(QStringLiteral("https://alpha.example/"), true);
+        src.createTab(QStringLiteral("https://beta.example/"), false);
+        workWsId = src.createWorkspace(QStringLiteral("Work"));
+        src.switchWorkspace(workWsId);
+        docsGroupId = src.createGroup(QStringLiteral("Docs"), /*isPinned=*/true);
+        src.createTabInGroup(docsGroupId, QStringLiteral("https://docs.example/"), false);
+        int const toArchive = src.createTab(QStringLiteral("https://archived.example/"), false);
+        qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+        src.setTabLastActiveMsForTesting(toArchive, nowMs - 20LL * 3600LL * 1000LL);
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"12h\"\n"));
+        src.runAutoArchivePass(nowMs);
+
+        check(src.saveSessionNow(), "RAV-73 session: initial meaningful session saves cleanly");
+        goodBytes = read_file_bytes(sessionPath);
+
+        QFileInfo const lastGoodInfo(lastGoodPath);
+        QFileInfo const dailyInfo(dailyPath);
+        auto isMode0600 = [](QString const& p) {
+            QFile::Permissions const perms = QFile::permissions(p);
+            return (perms & QFileDevice::ReadOwner) && (perms & QFileDevice::WriteOwner)
+                && !(perms & QFileDevice::ReadGroup) && !(perms & QFileDevice::WriteGroup)
+                && !(perms & QFileDevice::ReadOther) && !(perms & QFileDevice::WriteOther);
+        };
+        check(lastGoodInfo.exists() && read_file_bytes(lastGoodPath) == goodBytes && isMode0600(lastGoodPath),
+            "RAV-73 session: meaningful save writes 0600 .last-good backup");
+        check(dailyInfo.exists() && read_file_bytes(dailyPath) == goodBytes && isMode0600(dailyPath),
+            "RAV-73 session: meaningful save writes 0600 .daily-YYYY-MM-DD backup");
+    }
+
+    // Fresh empty session (single blank welcome tab, default Space) must NEVER overwrite good backups!
+    {
+        QString const emptyPath = tempDir.filePath(QStringLiteral("preserve/session.json"));
+        QDir().mkpath(QFileInfo(emptyPath).absolutePath());
+        QFile lg(emptyPath + QStringLiteral(".last-good"));
+        if (lg.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            lg.write(goodBytes);
+            lg.close();
+        }
+        QFile dy(emptyPath + QStringLiteral(".daily-") + todayStr);
+        if (dy.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            dy.write(goodBytes);
+            dy.close();
+        }
+
+        Ravel::TabManager fresh;
+        fresh.setSessionPathForTesting(emptyPath);
+        fresh.createTab(QString(), true); // single blank welcome tab
+        check(fresh.saveSessionNow(), "RAV-73 session: fresh empty session saves to session.json");
+        check(read_file_bytes(emptyPath + QStringLiteral(".last-good")) == goodBytes
+                && read_file_bytes(emptyPath + QStringLiteral(".daily-") + todayStr) == goodBytes,
+            "RAV-73 session: saving a fresh empty session never overwrites existing good backups");
+    }
+
+    // Corrupt session.json -> quarantines damaged file and auto-restores from .last-good with notice!
+    {
+        QFile f(sessionPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write("{corrupt-truncated");
+        f.close();
+
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager dst;
+        dst.setConfigForTesting(&cfg);
+        dst.setSessionPathForTesting(sessionPath);
+        bool const loaded = dst.loadSession(/*deferAllTabs=*/true);
+        QString const damaged1 = sessionPath + QStringLiteral(".damaged-") + todayStr;
+        check(loaded && QFileInfo::exists(damaged1)
+                && read_file_bytes(damaged1) == QByteArray("{corrupt-truncated")
+                && read_file_bytes(sessionPath) == goodBytes
+                && dst.workspaceById(workWsId) != nullptr
+                && dst.groupById(docsGroupId) != nullptr
+                && dst.archivedCount() == 1
+                && dst.property("sessionNotice").toString() == QStringLiteral("Your tabs were restored from a backup."),
+            "RAV-73 session: corrupt session.json is quarantined and auto-restored from .last-good with user notice");
+
+        // Corrupt a second time on the same day -> preserves damaged1 and writes damaged-2, plus
+        // empty file counts as damaged too!
+        QFile f2(sessionPath);
+        if (f2.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f2.write("");
+        f2.close();
+        Ravel::TabManager dst2;
+        dst2.setConfigForTesting(&cfg);
+        dst2.setSessionPathForTesting(sessionPath);
+        bool const loaded2 = dst2.loadSession(/*deferAllTabs=*/true);
+        QString const damaged2 = sessionPath + QStringLiteral(".damaged-") + todayStr + QStringLiteral("-2");
+        check(loaded2 && QFileInfo::exists(damaged1) && QFileInfo::exists(damaged2)
+                && read_file_bytes(damaged1) == QByteArray("{corrupt-truncated")
+                && read_file_bytes(damaged2).isEmpty()
+                && read_file_bytes(sessionPath) == goodBytes,
+            "RAV-73 session: second damage on same day creates unique -2 quarantine file and still restores");
+    }
+
+    // Corrupt BOTH session.json AND .last-good -> falls back to newest .daily-* backup!
+    {
+        QFile f(sessionPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write("bad-primary");
+        f.close();
+        QFile lg(lastGoodPath);
+        if (lg.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            lg.write("bad-last-good");
+        lg.close();
+
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager dst;
+        dst.setConfigForTesting(&cfg);
+        dst.setSessionPathForTesting(sessionPath);
+        bool const loaded = dst.loadSession(/*deferAllTabs=*/true);
+        check(loaded && read_file_bytes(sessionPath) == goodBytes
+                && dst.workspaceById(workWsId) != nullptr
+                && dst.groupById(docsGroupId) != nullptr
+                && dst.archivedCount() == 1
+                && dst.property("sessionNotice").toString() == QStringLiteral("Your tabs were restored from a backup."),
+            "RAV-73 session: falls back to .daily-* backup when both session.json and .last-good are damaged");
+    }
+
+    // 7-day daily rotation: at most kMaxDailyBackups (5) newest .daily-* files are kept!
+    {
+        QString const rotPath = tempDir.filePath(QStringLiteral("rotation/session.json"));
+        Ravel::TabManager rotMgr;
+        rotMgr.setSessionPathForTesting(rotPath);
+        rotMgr.createTab(QStringLiteral("https://rot.example/"), true);
+
+        QDate const baseDate(2026, 12, 10);
+        for (int day = 0; day < 7; ++day) {
+            Ravel::SessionStore::setDateForTesting(baseDate.addDays(day));
+            rotMgr.createTab(QStringLiteral("https://rot-%1.example/").arg(day), false);
+            rotMgr.saveSessionNow();
+        }
+        Ravel::SessionStore::setDateForTesting(QDate());
+
+        int dailyCount = 0;
+        for (int day = 0; day < 7; ++day) {
+            bool const exists = QFileInfo::exists(Ravel::SessionStore::dailyBackupPath(rotPath, baseDate.addDays(day)));
+            if (exists)
+                ++dailyCount;
+            if (day < 2)
+                check(!exists, "RAV-73 session: old daily backup beyond 5-day cap is pruned");
+            else
+                check(exists, "RAV-73 session: newest 5 daily backups are retained");
+        }
+        check(dailyCount == Ravel::SessionStore::kMaxDailyBackups,
+            "RAV-73 session: daily rotation keeps exactly kMaxDailyBackups (5) files");
+    }
+
+    // Downgrade protection: newer schema version (99) is never destroyed or overwritten!
+    {
+        QString const newerPath = tempDir.filePath(QStringLiteral("downgrade/session.json"));
+        QDir().mkpath(QFileInfo(newerPath).absolutePath());
+
+        // Case A: newer version still has readable tabs array -> loads tabs, write-protects file on disk
+        QByteArray const newerReadable = R"({"version":99,"tabs":[{"id":1,"url":"https://newer.example/"}]})";
+        {
+            QFile f(newerPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(newerReadable);
+        }
+        Ravel::TabManager older;
+        older.setSessionPathForTesting(newerPath);
+        older.setAutoSaveEnabled(true);
+        bool const loadedReadable = older.loadSession(/*deferAllTabs=*/true);
+        older.createTab(QStringLiteral("https://should-not-overwrite.example/"), false);
+        bool const saveBlocked = !older.saveSessionNow();
+        older.saveSessionInBackground();
+        older.waitForSessionWrites(2000);
+        bool const noticeSet = older.property("sessionNotice").toString().contains(QStringLiteral("newer Ravel"));
+        older.clearSessionNotice();
+        check(loadedReadable && older.rowCount() == 2
+                && older.tabById(1) != nullptr
+                && older.tabById(1)->url == QStringLiteral("https://newer.example/")
+                && older.property("sessionWriteProtected").toBool()
+                && noticeSet
+                && older.property("sessionNotice").toString().isEmpty()
+                && saveBlocked
+                && read_file_bytes(newerPath) == newerReadable
+                && !QFileInfo::exists(newerPath + QStringLiteral(".bak"))
+                && !QFileInfo::exists(newerPath + QStringLiteral(".damaged-") + todayStr),
+            "RAV-73 session: downgrade with readable tabs loads them and write-protects newer session.json");
+
+        // Case B: opaque future format without tabs array -> returns false, still write-protects newer file!
+        QByteArray const newerOpaque = R"({"version":99,"format":"future-opaque"})";
+        {
+            QFile f(newerPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(newerOpaque);
+        }
+        Ravel::TabManager olderOpaque;
+        olderOpaque.setSessionPathForTesting(newerPath);
+        bool const loadedOpaque = olderOpaque.loadSession(/*deferAllTabs=*/true);
+        olderOpaque.createTab(QStringLiteral("https://fresh.example/"), true);
+        bool const opaqueSaveBlocked = !olderOpaque.saveSessionNow();
+        check(!loadedOpaque && olderOpaque.property("sessionWriteProtected").toBool()
+                && opaqueSaveBlocked && read_file_bytes(newerPath) == newerOpaque,
+            "RAV-73 session: downgrade with opaque newer format keeps newer session.json untouched on disk");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -9348,6 +9571,7 @@ int main(int argc, char* argv[])
     test_rav71_content_blocker_bridge_manifest_and_counts();
     test_rav67_start_page_and_next_tab_rule();
     test_rav4_collapsed_folder_keep_visible();
+    test_session_backup_and_recovery();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";
