@@ -224,6 +224,8 @@ QtObject {
     readonly property int mediaPeekH: 4
     readonly property real mediaSleepDimOpacity: 0.55
     readonly property color mediaCardFill: dark ? Qt.rgba(1, 1, 1, 0.095) : Qt.rgba(0, 0, 0, 0.065)
+    readonly property real pipBadgeFill: dark ? 0.16 : 0.14
+    readonly property real pipBadgeRim: 0.36
     readonly property int radiusRow: pick(7, 8, 9)
     readonly property int radiusButton: 7
     readonly property int radiusClose: 5

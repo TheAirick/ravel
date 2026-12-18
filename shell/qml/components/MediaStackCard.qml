@@ -131,22 +131,22 @@ Rectangle {
             objectName: "mediaStackCardPipReturn"
             anchors.verticalCenter: parent.verticalCenter
             visible: stackCard.isInPip
-            width: 18
-            height: 18
+            width: Theme.mediaChipH
+            height: Theme.mediaChipH
             radius: Theme.radiusClose
             readonly property color pipAccent: (!stackCard.isEssential && stackCard.spaceName.length > 0)
                 ? stackCard.spaceAccent
                 : Theme.workspaceAccent
             color: pipMouse.pressed
                 ? Theme.fillPressed
-                : (pipMouse.containsMouse ? Theme.fillButtonHover : Theme.withA(stackCardPipReturn.pipAccent, 0.16))
+                : (pipMouse.containsMouse ? Theme.fillButtonHover : Theme.withA(stackCardPipReturn.pipAccent, Theme.pipBadgeFill))
             border.width: 1
-            border.color: Theme.withA(stackCardPipReturn.pipAccent, pipMouse.containsMouse ? 0.55 : 0.38)
+            border.color: Theme.withA(stackCardPipReturn.pipAccent, pipMouse.containsMouse ? Math.min(1.0, Theme.pipBadgeRim * 1.5) : Theme.pipBadgeRim)
 
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Back to tab")
             ToolTip.visible: pipMouse.containsMouse
-            ToolTip.delay: 400
+            ToolTip.delay: 500
             ToolTip.text: qsTr("Back to tab")
 
             WonderIcon {

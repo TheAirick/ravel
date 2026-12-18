@@ -784,37 +784,59 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
         bool const pipUnmuted = !media->pipIsMuted();
 
         pipBtn = findVisible(content, QStringLiteral("miniPlayerPipReturnButton"));
-        bool clickedReturn = false;
-        if (pipBtn) {
-            QPointF const pt = pipBtn->mapToScene(QPointF(pipBtn->width() * 0.5, pipBtn->height() * 0.5));
-            QMouseEvent move(QEvent::MouseMove, pt, window->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(window, &move);
+        bool singleButtonWhenExpanded = false;
+        bool clickedReturnExpanded = false;
+        QQuickItem* ctrlPipBtn = nullptr;
+        if (QQuickItem* p = player()) {
+            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
             pumpMs(300);
-            QPointF const settledPt = pipBtn->mapToScene(QPointF(pipBtn->width() * 0.5, pipBtn->height() * 0.5));
-            QPointF const globalPt = window->mapToGlobal(settledPt);
-            QMouseEvent press(QEvent::MouseButtonPress, settledPt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-            QMouseEvent release(QEvent::MouseButtonRelease, settledPt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(window, &press);
-            QCoreApplication::sendEvent(window, &release);
-            clickedReturn = true;
+            QQuickItem* headerPipWhenExpanded = findVisible(content, QStringLiteral("miniPlayerPipReturnButton"));
+            ctrlPipBtn = findVisible(content, QStringLiteral("miniPlayerPipButton"));
+            singleButtonWhenExpanded = (headerPipWhenExpanded == nullptr && ctrlPipBtn != nullptr);
+            if (ctrlPipBtn) {
+                QPointF const pt = ctrlPipBtn->mapToScene(QPointF(ctrlPipBtn->width() * 0.5, ctrlPipBtn->height() * 0.5));
+                QPointF const globalPt = window->mapToGlobal(pt);
+                QMouseEvent press(QEvent::MouseButtonPress, pt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent release(QEvent::MouseButtonRelease, pt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(window, &press);
+                QCoreApplication::sendEvent(window, &release);
+                clickedReturnExpanded = true;
+            }
         }
-        bool const returnedToTab = clickedReturn
+        bool const returnedToTab = clickedReturnExpanded
             && pumpUntil([&]() { return !media->pipActive() && tabs->activeTabId() == testTab && player() == nullptr; }, 2000);
         c.step(QStringLiteral("11c.pip-funnel-controls-and-return"),
-            pipFunnelDark && pipFunnelLight && pipBtn != nullptr
+            pipFunnelDark && pipFunnelLight && pipBtn != nullptr && singleButtonWhenExpanded
                 && pipPaused && pipResumed && pipSeeked && pipMuted && pipUnmuted && returnedToTab,
-            QStringLiteral("dark=%1 light=%2 btn=%3 play=%4/%5 seek=%6 mute=%7/%8 ret=%9")
-                .arg(pipFunnelDark).arg(pipFunnelLight).arg(pipBtn != nullptr)
+            QStringLiteral("dark=%1 light=%2 btn=%3 singleExp=%4 play=%5/%6 seek=%7 mute=%8/%9 ret=%10")
+                .arg(pipFunnelDark).arg(pipFunnelLight).arg(pipBtn != nullptr).arg(singleButtonWhenExpanded)
                 .arg(pipPaused).arg(pipResumed).arg(pipSeeked).arg(pipMuted).arg(pipUnmuted).arg(returnedToTab));
 
-        // 11d: entering PiP while its tab is active shows the card; closing PiP restores normal rules.
+        // 11d: entering PiP while its tab is active shows compact return button; clicking it returns, and closing PiP restores normal rules.
         bool const enteredOnActive = media->enterPip(testTab);
         bool const shownOnActivePip = enteredOnActive
             && pumpUntil([&]() { return player() != nullptr && media->pipActive() && media->visibleInTray() && flag(player(), "frontIsInPip"); }, 2500);
+        QQuickItem* compactBtn = findVisible(content, QStringLiteral("miniPlayerPipReturnButton"));
+        bool clickedCompactReturn = false;
+        if (compactBtn) {
+            QPointF const pt = compactBtn->mapToScene(QPointF(compactBtn->width() * 0.5, compactBtn->height() * 0.5));
+            QPointF const globalPt = window->mapToGlobal(pt);
+            QMouseEvent press(QEvent::MouseButtonPress, pt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, pt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &press);
+            QCoreApplication::sendEvent(window, &release);
+            clickedCompactReturn = true;
+        }
+        bool const returnedCompact = clickedCompactReturn
+            && pumpUntil([&]() { return !media->pipActive() && tabs->activeTabId() == testTab && player() == nullptr; }, 2000);
+        bool const reEnteredPip = media->enterPip(testTab)
+            && pumpUntil([&]() { return player() != nullptr && media->pipActive() && media->visibleInTray(); }, 2000);
         media->dismissPipManually();
         bool const hiddenAfterClose = pumpUntil([&]() { return !media->pipActive() && !media->visibleInTray() && player() == nullptr; }, 2000);
-        c.step(QStringLiteral("11d.pip-on-active-tab-and-close-restores-normal"), shownOnActivePip && hiddenAfterClose,
-            QStringLiteral("shown=%1 closedHidden=%2").arg(shownOnActivePip).arg(hiddenAfterClose));
+        c.step(QStringLiteral("11d.pip-on-active-tab-and-close-restores-normal"),
+            shownOnActivePip && compactBtn != nullptr && returnedCompact && reEnteredPip && hiddenAfterClose,
+            QStringLiteral("shown=%1 compactBtn=%2 retCompact=%3 reEnt=%4 closedHidden=%5")
+                .arg(shownOnActivePip).arg(compactBtn != nullptr).arg(returnedCompact).arg(reEnteredPip).arg(hiddenAfterClose));
 
         media->clearMediaStateForTesting();
         tabs->switchWorkspace(personal);

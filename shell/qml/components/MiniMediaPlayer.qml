@@ -901,22 +901,22 @@ Item {
                 Rectangle {
                     id: pipReturnBtn
                     objectName: "miniPlayerPipReturnButton"
-                    visible: playerRoot.frontIsInPip
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
+                    visible: playerRoot.frontIsInPip && !playerRoot.expanded
+                    Layout.preferredWidth: Theme.closeBtnSize
+                    Layout.preferredHeight: Theme.closeBtnSize
                     Layout.alignment: Qt.AlignVCenter
                     radius: Theme.radiusClose + 1
                     readonly property color pipAccent: playerRoot.frontHasSpace ? playerRoot.frontSpaceAccent : Theme.workspaceAccent
                     color: pipReturnMouse.pressed
                         ? Theme.fillPressed
-                        : (pipReturnMouse.containsMouse ? Theme.fillButtonHover : Theme.withA(pipAccent, Theme.dark ? 0.16 : 0.14))
+                        : (pipReturnMouse.containsMouse ? Theme.fillButtonHover : Theme.withA(pipAccent, Theme.pipBadgeFill))
                     border.width: 1
-                    border.color: Theme.withA(pipAccent, pipReturnMouse.containsMouse ? 0.55 : 0.34)
+                    border.color: Theme.withA(pipAccent, pipReturnMouse.containsMouse ? Math.min(1.0, Theme.pipBadgeRim * 1.5) : Theme.pipBadgeRim)
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Back to tab")
                     ToolTip.visible: pipReturnMouse.containsMouse
-                    ToolTip.delay: 400
+                    ToolTip.delay: 500
                     ToolTip.text: qsTr("Back to tab")
 
                     Item {
@@ -1362,11 +1362,11 @@ Item {
                     if (pipMouse.pressed)
                         return Theme.fillPressed
                     if (playerRoot.frontIsInPip)
-                        return Theme.withA(pipAccent, pipMouse.containsMouse ? 0.30 : 0.24)
+                        return Theme.withA(pipAccent, pipMouse.containsMouse ? Math.min(1.0, Theme.pipBadgeFill * 1.6) : Theme.pipBadgeFill)
                     return pipMouse.containsMouse ? Theme.fillButtonHover : "transparent"
                 }
                 border.width: playerRoot.frontIsInPip ? 1 : 0
-                border.color: Theme.withA(pipAccent, 0.55)
+                border.color: Theme.withA(pipAccent, Theme.pipBadgeRim)
 
                 ToolTip.visible: pipMouse.containsMouse
                 ToolTip.delay: 500
