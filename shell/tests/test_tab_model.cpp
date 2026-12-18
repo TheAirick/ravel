@@ -1332,9 +1332,12 @@ void test_workspaces_and_isolation()
             && essModel.rowCount() == 1 && essModel.slotAt(0)->tabId == essTab,
         "SidebarListModel filters by active Workspace while Essentials stay global");
 
-    int const workTab = manager.activeTabId();
+    // RAV-67: switching to empty Work rests on Start Page without creating a fake tab.
+    check(manager.activeTabId() == -1 && manager.startPageState() == QStringLiteral("resting"),
+        "RAV-67: switching to empty Workspace enters resting Start Page with no tab created");
+    int const workTab = manager.createTab(QStringLiteral("https://work.example.com"), true);
     check(workTab > 0 && manager.tabById(workTab)->workspaceId == workId,
-        "switching to empty Workspace creates and activates a fresh start-page tab");
+        "creating a tab in Work Space activates workTab cleanly");
 
     // Update Work space metadata
     check(manager.updateWorkspace(workId, QStringLiteral("Engineering"), QStringLiteral("E"), QColor(QStringLiteral("#E0AF68")))
@@ -1376,8 +1379,10 @@ void test_workspaces_and_isolation()
         int const a2 = isoMgr.createTab(QStringLiteral("https://space-a-2.example.com"), false);
         QString const spaceB = isoMgr.createWorkspace(QStringLiteral("Space B"));
         isoMgr.switchWorkspace(spaceB);
-        int const b1 = isoMgr.activeTabId();
-        check(b1 > 0 && isoMgr.tabById(b1)->workspaceId == spaceB, "Space B starts with its own tab b1");
+        check(isoMgr.activeTabId() == -1 && isoMgr.startPageState() == QStringLiteral("resting"),
+            "RAV-67 M4: switching to empty Space B rests on Start Page");
+        int const b1 = isoMgr.createTabInWorkspace(spaceB, QStringLiteral("https://space-b.example.com"), true);
+        check(b1 > 0 && isoMgr.tabById(b1)->workspaceId == spaceB, "Space B activates its own tab b1");
 
         // Closing the ONLY tab in Space B (with no Essentials) must show Space B's Start Page,
         // NEVER activating Space A's tabs!
@@ -2242,7 +2247,7 @@ void test_html5_fullscreen_tab_lifecycle()
         "RAV-24: switchWorkspace() exits HTML5 fullscreen cleanly");
 
     // 8. Model-only tab (without attached RavelWebViewItem) also supports exitActiveHtmlFullscreen cleanly
-    int const headlessTab = mgr.activeTabId();
+    int const headlessTab = mgr.createTab(QStringLiteral("https://headless.example.com"), true);
     mgr.setTabHtmlFullscreenForTesting(headlessTab, true);
     check(mgr.activeHtmlFullscreen(),
         "RAV-24: setTabHtmlFullscreenForTesting works on model-only active tab");
@@ -5446,7 +5451,7 @@ void test_workspace_moves_and_session_boundary()
         "RAV-47(1): Shared->Shared tab move preserves loaded state and places after dest last same-section row");
 
     // 2. Moving active tab: active becomes source Space fallback, activeWorkspaceId unchanged, dest.lastActiveTabId == moved.
-    int const p3 = tm.createTab(QStringLiteral("https://p3.example.com"), false);
+    int const p3 = tm.createTab(QStringLiteral("https://p3.example.com"), true);
     tm.activateTab(p1);
     check(tm.activeTabId() == p1 && tm.activeWorkspaceId() == personalWs, "RAV-47(2): p1 active in Personal");
     QVariantMap const r2 = tm.moveTabToWorkspace(p1, workWs);
@@ -5457,14 +5462,13 @@ void test_workspace_moves_and_session_boundary()
             && tm.workspaceById(personalWs)->lastActiveTabId == p3,
         "RAV-47(2): moving active tab activates source fallback and updates dest lastActiveTabId");
 
-    // 3. Moving the last tab of the active Space spawns a fresh start-page tab in active Space.
+    // 3. Moving the last tab of the active Space enters the resting Start Page in active Space.
     QVariantMap const r3 = tm.moveTabToWorkspace(p3, workWs);
     check(r3.value(QStringLiteral("ok")).toBool()
             && tm.activeWorkspaceId() == personalWs
-            && tm.activeTabId() > 0
-            && tm.activeTabId() != p3
-            && tm.tabById(tm.activeTabId())->workspaceId == personalWs,
-        "RAV-47(3): moving last tab of active Space spawns a fresh tab in active Space");
+            && tm.activeTabId() == -1
+            && tm.startPageState() == QStringLiteral("resting"),
+        "RAV-47(3): moving last tab of active Space enters resting Start Page in active Space");
 
     // 4. Pinned stack via moveStackToWorkspace: all members moved, workspaceId==dest, stack intact, contiguous.
     int const st1 = tm.createTab(QStringLiteral("https://st1.example.com"), false);
@@ -8526,10 +8530,13 @@ void test_rav67_start_page_and_next_tab_rule()
                 && !m.tabById(agentBg)->userVisited && m.tabById(agentBg)->lastVisitedMs == 0,
             "RAV-67: createAgentTab on empty browser never steals focus and leaves userVisited false");
 
+        m.switchWorkspace(autoWs);
+        check(m.activeTabId() == agentBg,
+            "RAV-67: switching to Automation Space activates awake agent tab for Live Peek");
+        m.closeTabFromAgent(agentBg);
         int const pinAuto = m.createTabInWorkspace(autoWs, QStringLiteral("https://auto-pin.example/"), true);
         m.setTabPinned(pinAuto, true);
         m.unloadTab(pinAuto);
-        m.switchWorkspace(autoWs);
         int const agentLive = m.createAgentTab(autoWs, QStringLiteral("https://auto.example/live"));
         m.activateTab(agentLive);
         check(m.closeTabFromAgent(agentLive) && m.activeTabId() == -1

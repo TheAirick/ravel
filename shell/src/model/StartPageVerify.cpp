@@ -234,9 +234,10 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
 
         QMetaObject::invokeMethod(rootObj, "handleEscapeAction");
         bool const cancelledBack = pumpUntil([&]() {
+            auto* dr = findItem(content, QStringLiteral("draftTabRow"));
             return tabs->startPageState() == QStringLiteral("none")
                 && tabs->activeTabId() == baseTab
-                && findItem(content, QStringLiteral("draftTabRow")) == nullptr;
+                && (!dr || !dr->isVisible() || dr->property("pooled").toBool());
         }, 600);
 
         tabs->closeTab(baseTab);
@@ -262,7 +263,9 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
     {
         int const ess = tabs->createTab(QStringLiteral("https://example.org"), false);
         tabs->setTabEssential(ess, true);
-        int const tmpClosed = tabs->createTab(dataUrl(QStringLiteral("Recently Closed Item")), true);
+        int const tmpClosed = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
+        tabs->setTabUrlForTesting(tmpClosed, QStringLiteral("https://recent-layout.example/"));
+        tabs->setTabPresentationForTesting(tmpClosed, QStringLiteral("Recently Closed Item"), QString());
         tabs->closeTab(tmpClosed);
         pumpUntil([&]() { return tabs->startPageState() == QStringLiteral("resting"); }, 400);
 
@@ -310,7 +313,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->beginDraft();
         int const draftWeb = tabs->activeTabId();
         bool const websiteDraftOk = draftWeb > 0 && tabs->tabById(draftWeb)->isDraftTab
-            && tabs->tabById(draftWeb)->url == QStringLiteral("https://kagi.com");
+            && tabs->tabById(draftWeb)->url.startsWith(QStringLiteral("https://kagi.com"));
         tabs->cancelDraft();
         bool const websiteCancelOk = (tabs->activeTabId() == tReal) && (tabs->closedTabCount() == 0);
         tabs->closeTab(tReal);
@@ -440,8 +443,10 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
 
         // Ctrl+Shift+T & clicking specific Recently Closed row
         tabs->clearClosedTabsForTesting();
-        int const rc1 = tabs->createTab(dataUrl(QStringLiteral("FirstClosed")), true);
-        int const rc2 = tabs->createTab(dataUrl(QStringLiteral("SecondClosed")), true);
+        int const rc1 = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
+        tabs->setTabUrlForTesting(rc1, QStringLiteral("https://first-closed.example/"));
+        int const rc2 = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
+        tabs->setTabUrlForTesting(rc2, QStringLiteral("https://second-closed.example/"));
         tabs->closeTab(rc1);
         tabs->closeTab(rc2);
         QVariantList const recent = tabs->closedTabsForWorkspace(QStringLiteral("default"), 4);

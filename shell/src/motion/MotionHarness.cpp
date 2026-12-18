@@ -4096,6 +4096,16 @@ void checkReuseSpaceSwitch(Ctx& ctx)
             items.append(it);
         }
         tabs->applyImportPlan(ctx.otherSpace, false, {}, items);
+        int firstOtherTab = -1;
+        for (auto const& t : tabs->tabs()) {
+            if (!t.isEssential && t.workspaceId == ctx.otherSpace) {
+                firstOtherTab = t.id;
+                break;
+            }
+        }
+        tabs->switchWorkspace(ctx.otherSpace);
+        if (firstOtherTab >= 0)
+            tabs->activateTab(firstOtherTab);
         tabs->switchWorkspace(home);
         settleFrames(ctx, 40);
     }

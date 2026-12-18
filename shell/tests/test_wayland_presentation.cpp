@@ -1864,6 +1864,7 @@ void test_hover_overlay_and_qml_policy()
                             // BottomStrip: create Workspace & verify SpaceSwitcher + workspaceProfileKey wiring
                             QString const ws2 = tabMgr->createWorkspace(QStringLiteral("Research"), QStringLiteral("R"), QColor(QStringLiteral("#9ECE6A")));
                             tabMgr->switchWorkspace(ws2);
+                            tabMgr->createTabInWorkspace(ws2, QStringLiteral("about:blank"), true);
                             QCoreApplication::processEvents();
                             check(spaceSwitcher->property("count").toInt() == 2
                                     && tabMgr->activeWorkspaceId() == ws2
@@ -5571,6 +5572,8 @@ void test_hover_overlay_and_qml_policy()
                                     Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                         QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n[sidebar]\ncollapsed = false\n[window]\ninset = 6\nradius = 10\n"));
                                     rootWindow->showNormal();
+                                    if (!tabMgr->activeWebView())
+                                        tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
                                     QCoreApplication::processEvents();
 
                                     auto* fsView = tabMgr->activeWebView();

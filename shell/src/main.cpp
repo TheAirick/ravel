@@ -5760,11 +5760,9 @@ int main(int argc, char* argv[])
                                 && (config->newTabUrl() == QStringLiteral("https://kagi.com"));
 
                             QMetaObject::invokeMethod(infoBtn, "openInfo");
-                            pumpMs(60);
-                            bool const opened = infoBtn->property("popupOpen").toBool();
+                            bool const opened = pumpUntil([&]() { return infoBtn->property("popupOpen").toBool(); }, 400);
                             QMetaObject::invokeMethod(infoBtn, "closeInfo");
-                            pumpMs(60);
-                            bool const closed = !infoBtn->property("popupOpen").toBool();
+                            bool const closed = pumpUntil([&]() { return !infoBtn->property("popupOpen").toBool(); }, 400);
                             infoOpenedAndClosed = opened && closed;
                         }
                         config->setNewTabPage(QStringLiteral("start-page"));
