@@ -10160,6 +10160,56 @@ void test_before_unload_close_and_quit()
         restartMgr.notifyEngineClosedForTesting(rDirty);
         check(restartApproved == 1 && winApproved == 0 && restartMgr.tabById(rDirty) != nullptr,
             "RAV-73 restart: Leave drains and fires restart approval callback without emitting windowCloseApproved");
+
+        // Failed restart recovery after drain: restore active tab live and background tab deferred, reset phase to Idle.
+        Ravel::TabManager restartRecMgr;
+        restartRecMgr.setConfigForTesting(&cfg);
+        restartRecMgr.setCloseTimeoutMsForTesting(120);
+        QSet<int> recLive;
+        QSet<int> recNeeds;
+        QHash<int, bool> recRestored;
+        restartRecMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return recLive.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return recNeeds.contains(tid); },
+            .requestClose = {},
+            .requestClosePreflight = [](int) {},
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = {},
+            .restoreDrainedTab = [&](int tid, bool reloadNow) { recRestored.insert(tid, reloadNow); },
+        });
+        int recApproved = 0;
+        int recCancelled = 0;
+        int const recActive = restartRecMgr.createTab(QStringLiteral("https://rec-active.example/"), true);
+        int const recBg = restartRecMgr.createTab(QStringLiteral("https://rec-bg.example/"), false);
+        recLive.insert(recActive);
+        recLive.insert(recBg);
+        recNeeds.insert(recActive);
+        bool const recImmediate = restartRecMgr.prepareQuitForCallback(
+            [&]() { ++recApproved; },
+            [&]() { ++recCancelled; });
+        check(!recImmediate, "RAV-73 restart recovery: prepareQuitForCallback enters async preflight");
+        restartRecMgr.notifyPreflightCompletedForTesting(recActive, true);
+        restartRecMgr.notifyEngineClosedForTesting(recActive);
+        restartRecMgr.notifyEngineClosedForTesting(recBg);
+        check(recApproved == 1 && recCancelled == 0,
+            "RAV-73 restart recovery: drain completes and invokes approval callback");
+
+        restartRecMgr.recoverFromFailedRestart();
+        auto const* recActiveEntry = restartRecMgr.tabById(recActive);
+        auto const* recBgEntry = restartRecMgr.tabById(recBg);
+        check(recRestored.size() == 2
+                && recRestored.value(recActive) == true
+                && recRestored.contains(recBg) && recRestored.value(recBg) == false
+                && recActiveEntry && recActiveEntry->isLoaded && recActiveEntry->lifecycleState == Ravel::LifecycleState::Active
+                && recBgEntry && !recBgEntry->isLoaded && recBgEntry->lifecycleState == Ravel::LifecycleState::Discarded
+                && recBgEntry->initialUrl == QStringLiteral("https://rec-bg.example/"),
+            "RAV-73 restart recovery: active tab reloads immediately and background tab restores deferred cleanly");
+
+        bool const canRestartAgain = !restartRecMgr.prepareQuitForCallback(
+            [&]() { ++recApproved; },
+            [&]() { ++recCancelled; });
+        check(canRestartAgain, "RAV-73 restart recovery: resets quit phase to Idle so later close/restart works again");
+        restartRecMgr.notifyPreflightCompletedForTesting(recActive, false);
     }
 }
 

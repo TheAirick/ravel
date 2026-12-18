@@ -585,6 +585,8 @@ public:
         m_owner = nullptr;
     }
 
+    bool has_committed_document { false };
+
 private:
     Ravel::DiscardBridge m_discard_bridge { *this };
     static FrameSnapshot snapshot_from_bitmap(Gfx::Bitmap const& bitmap, Gfx::IntSize painted_size, double dpr)
@@ -743,6 +745,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_load_start = nullptr;
     view.on_loading_state_change = nullptr;
     view.on_load_finish = nullptr;
+    view.on_top_level_navigation_commit = nullptr;
     view.on_content_blocking_change = nullptr;
     view.on_favicon_change = nullptr;
     view.on_theme_color_change = nullptr;
@@ -1183,6 +1186,7 @@ void RavelWebViewItem::unloadPageView()
         m_pageView->on_exit_fullscreen_window = nullptr;
         m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
         m_pageView->on_web_content_crashed = nullptr;
+        m_pageView->on_top_level_navigation_commit = nullptr;
         m_pageView->on_crash_overlay_state_change = nullptr;
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
@@ -2219,6 +2223,7 @@ void RavelWebViewItem::ensurePageView()
         return;
     }
     m_pageView = page_view_or_error.release_value();
+    m_pageView->has_committed_document = parentTraversable.has_value();
     m_hasAppliedDisplayMetadata = false;
     m_appliedDisplayId = {};
     m_appliedRefreshRate = DisplayMetadataRegistry::kDefaultRefreshRate;
@@ -2321,6 +2326,8 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
+        if (m_pageView)
+            m_pageView->has_committed_document = true;
         auto const serialized = qstring_from_ak_string(loaded_url.serialize());
         if (m_url != serialized) {
             QString const prevOrigin = normalizedOriginKey(m_url);
@@ -2358,6 +2365,12 @@ void RavelWebViewItem::ensurePageView()
         emit loadFinished(serialized);
         if (m_pageView && m_pageView->crash_overlay_active())
             scheduleCrashRecoveryRepresent();
+    };
+
+    QPointer<RavelWebViewItem> safeCommitThis(this);
+    m_pageView->on_top_level_navigation_commit = [safeCommitThis]() {
+        if (safeCommitThis && safeCommitThis->m_pageView)
+            safeCommitThis->m_pageView->has_committed_document = true;
     };
 
     m_pageView->on_content_blocking_change = [this](WebView::ContentBlockingSnapshot const& snapshot) {
@@ -2582,6 +2595,8 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
         if (!safeThis)
             return;
+        if (safeThis->m_pageView)
+            safeThis->m_pageView->has_committed_document = false;
         safeThis->m_closeBeforeUnloadInFlight = false;
         safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
         safeThis->m_agentNavBeforeUnloadTimer.stop();
@@ -2639,14 +2654,19 @@ void RavelWebViewItem::ensurePageView()
                 on_complete(true);
             return;
         }
-        bool const autoAcceptNavigation = !safeThis->m_closeBeforeUnloadInFlight
-            && (!safeThis->isVisible() || safeThis->m_autoAcceptAgentNavigationBeforeUnload);
-        if (autoAcceptNavigation) {
-            safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
-            safeThis->m_agentNavBeforeUnloadTimer.stop();
-            if (on_complete)
-                on_complete(true);
-            return;
+        if (!safeThis->m_closeBeforeUnloadInFlight) {
+            if (safeThis->m_autoAcceptAgentNavigationBeforeUnload) {
+                safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
+                safeThis->m_agentNavBeforeUnloadTimer.stop();
+                if (on_complete)
+                    on_complete(true);
+                return;
+            }
+            if (!safeThis->isVisible()) {
+                if (on_complete)
+                    on_complete(false);
+                return;
+            }
         }
         if (safeThis->m_beforeUnloadPending || safeThis->m_pendingBeforeUnloadCallback)
             safeThis->cancelPendingBeforeUnload(true, false, /*notifyDismissed=*/false);
@@ -2814,6 +2834,7 @@ void RavelWebViewItem::ensurePageView()
         m_pendingUrl.clear();
         loadUrl(url);
     } else if (restoreStillWanted && m_pageView->discard_bridge().restore(*pendingRestore, restoreResumeUrl)) {
+        m_pageView->has_committed_document = true;
         m_lastLoadRestoredKeptState = true;
         // Ravel's own mute setting is the tab's; upstream restored the page's earlier one.
         m_pageView->set_page_mute_state(m_isMuted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
@@ -2865,6 +2886,13 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     auto parsed = parse_user_url(trimmed);
     if (!parsed.has_value()) {
         std::cerr << "ravel-shell: could not parse URL: " << trimmed.toStdString() << '\n';
+        return;
+    }
+
+    if (!fromAgent && !isVisible() && !m_pipHosted && needsBeforeUnloadCheck()) {
+        // Upstream LibWeb skips beforeunload prompts whenever VisibilityState is Hidden and
+        // navigates silently. Refuse hidden non-agent navigations on a dirty page rather than
+        // discarding unsaved work without asking.
         return;
     }
 
@@ -3977,14 +4005,14 @@ bool RavelWebViewItem::hasLivePage() const
 
 bool RavelWebViewItem::needsBeforeUnloadCheck() const
 {
-    return hasLivePage() && m_pageView->needs_beforeunload_check();
+    return hasLivePage() && m_pageView->has_committed_document && m_pageView->needs_beforeunload_check();
 }
 
 void RavelWebViewItem::requestClose()
 {
     if (!hasLivePage())
         return;
-    bool const needsCheck = m_pageView->needs_beforeunload_check();
+    bool const needsCheck = needsBeforeUnloadCheck();
     m_closeBeforeUnloadInFlight = needsCheck;
     if (needsCheck && !isVisible() && !m_pipHosted && !m_agentLive) {
         m_visibilityBoostedForCloseCheck = true;

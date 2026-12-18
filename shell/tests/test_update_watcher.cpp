@@ -699,6 +699,62 @@ int main(int argc, char* argv[])
             "PrepareRestart: Leave/approve saves session, runs preRestart, and launches updated binary");
 
         uw->resetForTesting();
+
+        // Failed restart after async approval (target symlink invalidated during wait) emits restartFailed cleanly.
+        QTemporaryDir failRoot;
+        check(failRoot.isValid(), "PrepareRestart fail: QTemporaryDir valid");
+        QString const failStorePrefix = failRoot.filePath(QStringLiteral("store"));
+        QString const failBinA = failRoot.filePath(QStringLiteral("store/gen-a/bin/ravel-shell"));
+        QString const failBinB = failRoot.filePath(QStringLiteral("store/gen-b/bin/ravel-shell"));
+        QString const outsideBad = failRoot.filePath(QStringLiteral("outside/ravel-shell"));
+        writeFakeBinary(failBinA, elfV1, true);
+        writeFakeBinary(failBinB, elfV2, true);
+        writeFakeBinary(outsideBad, elfV2, true);
+
+        QString const failGenA = failRoot.filePath(QStringLiteral("profiles/gen-a"));
+        QString const failGenB = failRoot.filePath(QStringLiteral("profiles/gen-b"));
+        QString const failGenBad = failRoot.filePath(QStringLiteral("profiles/gen-bad"));
+        check(createSymlink(failBinA, failGenA + QStringLiteral("/sw/bin/ravel-shell"))
+                && createSymlink(failBinB, failGenB + QStringLiteral("/sw/bin/ravel-shell"))
+                && createSymlink(outsideBad, failGenBad + QStringLiteral("/sw/bin/ravel-shell")),
+            "PrepareRestart fail: test profile generations created");
+
+        QString const failCurrent = failRoot.filePath(QStringLiteral("profiles/current"));
+        QString const failLaunch = failCurrent + QStringLiteral("/sw/bin/ravel-shell");
+        check(createSymlink(failGenA, failCurrent), "PrepareRestart fail: current -> gen-a");
+        uw->setSymlinkWatchForTesting(failBinA, failLaunch, 35, 20, QString(), failStorePrefix);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        check(atomicSwapSymlink(failGenB, failCurrent)
+                && waitUntil([&]() { return uw->updateAvailable(); }, 800),
+            "PrepareRestart fail: gen-b flip triggers updateAvailable");
+
+        QStringList failOrder;
+        uw->setSaveSessionCallback([&]() { failOrder.append(QStringLiteral("saveSession")); });
+        uw->setPreRestartCallback([&]() { failOrder.append(QStringLiteral("preRestart")); });
+        std::function<void()> failApprove;
+        uw->setPrepareRestartCallback([&](std::function<void()> onApproved, std::function<void()>) {
+            failApprove = std::move(onApproved);
+            return false;
+        });
+        int restartFailedCount = 0;
+        QString restartFailedMsg;
+        QObject::connect(uw, &Ravel::UpdateWatcher::restartFailed, uw, [&](QString const& msg) {
+            ++restartFailedCount;
+            restartFailedMsg = msg;
+        });
+
+        check(uw->restartToUpdate() && failOrder.isEmpty() && !uw->restartRequestedForTesting(),
+            "PrepareRestart fail: defers restart while preflight runs");
+        check(atomicSwapSymlink(failGenBad, failCurrent), "PrepareRestart fail: target swapped outside store before approve");
+        failApprove();
+        check(failOrder.isEmpty()
+                && !uw->restartRequestedForTesting()
+                && restartFailedCount == 1
+                && !restartFailedMsg.isEmpty()
+                && !uw->updateAvailable(),
+            "PrepareRestart fail: aborted launch emits restartFailed without saving/stopping or marking restarted");
+
+        uw->resetForTesting();
     }
 
     std::cout << "\nUpdateWatcher tests complete: " << g_passes << " passed, " << g_failures << " failed.\n";

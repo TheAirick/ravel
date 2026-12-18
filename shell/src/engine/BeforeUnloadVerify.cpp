@@ -1,5 +1,6 @@
 #include "engine/BeforeUnloadVerify.h"
 
+#include "automation/AgentBridgeService.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
@@ -8,6 +9,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMetaObject>
 #include <QMouseEvent>
@@ -582,9 +584,82 @@ void runBeforeUnloadVerify(
         tabs->switchWorkspace(personalWs);
         if (navAgentTab >= 0)
             tabs->closeTab(navAgentTab);
-        h.step(QStringLiteral("10c.agent-and-hidden-navigation-auto-accepts"),
+        h.step(QStringLiteral("10c.agent-navigation-auto-accepts"),
             hiddenAgentNavOk && visibleAgentNavOk,
             QStringLiteral("hiddenOk=%1 visibleOk=%2 prompt=%3").arg(hiddenAgentNavOk).arg(visibleAgentNavOk).arg(sawAgentNavPrompt));
+
+        // 5c. Hidden USER tab navigation must NOT silently accept beforeunload (denies instead).
+        int const hiddenUserTab = openAndActivate(base + QStringLiteral("/dirty?id=hiddenuser"), QStringLiteral("dirty-hiddenuser"), true);
+        int const hiddenUserAnchor = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
+        VerifyHarness::pumpMs(150);
+        auto* hiddenUserView = hiddenUserTab >= 0 ? tabs->webViewForTab(hiddenUserTab) : nullptr;
+        bool sawHiddenUserPrompt = false;
+        QMetaObject::Connection huViewConn = hiddenUserView
+            ? QObject::connect(hiddenUserView, &RavelWebViewItem::beforeUnloadRequested, tabs, [&]() {
+                sawHiddenUserPrompt = true;
+            })
+            : QMetaObject::Connection();
+        QMetaObject::Connection huTabConn = QObject::connect(tabs, &TabManager::beforeUnloadPromptShown, tabs, [&](int tid) {
+            if (tid == hiddenUserTab)
+                sawHiddenUserPrompt = true;
+        });
+        bool const huWasHiddenAndDirty = hiddenUserView && !hiddenUserView->isVisible() && hiddenUserView->needsBeforeUnloadCheck();
+        if (huWasHiddenAndDirty)
+            hiddenUserView->loadUrl(base + QStringLiteral("/clean?id=hiddenuserdest"));
+        VerifyHarness::pumpMs(600);
+        QString const huProbe = VerifyHarness::evalJs(hiddenUserView, QStringLiteral("window.__probe || ''"), 800);
+        bool const huKept = huWasHiddenAndDirty && huProbe == QStringLiteral("dirty-hiddenuser")
+            && !sawHiddenUserPrompt && !bar() && !server.hasBeacon(QStringLiteral("hiddenuser"));
+        h.step(QStringLiteral("10d.hidden-user-tab-navigation-denies"), huKept,
+            QStringLiteral("hiddenDirty=%1 probe=%2 prompt=%3 beacon=%4")
+                .arg(huWasHiddenAndDirty).arg(huProbe).arg(sawHiddenUserPrompt)
+                .arg(server.hasBeacon(QStringLiteral("hiddenuser"))));
+
+        // 5d. Real AgentBridgeService `navigate` on a hidden dirty user tab denies with unsaved_changes.
+        config->setSpaceAutomationTrust(personalWs, QStringLiteral("full-control"));
+        config->addSpaceAutomationDomain(personalWs, QStringLiteral("127.0.0.1"));
+        tabs->switchWorkspace(autoWs);
+        VerifyHarness::pumpMs(100);
+        AgentBridgeService bridge;
+        bridge.setConfig(config);
+        bridge.setTabManager(tabs);
+        bool bridgeAnswered = false;
+        QJsonObject bridgeResp;
+        if (hiddenUserTab >= 0) {
+            QJsonObject navCmd;
+            navCmd.insert(QStringLiteral("tab_id"), hiddenUserTab);
+            navCmd.insert(QStringLiteral("url"), base + QStringLiteral("/clean?id=agenthiddenuserdest"));
+            bridge.handleCommand(QStringLiteral("navigate"), navCmd, [&](QJsonObject const& res) {
+                bridgeResp = res;
+                bridgeAnswered = true;
+            });
+            VerifyHarness::pumpUntil([&]() { return bridgeAnswered; }, 4000);
+        }
+        VerifyHarness::pumpMs(300);
+        QString const bridgeStatus = bridgeResp.value(QStringLiteral("status")).toString();
+        QString const bridgeReason = bridgeResp.value(QStringLiteral("reason")).toString();
+        QString const bridgeProbe = VerifyHarness::evalJs(hiddenUserView, QStringLiteral("window.__probe || ''"), 800);
+        bool const bridgeDeniedOk = bridgeAnswered
+            && bridgeStatus == QStringLiteral("denied")
+            && bridgeReason == QStringLiteral("unsaved_changes")
+            && bridgeProbe == QStringLiteral("dirty-hiddenuser")
+            && !sawHiddenUserPrompt && !bar()
+            && !server.hasBeacon(QStringLiteral("hiddenuser"));
+        h.step(QStringLiteral("10e.agent-bridge-navigate-hidden-user-tab-denies"), bridgeDeniedOk,
+            QStringLiteral("answered=%1 status=%2 reason=%3 probe=%4 beacon=%5")
+                .arg(bridgeAnswered).arg(bridgeStatus, bridgeReason, bridgeProbe)
+                .arg(server.hasBeacon(QStringLiteral("hiddenuser"))));
+        config->setSpaceAutomationTrust(personalWs, QStringLiteral("off"));
+        config->setSpaceAutomationAllowedDomains(personalWs, {});
+        tabs->switchWorkspace(personalWs);
+        VerifyHarness::pumpMs(80);
+
+        QObject::disconnect(huViewConn);
+        QObject::disconnect(huTabConn);
+        if (hiddenUserTab >= 0)
+            tabs->closeTab(hiddenUserTab);
+        if (hiddenUserAnchor >= 0)
+            tabs->closeTab(hiddenUserAnchor);
     }
 
     // 6. Hung beforeunload page times out and closes cleanly.

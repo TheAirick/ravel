@@ -2685,6 +2685,10 @@ int main(int argc, char* argv[])
                             return true;
                         return safeTabMgr->prepareQuitForCallback(std::move(onApproved), std::move(onCancelled));
                     });
+                QObject::connect(updateWatcher, &Ravel::UpdateWatcher::restartFailed, &app, [safeTabMgr](QString const&) {
+                    if (safeTabMgr)
+                        safeTabMgr->recoverFromFailedRestart();
+                });
             }
             QPointer<Ravel::ShellHandoff> safeHandoff(&shellHandoff);
             QPointer<Ravel::PaletteServer> safePaletteServer(&paletteServer);

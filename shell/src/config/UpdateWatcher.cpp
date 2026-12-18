@@ -640,21 +640,24 @@ bool UpdateWatcher::restartToUpdate()
     if (m_prepareRestartCallback && !m_restartApprovedInFlight) {
         QPointer<UpdateWatcher> safeThis(this);
         auto approvedSync = std::make_shared<bool>(false);
+        auto finishedOk = std::make_shared<bool>(true);
         bool const immediate = m_prepareRestartCallback(
-            [safeThis, approvedSync]() {
+            [safeThis, approvedSync, finishedOk]() {
                 *approvedSync = true;
                 if (!safeThis)
                     return;
                 safeThis->m_restartApprovedInFlight = true;
-                safeThis->finishRestartToUpdate();
+                *finishedOk = safeThis->finishRestartToUpdate();
                 safeThis->m_restartApprovedInFlight = false;
             },
             [safeThis]() {
                 if (safeThis)
                     safeThis->m_restartApprovedInFlight = false;
             });
-        if (!immediate || *approvedSync)
+        if (!immediate)
             return true;
+        if (*approvedSync)
+            return *finishedOk;
     }
 
     return finishRestartToUpdate();
@@ -662,19 +665,24 @@ bool UpdateWatcher::restartToUpdate()
 
 bool UpdateWatcher::finishRestartToUpdate()
 {
+    auto failRestart = [this]() -> bool {
+        emit restartFailed(QStringLiteral("Couldn't restart Ravel to finish the update. Your tabs are still open."));
+        return false;
+    };
+
     QString const exePath = restartExecutablePath();
     if (exePath.isEmpty())
-        return false;
+        return failRestart();
 
     if (m_symlinkMode) {
         // Security: re-validate again right before exec after async preflight too.
         if (!validatedSymlinkTarget(exePath).valid) {
             if (m_updateAvailable)
                 setUpdateAvailable(false, m_updateSummary);
-            return false;
+            return failRestart();
         }
     } else if (!m_testMode && !probeBinary(exePath).valid) {
-        return false;
+        return failRestart();
     }
 
     emit beforeRestartRequested();
@@ -714,7 +722,7 @@ bool UpdateWatcher::finishRestartToUpdate()
     proc.setChildProcessModifier(HostEnvironment::restoreFileLimitInChild);
 
     if (!proc.startDetached())
-        return false;
+        return failRestart();
 
     QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
     return true;

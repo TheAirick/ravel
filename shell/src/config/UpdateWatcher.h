@@ -107,6 +107,7 @@ public:
 signals:
     void updateAvailableChanged();
     void beforeRestartRequested();
+    void restartFailed(QString const& message);
     void restartRequestedForTestingChanged();
 
 private:

@@ -440,6 +440,7 @@ public:
     Q_INVOKABLE bool answerBeforeUnload(int tabId, bool leave);
     Q_INVOKABLE bool prepareWindowClose();
     bool prepareQuitForCallback(std::function<void()> onApproved, std::function<void()> onCancelled = nullptr);
+    void recoverFromFailedRestart();
     Q_INVOKABLE int reopenLastClosedTab();
     Q_INVOKABLE int reopenClosedTabAt(int closedIndex);
     Q_INVOKABLE QVariantList closedTabsForWorkspace(QString const& workspaceId = QString(), int limit = 4) const;
@@ -565,6 +566,7 @@ public:
         std::function<void(int tabId)> requestClosePreflight;
         std::function<void(int tabId)> requestCloseWithoutPrompting;
         std::function<void(int tabId, bool leave)> answerBeforeUnload;
+        std::function<void(int tabId, bool reloadNow)> restoreDrainedTab;
     };
     void setCloseHooksForTesting(CloseHooksForTesting hooks);
     Q_INVOKABLE void setCloseTimeoutMsForTesting(int timeoutMs);
@@ -1230,6 +1232,7 @@ private:
     quint64 m_quitPreflightGeneration { 0 };
     QSet<int> m_quitTimedOutTabs;
     QSet<int> m_quitDrainingTabs;
+    QVector<int> m_restartDrainedTabIds;
     QTimer m_quitTimer;
     int m_closeTimeoutMs { kDefaultCloseTimeoutMs };
     CloseHooksForTesting m_closeHooksForTesting;

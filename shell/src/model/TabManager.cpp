@@ -2607,9 +2607,20 @@ void TabManager::finishDrainedQuitTab(int tabId)
     if (row >= 0) {
         notifyBeforeTabWake(tabId);
         clearReaderModelSilent(m_tabs[row]);
-        disconnectTabConnections(m_tabs[row]);
-        if (m_tabs[row].webView)
-            m_tabs[row].webView->shutdown();
+        if (m_batchCloseKind == BatchCloseKind::RestartCallback) {
+            if (!m_restartDrainedTabIds.contains(tabId))
+                m_restartDrainedTabIds.append(tabId);
+            if (m_tabs[row].webView) {
+                if (m_tabs[row].webView->deferredLoad())
+                    m_tabs[row].webView->unloadPageView();
+                else
+                    m_tabs[row].webView->setDeferredLoad(true);
+            }
+        } else {
+            disconnectTabConnections(m_tabs[row]);
+            if (m_tabs[row].webView)
+                m_tabs[row].webView->shutdown();
+        }
     }
     m_quitDrainingTabs.remove(tabId);
     if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.isEmpty())
@@ -2808,6 +2819,7 @@ TabManager::BatchStartOutcome TabManager::startQuitOrRestartBatch(
     m_quitPreflightQueue = std::move(liveIds);
     m_quitTimedOutTabs.clear();
     m_quitDrainingTabs.clear();
+    m_restartDrainedTabIds.clear();
     m_quitCurrentTabId = -1;
     advanceQuitPreflight();
     return (m_quitPhase == QuitPhase::Approved)
@@ -2827,6 +2839,79 @@ bool TabManager::prepareQuitForCallback(std::function<void()> onApproved, std::f
         std::move(onApproved),
         std::move(onCancelled));
     return outcome == BatchStartOutcome::NoLiveTabsImmediate;
+}
+
+void TabManager::recoverFromFailedRestart()
+{
+    if (m_quitPhase != QuitPhase::Approved && m_restartDrainedTabIds.isEmpty())
+        return;
+
+    m_quitPhase = QuitPhase::Idle;
+    m_batchCloseKind = BatchCloseKind::None;
+    m_quitTimer.stop();
+    m_quitCurrentTabId = -1;
+    m_quitPreflightQueue.clear();
+    m_quitDrainingTabs.clear();
+    m_quitTimedOutTabs.clear();
+    m_batchTargetTabIds.clear();
+    m_batchCommitAction = {};
+    m_batchCancelAction = {};
+
+    QSet<int> visibleIds;
+    if (m_activeTabId >= 0)
+        visibleIds.insert(m_activeTabId);
+    QString const activeSplitId = activeSplitGroupId();
+    if (!activeSplitId.isEmpty()) {
+        if (auto const* sg = splitGroupById(activeSplitId)) {
+            for (int const paneId : sg->paneTabIds)
+                visibleIds.insert(paneId);
+        }
+    }
+
+    QVector<int> const drained = std::exchange(m_restartDrainedTabIds, {});
+    for (int const tabId : drained) {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            continue;
+        TabEntry& tab = m_tabs[row];
+        if (tab.initialUrl.isEmpty() && !tab.url.isEmpty())
+            tab.initialUrl = tab.url;
+
+        bool const reloadNow = visibleIds.contains(tabId);
+        if (reloadNow) {
+            tab.isLoaded = true;
+            tab.lifecycleState = LifecycleState::Active;
+            if (tab.webView)
+                tab.webView->setDeferredLoad(false);
+            emitRowDataChanged(row, { IsLoadedRole, LifecycleStateRole, InitialUrlRole });
+        } else {
+            tab.isLoaded = false;
+            tab.lifecycleState = LifecycleState::Discarded;
+            tab.isLoading = false;
+            tab.loadProgress = 0.0;
+            tab.isAudible = false;
+            tab.isInPip = false;
+            tab.hoveredUrl.clear();
+            if (tab.webView)
+                tab.webView->setDeferredLoad(true);
+            emitRowDataChanged(row, {
+                IsLoadedRole,
+                LifecycleStateRole,
+                IsLoadingRole,
+                LoadProgressRole,
+                IsAudibleRole,
+                IsInPipRole,
+                HoveredUrlRole,
+                InitialUrlRole,
+            });
+            emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Discarded));
+        }
+        if (m_closeHooksForTesting.restoreDrainedTab)
+            m_closeHooksForTesting.restoreDrainedTab(tabId, reloadNow);
+    }
+
+    emit activeTabStateChanged();
+    emit structureChanged();
 }
 
 bool TabManager::requestBulkClose(QVector<int> candidateTabIds, std::function<void()> commitAction)
@@ -2895,6 +2980,7 @@ bool TabManager::requestBulkClose(QVector<int> candidateTabIds, std::function<vo
     m_quitPreflightQueue = liveIds;
     m_quitTimedOutTabs.clear();
     m_quitDrainingTabs.clear();
+    m_restartDrainedTabIds.clear();
     m_quitCurrentTabId = -1;
     advanceQuitPreflight();
     return true;

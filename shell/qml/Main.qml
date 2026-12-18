@@ -1445,6 +1445,15 @@ Window {
     }
 
     Connections {
+        target: UpdateWatcher
+        function onRestartFailed(message) {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.pendingSecondaryAction = ""
+            actionToast.showToast(String(message || qsTr("Couldn't restart Ravel to finish the update. Your tabs are still open.")), false, "", "", "")
+        }
+    }
+
+    Connections {
         target: ContextActionsManager
         function onActionSucceeded(actionId, label, toastMessage) {
             actionToast.pendingPrimaryAction = ""
