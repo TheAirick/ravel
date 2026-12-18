@@ -4636,8 +4636,8 @@ mod tests {
         assert!(cfg.tabs.start_page_shortcut_labels);
         assert_eq!(cfg.tabs.start_page_shortcuts, StartPageShortcuts::Both);
         assert_eq!(
-            validate_new_tab_url("localhost:8080/home"),
-            Ok("https://localhost:8080/home".to_owned())
+            validate_new_tab_url("localhost:8080/home").expect("localhost:port valid"),
+            "https://localhost:8080/home"
         );
 
         for (name, bad) in [
