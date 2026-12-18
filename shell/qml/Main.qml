@@ -633,12 +633,63 @@ Window {
         return false
     }
 
-    function canRenameFocusedSidebarGroup() {
-        if (root.isZeroChrome || !chromeHost || !chromeHost.sidebarItem)
+    function isTextInputFocused() {
+        var focused = root.activeFocusItem
+        if (!focused || !focused.visible || !focused.enabled)
             return false
-        return (!root.sidebarCollapsed || root.sidebarPeeking)
-            && !chromeHost.sidebarUrlBarFocused
-            && root.isItemInside(root.activeFocusItem, chromeHost.sidebarItem)
+        return typeof focused.selectAll === "function" && focused.readOnly === false
+    }
+
+    function isFocusInSidebar() {
+        var focused = root.activeFocusItem
+        if (!focused || !chromeHost || !chromeHost.sidebarItem)
+            return false
+        return root.isItemInside(focused, chromeHost.sidebarItem)
+    }
+
+    function hasBlockingOverlayForPageFocus() {
+        if (onboardingWizard.isOpen || commandPalette.isOpen || historyPopover.isOpen)
+            return true
+        if (webCanvas.findBarOpen || webCanvas.webContextMenuOpen
+                || webCanvas.autofillPopupOpen || webCanvas.selectPopupOpen)
+            return true
+        if (chromeHost) {
+            if (chromeHost.zeroChromeBarOpen || chromeHost.sidebarSiteControlsOpen
+                    || chromeHost.sidebarInteractiveOverlay || chromeHost.organizerOpen
+                    || chromeHost.organizerHasOpenOverlay)
+                return true
+        }
+        return false
+    }
+
+    function restorePageFocusIfIdle(includeSidebar) {
+        if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
+            return
+        if (tabManager.activeTabId < 0)
+            return
+        if (root.hasBlockingOverlayForPageFocus())
+            return
+        if (root.isTextInputFocused())
+            return
+        var checkSidebar = (includeSidebar === undefined) ? true : Boolean(includeSidebar)
+        var focused = root.activeFocusItem
+        if (!focused || !focused.visible || !focused.enabled
+                || focused === root.contentItem
+                || (checkSidebar && root.isFocusInSidebar())) {
+            tabManager.focusActiveWebView()
+        }
+    }
+
+    function canRenameFocusedSidebarGroup() {
+        if (root.isZeroChrome || root.isAnyFullscreen || !chromeHost || !chromeHost.sidebarItem)
+            return false
+        if (root.sidebarCollapsed && !root.sidebarPeeking)
+            return false
+        if (chromeHost.sidebarUrlBarFocused || root.isTextInputFocused())
+            return false
+        if (root.hasBlockingOverlayForPageFocus())
+            return false
+        return chromeHost.sidebarHasRenameTarget
     }
 
     function renameFocusedSidebarGroup() {
@@ -698,8 +749,15 @@ Window {
                 && !chromeHost.sidebarUrlBarFocused
                 && root.isItemInside(root.activeFocusItem, webCanvas))
             return true
-        return !root.isZeroChrome && root.sidebarCollapsed && root.sidebarPeeking
-            && !chromeHost.sidebarUrlBarFocused && !chromeHost.sidebarHasOpenOverlay
+        if (!root.isZeroChrome && root.sidebarCollapsed && root.sidebarPeeking
+                && !chromeHost.sidebarUrlBarFocused && !chromeHost.sidebarHasOpenOverlay)
+            return true
+        return !root.isZeroChrome
+            && !chromeHost.sidebarUrlBarFocused
+            && !chromeHost.sidebarInteractiveOverlay
+            && !root.isTextInputFocused()
+            && root.isFocusInSidebar()
+            && tabManager.activeTabId >= 0
     }
 
     function handleEscapeAction() {
@@ -782,6 +840,10 @@ Window {
         if (root.sidebarCollapsed && root.sidebarPeeking) {
             root.dismissSidebarPeek()
             tabManager.focusActiveWebView()
+            return
+        }
+        if (root.isFocusInSidebar() && !root.isTextInputFocused() && tabManager.activeTabId >= 0) {
+            tabManager.focusActiveWebView()
         }
     }
 
@@ -837,29 +899,44 @@ Window {
                 : qsTr("Moved to a Sandboxed Space \u2014 reopens without your saved logins when you click it.")
             actionToast.showToast(msg, true, "", "", "")
         }
-        onActiveTabChanged: {
-            Qt.callLater(function() {
-                if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
-                    return
-                var focused = root.activeFocusItem
-                if (!focused || !focused.visible || !focused.enabled)
-                    tabManager.focusActiveWebView()
-            })
-        }
+        onActiveTabChanged: Qt.callLater(root.restorePageFocusIfIdle)
+        onActiveWorkspaceChanged: Qt.callLater(root.restorePageFocusIfIdle)
+        onTabClosed: Qt.callLater(root.restorePageFocusIfIdle)
     }
 
-    // Ensure keyboard focus never stays stranded after navigation/load finishes (RAV-39).
+    // Ensure keyboard focus never stays stranded after navigation/load finishes or overlay dismissal.
+    // On background/page load finish, preserve intentional Tab focus inside the sidebar (RAV-74 review nit 2).
     Connections {
         target: tabManager.activeWebView
         ignoreUnknownSignals: true
         function onLoadFinished() {
-            Qt.callLater(function() {
-                if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
-                    return
-                var focused = root.activeFocusItem
-                if (!focused || !focused.visible || !focused.enabled)
-                    tabManager.focusActiveWebView()
-            })
+            Qt.callLater(function() { root.restorePageFocusIfIdle(false) })
+        }
+        function onPointerPressed() {
+            if (root.chromeHost && root.chromeHost.clearClickedSidebarRenameTarget)
+                root.chromeHost.clearClickedSidebarRenameTarget()
+        }
+    }
+
+    Connections {
+        target: root.chromeHost
+        ignoreUnknownSignals: true
+        function onSidebarInteractiveOverlayChanged() {
+            if (root.chromeHost && !root.chromeHost.sidebarInteractiveOverlay)
+                Qt.callLater(root.restorePageFocusIfIdle)
+        }
+        function onOrganizerHasOpenOverlayChanged() {
+            if (root.chromeHost && !root.chromeHost.organizerHasOpenOverlay)
+                Qt.callLater(root.restorePageFocusIfIdle)
+        }
+    }
+
+    Connections {
+        target: webCanvas
+        ignoreUnknownSignals: true
+        function onWebContextMenuOpenChanged() {
+            if (!webCanvas.webContextMenuOpen)
+                Qt.callLater(root.restorePageFocusIfIdle)
         }
     }
 

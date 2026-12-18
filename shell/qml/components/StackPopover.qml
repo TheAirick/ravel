@@ -212,8 +212,6 @@ Popup {
         lastClosedStackId = stackId
         renaming = false
         dragOutActive = false
-        if (lastAnchorItem && lastAnchorItem.visible)
-            lastAnchorItem.forceActiveFocus()
     }
 
     Connections {

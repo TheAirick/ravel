@@ -10213,6 +10213,536 @@ void test_before_unload_close_and_quit()
     }
 }
 
+void test_rav74_ctrl_tab_visible_and_awake()
+{
+    Ravel::RavelConfig cfg(false);
+    Ravel::TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+    Ravel::SidebarListModel sidebarModel;
+    sidebarModel.setTabManager(&mgr);
+    sidebarModel.setConfig(&cfg);
+
+    int const t1 = mgr.createTab(QStringLiteral("https://t1.example/"), true);
+    int const t2 = mgr.createTab(QStringLiteral("https://t2.example/"), false);
+    QString const g1 = mgr.createGroup(QStringLiteral("Fold"), false);
+    int const f1 = mgr.createTabInGroup(g1, QStringLiteral("https://f1.example/"), false);
+    int const f2 = mgr.createTabInGroup(g1, QStringLiteral("https://f2.example/"), false);
+    mgr.setGroupExpanded(g1, false);
+
+    auto collectCycle = [&](bool forward, int steps) -> QSet<int> {
+        QSet<int> seen;
+        for (int i = 0; i < steps; ++i) {
+            if (forward)
+                mgr.cycleNextTab();
+            else
+                mgr.cyclePreviousTab();
+            seen.insert(mgr.activeTabId());
+        }
+        return seen;
+    };
+
+    // 1. Collapsed folder (active mode): hidden tabs skipped; audible/kept-visible tab included.
+    mgr.activateTab(t1);
+    bool const hiddenInModelDefault = sidebarModel.rowIndexForTab(f1) < 0 && sidebarModel.rowIndexForTab(f2) < 0
+        && !mgr.isTabVisibleInSidebar(f1) && !mgr.isTabVisibleInSidebar(f2);
+    QSet<int> const nextDefault = collectCycle(true, mgr.rowCount() + 2);
+    QSet<int> const prevDefault = collectCycle(false, mgr.rowCount() + 2);
+    check(hiddenInModelDefault
+            && nextDefault == QSet<int>({ t1, t2 })
+            && prevDefault == QSet<int>({ t1, t2 })
+            && !nextDefault.contains(f1) && !nextDefault.contains(f2),
+        "RAV-74 #1: Ctrl+Tab skips tabs hidden inside a collapsed folder");
+
+    mgr.setTabAudibleForTesting(f1, true);
+    bool const keptVisibleInModel = sidebarModel.rowIndexForTab(f1) >= 0 && sidebarModel.rowIndexForTab(f2) < 0
+        && mgr.isTabVisibleInSidebar(f1) && !mgr.isTabVisibleInSidebar(f2);
+    mgr.activateTab(t1);
+    QSet<int> const nextKept = collectCycle(true, mgr.rowCount() + 2);
+    QSet<int> const prevKept = collectCycle(false, mgr.rowCount() + 2);
+    check(keptVisibleInModel
+            && nextKept == QSet<int>({ t1, t2, f1 })
+            && prevKept == QSet<int>({ t1, t2, f1 })
+            && !nextKept.contains(f2),
+        "RAV-74 #1: Ctrl+Tab includes a tab kept visible under a collapsed folder and still skips hidden siblings");
+
+    // 2. collapsed_group_shows = active-and-loaded vs none
+    mgr.setTabAudibleForTesting(f1, false);
+    cfg.setCollapsedGroupShows(QStringLiteral("active-and-loaded"));
+    bool const bothLoadedVisible = sidebarModel.rowIndexForTab(f1) >= 0 && sidebarModel.rowIndexForTab(f2) >= 0
+        && mgr.isTabVisibleInSidebar(f1) && mgr.isTabVisibleInSidebar(f2);
+    mgr.unloadTab(f2);
+    bool const unloadedHidden = sidebarModel.rowIndexForTab(f2) < 0 && !mgr.isTabVisibleInSidebar(f2);
+    mgr.activateTab(t1);
+    QSet<int> const nextActiveLoaded = collectCycle(true, mgr.rowCount() + 2);
+    check(bothLoadedVisible && unloadedHidden
+            && nextActiveLoaded == QSet<int>({ t1, t2, f1 })
+            && !nextActiveLoaded.contains(f2),
+        "RAV-74 #1: Ctrl+Tab honors active-and-loaded collapsed folder visibility");
+
+    cfg.setCollapsedGroupShows(QStringLiteral("none"));
+    mgr.setTabAudibleForTesting(f1, true);
+    bool const noneModeHidesAudible = sidebarModel.rowIndexForTab(f1) < 0 && !mgr.isTabVisibleInSidebar(f1);
+    mgr.activateTab(t1);
+    QSet<int> const nextNoneMode = collectCycle(true, mgr.rowCount() + 2);
+    check(noneModeHidesAudible && nextNoneMode == QSet<int>({ t1, t2 }) && !nextNoneMode.contains(f1),
+        "RAV-74 #1: Ctrl+Tab skips collapsed folder tabs when collapsed_group_shows is none");
+
+    cfg.setCollapsedGroupShows(QStringLiteral("active"));
+    mgr.setTabAudibleForTesting(f1, false);
+
+    // 3. Nested collapsed folder (parent collapsed, child expanded)
+    QString const gParent = mgr.createGroup(QStringLiteral("Parent"), false);
+    QString const gChild = mgr.createGroup(QStringLiteral("Child"), false, QColor(), gParent);
+    int const subTab = mgr.createTabInGroup(gChild, QStringLiteral("https://sub.example/"), false);
+    mgr.setGroupExpanded(gParent, false);
+    mgr.activateTab(t1);
+    QSet<int> const nextNested = collectCycle(true, mgr.rowCount() + 2);
+    check(sidebarModel.rowIndexForTab(subTab) < 0 && !mgr.isTabVisibleInSidebar(subTab) && !nextNested.contains(subTab),
+        "RAV-74 #1: Ctrl+Tab skips tabs inside expanded child of collapsed parent folder");
+
+    // 4. Collapsed Pinned section
+    int const pinTab = mgr.createTab(QStringLiteral("https://pin.example/"), false);
+    mgr.setTabPinned(pinTab, true);
+    mgr.setPinnedCollapsed(true);
+    mgr.activateTab(t1);
+    QSet<int> const nextPinnedCollapsed = collectCycle(true, mgr.rowCount() + 2);
+    QSet<int> const prevPinnedCollapsed = collectCycle(false, mgr.rowCount() + 2);
+    check(sidebarModel.rowIndexForTab(pinTab) < 0 && !mgr.isTabVisibleInSidebar(pinTab)
+            && !nextPinnedCollapsed.contains(pinTab)
+            && !prevPinnedCollapsed.contains(pinTab),
+        "RAV-74 #1: Ctrl+Tab skips Pinned tabs when the Pinned section is collapsed");
+
+    // 5. Sleeping (Frozen) and unloaded tabs are skipped and never woken
+    Ravel::TabManager sleepMgr;
+    sleepMgr.setConfigForTesting(&cfg);
+    int const tAwake1 = sleepMgr.createTab(QStringLiteral("https://awake1.example/"), true);
+    int const tFrozen = sleepMgr.createTab(QStringLiteral("https://frozen.example/"), false);
+    int const tUnloaded = sleepMgr.createTab(QStringLiteral("https://unloaded.example/"), false);
+    int const tAwake2 = sleepMgr.createTab(QStringLiteral("https://awake2.example/"), false);
+    sleepMgr.setTabLifecycleState(tFrozen, Ravel::LifecycleState::Frozen);
+    sleepMgr.unloadTab(tUnloaded);
+    sleepMgr.activateTab(tAwake1);
+
+    sleepMgr.cycleNextTab();
+    bool const jumpedOverSleeping = sleepMgr.activeTabId() == tAwake2
+        && !sleepMgr.isTabAwake(tFrozen)
+        && sleepMgr.tabLifecycleState(tFrozen) == QStringLiteral("frozen")
+        && !sleepMgr.tabById(tUnloaded)->isLoaded;
+    sleepMgr.cyclePreviousTab();
+    bool const backOverSleeping = sleepMgr.activeTabId() == tAwake1
+        && !sleepMgr.isTabAwake(tFrozen)
+        && !sleepMgr.tabById(tUnloaded)->isLoaded;
+    check(jumpedOverSleeping && backOverSleeping,
+        "RAV-74 #1: Ctrl+Tab skips frozen and unloaded tabs without waking them");
+
+    sleepMgr.unloadTab(tAwake2);
+    sleepMgr.cycleNextTab();
+    bool const staysOnOnlyAwakeNext = sleepMgr.activeTabId() == tAwake1
+        && !sleepMgr.isTabAwake(tFrozen)
+        && !sleepMgr.tabById(tUnloaded)->isLoaded
+        && !sleepMgr.tabById(tAwake2)->isLoaded;
+    sleepMgr.cyclePreviousTab();
+    bool const staysOnOnlyAwakePrev = sleepMgr.activeTabId() == tAwake1
+        && !sleepMgr.isTabAwake(tFrozen)
+        && !sleepMgr.tabById(tUnloaded)->isLoaded
+        && !sleepMgr.tabById(tAwake2)->isLoaded;
+    check(staysOnOnlyAwakeNext && staysOnOnlyAwakePrev,
+        "RAV-74 #1: Ctrl+Tab stays on active tab when all other visible tabs are asleep");
+
+    // 6. RAV-4 + RAV-74 integration: Ctrl+Tab lands on a tab kept visible in a collapsed folder and skips hidden siblings
+    {
+        mgr.activateTab(t1);
+        mgr.setGroupExpanded(g1, false);
+        bool const clearedFirst = sidebarModel.rowIndexForTab(f1) < 0 && !mgr.isTabVisibleInSidebar(f1);
+        mgr.activateTab(f1);
+        mgr.activateTab(t1);
+        bool const keptVisibleAfterSwitch = sidebarModel.rowIndexForTab(f1) >= 0
+            && sidebarModel.rowIndexForTab(f2) < 0
+            && mgr.isTabVisibleInSidebar(f1)
+            && !mgr.isTabVisibleInSidebar(f2);
+        QSet<int> const keptCycleNext = collectCycle(true, mgr.rowCount() + 2);
+        mgr.activateTab(t1);
+        QSet<int> const keptCyclePrev = collectCycle(false, mgr.rowCount() + 2);
+        mgr.activateTab(t1);
+        mgr.setGroupExpanded(g1, false);
+        QSet<int> const afterRecollapse = collectCycle(true, mgr.rowCount() + 2);
+        check(clearedFirst && keptVisibleAfterSwitch
+                && keptCycleNext.contains(f1) && !keptCycleNext.contains(f2)
+                && keptCyclePrev.contains(f1) && !keptCyclePrev.contains(f2)
+                && !afterRecollapse.contains(f1) && !afterRecollapse.contains(f2),
+            "RAV-74 + RAV-4: Ctrl+Tab lands on a kept-visible tab under a collapsed folder and skips hidden/re-collapsed siblings");
+    }
+
+    // 7. Nested outermost collapsed ancestor: child's kept list must not leak when collapsed parent hasn't kept it
+    {
+        int const subKept = subTab;
+        int const subHidden = mgr.createTabInGroup(gChild, QStringLiteral("https://subhidden.example/"), false);
+        mgr.setGroupExpanded(gParent, true);
+        mgr.setGroupExpanded(gChild, true);
+        mgr.activateTab(subKept);
+        mgr.setGroupExpanded(gChild, false);
+        mgr.activateTab(t1);
+        mgr.setGroupExpanded(gParent, false);
+        bool const hiddenWhenParentCollapsed = sidebarModel.rowIndexForTab(subKept) < 0
+            && !mgr.isTabVisibleInSidebar(subKept);
+        QSet<int> const cycleWhileParentOnly = collectCycle(true, mgr.rowCount() + 2);
+
+        mgr.activateTab(subKept);
+        mgr.activateTab(t1);
+        bool const shownWhenParentKeeps = sidebarModel.rowIndexForTab(subKept) >= 0
+            && sidebarModel.rowIndexForTab(subHidden) < 0
+            && mgr.isTabVisibleInSidebar(subKept)
+            && !mgr.isTabVisibleInSidebar(subHidden);
+        QSet<int> const cycleWhenParentKeeps = collectCycle(true, mgr.rowCount() + 2);
+        check(hiddenWhenParentCollapsed
+                && !cycleWhileParentOnly.contains(subKept)
+                && shownWhenParentKeeps
+                && cycleWhenParentKeeps.contains(subKept)
+                && !cycleWhenParentKeeps.contains(subHidden),
+            "RAV-74 + RAV-4: outermost collapsed ancestor kept list drives both sidebar and Ctrl+Tab");
+        mgr.closeGroup(gParent);
+    }
+
+    // 8. RAV-4 nit: Hide all ("none") mode must not record kept tabs
+    {
+        Ravel::RavelConfig noneCfg(false);
+        noneCfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));
+        Ravel::TabManager noneMgr;
+        noneMgr.setConfigForTesting(&noneCfg);
+        Ravel::SidebarListModel noneModel;
+        noneModel.setConfig(&noneCfg);
+        noneModel.setTabManager(&noneMgr);
+
+        QString const gHide = noneMgr.createGroup(QStringLiteral("HideAll"), false);
+        int const h1 = noneMgr.createTabInGroup(gHide, QStringLiteral("https://h1.example/"), false);
+        int const h2 = noneMgr.createTabInGroup(gHide, QStringLiteral("https://h2.example/"), false);
+        int const hOut = noneMgr.createTab(QStringLiteral("https://hout.example/"), false);
+        noneMgr.activateTab(h1);
+        noneMgr.setGroupExpanded(gHide, false);
+        noneMgr.activateTab(hOut);
+        noneMgr.activateTab(h2);
+        noneMgr.activateTab(hOut);
+        bool const emptyInNone = noneMgr.groupById(gHide)->collapsedKeptTabIds.isEmpty();
+
+        noneCfg.setCollapsedGroupShows(QStringLiteral("active"));
+        bool const stillHiddenAfterConfigFlip = noneModel.rowIndexForTab(h1) < 0
+            && noneModel.rowIndexForTab(h2) < 0
+            && !noneMgr.isTabVisibleInSidebar(h1)
+            && !noneMgr.isTabVisibleInSidebar(h2);
+        check(emptyInNone && stillHiddenAfterConfigFlip,
+            "RAV-4 nit: collapsed_group_shows='none' does not record kept tabs");
+    }
+
+    // 9. RAV-4 nit: undoing a Space move restores collapsed kept-visible state (both tab move and folder move)
+    {
+        Ravel::RavelConfig undoCfg(false);
+        undoCfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+        Ravel::TabManager undoMgr;
+        undoMgr.setConfigForTesting(&undoCfg);
+        Ravel::SidebarListModel undoModel;
+        undoModel.setConfig(&undoCfg);
+        undoModel.setTabManager(&undoMgr);
+
+        QString const wsSrc = undoMgr.activeWorkspaceId();
+        QString const wsDst = undoMgr.createWorkspace(QStringLiteral("DestSpace"));
+        QString const gKeep = undoMgr.createGroup(QStringLiteral("KeptFolder"), false);
+        int const k1 = undoMgr.createTabInGroup(gKeep, QStringLiteral("https://k1.example/"), false);
+        int const k2 = undoMgr.createTabInGroup(gKeep, QStringLiteral("https://k2.example/"), false);
+        int const sOut = undoMgr.createTab(QStringLiteral("https://sout.example/"), false);
+        undoMgr.activateTab(k1);
+        undoMgr.setGroupExpanded(gKeep, false);
+        undoMgr.activateTab(sOut);
+
+        QVariantMap const tabMoveRes = undoMgr.moveTabToWorkspace(k1, wsDst);
+        bool const movedOutPruned = tabMoveRes.value(QStringLiteral("ok")).toBool()
+            && !undoMgr.groupById(gKeep)->collapsedKeptTabIds.contains(k1);
+        bool const undoneTabMove = undoMgr.undoLastWorkspaceMove()
+            && undoMgr.tabById(k1) != nullptr
+            && undoMgr.tabById(k1)->workspaceId == wsSrc
+            && undoMgr.tabById(k1)->groupId == gKeep
+            && undoMgr.groupById(gKeep)->collapsedKeptTabIds.contains(k1)
+            && undoModel.rowIndexForTab(k1) >= 0
+            && undoModel.rowIndexForTab(k2) < 0
+            && undoMgr.isTabVisibleInSidebar(k1)
+            && !undoMgr.isTabVisibleInSidebar(k2);
+
+        QVariantMap const grpMoveRes = undoMgr.moveGroupToWorkspace(gKeep, wsDst);
+        bool const undoneGroupMove = grpMoveRes.value(QStringLiteral("ok")).toBool()
+            && undoMgr.undoLastWorkspaceMove()
+            && undoMgr.groupById(gKeep)->workspaceId == wsSrc
+            && !undoMgr.groupById(gKeep)->isExpanded
+            && undoMgr.groupById(gKeep)->collapsedKeptTabIds.contains(k1)
+            && undoModel.rowIndexForTab(k1) >= 0
+            && undoMgr.isTabVisibleInSidebar(k1);
+        check(movedOutPruned && undoneTabMove && undoneGroupMove,
+            "RAV-4 nit: undoLastWorkspaceMove restores collapsed folder kept-visible state");
+    }
+}
+
+void test_rav74_manual_vs_auto_pip_return()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.setMediaAutoPip(true);
+    Ravel::TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    Ravel::MediaController media;
+    media.setConfigForTesting(&cfg);
+    media.setTabManager(&tabs);
+
+    int const tabVideo = tabs.createTab(QStringLiteral("https://video.example/watch"), true);
+    int const tabDocs = tabs.createTab(QStringLiteral("https://docs.example/"), false);
+    media.setMediaStateForTesting(tabVideo, {
+        { QStringLiteral("title"), QStringLiteral("Lecture") },
+        { QStringLiteral("isPlaying"), true },
+        { QStringLiteral("isAudible"), true },
+        { QStringLiteral("hasVideo"), true },
+        { QStringLiteral("durationSec"), 300.0 },
+        { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+    });
+
+    // 1. Auto-PiP still closes when returning to its tab
+    tabs.activateTab(tabDocs);
+    bool const autoOpened = media.pipActive() && media.pipTabId() == tabVideo;
+    tabs.activateTab(tabVideo);
+    bool const autoClosedOnReturn = !media.pipActive();
+    check(autoOpened && autoClosedOnReturn,
+        "RAV-74 #3: Auto-PiP still closes when returning to its tab");
+
+    // 2. Manual PiP opened via enterPip (button / menu) stays open when returning to its tab
+    bool const manualOpened = media.enterPip(tabVideo) && media.pipActive() && media.pipTabId() == tabVideo;
+    tabs.activateTab(tabDocs);
+    bool const stayedOnOtherTab = media.pipActive() && media.pipTabId() == tabVideo;
+    tabs.activateTab(tabVideo);
+    bool const manualStayedOnReturn = media.pipActive() && media.pipTabId() == tabVideo;
+    check(manualOpened && stayedOnOtherTab && manualStayedOnReturn,
+        "RAV-74 #3: manual PiP opened via enterPip stays open when returning to its tab");
+
+    // 3. Manual PiP opened via togglePip (shortcut) stays open when returning to its tab
+    media.exitPip(false);
+    tabs.activateTab(tabVideo);
+    bool const toggleOpened = media.togglePip() && media.pipActive() && media.pipTabId() == tabVideo;
+    tabs.activateTab(tabDocs);
+    tabs.activateTab(tabVideo);
+    bool const toggleStayedOnReturn = media.pipActive() && media.pipTabId() == tabVideo;
+    check(toggleOpened && toggleStayedOnReturn,
+        "RAV-74 #3: manual PiP opened via togglePip shortcut stays open when returning to its tab");
+
+    // 4. Explicit close paths still close manual PiP cleanly
+    tabs.activateTab(tabDocs);
+    media.returnToPipTab();
+    bool const returnBtnClosed = !media.pipActive() && tabs.activeTabId() == tabVideo;
+    media.enterPip(tabVideo);
+    media.dismissPipManually();
+    bool const dismissBtnClosed = !media.pipActive();
+    media.enterPip(tabVideo);
+    media.togglePip();
+    bool const toggleOffClosed = !media.pipActive();
+    check(returnBtnClosed && dismissBtnClosed && toggleOffClosed,
+        "RAV-74 #3: returnToPipTab, dismissPipManually, and togglePip still close manual PiP");
+
+    // 5. Auto-PiP on another tab never replaces an open manual PiP
+    media.enterPip(tabVideo);
+    int const tabVideo2 = tabs.createTab(QStringLiteral("https://video2.example/watch"), true);
+    media.setMediaStateForTesting(tabVideo2, {
+        { QStringLiteral("title"), QStringLiteral("Second Video") },
+        { QStringLiteral("isPlaying"), true },
+        { QStringLiteral("isAudible"), true },
+        { QStringLiteral("hasVideo"), true },
+        { QStringLiteral("durationSec"), 300.0 },
+        { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+    });
+    tabs.activateTab(tabDocs);
+    check(media.pipActive() && media.pipTabId() == tabVideo,
+        "RAV-74 #3: Auto-PiP from another tab does not replace already-open manual PiP");
+    media.exitPip(false);
+}
+
+void test_rav74_auto_pip_just_paused_video()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.setMediaAutoPip(true);
+    Ravel::TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+
+    struct PendingProbe {
+        int tabId { -1 };
+        quint64 seq { 0 };
+        std::function<void(QString const&)> cb;
+    };
+    QVector<PendingProbe> pendingProbes;
+
+    Ravel::MediaController media;
+    media.setConfigForTesting(&cfg);
+    media.setTabManager(&tabs);
+    media.setProbeTransportForTesting([&pendingProbes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+        pendingProbes.append(PendingProbe { tabId, seq, std::move(cb) });
+    });
+
+    auto makeProbeJson = [](quint64 seq, bool playing, bool userPaused = false) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+        obj.insert(QStringLiteral("found"), true);
+        obj.insert(QStringLiteral("isPlaying"), playing);
+        obj.insert(QStringLiteral("userPaused"), userPaused);
+        obj.insert(QStringLiteral("isMuted"), false);
+        obj.insert(QStringLiteral("volume"), 1.0);
+        obj.insert(QStringLiteral("positionSec"), 20.0);
+        obj.insert(QStringLiteral("durationSec"), 240.0);
+        obj.insert(QStringLiteral("isLiveStream"), false);
+        obj.insert(QStringLiteral("hasVideo"), true);
+        obj.insert(QStringLiteral("autoPipEligible"), playing);
+        obj.insert(QStringLiteral("canSeek"), true);
+        obj.insert(QStringLiteral("videoWidth"), 1280);
+        obj.insert(QStringLiteral("videoHeight"), 720);
+        obj.insert(QStringLiteral("title"), QStringLiteral("Live Video"));
+        return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    };
+
+    int const tabVideo = tabs.createTab(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), true);
+    int const tabDocs = tabs.createTab(QStringLiteral("https://docs.example/"), false);
+
+    // Establish cached playing + autoPipEligible state via probe
+    media.simulateAudioPlayStateForTesting(tabVideo, true);
+    if (!pendingProbes.isEmpty()) {
+        auto p = pendingProbes.takeFirst();
+        p.cb(makeProbeJson(p.seq, true));
+    }
+    bool const initiallyEligible = media.autoPipEligibleForTesting(tabVideo);
+
+    // Subcase A: video just paused in page (<500ms ago, cached isPlaying still true) before quick Ctrl+Tab
+    pendingProbes.clear();
+    tabs.activateTab(tabDocs);
+    bool const didNotPopStale = !media.pipActive() && pendingProbes.size() == 1 && pendingProbes.first().tabId == tabVideo;
+    if (!pendingProbes.isEmpty()) {
+        auto p = pendingProbes.takeFirst();
+        p.cb(makeProbeJson(p.seq, false, true));
+    }
+    check(initiallyEligible && didNotPopStale && !media.pipActive() && !media.hasPendingAutoPipForTesting(),
+        "RAV-74 #4: switching away right after pausing video does not pop out from stale cached state");
+
+    // Subcase B: video actually still playing -> live confirmation opens Auto-PiP and return closes it
+    tabs.activateTab(tabVideo);
+    pendingProbes.clear();
+    media.probeTabNow(tabVideo);
+    if (!pendingProbes.isEmpty()) {
+        auto p = pendingProbes.takeFirst();
+        p.cb(makeProbeJson(p.seq, true));
+    }
+    tabs.activateTab(tabDocs);
+    bool const waitedForConfirm = !media.pipActive() && pendingProbes.size() == 1;
+    if (!pendingProbes.isEmpty()) {
+        auto p = pendingProbes.takeFirst();
+        p.cb(makeProbeJson(p.seq, true));
+    }
+    bool const poppedAfterConfirm = media.pipActive() && media.pipTabId() == tabVideo;
+    tabs.activateTab(tabVideo);
+    bool const autoClosedAfterConfirm = !media.pipActive();
+    check(waitedForConfirm && poppedAfterConfirm && autoClosedAfterConfirm,
+        "RAV-74 #4: Auto-PiP opens once live probe confirms playback and closes on return");
+
+    // Subcase C: pre-switch in-flight probe returning isPlaying=true cannot trigger Auto-PiP after user paused & switched
+    pendingProbes.clear();
+    media.probeTabNow(tabVideo);
+    bool const preSwitchProbeStarted = pendingProbes.size() == 1;
+    auto preSwitchProbe = pendingProbes.isEmpty() ? PendingProbe {} : pendingProbes.takeFirst();
+    tabs.activateTab(tabDocs);
+    if (preSwitchProbe.cb)
+        preSwitchProbe.cb(makeProbeJson(preSwitchProbe.seq, true));
+    bool const ignoredPreSwitchProbe = !media.pipActive() && pendingProbes.size() == 1;
+    if (!pendingProbes.isEmpty()) {
+        auto postSwitchProbe = pendingProbes.takeFirst();
+        postSwitchProbe.cb(makeProbeJson(postSwitchProbe.seq, false, true));
+    }
+    check(preSwitchProbeStarted && ignoredPreSwitchProbe && !media.pipActive(),
+        "RAV-74 #4: pre-switch in-flight probe cannot pop out a video paused right before switching tabs");
+
+    // Subcase D: pauseOnTab clears autoPipEligible immediately
+    pendingProbes.clear();
+    tabs.activateTab(tabVideo);
+    media.probeTabNow(tabVideo);
+    if (!pendingProbes.isEmpty()) {
+        auto p = pendingProbes.takeFirst();
+        p.cb(makeProbeJson(p.seq, true));
+    }
+    bool const eligibleBeforePause = media.autoPipEligibleForTesting(tabVideo);
+    media.pause();
+    check(eligibleBeforePause && !media.autoPipEligibleForTesting(tabVideo),
+        "RAV-74 #4: pausing via MediaController clears autoPipEligible immediately");
+}
+
+void test_rav74_cross_site_favicon_clearing()
+{
+    // 0. Pure site-comparison helper cases (same site includes scheme upgrade & www normalization)
+    check(Ravel::RavelWebViewItem::isSameSiteForFavicon(
+              QStringLiteral("https://github.com/a"), QStringLiteral("https://github.com/b"))
+            && Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("https://github.com/a#1"), QStringLiteral("https://github.com/a#2"))
+            && Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("http://example.com/"), QStringLiteral("https://example.com/"))
+            && Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("https://example.com/a"), QStringLiteral("https://www.example.com/b"))
+            && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("https://mail.google.com/"), QStringLiteral("https://docs.google.com/"))
+            && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("https://github.com/a"), QStringLiteral("https://example.com/a"))
+            && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("http://localhost:3000/"), QStringLiteral("http://localhost:5173/"))
+            && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("https://github.com/"), QStringLiteral("file:///tmp/plain.html"))
+            && !Ravel::RavelWebViewItem::isSameSiteForFavicon(
+                QStringLiteral("data:text/html,a"), QStringLiteral("data:text/html,b")),
+        "RAV-74 #5: isSameSiteForFavicon matches same site (incl. scheme/www) and rejects subdomains, cross-host, port, file, and data");
+
+    Ravel::RavelConfig cfg(false);
+    Ravel::TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    // 1. Live attached RavelWebViewItem with its own favicon: same-site keeps icon, cross-site and loadHtml drop it
+    int const t1 = mgr.createTab(QStringLiteral("https://github.com/org/repo"), true);
+    Ravel::RavelWebViewItem view;
+    view.setDeferredLoad(true);
+    view.loadUrl(QStringLiteral("https://github.com/org/repo"));
+    mgr.attachWebView(t1, &view);
+    view.setFaviconSourceForTesting(QStringLiteral("data:image/png;base64,GH"), QStringLiteral("https://github.com/org/repo"));
+
+    view.loadUrl(QStringLiteral("https://github.com/org/other"));
+    bool const keptSameSiteWithView = view.faviconSource() == QStringLiteral("data:image/png;base64,GH")
+        && mgr.tabById(t1)->faviconSource == QStringLiteral("data:image/png;base64,GH");
+
+    view.loadUrl(QStringLiteral("http://localhost:8080/plain"));
+    bool const clearedCrossSiteWithView = view.faviconSource().isEmpty()
+        && mgr.tabById(t1)->faviconSource.isEmpty();
+
+    view.setFaviconSourceForTesting(QStringLiteral("data:image/png;base64,LOCAL"), QStringLiteral("http://localhost:8080/plain"));
+    view.loadHtml(QStringLiteral("<p>hi</p>"));
+    bool const clearedLoadHtml = view.faviconSource().isEmpty() && mgr.tabById(t1)->faviconSource.isEmpty();
+    check(keptSameSiteWithView && clearedCrossSiteWithView && clearedLoadHtml,
+        "RAV-74 #5: attached view keeps favicon on same-site navigation and drops it on cross-site navigation or loadHtml");
+
+    // 2. Session-restored saved favicon preserved on same-site attach, dropped on cross-site navigation
+    int const tRestored = mgr.createTab(QStringLiteral("https://github.com/a"), true);
+    mgr.setTabFaviconForTesting(tRestored, QStringLiteral("data:image/png;base64,SAVED"));
+    Ravel::RavelWebViewItem restoredView;
+    restoredView.setDeferredLoad(true);
+    restoredView.loadUrl(QStringLiteral("https://github.com/a"));
+    mgr.attachWebView(tRestored, &restoredView);
+    bool const keptOnAttach = mgr.tabById(tRestored)->faviconSource == QStringLiteral("data:image/png;base64,SAVED");
+    restoredView.loadUrl(QStringLiteral("http://localhost:8080/"));
+    bool const droppedAfterCrossSite = mgr.tabById(tRestored)->faviconSource.isEmpty();
+    check(keptOnAttach && droppedAfterCrossSite,
+        "RAV-74 #5: session-restored favicon survives same-site attach and drops on cross-site navigation");
+
+    // 3. Headless TabManager::navigateActive (no webView): same-site keeps, cross-site drops
+    int const t2 = mgr.createTab(QStringLiteral("https://github.com/a"), true);
+    mgr.setTabFaviconForTesting(t2, QStringLiteral("data:image/png;base64,GH2"));
+    mgr.navigateActive(QStringLiteral("https://github.com/b"));
+    bool const keptSameSiteHeadless = mgr.tabById(t2)->faviconSource == QStringLiteral("data:image/png;base64,GH2");
+    mgr.navigateActive(QStringLiteral("http://localhost:8080/"));
+    bool const clearedCrossSiteHeadless = mgr.tabById(t2)->faviconSource.isEmpty();
+    check(keptSameSiteHeadless && clearedCrossSiteHeadless,
+        "RAV-74 #5: headless navigateActive keeps favicon on same-site navigation and drops it on cross-site navigation");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -10274,6 +10804,10 @@ int main(int argc, char* argv[])
     test_rav4_collapsed_folder_keep_visible();
     test_session_backup_and_recovery();
     test_before_unload_close_and_quit();
+    test_rav74_ctrl_tab_visible_and_awake();
+    test_rav74_manual_vs_auto_pip_return();
+    test_rav74_auto_pip_just_paused_video();
+    test_rav74_cross_site_favicon_clearing();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

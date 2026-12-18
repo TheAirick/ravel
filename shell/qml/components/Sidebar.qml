@@ -22,6 +22,9 @@ Item {
     property Item organizerColumn: null
     property bool organizerOpen: false
 
+    property string lastRenameKind: ""
+    property string lastRenameId: ""
+
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.resizeDragging
     readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
@@ -29,9 +32,16 @@ Item {
     // RAV-53: a row or tile is held down (rows and tiles open their tab on the press, and the press
     // may still become a drag); ChromeHost keeps the hover sidebar up under it.
     readonly property bool pointerHeld: sidebarList.pressHeld || essentialsGrid.pressHeld
+    readonly property bool hasRenameTarget: {
+        if (lastRenameKind === "group")
+            return lastRenameId.length > 0 && sidebarList.hasGroupRow(lastRenameId)
+        if (lastRenameKind === "stack")
+            return hasStackTarget(lastRenameId)
+        return sidebarList.hasRenameableGroupTarget
+    }
     readonly property QtObject dragModel: dragState
     readonly property bool siteControlsOpen: siteControls.visible
-    readonly property bool hasOpenOverlay: utilityRow.hasOpenOverlay
+    readonly property bool hasInteractiveOverlay: utilityRow.hasOpenOverlay
         || sidebarList.hasOpenOverlay
         || essentialsGrid.hasOpenMenu
         || urlPill.hasOpenMenu
@@ -39,11 +49,12 @@ Item {
         || stackPopover.hasSubmenuOpen
         || siteControls.visible
         || siteControls.hasSubmenuOpen
-        || tabHoverCard.visible
         || archiveDrawer.open
         || sidebarTray.hasOpenOverlay
         || bottomStrip.hasOpenOverlay
         || boundaryConfirm.visible
+    readonly property bool hasOpenOverlay: hasInteractiveOverlay
+        || tabHoverCard.visible
         || dragState.active
 
     // Tab hover card suppression (§4.2): intentionally excludes tabHoverCard.visible itself.
@@ -100,8 +111,41 @@ Item {
         urlPill.focusAndSelect()
     }
 
+    function hasStackTarget(sid) {
+        return Boolean(sid && sid.length > 0
+            && (essentialsGrid.tileForStack(sid) !== null || sidebarList.hasStackRow(sid)))
+    }
+
+    function clearLastRenameTarget() {
+        lastRenameKind = ""
+        lastRenameId = ""
+        sidebarList.clearLastClickedRow()
+    }
+
     function renameFocusedGroup() {
-        sidebarList.renameFocusedGroup()
+        if (lastRenameKind === "stack" && lastRenameId.length > 0 && sidebar.tabManager) {
+            var members = sidebar.tabManager.stackMembers(lastRenameId)
+            if (!members || members.length <= 1)
+                return
+            var anchor = essentialsGrid.tileForStack(lastRenameId)
+            var sname = anchor && anchor.stackName ? anchor.stackName : ""
+            if (!anchor) {
+                anchor = sidebarList.rowItemForStack(lastRenameId)
+                sname = sidebarList.stackNameForId(lastRenameId)
+            }
+            if (anchor)
+                stackPopover.openForStack(lastRenameId, sname && sname.length > 0 ? sname : qsTr("Stack"), anchor, true)
+            return
+        }
+        sidebarList.renameFocusedGroup(lastRenameKind === "group" ? lastRenameId : "")
+    }
+
+    Connections {
+        target: sidebar.tabManager
+        ignoreUnknownSignals: true
+        function onActiveWorkspaceChanged() {
+            sidebar.clearLastRenameTarget()
+        }
     }
 
     function openArchiveDrawer() {
@@ -1365,9 +1409,23 @@ Item {
             draggingStackId: (dragState.active && dragState.sourceKind === "essential" && dragState.isStack) ? dragState.stackId : ""
             dragActive: dragState.active
 
+            onTileInteracted: function(kind, targetId) {
+                sidebarList.clearLastClickedRow()
+                if (kind === "stack" && targetId.length > 0) {
+                    sidebar.lastRenameKind = "stack"
+                    sidebar.lastRenameId = targetId
+                } else {
+                    sidebar.lastRenameKind = ""
+                    sidebar.lastRenameId = ""
+                }
+            }
             onOpenStackPopoverRequested: function(sid, anchorTile) {
                 var sname = anchorTile && anchorTile.stackName ? anchorTile.stackName : qsTr("Stack")
                 stackPopover.toggleOrOpenForStack(sid, sname, anchorTile, false)
+            }
+            onRenameStackPopoverRequested: function(sid, anchorTile) {
+                var sname = anchorTile && anchorTile.stackName ? anchorTile.stackName : qsTr("Stack")
+                stackPopover.openForStack(sid, sname, anchorTile, true)
             }
             onCloseStackPopoverRequested: stackPopover.close()
             onFocusWebViewRequested: sidebar.focusWebViewRequested()
@@ -1449,8 +1507,20 @@ Item {
                 onFocusStartPageRequested: sidebar.startPageFocusRequested()
                 onFocusUrlBarRequested: sidebar.focusUrlBarRequested()
                 onFocusWebViewRequested: sidebar.focusWebViewRequested()
+                onSidebarRowInteracted: function(kind, targetId) {
+                    if ((kind === "group" || kind === "stack") && targetId.length > 0) {
+                        sidebar.lastRenameKind = kind
+                        sidebar.lastRenameId = targetId
+                    } else {
+                        sidebar.lastRenameKind = ""
+                        sidebar.lastRenameId = ""
+                    }
+                }
                 onOpenStackPopoverRequested: function(sid, sname, anchorItem) {
                     stackPopover.toggleOrOpenForStack(sid, sname, anchorItem, false)
+                }
+                onRenameStackPopoverRequested: function(sid, sname, anchorItem) {
+                    stackPopover.openForStack(sid, sname, anchorItem, true)
                 }
                 onCloseStackPopoverRequested: stackPopover.close()
                 onOpenArchiveDrawerRequested: sidebar.openArchiveDrawer()

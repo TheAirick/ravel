@@ -34,12 +34,8 @@ Item {
             findInput.text = query
         if (query.length > 0 && tabManager)
             tabManager.findInActivePage(query, false)
-        Qt.callLater(function() {
-            if (findBar.open) {
-                findInput.forceActiveFocus()
-                findInput.selectAll()
-            }
-        })
+        findInput.forceActiveFocus(Qt.ShortcutFocusReason)
+        findInput.selectAll()
     }
 
     function closeFindForTab(targetTabId, restoreFocus) {

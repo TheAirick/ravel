@@ -458,6 +458,10 @@ public:
     Q_INVOKABLE bool promoteDraftTab(int tabId);
     Q_INVOKABLE bool isTabAwake(int tabId) const;
     Q_INVOKABLE bool isTabInCollapsedFolder(int tabId) const;
+    Q_INVOKABLE bool isTabVisibleInCollapsedFolder(int tabId) const;
+    Q_INVOKABLE bool isTabVisibleInSidebar(int tabId) const;
+    bool isTabVisibleInCollapsedFolder(TabEntry const& tab, QString const& collapsedModeOverride = {}) const;
+    bool isTabVisibleInSidebar(TabEntry const& tab, QString const& collapsedModeOverride = {}) const;
     Q_INVOKABLE int pickNextTabId(
         QString const& workspaceId,
         QSet<int> const& exclude = {},
@@ -974,6 +978,7 @@ private:
     void removeEssentialSlotKey(QString const& slotKey);
     bool isTabAwake(TabEntry const& tab) const;
     bool isTabInCollapsedFolder(TabEntry const& tab) const;
+    TabGroupEntry const* outermostCollapsedAncestor(TabEntry const& tab) const;
     bool isTabInGroupSubtree(TabEntry const& tab, QString const& groupId) const;
     QVector<int> activeTabIdsInGroupSubtree(QString const& groupId) const;
     bool recordActiveTabInCollapsedAncestors(int tabId);
@@ -1087,6 +1092,7 @@ private:
         QVector<WorkspaceMoveUndoStack> stacks;
         QVector<WorkspaceMoveUndoStackSibling> stackSiblings;
         QVector<WorkspaceMoveUndoSplit> splits;
+        QHash<QString, QVector<int>> groupPrevCollapsedKept;
         QHash<QString, QString> archivedPrevWorkspace;
     };
     QVector<int> visibleTabOrderForActiveWorkspace() const;

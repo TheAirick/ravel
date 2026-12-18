@@ -1,6 +1,7 @@
 #include "motion/MotionHarness.h"
 
 #include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
 #include "importer/ImportTypes.h"
 #include "model/TabManager.h"
 #include "motion/FixedStepAnimationDriver.h"
@@ -3493,8 +3494,8 @@ void checkFolderHeaderFocusRing(Ctx& ctx)
         settleFrames(ctx, 4);
         tabShows = ring->isVisible();
         focused = header->hasActiveFocus();
-        // A click on the header (it takes focus, and opens the folder; a second click closes it
-        // again) never shows the ring, and hides it when Tab had shown it.
+        // A click on the header (opens the folder; a second click closes it again) never shows the
+        // ring, and returns keyboard focus to the active page when Tab had focused it.
         QPointF const at = header->mapToScene(QPointF(header->width() * 0.5, header->height() * 0.5));
         bool hiddenAfterClick = true;
         for (int i = 0; i < 2; ++i) {
@@ -3502,11 +3503,13 @@ void checkFolderHeaderFocusRing(Ctx& ctx)
             settleFrames(ctx, 2);
             sendMouse(ctx.window, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
             settleFrames(ctx, 30);
-            hiddenAfterClick = hiddenAfterClick && !ring->isVisible() && header->hasActiveFocus();
+            auto* activeView = ctx.tabs ? ctx.tabs->activeWebView() : nullptr;
+            bool const pageFocused = activeView != nullptr && activeView->hasActiveFocus();
+            hiddenAfterClick = hiddenAfterClick && !ring->isVisible() && !header->hasActiveFocus() && pageFocused;
         }
         parkPointer(ctx.window);
         settleFrames(ctx, 30);
-        // And focus that a click gave never turns into the ring later on (a fresh press, no Tab).
+        // And a fresh click from outside never shows the ring or leaves focus on the header.
         header->setFocus(false);
         ctx.window->contentItem()->forceActiveFocus(Qt::OtherFocusReason);
         settleFrames(ctx, 2);
@@ -3514,7 +3517,11 @@ void checkFolderHeaderFocusRing(Ctx& ctx)
         settleFrames(ctx, 2);
         sendMouse(ctx.window, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
         settleFrames(ctx, 30);
-        hiddenAfterClick = hiddenAfterClick && !ring->isVisible() && header->hasActiveFocus();
+        {
+            auto* activeView = ctx.tabs ? ctx.tabs->activeWebView() : nullptr;
+            bool const pageFocused = activeView != nullptr && activeView->hasActiveFocus();
+            hiddenAfterClick = hiddenAfterClick && !ring->isVisible() && !header->hasActiveFocus() && pageFocused;
+        }
         sendMouse(ctx.window, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
         settleFrames(ctx, 2);
         sendMouse(ctx.window, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
@@ -3523,9 +3530,9 @@ void checkFolderHeaderFocusRing(Ctx& ctx)
         mouseHides = hiddenAfterClick;
     }
     ctx.report(QStringLiteral("folder-header focus ring shows for Tab focus only"), tabShows && mouseHides,
-        QStringLiteral("Tab focus %1, mouse focus %2; header %3, focused %4, window active %5")
+        QStringLiteral("Tab focus %1, mouse click %2; header %3, focused %4, window active %5")
             .arg(tabShows ? QStringLiteral("shows it") : QStringLiteral("doesn't show it"),
-                mouseHides ? QStringLiteral("hides it") : QStringLiteral("shows it"),
+                mouseHides ? QStringLiteral("hides it and returns focus to page") : QStringLiteral("failed"),
                 header ? QString::fromLatin1(header->metaObject()->className()) : QStringLiteral("missing"))
             .arg(focused).arg(ctx.window->isActive()));
     ctx.tabs->focusActiveWebView();

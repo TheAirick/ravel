@@ -174,6 +174,9 @@ public:
     u64 qtDmaBufImportCount() const;
     u64 qtDmaBufCacheHitCount() const;
     QString faviconSource() const { return m_faviconSource; }
+    static QString faviconSiteKey(QString const& rawUrl);
+    static bool isSameSiteForFavicon(QString const& urlA, QString const& urlB);
+    void setFaviconSourceForTesting(QString const& faviconSource, QString const& forUrl = {});
     QColor themeColor() const { return m_themeColor; }
     bool isAudible() const { return m_isAudible; }
     bool isMuted() const { return m_isMuted; }
@@ -476,6 +479,7 @@ signals:
     void closeRequested();
     void navigationStarted();
     void userInteracted();
+    void pointerPressed();
     // RAV-57 M6: the user left-clicked, or pressed Enter or Space outside a text field, in this view
     // (DownloadGuard's gesture signal).
     void userGesture();
@@ -594,6 +598,7 @@ private:
     };
     static constexpr size_t kMaxConsoleEntries = 100;
     static QString normalizedOriginKey(QString const& rawUrl);
+    void clearFaviconIfCrossSite(QString const& prevUrl, QString const& nextUrl);
 
     struct PendingBackingStoreRelease {
         u64 page_id { 0 };
@@ -665,6 +670,7 @@ private:
     QString m_lastContextSelectedText;
     QString m_lastContextImageMimeType;
     QString m_faviconSource;
+    QString m_faviconUrl;
     QColor m_themeColor;
     QString m_initialUrl;
     QString m_pendingUrl;

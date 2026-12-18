@@ -633,13 +633,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         return row;
     };
 
-    auto passesCollapsedVisibility = [&](TabEntry const& tab, TabGroupEntry const& collapsedGroup) -> bool {
-        if (collapsedMode == QStringLiteral("none"))
-            return false;
-        bool const kept = collapsedGroup.collapsedKeptTabIds.contains(tab.id);
-        if (collapsedMode == QStringLiteral("active"))
-            return tab.isActive || kept || tab.isAudible || tab.isInPip;
-        return tab.isActive || kept || tab.isLoaded || tab.isAudible || tab.isInPip;
+    auto passesCollapsedVisibility = [&](TabEntry const& tab) -> bool {
+        return m_tabManager->isTabVisibleInCollapsedFolder(tab, collapsedMode);
     };
 
     QSet<QString> emittedStacks;
@@ -678,13 +673,13 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 appendTabOrStack(*tab, 0, /*isPeek=*/false, emittedStacks);
         } else {
             for (auto const* tab : tabsByGroup.value(grp->id)) {
-                if (passesCollapsedVisibility(*tab, *grp))
+                if (passesCollapsedVisibility(*tab))
                     appendTabOrStack(*tab, 0, /*isPeek=*/true, emittedStacks);
             }
             if (grp->parentGroupId.isEmpty()) {
                 for (auto const* sub : childGroupsByParent.value(grp->id)) {
                     for (auto const* tab : tabsByGroup.value(sub->id)) {
-                        if (passesCollapsedVisibility(*tab, *grp))
+                        if (passesCollapsedVisibility(*tab))
                             appendTabOrStack(*tab, 0, /*isPeek=*/true, emittedStacks);
                     }
                 }
@@ -699,7 +694,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         bool anyActive = false;
 
         for (auto const* tab : candidates) {
-            if (isPeek && !passesCollapsedVisibility(*tab, grp))
+            if (isPeek && !passesCollapsedVisibility(*tab))
                 continue;
             if (!tab->splitGroupId.isEmpty()) {
                 if (auto const* sg = m_tabManager->splitGroupById(tab->splitGroupId); sg && sg->paneTabIds.size() >= 2) {
@@ -836,7 +831,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                             emitTileGridRow(*sub, depth + 2, /*isPeek=*/true, tabsByGroup.value(sub->id));
                         } else {
                             for (auto const* tab : tabsByGroup.value(sub->id)) {
-                                if (passesCollapsedVisibility(*tab, *sub))
+                                if (passesCollapsedVisibility(*tab))
                                     appendTabOrStack(*tab, depth + 2, /*isPeek=*/true, emittedStacks);
                             }
                         }
@@ -853,13 +848,13 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 emitTileGridRow(grp, depth + 1, /*isPeek=*/true, peekCandidates);
             } else {
                 for (auto const* tab : tabsByGroup.value(grp.id)) {
-                    if (passesCollapsedVisibility(*tab, grp))
+                    if (passesCollapsedVisibility(*tab))
                         appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
                 }
                 if (depth == 0) {
                     for (auto const* sub : childGroupsByParent.value(grp.id)) {
                         for (auto const* tab : tabsByGroup.value(sub->id)) {
-                            if (passesCollapsedVisibility(*tab, grp))
+                            if (passesCollapsedVisibility(*tab))
                                 appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
                         }
                     }
