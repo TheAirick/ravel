@@ -736,7 +736,18 @@ Item {
                         && paneBody.tabSlot.internalPage === ""
                         && (paneBody.tabSlot.isLoaded || paneBody.tabSlot.everLoaded))
                     opacity: (paneBody.readerCoversWebView && !paneBody.isInPip) ? 0.0 : 1.0
-                    onLoaded: paneBody.syncPipHosting()
+                    onLoaded: {
+                        paneBody.syncPipHosting()
+                        if (paneBody.tabSlot && paneBody.tabSlot.isActive
+                                && canvasFrame.tabManager
+                                && canvasFrame.tabManager.startPageState === "handoff"
+                                && item) {
+                            var w = canvasFrame.Window ? canvasFrame.Window.window : null
+                            var af = w ? w.activeFocusItem : null
+                            if (!af || (af.objectName !== "urlInput" && af.objectName !== "paletteSearchInput"))
+                                item.forceActiveFocus()
+                        }
+                    }
                     sourceComponent: Component {
                         RavelWebViewItem {
                             id: tabWebView
@@ -870,6 +881,7 @@ Item {
                     active: paneBody.isDraftSplitPane && Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible)
                     sourceComponent: Component {
                         StartPage {
+                            id: splitDraftStart
                             objectName: "splitDraftStartPage_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                             compact: true
                             tabManager: canvasFrame.tabManager
@@ -891,8 +903,17 @@ Item {
                                     canvasFrame.tabManager.closeTab(tid)
                             }
                             Component.onCompleted: {
-                                if (paneBody.tabSlot && paneBody.tabSlot.isActive)
-                                    Qt.callLater(function() { focusSearch(false) })
+                                if (paneBody.tabSlot && paneBody.tabSlot.isActive) {
+                                    Qt.callLater(function() {
+                                        if (!splitDraftStart)
+                                            return
+                                        var w = splitDraftStart.Window ? splitDraftStart.Window.window : null
+                                        var af = w ? w.activeFocusItem : null
+                                        if (af && (af.objectName === "urlInput" || af.objectName === "paletteSearchInput"))
+                                            return
+                                        splitDraftStart.focusSearch(false)
+                                    })
+                                }
                             }
                         }
                     }

@@ -137,8 +137,7 @@ pub fn validate_new_tab_url(raw: &str) -> Result<String, ConfigError> {
     } else {
         let first_seg = trimmed.split(['/', '?', '#']).next().unwrap_or("");
         if let Some((host_part, port_part)) = first_seg.split_once(':') {
-            let valid_host =
-                host_part.contains('.') || host_part.eq_ignore_ascii_case("localhost");
+            let valid_host = host_part.contains('.') || host_part.eq_ignore_ascii_case("localhost");
             let valid_port = !port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit());
             if !valid_host || !valid_port {
                 return Err(ConfigError::Validation(
@@ -2513,7 +2512,10 @@ mod tests {
         assert!(cfg.tabs.new_tab_url.is_empty());
         assert_eq!(cfg.tabs.start_page_layout, StartPageLayout::Full);
         assert!(!cfg.tabs.start_page_shortcut_labels);
-        assert_eq!(cfg.tabs.start_page_shortcuts, StartPageShortcuts::Essentials);
+        assert_eq!(
+            cfg.tabs.start_page_shortcuts,
+            StartPageShortcuts::Essentials
+        );
         assert!(cfg.lifecycle.enabled);
         assert_eq!(cfg.lifecycle.freeze_after, "2m");
         assert_eq!(cfg.lifecycle.discard_after, "30m");
@@ -4632,7 +4634,10 @@ mod tests {
         let cfg = RavelConfig::from_toml_str(raw).expect("valid start page config");
         assert_eq!(cfg.tabs.new_tab_page, NewTabPage::Website);
         assert_eq!(cfg.tabs.new_tab_url, "https://kagi.com");
-        assert_eq!(cfg.tabs.start_page_layout, StartPageLayout::SearchAndShortcuts);
+        assert_eq!(
+            cfg.tabs.start_page_layout,
+            StartPageLayout::SearchAndShortcuts
+        );
         assert!(cfg.tabs.start_page_shortcut_labels);
         assert_eq!(cfg.tabs.start_page_shortcuts, StartPageShortcuts::Both);
         assert_eq!(
@@ -4644,11 +4649,26 @@ mod tests {
             ("bad new_tab_page", "[tabs]\nnew_tab_page = \"clock\"\n"),
             ("bad layout", "[tabs]\nstart_page_layout = \"grid\"\n"),
             ("bad shortcuts", "[tabs]\nstart_page_shortcuts = \"none\"\n"),
-            ("non-bool shortcut labels", "[tabs]\nstart_page_shortcut_labels = \"yes\"\n"),
-            ("javascript new_tab_url", "[tabs]\nnew_tab_url = \"javascript:alert(1)\"\n"),
-            ("javascript numeric", "[tabs]\nnew_tab_url = \"javascript:123\"\n"),
-            ("file new_tab_url", "[tabs]\nnew_tab_url = \"file:///etc/passwd\"\n"),
-            ("data new_tab_url", "[tabs]\nnew_tab_url = \"data:text/html,x\"\n"),
+            (
+                "non-bool shortcut labels",
+                "[tabs]\nstart_page_shortcut_labels = \"yes\"\n",
+            ),
+            (
+                "javascript new_tab_url",
+                "[tabs]\nnew_tab_url = \"javascript:alert(1)\"\n",
+            ),
+            (
+                "javascript numeric",
+                "[tabs]\nnew_tab_url = \"javascript:123\"\n",
+            ),
+            (
+                "file new_tab_url",
+                "[tabs]\nnew_tab_url = \"file:///etc/passwd\"\n",
+            ),
+            (
+                "data new_tab_url",
+                "[tabs]\nnew_tab_url = \"data:text/html,x\"\n",
+            ),
             ("bare invalid host", "[tabs]\nnew_tab_url = \"notahost\"\n"),
         ] {
             assert!(

@@ -4519,7 +4519,10 @@ void RavelWebViewItem::beginDiscard(
     quint64 const generation = ++m_discardGeneration;
     QPointer<RavelWebViewItem> safeThis(this);
 
-    bool const hasPage = m_pageView && m_pageView->has_traversable() && !m_url.isEmpty();
+    bool const isBlankUrl = m_url.isEmpty()
+        || m_url.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0
+        || m_url.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) == 0;
+    bool const hasPage = m_pageView && m_pageView->has_traversable() && !isBlankUrl;
     if (!hasPage) {
         // Nothing the user would miss: the tab unloads as it is, without asking upstream.
         m_discardPhase = DiscardPhase::Capturing;

@@ -34,8 +34,21 @@ Item {
         return raw.split(/\n\s*\n/)
     }
 
+    function resolveOverlayParent() {
+        var overlay = Overlay.overlay
+        if (!overlay && Window.window && Window.window.contentItem)
+            overlay = Window.window.contentItem
+        if (!overlay) {
+            var cur = infoRoot
+            while (cur && cur.parent)
+                cur = cur.parent
+            overlay = cur
+        }
+        return overlay
+    }
+
     function repositionPopup() {
-        var overlay = infoPopup.parent
+        var overlay = infoPopup.parent || resolveOverlayParent()
         var refW = overlay ? overlay.width : (Window.window ? Window.window.width : 1024)
         var refH = overlay ? overlay.height : (Window.window ? Window.window.height : 768)
         var boundsMinX = 12
@@ -81,6 +94,9 @@ Item {
     function openInfo() {
         if (String(infoRoot.infoText || "").trim().length === 0)
             return
+        var overlay = resolveOverlayParent()
+        if (overlay && infoPopup.parent !== overlay)
+            infoPopup.parent = overlay
         repositionPopup()
         infoPopup.open()
         Qt.callLater(repositionPopup)

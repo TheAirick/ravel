@@ -2925,6 +2925,7 @@ int TabManager::commitDraft(QString const& rawUrl)
         if (auto const* active = tabById(m_activeTabId); active && active->isDraftTab) {
             promoteDraftTab(m_activeTabId);
             navigateActive(resolvedUrl);
+            focusActiveWebView();
             return m_activeTabId;
         }
     }
@@ -2942,6 +2943,7 @@ int TabManager::commitDraft(QString const& rawUrl)
         m_quietResting = false;
         m_startPageHandoffTimer.start();
         emit startPageStateChanged();
+        focusActiveWebView();
     }
     return createdId;
 }
@@ -7007,6 +7009,21 @@ bool TabManager::switchWorkspace(QString const& id)
     }
     if (targetTabId < 0)
         targetTabId = pickNextTabId(id, {}, -1, QStringLiteral("main"), /*allowEssentials=*/false);
+    if (targetTabId < 0 && isAutomationWorkspace(id)) {
+        // Live Peek into Automation Space: show the newest awake agent tab instead of a Start Page,
+        // while still never waking any sleeping tab.
+        qint64 bestStamp = 0;
+        for (auto const& t : m_tabs) {
+            if (t.isEssential || t.isDraftTab || t.workspaceId != id)
+                continue;
+            if (!isTabAwake(t) || isTabInCollapsedFolder(t) || otherWindowTabs.contains(t.id))
+                continue;
+            if (t.lastActivatedMs >= bestStamp) {
+                bestStamp = t.lastActivatedMs;
+                targetTabId = t.id;
+            }
+        }
+    }
 
     if (targetTabId >= 0) {
         activateTab(targetTabId);
