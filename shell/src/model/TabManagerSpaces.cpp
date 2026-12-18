@@ -1973,6 +1973,17 @@ QColor TabManager::workspaceAccentForId(QString const& workspaceId) const
     return cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
 }
 
+int TabManager::workspaceLastActiveTabId(QString const& workspaceId) const
+{
+    auto const* ws = workspaceById(workspaceId);
+    if (!ws || ws->lastActiveTabId < 0)
+        return -1;
+    auto const* tab = tabById(ws->lastActiveTabId);
+    if (!tab || tab->isEssential || tab->isDraftTab || tab->workspaceId != workspaceId)
+        return -1;
+    return tab->id;
+}
+
 int TabManager::nonAutomationWorkspaceCount() const
 {
     int count = 0;

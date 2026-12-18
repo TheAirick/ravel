@@ -141,6 +141,8 @@ Item {
     readonly property bool sidebarHasOpenOverlay: sidebarItem ? Boolean(sidebarItem.hasOpenOverlay) : false
     readonly property bool sidebarInteractiveOverlay: sidebarItem ? Boolean(sidebarItem.hasInteractiveOverlay) : false
     readonly property bool sidebarHasRenameTarget: sidebarItem ? Boolean(sidebarItem.hasRenameTarget) : false
+    readonly property bool sidebarSwipeTintActive: sidebarItem ? Boolean(sidebarItem.swipeTintActive) : false
+    readonly property color sidebarSwipeTintColor: sidebarItem ? sidebarItem.swipeTintColor : Theme.accent
     readonly property bool zeroChromeBarOpen: zeroChromeCommandBar.open
 
     anchors.fill: parent

@@ -226,10 +226,11 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
 
                     Behavior on width {
+                        enabled: Motion.scale > 0.0
                         NumberAnimation {
-                            duration: Motion.quick
+                            duration: Motion.springPager
                             easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.easeOutCurve
+                            easing.bezierCurve: Motion.criticalCurve
                         }
                     }
 
@@ -433,9 +434,9 @@ Item {
                         Behavior on width {
                             enabled: Motion.scale > 0.0
                             NumberAnimation {
-                                duration: Motion.quick
+                                duration: Motion.springPager
                                 easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.easeOutCurve
+                                easing.bezierCurve: Motion.criticalCurve
                             }
                         }
 
@@ -449,11 +450,15 @@ Item {
                         }
 
                         Behavior on color {
-                            enabled: Motion.scale > 0.0 || (spaceBtn.mediaFadeArmed && Motion.fadesAllowed)
+                            enabled: Motion.scale > 0.0 || Motion.fadesAllowed
                             ColorAnimation {
-                                duration: spaceBtn.mediaFadeArmed ? Motion.mediaDotTint : Motion.quick
+                                duration: spaceBtn.mediaFadeArmed
+                                    ? Motion.mediaDotTint
+                                    : (Motion.reducedMotion ? Motion.fade(Motion.reducedFade) : Motion.springPager)
                                 easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.easeOutCurve
+                                easing.bezierCurve: (spaceBtn.mediaFadeArmed || Motion.reducedMotion)
+                                    ? Motion.easeOutCurve
+                                    : Motion.criticalCurve
                             }
                         }
                     }

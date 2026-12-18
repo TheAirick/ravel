@@ -45,13 +45,13 @@ Item {
     property int _folderSpansCacheRev: -1
     property var _folderSpansCache: []
 
-    readonly property bool hasOpenOverlay: tabContextMenu.visible
+    readonly property bool hasOpenOverlay: tabContextMenu.isOpen
         || tabContextMenu.hasOpenSubmenu
-        || splitContextMenu.visible
+        || splitContextMenu.isOpen
         || splitContextMenu.hasOpenSubmenu
-        || groupContextMenu.visible
+        || groupContextMenu.isOpen
         || groupContextMenu.hasOpenSubmenu
-        || todayMenu.visible
+        || todayMenu.isOpen
         || todayMenu.hasOpenSubmenu
         || renamingGroupId.length > 0
     readonly property int estimatedContentHeight: listModel.count * (Theme.rowH + Theme.rowGap)
@@ -95,6 +95,20 @@ Item {
 
     function bumpLayoutRevision() {
         _layoutRevision += 1
+    }
+
+    // RAV-76 / item 4: SpaceStrip queries current scroll offset before a switch so the leaving
+    // snapshot matches what was on screen, and asks the arriving list to build its delegates and
+    // snap the active pill before the slide starts (Cra's beginSpaceSettle).
+    function currentScrollY() {
+        return listView.contentY
+    }
+
+    function prepareForSpaceArrival() {
+        activePill.reset()
+    }
+    function rescanActivePill() {
+        activePill._rescan()
     }
 
     // Rows and tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.

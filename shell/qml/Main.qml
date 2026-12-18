@@ -1035,11 +1035,24 @@ Window {
     }
 
     // Bind Theme.workspaceAccent dynamically so switching Spaces smoothly cross-fades glass tint,
-    // loading line, focus ring, and active tile rings (§4.3).
+    // loading line, focus ring, and active tile rings (§4.3, RAV-76 item 4). During a live finger
+    // swipe, the tint tracks swipe progress 1:1 and settles on Motion.springPager on release.
+    Binding {
+        target: Theme
+        property: "workspaceAccentImmediate"
+        value: Boolean(chromeHostLoader.item && chromeHostLoader.item.sidebarSwipeTintActive)
+    }
     Binding {
         target: Theme
         property: "workspaceAccent"
         value: tabManager.activeWorkspaceAccent
+    }
+    Binding {
+        target: Theme
+        property: "workspaceAccentAnimated"
+        value: (chromeHostLoader.item && chromeHostLoader.item.sidebarSwipeTintActive)
+            ? chromeHostLoader.item.sidebarSwipeTintColor
+            : tabManager.activeWorkspaceAccent
     }
 
     Component.onCompleted: {
