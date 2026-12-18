@@ -8,10 +8,12 @@
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebViewItem.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "model/DownloadGuard.h"
 #include "model/EssentialsModel.h"
 #include "model/OpenFileLimit.h"
 #include "model/SessionStore.h"
@@ -40,6 +42,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QVector>
 
 #include <csignal>
@@ -73,6 +76,14 @@ void check(bool condition, char const* name)
         return;
     }
     std::cout << "PASS: " << name << '\n';
+}
+
+QByteArray read_file_bytes(QString const& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.readAll();
 }
 
 void test_tab_creation_switching_and_closing()
@@ -1553,6 +1564,102 @@ void test_auto_archive()
         "archive_after = 'never' disables auto-archiving completely");
 }
 
+void test_auto_archive_guards()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"12h\"\n"));
+
+    Ravel::TabManager manager;
+    manager.setConfigForTesting(&cfg);
+    Ravel::SidebarListModel listModel;
+    listModel.setConfig(&cfg);
+    listModel.setTabManager(&manager);
+
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    qint64 const hourMs = 3600LL * 1000LL;
+    auto makeExpired = [&](QString const& url) {
+        int const id = manager.createTab(url, false);
+        manager.setTabLastActiveMsForTesting(id, nowMs - 14 * hourMs);
+        return id;
+    };
+
+    int const activeTab = manager.createTab(QStringLiteral("https://active.example/"), true);
+    Q_UNUSED(activeTab);
+
+    int const userEditsTab = makeExpired(QStringLiteral("https://form.example/"));
+    int const fileSelectedTab = makeExpired(QStringLiteral("https://upload.example/"));
+    int const postResultTab = makeExpired(QStringLiteral("https://receipt.example/"));
+    int const permPromptTab = makeExpired(QStringLiteral("https://perm.example/"));
+    int const devToolsTab = makeExpired(QStringLiteral("https://devtools.example/"));
+    int const ownsViewTab = makeExpired(QStringLiteral("https://native-pip.example/"));
+    int const pipTab = makeExpired(QStringLiteral("https://paused-pip.example/"));
+    manager.setTabInPip(pipTab, true); // paused floating video (isAudible == false)
+    int const downloadTab = makeExpired(QStringLiteral("https://downloading.example/"));
+    Ravel::DownloadGuard::instance()->setActiveDownloadForTabForTesting(downloadTab, true);
+    int const agentTab = makeExpired(QStringLiteral("https://agent.example/"));
+    manager.setTabAgentActive(agentTab, true);
+    int const agentBusyTab = makeExpired(QStringLiteral("https://agent-busy.example/"));
+    manager.setTabAgentBusy(agentBusyTab, true);
+
+    // Non-blocking / policy-ignored tabs that MUST still archive:
+    int const loadingTab = makeExpired(QStringLiteral("https://loading-only.example/"));
+    int const notifTab = makeExpired(QStringLiteral("https://notif-only.example/"));
+    int const plainTab = makeExpired(QStringLiteral("https://plain-old.example/"));
+
+    QHash<int, quint32> blockers;
+    blockers.insert(userEditsTab, Ravel::DiscardBlocker::UserEdits);
+    blockers.insert(fileSelectedTab, Ravel::DiscardBlocker::FileSelected);
+    blockers.insert(postResultTab, Ravel::DiscardBlocker::PostResult);
+    blockers.insert(permPromptTab, Ravel::DiscardBlocker::AwaitingPermissionPrompt);
+    blockers.insert(devToolsTab, Ravel::DiscardBlocker::DevToolsConnected);
+    blockers.insert(ownsViewTab, Ravel::DiscardBlocker::OwnsAView);
+    blockers.insert(loadingTab, Ravel::DiscardBlocker::Loading);
+    blockers.insert(notifTab, Ravel::DiscardBlocker::MayShowNotifications);
+    manager.setDiscardBlockersHookForTesting([&](int tabId) -> quint32 {
+        return blockers.value(tabId, Ravel::DiscardBlocker::None);
+    });
+
+    // Also verify computeArchiveWarning hides the countdown for protected tabs
+    int const soonProtected = manager.createTab(QStringLiteral("https://soon-edited.example/"), false);
+    manager.setTabLastActiveMsForTesting(soonProtected, nowMs - (12 * hourMs - 15 * 60 * 1000LL));
+    blockers.insert(soonProtected, Ravel::DiscardBlocker::UserEdits);
+    listModel.setArchiveClockOverrideForTesting(nowMs);
+    int const soonProtectedRow = listModel.rowIndexForTab(soonProtected);
+    check(soonProtectedRow >= 0 && listModel.rowAt(soonProtectedRow)->archiveMinutesRemaining == -1
+            && listModel.rowAt(soonProtectedRow)->archiveSoonFraction == 0.0,
+        "RAV-73 archive: computeArchiveWarning suppresses countdown for protected tabs");
+
+    int const archived = manager.runAutoArchivePass(nowMs);
+    check(archived == 3, "RAV-73 archive: archives only Loading/MayShowNotifications/plain expired Today tabs");
+    check(manager.tabById(loadingTab) == nullptr
+            && manager.tabById(notifTab) == nullptr
+            && manager.tabById(plainTab) == nullptr,
+        "RAV-73 archive: unguarded expired tabs are archived cleanly");
+    check(manager.tabById(userEditsTab) != nullptr, "RAV-73 archive: UserEdits keeps tab out of auto-archive");
+    check(manager.tabById(fileSelectedTab) != nullptr, "RAV-73 archive: FileSelected keeps tab out of auto-archive");
+    check(manager.tabById(postResultTab) != nullptr, "RAV-73 archive: PostResult keeps tab out of auto-archive");
+    check(manager.tabById(permPromptTab) != nullptr, "RAV-73 archive: AwaitingPermissionPrompt keeps tab out of auto-archive");
+    check(manager.tabById(devToolsTab) != nullptr, "RAV-73 archive: DevToolsConnected keeps tab out of auto-archive");
+    check(manager.tabById(ownsViewTab) != nullptr, "RAV-73 archive: OwnsAView keeps tab out of auto-archive");
+    check(manager.tabById(pipTab) != nullptr, "RAV-73 archive: paused floating video (isInPip) keeps tab out of auto-archive");
+    check(manager.tabById(downloadTab) != nullptr, "RAV-73 archive: active download keeps tab out of auto-archive");
+    check(manager.tabById(agentTab) != nullptr && manager.tabById(agentBusyTab) != nullptr,
+        "RAV-73 archive: active/busy agent tab stays out of auto-archive");
+
+    // Once blockers clear (download finishes, PiP exits, form submitted), tab archives on next pass
+    blockers.remove(userEditsTab);
+    manager.setTabInPip(pipTab, false);
+    Ravel::DownloadGuard::instance()->setActiveDownloadForTabForTesting(downloadTab, false);
+    check(manager.runAutoArchivePass(nowMs) == 3
+            && manager.tabById(userEditsTab) == nullptr
+            && manager.tabById(pipTab) == nullptr
+            && manager.tabById(downloadTab) == nullptr,
+        "RAV-73 archive: tabs archive cleanly once guards clear");
+
+    Ravel::DownloadGuard::instance()->resetForTesting();
+    manager.setDiscardBlockersHookForTesting({});
+}
+
 void test_chrome_resolver()
 {
     QTemporaryDir tempDir;
@@ -1870,6 +1977,7 @@ void test_session_persistence_and_lazy_restore()
         Ravel::TabManager mgr;
         mgr.setSessionPathForTesting(badPath);
 
+        Ravel::SessionStore::setDateForTesting(QDate(2026, 12, 18));
         writeRaw("{not valid json!!!");
         check(!mgr.loadSession() && mgr.rowCount() == 0,
             "Session fallback: malformed JSON returns false cleanly without crashing");
@@ -1878,15 +1986,20 @@ void test_session_persistence_and_lazy_restore()
         check(!mgr.loadSession() && mgr.rowCount() == 0,
             "Session fallback: empty session.json returns false cleanly");
 
-        writeRaw("{\"version\": 99, \"tabs\": [{\"id\": 1, \"url\": \"https://x.test\"}]}");
+        writeRaw("{\"version\": 0, \"tabs\": [{\"id\": 1, \"url\": \"https://x.test\"}]}");
         check(!mgr.loadSession() && mgr.rowCount() == 0,
-            "Session fallback: unsupported schema version returns false cleanly");
-        QString const bakPath = badPath + QStringLiteral(".bak");
-        QByteArray bakBytes;
-        if (QFile bf(bakPath); bf.open(QIODevice::ReadOnly))
-            bakBytes = bf.readAll();
-        check(QFileInfo::exists(bakPath) && bakBytes.contains("\"version\": 99") && !QFileInfo::exists(badPath),
-            "Session backup: unsupported-version session.json is preserved at session.json.bak before fresh overwrite");
+            "Session fallback: unsupported schema version 0 returns false cleanly");
+        QString const damagedDate = QDate(2026, 12, 18).toString(QStringLiteral("yyyy-MM-dd"));
+        check(!QFileInfo::exists(badPath) && QFileInfo::exists(badPath + QStringLiteral(".damaged-") + damagedDate + QStringLiteral("-3")),
+            "Session quarantine: damaged session.json is moved aside with date suffix without overwriting earlier copies");
+        Ravel::SessionStore::setDateForTesting(QDate());
+
+        QByteArray const futureRaw = R"({"version": 99, "tabs": [{"id": 1, "url": "https://x.test"}]})";
+        writeRaw(futureRaw);
+        check(mgr.loadSession() && mgr.rowCount() == 1
+                && mgr.tabById(mgr.activeTabId())->url == QStringLiteral("https://x.test")
+                && read_file_bytes(badPath) == futureRaw,
+            "Session downgrade: newer version 99 loads readable tabs and keeps session.json untouched on disk");
 
         writeRaw("{\"version\": 1, \"tabs\": []}");
         check(mgr.loadSession() && mgr.rowCount() == 0 && mgr.activeTabId() == -1
@@ -6473,14 +6586,6 @@ void test_config_reads_toml_like_raveld()
 
 // ---- RAV-55: session saves off the GUI thread ----
 
-QByteArray read_file_bytes(QString const& path)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
-    return f.readAll();
-}
-
 QJsonArray session_tabs_on_disk(QString const& path)
 {
     return QJsonDocument::fromJson(read_file_bytes(path)).object().value(QStringLiteral("tabs")).toArray();
@@ -9290,6 +9395,824 @@ void test_rav4_collapsed_folder_keep_visible()
     }
 }
 
+void test_session_backup_and_recovery()
+{
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "RAV-73 session: QTemporaryDir created");
+    if (!tempDir.isValid())
+        return;
+
+    QDate const pinnedToday(2026, 12, 18);
+    Ravel::SessionStore::setDateForTesting(pinnedToday);
+    QString const sessionPath = tempDir.filePath(QStringLiteral("state/session.json"));
+    QString const lastGoodPath = sessionPath + QStringLiteral(".last-good");
+    QString const todayStr = pinnedToday.toString(QStringLiteral("yyyy-MM-dd"));
+    QString const dailyPath = sessionPath + QStringLiteral(".daily-") + todayStr;
+
+    QByteArray goodBytes;
+    QString workWsId;
+    QString docsGroupId;
+    {
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager src;
+        src.setConfigForTesting(&cfg);
+        src.setSessionPathForTesting(sessionPath);
+
+        src.createTab(QStringLiteral("https://alpha.example/"), true);
+        src.createTab(QStringLiteral("https://beta.example/"), false);
+        workWsId = src.createWorkspace(QStringLiteral("Work"));
+        src.switchWorkspace(workWsId);
+        docsGroupId = src.createGroup(QStringLiteral("Docs"), /*isPinned=*/true);
+        src.createTabInGroup(docsGroupId, QStringLiteral("https://docs.example/"), false);
+        int const toArchive = src.createTab(QStringLiteral("https://archived.example/"), false);
+        qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+        src.setTabLastActiveMsForTesting(toArchive, nowMs - 20LL * 3600LL * 1000LL);
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"12h\"\n"));
+        src.runAutoArchivePass(nowMs);
+
+        check(src.saveSessionNow(), "RAV-73 session: initial meaningful session saves cleanly");
+        goodBytes = read_file_bytes(sessionPath);
+
+        QFileInfo const lastGoodInfo(lastGoodPath);
+        QFileInfo const dailyInfo(dailyPath);
+        auto isMode0600 = [](QString const& p) {
+            QFile::Permissions const perms = QFile::permissions(p);
+            return (perms & QFileDevice::ReadOwner) && (perms & QFileDevice::WriteOwner)
+                && !(perms & QFileDevice::ReadGroup) && !(perms & QFileDevice::WriteGroup)
+                && !(perms & QFileDevice::ReadOther) && !(perms & QFileDevice::WriteOther);
+        };
+        check(lastGoodInfo.exists() && read_file_bytes(lastGoodPath) == goodBytes && isMode0600(lastGoodPath),
+            "RAV-73 session: meaningful save writes 0600 .last-good backup");
+        check(dailyInfo.exists() && read_file_bytes(dailyPath) == goodBytes && isMode0600(dailyPath),
+            "RAV-73 session: meaningful save writes 0600 .daily-YYYY-MM-DD backup");
+    }
+
+    // Fresh empty session (single blank welcome tab, default Space) must NEVER overwrite good backups!
+    {
+        QString const emptyPath = tempDir.filePath(QStringLiteral("preserve/session.json"));
+        QDir().mkpath(QFileInfo(emptyPath).absolutePath());
+        QFile lg(emptyPath + QStringLiteral(".last-good"));
+        if (lg.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            lg.write(goodBytes);
+            lg.close();
+        }
+        QFile dy(emptyPath + QStringLiteral(".daily-") + todayStr);
+        if (dy.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            dy.write(goodBytes);
+            dy.close();
+        }
+
+        Ravel::TabManager fresh;
+        fresh.setSessionPathForTesting(emptyPath);
+        fresh.createTab(QString(), true); // single blank welcome tab
+        check(fresh.saveSessionNow(), "RAV-73 session: fresh empty session saves to session.json");
+        check(read_file_bytes(emptyPath + QStringLiteral(".last-good")) == goodBytes
+                && read_file_bytes(emptyPath + QStringLiteral(".daily-") + todayStr) == goodBytes,
+            "RAV-73 session: saving a fresh empty session never overwrites existing good backups");
+    }
+
+    // Corrupt session.json -> quarantines damaged file and auto-restores from .last-good with notice!
+    {
+        QFile f(sessionPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write("{corrupt-truncated");
+        f.close();
+
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager dst;
+        dst.setConfigForTesting(&cfg);
+        dst.setSessionPathForTesting(sessionPath);
+        bool const loaded = dst.loadSession(/*deferAllTabs=*/true);
+        QString const damaged1 = sessionPath + QStringLiteral(".damaged-") + todayStr;
+        check(loaded && QFileInfo::exists(damaged1)
+                && read_file_bytes(damaged1) == QByteArray("{corrupt-truncated")
+                && read_file_bytes(sessionPath) == goodBytes
+                && dst.workspaceById(workWsId) != nullptr
+                && dst.groupById(docsGroupId) != nullptr
+                && dst.archivedCount() == 1
+                && dst.property("sessionNotice").toString() == QStringLiteral("Your tabs were restored from a backup."),
+            "RAV-73 session: corrupt session.json is quarantined and auto-restored from .last-good with user notice");
+
+        // Corrupt a second time on the same day -> preserves damaged1 and writes damaged-2, plus
+        // empty file counts as damaged too!
+        QFile f2(sessionPath);
+        if (f2.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f2.write("");
+        f2.close();
+        Ravel::TabManager dst2;
+        dst2.setConfigForTesting(&cfg);
+        dst2.setSessionPathForTesting(sessionPath);
+        bool const loaded2 = dst2.loadSession(/*deferAllTabs=*/true);
+        QString const damaged2 = sessionPath + QStringLiteral(".damaged-") + todayStr + QStringLiteral("-2");
+        check(loaded2 && QFileInfo::exists(damaged1) && QFileInfo::exists(damaged2)
+                && read_file_bytes(damaged1) == QByteArray("{corrupt-truncated")
+                && read_file_bytes(damaged2).isEmpty()
+                && read_file_bytes(sessionPath) == goodBytes,
+            "RAV-73 session: second damage on same day creates unique -2 quarantine file and still restores");
+    }
+
+    // Corrupt BOTH session.json AND .last-good -> falls back to newest .daily-* backup!
+    {
+        QFile f(sessionPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write("bad-primary");
+        f.close();
+        QFile lg(lastGoodPath);
+        if (lg.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            lg.write("bad-last-good");
+        lg.close();
+
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager dst;
+        dst.setConfigForTesting(&cfg);
+        dst.setSessionPathForTesting(sessionPath);
+        bool const loaded = dst.loadSession(/*deferAllTabs=*/true);
+        check(loaded && read_file_bytes(sessionPath) == goodBytes
+                && dst.workspaceById(workWsId) != nullptr
+                && dst.groupById(docsGroupId) != nullptr
+                && dst.archivedCount() == 1
+                && dst.property("sessionNotice").toString() == QStringLiteral("Your tabs were restored from a backup."),
+            "RAV-73 session: falls back to .daily-* backup when both session.json and .last-good are damaged");
+    }
+
+    // 7-day daily rotation: at most kMaxDailyBackups (5) newest .daily-* files are kept!
+    {
+        QString const rotPath = tempDir.filePath(QStringLiteral("rotation/session.json"));
+        Ravel::TabManager rotMgr;
+        rotMgr.setSessionPathForTesting(rotPath);
+        rotMgr.createTab(QStringLiteral("https://rot.example/"), true);
+
+        QDate const baseDate(2026, 12, 10);
+        for (int day = 0; day < 7; ++day) {
+            Ravel::SessionStore::setDateForTesting(baseDate.addDays(day));
+            rotMgr.createTab(QStringLiteral("https://rot-%1.example/").arg(day), false);
+            rotMgr.saveSessionNow();
+        }
+        Ravel::SessionStore::setDateForTesting(pinnedToday);
+
+        int dailyCount = 0;
+        for (int day = 0; day < 7; ++day) {
+            bool const exists = QFileInfo::exists(Ravel::SessionStore::dailyBackupPath(rotPath, baseDate.addDays(day)));
+            if (exists)
+                ++dailyCount;
+            if (day < 2)
+                check(!exists, "RAV-73 session: old daily backup beyond 5-day cap is pruned");
+            else
+                check(exists, "RAV-73 session: newest 5 daily backups are retained");
+        }
+        check(dailyCount == Ravel::SessionStore::kMaxDailyBackups,
+            "RAV-73 session: daily rotation keeps exactly kMaxDailyBackups (5) files");
+    }
+
+    // Downgrade protection: newer schema version (99) is never destroyed or overwritten!
+    {
+        QString const newerPath = tempDir.filePath(QStringLiteral("downgrade/session.json"));
+        QDir().mkpath(QFileInfo(newerPath).absolutePath());
+
+        // Case A: newer version still has readable tabs array -> loads tabs, write-protects file on disk
+        QByteArray const newerReadable = R"({"version":99,"tabs":[{"id":1,"url":"https://newer.example/"}]})";
+        {
+            QFile f(newerPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(newerReadable);
+        }
+        Ravel::TabManager older;
+        older.setSessionPathForTesting(newerPath);
+        older.setAutoSaveEnabled(true);
+        bool const loadedReadable = older.loadSession(/*deferAllTabs=*/true);
+        older.createTab(QStringLiteral("https://should-not-overwrite.example/"), false);
+        bool const saveBlocked = !older.saveSessionNow();
+        older.saveSessionInBackground();
+        older.waitForSessionWrites(2000);
+        bool const noticeSet = older.property("sessionNotice").toString()
+            .contains(QStringLiteral("won't overwrite them and changes made now won't be kept"));
+        older.clearSessionNotice();
+        check(loadedReadable && older.rowCount() == 2
+                && older.tabById(1) != nullptr
+                && older.tabById(1)->url == QStringLiteral("https://newer.example/")
+                && older.property("sessionWriteProtected").toBool()
+                && noticeSet
+                && older.property("sessionNotice").toString().isEmpty()
+                && saveBlocked
+                && read_file_bytes(newerPath) == newerReadable
+                && !QFileInfo::exists(newerPath + QStringLiteral(".bak"))
+                && !QFileInfo::exists(newerPath + QStringLiteral(".damaged-") + todayStr),
+            "RAV-73 session: downgrade with readable tabs loads them and write-protects newer session.json");
+
+        // Case B: opaque future format without tabs array -> returns false, still write-protects newer file!
+        QByteArray const newerOpaque = R"({"version":99,"format":"future-opaque"})";
+        {
+            QFile f(newerPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(newerOpaque);
+        }
+        Ravel::TabManager olderOpaque;
+        olderOpaque.setSessionPathForTesting(newerPath);
+        bool const loadedOpaque = olderOpaque.loadSession(/*deferAllTabs=*/true);
+        olderOpaque.createTab(QStringLiteral("https://fresh.example/"), true);
+        bool const opaqueSaveBlocked = !olderOpaque.saveSessionNow();
+        check(!loadedOpaque && olderOpaque.property("sessionWriteProtected").toBool()
+                && opaqueSaveBlocked && read_file_bytes(newerPath) == newerOpaque,
+            "RAV-73 session: downgrade with opaque newer format keeps newer session.json untouched on disk");
+    }
+
+    // Nit 7: damaged backups cap at kMaxDamagedBackups (5) newest files without losing newest.
+    {
+        QString const capPath = tempDir.filePath(QStringLiteral("cap-damaged/session.json"));
+        QDir().mkpath(QFileInfo(capPath).absolutePath());
+        for (int n = 1; n <= 7; ++n) {
+            QFile f(capPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                f.write(QByteArray("{bad-") + QByteArray::number(n));
+                f.close();
+            }
+            check(Ravel::SessionStore::quarantineDamagedFile(capPath),
+                "RAV-73 session: quarantine damaged file succeeds within loop");
+        }
+        QStringList const remaining = Ravel::SessionStore::listDamagedFiles(capPath);
+        check(remaining.size() == Ravel::SessionStore::kMaxDamagedBackups
+                && !QFileInfo::exists(capPath + QStringLiteral(".damaged-") + todayStr)
+                && !QFileInfo::exists(capPath + QStringLiteral(".damaged-") + todayStr + QStringLiteral("-2"))
+                && QFileInfo::exists(capPath + QStringLiteral(".damaged-") + todayStr + QStringLiteral("-3"))
+                && QFileInfo::exists(capPath + QStringLiteral(".damaged-") + todayStr + QStringLiteral("-7")),
+            "RAV-73 session: .damaged-* files cap at 5 newest and prune oldest copies");
+    }
+
+    // Nit 9: legacy session.json.bak is offered as a last-resort restore candidate.
+    {
+        QString const bakRestorePath = tempDir.filePath(QStringLiteral("legacy-bak/session.json"));
+        QDir().mkpath(QFileInfo(bakRestorePath).absolutePath());
+        {
+            QFile f(bakRestorePath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                f.write("{corrupt-current");
+                f.close();
+            }
+            QFile bak(bakRestorePath + QStringLiteral(".bak"));
+            if (bak.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                bak.write(goodBytes);
+                bak.close();
+            }
+        }
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager dstBak;
+        dstBak.setConfigForTesting(&cfg);
+        dstBak.setSessionPathForTesting(bakRestorePath);
+        check(dstBak.loadSession(/*deferAllTabs=*/true)
+                && read_file_bytes(bakRestorePath) == goodBytes
+                && dstBak.workspaceById(workWsId) != nullptr
+                && dstBak.property("sessionNotice").toString() == QStringLiteral("Your tabs were restored from a backup."),
+            "RAV-73 session: falls back to legacy session.json.bak when .last-good and .daily-* are absent");
+    }
+
+    Ravel::SessionStore::setDateForTesting(QDate());
+}
+
+void test_before_unload_close_and_quit()
+{
+    auto pumpForMs = [](int ms) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (elapsed.elapsed() < ms)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    };
+    auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!pred() && elapsed.elapsed() < timeoutMs)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        return pred();
+    };
+
+    // 1. Single-tab Stay / Leave / timeout / watchdog-pause / Automation Space / non-live sync close
+    {
+        Ravel::RavelConfig cfg(false);
+        cfg.setAutomationEnabled(true);
+        Ravel::TabManager mgr;
+        mgr.setConfigForTesting(&cfg);
+        mgr.setCloseTimeoutMsForTesting(60);
+
+        QSet<int> liveTabs;
+        QSet<int> needsCheckTabs;
+        QVector<int> closeRequests;
+        QVector<QPair<int, bool>> answers;
+        mgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return liveTabs.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return needsCheckTabs.contains(tid); },
+            .requestClose = [&](int tid) { closeRequests.append(tid); },
+            .requestClosePreflight = {},
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+        });
+
+        QVector<int> promptedTabs;
+        QObject::connect(&mgr, &Ravel::TabManager::beforeUnloadPromptShown, &mgr, [&](int tid) {
+            promptedTabs.append(tid);
+        });
+
+        int const tabA = mgr.createTab(QStringLiteral("https://app.example/form"), true);
+        int const tabB = mgr.createTab(QStringLiteral("https://other.example/"), true);
+        liveTabs.insert(tabA);
+        liveTabs.insert(tabB);
+        needsCheckTabs.insert(tabA);
+        needsCheckTabs.insert(tabB);
+        check(mgr.activeTabId() == tabB, "RAV-73 beforeunload setup: tabB is initially active");
+
+        // Closing inactive tabA defers removal, switches focus when beforeunload prompts,
+        // pauses watchdog while user is reading prompt, and Stay keeps tabA alive.
+        check(mgr.requestCloseTab(tabA), "RAV-73 beforeunload: requestCloseTab returns true");
+        check(closeRequests == QVector<int> { tabA } && mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: live tab is not removed before engine closes it");
+        mgr.notifyBeforeUnloadRequestedForTesting(tabA);
+        check(mgr.activeTabId() == tabA && promptedTabs == QVector<int> { tabA },
+            "RAV-73 beforeunload: prompting tab becomes active and emits beforeUnloadPromptShown");
+        pumpForMs(140);
+        check(mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: watchdog pauses while user is viewing Leave/Stay prompt");
+
+        bool const stayed = mgr.answerBeforeUnload(tabA, false);
+        pumpForMs(120);
+        check(stayed && answers == QVector<QPair<int, bool>> { { tabA, false } }
+                && mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: clicking Stay keeps tab open and cancels close watchdog");
+
+        // Leave waits for engine on_close (pagehide/unload finished), then removes tabA.
+        closeRequests.clear();
+        answers.clear();
+        check(mgr.requestCloseTab(tabA), "RAV-73 beforeunload: second close request starts");
+        mgr.notifyBeforeUnloadRequestedForTesting(tabA);
+        bool const left = mgr.answerBeforeUnload(tabA, true);
+        check(left && answers == QVector<QPair<int, bool>> { { tabA, true } }
+                && mgr.tabById(tabA) != nullptr,
+            "RAV-73 beforeunload: clicking Leave notifies engine before removing tab");
+        mgr.notifyEngineClosedForTesting(tabA);
+        check(mgr.tabById(tabA) == nullptr,
+            "RAV-73 beforeunload: engine close completion removes tab");
+
+        // Hung page timeout: never answers close -> watchdog force-closes it.
+        int const tabHung = mgr.createTab(QStringLiteral("https://hang.example/"), false);
+        liveTabs.insert(tabHung);
+        needsCheckTabs.insert(tabHung);
+        check(mgr.requestCloseTab(tabHung) && mgr.tabById(tabHung) != nullptr,
+            "RAV-73 beforeunload: hung tab waits initially");
+        bool const hungClosed = waitUntil([&]() { return mgr.tabById(tabHung) == nullptr; }, 500);
+        check(hungClosed, "RAV-73 beforeunload: hung page times out and closes automatically");
+
+        // Automation Space / agent-opened tab must switch Space and show prompt when user closes it.
+        QString const personalWs = mgr.activeWorkspaceId();
+        QString const autoWs = mgr.ensureAutomationSpace();
+        int const agentTab = mgr.createAgentTab(autoWs, QStringLiteral("https://agent.example/draft"));
+        liveTabs.insert(agentTab);
+        needsCheckTabs.insert(agentTab);
+        check(mgr.activeWorkspaceId() == personalWs, "RAV-73 beforeunload: stays in personal Space initially");
+        check(mgr.requestCloseTab(agentTab), "RAV-73 beforeunload: requestCloseTab on agent tab accepted");
+        mgr.notifyBeforeUnloadRequestedForTesting(agentTab);
+        check(mgr.activeWorkspaceId() == autoWs && mgr.activeTabId() == agentTab
+                && promptedTabs.last() == agentTab,
+            "RAV-73 beforeunload: closing Automation Space tab switches Space and shows prompt");
+        check(mgr.answerBeforeUnload(agentTab, true), "RAV-73 beforeunload: Leave on agent tab answers engine");
+        mgr.notifyEngineClosedForTesting(agentTab);
+        check(mgr.tabById(agentTab) == nullptr, "RAV-73 beforeunload: agent tab closes on engine confirmation");
+
+        // Clean live tab with needsBeforeUnloadCheck == false must close SYNCHRONOUSLY even if engine never replies (hung clean page)!
+        int const cleanHungTab = mgr.createTab(QStringLiteral("https://clean-hung.example/"), true);
+        liveTabs.insert(cleanHungTab);
+        // Intentionally NOT in needsCheckTabs, and requestClose hook never calls notifyEngineClosedForTesting.
+        closeRequests.clear();
+        check(mgr.requestCloseTab(cleanHungTab)
+                && closeRequests == QVector<int> { cleanHungTab }
+                && mgr.tabById(cleanHungTab) == nullptr,
+            "RAV-73 beforeunload: live tab without beforeunload handler closes synchronously after detached requestClose");
+
+        // Should-fix #4: prompt dismissed without explicit answer (e.g. on_load_start) clears stuck pending state
+        int const stuckTab = mgr.createTab(QStringLiteral("https://dismiss-mid-close.example/"), true);
+        liveTabs.insert(stuckTab);
+        needsCheckTabs.insert(stuckTab);
+        closeRequests.clear();
+        check(mgr.requestCloseTab(stuckTab) && mgr.tabById(stuckTab) != nullptr,
+            "RAV-73 beforeunload: close starts normally before prompt dismissal");
+        mgr.notifyBeforeUnloadRequestedForTesting(stuckTab);
+        mgr.notifyBeforeUnloadDismissedForTesting(stuckTab);
+        closeRequests.clear();
+        check(mgr.requestCloseTab(stuckTab) && closeRequests == QVector<int> { stuckTab },
+            "RAV-73 beforeunload: prompt dismissal without answer allows re-closing tab immediately");
+        mgr.notifyEngineClosedForTesting(stuckTab);
+        check(mgr.tabById(stuckTab) == nullptr,
+            "RAV-73 beforeunload: re-closed tab after dismissal closes cleanly");
+
+        // Non-live / unloaded / internal tabs close synchronously without invoking requestClose.
+        mgr.switchWorkspace(personalWs);
+        int const internalTab = mgr.openSettings(QString());
+        int const unloadedTab = mgr.createTab(QStringLiteral("https://sleeping.example/"), false);
+        closeRequests.clear();
+        check(mgr.requestCloseTab(internalTab) && mgr.tabById(internalTab) == nullptr,
+            "RAV-73 beforeunload: internal tab closes synchronously");
+        check(mgr.requestCloseTab(unloadedTab) && mgr.tabById(unloadedTab) == nullptr,
+            "RAV-73 beforeunload: unloaded/non-live tab closes synchronously");
+        check(closeRequests.isEmpty(),
+            "RAV-73 beforeunload: unloaded and internal tabs never invoke beforeunload close");
+    }
+
+    // 2. Multi-tab prepareWindowClose(): Stay cancels, Leave+Leave drains without clearing m_tabs
+    {
+        QTemporaryDir tempDir;
+        QString const sessionPath = tempDir.filePath(QStringLiteral("quit/session.json"));
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager quitMgr;
+        quitMgr.setConfigForTesting(&cfg);
+        quitMgr.setSessionPathForTesting(sessionPath);
+        quitMgr.setCloseTimeoutMsForTesting(120);
+
+        QSet<int> liveTabs;
+        QSet<int> needsCheckTabs;
+        QVector<int> preflightRequests;
+        QVector<int> withoutPromptRequests;
+        QVector<QPair<int, bool>> answers;
+        quitMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return liveTabs.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return needsCheckTabs.contains(tid); },
+            .requestClose = {},
+            .requestClosePreflight = [&](int tid) { preflightRequests.append(tid); },
+            .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
+            .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+        });
+
+        int approvedCount = 0;
+        int cancelledCount = 0;
+        QObject::connect(&quitMgr, &Ravel::TabManager::windowCloseApproved, &quitMgr, [&]() { ++approvedCount; });
+        QObject::connect(&quitMgr, &Ravel::TabManager::windowCloseCancelled, &quitMgr, [&]() { ++cancelledCount; });
+
+        int const q1 = quitMgr.createTab(QStringLiteral("https://quit1.example/"), true);
+        int const q2 = quitMgr.createTab(QStringLiteral("https://quit2.example/"), true);
+        int const q3 = quitMgr.createTab(QStringLiteral("https://quit3-clean.example/"), false);
+        quitMgr.activateTab(q1);
+        liveTabs.insert(q1);
+        liveTabs.insert(q2);
+        liveTabs.insert(q3);
+        needsCheckTabs.insert(q1);
+        needsCheckTabs.insert(q2);
+        // q3 intentionally omitted from needsCheckTabs (no beforeunload handler), still needs pagehide drain.
+
+        // Cancel flow: q1 Leave -> q2 Stay -> windowCloseCancelled, zero drain calls, all tabs kept.
+        check(!quitMgr.prepareWindowClose(), "RAV-73 quit: prepareWindowClose returns false while live tabs exist");
+        check(preflightRequests == QVector<int> { q1 },
+            "RAV-73 quit: preflight starts with active tab q1");
+        quitMgr.notifyBeforeUnloadRequestedForTesting(q1);
+        check(quitMgr.answerBeforeUnload(q1, true), "RAV-73 quit: Leave on q1 succeeds");
+        quitMgr.notifyPreflightCompletedForTesting(q1, true);
+        check(preflightRequests == QVector<int> { q1, q2 },
+            "RAV-73 quit: preflight advances to q2 after q1 Leave");
+        quitMgr.notifyBeforeUnloadRequestedForTesting(q2);
+        check(quitMgr.activeTabId() == q2,
+            "RAV-73 quit: preflight activates prompting tab q2 so prompt is visible");
+        check(quitMgr.answerBeforeUnload(q2, false), "RAV-73 quit: Stay on q2 succeeds");
+        quitMgr.notifyPreflightCompletedForTesting(q2, false);
+        check(cancelledCount == 1 && approvedCount == 0 && withoutPromptRequests.isEmpty()
+                && quitMgr.tabById(q1) && quitMgr.tabById(q2) && quitMgr.tabById(q3),
+            "RAV-73 quit: Stay cancels window close cleanly without draining or losing tabs");
+
+        // Approve flow: q1 Leave -> q2 Leave (skips clean q3 preflight) -> drains q1, q2, q3
+        // -> keeps all 3 tabs in m_tabs so saveSessionNow() saves them -> windowCloseApproved.
+        preflightRequests.clear();
+        quitMgr.activateTab(q1);
+        check(!quitMgr.prepareWindowClose(), "RAV-73 quit: second prepareWindowClose starts preflight");
+        check(preflightRequests == QVector<int> { q1 }, "RAV-73 quit: second run starts with q1");
+        quitMgr.notifyPreflightCompletedForTesting(q1, true);
+        check(preflightRequests == QVector<int> { q1, q2 }, "RAV-73 quit: advances to q2");
+        quitMgr.notifyPreflightCompletedForTesting(q2, true);
+        check(!preflightRequests.contains(q3),
+            "RAV-73 quit: skips preflight on clean tab q3 with needsBeforeUnloadCheck == false");
+        check(withoutPromptRequests.contains(q1) && withoutPromptRequests.contains(q2)
+                && withoutPromptRequests.contains(q3) && withoutPromptRequests.size() == 3,
+            "RAV-73 quit: drain fires close-without-prompting (pagehide/unload) on all 3 live tabs");
+        check(approvedCount == 0, "RAV-73 quit: does not approve close until live tabs drain");
+
+        quitMgr.notifyEngineClosedForTesting(q1);
+        quitMgr.notifyEngineClosedForTesting(q2);
+        check(approvedCount == 0, "RAV-73 quit: waits for final tab q3 before approving");
+        quitMgr.notifyEngineClosedForTesting(q3);
+        check(approvedCount == 1 && quitMgr.rowCount() == 3
+                && quitMgr.tabById(q1) && quitMgr.tabById(q2) && quitMgr.tabById(q3)
+                && quitMgr.prepareWindowClose(),
+            "RAV-73 quit: approves window close after drain while preserving tabs for aboutToQuit save");
+
+        check(quitMgr.saveSessionNow(), "RAV-73 quit: saveSessionNow succeeds after drain");
+        QFile sf(sessionPath);
+        QByteArray const savedBytes = sf.open(QIODevice::ReadOnly) ? sf.readAll() : QByteArray();
+        QJsonDocument const savedDoc = QJsonDocument::fromJson(savedBytes);
+        check(savedDoc.object().value(QStringLiteral("tabs")).toArray().size() == 3,
+            "RAV-73 quit: session on disk preserves all 3 drained tabs");
+    }
+
+    // 3. Multi-tab quit timeout & auto-archive protection while close prompt pending
+    {
+        Ravel::TabManager hangQuitMgr;
+        hangQuitMgr.setCloseTimeoutMsForTesting(50);
+        QSet<int> liveTabs;
+        QVector<int> withoutPromptRequests;
+        hangQuitMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return liveTabs.contains(tid); },
+            .needsBeforeUnloadCheck = [](int) { return true; },
+            .requestClose = {},
+            .requestClosePreflight = [](int) {},
+            .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
+            .answerBeforeUnload = {},
+        });
+        int approvedCount = 0;
+        QObject::connect(&hangQuitMgr, &Ravel::TabManager::windowCloseApproved, &hangQuitMgr, [&]() { ++approvedCount; });
+        int const h1 = hangQuitMgr.createTab(QStringLiteral("https://hang1.example/"), true);
+        int const h2 = hangQuitMgr.createTab(QStringLiteral("https://hang2.example/"), false);
+        liveTabs.insert(h1);
+        liveTabs.insert(h2);
+        check(!hangQuitMgr.prepareWindowClose(), "RAV-73 quit timeout: starts async preflight");
+        check(waitUntil([&]() { return approvedCount == 1; }, 600),
+            "RAV-73 quit timeout: hung preflight tabs time out and approve window close");
+
+        // Hung drain timeout test
+        Ravel::TabManager drainHangMgr;
+        drainHangMgr.setCloseTimeoutMsForTesting(50);
+        QSet<int> drainLive;
+        drainHangMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return drainLive.contains(tid); },
+            .needsBeforeUnloadCheck = [](int) { return true; },
+            .requestClose = {},
+            .requestClosePreflight = [&](int tid) {
+                QTimer::singleShot(0, &drainHangMgr, [&, tid]() { drainHangMgr.notifyPreflightCompletedForTesting(tid, true); });
+            },
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = {},
+        });
+        int drainApproved = 0;
+        QObject::connect(&drainHangMgr, &Ravel::TabManager::windowCloseApproved, &drainHangMgr, [&]() { ++drainApproved; });
+        int const d1 = drainHangMgr.createTab(QStringLiteral("https://drain-hang.example/"), true);
+        drainLive.insert(d1);
+        check(!drainHangMgr.prepareWindowClose(), "RAV-73 quit drain timeout: starts preflight");
+        check(waitUntil([&]() { return drainApproved == 1; }, 600) && drainHangMgr.tabById(d1) != nullptr,
+            "RAV-73 quit drain timeout: hung drain times out, approves close, and preserves tab");
+
+        // Auto-archive protection while pending single-tab close prompt
+        Ravel::RavelConfig cfg(false);
+        cfg.setArchiveAfter(QStringLiteral("1h"));
+        Ravel::TabManager archMgr;
+        archMgr.setConfigForTesting(&cfg);
+        archMgr.setCloseTimeoutMsForTesting(500);
+        QSet<int> archLive;
+        archMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return archLive.contains(tid); },
+            .needsBeforeUnloadCheck = [](int) { return true; },
+            .requestClose = {},
+            .requestClosePreflight = {},
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = {},
+        });
+        int const archTab = archMgr.createTab(QStringLiteral("https://unsaved-form.example/"), false);
+        int const otherTab = archMgr.createTab(QStringLiteral("https://active.example/"), true);
+        archLive.insert(archTab);
+        archLive.insert(otherTab);
+        qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+        archMgr.setTabLastActiveMsForTesting(archTab, nowMs - 2LL * 3600LL * 1000LL);
+        check(archMgr.requestCloseTab(archTab), "RAV-73 archive guard: pending close accepted");
+        archMgr.notifyBeforeUnloadRequestedForTesting(archTab);
+        archMgr.activateTab(otherTab);
+        int const archived = archMgr.runAutoArchivePass(nowMs);
+        check(archived == 0 && archMgr.tabById(archTab) != nullptr,
+            "RAV-73 archive guard: auto-archive skips tab with pending beforeunload close");
+        archMgr.answerBeforeUnload(archTab, false);
+    }
+
+    // 4. Bulk closes (stack, split, group, Clear Today, Space) & Restart-to-update callback preflight/drain
+    {
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager bulkMgr;
+        bulkMgr.setConfigForTesting(&cfg);
+        bulkMgr.setCloseTimeoutMsForTesting(120);
+
+        QSet<int> liveTabs;
+        QSet<int> needsCheckTabs;
+        QVector<int> closeRequests;
+        QVector<int> preflightRequests;
+        QVector<int> withoutPromptRequests;
+        bulkMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return liveTabs.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return needsCheckTabs.contains(tid); },
+            .requestClose = [&](int tid) { closeRequests.append(tid); },
+            .requestClosePreflight = [&](int tid) { preflightRequests.append(tid); },
+            .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
+            .answerBeforeUnload = {},
+        });
+
+        int bulkCancelledCount = 0;
+        QObject::connect(&bulkMgr, &Ravel::TabManager::bulkCloseCancelled, &bulkMgr, [&]() { ++bulkCancelledCount; });
+
+        // Stack: clean stack closes synchronously (firing detached requestClose on members);
+        // dirty stack asks, Stay cancels all members, Leave drains & removes stack.
+        int const sClean1 = bulkMgr.createTab(QStringLiteral("https://s1.example/"), true);
+        int const sClean2 = bulkMgr.createTab(QStringLiteral("https://s2.example/"), false);
+        bulkMgr.setTabPinned(sClean1, true);
+        bulkMgr.setTabPinned(sClean2, true);
+        liveTabs.insert(sClean1);
+        liveTabs.insert(sClean2);
+        QString const cleanStackId = bulkMgr.stackTabs(sClean1, sClean2);
+        closeRequests.clear();
+        check(!cleanStackId.isEmpty() && bulkMgr.requestCloseStack(cleanStackId)
+                && closeRequests.contains(sClean1) && closeRequests.contains(sClean2)
+                && bulkMgr.stackById(cleanStackId) == nullptr
+                && bulkMgr.tabById(sClean1) == nullptr && bulkMgr.tabById(sClean2) == nullptr,
+            "RAV-73 bulk: clean stack closes synchronously while firing detached requestClose");
+
+        int const sDirty = bulkMgr.createTab(QStringLiteral("https://sd.example/"), true);
+        int const sBuddy = bulkMgr.createTab(QStringLiteral("https://sb.example/"), false);
+        bulkMgr.setTabPinned(sDirty, true);
+        bulkMgr.setTabPinned(sBuddy, true);
+        liveTabs.insert(sDirty);
+        liveTabs.insert(sBuddy);
+        needsCheckTabs.insert(sDirty);
+        QString const dirtyStackId = bulkMgr.stackTabs(sDirty, sBuddy);
+        preflightRequests.clear();
+        withoutPromptRequests.clear();
+        check(!dirtyStackId.isEmpty() && bulkMgr.requestCloseStack(dirtyStackId) && preflightRequests == QVector<int> { sDirty },
+            "RAV-73 bulk: dirty stack starts preflight on dirty member");
+        bulkMgr.notifyPreflightCompletedForTesting(sDirty, false);
+        check(bulkCancelledCount == 1 && bulkMgr.stackById(dirtyStackId) != nullptr
+                && bulkMgr.tabById(sDirty) != nullptr && bulkMgr.tabById(sBuddy) != nullptr,
+            "RAV-73 bulk: Stay on dirty stack cancels close and preserves all stack members");
+
+        preflightRequests.clear();
+        closeRequests.clear();
+        withoutPromptRequests.clear();
+        check(bulkMgr.requestCloseStack(dirtyStackId), "RAV-73 bulk: second stack close accepted");
+        bulkMgr.notifyPreflightCompletedForTesting(sDirty, true);
+        check(withoutPromptRequests == QVector<int> { sDirty } && closeRequests.contains(sBuddy)
+                && bulkMgr.tabById(sDirty) != nullptr,
+            "RAV-73 bulk: Leave on stack drains dirty member and detaches clean buddy");
+        bulkMgr.notifyEngineClosedForTesting(sDirty);
+        check(bulkMgr.stackById(dirtyStackId) == nullptr
+                && bulkMgr.tabById(sDirty) == nullptr && bulkMgr.tabById(sBuddy) == nullptr,
+            "RAV-73 bulk: stack removes cleanly after drain completes");
+
+        // Folder / group close with dirty member: Stay cancels, Leave drains & removes folder.
+        QString const grpId = bulkMgr.createGroup(QStringLiteral("UnsavedFolder"), /*isPinned=*/true);
+        int const gTab = bulkMgr.createTabInGroup(grpId, QStringLiteral("https://folder-dirty.example/"), true);
+        liveTabs.insert(gTab);
+        needsCheckTabs.insert(gTab);
+        preflightRequests.clear();
+        withoutPromptRequests.clear();
+        check(bulkMgr.requestCloseGroup(grpId) && preflightRequests == QVector<int> { gTab },
+            "RAV-73 bulk: requestCloseGroup prompts dirty member");
+        bulkMgr.notifyPreflightCompletedForTesting(gTab, false);
+        check(bulkCancelledCount == 2 && bulkMgr.groupById(grpId) != nullptr && bulkMgr.tabById(gTab) != nullptr,
+            "RAV-73 bulk: Stay cancels folder close cleanly");
+        check(bulkMgr.requestCloseGroup(grpId), "RAV-73 bulk: retry folder close accepted");
+        bulkMgr.notifyPreflightCompletedForTesting(gTab, true);
+        bulkMgr.notifyEngineClosedForTesting(gTab);
+        check(bulkMgr.groupById(grpId) == nullptr && bulkMgr.tabById(gTab) == nullptr,
+            "RAV-73 bulk: Leave drains and removes folder");
+
+        // Clear Today with inactive dirty Today tab & active pinned tab:
+        // Stay preserves Today tab; Leave prompts on dirty Today tab, archives it, and restores active pinned tab.
+        QString const pinnedGrp = bulkMgr.createGroup(QStringLiteral("Pinned"), /*isPinned=*/true);
+        int const activePinned = bulkMgr.createTabInGroup(pinnedGrp, QStringLiteral("https://pinned.example/"), true);
+        int const dirtyToday = bulkMgr.createTab(QStringLiteral("https://today-dirty.example/"), false);
+        bulkMgr.activateTab(activePinned);
+        liveTabs.insert(activePinned);
+        liveTabs.insert(dirtyToday);
+        needsCheckTabs.insert(dirtyToday);
+        preflightRequests.clear();
+        withoutPromptRequests.clear();
+        check(bulkMgr.requestClearTodayTabs() && preflightRequests == QVector<int> { dirtyToday },
+            "RAV-73 bulk: requestClearTodayTabs asks beforeunload on inactive dirty Today tab");
+        bulkMgr.notifyBeforeUnloadRequestedForTesting(dirtyToday);
+        bulkMgr.notifyPreflightCompletedForTesting(dirtyToday, false);
+        check(bulkCancelledCount == 3 && bulkMgr.tabById(dirtyToday) != nullptr,
+            "RAV-73 bulk: Stay cancels Clear Today and keeps dirty Today tab open");
+        bulkMgr.activateTab(activePinned);
+        check(bulkMgr.requestClearTodayTabs(), "RAV-73 bulk: second requestClearTodayTabs accepted");
+        bulkMgr.notifyBeforeUnloadRequestedForTesting(dirtyToday);
+        bulkMgr.notifyPreflightCompletedForTesting(dirtyToday, true);
+        bulkMgr.notifyEngineClosedForTesting(dirtyToday);
+        check(bulkMgr.tabById(dirtyToday) == nullptr && bulkMgr.activeTabId() == activePinned
+                && bulkMgr.archivedCount() >= 1,
+            "RAV-73 bulk: Leave archives dirty Today tab even after focus and restores previous active tab");
+
+        // Split group & Delete Space bulk close with dirty member.
+        int const sp1 = bulkMgr.createTab(QStringLiteral("https://sp1.example/"), true);
+        int const sp2 = bulkMgr.createTab(QStringLiteral("https://sp2.example/"), false);
+        liveTabs.insert(sp1);
+        liveTabs.insert(sp2);
+        needsCheckTabs.insert(sp1);
+        QString const splitId = bulkMgr.splitTabs(sp1, sp2);
+        check(!splitId.isEmpty() && bulkMgr.requestCloseSplitGroup(splitId),
+            "RAV-73 bulk: requestCloseSplitGroup starts preflight");
+        bulkMgr.notifyPreflightCompletedForTesting(sp1, true);
+        bulkMgr.notifyEngineClosedForTesting(sp1);
+        check(bulkMgr.splitGroupById(splitId) == nullptr && bulkMgr.tabById(sp1) == nullptr && bulkMgr.tabById(sp2) == nullptr,
+            "RAV-73 bulk: Leave closes split group cleanly");
+
+        QString const extraWs = bulkMgr.createWorkspace(QStringLiteral("WorkTmp"));
+        bulkMgr.switchWorkspace(extraWs);
+        int const wsDirty = bulkMgr.createTab(QStringLiteral("https://ws-dirty.example/"), true);
+        liveTabs.insert(wsDirty);
+        needsCheckTabs.insert(wsDirty);
+        bulkMgr.switchWorkspace(QStringLiteral("default"));
+        check(bulkMgr.requestDeleteWorkspace(extraWs), "RAV-73 bulk: requestDeleteWorkspace starts preflight");
+        bulkMgr.notifyPreflightCompletedForTesting(wsDirty, false);
+        check(bulkCancelledCount == 4 && bulkMgr.workspaceById(extraWs) != nullptr && bulkMgr.tabById(wsDirty) != nullptr,
+            "RAV-73 bulk: Stay cancels Space delete and keeps Space and tab");
+        check(bulkMgr.requestDeleteWorkspace(extraWs), "RAV-73 bulk: retry requestDeleteWorkspace accepted");
+        bulkMgr.notifyPreflightCompletedForTesting(wsDirty, true);
+        bulkMgr.notifyEngineClosedForTesting(wsDirty);
+        check(bulkMgr.workspaceById(extraWs) == nullptr && bulkMgr.tabById(wsDirty) == nullptr,
+            "RAV-73 bulk: Leave deletes Space after draining its dirty tab");
+
+        // Restart to update callback preflight: prepareQuitForCallback Stay cancels vs Leave approves without windowCloseApproved.
+        Ravel::TabManager restartMgr;
+        restartMgr.setConfigForTesting(&cfg);
+        restartMgr.setCloseTimeoutMsForTesting(120);
+        QSet<int> rLive;
+        QSet<int> rNeeds;
+        restartMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return rLive.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return rNeeds.contains(tid); },
+            .requestClose = {},
+            .requestClosePreflight = [](int) {},
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = {},
+        });
+        int restartApproved = 0;
+        int restartCancelled = 0;
+        int winApproved = 0;
+        QObject::connect(&restartMgr, &Ravel::TabManager::windowCloseApproved, &restartMgr, [&]() { ++winApproved; });
+        int const rDirty = restartMgr.createTab(QStringLiteral("https://restart-dirty.example/"), true);
+        rLive.insert(rDirty);
+        rNeeds.insert(rDirty);
+        bool const immediateStay = restartMgr.prepareQuitForCallback(
+            [&]() { ++restartApproved; },
+            [&]() { ++restartCancelled; });
+        check(!immediateStay, "RAV-73 restart: prepareQuitForCallback defers when live tabs exist");
+        restartMgr.notifyPreflightCompletedForTesting(rDirty, false);
+        check(restartCancelled == 1 && restartApproved == 0 && restartMgr.tabById(rDirty) != nullptr,
+            "RAV-73 restart: Stay invokes cancel callback and preserves tabs");
+        bool const immediateLeave = restartMgr.prepareQuitForCallback(
+            [&]() { ++restartApproved; },
+            [&]() { ++restartCancelled; });
+        check(!immediateLeave, "RAV-73 restart: retry prepareQuitForCallback defers cleanly");
+        restartMgr.notifyPreflightCompletedForTesting(rDirty, true);
+        restartMgr.notifyEngineClosedForTesting(rDirty);
+        check(restartApproved == 1 && winApproved == 0 && restartMgr.tabById(rDirty) != nullptr,
+            "RAV-73 restart: Leave drains and fires restart approval callback without emitting windowCloseApproved");
+
+        // Failed restart recovery after drain: restore active tab live and background tab deferred, reset phase to Idle.
+        Ravel::TabManager restartRecMgr;
+        restartRecMgr.setConfigForTesting(&cfg);
+        restartRecMgr.setCloseTimeoutMsForTesting(120);
+        QSet<int> recLive;
+        QSet<int> recNeeds;
+        QHash<int, bool> recRestored;
+        restartRecMgr.setCloseHooksForTesting({
+            .isLiveWebTab = [&](int tid) { return recLive.contains(tid); },
+            .needsBeforeUnloadCheck = [&](int tid) { return recNeeds.contains(tid); },
+            .requestClose = {},
+            .requestClosePreflight = [](int) {},
+            .requestCloseWithoutPrompting = {},
+            .answerBeforeUnload = {},
+            .restoreDrainedTab = [&](int tid, bool reloadNow) { recRestored.insert(tid, reloadNow); },
+        });
+        int recApproved = 0;
+        int recCancelled = 0;
+        int const recActive = restartRecMgr.createTab(QStringLiteral("https://rec-active.example/"), true);
+        int const recBg = restartRecMgr.createTab(QStringLiteral("https://rec-bg.example/"), false);
+        recLive.insert(recActive);
+        recLive.insert(recBg);
+        recNeeds.insert(recActive);
+        bool const recImmediate = restartRecMgr.prepareQuitForCallback(
+            [&]() { ++recApproved; },
+            [&]() { ++recCancelled; });
+        check(!recImmediate, "RAV-73 restart recovery: prepareQuitForCallback enters async preflight");
+        restartRecMgr.notifyPreflightCompletedForTesting(recActive, true);
+        restartRecMgr.notifyEngineClosedForTesting(recActive);
+        restartRecMgr.notifyEngineClosedForTesting(recBg);
+        check(recApproved == 1 && recCancelled == 0,
+            "RAV-73 restart recovery: drain completes and invokes approval callback");
+
+        restartRecMgr.recoverFromFailedRestart();
+        auto const* recActiveEntry = restartRecMgr.tabById(recActive);
+        auto const* recBgEntry = restartRecMgr.tabById(recBg);
+        check(recRestored.size() == 2
+                && recRestored.value(recActive) == true
+                && recRestored.contains(recBg) && recRestored.value(recBg) == false
+                && recActiveEntry && recActiveEntry->isLoaded && recActiveEntry->lifecycleState == Ravel::LifecycleState::Active
+                && recBgEntry && !recBgEntry->isLoaded && recBgEntry->lifecycleState == Ravel::LifecycleState::Discarded
+                && recBgEntry->initialUrl == QStringLiteral("https://rec-bg.example/"),
+            "RAV-73 restart recovery: active tab reloads immediately and background tab restores deferred cleanly");
+
+        bool const canRestartAgain = !restartRecMgr.prepareQuitForCallback(
+            [&]() { ++recApproved; },
+            [&]() { ++recCancelled; });
+        check(canRestartAgain, "RAV-73 restart recovery: resets quit phase to Idle so later close/restart works again");
+        restartRecMgr.notifyPreflightCompletedForTesting(recActive, false);
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -9313,6 +10236,7 @@ int main(int argc, char* argv[])
     test_essentials_and_stacks();
     test_workspaces_and_isolation();
     test_auto_archive();
+    test_auto_archive_guards();
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
     test_rav56_folder_kind_and_active_tab();
@@ -9348,6 +10272,8 @@ int main(int argc, char* argv[])
     test_rav71_content_blocker_bridge_manifest_and_counts();
     test_rav67_start_page_and_next_tab_rule();
     test_rav4_collapsed_folder_keep_visible();
+    test_session_backup_and_recovery();
+    test_before_unload_close_and_quit();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

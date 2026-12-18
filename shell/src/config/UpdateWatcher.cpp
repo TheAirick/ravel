@@ -7,11 +7,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStringList>
 
 #include <sys/stat.h>
+#include <memory>
 #include <unistd.h>
 
 namespace Ravel {
@@ -592,6 +594,12 @@ void UpdateWatcher::setPreRestartCallback(std::function<void()> callback)
     m_preRestartCallback = std::move(callback);
 }
 
+void UpdateWatcher::setPrepareRestartCallback(
+    std::function<bool(std::function<void()> onApproved, std::function<void()> onCancelled)> callback)
+{
+    m_prepareRestartCallback = std::move(callback);
+}
+
 void UpdateWatcher::dismissUpdate()
 {
     if (m_symlinkMode) {
@@ -627,6 +635,54 @@ bool UpdateWatcher::restartToUpdate()
         }
     } else if (!m_testMode && !probeBinary(exePath).valid) {
         return false;
+    }
+
+    if (m_prepareRestartCallback && !m_restartApprovedInFlight) {
+        QPointer<UpdateWatcher> safeThis(this);
+        auto approvedSync = std::make_shared<bool>(false);
+        auto finishedOk = std::make_shared<bool>(true);
+        bool const immediate = m_prepareRestartCallback(
+            [safeThis, approvedSync, finishedOk]() {
+                *approvedSync = true;
+                if (!safeThis)
+                    return;
+                safeThis->m_restartApprovedInFlight = true;
+                *finishedOk = safeThis->finishRestartToUpdate();
+                safeThis->m_restartApprovedInFlight = false;
+            },
+            [safeThis]() {
+                if (safeThis)
+                    safeThis->m_restartApprovedInFlight = false;
+            });
+        if (!immediate)
+            return true;
+        if (*approvedSync)
+            return *finishedOk;
+    }
+
+    return finishRestartToUpdate();
+}
+
+bool UpdateWatcher::finishRestartToUpdate()
+{
+    auto failRestart = [this]() -> bool {
+        emit restartFailed(QStringLiteral("Couldn't restart Ravel to finish the update. Your tabs are still open."));
+        return false;
+    };
+
+    QString const exePath = restartExecutablePath();
+    if (exePath.isEmpty())
+        return failRestart();
+
+    if (m_symlinkMode) {
+        // Security: re-validate again right before exec after async preflight too.
+        if (!validatedSymlinkTarget(exePath).valid) {
+            if (m_updateAvailable)
+                setUpdateAvailable(false, m_updateSummary);
+            return failRestart();
+        }
+    } else if (!m_testMode && !probeBinary(exePath).valid) {
+        return failRestart();
     }
 
     emit beforeRestartRequested();
@@ -666,7 +722,7 @@ bool UpdateWatcher::restartToUpdate()
     proc.setChildProcessModifier(HostEnvironment::restoreFileLimitInChild);
 
     if (!proc.startDetached())
-        return false;
+        return failRestart();
 
     QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
     return true;
@@ -724,8 +780,10 @@ void UpdateWatcher::resetForTesting()
 {
     stopWatching();
     m_testMode = false;
+    m_restartApprovedInFlight = false;
     m_saveSessionCallback = {};
     m_preRestartCallback = {};
+    m_prepareRestartCallback = {};
     m_lastRestartProgramForTesting.clear();
     if (m_restartRequestedForTesting) {
         m_restartRequestedForTesting = false;

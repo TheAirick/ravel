@@ -118,6 +118,8 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(int findMatchCount READ findMatchCount NOTIFY findInPageChanged)
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
+    Q_PROPERTY(bool beforeUnloadPending READ beforeUnloadPending NOTIFY beforeUnloadChanged)
+    Q_PROPERTY(QString beforeUnloadSource READ beforeUnloadSource NOTIFY beforeUnloadChanged)
     // The page asks for the list of a <select> (or the suggestions of an <input list>) that it doesn't
     // draw itself. QML shows SelectPopup from this and answers with chooseSelectDropdownItem() or
     // dismissSelectDropdown(); until it answers, the page keeps that select open and refuses others.
@@ -277,6 +279,7 @@ public:
     void setInitialUrl(QString const& url);
 
     Q_INVOKABLE void loadUrl(QString const& url);
+    void loadUrlFromAgent(QString const& url);
     Q_INVOKABLE void loadHtml(QString const& html);
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
@@ -332,6 +335,15 @@ public:
     Q_INVOKABLE void selectAll();
     bool pasteConfirmationPending() const { return m_pasteConfirmationPending; }
     Q_INVOKABLE void answerPasteConfirmation(bool allow);
+    bool beforeUnloadPending() const { return m_beforeUnloadPending; }
+    QString beforeUnloadSource() const { return m_beforeUnloadSource; }
+    bool hasLivePage() const;
+    bool needsBeforeUnloadCheck() const;
+    void requestClose();
+    void requestCloseWithoutPrompting();
+    void requestClosePreflight(std::function<void(bool)> onComplete);
+    Q_INVOKABLE void answerBeforeUnload(bool leave);
+    void cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave = false, bool notifyDismissed = true);
     bool selectDropdownOpen() const { return m_selectDropdownRequestId.has_value(); }
     QVariantMap selectDropdown() const { return m_selectDropdown; }
     QString selectDropdownRequestId() const
@@ -392,6 +404,8 @@ public:
     void syncSystemFocus();
 
     void shutdown();
+    void detachForCleanClose(int timeoutMs = 3000);
+    static void shutdownAllDetachedClosingViews();
 
     // Maps a Ladybird device-pixel context menu point (already scaled by DPR * zoom)
     // into clamped QML logical item DIPs, and back to CSS pixels for elementFromPoint().
@@ -471,6 +485,10 @@ signals:
     void autofillFieldDetected(QVariantMap context);
     void inlineAutofillDismissRequested();
     void pasteConfirmationChanged();
+    void beforeUnloadChanged();
+    void beforeUnloadRequested();
+    void beforeUnloadAnswered(bool leave);
+    void beforeUnloadDismissed();
     void selectDropdownChanged();
     void vimInputBlockedChanged();
     void contentBlockingChanged();
@@ -548,6 +566,8 @@ private:
     void resetFindState();
     void setZoomLevelInternal(double zoom, bool notifyUser);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
+    void loadUrlInternal(QString const& url, bool fromAgent);
+    void shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs);
     void replayBufferedVimKeys();
     void cancelPendingVimProbe(bool replayKeys);
 
@@ -779,6 +799,14 @@ private:
     std::optional<QStringList> m_filePickerOverrideForTesting;
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
+    Function<void(bool)> m_pendingBeforeUnloadCallback;
+    bool m_beforeUnloadPending { false };
+    QString m_beforeUnloadSource;
+    bool m_visibilityBoostedForCloseCheck { false };
+    bool m_closeBeforeUnloadInFlight { false };
+    bool m_autoAcceptAgentNavigationBeforeUnload { false };
+    QTimer m_agentNavBeforeUnloadTimer;
+    void restoreVisibilityAfterCloseCheck();
     std::optional<u64> m_selectDropdownRequestId;
     QVariantMap m_selectDropdown;
     int m_selectDropdownSerial { 0 };

@@ -2,12 +2,14 @@
 #include "engine/StringUtils.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
+#include "model/SessionStore.h"
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 
 #include <LibWebCommon/HTML/FileFilter.h>
 
 #include <QCoreApplication>
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -255,6 +257,142 @@ void test_history_store()
         }
         check(manyHosts.hostFaviconCount() == Ravel::HistoryStore::kMaxHostFavicons,
             "HistoryStore: caps per-host favicon table at 512 hosts");
+    }
+
+    // 7. RAV-73: history.json backup, quarantine on corruption, restore, never silently overwrite, clearHistory, and downgrade protection
+    {
+        QDate const pinnedHistoryDate(2026, 12, 18);
+        Ravel::SessionStore::setDateForTesting(pinnedHistoryDate);
+        auto readBytes = [](QString const& p) -> QByteArray {
+            QFile f(p);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        auto isMode0600 = [](QString const& p) -> bool {
+            QFile::Permissions const perms = QFile::permissions(p);
+            return (perms & QFileDevice::ReadOwner) && (perms & QFileDevice::WriteOwner)
+                && !(perms & QFileDevice::ReadGroup) && !(perms & QFileDevice::WriteGroup)
+                && !(perms & QFileDevice::ReadOther) && !(perms & QFileDevice::WriteOther);
+        };
+        QString const todayStr = pinnedHistoryDate.toString(QStringLiteral("yyyy-MM-dd"));
+
+        QString const safePath = tempDir.filePath(QStringLiteral("ravel-safe/history.json"));
+        QString const lastGoodPath = safePath + QStringLiteral(".last-good");
+        QByteArray savedBytes;
+        {
+            Ravel::HistoryStore s(/*standaloneForTesting=*/true);
+            s.setHistoryPathForTesting(safePath);
+            s.setPersistenceEnabled(true);
+            s.recordVisit(
+                QStringLiteral("https://keep.example/work"),
+                QStringLiteral("Keep Work"),
+                QStringLiteral("data:image/svg+xml;utf8,<svg/>"),
+                QStringLiteral("default"),
+                1700002000000LL);
+            check(s.saveNow(), "RAV-73 history: initial save succeeds");
+            savedBytes = readBytes(safePath);
+            check(QFileInfo::exists(lastGoodPath) && readBytes(lastGoodPath) == savedBytes && isMode0600(lastGoodPath),
+                "RAV-73 history: saving non-empty history writes 0600 .last-good backup");
+        }
+
+        // Corrupt history.json -> quarantines to .damaged-YYYY-MM-DD (0600) and restores from .last-good
+        {
+            QFile f(safePath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                f.write("{broken-json");
+                f.close();
+            }
+            Ravel::HistoryStore r(/*standaloneForTesting=*/true);
+            r.setHistoryPathForTesting(safePath);
+            r.setPersistenceEnabled(true);
+            QString const damaged1 = safePath + QStringLiteral(".damaged-") + todayStr;
+            bool const loaded = r.load();
+            check(loaded && r.count() == 1
+                    && r.urlAt(0) == QStringLiteral("https://keep.example/work")
+                    && r.faviconForUrl(QStringLiteral("https://keep.example/work")) == QStringLiteral("data:image/svg+xml;utf8,<svg/>")
+                    && r.property("restoredFromBackup").toBool()
+                    && QFileInfo::exists(damaged1) && isMode0600(damaged1)
+                    && readBytes(damaged1) == QByteArray("{broken-json")
+                    && readBytes(safePath) == savedBytes,
+                "RAV-73 history: corrupt history.json is quarantined and auto-restored from .last-good");
+
+            // Empty history.json on same day gets unique -2 suffix and restores too
+            QFile f2(safePath);
+            if (f2.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                f2.write("");
+                f2.close();
+            }
+            Ravel::HistoryStore r2(/*standaloneForTesting=*/true);
+            r2.setHistoryPathForTesting(safePath);
+            r2.setPersistenceEnabled(true);
+            QString const damaged2 = safePath + QStringLiteral(".damaged-") + todayStr + QStringLiteral("-2");
+            check(r2.load() && r2.count() == 1 && QFileInfo::exists(damaged1) && QFileInfo::exists(damaged2)
+                    && readBytes(damaged2).isEmpty() && readBytes(safePath) == savedBytes,
+                "RAV-73 history: empty history.json creates unique -2 quarantine file and restores");
+        }
+
+        // clearHistory() + saveNow() intentionally clears history.json, .last-good, AND .damaged-* files
+        {
+            Ravel::HistoryStore clearStore(/*standaloneForTesting=*/true);
+            clearStore.setHistoryPathForTesting(safePath);
+            clearStore.setPersistenceEnabled(true);
+            check(clearStore.load() && clearStore.count() == 1, "RAV-73 history: reloads before clearHistory");
+            check(!Ravel::SessionStore::listDamagedFiles(safePath).isEmpty(),
+                "RAV-73 history: quarantined .damaged-* files exist prior to clearHistory");
+            clearStore.clearHistory();
+            check(clearStore.saveNow() && !QFileInfo::exists(lastGoodPath)
+                    && Ravel::SessionStore::listDamagedFiles(safePath).isEmpty(),
+                "RAV-73 history: clearHistory() + saveNow() removes .last-good and .damaged-* files");
+        }
+
+        // Corrupt without any backup -> quarantines, refuses empty overwrite, saves once a new visit arrives
+        {
+            QString const noBakPath = tempDir.filePath(QStringLiteral("ravel-nobak/history.json"));
+            QDir().mkpath(QFileInfo(noBakPath).absolutePath());
+            {
+                QFile f(noBakPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    f.write("not-json-at-all");
+                    f.close();
+                }
+            }
+            Ravel::HistoryStore s(/*standaloneForTesting=*/true);
+            s.setHistoryPathForTesting(noBakPath);
+            s.setPersistenceEnabled(true);
+            QString const damagedPath = noBakPath + QStringLiteral(".damaged-") + todayStr;
+            check(!s.load() && s.count() == 0 && QFileInfo::exists(damagedPath) && !QFileInfo::exists(noBakPath),
+                "RAV-73 history: corrupt file without backup is quarantined and load() returns false");
+            check(!s.saveNow() && !QFileInfo::exists(noBakPath),
+                "RAV-73 history: saveNow() while empty after failed load never writes empty history.json");
+            s.recordVisit(QStringLiteral("https://fresh-visit.example/"), QStringLiteral("Fresh"), {}, QStringLiteral("default"), 1700003000000LL);
+            check(s.saveNow() && QFileInfo::exists(noBakPath) && QFileInfo::exists(damagedPath),
+                "RAV-73 history: after recording a new visit, saveNow() saves while keeping .damaged-* intact");
+        }
+
+        // Newer schema version (99): loads readable entries, keeps history.json untouched, refuses overwrite
+        {
+            QString const newerPath = tempDir.filePath(QStringLiteral("ravel-newer/history.json"));
+            QDir().mkpath(QFileInfo(newerPath).absolutePath());
+            QByteArray const newerBytes = R"({"version":99,"entries":[{"url":"https://newer-hist.example/","title":"Newer","visitedAtMs":1700000000000,"visitCount":2}]})";
+            {
+                QFile f(newerPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    f.write(newerBytes);
+                    f.close();
+                }
+            }
+            Ravel::HistoryStore s(/*standaloneForTesting=*/true);
+            s.setHistoryPathForTesting(newerPath);
+            s.setPersistenceEnabled(true);
+            bool const loaded = s.load();
+            s.recordVisit(QStringLiteral("https://should-not-overwrite.example/"), QStringLiteral("Skip"), {}, {}, 1700004000000LL);
+            check(loaded && s.count() == 2
+                    && s.property("writeProtectedForNewerVersion").toBool()
+                    && !s.saveNow()
+                    && readBytes(newerPath) == newerBytes
+                    && !QFileInfo::exists(newerPath + QStringLiteral(".damaged-") + todayStr),
+                "RAV-73 history: newer schema version 99 loads readable entries and write-protects file on disk");
+        }
+        Ravel::SessionStore::setDateForTesting(QDate());
     }
 }
 

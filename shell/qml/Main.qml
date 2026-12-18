@@ -52,6 +52,7 @@ Window {
     property bool _sawWindowFullScreenDuringHtmlFs: false
     property bool _exitingFullscreenToTiled: false
     property int _tiledRestoreAttempts: 0
+    property bool _windowCloseApproved: false
 
     Timer {
         id: fullscreenTiledRestoreTimer
@@ -661,6 +662,8 @@ Window {
     function hasEscapeAction() {
         if (webCanvas.selectPopupOpen)
             return true
+        if (webCanvas.beforeUnloadBarVisible)
+            return true
         if (onboardingWizard.isOpen)
             return true
         if (VimHintController.active)
@@ -702,6 +705,10 @@ Window {
     function handleEscapeAction() {
         if (webCanvas.selectPopupOpen && webCanvas.selectPopupItem) {
             webCanvas.selectPopupItem.dismissByKeyboard()
+            return
+        }
+        if (webCanvas.beforeUnloadBarVisible && tabManager && tabManager.activeWebView) {
+            tabManager.activeWebView.answerBeforeUnload(false)
             return
         }
         if (onboardingWizard.isOpen) {
@@ -916,6 +923,11 @@ Window {
     }
 
     onClosing: function(close) {
+        if (!root._windowCloseApproved && tabManager && !tabManager.prepareWindowClose()) {
+            close.accepted = false
+            return
+        }
+        root._windowCloseApproved = false
         root.mainWindowClosing = true
         if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
             webCanvas.autofillPopupItem.closeInternally()
@@ -997,6 +1009,12 @@ Window {
         }
         if (Chrome.lastError.length > 0)
             chromeToast.showMessage(Chrome.lastError)
+        if (tabManager.sessionNotice.length > 0) {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.pendingSecondaryAction = ""
+            actionToast.showToast(tabManager.sessionNotice, true, "", "", "info")
+            tabManager.clearSessionNotice()
+        }
         if (root.initialShowOnboarding)
             OnboardingManager.openWizard()
     }
@@ -1427,6 +1445,15 @@ Window {
     }
 
     Connections {
+        target: UpdateWatcher
+        function onRestartFailed(message) {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.pendingSecondaryAction = ""
+            actionToast.showToast(String(message || qsTr("Couldn't restart Ravel to finish the update. Your tabs are still open.")), false, "", "", "")
+        }
+    }
+
+    Connections {
         target: ContextActionsManager
         function onActionSucceeded(actionId, label, toastMessage) {
             actionToast.pendingPrimaryAction = ""
@@ -1487,6 +1514,14 @@ Window {
         backdropSourceItem: windowContentLayer
         onOpenSettingsRequested: function(sec) { root.openSettings(sec) }
         onClosed: tabManager.focusActiveWebView()
+    }
+
+    Connections {
+        target: tabManager
+        function onWindowCloseApproved() {
+            root._windowCloseApproved = true
+            root.close()
+        }
     }
 
     Connections {

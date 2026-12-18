@@ -2247,19 +2247,40 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             target.spaceName));
         return;
     }
+    if (!tab->agentOpened && tab->webView && tab->webView->needsBeforeUnloadCheck()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("unsaved_changes"),
+            QStringLiteral("Cannot navigate a user tab with unsaved changes."),
+            target.spaceName));
+        return;
+    }
 
     QPointer<AgentBridgeService> safeThis(this);
     QString const normUrl = targetDec.normalizedUrl;
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+        bool const liveAgentOpened = liveTab && liveTab->agentOpened;
+        if (!liveAgentOpened && view->needsBeforeUnloadCheck()) {
+            wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("unsaved_changes"),
+                QStringLiteral("Cannot navigate a user tab with unsaved changes."),
+                target.spaceName));
+            return;
+        }
         safeThis->cancelOpsForTab(
             target.tabId,
             QStringLiteral("navigation_replaced"),
             QStringLiteral("Tab navigated to a new page."),
             false);
         view->cancelPendingJsEvaluations();
-        view->loadUrl(normUrl);
+        if (liveAgentOpened)
+            view->loadUrlFromAgent(normUrl);
+        else
+            view->loadUrl(normUrl);
         safeThis->markTabAgentDriven(target.tabId);
 
         QJsonObject res;

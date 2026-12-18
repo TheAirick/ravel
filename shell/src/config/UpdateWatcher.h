@@ -84,6 +84,7 @@ public:
     void stopWatching();
     void setSaveSessionCallback(std::function<void()> callback);
     void setPreRestartCallback(std::function<void()> callback);
+    void setPrepareRestartCallback(std::function<bool(std::function<void()> onApproved, std::function<void()> onCancelled)> callback);
 
     Q_INVOKABLE void dismissUpdate();
     Q_INVOKABLE bool restartToUpdate();
@@ -106,6 +107,7 @@ public:
 signals:
     void updateAvailableChanged();
     void beforeRestartRequested();
+    void restartFailed(QString const& message);
     void restartRequestedForTestingChanged();
 
 private:
@@ -123,6 +125,7 @@ private:
     void evaluateSymlinkUpdate();
     void refreshFileWatch();
     void setUpdateAvailable(bool available, QString const& summary = QStringLiteral("Update ready"));
+    bool finishRestartToUpdate();
 
     QFileSystemWatcher m_watcher;
     QTimer m_debounceTimer;
@@ -147,7 +150,9 @@ private:
 
     std::function<void()> m_saveSessionCallback;
     std::function<void()> m_preRestartCallback;
+    std::function<bool(std::function<void()> onApproved, std::function<void()> onCancelled)> m_prepareRestartCallback;
     bool m_testMode { false };
+    bool m_restartApprovedInFlight { false };
     bool m_restartRequestedForTesting { false };
     QString m_lastRestartProgramForTesting;
 };

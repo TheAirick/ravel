@@ -36,6 +36,10 @@ Item {
     readonly property bool pasteConfirmBarVisible: Boolean(canvasFrame.tabManager
         && canvasFrame.tabManager.activeWebView
         && canvasFrame.tabManager.activeWebView.pasteConfirmationPending)
+    readonly property bool beforeUnloadBarVisible: Boolean(canvasFrame.tabManager
+        && canvasFrame.tabManager.activeWebView
+        && canvasFrame.tabManager.activeWebView.beforeUnloadPending
+        && String(canvasFrame.tabManager.activeInternalPage || "").length === 0)
     // RAV-57 M6: the active page's "wants to download multiple files" prompt.
     readonly property var downloadPrompt: canvasFrame.downloadPromptFor(
         canvasFrame.tabManager ? canvasFrame.tabManager.activeWebView : null, DownloadGuard.revision)
@@ -786,6 +790,7 @@ Item {
                                 || canvasFrame.selectPopupOpen
                                 || canvasFrame.findBarOpen
                                 || canvasFrame.pasteConfirmBarVisible
+                                || canvasFrame.beforeUnloadBarVisible
                                 || canvasFrame.downloadPromptVisible
                                 || canvasFrame.downloadNoticeVisible
                                 || paneBody.readerOn
@@ -800,6 +805,7 @@ Item {
                                         || canvasFrame.selectPopupOpen
                                         || canvasFrame.findBarOpen
                                         || canvasFrame.pasteConfirmBarVisible
+                                        || canvasFrame.beforeUnloadBarVisible
                                         || canvasFrame.downloadPromptVisible
                                         || canvasFrame.downloadNoticeVisible
                                         || mainStartPage.visible
@@ -1644,6 +1650,34 @@ Item {
             onAllowClicked: {
                 if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
                     DownloadGuard.dismissNotice(canvasFrame.tabManager.activeWebView)
+            }
+        }
+
+        // RAV-73: in-canvas Leave / Stay confirmation when a page asks beforeunload on close or quit.
+        PermissionPromptBar {
+            id: beforeUnloadBar
+            objectName: "beforeUnloadBar"
+            visible: canvasFrame.beforeUnloadBarVisible
+            anchors.top: parent.top
+            anchors.topMargin: Theme.spaceSm
+                + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
+                + ((downloadPromptBar.visible || downloadNoticeBar.visible) ? downloadPromptBar.height + Theme.spaceSm : 0)
+            anchors.horizontalCenter: parent.horizontalCenter
+            iconName: "warning"
+            emphasizeDeny: true
+            message: qsTr("This page has changes that may not be saved.")
+            allowText: qsTr("Leave")
+            denyText: qsTr("Stay")
+            messageObjectName: "beforeUnloadMessage"
+            allowObjectName: "beforeUnloadLeaveButton"
+            denyObjectName: "beforeUnloadStayButton"
+            onAllowClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    canvasFrame.tabManager.activeWebView.answerBeforeUnload(true)
+            }
+            onDenyClicked: {
+                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                    canvasFrame.tabManager.activeWebView.answerBeforeUnload(false)
             }
         }
 

@@ -283,6 +283,8 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int draftReturnTabId READ draftReturnTabId NOTIFY startPageStateChanged)
     Q_PROPERTY(bool quietResting READ quietResting NOTIFY startPageStateChanged)
     Q_PROPERTY(int startPageShortcutsRevision READ startPageShortcutsRevision NOTIFY startPageShortcutsChanged)
+    Q_PROPERTY(QString sessionNotice READ sessionNotice NOTIFY sessionNoticeChanged)
+    Q_PROPERTY(bool sessionWriteProtected READ sessionWriteProtected NOTIFY sessionWriteProtectedChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -434,6 +436,11 @@ public:
     Q_INVOKABLE bool activateTabAt(int index);
     Q_INVOKABLE bool closeTab(int tabId);
     Q_INVOKABLE bool closeTabFromAgent(int tabId);
+    Q_INVOKABLE bool requestCloseTab(int tabId);
+    Q_INVOKABLE bool answerBeforeUnload(int tabId, bool leave);
+    Q_INVOKABLE bool prepareWindowClose();
+    bool prepareQuitForCallback(std::function<void()> onApproved, std::function<void()> onCancelled = nullptr);
+    void recoverFromFailedRestart();
     Q_INVOKABLE int reopenLastClosedTab();
     Q_INVOKABLE int reopenClosedTabAt(int closedIndex);
     Q_INVOKABLE QVariantList closedTabsForWorkspace(QString const& workspaceId = QString(), int limit = 4) const;
@@ -551,6 +558,24 @@ public:
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
+    void setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook);
+    struct CloseHooksForTesting {
+        std::function<bool(int tabId)> isLiveWebTab;
+        std::function<bool(int tabId)> needsBeforeUnloadCheck;
+        std::function<void(int tabId)> requestClose;
+        std::function<void(int tabId)> requestClosePreflight;
+        std::function<void(int tabId)> requestCloseWithoutPrompting;
+        std::function<void(int tabId, bool leave)> answerBeforeUnload;
+        std::function<void(int tabId, bool reloadNow)> restoreDrainedTab;
+    };
+    void setCloseHooksForTesting(CloseHooksForTesting hooks);
+    Q_INVOKABLE void setCloseTimeoutMsForTesting(int timeoutMs);
+    void notifyBeforeUnloadRequestedForTesting(int tabId);
+    void notifyBeforeUnloadAnsweredForTesting(int tabId, bool leave);
+    void notifyEngineClosedForTesting(int tabId);
+    void notifyPreflightCompletedForTesting(int tabId, bool approved);
+    void notifyWebContentCrashedForTesting(int tabId);
+    void notifyBeforeUnloadDismissedForTesting(int tabId);
     // RAV-48 "Wake now": a woken tab starts its hidden timer again, so it isn't put back to sleep
     // on the next sweep.
     void restartTabIdleTimer(int tabId, qint64 nowMs);
@@ -575,6 +600,7 @@ public:
     Q_INVOKABLE bool unstackAll(QString const& stackId);
     Q_INVOKABLE bool renameStack(QString const& stackId, QString const& newName);
     Q_INVOKABLE bool closeStack(QString const& stackId);
+    Q_INVOKABLE bool requestCloseStack(QString const& stackId);
     Q_INVOKABLE bool activateStack(QString const& stackId);
     Q_INVOKABLE QVariantList stackMembers(QString const& stackId) const;
     Q_INVOKABLE bool reorderEssentialSlot(int fromSlotIndex, int toSlotIndex);
@@ -619,6 +645,7 @@ public:
     Q_INVOKABLE bool swapSplitPanes(QString const& splitGroupId, int indexA, int indexB);
     Q_INVOKABLE bool unsplitTab(int tabId);
     Q_INVOKABLE bool closeSplitGroup(QString const& splitGroupId);
+    Q_INVOKABLE bool requestCloseSplitGroup(QString const& splitGroupId);
     Q_INVOKABLE bool setSplitGroupPinned(QString const& splitGroupId, bool pinned);
     Q_INVOKABLE bool setSplitGroupFolder(QString const& splitGroupId, QString const& groupId);
     Q_INVOKABLE bool reorderSplitGroupRelative(QString const& draggedSplitGroupId, int targetTabId, bool insertAfter);
@@ -636,6 +663,7 @@ public:
         QString const& icon,
         QColor const& accent);
     Q_INVOKABLE bool deleteWorkspace(QString const& id);
+    Q_INVOKABLE bool requestDeleteWorkspace(QString const& id);
     Q_INVOKABLE bool switchWorkspace(QString const& id);
     Q_INVOKABLE bool switchWorkspaceByIndex(int index);
     Q_INVOKABLE void nextWorkspace();
@@ -677,11 +705,13 @@ public:
     Q_INVOKABLE QString groupViewMode(QString const& groupId) const;
     Q_INVOKABLE bool setGroupPinned(QString const& groupId, bool pinned);
     Q_INVOKABLE bool closeGroup(QString const& groupId);
+    Q_INVOKABLE bool requestCloseGroup(QString const& groupId);
     Q_INVOKABLE QString addTabToNewGroup(int tabId, QString const& name = QString());
     Q_INVOKABLE QVariantList groupsForPicker(QString const& workspaceId = QString()) const;
 
     // Today section utilities (§2.8–§2.9)
     Q_INVOKABLE int clearTodayTabs();
+    Q_INVOKABLE bool requestClearTodayTabs();
     Q_INVOKABLE void sortTodayTabs(QString const& mode);
     Q_INVOKABLE int tidyTodayTabs();
     Q_INVOKABLE int undoLastTidy();
@@ -730,11 +760,14 @@ public:
 
     // Automatic XDG session persistence with lazy background restore (§RAV-4)
     QJsonObject serializeSessionToJson() const;
-    bool restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs = false);
+    bool restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs = false, bool allowNewerVersion = false);
     Q_INVOKABLE void setSessionPathForTesting(QString const& path);
     Q_INVOKABLE QString sessionPath() const;
     Q_INVOKABLE bool loadSession(bool deferAllTabs = false);
     Q_INVOKABLE bool saveSessionNow();
+    QString sessionNotice() const { return m_sessionNotice; }
+    Q_INVOKABLE void clearSessionNotice();
+    bool sessionWriteProtected() const { return m_sessionWriteProtected; }
     // RAV-55: the debounced save. Snapshot on the GUI thread, encode + write + fsync on the
     // session writer's thread. Coalesces with a write already in flight.
     void saveSessionInBackground();
@@ -815,6 +848,10 @@ signals:
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
     void tabUnloaded(int tabId);
+    void windowCloseApproved();
+    void windowCloseCancelled();
+    void bulkCloseCancelled();
+    void beforeUnloadPromptShown(int tabId);
     void tabWebViewAttached(int tabId, Ravel::RavelWebViewItem* view);
     void tabWebViewDetaching(int tabId);
     void tabLifecycleStateChanged(int tabId, QString const& state);
@@ -840,6 +877,8 @@ signals:
     void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
     // RAV-54: Clear Sandbox replaced the private session; PrivateSessionKeeper drops the old one.
     void privateSessionReset();
+    void sessionNoticeChanged();
+    void sessionWriteProtectedChanged();
 
 private:
     struct CreateTabOptions {
@@ -873,6 +912,39 @@ private:
     WorkspaceEntry* mutableWorkspaceById(QString const& workspaceId);
     qint64 nextActivationTimestamp();
     void disconnectTabConnections(TabEntry& entry);
+    bool isLiveWebTab(TabEntry const& tab) const;
+    bool needsBeforeUnloadCheckForTab(TabEntry const& tab) const;
+    void focusTabForBeforeUnload(int tabId);
+    void handleTabCloseRequested(int tabId);
+    void handleTabBeforeUnloadRequested(int tabId);
+    void handleTabBeforeUnloadAnswered(int tabId, bool leave);
+    void handleTabBeforeUnloadDismissed(int tabId);
+    void handleTabWebContentCrashed(int tabId);
+    void cancelPendingTabCloseTimer(int tabId);
+    void cancelSingleTabPendingCloses(QSet<int> const* filterIds = nullptr);
+    void advanceQuitPreflight();
+    void handleQuitPreflightResult(int tabId, quint64 generation, bool approved);
+    void beginQuitDrain();
+    void finishDrainedQuitTab(int tabId);
+    void finishBatchClose();
+    void onQuitTimeout();
+    bool requestBulkClose(QVector<int> candidateTabIds, std::function<void()> commitAction);
+    enum class BatchCloseKind {
+        None,
+        WindowClose,
+        RestartCallback,
+        BulkClose,
+    };
+    enum class BatchStartOutcome {
+        NoLiveTabsImmediate,
+        AsyncInFlight,
+        CompletedSynchronously,
+    };
+    BatchStartOutcome startQuitOrRestartBatch(
+        BatchCloseKind kind,
+        std::function<void()> onApproved,
+        std::function<void()> onCancelled);
+    int clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActiveTabId = -1);
     void exitTabHtmlFullscreen(int tabId);
     static QString stripUrlFragment(QString const& rawUrl);
     static QString urlOrigin(QString const& rawUrl);
@@ -1022,6 +1094,7 @@ private:
     void syncAutomationSpaceState(bool createdOnEnableTransition);
     void scheduleSessionSave();
     void notifyBeforeTabWake(int tabId);
+    bool isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const;
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
     struct TidyTabBackup {
@@ -1125,14 +1198,44 @@ private:
     qint64 m_sessionSnapshotNsMax { 0 };
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
+    bool m_sessionWriteProtected { false };
+    QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     bool m_lastAutomationSpaceConfigEnabled { true };
     bool m_lastAutomationSpaceEffective { false };
     QHash<QString, QString> m_spaceAttention;
     std::function<void(int tabId)> m_beforeTabWakeCallback;
     std::function<void(int tabId, std::function<void(QString)>)> m_readerExtractHook;
+    std::function<quint32(int tabId)> m_discardBlockersHookForTesting;
     QHash<int, quint64> m_testNavGenOverrides;
     qint64 m_lastReaderParseMs { -1 };
+
+    static constexpr int kDefaultCloseTimeoutMs = 3000;
+    enum class QuitPhase {
+        Idle,
+        Preflight,
+        Draining,
+        Approved,
+    };
+    struct PendingTabClose {
+        QPointer<QTimer> timer;
+        bool promptShowing { false };
+    };
+    QHash<int, PendingTabClose> m_pendingTabCloses;
+    QuitPhase m_quitPhase { QuitPhase::Idle };
+    BatchCloseKind m_batchCloseKind { BatchCloseKind::None };
+    QVector<int> m_batchTargetTabIds;
+    std::function<void()> m_batchCommitAction;
+    std::function<void()> m_batchCancelAction;
+    QVector<int> m_quitPreflightQueue;
+    int m_quitCurrentTabId { -1 };
+    quint64 m_quitPreflightGeneration { 0 };
+    QSet<int> m_quitTimedOutTabs;
+    QSet<int> m_quitDrainingTabs;
+    QVector<int> m_restartDrainedTabIds;
+    QTimer m_quitTimer;
+    int m_closeTimeoutMs { kDefaultCloseTimeoutMs };
+    CloseHooksForTesting m_closeHooksForTesting;
 };
 
 }

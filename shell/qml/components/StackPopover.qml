@@ -351,7 +351,7 @@ Popup {
                 event.accepted = true
             } else if (event.key === Qt.Key_Delete) {
                 if (n > 0 && stackPopover.highlightedIndex < n && stackPopover.tabManager)
-                    stackPopover.tabManager.closeTab(stackPopover.members[stackPopover.highlightedIndex].tabId)
+                    stackPopover.tabManager.requestCloseTab(stackPopover.members[stackPopover.highlightedIndex].tabId)
                 event.accepted = true
             } else if (event.key === Qt.Key_U
                        && (event.modifiers & Qt.ControlModifier)
@@ -565,7 +565,7 @@ Popup {
                         }
                         if (mouse.button === Qt.MiddleButton) {
                             if (stackPopover.tabManager)
-                                stackPopover.tabManager.closeTab(memberRow.rowTabId)
+                                stackPopover.tabManager.requestCloseTab(memberRow.rowTabId)
                         } else if (mouse.button === Qt.RightButton) {
                             rowContextMenu.targetTabId = memberRow.rowTabId
                             rowContextMenu.targetAnchor = memberRow
@@ -693,7 +693,7 @@ Popup {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (stackPopover.tabManager)
-                                stackPopover.tabManager.closeTab(memberRow.rowTabId)
+                                stackPopover.tabManager.requestCloseTab(memberRow.rowTabId)
                         }
                     }
                 }
@@ -726,7 +726,7 @@ Popup {
             } else if (actionId === "close-all") {
                 var csid = stackPopover.stackId
                 stackPopover.close()
-                stackPopover.tabManager.closeStack(csid)
+                stackPopover.tabManager.requestCloseStack(csid)
             }
         }
     }
@@ -765,7 +765,7 @@ Popup {
                 stackPopover.close()
                 stackPopover.moveSpaceRequested("tab", String(moveTid), moveWs, moveAnchor, { _unstackBeforeMove: true })
             } else if (actionId === "close") {
-                stackPopover.tabManager.closeTab(targetTabId)
+                stackPopover.tabManager.requestCloseTab(targetTabId)
             }
         }
     }

@@ -79,6 +79,7 @@ public:
     Q_INVOKABLE int noticeCount(QObject* view) const;
     Q_INVOKABLE QStringList noticeFiles(QObject* view) const;
     Q_INVOKABLE void dismissNotice(QObject* view);
+    bool hasActiveDownloadForTab(int tabId) const;
 
     // Site permission "ask" | "allow" | "block". Changing it while that site's prompt is up
     // answers the prompt the same way (Ask leaves it up).
@@ -107,7 +108,9 @@ public:
     // engineViewId: the engine's id of the view whose page started the download (a view's
     // "engineViewId" property), -1 if the engine didn't say. True: save it now.
     bool decideDownload(QString const& url, QString const& filename, bool isPrivate, qint64 engineViewId, bool isGet);
+    void handleDownloadAdded(quint64 downloadId, QString const& url, bool active);
     void handleDownloadFinished(quint64 downloadId, bool failed);
+    void handleDownloadRemoved(quint64 downloadId);
 
     // Testing.
     DownloadGate& gateForTesting() { return m_gate; }
@@ -121,6 +124,7 @@ public:
     int viewKeyForEngineView(qint64 engineViewId) const;
     // Every view the gate knows, for a failing test's log.
     QString debugState() const;
+    void setActiveDownloadForTabForTesting(int tabId, bool active);
     void resetForTesting();
 
 private slots:
@@ -163,6 +167,14 @@ private:
     mutable QHash<qint64, QObject*> m_engineViewCache; // engine view id -> registered view (checked on use)
     int m_nextViewKey { 1 };
     int m_explicitViewKey { -1 };
+    struct PendingAllowedDownload {
+        QString url;
+        int tabId { -1 };
+        qint64 atMs { 0 };
+    };
+    QHash<quint64, int> m_activeDownloadsById;
+    QVector<PendingAllowedDownload> m_pendingAllowedDownloads;
+    QSet<int> m_testActiveDownloadTabs;
     QHash<quint64, QPair<int, QString>> m_refetches; // released download id -> view key, file name
     QHash<int, QStringList> m_notices; // view key -> files that couldn't be saved
     int m_revision { 0 };
