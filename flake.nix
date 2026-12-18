@@ -24,9 +24,15 @@
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
       blockListsPin = builtins.fromJSON (builtins.readFile ./pins/content-blocker-lists.json);
       # RAV-72: source commit date & short hash for Settings > About and CLI version output.
-      # Reject Nix's synthetic 1970/1980 epochs (<= 1980-01-02T00:00:00Z = 315619200).
+      # Only trust lastModified when Nix came from git (not path: file mtimes), and reject
+      # Nix's synthetic 1970/1980 epochs (<= 1980-01-02T00:00:00Z = 315619200).
       ravelBuildEpoch =
-        if self ? lastModified && builtins.isInt self.lastModified && self.lastModified > 315619200 then
+        if
+          (self ? rev || self ? dirtyRev)
+          && self ? lastModified
+          && builtins.isInt self.lastModified
+          && self.lastModified > 315619200
+        then
           toString self.lastModified
         else
           "";
@@ -510,8 +516,6 @@ EOF
               (pkgs.lib.cmakeFeature "RAVEL_BUILT_WITH" "Nix")
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_REV" ladybirdPin.rev)
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_DATE" ladybirdPin.commit_date)
-              (pkgs.lib.cmakeFeature "RAVEL_BUILD_TIMESTAMP" ravelBuildEpoch)
-              (pkgs.lib.cmakeFeature "RAVEL_BUILD_REV" ravelBuildRev)
             ];
 
             preConfigure = ''
@@ -575,9 +579,6 @@ EOF
             };
 
             cargoLock.lockFile = ./Cargo.lock;
-
-            RAVEL_BUILD_TIMESTAMP = ravelBuildEpoch;
-            RAVEL_BUILD_REV = ravelBuildRev;
 
             meta = {
               description = "Ravel CLI and opt-in local automation daemon";
@@ -703,6 +704,35 @@ EOF
               ravelAssets
               ravelBlockLists
             ];
+            nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+            postBuild =
+              let
+                buildInfoArgs =
+                  pkgs.lib.optionals (ravelBuildEpoch != "") [
+                    "--set-default"
+                    "RAVEL_BUILD_TIMESTAMP"
+                    ravelBuildEpoch
+                  ]
+                  ++ pkgs.lib.optionals (ravelBuildRev != "") [
+                    "--set-default"
+                    "RAVEL_BUILD_REV"
+                    ravelBuildRev
+                  ];
+                buildInfoFlags = pkgs.lib.escapeShellArgs buildInfoArgs;
+              in
+              pkgs.lib.optionalString (buildInfoArgs != [ ]) ''
+                rm "$out/bin/ravel-shell"
+                # --inherit-argv0 + RAVEL_LAUNCH_WRAPPER: keep UpdateWatcher matching the profile
+                # symlink to this package while reusing the cached ravelShell derivation across commits.
+                makeWrapper "${ravelShell}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+                  --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
+                  ${buildInfoFlags}
+                for bin in ravel raveld; do
+                  rm "$out/bin/$bin"
+                  makeWrapper "${ravelRust}/bin/$bin" "$out/bin/$bin" --inherit-argv0 \
+                    ${buildInfoFlags}
+                done
+              '';
             passthru = {
               shell = ravelShell;
               rust = ravelRust;
@@ -736,6 +766,7 @@ EOF
               rm "$out/bin/ravel-shell"
               # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
               makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+                --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
                 --set-default RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
               if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell"; then
                 echo "error: the ravel-portable wrapper does not name ${pkgs.mesa}" >&2

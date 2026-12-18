@@ -1,4 +1,6 @@
 #include "config/BuildInfo.h"
+#include "config/HostEnvironment.h"
+#include "RavelBuildStamp.h"
 
 #include <QDate>
 #include <QFile>
@@ -7,7 +9,9 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QStringList>
+#include <QStringView>
 #include <QSysInfo>
+#include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtGlobal>
@@ -47,6 +51,19 @@ bool is_date_separator(QChar c)
     return c == QLatin1Char(',') || c == QChar(0x060C) || c == QChar(0x3001) || c == QChar(0xFF0C);
 }
 
+struct RuntimeBuildStamp {
+    bool hasTimestamp { false };
+    QString rawTimestamp;
+    bool hasRev { false };
+    QString rawRev;
+};
+
+RuntimeBuildStamp& runtime_stamp()
+{
+    static RuntimeBuildStamp stamp;
+    return stamp;
+}
+
 // Qt 6 QLocale::FormatType provides Long/Short/Narrow (no MediumFormat); derive a medium date pattern
 // from the locale's LongFormat by omitting weekday tokens and shortening MMMM -> MMM.
 QString medium_date_format_pattern(QLocale const& locale)
@@ -84,6 +101,13 @@ QString medium_date_format_pattern(QLocale const& locale)
                     out.clear();
                     while (j < n && (pattern[j].isSpace() || is_date_separator(pattern[j])))
                         ++j;
+                    // Thai LongFormat uses "ddddที่ d MMMM yyyy"; drop the weekday connector "ที่" too.
+                    static QString const kThaiConnector = QStringLiteral("\u0E17\u0E35\u0E48");
+                    if (QStringView(pattern).mid(j).startsWith(kThaiConnector)) {
+                        j += kThaiConnector.size();
+                        while (j < n && pattern[j].isSpace())
+                            ++j;
+                    }
                 } else {
                     while (!out.isEmpty() && (out.back().isSpace() || is_date_separator(out.back())))
                         out.chop(1);
@@ -179,7 +203,7 @@ QString BuildInfo::formatBuildDate(qint64 epochSeconds, QLocale const& locale)
 {
     if (epochSeconds <= kMinValidBuildEpoch)
         return {};
-    QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds).date();
+    QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds, QTimeZone::utc()).date();
     if (!date.isValid())
         return {};
     QString const pattern = medium_date_format_pattern(locale);
@@ -205,11 +229,11 @@ QString BuildInfo::formatVersionInfoHeader(
 {
     QString const cleanChannel = channel.trimmed().isEmpty() ? QStringLiteral("Development") : channel.trimmed();
     QStringList meta { cleanChannel };
-    QString const rev = buildRev.trimmed();
+    QString const rev = sanitizeBuildRev(buildRev);
     if (!rev.isEmpty())
         meta << rev;
     if (epochSeconds > kMinValidBuildEpoch) {
-        QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds).date();
+        QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds, QTimeZone::utc()).date();
         if (date.isValid())
             meta << date.toString(Qt::ISODate);
     }
@@ -219,11 +243,11 @@ QString BuildInfo::formatVersionInfoHeader(
 QString BuildInfo::formatCliVersion(QString const& version, qint64 epochSeconds, QString const& buildRev)
 {
     QStringList meta;
-    QString const rev = buildRev.trimmed();
+    QString const rev = sanitizeBuildRev(buildRev);
     if (!rev.isEmpty())
         meta << rev;
     if (epochSeconds > kMinValidBuildEpoch) {
-        QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds).date();
+        QDate const date = QDateTime::fromSecsSinceEpoch(epochSeconds, QTimeZone::utc()).date();
         if (date.isValid())
             meta << date.toString(Qt::ISODate);
     }
@@ -232,15 +256,54 @@ QString BuildInfo::formatCliVersion(QString const& version, qint64 epochSeconds,
     return QStringLiteral("%1 (%2)").arg(version, meta.join(QStringLiteral(", ")));
 }
 
+QString BuildInfo::sanitizeBuildRev(QString const& raw)
+{
+    QString const s = raw.trimmed();
+    if (s.isEmpty())
+        return {};
+    for (QChar ch : s) {
+        ushort const u = ch.unicode();
+        bool const ok = (u >= '0' && u <= '9')
+            || (u >= 'a' && u <= 'z')
+            || (u >= 'A' && u <= 'Z')
+            || u == '.' || u == '_' || u == '-';
+        if (!ok)
+            return {};
+    }
+    return s;
+}
+
+void BuildInfo::initFromEnvironment()
+{
+    RuntimeBuildStamp& stamp = runtime_stamp();
+    QString const ts = QString::fromUtf8(HostEnvironment::takeForRavel("RAVEL_BUILD_TIMESTAMP")).trimmed();
+    if (!ts.isEmpty()) {
+        stamp.hasTimestamp = true;
+        stamp.rawTimestamp = ts;
+    }
+    QString const rev = QString::fromUtf8(HostEnvironment::takeForRavel("RAVEL_BUILD_REV")).trimmed();
+    if (!rev.isEmpty()) {
+        stamp.hasRev = true;
+        stamp.rawRev = rev;
+    }
+}
+
+void BuildInfo::resetRuntimeBuildInfoForTesting()
+{
+    runtime_stamp() = RuntimeBuildStamp {};
+}
+
 qint64 BuildInfo::buildTimestamp()
 {
-    return parseBuildTimestamp(QStringLiteral(RAVEL_BUILD_TIMESTAMP));
+    RuntimeBuildStamp const& stamp = runtime_stamp();
+    QString const& raw = stamp.hasTimestamp ? stamp.rawTimestamp : QStringLiteral(RAVEL_BUILD_TIMESTAMP);
+    return parseBuildTimestamp(raw);
 }
 
 QDateTime BuildInfo::buildDate()
 {
     qint64 const ts = buildTimestamp();
-    return ts > 0 ? QDateTime::fromSecsSinceEpoch(ts) : QDateTime();
+    return ts > 0 ? QDateTime::fromSecsSinceEpoch(ts, QTimeZone::utc()) : QDateTime();
 }
 
 QString BuildInfo::buildDateText()
@@ -256,7 +319,9 @@ QString BuildInfo::buildDateIso()
 
 QString BuildInfo::buildRev()
 {
-    return QStringLiteral(RAVEL_BUILD_REV).trimmed();
+    RuntimeBuildStamp const& stamp = runtime_stamp();
+    QString const& raw = stamp.hasRev ? stamp.rawRev : QStringLiteral(RAVEL_BUILD_REV);
+    return sanitizeBuildRev(raw);
 }
 
 QString BuildInfo::versionLine()

@@ -1246,6 +1246,13 @@ int main(int argc, char* argv[])
         Ravel::OpenFileLimit::armReserve();
     }
     apply_standalone_qt_env_fallbacks();
+    // RAV-72: read wrapper-injected build stamp once and unset so helpers/restarts never inherit it.
+    Ravel::BuildInfo::initFromEnvironment();
+    QString launchWrapperBinary = QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")).trimmed();
+    if (!launchWrapperBinary.startsWith(QStringLiteral("/nix/store/"))
+        || !QFileInfo(launchWrapperBinary).isExecutable()) {
+        launchWrapperBinary.clear();
+    }
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
     QString headlessUrl;
@@ -2674,7 +2681,7 @@ int main(int argc, char* argv[])
                 if (safeAutomationServer)
                     safeAutomationServer->stop();
             });
-            updateWatcher->startWatching(QString(), 600, initialLaunchArg0);
+            updateWatcher->startWatching(launchWrapperBinary, 600, initialLaunchArg0);
         }
 
         Ravel::GlassBridge glassBridge;

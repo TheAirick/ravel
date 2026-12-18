@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QLocale>
 #include <QString>
+#include <QTimeZone>
 
 #include <iostream>
 
@@ -53,14 +54,16 @@ int main(int argc, char* argv[])
         "parseBuildTimestamp: Nix 1980 SOURCE_DATE_EPOCH + 1 (315532801) -> 0");
 
     // -------------------------------------------------------------------------
-    // 2. Medium-length locale date formatting (no weekday, no time)
+    // 2. Medium-length locale date formatting (UTC date everywhere, no weekday, no time)
     // -------------------------------------------------------------------------
-    // 2026-12-18 12:00:00 UTC falls on Dec 18 in UTC-11 through UTC+11.
-    constexpr qint64 kDec18NoonUtc = 1797595200LL;
+    // 2026-12-18 23:30:00 UTC: tests UTC consistency even in Pacific/Kiritimati (UTC+14)
+    // and America/Los_Angeles (UTC-8).
+    constexpr qint64 kDec18LateUtc = 1797636600LL;
     QLocale const enUs(QLocale::English, QLocale::UnitedStates);
     QLocale const enGb(QLocale::English, QLocale::UnitedKingdom);
     QLocale const deDe(QLocale::German, QLocale::Germany);
     QLocale const jaJp(QLocale::Japanese, QLocale::Japan);
+    QLocale const thTh(QLocale::Thai, QLocale::Thailand);
 
     check(Ravel::BuildInfo::formatBuildDate(0, enUs).isEmpty(),
         "formatBuildDate: 0 -> empty");
@@ -69,15 +72,15 @@ int main(int argc, char* argv[])
     check(Ravel::BuildInfo::formatBuildDate(315532800LL, enUs).isEmpty(),
         "formatBuildDate: 1980 Nix epoch -> empty");
 
-    QString const usDate = Ravel::BuildInfo::formatBuildDate(kDec18NoonUtc, enUs);
+    QString const usDate = Ravel::BuildInfo::formatBuildDate(kDec18LateUtc, enUs);
     check(usDate == QStringLiteral("Dec 18, 2026"),
-        "formatBuildDate(en_US): exact medium date 'Dec 18, 2026'");
+        "formatBuildDate(en_US): late UTC epoch gives 'Dec 18, 2026' regardless of host TZ");
 
-    QString const gbDate = Ravel::BuildInfo::formatBuildDate(kDec18NoonUtc, enGb);
+    QString const gbDate = Ravel::BuildInfo::formatBuildDate(kDec18LateUtc, enGb);
     check(gbDate == QStringLiteral("18 Dec 2026"),
-        "formatBuildDate(en_GB): exact medium date '18 Dec 2026'");
+        "formatBuildDate(en_GB): late UTC epoch gives '18 Dec 2026' regardless of host TZ");
 
-    QString const cDate = Ravel::BuildInfo::formatBuildDate(kDec18NoonUtc, QLocale::c());
+    QString const cDate = Ravel::BuildInfo::formatBuildDate(kDec18LateUtc, QLocale::c());
     check(!cDate.isEmpty()
             && cDate.contains(QStringLiteral("Dec"))
             && cDate.contains(QStringLiteral("18"))
@@ -86,24 +89,31 @@ int main(int argc, char* argv[])
             && !cDate.contains(QLatin1Char(':')),
         "formatBuildDate(C): Dec 18 2026 without weekday or time");
 
-    QString const deDate = Ravel::BuildInfo::formatBuildDate(kDec18NoonUtc, deDe);
+    QString const deDate = Ravel::BuildInfo::formatBuildDate(kDec18LateUtc, deDe);
     check(!deDate.isEmpty()
             && deDate.contains(QStringLiteral("18"))
             && deDate.contains(QStringLiteral("2026"))
             && !deDate.contains(QLatin1Char(':')),
         "formatBuildDate(de_DE): non-empty 2026 date without time");
 
-    QString const jaDate = Ravel::BuildInfo::formatBuildDate(kDec18NoonUtc, jaJp);
+    QString const jaDate = Ravel::BuildInfo::formatBuildDate(kDec18LateUtc, jaJp);
     check(!jaDate.isEmpty()
             && jaDate.contains(QStringLiteral("18"))
             && jaDate.contains(QStringLiteral("2026"))
             && !jaDate.contains(QLatin1Char(':')),
         "formatBuildDate(ja_JP): non-empty 2026 date without time");
 
+    QString const thDate = Ravel::BuildInfo::formatBuildDate(kDec18LateUtc, thTh);
+    check(!thDate.isEmpty()
+            && thDate.contains(QStringLiteral("18"))
+            && !thDate.startsWith(QStringLiteral("\u0E17\u0E35\u0E48"))
+            && !thDate.contains(QLatin1Char(':')),
+        "formatBuildDate(th_TH): strips weekday connector 'ที่' and omits time");
+
     // -------------------------------------------------------------------------
     // 3. About version line formatting: date present vs missing / 1980
     // -------------------------------------------------------------------------
-    check(Ravel::BuildInfo::formatVersionLine(QStringLiteral("0.1.0"), kDec18NoonUtc, enUs)
+    check(Ravel::BuildInfo::formatVersionLine(QStringLiteral("0.1.0"), kDec18LateUtc, enUs)
             == QStringLiteral("Version 0.1.0 · built Dec 18, 2026"),
         "formatVersionLine: date present -> 'Version 0.1.0 · built Dec 18, 2026'");
     check(Ravel::BuildInfo::formatVersionLine(QStringLiteral("0.1.0"), 0, enUs)
@@ -114,16 +124,16 @@ int main(int argc, char* argv[])
         "formatVersionLine: 1980 Nix epoch -> plain 'Version 0.1.0'");
 
     // -------------------------------------------------------------------------
-    // 4. Copyable version info header & CLI --version formatting (with hash)
+    // 4. Copyable version info header, CLI --version formatting, & rev sanitization
     // -------------------------------------------------------------------------
     check(Ravel::BuildInfo::formatVersionInfoHeader(
-              QStringLiteral("0.1.0"), QStringLiteral("Nightly"), kDec18NoonUtc, QStringLiteral("85e5f7e"))
+              QStringLiteral("0.1.0"), QStringLiteral("Nightly"), kDec18LateUtc, QStringLiteral("85e5f7e"))
             == QStringLiteral("Ravel 0.1.0 (Nightly · 85e5f7e · 2026-12-18)"),
-        "formatVersionInfoHeader: channel + rev + date");
+        "formatVersionInfoHeader: channel + rev + UTC date");
     check(Ravel::BuildInfo::formatVersionInfoHeader(
-              QStringLiteral("0.1.0"), QStringLiteral("Nightly"), kDec18NoonUtc, QString())
+              QStringLiteral("0.1.0"), QStringLiteral("Nightly"), kDec18LateUtc, QString())
             == QStringLiteral("Ravel 0.1.0 (Nightly · 2026-12-18)"),
-        "formatVersionInfoHeader: channel + date without rev");
+        "formatVersionInfoHeader: channel + UTC date without rev");
     check(Ravel::BuildInfo::formatVersionInfoHeader(
               QStringLiteral("0.1.0"), QStringLiteral("Nightly"), 0, QStringLiteral("85e5f7e"))
             == QStringLiteral("Ravel 0.1.0 (Nightly · 85e5f7e)"),
@@ -133,12 +143,12 @@ int main(int argc, char* argv[])
             == QStringLiteral("Ravel 0.1.0 (Nightly)"),
         "formatVersionInfoHeader: channel only when rev and date absent");
 
-    check(Ravel::BuildInfo::formatCliVersion(QStringLiteral("0.1.0"), kDec18NoonUtc, QStringLiteral("85e5f7e"))
+    check(Ravel::BuildInfo::formatCliVersion(QStringLiteral("0.1.0"), kDec18LateUtc, QStringLiteral("85e5f7e"))
             == QStringLiteral("0.1.0 (85e5f7e, 2026-12-18)"),
-        "formatCliVersion: rev + date");
-    check(Ravel::BuildInfo::formatCliVersion(QStringLiteral("0.1.0"), kDec18NoonUtc, QString())
+        "formatCliVersion: rev + UTC date");
+    check(Ravel::BuildInfo::formatCliVersion(QStringLiteral("0.1.0"), kDec18LateUtc, QString())
             == QStringLiteral("0.1.0 (2026-12-18)"),
-        "formatCliVersion: date only");
+        "formatCliVersion: UTC date only");
     check(Ravel::BuildInfo::formatCliVersion(QStringLiteral("0.1.0"), 0, QStringLiteral("85e5f7e"))
             == QStringLiteral("0.1.0 (85e5f7e)"),
         "formatCliVersion: rev only");
@@ -146,20 +156,66 @@ int main(int argc, char* argv[])
             == QStringLiteral("0.1.0"),
         "formatCliVersion: plain version when both absent");
 
+    check(Ravel::BuildInfo::sanitizeBuildRev(QStringLiteral(" 9b4e10b-dirty ")) == QStringLiteral("9b4e10b-dirty"),
+        "sanitizeBuildRev: accepts short hash and -dirty suffix");
+    check(Ravel::BuildInfo::sanitizeBuildRev(QStringLiteral("abc\ndef")).isEmpty(),
+        "sanitizeBuildRev: rejects embedded newline");
+    check(Ravel::BuildInfo::sanitizeBuildRev(QStringLiteral("abc;rm")).isEmpty(),
+        "sanitizeBuildRev: rejects shell metacharacters");
+
     // -------------------------------------------------------------------------
-    // 5. Compiled-in BuildInfo sanity check
+    // 5. Runtime wrapper env override + immediate unset (for Nix symlinkJoin)
+    // -------------------------------------------------------------------------
+    {
+        QLocale const savedDefault;
+        QLocale::setDefault(enUs);
+
+        qputenv("RAVEL_BUILD_TIMESTAMP", "1797636600");
+        qputenv("RAVEL_BUILD_REV", "abc1234");
+        Ravel::BuildInfo::initFromEnvironment();
+
+        check(!qEnvironmentVariableIsSet("RAVEL_BUILD_TIMESTAMP")
+                && !qEnvironmentVariableIsSet("RAVEL_BUILD_REV"),
+            "initFromEnvironment: unsets RAVEL_BUILD_TIMESTAMP and RAVEL_BUILD_REV");
+        check(Ravel::BuildInfo::buildTimestamp() == 1797636600LL
+                && Ravel::BuildInfo::buildDateIso() == QStringLiteral("2026-12-18")
+                && Ravel::BuildInfo::buildDate().timeZone() == QTimeZone::utc()
+                && Ravel::BuildInfo::buildRev() == QStringLiteral("abc1234"),
+            "initFromEnvironment: exposes runtime UTC date and short hash");
+        check(Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0 · built Dec 18, 2026")
+                && !Ravel::BuildInfo::versionLine().contains(QStringLiteral("abc1234")),
+            "initFromEnvironment: About line uses runtime UTC date without hash");
+        check(Ravel::BuildInfo::versionInfoText().contains(QStringLiteral("abc1234"))
+                && Ravel::BuildInfo::versionInfoText().contains(QStringLiteral("2026-12-18"))
+                && Ravel::BuildInfo::cliVersion() == QStringLiteral("0.1.0 (abc1234, 2026-12-18)"),
+            "initFromEnvironment: copy text and cliVersion reflect runtime stamp");
+
+        // Explicit 1980 runtime value must fall back to plain version rather than leaking compiled-in stamp.
+        qputenv("RAVEL_BUILD_TIMESTAMP", "315532800");
+        qputenv("RAVEL_BUILD_REV", "bad rev\n");
+        Ravel::BuildInfo::initFromEnvironment();
+        check(Ravel::BuildInfo::buildTimestamp() == 0
+                && Ravel::BuildInfo::buildRev().isEmpty()
+                && Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0"),
+            "initFromEnvironment: rejects 1980 epoch and invalid rev without falling back");
+
+        Ravel::BuildInfo::resetRuntimeBuildInfoForTesting();
+        QLocale::setDefault(savedDefault);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Compiled-in BuildInfo sanity check (from RavelBuildStamp.h)
     // -------------------------------------------------------------------------
     std::cout << "INFO: versionLine=" << Ravel::BuildInfo::versionLine().toStdString()
               << " cliVersion=" << Ravel::BuildInfo::cliVersion().toStdString() << "\n";
 
-#ifdef RAVEL_BUILD_TIMESTAMP
-    QString const rawCompiledTs = QStringLiteral(RAVEL_BUILD_TIMESTAMP).trimmed();
-    if (!rawCompiledTs.isEmpty()) {
+    if (Ravel::BuildInfo::buildTimestamp() > 0) {
         check(Ravel::BuildInfo::buildTimestamp() > 315619200LL,
             "compiled BuildInfo::buildTimestamp is after 1980");
         check(Ravel::BuildInfo::buildDate().isValid()
+                && Ravel::BuildInfo::buildDate().timeZone() == QTimeZone::utc()
                 && Ravel::BuildInfo::buildDate().date().year() >= 2026,
-            "compiled BuildInfo::buildDate is valid and >= 2026");
+            "compiled BuildInfo::buildDate is valid UTC >= 2026");
         check(!Ravel::BuildInfo::buildDateText().isEmpty()
                 && !Ravel::BuildInfo::buildDateText().contains(QStringLiteral("1980")),
             "compiled BuildInfo::buildDateText is non-empty and not 1980");
@@ -169,7 +225,6 @@ int main(int argc, char* argv[])
         check(Ravel::BuildInfo::versionInfoText().contains(Ravel::BuildInfo::buildDateIso()),
             "compiled versionInfoText contains ISO build date");
     }
-#endif
 
     QString const compiledRev = Ravel::BuildInfo::buildRev();
     if (!compiledRev.isEmpty()) {

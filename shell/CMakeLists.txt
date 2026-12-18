@@ -802,15 +802,17 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/rules"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
 
-# RAV-51 §7: About page build facts. The Nix package passes these explicitly (its source is
-# shell/ only); dev-shell builds read them from ../pins/ladybird.json and git.
+# RAV-51 §7 / RAV-72: About page build facts. Static facts (channel, Ladybird pin, build system)
+# are configured here; the source commit timestamp/hash are generated at build time into
+# RavelBuildStamp.h (included only by BuildInfo.cpp) so a new commit recompiles one object.
 set(RAVEL_CHANNEL "Development" CACHE STRING "Release channel shown in Settings > About (Development, Nightly, Stable)")
 set(RAVEL_LADYBIRD_REV "" CACHE STRING "Pinned Ladybird commit shown in Settings > About")
 set(RAVEL_LADYBIRD_DATE "" CACHE STRING "Pinned Ladybird commit date shown in Settings > About")
-set(RAVEL_BUILD_TIMESTAMP "" CACHE STRING "Source commit timestamp (Unix epoch seconds) shown in Settings > About")
-set(RAVEL_BUILD_REV "" CACHE STRING "Source commit short hash included in copyable version info and CLI --version")
+set(RAVEL_BUILD_TIMESTAMP "" CACHE STRING "Optional override for source commit timestamp (Unix epoch seconds)")
+set(RAVEL_BUILD_REV "" CACHE STRING "Optional override for source commit short hash")
 if(DEFINED ENV{IN_NIX_SHELL})
     set(_ravel_built_with_default "Nix")
 else()
@@ -820,45 +822,6 @@ set(RAVEL_BUILT_WITH "${_ravel_built_with_default}" CACHE STRING "Build system s
 set(_ravel_pin_file "${CMAKE_CURRENT_SOURCE_DIR}/../pins/ladybird.json")
 set(_ravel_lb_rev "${RAVEL_LADYBIRD_REV}")
 set(_ravel_lb_date "${RAVEL_LADYBIRD_DATE}")
-set(_ravel_build_timestamp "${RAVEL_BUILD_TIMESTAMP}")
-set(_ravel_build_rev "${RAVEL_BUILD_REV}")
-if(_ravel_build_timestamp STREQUAL "" OR _ravel_build_rev STREQUAL "")
-    find_package(Git QUIET)
-    if(Git_FOUND)
-        if(_ravel_build_timestamp STREQUAL "")
-            execute_process(
-                COMMAND "${GIT_EXECUTABLE}" log -1 --format=%ct
-                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-                OUTPUT_VARIABLE _ravel_git_ts
-                ERROR_QUIET
-                OUTPUT_STRIP_TRAILING_WHITESPACE
-                RESULT_VARIABLE _ravel_git_ts_rc
-            )
-            if(_ravel_git_ts_rc EQUAL 0)
-                set(_ravel_build_timestamp "${_ravel_git_ts}")
-            endif()
-        endif()
-        if(_ravel_build_rev STREQUAL "")
-            execute_process(
-                COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
-                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-                OUTPUT_VARIABLE _ravel_git_rev
-                ERROR_QUIET
-                OUTPUT_STRIP_TRAILING_WHITESPACE
-                RESULT_VARIABLE _ravel_git_rev_rc
-            )
-            if(_ravel_git_rev_rc EQUAL 0)
-                set(_ravel_build_rev "${_ravel_git_rev}")
-            endif()
-        endif()
-    endif()
-endif()
-if(NOT _ravel_build_timestamp MATCHES "^[0-9]+$")
-    set(_ravel_build_timestamp "")
-endif()
-if(NOT _ravel_build_rev MATCHES "^[0-9A-Za-z._-]+$")
-    set(_ravel_build_rev "")
-endif()
 if(EXISTS "${_ravel_pin_file}")
     file(READ "${_ravel_pin_file}" _ravel_pin_json)
     if(_ravel_lb_rev STREQUAL "")
@@ -878,14 +841,28 @@ if(_ravel_lb_date MATCHES "NOTFOUND")
     set(_ravel_lb_date "")
 endif()
 
+set(_ravel_build_stamp_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(_ravel_build_stamp_header "${_ravel_build_stamp_dir}/RavelBuildStamp.h")
+add_custom_command(
+    OUTPUT "${_ravel_build_stamp_header}" "${_ravel_build_stamp_dir}/_always_check_build_stamp"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DOUTPUT=${_ravel_build_stamp_header}"
+        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DOVERRIDE_TIMESTAMP=${RAVEL_BUILD_TIMESTAMP}"
+        "-DOVERRIDE_REV=${RAVEL_BUILD_REV}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateBuildStamp.cmake"
+    COMMENT "Checking Ravel build stamp"
+    VERBATIM
+)
+add_custom_target(ravel-build-stamp DEPENDS "${_ravel_build_stamp_header}")
+add_dependencies(ravel-shell ravel-build-stamp)
+
 set(_ravel_build_info_defs
     "RAVEL_SHELL_VERSION=\"${PROJECT_VERSION}\""
     "RAVEL_CHANNEL=\"${RAVEL_CHANNEL}\""
     "RAVEL_LADYBIRD_REV=\"${_ravel_lb_rev}\""
     "RAVEL_LADYBIRD_DATE=\"${_ravel_lb_date}\""
     "RAVEL_BUILT_WITH=\"${RAVEL_BUILT_WITH}\""
-    "RAVEL_BUILD_TIMESTAMP=\"${_ravel_build_timestamp}\""
-    "RAVEL_BUILD_REV=\"${_ravel_build_rev}\""
 )
 
 target_compile_definitions(ravel-shell PRIVATE
@@ -1221,7 +1198,9 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+    "${_ravel_build_stamp_dir}"
 )
+add_dependencies(ravel-presentation-tests ravel-build-stamp)
 
 target_compile_definitions(ravel-presentation-tests PRIVATE
     "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
@@ -2546,7 +2525,9 @@ target_include_directories(ravel-boosts-vim-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+    "${_ravel_build_stamp_dir}"
 )
+add_dependencies(ravel-presentation-tests ravel-build-stamp)
 
 target_compile_options(ravel-boosts-vim-tests PRIVATE
     -Wall
@@ -2759,7 +2740,9 @@ set_target_properties(ravel-build-info-tests PROPERTIES
 target_include_directories(ravel-build-info-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${_ravel_build_stamp_dir}"
 )
+add_dependencies(ravel-build-info-tests ravel-build-stamp)
 
 target_compile_definitions(ravel-build-info-tests PRIVATE
     ${_ravel_build_info_defs}
@@ -2880,6 +2863,7 @@ get_target_property(_ravel_display_metadata_sources ravel-presentation-tests SOU
 list(REMOVE_ITEM _ravel_display_metadata_sources tests/test_wayland_presentation.cpp)
 add_executable(ravel-display-metadata-tests tests/test_display_metadata.cpp ${_ravel_display_metadata_sources})
 set_target_properties(ravel-display-metadata-tests PROPERTIES AUTOMOC ON)
+add_dependencies(ravel-display-metadata-tests ravel-build-stamp)
 foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
     get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
     if(_ravel_value)
@@ -2896,6 +2880,7 @@ get_target_property(_ravel_scroll_bench_sources ravel-presentation-tests SOURCES
 list(REMOVE_ITEM _ravel_scroll_bench_sources tests/test_wayland_presentation.cpp)
 add_executable(ravel-scroll-bench EXCLUDE_FROM_ALL tests/scroll_bench_main.cpp ${_ravel_scroll_bench_sources})
 set_target_properties(ravel-scroll-bench PROPERTIES AUTOMOC ON)
+add_dependencies(ravel-scroll-bench ravel-build-stamp)
 foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
     get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
     if(_ravel_value)

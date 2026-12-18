@@ -305,7 +305,7 @@ Column {
         SettingsRow {
             objectName: "settingsRow_about_copy_version"
             title: aboutRoot.copiedRowId === "about_copy_version" ? qsTr("Copied") : qsTr("Copy version info")
-            subtitle: qsTr("Version, channel, engine, Qt and desktop. No paths or names.")
+            subtitle: qsTr("Version, build, channel, engine, Qt and desktop. No paths or names.")
             clickableRow: true
             showDivider: false
             onRowClicked: aboutRoot.copyValue("about_copy_version", BuildInfo.versionInfoText())

@@ -222,6 +222,8 @@ ravel snapshot --tab tab_1
 ravel mcp                     # stdio MCP server (15 tools)
 ```
 
+`ravel --version`, `raveld --version`, and `ravel-shell --version` print the source commit's short hash and UTC date (`0.1.0 (<hash>, <YYYY-MM-DD>)`) when known. `ravel status --json` includes the same `build_rev` (ending in `-dirty` for Nix builds of an uncommitted tree) and `build_date` (UTC `YYYY-MM-DD`) fields, omitting either when unknown.
+
 ### Agent web access per Space
 
 Each Space has its own rules for scripts and assistants under `[automation.spaces.<space-id>]`:

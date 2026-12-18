@@ -45,6 +45,9 @@ public:
     static QString buildRev();
     static QString versionLine();
     static QString cliVersion();
+    static void initFromEnvironment();
+    static void resetRuntimeBuildInfoForTesting();
+    static QString sanitizeBuildRev(QString const& raw);
     static QString engineRev();
     static QString engineRevFull();
     static QString engineDate();

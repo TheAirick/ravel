@@ -37,7 +37,7 @@ const PALETTE_IO_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
 #[command(
     name = "ravel",
-    version = ravel_ipc::CLI_VERSION,
+    version,
     about = "CLI client for Ravel — Composed for Linux"
 )]
 pub struct CliArgs {
@@ -1911,8 +1911,8 @@ fn run_status(
         Some((version, daemon_pid, active_tabs, shell_connected)) => StatusReport {
             ok: true,
             cli_version: env!("CARGO_PKG_VERSION").to_owned(),
-            build_rev: ravel_ipc::BUILD_REV.map(str::to_owned),
-            build_date: ravel_ipc::BUILD_DATE.map(str::to_owned),
+            build_rev: ravel_ipc::build_rev(),
+            build_date: ravel_ipc::build_date(),
             protocol_version: PROTOCOL_VERSION,
             config_path: config_path.display().to_string(),
             automation_enabled: true,
@@ -1930,8 +1930,8 @@ fn run_status(
         None => StatusReport {
             ok: false,
             cli_version: env!("CARGO_PKG_VERSION").to_owned(),
-            build_rev: ravel_ipc::BUILD_REV.map(str::to_owned),
-            build_date: ravel_ipc::BUILD_DATE.map(str::to_owned),
+            build_rev: ravel_ipc::build_rev(),
+            build_date: ravel_ipc::build_date(),
             protocol_version: PROTOCOL_VERSION,
             config_path: config_path.display().to_string(),
             automation_enabled: config.automation.enabled,

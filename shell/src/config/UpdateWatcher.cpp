@@ -359,7 +359,9 @@ QProcessEnvironment UpdateWatcher::sanitizedRestartEnvironment(
             env.remove(var);
     }
 
-    if (QFileInfo(runningCanonical).fileName().endsWith(QStringLiteral("-wrapped"))) {
+    bool const runningIsWrapped = QFileInfo(runningCanonical).fileName().endsWith(QStringLiteral("-wrapped"))
+        || QFileInfo(resolve_running_canonical(QString())).fileName().endsWith(QStringLiteral("-wrapped"));
+    if (runningIsWrapped) {
         for (QString const& var : {
                  QStringLiteral("QT_PLUGIN_PATH"),
                  QStringLiteral("QML_IMPORT_PATH"),
