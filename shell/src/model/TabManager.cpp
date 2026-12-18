@@ -2051,6 +2051,12 @@ QVector<int> TabManager::activeTabIdsInGroupSubtree(QString const& groupId) cons
 
 bool TabManager::recordActiveTabInCollapsedAncestors(int tabId)
 {
+    QString const collapsedMode = effectiveConfig()
+        ? effectiveConfig()->collapsedGroupShows()
+        : QStringLiteral("active");
+    if (collapsedMode == QStringLiteral("none"))
+        return false;
+
     auto const* tab = tabById(tabId);
     if (!tab || tab->isEssential || tab->groupId.isEmpty())
         return false;
@@ -6257,15 +6263,28 @@ QVariantMap TabManager::applyWorkspaceMove(
     }
     for (int gi = 0; gi < m_groups.size(); ++gi) {
         TabGroupEntry const& g = m_groups.at(gi);
-        if (!unitGroupSet.contains(g.id))
-            continue;
-        WorkspaceMoveUndoGroup ug;
-        ug.groupId = g.id;
-        ug.workspaceId = g.workspaceId;
-        ug.parentGroupId = g.parentGroupId;
-        ug.isPinned = g.isPinned;
-        ug.groupIndex = gi;
-        undoSnap.groups.append(ug);
+        if (unitGroupSet.contains(g.id)) {
+            WorkspaceMoveUndoGroup ug;
+            ug.groupId = g.id;
+            ug.workspaceId = g.workspaceId;
+            ug.parentGroupId = g.parentGroupId;
+            ug.isPinned = g.isPinned;
+            ug.groupIndex = gi;
+            undoSnap.groups.append(ug);
+        }
+        if (!g.isExpanded) {
+            bool relevant = unitGroupSet.contains(g.id);
+            if (!relevant) {
+                for (int keptId : g.collapsedKeptTabIds) {
+                    if (unitTabSet.contains(keptId)) {
+                        relevant = true;
+                        break;
+                    }
+                }
+            }
+            if (relevant)
+                undoSnap.groupPrevCollapsedKept.insert(g.id, g.collapsedKeptTabIds);
+        }
     }
     for (QString const& sid : unit.stackIds) {
         if (recordedStackIds.contains(sid))
@@ -7048,6 +7067,26 @@ bool TabManager::undoLastWorkspaceMove()
         }
         if (archivedChanged)
             emit archiveChanged();
+    }
+
+    // RAV-4 review nit: restore pre-move collapsed-folder kept tabs on undo.
+    if (!snap.groupPrevCollapsedKept.isEmpty()) {
+        QSet<QString> movedGroupIds;
+        for (auto const& ug : snap.groups)
+            movedGroupIds.insert(ug.groupId);
+        for (auto it = snap.groupPrevCollapsedKept.constBegin(); it != snap.groupPrevCollapsedKept.constEnd(); ++it) {
+            auto* g = mutableGroupById(it.key());
+            if (!g || g->isExpanded)
+                continue;
+            if (movedGroupIds.contains(g->id)) {
+                g->collapsedKeptTabIds = it.value();
+            } else {
+                for (int keptId : it.value()) {
+                    if (snapTabSet.contains(keptId) && !g->collapsedKeptTabIds.contains(keptId))
+                        g->collapsedKeptTabIds.append(keptId);
+                }
+            }
+        }
     }
 
     QList<int> roles {
@@ -8524,7 +8563,12 @@ bool TabManager::setGroupExpanded(QString const& groupId, bool expanded)
         return true;
     }
 
-    QVector<int> nextKept = activeTabIdsInGroupSubtree(groupId);
+    QString const collapsedMode = effectiveConfig()
+        ? effectiveConfig()->collapsedGroupShows()
+        : QStringLiteral("active");
+    QVector<int> nextKept = (collapsedMode == QStringLiteral("none"))
+        ? QVector<int>{}
+        : activeTabIdsInGroupSubtree(groupId);
     if (!grp->isExpanded && grp->collapsedKeptTabIds == nextKept)
         return true;
     grp->isExpanded = false;

@@ -10348,6 +10348,135 @@ void test_rav74_ctrl_tab_visible_and_awake()
         && !sleepMgr.tabById(tAwake2)->isLoaded;
     check(staysOnOnlyAwakeNext && staysOnOnlyAwakePrev,
         "RAV-74 #1: Ctrl+Tab stays on active tab when all other visible tabs are asleep");
+
+    // 6. RAV-4 + RAV-74 integration: Ctrl+Tab lands on a tab kept visible in a collapsed folder and skips hidden siblings
+    {
+        mgr.activateTab(t1);
+        mgr.setGroupExpanded(g1, false);
+        bool const clearedFirst = sidebarModel.rowIndexForTab(f1) < 0 && !mgr.isTabVisibleInSidebar(f1);
+        mgr.activateTab(f1);
+        mgr.activateTab(t1);
+        bool const keptVisibleAfterSwitch = sidebarModel.rowIndexForTab(f1) >= 0
+            && sidebarModel.rowIndexForTab(f2) < 0
+            && mgr.isTabVisibleInSidebar(f1)
+            && !mgr.isTabVisibleInSidebar(f2);
+        QSet<int> const keptCycleNext = collectCycle(true, mgr.rowCount() + 2);
+        mgr.activateTab(t1);
+        QSet<int> const keptCyclePrev = collectCycle(false, mgr.rowCount() + 2);
+        mgr.activateTab(t1);
+        mgr.setGroupExpanded(g1, false);
+        QSet<int> const afterRecollapse = collectCycle(true, mgr.rowCount() + 2);
+        check(clearedFirst && keptVisibleAfterSwitch
+                && keptCycleNext.contains(f1) && !keptCycleNext.contains(f2)
+                && keptCyclePrev.contains(f1) && !keptCyclePrev.contains(f2)
+                && !afterRecollapse.contains(f1) && !afterRecollapse.contains(f2),
+            "RAV-74 + RAV-4: Ctrl+Tab lands on a kept-visible tab under a collapsed folder and skips hidden/re-collapsed siblings");
+    }
+
+    // 7. Nested outermost collapsed ancestor: child's kept list must not leak when collapsed parent hasn't kept it
+    {
+        int const subKept = subTab;
+        int const subHidden = mgr.createTabInGroup(gChild, QStringLiteral("https://subhidden.example/"), false);
+        mgr.setGroupExpanded(gParent, true);
+        mgr.setGroupExpanded(gChild, true);
+        mgr.activateTab(subKept);
+        mgr.setGroupExpanded(gChild, false);
+        mgr.activateTab(t1);
+        mgr.setGroupExpanded(gParent, false);
+        bool const hiddenWhenParentCollapsed = sidebarModel.rowIndexForTab(subKept) < 0
+            && !mgr.isTabVisibleInSidebar(subKept);
+        QSet<int> const cycleWhileParentOnly = collectCycle(true, mgr.rowCount() + 2);
+
+        mgr.activateTab(subKept);
+        mgr.activateTab(t1);
+        bool const shownWhenParentKeeps = sidebarModel.rowIndexForTab(subKept) >= 0
+            && sidebarModel.rowIndexForTab(subHidden) < 0
+            && mgr.isTabVisibleInSidebar(subKept)
+            && !mgr.isTabVisibleInSidebar(subHidden);
+        QSet<int> const cycleWhenParentKeeps = collectCycle(true, mgr.rowCount() + 2);
+        check(hiddenWhenParentCollapsed
+                && !cycleWhileParentOnly.contains(subKept)
+                && shownWhenParentKeeps
+                && cycleWhenParentKeeps.contains(subKept)
+                && !cycleWhenParentKeeps.contains(subHidden),
+            "RAV-74 + RAV-4: outermost collapsed ancestor kept list drives both sidebar and Ctrl+Tab");
+        mgr.closeGroup(gParent);
+    }
+
+    // 8. RAV-4 nit: Hide all ("none") mode must not record kept tabs
+    {
+        Ravel::RavelConfig noneCfg(false);
+        noneCfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));
+        Ravel::TabManager noneMgr;
+        noneMgr.setConfigForTesting(&noneCfg);
+        Ravel::SidebarListModel noneModel;
+        noneModel.setConfig(&noneCfg);
+        noneModel.setTabManager(&noneMgr);
+
+        QString const gHide = noneMgr.createGroup(QStringLiteral("HideAll"), false);
+        int const h1 = noneMgr.createTabInGroup(gHide, QStringLiteral("https://h1.example/"), false);
+        int const h2 = noneMgr.createTabInGroup(gHide, QStringLiteral("https://h2.example/"), false);
+        int const hOut = noneMgr.createTab(QStringLiteral("https://hout.example/"), false);
+        noneMgr.activateTab(h1);
+        noneMgr.setGroupExpanded(gHide, false);
+        noneMgr.activateTab(hOut);
+        noneMgr.activateTab(h2);
+        noneMgr.activateTab(hOut);
+        bool const emptyInNone = noneMgr.groupById(gHide)->collapsedKeptTabIds.isEmpty();
+
+        noneCfg.setCollapsedGroupShows(QStringLiteral("active"));
+        bool const stillHiddenAfterConfigFlip = noneModel.rowIndexForTab(h1) < 0
+            && noneModel.rowIndexForTab(h2) < 0
+            && !noneMgr.isTabVisibleInSidebar(h1)
+            && !noneMgr.isTabVisibleInSidebar(h2);
+        check(emptyInNone && stillHiddenAfterConfigFlip,
+            "RAV-4 nit: collapsed_group_shows='none' does not record kept tabs");
+    }
+
+    // 9. RAV-4 nit: undoing a Space move restores collapsed kept-visible state (both tab move and folder move)
+    {
+        Ravel::RavelConfig undoCfg(false);
+        undoCfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+        Ravel::TabManager undoMgr;
+        undoMgr.setConfigForTesting(&undoCfg);
+        Ravel::SidebarListModel undoModel;
+        undoModel.setConfig(&undoCfg);
+        undoModel.setTabManager(&undoMgr);
+
+        QString const wsSrc = undoMgr.activeWorkspaceId();
+        QString const wsDst = undoMgr.createWorkspace(QStringLiteral("DestSpace"));
+        QString const gKeep = undoMgr.createGroup(QStringLiteral("KeptFolder"), false);
+        int const k1 = undoMgr.createTabInGroup(gKeep, QStringLiteral("https://k1.example/"), false);
+        int const k2 = undoMgr.createTabInGroup(gKeep, QStringLiteral("https://k2.example/"), false);
+        int const sOut = undoMgr.createTab(QStringLiteral("https://sout.example/"), false);
+        undoMgr.activateTab(k1);
+        undoMgr.setGroupExpanded(gKeep, false);
+        undoMgr.activateTab(sOut);
+
+        QVariantMap const tabMoveRes = undoMgr.moveTabToWorkspace(k1, wsDst);
+        bool const movedOutPruned = tabMoveRes.value(QStringLiteral("ok")).toBool()
+            && !undoMgr.groupById(gKeep)->collapsedKeptTabIds.contains(k1);
+        bool const undoneTabMove = undoMgr.undoLastWorkspaceMove()
+            && undoMgr.tabById(k1) != nullptr
+            && undoMgr.tabById(k1)->workspaceId == wsSrc
+            && undoMgr.tabById(k1)->groupId == gKeep
+            && undoMgr.groupById(gKeep)->collapsedKeptTabIds.contains(k1)
+            && undoModel.rowIndexForTab(k1) >= 0
+            && undoModel.rowIndexForTab(k2) < 0
+            && undoMgr.isTabVisibleInSidebar(k1)
+            && !undoMgr.isTabVisibleInSidebar(k2);
+
+        QVariantMap const grpMoveRes = undoMgr.moveGroupToWorkspace(gKeep, wsDst);
+        bool const undoneGroupMove = grpMoveRes.value(QStringLiteral("ok")).toBool()
+            && undoMgr.undoLastWorkspaceMove()
+            && undoMgr.groupById(gKeep)->workspaceId == wsSrc
+            && !undoMgr.groupById(gKeep)->isExpanded
+            && undoMgr.groupById(gKeep)->collapsedKeptTabIds.contains(k1)
+            && undoModel.rowIndexForTab(k1) >= 0
+            && undoMgr.isTabVisibleInSidebar(k1);
+        check(movedOutPruned && undoneTabMove && undoneGroupMove,
+            "RAV-4 nit: undoLastWorkspaceMove restores collapsed folder kept-visible state");
+    }
 }
 
 void test_rav74_manual_vs_auto_pip_return()

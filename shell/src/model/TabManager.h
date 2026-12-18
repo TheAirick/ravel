@@ -1092,6 +1092,7 @@ private:
         QVector<WorkspaceMoveUndoStack> stacks;
         QVector<WorkspaceMoveUndoStackSibling> stackSiblings;
         QVector<WorkspaceMoveUndoSplit> splits;
+        QHash<QString, QVector<int>> groupPrevCollapsedKept;
         QHash<QString, QString> archivedPrevWorkspace;
     };
     QVector<int> visibleTabOrderForActiveWorkspace() const;
