@@ -467,7 +467,6 @@ public:
     Q_INVOKABLE static QString formatClosedRelativeTime(qint64 closedAtMs, qint64 nowMs = 0);
 
     Q_INVOKABLE void navigateActive(QString const& rawUrl);
-    Q_INVOKABLE void loadStartPageActive();
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();

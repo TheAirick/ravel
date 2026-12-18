@@ -216,9 +216,11 @@ Item {
         height: pill.height
         // The dragged row is drawn at 35 %; its highlight goes with it. A row the TravelGhost is
         // carrying (RAV-53 item 8) is hidden until the ghost lands, highlight and all.
-        opacity: pill.target
-            ? (pill.target.isBeingDragged ? 0.35 : 1.0) * (pill.target.travelOpacity !== undefined ? pill.target.travelOpacity : 1.0)
-            : pill.restDim
+        opacity: (pill.target
+            ? (pill.target.isBeingDragged ? 0.35 : 1.0)
+                * (pill.target.travelOpacity !== undefined ? pill.target.travelOpacity : 1.0)
+                * (pill.target.pillOpacity !== undefined ? pill.target.pillOpacity : 1.0)
+            : pill.restDim)
 
         // Subtle ambient glow (clean Workspace-accent soft halo, zero dark shadow bleed, RAV-32).
         // An existing analytic SDF shader item, no layer: moving it only moves its node.

@@ -7,6 +7,7 @@ Item {
     id: canvasFrame
 
     property var tabManager: null
+    property var startPageController: null
     property var mediaController: null
     property Item pipVideoHost: null
     property bool pipControlsVisible: false
@@ -41,6 +42,13 @@ Item {
     readonly property bool downloadPromptVisible: Number(canvasFrame.downloadPrompt.count) > 0
     // Held files the user allowed that couldn't be saved (blob:, data: and POST files, failed requests).
     readonly property bool downloadNoticeVisible: !canvasFrame.downloadPromptVisible && Number(canvasFrame.downloadPrompt.notice) > 0
+
+    signal searchBoxRequested()
+
+    function focusStartPageSearch(selectText) {
+        if (mainStartPage && mainStartPage.focusSearch)
+            mainStartPage.focusSearch(Boolean(selectText))
+    }
 
     function downloadPromptFor(view, revision): var {
         if (!view || revision < 0)
@@ -610,6 +618,7 @@ Item {
 
                 anchors.fill: parent
 
+                readonly property bool isDraftSplitPane: Boolean(tabSlot && tabSlot.isDraft && tabSlot.url === "")
                 readonly property bool readerOn: Boolean(tabSlot && tabSlot.readerOn)
                 readonly property bool readerCoversWebView: Boolean(paneBody.readerOn
                     && readerLoader.item
@@ -722,7 +731,10 @@ Item {
                     id: webViewLoader
                     x: 0
                     y: 0
-                    active: Boolean(paneBody.tabSlot && paneBody.tabSlot.internalPage === "" && (paneBody.tabSlot.isLoaded || paneBody.tabSlot.everLoaded))
+                    active: Boolean(paneBody.tabSlot
+                        && !paneBody.isDraftSplitPane
+                        && paneBody.tabSlot.internalPage === ""
+                        && (paneBody.tabSlot.isLoaded || paneBody.tabSlot.everLoaded))
                     opacity: (paneBody.readerCoversWebView && !paneBody.isInPip) ? 0.0 : 1.0
                     onLoaded: paneBody.syncPipHosting()
                     sourceComponent: Component {
@@ -779,6 +791,7 @@ Item {
                                         || canvasFrame.pasteConfirmBarVisible
                                         || canvasFrame.downloadPromptVisible
                                         || canvasFrame.downloadNoticeVisible
+                                        || mainStartPage.visible
                                         || VimHintController.active
                                         || canvasFrame.isSplitView
                                         || paneBody.showAgentChrome
@@ -825,6 +838,16 @@ Item {
                                     canvasFrame.mediaController.exitPip(false)
                             }
 
+                            onHasFrameChanged: {
+                                if (tabWebView.hasFrame
+                                        && paneBody.tabSlot
+                                        && paneBody.tabSlot.isActive
+                                        && canvasFrame.tabManager
+                                        && canvasFrame.tabManager.startPageState === "handoff") {
+                                    canvasFrame.tabManager.finishStartPageHandoff()
+                                }
+                            }
+
                             Component.onCompleted: {
                                 if (canvasFrame.tabManager && paneBody.tabSlot)
                                     canvasFrame.tabManager.attachWebView(paneBody.tabSlot.tabId, tabWebView)
@@ -833,6 +856,40 @@ Item {
                             Component.onDestruction: {
                                 if (canvasFrame.tabManager && paneBody.tabSlot)
                                     canvasFrame.tabManager.detachWebView(paneBody.tabSlot.tabId, tabWebView)
+                            }
+                        }
+                    }
+                }
+
+                // Split-pane compact StartPage for "Split with new tab" draft panes (RAV-67)
+                Loader {
+                    id: splitDraftStartLoader
+                    objectName: "splitDraftStartLoader_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                    anchors.fill: parent
+                    z: 5
+                    active: paneBody.isDraftSplitPane && Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible)
+                    sourceComponent: Component {
+                        StartPage {
+                            objectName: "splitDraftStartPage_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                            compact: true
+                            tabManager: canvasFrame.tabManager
+                            startPageController: canvasFrame.startPageController
+                            onUrlSubmitted: function(rawUrl) {
+                                var tid = paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
+                                if (canvasFrame.tabManager && tid >= 0) {
+                                    canvasFrame.tabManager.activateTab(tid)
+                                    canvasFrame.tabManager.promoteDraftTab(tid)
+                                    canvasFrame.tabManager.navigateActive(rawUrl)
+                                }
+                            }
+                            onEscapePressed: {
+                                var tid = paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
+                                if (canvasFrame.tabManager && tid >= 0)
+                                    canvasFrame.tabManager.closeTab(tid)
+                            }
+                            Component.onCompleted: {
+                                if (paneBody.tabSlot && paneBody.tabSlot.isActive)
+                                    Qt.callLater(function() { focusSearch(false) })
                             }
                         }
                     }
@@ -1290,6 +1347,7 @@ Item {
                 required property string initialUrl
                 required property string internalPage
                 required property bool skipStartPage
+                required property bool isDraft
                 required property bool isActive
                 required property bool isLoaded
                 required property bool agentActive
@@ -1585,6 +1643,7 @@ Item {
                 && canvasFrame.tabManager.activeHoveredUrl.length > 0
                 && canvasFrame.tabManager.activePresentationMode !== "wayland-dmabuf"
                 && !canvasFrame.tabManager.activeReaderOn
+                && !mainStartPage.startPageShown
 
             Text {
                 id: hoverText
@@ -1599,6 +1658,40 @@ Item {
                 font.pixelSize: Theme.fontSmall
                 font.hintingPreference: Font.PreferNoHinting
                 elide: Text.ElideMiddle
+            }
+        }
+    }
+
+    // Calm Ravel-drawn Start Page overlay (RAV-67): zero WebContent process until user commits.
+    StartPage {
+        id: mainStartPage
+        objectName: "startPageRoot"
+        anchors.fill: parent
+        z: 12
+        tabManager: canvasFrame.tabManager
+        startPageController: canvasFrame.startPageController
+        searchBoxOnlyMode: RavelConfig.newTabPage === "search-box"
+        cornerRadius: canvasFrame.cornerRadius
+
+        readonly property string _spState: canvasFrame.startPageController
+            ? String(canvasFrame.startPageController.startPageState || "none")
+            : (canvasFrame.tabManager ? String(canvasFrame.tabManager.startPageState || "none") : "none")
+        readonly property int _spActiveTab: canvasFrame.startPageController
+            ? Number(canvasFrame.startPageController.windowActiveTabId)
+            : (canvasFrame.tabManager ? Number(canvasFrame.tabManager.activeTabId) : -1)
+        readonly property bool startPageShown: _spState !== "none" && (_spActiveTab < 0 || _spState === "handoff")
+
+        opacity: startPageShown ? 1.0 : 0.0
+        visible: opacity > 0.001 || startPageShown
+        enabled: startPageShown && _spState !== "handoff"
+        onSearchBoxRequested: canvasFrame.searchBoxRequested()
+
+        Behavior on opacity {
+            enabled: Motion.fadesAllowed
+            NumberAnimation {
+                duration: mainStartPage.startPageShown ? Motion.base : Motion.loadHandoff
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: mainStartPage.startPageShown ? Motion.easeOutCurve : Motion.easeInCurve
             }
         }
     }

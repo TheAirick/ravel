@@ -213,7 +213,9 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
 
     // ---- 1. Spaces and tabs: Personal (here), Test and Work with media, a Sandboxed Space ----
     QString const personal = tabs->currentWorkspaceId();
-    int const personalHome = tabs->activeTabId();
+    int personalHome = tabs->activeTabId();
+    if (personalHome < 0)
+        personalHome = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Personal home")), true);
     QString const test = tabs->createWorkspace(QStringLiteral("Test"), QString(), QColor(QStringLiteral("#BB9AF7")));
     QString const work = tabs->createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#9ECE6A")));
     QString const sandboxed = tabs->createWorkspace(QStringLiteral("Private"), QString(), QColor(QStringLiteral("#F7768E")));

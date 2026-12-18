@@ -188,7 +188,9 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
 
     // ---- 1. A scripted set of tabs ----
     QString const ws = tabs->activeWorkspaceId();
-    int const tabActive = tabs->activeTabId();
+    int tabActive = tabs->activeTabId();
+    if (tabActive < 0)
+        tabActive = tabs->createTab(dataUrl(QStringLiteral("Active tab")), true, -1, true);
     int const tabToday = tabs->createTab(dataUrl(QStringLiteral("Gemini · Plan the RAV-48 rollout")), false, -1, true);
     int const tabPinned = tabs->createTab(dataUrl(QStringLiteral("TheAirick/ravel: Composed for Linux")), false, -1, true);
     tabs->setTabPinned(tabPinned, true);

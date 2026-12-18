@@ -8431,6 +8431,47 @@ void test_rav67_start_page_and_next_tab_rule()
         check(m.promoteDraftTab(promotedDraftId) && !m.tabById(promotedDraftId)->isDraftTab
                 && m.startPageState() == QStringLiteral("none"),
             "RAV-67: promoteDraftTab converts Website draft tab into a real tab");
+
+        // Closing the last non-draft tab in Website mode opens the configured Website draft tab
+        // (including localhost); closing that draft tab settles in resting without looping, and
+        // agent close stays quiet resting without opening any website.
+        cfg.setNewTabUrl(QStringLiteral("localhost:8080/home"));
+        check(m.closeTab(promotedDraftId)
+                && m.activeTabId() > 0
+                && m.tabById(m.activeTabId())->isDraftTab
+                && m.tabById(m.activeTabId())->url == QStringLiteral("https://localhost:8080/home")
+                && m.startPageState() == QStringLiteral("draft"),
+            "RAV-67: closing last tab in Website mode opens Website draft tab (with localhost support)");
+        int const closeDraftId = m.activeTabId();
+        check(m.closeTab(closeDraftId)
+                && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting"),
+            "RAV-67: closing the Website draft tab settles in resting without looping");
+        int const agentWebTab = m.createAgentTab(QStringLiteral("default"), QStringLiteral("https://agent.example/"));
+        m.activateTab(agentWebTab);
+        check(m.closeTabFromAgent(agentWebTab)
+                && m.activeTabId() == -1
+                && m.startPageState() == QStringLiteral("resting")
+                && m.quietResting(),
+            "RAV-67: closeTabFromAgent never opens Website mode and enters quietResting");
+
+        // Split with new tab (empty URL) opens a draft split pane with startPageState == "none"
+        // so the sibling pane remains visible; closing/cancelling removes it without closedTabs record.
+        cfg.setNewTabPage(QStringLiteral("start-page"));
+        m.clearClosedTabsForTesting();
+        int const splitHost = m.createTab(QStringLiteral("https://left.example/"), true);
+        int const splitDraft = m.createSplitWithNewTab(splitHost);
+        check(splitDraft > 0
+                && m.activeTabId() == splitDraft
+                && m.tabById(splitDraft)->isDraftTab
+                && !m.tabById(splitDraft)->splitGroupId.isEmpty()
+                && m.startPageState() == QStringLiteral("none"),
+            "RAV-67: createSplitWithNewTab opens draft split pane without full-canvas overlay");
+        check(m.closeTab(splitDraft)
+                && m.activeTabId() == splitHost
+                && m.closedTabCount() == 0,
+            "RAV-67: closing draft split pane keeps sibling pane without closed-tab record");
+        m.closeTab(splitHost);
     }
 
     // 6. Automation Space: background agent tab on empty browser never steals activeTabId, and

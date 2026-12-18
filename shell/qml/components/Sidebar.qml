@@ -69,6 +69,7 @@ Item {
     signal resizeWidthRequested(int newWidth)
     signal resetWidthRequested()
     signal newTabRequested()
+    signal startPageFocusRequested()
     signal focusUrlBarRequested()
     signal focusWebViewRequested()
     signal settingsRequested(string section)
@@ -1275,6 +1276,7 @@ Item {
             Layout.fillWidth: true
             canGoBack: sidebar.tabManager ? sidebar.tabManager.activeCanGoBack : false
             canGoForward: sidebar.tabManager ? sidebar.tabManager.activeCanGoForward : false
+            canReload: sidebar.tabManager ? sidebar.tabManager.activeTabId >= 0 : false
             isLoading: sidebar.tabManager ? sidebar.tabManager.activeIsLoading : false
             sidebarCollapsed: sidebar.collapsed
             organizerOpen: sidebar.organizerOpen
@@ -1314,12 +1316,14 @@ Item {
             Layout.fillWidth: true
             tabManager: sidebar.tabManager
             activeTabId: sidebar.tabManager ? sidebar.tabManager.activeTabId : -1
+            startPageActive: Boolean(sidebar.tabManager && sidebar.tabManager.activeTabId < 0)
             url: sidebar.tabManager ? sidebar.tabManager.activeUrl : ""
             isLoading: sidebar.tabManager ? sidebar.tabManager.activeIsLoading : false
             loadProgress: sidebar.tabManager ? sidebar.tabManager.activeLoadProgress : 0.0
             siteControlsOpen: siteControls.visible
             readerState: sidebar.tabManager ? sidebar.tabManager.activeReaderState : "off"
             readerMinutes: sidebar.tabManager ? sidebar.tabManager.activeReaderMinutes : 0
+            onStartPageFocusRequested: sidebar.startPageFocusRequested()
             onReaderToggleRequested: {
                 if (sidebar.tabManager)
                     sidebar.tabManager.toggleReaderModeActive()
@@ -1442,6 +1446,7 @@ Item {
                 }
 
                 onNewTabRequested: sidebar.newTabRequested()
+                onFocusStartPageRequested: sidebar.startPageFocusRequested()
                 onFocusUrlBarRequested: sidebar.focusUrlBarRequested()
                 onFocusWebViewRequested: sidebar.focusWebViewRequested()
                 onOpenStackPopoverRequested: function(sid, sname, anchorItem) {

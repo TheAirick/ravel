@@ -9,6 +9,7 @@ Item {
 
     property bool canGoBack: false
     property bool canGoForward: false
+    property bool canReload: true
     property bool isLoading: false
     property bool sidebarCollapsed: false
     property bool organizerOpen: false
@@ -250,6 +251,7 @@ Item {
             IconButton {
                 id: reloadBtn
                 objectName: "reloadButton"
+                enabled: utilityRow.canReload
                 tooltipText: utilityRow.isLoading ? qsTr("Stop") : qsTr("Reload")
                 onClicked: {
                     if (utilityRow.isLoading) {

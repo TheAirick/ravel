@@ -233,15 +233,16 @@ Window {
         var resolved = RavelConfig.resolveAddressInput(trimmed)
         if (!resolved || resolved.length === 0)
             return
-        var wasInternal = peekWin.internalPage.length > 0
+        var wasInternalOrStart = peekWin.internalPage.length > 0 || peekWin._launchInitialUrl.length === 0
         peekWin.internalPage = ""
         peekWin.internalSection = ""
         peekWin.targetUrl = resolved
-        if (wasInternal) {
+        if (wasInternalOrStart) {
             peekWin._launchInitialUrl = resolved
             Qt.callLater(function() {
                 if (peekWin.activeWebView) {
-                    peekWin.activeWebView.loadUrl(resolved)
+                    if (peekWin.activeWebView.url !== resolved)
+                        peekWin.activeWebView.loadUrl(resolved)
                     peekWin.activeWebView.forceActiveFocus()
                 }
             })
@@ -316,8 +317,9 @@ Window {
                 peekWin._launchInitialUrl = nextUrl
                 if (peekWin.activeWebView)
                     peekWin.activeWebView.loadUrl(nextUrl)
-            } else if (peekWin.activeWebView && peekWin.currentUrl.length === 0) {
-                peekWin.activeWebView.loadStartPage()
+            } else {
+                peekWin.targetUrl = ""
+                peekWin._launchInitialUrl = ""
             }
             peekWin.raise()
             peekWin.requestActivate()
@@ -1085,8 +1087,29 @@ Window {
                 id: webViewLoader
                 objectName: "peekWebViewLoader"
                 anchors.fill: parent
-                active: peekWin.peekActive && peekWin.internalPage === ""
+                active: peekWin.peekActive && peekWin.internalPage === "" && peekWin._launchInitialUrl.length > 0
                 sourceComponent: peekWebViewComponent
+            }
+
+            Loader {
+                id: peekStartPageLoader
+                objectName: "peekStartPageLoader"
+                anchors.fill: parent
+                z: 11
+                active: peekWin.peekActive && peekWin.internalPage === "" && peekWin._launchInitialUrl.length === 0
+                sourceComponent: Component {
+                    StartPage {
+                        objectName: "peekStartPage"
+                        compact: true
+                        cornerRadius: Theme.canvasRadius
+                        tabManager: peekWin.tabManager
+                        onUrlSubmitted: function(rawUrl) {
+                            peekWin.navigateFromBar(rawUrl)
+                        }
+                        onEscapePressed: peekWin.dismissPeek()
+                        Component.onCompleted: Qt.callLater(function() { focusSearch(false) })
+                    }
+                }
             }
 
             PermissionPromptBar {

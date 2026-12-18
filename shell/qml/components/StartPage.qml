@@ -12,10 +12,13 @@ Item {
     objectName: "startPageRoot"
 
     property var tabManager: null
+    property var startPageController: null
     property var config: RavelConfig
     property var paletteProvider: PaletteProvider
     property var historyStore: HistoryStore
     property bool compact: false
+    property bool searchBoxOnlyMode: false
+    property real cornerRadius: 0
     property bool isPrivate: Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
     // Parked ricing hook: future background-image support with 55% dark/light readability veil.
     property string backgroundImageSource: ""
@@ -33,18 +36,27 @@ Item {
     property string contextMenuShortcutUrl: ""
     property string addShortcutError: ""
 
+    readonly property string effectiveStartPageState: startPage.startPageController
+        ? String(startPage.startPageController.startPageState || "none")
+        : (startPage.tabManager ? String(startPage.tabManager.startPageState || "none") : "none")
+    readonly property bool searchBoxHintOnly: !startPage.compact && startPage.searchBoxOnlyMode
     readonly property string layoutMode: config ? config.startPageLayout : "full"
     readonly property string shortcutsMode: config ? config.startPageShortcuts : "essentials"
     readonly property bool showShortcutLabels: Boolean(config && config.startPageShortcutLabels)
-    readonly property bool showsShortcutsSection: !compact && layoutMode !== "search-only"
+    readonly property bool showsShortcutsSection: !compact && !searchBoxHintOnly && layoutMode !== "search-only"
         && (shortcutTiles.length > 0 || showsCustomShortcuts)
     readonly property bool showsCustomShortcuts: shortcutsMode === "custom" || shortcutsMode === "both"
-    readonly property bool showsRecentlyClosed: !compact && !isPrivate && layoutMode === "full" && recentClosed.length > 0
+    readonly property bool showsRecentlyClosed: !compact && !searchBoxHintOnly && !isPrivate && layoutMode === "full" && recentClosed.length > 0
 
     signal urlSubmitted(string rawUrl)
     signal escapePressed()
+    signal searchBoxRequested()
 
     function focusSearch(selectText) {
+        if (searchBoxHintOnly) {
+            searchBoxRequested()
+            return
+        }
         searchInput.forceActiveFocus()
         if (selectText)
             searchInput.selectAll()
@@ -145,9 +157,13 @@ Item {
         var trimmed = String(raw || "").trim()
         if (trimmed.length === 0)
             return false
-        if (tabManager && !compact) {
+        if (!compact) {
+            searchInput.focus = false
             clearSearch()
-            tabManager.commitDraft(trimmed)
+            if (startPageController)
+                startPageController.commitDraft(trimmed)
+            else if (tabManager)
+                tabManager.commitDraft(trimmed)
         }
         urlSubmitted(trimmed)
         return true
@@ -162,8 +178,6 @@ Item {
         var kind = String(item.kind || "")
         if ((kind === "tab" || kind === "space") && paletteProvider && paletteProvider.execute) {
             clearSearch()
-            if (tabManager && tabManager.startPageState === "draft" && !compact)
-                tabManager.cancelDraft()
             paletteProvider.execute(String(item.id || ""))
             return true
         }
@@ -206,6 +220,10 @@ Item {
         rebuildShortcuts()
         rebuildRecentClosed()
     }
+    onSearchBoxOnlyModeChanged: {
+        rebuildShortcuts()
+        rebuildRecentClosed()
+    }
     onIsPrivateChanged: {
         rebuildShortcuts()
         rebuildRecentClosed()
@@ -242,6 +260,7 @@ Item {
     // ---- Background wash (SpaceWash) ----
     Rectangle {
         anchors.fill: parent
+        radius: startPage.cornerRadius
         color: startPage.backdropColor
     }
 
@@ -311,9 +330,73 @@ Item {
         }
     }
 
+    // Calm hint when Search Box mode's pop-up was dismissed with Esc
+    Item {
+        objectName: "startPageSearchBoxHint"
+        visible: startPage.searchBoxHintOnly
+        anchors.fill: parent
+        z: 3
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 10
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 7
+
+                Rectangle {
+                    visible: !startPage.isPrivate
+                    width: 8
+                    height: 8
+                    radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: startPage.accentColor
+                }
+
+                WonderIcon {
+                    visible: startPage.isPrivate
+                    name: "shield-check"
+                    opticalSize: 15
+                    color: Theme.textSecondary
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    text: startPage.isPrivate ? qsTr("Private") : startPage.workspaceName
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    font.weight: Theme.fontWeightMedium
+                    font.hintingPreference: Font.PreferNoHinting
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Type to search, or press Ctrl+T")
+                color: Theme.textTertiary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.hintingPreference: Font.PreferNoHinting
+                textFormat: Text.PlainText
+            }
+        }
+
+        Keys.onPressed: function(event) {
+            if (event.text && event.text.trim().length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                startPage.searchBoxRequested()
+                event.accepted = true
+            }
+        }
+    }
+
     // ---- Centered content stack ----
     Item {
         id: centerFrame
+        visible: !startPage.searchBoxHintOnly
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(startPage.compact ? 440 : 560, Math.max(260, startPage.width - 48))
         height: mainCol.implicitHeight
@@ -437,9 +520,11 @@ Item {
                                 onTextChanged: {
                                     startPage.searchQuery = text
                                     if (text.length > 0 && !startPage.compact
-                                        && startPage.tabManager
-                                        && startPage.tabManager.startPageState === "resting") {
-                                        startPage.tabManager.promoteRestingToDraft()
+                                        && startPage.effectiveStartPageState === "resting") {
+                                        if (startPage.startPageController)
+                                            startPage.startPageController.promoteRestingToDraft()
+                                        else if (startPage.tabManager)
+                                            startPage.tabManager.promoteRestingToDraft()
                                     }
                                     startPage.refreshSuggestions()
                                 }
@@ -481,8 +566,12 @@ Item {
                                     if (text.length > 0) {
                                         startPage.clearSearch()
                                     } else {
-                                        if (startPage.tabManager && !startPage.compact)
-                                            startPage.tabManager.cancelDraft()
+                                        if (!startPage.compact) {
+                                            if (startPage.startPageController)
+                                                startPage.startPageController.cancelDraft()
+                                            else if (startPage.tabManager)
+                                                startPage.tabManager.cancelDraft()
+                                        }
                                         startPage.escapePressed()
                                     }
                                     event.accepted = true
@@ -665,8 +754,11 @@ Item {
                                     return
                                 }
                                 var tid = Number(shortcutTile.modelData.tabId)
-                                if (tid > 0 && startPage.tabManager) {
-                                    startPage.tabManager.activateTab(tid)
+                                if (!isNaN(tid) && tid >= 0 && startPage.tabManager) {
+                                    if (startPage.startPageController && !startPage.startPageController.isPrimaryWindow)
+                                        startPage.startPageController.windowActiveTabId = tid
+                                    else
+                                        startPage.tabManager.activateTab(tid)
                                 } else {
                                     startPage.submitQuery(String(shortcutTile.modelData.url || ""))
                                 }
@@ -849,6 +941,7 @@ Item {
                                     }
 
                                     Item {
+                                        visible: startPage.width >= 560
                                         Layout.preferredWidth: Math.max(48, recTimeText.implicitWidth)
                                         Layout.preferredHeight: 18
                                         Layout.alignment: Qt.AlignVCenter
@@ -883,6 +976,7 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
+                                        searchInput.focus = false
                                         if (startPage.tabManager)
                                             startPage.tabManager.reopenClosedTabAt(Number(recentRow.modelData.index))
                                     }

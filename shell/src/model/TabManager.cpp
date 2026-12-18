@@ -1626,11 +1626,11 @@ bool TabManager::activateTab(int tabId)
 
     m_startPageHandoffTimer.stop();
     bool startPageChanged = false;
-    bool const targetIsDraft = m_tabs.at(updatedTargetRow).isDraftTab;
-    QString const desiredState = targetIsDraft ? QStringLiteral("draft") : QStringLiteral("none");
-    if (m_startPageState != desiredState || (!targetIsDraft && m_draftReturnTabId != -1) || m_quietResting) {
+    bool const targetIsOverlayDraft = m_tabs.at(updatedTargetRow).isDraftTab && m_tabs.at(updatedTargetRow).splitGroupId.isEmpty();
+    QString const desiredState = targetIsOverlayDraft ? QStringLiteral("draft") : QStringLiteral("none");
+    if (m_startPageState != desiredState || (!targetIsOverlayDraft && m_draftReturnTabId != -1) || m_quietResting) {
         m_startPageState = desiredState;
-        if (!targetIsDraft)
+        if (!targetIsOverlayDraft)
             m_draftReturnTabId = -1;
         m_quietResting = false;
         startPageChanged = true;
@@ -2218,11 +2218,31 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     emit tabClosed(tabId);
     emit workspacesChanged();
 
+    auto maybeOpenWebsiteDraftOnClose = [&]() -> bool {
+        if (quiet || wasDraftTab)
+            return false;
+        auto const* cfg = effectiveConfig();
+        if (configured_new_tab_page(cfg) != QLatin1String("website"))
+            return false;
+        QString const websiteUrl = RavelConfig::normalizeNewTabUrl(configured_new_tab_url(cfg));
+        if (websiteUrl.isEmpty())
+            return false;
+        m_startPageHandoffTimer.stop();
+        m_draftReturnTabId = -1;
+        m_quietResting = false;
+        if (createDraftWebsiteTab(websiteUrl) >= 0) {
+            emit draftStarted();
+            return true;
+        }
+        return false;
+    };
+
     if (m_tabs.isEmpty()) {
         if (wasActive) {
             deactivateActiveTabInternal();
             emit structureChanged();
-            enterRestingStartPage(quiet);
+            if (!maybeOpenWebsiteDraftOnClose())
+                enterRestingStartPage(quiet);
             if (wasDraftTab)
                 emit draftCancelled();
         } else {
@@ -2238,7 +2258,15 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     if (wasActive) {
         // RAV-67: Use shared awake-MRU rule (split sibling first, then newest awake non-collapsed
         // tab in this Space / MRU Essential; never wake sleeping tabs or collapsed folders).
-        showNextAfterLeaving(splitSiblingFallbackId, {}, quiet);
+        int const nextId = pickNextTabId(m_currentWorkspaceId, {}, splitSiblingFallbackId, QStringLiteral("main"), true);
+        if (nextId >= 0) {
+            activateTab(nextId);
+        } else {
+            deactivateActiveTabInternal();
+            emit structureChanged();
+            if (!maybeOpenWebsiteDraftOnClose())
+                enterRestingStartPage(quiet);
+        }
         if (wasDraftTab)
             emit draftCancelled();
     } else {
@@ -2585,12 +2613,6 @@ void TabManager::navigateActive(QString const& rawUrl)
     }
 }
 
-void TabManager::loadStartPageActive()
-{
-    // Legacy HTML start page retired in RAV-67; keep stub only until Step 4 deletes callers.
-    enterRestingStartPage(/*quiet=*/false);
-}
-
 int TabManager::newTabInsertIndexForWorkspace(QString const& workspaceId) const
 {
     auto const* cfg = effectiveConfig();
@@ -2639,7 +2661,7 @@ void TabManager::removeUntouchedDraftTabs()
 
 int TabManager::createDraftWebsiteTab(QString const& url)
 {
-    QString const normalized = normalize_start_page_shortcut_url(url);
+    QString const normalized = RavelConfig::normalizeNewTabUrl(url);
     if (normalized.isEmpty())
         return -1;
     CreateTabOptions opts;
@@ -2683,7 +2705,7 @@ void TabManager::beginDraft()
     }
 
     if (mode == QLatin1String("website")) {
-        QString const websiteUrl = normalize_start_page_shortcut_url(configured_new_tab_url(cfg));
+        QString const websiteUrl = RavelConfig::normalizeNewTabUrl(configured_new_tab_url(cfg));
         if (!websiteUrl.isEmpty()) {
             m_draftReturnTabId = returnId;
             m_quietResting = false;
@@ -2802,6 +2824,7 @@ bool TabManager::cancelDraft()
 
     if (canReturnToTab(returnId)) {
         activateTab(returnId);
+        focusActiveWebView();
     } else {
         deactivateActiveTabInternal();
         enterRestingStartPage(/*quiet=*/false);
@@ -6099,6 +6122,8 @@ int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool 
     opts.url = url;
     opts.activate = false;
     opts.insertIndex = sourceRow + 1;
+    opts.skipStartPage = true;
+    opts.isDraftTab = url.trimmed().isEmpty();
     opts.isPinned = source.isPinned;
     opts.isEssential = false;
     opts.groupId = source.groupId;
@@ -6818,7 +6843,7 @@ bool TabManager::switchWorkspace(QString const& id)
     } else {
         deactivateActiveTabInternal();
         emit structureChanged();
-        enterRestingStartPage(/*quiet=*/false);
+        enterRestingStartPage(/*quiet=*/true);
     }
     return true;
 }
@@ -8292,8 +8317,11 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
 
     syncTabFromWebView(tabId, view);
     emit tabWebViewAttached(tabId, view);
-    if (m_activeTabId == tabId)
+    if (m_activeTabId == tabId) {
         emit activeTabChanged();
+        if (m_startPageState == QLatin1String("handoff") || (entry->isDraftTab && !entry->url.isEmpty()))
+            focusActiveWebView();
+    }
 }
 
 void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
@@ -10049,7 +10077,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
 
     m_restoringSession = false;
     if (m_activeTabId < 0) {
-        enterRestingStartPage(/*quiet=*/false);
+        enterRestingStartPage(/*quiet=*/true);
     } else {
         m_startPageHandoffTimer.stop();
         m_startPageState = QStringLiteral("none");

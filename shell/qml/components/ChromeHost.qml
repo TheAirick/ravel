@@ -39,6 +39,7 @@ Item {
     property bool peekAnimating: false
     property bool pinFromPeekAnimating: false
     property bool _transitionGuard: false
+    property bool _searchBoxAutoOpenedForResting: false
     // 0 = idle, 1 = dockedCollapse, 2 = dockedExpand, 3 = peekIn, 4 = peekOut, 5 = pinFromPeek, 6 = fullscreenTransition, 7 = organizerOpen, 8 = organizerClose
     property int lastSidebarTransition: 0
     property real lastWindowPointerX: -1
@@ -682,12 +683,32 @@ Item {
     }
 
     function openNewTabAndFocusUrl() {
-        if (host.tabManager)
-            host.tabManager.createTab("", true)
-        focusUrlBarAndReveal()
+        if (!host.tabManager)
+            return
+        host.tabManager.beginDraft()
+        if (RavelConfig.newTabPage === "search-box") {
+            if (host.targetWindow && host.targetWindow.openAddressSearchBox)
+                host.targetWindow.openAddressSearchBox()
+            return
+        }
+        if (RavelConfig.newTabPage === "website" && host.tabManager.activeTabId >= 0) {
+            host.tabManager.focusActiveWebView()
+            return
+        }
+        if (host.webCanvas && host.webCanvas.focusStartPageSearch)
+            host.webCanvas.focusStartPageSearch(true)
     }
 
     function focusUrlBarAndReveal() {
+        if (host.tabManager && host.tabManager.activeTabId < 0) {
+            if (RavelConfig.newTabPage === "search-box") {
+                if (host.targetWindow && host.targetWindow.openAddressSearchBox)
+                    host.targetWindow.openAddressSearchBox()
+            } else if (host.webCanvas && host.webCanvas.focusStartPageSearch) {
+                host.webCanvas.focusStartPageSearch(true)
+            }
+            return
+        }
         if (host.isZeroChrome) {
             zeroChromeCommandBar.openBar()
             return
@@ -1348,6 +1369,12 @@ Item {
                     function onNewTabRequested() {
                         host.openNewTabAndFocusUrl()
                     }
+                    function onStartPageFocusRequested() {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.webCanvas && host.webCanvas.focusStartPageSearch)
+                            host.webCanvas.focusStartPageSearch(true)
+                    }
                     function onFocusUrlBarRequested() {
                         host.focusUrlBarAndReveal()
                     }
@@ -1544,6 +1571,51 @@ Item {
             onClicked: {
                 if (!startedSystemResize)
                     host.openSidebarPeek(false)
+            }
+        }
+    }
+
+    Connections {
+        target: host.webCanvas
+        ignoreUnknownSignals: true
+        function onSearchBoxRequested() {
+            if (host.targetWindow && host.targetWindow.openAddressSearchBox)
+                host.targetWindow.openAddressSearchBox()
+        }
+    }
+
+    Connections {
+        target: host.tabManager
+        ignoreUnknownSignals: true
+        function onDraftFocusRequested() {
+            if (RavelConfig.newTabPage === "search-box") {
+                if (host.targetWindow && host.targetWindow.openAddressSearchBox)
+                    host.targetWindow.openAddressSearchBox()
+            } else if (host.webCanvas && host.webCanvas.focusStartPageSearch) {
+                host.webCanvas.focusStartPageSearch(true)
+            }
+        }
+        function onStartPageStateChanged() {
+            if (!host.tabManager)
+                return
+            var st = String(host.tabManager.startPageState || "none")
+            if (st === "resting") {
+                if (!host.tabManager.quietResting
+                        && RavelConfig.newTabPage === "search-box"
+                        && !host._searchBoxAutoOpenedForResting) {
+                    host._searchBoxAutoOpenedForResting = true
+                    Qt.callLater(function() {
+                        if (host && host.tabManager
+                                && host.tabManager.startPageState === "resting"
+                                && !host.tabManager.quietResting
+                                && RavelConfig.newTabPage === "search-box"
+                                && host.targetWindow && host.targetWindow.openAddressSearchBox) {
+                            host.targetWindow.openAddressSearchBox()
+                        }
+                    })
+                }
+            } else {
+                host._searchBoxAutoOpenedForResting = false
             }
         }
     }

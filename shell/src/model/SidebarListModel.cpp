@@ -25,6 +25,8 @@ SidebarListModel::~SidebarListModel()
         QObject::disconnect(m_workspacesConn);
     if (m_archiveNoticeConn)
         QObject::disconnect(m_archiveNoticeConn);
+    if (m_startPageConn)
+        QObject::disconnect(m_startPageConn);
     if (m_configConn)
         QObject::disconnect(m_configConn);
 }
@@ -119,6 +121,8 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.tileCount;
     case CanUnloadRole:
         return row.canUnload;
+    case IsDraftRole:
+        return row.isDraft;
     default:
         return {};
     }
@@ -164,6 +168,7 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { ViewModeRole, QByteArrayLiteral("viewMode") },
         { TileCountRole, QByteArrayLiteral("tileCount") },
         { CanUnloadRole, QByteArrayLiteral("canUnload") },
+        { IsDraftRole, QByteArrayLiteral("isDraft") },
     };
 }
 
@@ -188,6 +193,10 @@ void SidebarListModel::setTabManager(TabManager* manager)
         QObject::disconnect(m_archiveNoticeConn);
         m_archiveNoticeConn = {};
     }
+    if (m_startPageConn) {
+        QObject::disconnect(m_startPageConn);
+        m_startPageConn = {};
+    }
 
     m_tabManager = manager;
     if (m_tabManager) {
@@ -199,6 +208,11 @@ void SidebarListModel::setTabManager(TabManager* manager)
         m_archiveNoticeConn = QObject::connect(
             m_tabManager,
             &TabManager::archiveNoticeChanged,
+            this,
+            &SidebarListModel::rebuildRows);
+        m_startPageConn = QObject::connect(
+            m_tabManager,
+            &TabManager::startPageStateChanged,
             this,
             &SidebarListModel::rebuildRows);
         updateWorkspaceConnections();
@@ -445,6 +459,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isPinned = tab.isPinned;
         row.isPeek = isPeek;
         row.recentlySpawned = tab.recentlySpawned;
+        row.isDraft = tab.isDraftTab;
         if (!tab.isPinned) {
             m_tabManager->computeArchiveWarning(tab, nowMs, row.archiveSoonFraction, row.archiveMinutesRemaining);
         }
@@ -614,6 +629,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isPeek = isPeek;
         row.splitGroupId = sg.id;
         row.splitPanes = panes;
+        row.isDraft = (rep && rep->isDraftTab);
         return row;
     };
 
@@ -913,8 +929,31 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         rows.append(newTab);
     }
 
+    bool const showDraftRow = !explicitMode
+        && !m_scopePeekOnly
+        && m_scopeGroupId.isEmpty()
+        && m_tabManager->activeWorkspaceId() == workspaceId
+        && m_tabManager->startPageState() == QLatin1String("draft")
+        && m_tabManager->activeTabId() < 0;
+
+    auto appendDraftRow = [&]() {
+        SidebarRow draft;
+        draft.kind = QStringLiteral("draft");
+        draft.rowKey = QStringLiteral("draft");
+        draft.title = QStringLiteral("New Tab");
+        draft.isActive = true;
+        draft.isDraft = true;
+        rows.append(draft);
+    };
+
+    if (showDraftRow && newTabPos == QStringLiteral("top"))
+        appendDraftRow();
+
     // 4. Today section (archive/clear/tidy undo notices now live in bottom SidebarTray)
     emitSection(/*pinnedSection=*/false);
+
+    if (showDraftRow && newTabPos != QStringLiteral("top"))
+        appendDraftRow();
 
     return rows;
 }
@@ -994,6 +1033,8 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(ViewModeRole);
     if (a.tileCount != b.tileCount || a.tileTabIds != b.tileTabIds)
         roles.append(TileCountRole);
+    if (a.isDraft != b.isDraft)
+        roles.append(IsDraftRole);
     return roles;
 }
 

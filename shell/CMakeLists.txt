@@ -267,6 +267,7 @@ foreach(_comp
     BottomStrip.qml
     ChromeHost.qml
     CommandPalette.qml
+    DraftTabRow.qml
     DragGhost.qml
     DropSlot.qml
     EssentialTile.qml
@@ -648,6 +649,7 @@ qt_add_qml_module(ravel-shell
         qml/components/BottomStrip.qml
         qml/components/ChromeHost.qml
         qml/components/CommandPalette.qml
+        qml/components/DraftTabRow.qml
         qml/components/DragGhost.qml
         qml/components/DropSlot.qml
         qml/components/EssentialTile.qml

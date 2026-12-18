@@ -35,6 +35,7 @@
 #include "model/PeekGeometryStore.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
+#include "model/StartPageController.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
 #include "reader/ReaderText.h"
@@ -830,6 +831,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::PeekGeometryStore>("Ravel.Shell", 1, 0, "PeekGeometryStore");
         qmlRegisterType<Ravel::SitePrefsStore>("Ravel.Shell", 1, 0, "SitePrefsStore");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
+        qmlRegisterType<Ravel::StartPageController>("Ravel.Shell", 1, 0, "StartPageController");
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
         qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
@@ -919,6 +921,7 @@ void test_hover_overlay_and_qml_policy()
                  "BottomStrip",
                  "ChromeHost",
                  "CommandPalette",
+                 "DraftTabRow",
                  "DragGhost",
                  "DropSlot",
                  "EssentialTile",
@@ -943,6 +946,7 @@ void test_hover_overlay_and_qml_policy()
                  "NewTabRow",
                  "OnboardingWizard",
                  "PageProblemCard",
+                 "PaletteResultRow",
                  "PeekWindow",
                  "PermissionPromptBar",
                  "PipWindow",
@@ -998,6 +1002,7 @@ void test_hover_overlay_and_qml_policy()
                  "SpaceSwitcher",
                  "SplitTabRow",
                  "StackPopover",
+                 "StartPage",
                  "TabGroupSection",
                  "TabHoverPopover",
                  "TabRow",
@@ -1032,6 +1037,7 @@ void test_hover_overlay_and_qml_policy()
             warnings.append(list);
         });
 
+        engine.setInitialProperties({ { QStringLiteral("initialUrl"), QStringLiteral("https://example.com") } });
         engine.load(QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Main.qml")));
         check(!engine.rootObjects().isEmpty() && warnings.isEmpty(),
             "Main.qml loads cleanly without warnings in presentation test");
@@ -1946,15 +1952,14 @@ void test_hover_overlay_and_qml_policy()
                                 QCoreApplication::processEvents();
                                 auto* urlInput = sidebarItem->findChild<QQuickItem*>(QStringLiteral("urlInput"));
                                 auto* focusedPh = sidebarItem->findChild<QQuickItem*>(QStringLiteral("urlPillFocusedPlaceholder"));
-                                check(urlInput != nullptr
-                                        && urlInput->hasActiveFocus()
-                                        && urlInput->property("text").toString().isEmpty(),
-                                    "RAV-39: openNewTabAndFocusUrl focuses urlInput with empty text (never about:blank)");
-                                check(focusedPh != nullptr
-                                        && focusedPh->property("text").toString() == QStringLiteral("Search with DuckDuckGo or enter URL"),
-                                    "RAV-39: UrlPill placeholder reflects active search engine (DuckDuckGo)");
+                                auto* startSearch = root->findChild<QQuickItem*>(QStringLiteral("startPageSearchInput"));
+                                check(tabMgr->startPageState() == QStringLiteral("draft")
+                                        && startSearch != nullptr
+                                        && startSearch->hasActiveFocus()
+                                        && startSearch->property("text").toString().isEmpty(),
+                                    "RAV-67: openNewTabAndFocusUrl enters draft StartPage with empty focused search input");
 
-                                // Pump events to confirm start-page load never steals URL bar focus
+                                // Pump events to confirm start-page draft never steals focus
                                 {
                                     QElapsedTimer focusTick;
                                     focusTick.start();
@@ -1964,8 +1969,10 @@ void test_hover_overlay_and_qml_policy()
                                     }
                                 }
                                 QCoreApplication::processEvents();
-                                check(urlInput != nullptr && urlInput->hasActiveFocus(),
-                                    "RAV-39: new-tab urlInput retains activeFocus after start-page load ticks");
+                                check(startSearch != nullptr && startSearch->hasActiveFocus(),
+                                    "RAV-67: draft StartPage search input retains activeFocus after render ticks");
+                                tabMgr->cancelDraft();
+                                QCoreApplication::processEvents();
 
                                 // New Tab in Group also focuses UrlPill cleanly
                                 QString const searchGrp = tabMgr->createGroup(QStringLiteral("SearchFocusGroup"), false);
@@ -10467,18 +10474,21 @@ void test_hover_overlay_and_qml_policy()
                     rootWin->requestActivate();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
 
-                    // 1) Ctrl+T -> type "ladybird browser" -> Return -> focus lands on active RavelWebViewItem and Ctrl+L re-focuses URL bar!
+                    // 1) Ctrl+T -> type "ladybird browser" in StartPage draft -> Return -> focus lands on active RavelWebViewItem and Ctrl+L re-focuses URL bar!
                     QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
-                    int const searchTabId = tabMgr->activeTabId();
-                    bool const urlFocusedOnNewTab = urlPill->property("editing").toBool() && urlInput->hasActiveFocus();
-                    urlInput->setProperty("text", QStringLiteral("ladybird browser"));
+                    auto* spSearch = rootObj->findChild<QQuickItem*>(QStringLiteral("startPageSearchInput"));
+                    bool const urlFocusedOnNewTab = (tabMgr->startPageState() == QStringLiteral("draft"))
+                        && spSearch != nullptr && spSearch->hasActiveFocus();
+                    if (spSearch)
+                        spSearch->setProperty("text", QStringLiteral("ladybird browser"));
                     QKeyEvent retPress(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
                     QKeyEvent retRelease(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
                     QCoreApplication::sendEvent(rootWin, &retPress);
                     QCoreApplication::sendEvent(rootWin, &retRelease);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    int const searchTabId = tabMgr->activeTabId();
 
                     auto* activeView = tabMgr->activeWebView();
                     bool const navigatedKagi = tabMgr->activeUrl().startsWith(QStringLiteral("https://kagi.com/search?q="));
@@ -10522,8 +10532,7 @@ void test_hover_overlay_and_qml_policy()
                     int const autoAnchor = tabMgr->createTabInWorkspace(spaceAuto, QStringLiteral("https://news.ycombinator.com/"), true);
                     QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    int const autoBlank = tabMgr->activeTabId();
-                    tabMgr->closeTab(autoBlank);
+                    tabMgr->cancelDraft();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     int const crossReopen = tabMgr->reopenLastClosedTab();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);

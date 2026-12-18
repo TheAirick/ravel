@@ -61,6 +61,7 @@ struct SidebarRow {
     QString viewMode { QStringLiteral("list") };
     int tileCount { 0 };
     QVector<int> tileTabIds;
+    bool isDraft { false };
 
     bool operator==(SidebarRow const& other) const = default;
 };
@@ -122,6 +123,7 @@ public:
         ViewModeRole,
         TileCountRole,
         CanUnloadRole,
+        IsDraftRole,
     };
     Q_ENUM(Roles)
 
@@ -183,6 +185,7 @@ private:
     QMetaObject::Connection m_workspaceConn;
     QMetaObject::Connection m_workspacesConn;
     QMetaObject::Connection m_archiveNoticeConn;
+    QMetaObject::Connection m_startPageConn;
     QMetaObject::Connection m_configConn;
     qint64 m_archiveClockOverrideMs { -1 };
     QString m_scopeGroupId;

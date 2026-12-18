@@ -69,6 +69,7 @@ Item {
         || dropTargetRowKey.length > 0
 
     signal newTabRequested()
+    signal focusStartPageRequested()
     signal focusUrlBarRequested()
     signal focusWebViewRequested()
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorItem)
@@ -155,8 +156,13 @@ Item {
         if (!sidebarList.tabManager)
             return null
         var tid = sidebarList.tabManager.activeTabId
-        if (tid < 0)
+        if (tid < 0) {
+            if (sidebarList.tabManager.startPageState === "draft") {
+                listView.forceLayout()
+                return rowItemForKey("draft")
+            }
             return null
+        }
         listView.forceLayout()
         var item = rowItemForTab(tid)
         return rowHoldsTab(item, tid) ? item : null
@@ -1248,6 +1254,7 @@ Item {
             isMuted: false,
             isLoaded: true,
             isActive: false,
+            isDraft: false,
             agentTakenOver: false,
             lifecycleState: "awake",
             groupId: "",
@@ -1261,6 +1268,7 @@ Item {
                 info.isMuted = Boolean(listModel.data(modelIdx, SidebarListModel.IsMutedRole))
                 info.isLoaded = Boolean(listModel.data(modelIdx, SidebarListModel.IsLoadedRole))
                 info.isActive = Boolean(listModel.data(modelIdx, SidebarListModel.IsActiveRole))
+                info.isDraft = Boolean(listModel.data(modelIdx, SidebarListModel.IsDraftRole))
                 info.agentTakenOver = Boolean(listModel.data(modelIdx, SidebarListModel.AgentTakenOverRole))
                 info.lifecycleState = String(listModel.data(modelIdx, SidebarListModel.LifecycleStateRole) || "awake")
                 info.isStack = info.isStack || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
@@ -1383,6 +1391,13 @@ Item {
 
         if (!sidebarList.organizerMode && !isInternalRow) {
             items.push({ separator: true })
+            if (!isStackedRow && !Boolean(info.isDraft) && rowUrl.length > 0 && rowUrl !== "about:blank") {
+                var onStart = sidebarList.tabManager.isUrlOnStartPage(rowUrl)
+                items.push({
+                    id: onStart ? "remove-start-page" : "add-start-page",
+                    label: onStart ? qsTr("Remove from start page") : qsTr("Add to start page")
+                })
+            }
             items.push({ id: "duplicate", label: qsTr("Duplicate tab") })
             items.push({ id: "mute", label: isMuted ? qsTr("Unmute tab") : qsTr("Mute tab") })
         }
@@ -2161,6 +2176,7 @@ Item {
                         required isMuted
                         required isPinned
                         required isPeek
+                        required isDraft
                         required recentlySpawned
                         required groupId
                         required isStack
@@ -2589,6 +2605,32 @@ Item {
                         }
                     }
                 }
+
+                DelegateChoice {
+                    roleValue: "draft"
+                    DraftTabRow {
+                        id: draftTabDelegate
+                        required property int index
+                        required title
+                        required rowKey
+                        required isActive
+                        width: listView.width
+                        tabManager: sidebarList.tabManager
+                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        onActiveRowChanged: function(active, fresh) {
+                            if (active)
+                                activePill.rowActive(draftTabDelegate, draftTabDelegate.rowKey, fresh)
+                            else
+                                activePill.rowInactive(draftTabDelegate)
+                        }
+                        onFocusDraftRequested: sidebarList.focusStartPageRequested()
+                        onCancelRequested: {
+                            if (sidebarList.tabManager)
+                                sidebarList.tabManager.cancelDraft()
+                        }
+                    }
+                }
             }
 
             // Inline bottom "+ New Tab" row when list does not overflow (Mac Ardia §2.9)
@@ -2749,6 +2791,10 @@ Item {
                 sidebarList.tabManager.setTabGroup(targetTabId, actionId.slice(5))
             } else if (actionId === "remove-from-group") {
                 sidebarList.tabManager.setTabGroup(targetTabId, "")
+            } else if (actionId === "add-start-page") {
+                sidebarList.tabManager.addTabToStartPage(targetTabId)
+            } else if (actionId === "remove-start-page") {
+                sidebarList.tabManager.removeStartPageShortcut(targetUrl)
             } else if (actionId === "duplicate") {
                 sidebarList.tabManager.duplicateTab(targetTabId)
             } else if (actionId === "mute") {

@@ -224,6 +224,19 @@ Window {
         commandPalette.openPalette()
     }
 
+    function openAddressSearchBox() {
+        VimHintController.dismiss()
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
+        if (chromeHost && chromeHost.sidebarItem && chromeHost.sidebarItem.closeTransientPopovers)
+            chromeHost.sidebarItem.closeTransientPopovers()
+        if (root.isHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            root.exitHtmlFullscreenUi(true)
+        }
+        commandPalette.openForAddress(tabManager)
+    }
+
     function closeCommandPalette() {
         commandPalette.closePalette()
     }
@@ -662,6 +675,8 @@ Window {
             return true
         if (commandPalette.isOpen)
             return true
+        if (tabManager.startPageState === "draft")
+            return true
         if (tabManager.activeHtmlFullscreen)
             return true
         if (!chromeHost)
@@ -719,6 +734,10 @@ Window {
         }
         if (commandPalette.isOpen) {
             commandPalette.closePalette()
+            return
+        }
+        if (tabManager.startPageState === "draft") {
+            tabManager.cancelDraft()
             return
         }
         if (tabManager.activeHtmlFullscreen) {
@@ -961,8 +980,10 @@ Window {
             if (restored) {
                 if (root.initialUrl.length > 0)
                     tabManager.createTab(root.initialUrl, true)
-            } else {
+            } else if (root.initialUrl.length > 0) {
                 tabManager.createTab(root.initialUrl, true)
+            } else {
+                tabManager.enterRestingStartPage(true)
             }
         }
         if (root.sessionPersistenceEnabled) {
@@ -1024,11 +1045,20 @@ Window {
 
             // Single persistent WebCanvasFrame owned directly by Main.qml (outside chromeHostLoader, z: 10).
             // Hot-reloading ChromeHost.qml never destroys WebCanvasFrame or live RavelWebViewItem tabs (M1).
+            StartPageController {
+                id: mainStartPageController
+                objectName: "startPageController"
+                tabManager: tabManager
+                windowKey: "main"
+                isPrimaryWindow: true
+            }
+
             WebCanvasFrame {
                 id: webCanvas
                 objectName: "webCanvasFrame"
                 z: 10
                 tabManager: tabManager
+                startPageController: mainStartPageController
                 mediaController: mediaController
                 pipVideoHost: pipWindow.videoHost
                 pipControlsVisible: pipWindow.controlsVisible
@@ -1430,8 +1460,12 @@ Window {
         id: commandPalette
         objectName: "commandPalette"
         parent: root.contentItem
+        tabManager: tabManager
         backdropSourceItem: windowContentLayer
-        onClosed: tabManager.focusActiveWebView()
+        onClosed: {
+            if (tabManager.activeTabId >= 0)
+                tabManager.focusActiveWebView()
+        }
     }
 
     // Sleek frosted Browsing History popover (Ctrl+H, RAV-35).
