@@ -17,5 +17,8 @@ bool runVerifySettings(VerifyContext& ctx);
 bool runVerifyLifecycle(VerifyContext& ctx);
 bool runVerifyIcons(VerifyContext& ctx);
 bool runVerifyPalette(VerifyContext& ctx);
+bool runVerifyContextActions(VerifyContext& ctx);
+bool runVerifyAutofill(VerifyContext& ctx);
+bool runVerifyEssentials(VerifyContext& ctx);
 
 } // namespace Ravel
