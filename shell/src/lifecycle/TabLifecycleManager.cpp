@@ -1191,10 +1191,15 @@ bool TabLifecycleManager::evaluateAndUnloadUnderPressure(qint64 now, QString con
 
     bool const budgetOnly = overBudget && !swapTight && !ramShort && !critical;
     int loadedTabs = 0;
+    int backgroundAwakeTabs = 0;
     if (budgetOnly) {
+        int const activeId = m_tabManager->activeTabId();
         for (auto const& tab : m_tabManager->tabs()) {
-            if (tab.isLoaded && tab.internalPage.isEmpty())
-                ++loadedTabs;
+            if (!tab.isLoaded || !tab.internalPage.isEmpty())
+                continue;
+            ++loadedTabs;
+            if (tab.id != activeId && tab.lifecycleState == LifecycleState::Awake)
+                ++backgroundAwakeTabs;
         }
         // If Ravel's shell and shared helpers alone exceed the budget while tabs hold little memory,
         // unloading sleeping tabs cannot get under the limit; don't unload everything.
@@ -1217,7 +1222,7 @@ bool TabLifecycleManager::evaluateAndUnloadUnderPressure(qint64 now, QString con
             if (footprint.totalBytes() + kMinBudgetProgressBytes <= m_budgetLastFootprintBytes) {
                 m_budgetNoProgressCount = 0;
                 m_budgetLoggedNoProgress = false;
-            } else if (loadedTabs <= m_budgetLastLoadedTabs) {
+            } else if (backgroundAwakeTabs == 0 && loadedTabs <= m_budgetLastLoadedTabs) {
                 if (++m_budgetNoProgressCount >= kMaxBudgetNoProgressUnloads) {
                     m_budgetBackoffUntilMs = now + kBudgetNoProgressBackoffMs;
                     m_budgetLastFootprintBytes = 0;
@@ -1228,7 +1233,8 @@ bool TabLifecycleManager::evaluateAndUnloadUnderPressure(qint64 now, QString con
                     return false;
                 }
             } else {
-                // New tabs were opened since the last unload; don't mistake new allocations for no progress.
+                // Recently opened or woken background tabs are still actively allocating; don't
+                // mistake an active opening burst for unloading failing to free memory.
                 m_budgetNoProgressCount = 0;
             }
         }

@@ -4459,6 +4459,32 @@ void testRav70PageCacheExcludedAndNoProgressBackoff()
         fp.residentBytes = 3500 * kMiB;
         fx.now += 2500;
         expect(fx.mgr.runMemoryPressureCheckNow(fx.now), QStringLiteral("budget unloads resume after backoff cleared"));
+
+        // Opening-burst check: while a newly opened background tab is still awake and allocating,
+        // a rising total footprint must NOT falsely trigger no-progress backoff!
+        int const freshBurstTab = fx.tabs.createTab(QStringLiteral("https://fresh-burst.example"), false);
+        int const t5 = fx.tabs.createTab(QStringLiteral("https://np5.example"), false);
+        int const t6 = fx.tabs.createTab(QStringLiteral("https://np6.example"), false);
+        fx.mgr.freezer().associateTabWithPid(freshBurstTab, 98360);
+        fx.mgr.freezer().associateTabWithPid(t5, 98361);
+        fx.mgr.freezer().associateTabWithPid(t6, 98362);
+        fx.tabs.setTabLastActivatedMsForTesting(t5, fx.now - 5 * kMin);
+        fx.tabs.setTabLastActivatedMsForTesting(t6, fx.now - 5 * kMin);
+        fx.tabs.setTabLastActivatedMsForTesting(freshBurstTab, fx.now - 10 * 1000);
+        fx.sweep();
+        expect(fx.tabs.tabLifecycleState(freshBurstTab) == QStringLiteral("awake")
+                && fx.tabs.tabLifecycleState(t5) == QStringLiteral("frozen")
+                && fx.tabs.tabLifecycleState(t6) == QStringLiteral("frozen"),
+            QStringLiteral("burst no-progress test: fresh tab awake, older tabs frozen"));
+        // Footprint rises on every check as freshBurstTab allocates; all 3 remaining frozen tabs (t4/t5/t6) still unload!
+        for (int step = 0; step < 3; ++step) {
+            fx.now += 2500;
+            fp.residentBytes += 200 * kMiB;
+            expect(fx.mgr.runMemoryPressureCheckNow(fx.now),
+                QStringLiteral("opening burst with awake background tab does not falsely back off (step %1)").arg(step));
+        }
+        expect(fx.tabs.isTabUnloaded(t5) && fx.tabs.isTabUnloaded(t6),
+            QStringLiteral("burst no-progress test: frozen tabs unloaded despite rising footprint from awake tab"));
     }
 }
 
