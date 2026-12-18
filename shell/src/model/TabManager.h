@@ -479,6 +479,7 @@ public:
     Q_INVOKABLE bool toggleReaderModeActive();
     void setReaderExtractHookForTesting(std::function<void(int tabId, std::function<void(QString)>)> hook);
     void setTabUrlForTesting(int tabId, QString const& url);
+    void setTabPresentationForTesting(int tabId, QString const& title, QString const& faviconSource);
     void bumpTabNavigationGenerationForTesting(int tabId);
     Q_INVOKABLE double zoomInActive();
     Q_INVOKABLE double zoomOutActive();

@@ -2827,7 +2827,7 @@ bool TabManager::cancelDraft()
         focusActiveWebView();
     } else {
         deactivateActiveTabInternal();
-        enterRestingStartPage(/*quiet=*/false);
+        enterRestingStartPage(/*quiet=*/true);
         emit structureChanged();
     }
     emit draftCancelled();
@@ -8852,6 +8852,21 @@ void TabManager::setTabUrlForTesting(int tabId, QString const& url)
     emitRowDataChanged(row, { UrlRole });
     if (m_activeTabId == tabId)
         emit activeTabStateChanged();
+}
+
+void TabManager::setTabPresentationForTesting(int tabId, QString const& title, QString const& faviconSource)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    if (!title.isEmpty())
+        m_tabs[row].title = title;
+    if (!faviconSource.isEmpty())
+        m_tabs[row].faviconSource = faviconSource;
+    emitRowDataChanged(row, { TitleRole, FaviconSourceRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
 }
 
 void TabManager::bumpTabNavigationGenerationForTesting(int tabId)

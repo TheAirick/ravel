@@ -598,6 +598,8 @@ qt_add_qml_module(ravel-shell
         src/model/SitePrefsStore.cpp
         src/model/StartPageController.h
         src/model/StartPageController.cpp
+        src/model/StartPageVerify.h
+        src/model/StartPageVerify.cpp
         src/model/TabManager.h
         src/model/TabManager.cpp
         src/model/WorkspacesModel.h

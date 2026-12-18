@@ -68,6 +68,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-import
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-reader
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-space-organizer
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-start-page
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-select
