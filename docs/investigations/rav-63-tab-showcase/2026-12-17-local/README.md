@@ -1,5 +1,10 @@
 # RAV-63 on Erik's PC (real hardware), 2026-12-17
 
+> **The Helium result is not comparable.** A review found that Helium's built-in uBlock Origin was on for
+> this run, against the rule of no content blockers in any browser. Blocking ads and trackers lowers both
+> memory and CPU, so Helium's numbers below are left in only as a record. They must not be compared with
+> Ravel's or anyone else's. A fair Helium run needs its content blocker off, and that needs Erik's PC again.
+
 Kept apart from the cloud comparison. The machine has 16 cores, 30 GB of RAM, 15.5 GB of zram swap and an RTX 4070 Super (not used: every
 browser drew in its own Xvfb with software rendering). Erik's own session kept running beside it.
 The browsers ran one after another, never side by side: Ravel first, then Helium.
@@ -13,7 +18,7 @@ The browsers ran one after another, never side by side: Ravel first, then Helium
 
 ## What happened
 
-| | Ravel (default sleep) | Helium (Memory Saver: Maximum) |
+| | Ravel (default sleep) | Helium (Memory Saver: Maximum; **uBlock Origin on, not comparable**) |
 | --- | --- | --- |
 | Sites opened | **35 of 100**: the memory guard stopped it | 100 of 100 |
 | Peak memory while opening (PSS) | 13.9 GB (17.4 GB with swapped-out memory) | 8.0 GB, nothing swapped |
@@ -32,4 +37,8 @@ The browsers ran one after another, never side by side: Ravel first, then Helium
 - **Helium's wake test failed.** A tab Memory Saver discards comes back under a new DevTools id. The harness has
   found such tabs by their address since then (checked on Helium), but too late for a rerun before 13:45.
 
-Full tables: [results.md](results.md). Raw files: `raw/`. Harness: `scripts/bench/tab-showcase/local.sh`.
+The hero image says 35 sites loaded: Ravel's tab list held all 102 tabs from the start, but 66 of them (65 sites
+and the probe page) were never loaded, so they cost nothing and prove nothing. Earlier copies of the hero said
+"102 tabs open", which overstated the run.
+
+Full tables: [results.md](results.md). One-image summary: [summary.png](summary.png). Raw files: `raw/`. Harness: `scripts/bench/tab-showcase/local.sh`.

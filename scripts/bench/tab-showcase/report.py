@@ -80,7 +80,7 @@ def style(ax) -> None:
     ax.set_axisbelow(True)
 
 
-def chart_over_time(data: dict, out: Path, n: int) -> None:
+def chart_over_time(data: dict, out: Path, n, skip: frozenset = frozenset()) -> None:
     fig, ax = plt.subplots(figsize=(10, 5.6), dpi=150)
     style(ax)
     ends = []
@@ -94,7 +94,8 @@ def chart_over_time(data: dict, out: Path, n: int) -> None:
             ys.append(v / 1024)
         if not xs:
             continue
-        ax.plot(xs, ys, color=COLOR[b], linewidth=2, solid_capstyle="round")
+        ax.plot(xs, ys, color="#bbbbbb" if b in skip else COLOR[b], linewidth=2, solid_capstyle="round",
+                linestyle="--" if b in skip else "-")
         ends.append([ys[-1], xs[-1], b])
     # Direct labels at the line ends, nudged apart so they never collide.
     ends.sort()
@@ -104,9 +105,9 @@ def chart_over_time(data: dict, out: Path, n: int) -> None:
         if ends[i][0] - ends[i - 1][0] < gap:
             ends[i][0] = ends[i - 1][0] + gap
     for y, x, b in ends:
-        ax.annotate(f"{SHORT[b]}", xy=(x, y), xytext=(8, 0), textcoords="offset points", va="center",
+        ax.annotate(f"{SHORT[b]}" + (" (not comparable)" if b in skip else ""), xy=(x, y), xytext=(8, 0), textcoords="offset points", va="center",
                     fontsize=10, color=TEXT)
-        ax.plot([x], [y], marker="o", markersize=5, color=COLOR[b])
+        ax.plot([x], [y], marker="o", markersize=5, color="#bbbbbb" if b in skip else COLOR[b])
     ax.set_xlabel("minutes since the browser started", color=TEXT2)
     ax.set_ylabel("memory, all processes (PSS, GB)", color=TEXT2)
     ax.set_ylim(bottom=0)
@@ -118,7 +119,7 @@ def chart_over_time(data: dict, out: Path, n: int) -> None:
     plt.close(fig)
 
 
-def chart_final(data: dict, out: Path, n: int) -> None:
+def chart_final(data: dict, out: Path, n, skip: frozenset = frozenset()) -> None:
     rows = [(b, d["results"].get("final", {})) for b, d in data.items() if d["results"].get("final")]
     if not rows:
         return
@@ -126,9 +127,9 @@ def chart_final(data: dict, out: Path, n: int) -> None:
     style(ax)
     ax.grid(axis="x", color=GRID, linewidth=0.8)
     ax.grid(axis="y", visible=False)
-    labels = [NAMES[b] for b, _ in rows][::-1]
+    labels = [NAMES[b] + ("\n(not comparable)" if b in skip else "") for b, _ in rows][::-1]
     vals = [f["pss_mb"] / 1024 for _, f in rows][::-1]
-    cols = [COLOR[b] for b, _ in rows][::-1]
+    cols = ["#cccccc" if b in skip else COLOR[b] for b, _ in rows][::-1]
     bars = ax.barh(labels, vals, color=cols, height=0.55)
     for bar, (_b, f) in zip(bars, rows[::-1]):
         ax.annotate(f"{f['pss_mb'] / 1024:.2f} GB", xy=(bar.get_width(), bar.get_y() + bar.get_height() / 2),
@@ -180,7 +181,7 @@ def font(size, bold=True):
     return ImageFont.load_default(size=size)
 
 
-def hero(data: dict, out: Path) -> None:
+def hero(data: dict, out: Path, skip: frozenset = frozenset()) -> None:
     """Ravel's sidebar as the screen showed it with every tab asleep, beside a memory readout."""
     b = "ravel" if "ravel" in data else next((x for x in data if x.startswith("ravel")), None)
     if not b or not (data[b]["dir"] / "shots" / "asleep.png").exists():
@@ -200,13 +201,22 @@ def hero(data: dict, out: Path) -> None:
     tabs = f.get("tabs", 0)
     asleep = f.get("frozen", 0) + f.get("unloaded", 0)
     draw.text((x, 56), "Ravel, the Linux browser", fill="#5c6b7a", font=font(24, bold=False))
-    draw.text((x, 120), f"{tabs} tabs open", fill="#ffffff", font=font(64))
-    draw.text((x, 200), f"{asleep} of them asleep", fill="#9fb0c3", font=font(34, bold=False))
+    # Tabs the run put in but never loaded (sites the memory guard skipped) must not count as "open".
+    never = max(0, tabs - 1 - sum(1 for o in data[b]["opened"] if o.get("tab")))
+    if never:
+        loaded = sum(1 for o in data[b]["opened"] if o.get("tab") and o.get("category") != "probe")
+        draw.text((x, 120), f"{loaded} sites loaded", fill="#ffffff", font=font(64))
+        draw.text((x, 200), f"{asleep} of {tabs} tabs asleep; {never} never loaded", fill="#9fb0c3",
+                  font=font(34, bold=False))
+    else:
+        draw.text((x, 120), f"{tabs} tabs open", fill="#ffffff", font=font(64))
+        draw.text((x, 200), f"{asleep} of them asleep", fill="#9fb0c3", font=font(34, bold=False))
     draw.text((x, 300), f"{f.get('pss_mb', 0) / 1024:.2f} GB", fill="#257de0", font=font(96))
     draw.text((x, 410), "memory, every Ravel process (PSS)", fill="#cfd8e3", font=font(28, bold=False))
     draw.text((x, 480), f"{f.get('idle_cpu_pct', 0):.2f}% CPU", fill="#ffffff", font=font(44))
     draw.text((x, 534), "while idle, % of one core", fill="#cfd8e3", font=font(28, bold=False))
     others = [f"{SHORT[o]} {data[o]['results']['final']['pss_mb'] / 1024:.1f} GB" for o in ("chromium", "firefox", "helium", "zen")
+              if o not in skip
               if o in data and data[o]["results"].get("final")]
     if others:
         draw.text((x, 640), "Same sites, same steps:", fill="#9fb0c3", font=font(26, bold=False))
@@ -334,6 +344,9 @@ def results_md(data: dict, s: dict, args) -> str:
     L.append(f"Scenario: {args.sites_count} sites from `{Path(args.sites).name}` plus 1 local probe page and the home tab, "
              f"opened in the same order in every browser (each shown {args.dwell} s); 10 tabs used; then "
              f"{args.background_min} min left alone, the last {args.idle_min} min of it the idle-CPU window.\n")
+    for fl in args.flag:
+        b, _, why = fl.partition("=")
+        L.append(f"> **{NAMES.get(b, b)} is not comparable:** {why}. Its numbers are kept below only as a record.\n")
     L.append("## Totals after the idle time\n")
     L.append("| | " + " | ".join(NAMES[b] for b in bs) + " |")
     L.append("| --- | " + " | ".join("---" for _ in bs) + " |")
@@ -424,14 +437,16 @@ def main() -> int:
         asleep = d["dir"] / "shots" / "asleep.png"
         if asleep.exists():
             Image.open(asleep).convert("RGB").save(a.out / f"asleep-{b}.jpg", quality=85, optimize=True)
-    n_open = max((sum(1 for o in d["opened"] if o.get("category") != "probe") for d in data.values()), default=0)
-    chart_over_time(data, a.out, n_open)
-    chart_final(data, a.out, n_open)
+    counts = [sum(1 for o in d["opened"] if o.get("category") != "probe") for d in data.values()]
+    n_open = (f"{min(counts)} to {max(counts)}" if min(counts) != max(counts) else counts[0]) if counts else 0
+    skip = frozenset(x.split("=", 1)[0] for x in a.flag)
+    chart_over_time(data, a.out, n_open, skip)
+    chart_final(data, a.out, n_open, skip)
     if a.ravel_rev:
         for b, d in data.items():
             if b.startswith("ravel") and "-ravel-" in d["results"].get("version", ""):
                 d["results"]["version"] = f"Ravel {d['results']['version'].rsplit('-', 1)[-1]}, commit {a.ravel_rev}"
-    hero(data, a.out)
+    hero(data, a.out, skip=skip)
     s = summarise(data)
     (a.out / "summary.json").write_text(json.dumps(s, indent=1))
     (a.out / "results.md").write_text(results_md(data, s, a))
