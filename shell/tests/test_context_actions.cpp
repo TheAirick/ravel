@@ -1555,7 +1555,8 @@ void testEverySpawnPathUsesHostEnvironment()
             {
                 { QStringLiteral("src/config/HostEnvironment.h"), 1 }, // startDetached() with forHostPrograms()
                 { QStringLiteral("src/config/UpdateWatcher.cpp"), 1 }, // restart: HostEnvironment::restore()
-                { QStringLiteral("src/main.cpp"), 2 }, // --verify-* gates: the ravel CLI, true
+                { QStringLiteral("src/main.cpp"), 1 }, // --verify-* gates: the ravel CLI
+                { QStringLiteral("src/verify/VerifyLifecycle.cpp"), 1 }, // --verify-lifecycle: true
                 { QStringLiteral("src/verify/VerifyRenderCheck.cpp"), 2 }, // --verify-media-mpris: hyprctl (2)
                 { QStringLiteral("src/verify/VerifySettings.cpp"), 1 }, // --verify-settings: ravel-shell
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
@@ -1568,7 +1569,7 @@ void testEverySpawnPathUsesHostEnvironment()
         { QStringLiteral("QProcess::execute / startCommand"),
             QRegularExpression(QStringLiteral(R"((QProcess::execute\s*\(|\bstartCommand\s*\())")), {} },
         { QStringLiteral("fork()"), QRegularExpression(QStringLiteral(R"(\bfork\s*\(\s*\))")),
-            { { QStringLiteral("src/main.cpp"), 2 } } }, // --verify-lifecycle: fake helpers, no exec
+            { { QStringLiteral("src/verify/VerifyLifecycle.cpp"), 2 } } }, // --verify-lifecycle: fake helpers, no exec
         // RAV-48 review: a clone() child could exec a host program past HostEnvironment too. The only
         // one is the direct-placement placeholder, which never execs (and the shell never execs itself
         // in place: a CLONE_VM placeholder would keep the old address space alive).
