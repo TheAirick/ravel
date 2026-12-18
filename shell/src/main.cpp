@@ -63,6 +63,8 @@
 #include "palette/PaletteServer.h"
 #include "reader/ReaderArticleModel.h"
 #include "verify/LoopbackVerifyHttpServer.h"
+#include "verify/VerifyContext.h"
+#include "verify/VerifyGates.h"
 
 #include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
@@ -844,91 +846,30 @@ int main(int argc, char* argv[])
         }
     }
 
-    // Snapshot real user ~/.config/ravel before any sandbox override so --verify-settings
-    // can assert zero touches to the live user configuration (RAV-33 §3.6 & §4.4).
-    QString const realUserRavelConfigDir = QDir::homePath() + QStringLiteral("/.config/ravel");
-    QFileInfo const realUserRavelDirBefore(realUserRavelConfigDir);
-    bool const realUserRavelExistedBefore = realUserRavelDirBefore.exists();
-    qint64 const realUserRavelMtimeBefore = realUserRavelExistedBefore
-        ? realUserRavelDirBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    QString const realUserRavelStateDir = QDir::homePath() + QStringLiteral("/.local/state/ravel");
-    QFileInfo const realUserRavelStateBefore(realUserRavelStateDir);
-    bool const realUserStateExistedBefore = realUserRavelStateBefore.exists();
-    qint64 const realUserStateMtimeBefore = realUserStateExistedBefore
-        ? realUserRavelStateBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    // Snapshot real user icon & manifest paths before any sandbox override (RAV-13 §3.1, S6).
-    QString const realUserDataHome = Ravel::AppIconOverride::resolveXdgDataHome();
-    QString const realUserStateHome = Ravel::AppIconOverride::resolveXdgStateHome();
-    QString const realUserHicolorDir = QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor"));
-    QFileInfo const realUserHicolorBefore(realUserHicolorDir);
-    bool const realUserHicolorExistedBefore = realUserHicolorBefore.exists();
-    qint64 const realUserHicolorMtimeBefore = realUserHicolorExistedBefore
-        ? realUserHicolorBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    QString const realUserScalableIcon = QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor/scalable/apps/ravel.svg"));
-    QFileInfo const realUserScalableBefore(realUserScalableIcon);
-    bool const realUserScalableExistedBefore = realUserScalableBefore.exists();
-    qint64 const realUserScalableMtimeBefore = realUserScalableExistedBefore
-        ? realUserScalableBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    QString const realUserAppIconManifest = QDir(realUserStateHome).filePath(QStringLiteral("ravel/app-icon.json"));
-    QFileInfo const realUserAppIconManifestBefore(realUserAppIconManifest);
-    bool const realUserAppIconManifestExistedBefore = realUserAppIconManifestBefore.exists();
-    qint64 const realUserAppIconManifestMtimeBefore = realUserAppIconManifestExistedBefore
-        ? realUserAppIconManifestBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    QString const realUserDownloadsDir = QDir::homePath() + QStringLiteral("/Downloads");
-    QFileInfo const realUserDownloadsBefore(realUserDownloadsDir);
-    bool const realUserDownloadsExistedBefore = realUserDownloadsBefore.exists();
-    qint64 const realUserDownloadsMtimeBefore = realUserDownloadsExistedBefore
-        ? realUserDownloadsBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    QString const realRuntimeBase = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed();
-    QString const realUserRavelRuntimeDir = (!realRuntimeBase.isEmpty() && realRuntimeBase.startsWith(QLatin1Char('/')))
-        ? QDir(realRuntimeBase).filePath(QStringLiteral("ravel"))
-        : QString();
-    QFileInfo const realRuntimeDirBefore(realUserRavelRuntimeDir);
-    bool const realRuntimeExistedBefore = !realUserRavelRuntimeDir.isEmpty() && realRuntimeDirBefore.exists();
-    qint64 const realRuntimeMtimeBefore = realRuntimeExistedBefore
-        ? realRuntimeDirBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    // Snapshot real user browser profile roots before any sandbox override so --verify-import
-    // proves zero touches to live browser profiles (RAV-44 §5 Commit 4).
-    struct RealPathSnapshot {
-        QString path;
-        bool existed { false };
-        qint64 mtimeMs { -1 };
-    };
-    QVector<RealPathSnapshot> realBrowserSnapshotsBefore;
-    if (verifyImport) {
-        QString const realHome = QDir::homePath();
-        QStringList const browserRootsToWatch = {
-            realHome + QStringLiteral("/.mozilla"),
-            realHome + QStringLiteral("/.config/chromium"),
-            realHome + QStringLiteral("/.config/net.imput.helium"),
-            realHome + QStringLiteral("/.config/BraveSoftware"),
-            realHome + QStringLiteral("/.config/google-chrome"),
-            realHome + QStringLiteral("/.config/ardia"),
-            realHome + QStringLiteral("/.local/share/ardia-gpui"),
-        };
-        for (QString const& p : browserRootsToWatch) {
-            QFileInfo const fi(p);
-            RealPathSnapshot snap;
-            snap.path = p;
-            snap.existed = fi.exists();
-            snap.mtimeMs = snap.existed ? fi.lastModified().toMSecsSinceEpoch() : -1;
-            realBrowserSnapshotsBefore.append(snap);
-        }
-    }
+    using Ravel::RealPathSnapshot;
+    Ravel::VerifyUserSnapshots const verifySnapshots = Ravel::VerifyUserSnapshots::capture(verifyImport);
+    auto const& realUserRavelConfigDir = verifySnapshots.realUserRavelConfigDir;
+    auto const& realUserRavelExistedBefore = verifySnapshots.realUserRavelExistedBefore;
+    auto const& realUserRavelMtimeBefore = verifySnapshots.realUserRavelMtimeBefore;
+    auto const& realUserRavelStateDir = verifySnapshots.realUserRavelStateDir;
+    auto const& realUserStateExistedBefore = verifySnapshots.realUserStateExistedBefore;
+    auto const& realUserStateMtimeBefore = verifySnapshots.realUserStateMtimeBefore;
+    auto const& realUserHicolorDir = verifySnapshots.realUserHicolorDir;
+    auto const& realUserHicolorExistedBefore = verifySnapshots.realUserHicolorExistedBefore;
+    auto const& realUserHicolorMtimeBefore = verifySnapshots.realUserHicolorMtimeBefore;
+    auto const& realUserScalableIcon = verifySnapshots.realUserScalableIcon;
+    auto const& realUserScalableExistedBefore = verifySnapshots.realUserScalableExistedBefore;
+    auto const& realUserScalableMtimeBefore = verifySnapshots.realUserScalableMtimeBefore;
+    auto const& realUserAppIconManifest = verifySnapshots.realUserAppIconManifest;
+    auto const& realUserAppIconManifestExistedBefore = verifySnapshots.realUserAppIconManifestExistedBefore;
+    auto const& realUserAppIconManifestMtimeBefore = verifySnapshots.realUserAppIconManifestMtimeBefore;
+    auto const& realUserDownloadsDir = verifySnapshots.realUserDownloadsDir;
+    auto const& realUserDownloadsExistedBefore = verifySnapshots.realUserDownloadsExistedBefore;
+    auto const& realUserDownloadsMtimeBefore = verifySnapshots.realUserDownloadsMtimeBefore;
+    auto const& realUserRavelRuntimeDir = verifySnapshots.realUserRavelRuntimeDir;
+    auto const& realRuntimeExistedBefore = verifySnapshots.realRuntimeExistedBefore;
+    auto const& realRuntimeMtimeBefore = verifySnapshots.realRuntimeMtimeBefore;
+    auto const& realBrowserSnapshotsBefore = verifySnapshots.realBrowserSnapshotsBefore;
 
     // Sandbox XDG dirs BEFORE RavelConfig::instance() is first touched for --verify-settings,
     // --verify-theme-sync, --verify-lifecycle, and --verify-palette so setters never touch
@@ -1864,26 +1805,144 @@ int main(int argc, char* argv[])
         }
 
         auto locateActiveWebView = [](QObject* rootObj) -> Ravel::RavelWebViewItem* {
-            if (!rootObj)
-                return nullptr;
-            if (auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
-                if (auto* active = tabMgr->activeWebView())
-                    return active;
-            }
-            return rootObj->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"));
+            return Ravel::locateActiveWebView(rootObj);
         };
 
-        if (smokeTest) {
-            if (auto* webView = locateActiveWebView(engine.rootObjects().first())) {
-                webView->setOverlayCovered(true);
-                webView->setOverlayCovered(false);
+        Ravel::VerifyContext verifyCtx;
+        verifyCtx.app = &app;
+        verifyCtx.engine = &engine;
+        verifyCtx.qmlWarnings = &qmlWarnings;
+        verifyCtx.config = config;
+        verifyCtx.shellHandoff = &shellHandoff;
+        verifyCtx.paletteServer = &paletteServer;
+        verifyCtx.automationServer = &automationServer;
+        verifyCtx.authReadService = &authReadService;
+        verifyCtx.agentBridgeService = &agentBridgeService;
+        verifyCtx.privateSessionKeeper = &privateSessionKeeper;
+        verifyCtx.verifyPeekHttpServer = &verifyPeekHttpServer;
+        verifyCtx.verifyLifecycleServerB = &verifyLifecycleServerB;
+        verifyCtx.verifyLifecycleServerC = &verifyLifecycleServerC;
+        verifyCtx.verifyLifecycleServerD = &verifyLifecycleServerD;
+        verifyCtx.verifyLifecycleServerE = &verifyLifecycleServerE;
+        verifyCtx.verifyLifecycleServerF = &verifyLifecycleServerF;
+        verifyCtx.peekPage1Url = peekPage1Url;
+        verifyCtx.peekPage2Url = peekPage2Url;
+        verifyCtx.themeSyncUrl = themeSyncUrl;
+        verifyCtx.lifecycleSpinUrl = lifecycleSpinUrl;
+        verifyCtx.lifecycleFormUrl = lifecycleFormUrl;
+        verifyCtx.lifecyclePlainUrl = lifecyclePlainUrl;
+        verifyCtx.lifecyclePlainUrlC = lifecyclePlainUrlC;
+        verifyCtx.lifecyclePlainUrlD = lifecyclePlainUrlD;
+        verifyCtx.lifecycleHeavyUrlE = lifecycleHeavyUrlE;
+        verifyCtx.lifecycleHeavyUrlF = lifecycleHeavyUrlF;
+        verifyCtx.lifecycleUploadUrl = lifecycleUploadUrl;
+        verifyCtx.lifecycleSameSiteUrlF = lifecycleSameSiteUrlF;
+        verifyCtx.verifyConfigSandboxDir = verifyConfigSandboxDir ? &*verifyConfigSandboxDir : nullptr;
+        verifyCtx.verifyPeekTempDir = verifyPeekTempDir ? &*verifyPeekTempDir : nullptr;
+        verifyCtx.verifySandboxConfigPath = verifySandboxConfigPath;
+        verifyCtx.verifySandboxThemePath = verifySandboxThemePath;
+        verifyCtx.verifySandboxSessionPath = verifySandboxSessionPath;
+        verifyCtx.verifySandboxDownloadsDir = verifySandboxDownloadsDir;
+        verifyCtx.activePaletteSocketPath = activePaletteSocketPath;
+        verifyCtx.activeAutomationSocketPath = activeAutomationSocketPath;
+        verifyCtx.renderCheckUrl = renderCheckUrl;
+        verifyCtx.exerciseHoverOverlay = exerciseHoverOverlay;
+        verifyCtx.verifyRoundedCorners = verifyRoundedCorners;
+        verifyCtx.verifyFrostedPeek = verifyFrostedPeek;
+        verifyCtx.verifyHtmlFullscreen = verifyHtmlFullscreen;
+        verifyCtx.verifyUnload = verifyUnload;
+        verifyCtx.verifyMediaMpris = verifyMediaMpris;
+        verifyCtx.snapshots = verifySnapshots;
+
+        struct VerifyDispatchEntry {
+            bool enabled { false };
+            bool requireRootObject { false };
+            std::function<bool(Ravel::VerifyContext&)> run;
+        };
+        std::vector<VerifyDispatchEntry> const verifyDispatch = {
+            { smokeTest, false, Ravel::runVerifySmoke },
+            { verifyResume, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
+                });
+                return true;
+            } },
+            { !verifyResume && verifySleepUi, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() { Ravel::runSleepUiVerify(engine); });
+                return true;
+            } },
+            { !verifyResume && !verifySleepUi && verifyStartPage, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() { Ravel::runStartPageVerify(engine); });
+                return true;
+            } },
+            { !verifyResume && !verifySleepUi && !verifyStartPage && verifyMediaSpaces, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() { Ravel::runMediaSpacesVerify(engine); });
+                return true;
+            } },
+            { !verifyResume && !verifySleepUi && !verifyStartPage && !verifyMediaSpaces && !verifyResumeRestartPhase.isEmpty(), false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runSmartResumeRestartPhase(engine, verifyResumeRestartPhase, verifyResumeFixtureBase);
+                });
+                return true;
+            } },
+            { !verifyResume && !verifySleepUi && !verifyStartPage && !verifyMediaSpaces && verifyResumeRestartPhase.isEmpty() && verifyResumeLive, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runSmartResumeLive(engine, verifyResumeLiveUrl, verifyResumeSeconds > 1.0 ? verifyResumeSeconds : 761.0);
+                });
+                return true;
+            } },
+            { verifyCrash, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runPageProblemVerify(engine, pageProblemServer, qmlWarnings);
+                });
+                return true;
+            } },
+            { verifySelect, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runSelectDropdownVerify(engine, qmlWarnings);
+                });
+                return true;
+            } },
+            { verifyDownloadFlood, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runDownloadFloodVerify(engine, downloadFloodSiteA, downloadFloodSiteB, qmlWarnings);
+                });
+                return true;
+            } },
+            { verifyContentBlocker, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runContentBlockerVerify(engine, contentBlockerServer, qmlWarnings);
+                });
+                return true;
+            } },
+            { verifyBeforeUnload, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runBeforeUnloadVerify(engine, beforeUnloadServer, qmlWarnings);
+                });
+                return true;
+            } },
+            // RAV-53 §5.2 / §5.3: --record-motion and --verify-motion.
+            { motionHarness, true, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    auto* motionWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+                    if (!motionWindow) {
+                        std::cerr << "ravel-shell: motion harness needs the main window\n";
+                        QCoreApplication::exit(1);
+                        return;
+                    }
+                    int const rc = verifyMotion
+                        ? Ravel::MotionHarness::verifyMotion(motionWindow)
+                        : Ravel::MotionHarness::recordMotion(motionWindow, recordMotionScenario, recordMotionOut);
+                    QCoreApplication::exit(rc);
+                });
+                return true;
+            } },
+        };
+        for (auto const& entry : verifyDispatch) {
+            if (entry.enabled && (!entry.requireRootObject || !engine.rootObjects().isEmpty())) {
+                if (!entry.run(verifyCtx))
+                    return 1;
             }
-            if (!qmlWarnings.isEmpty()) {
-                std::cerr << "ravel-shell: smoke test failed with "
-                          << qmlWarnings.size() << " QML warning(s)\n";
-                return 1;
-            }
-            QTimer::singleShot(0, &app, &QCoreApplication::quit);
         }
 
         QTimer renderTimeout;
@@ -8498,72 +8557,6 @@ int main(int argc, char* argv[])
                               << std::flush;
                     QCoreApplication::exit(0);
                 }
-            });
-        }
-
-        if (verifyResume) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
-            });
-        } else if (verifySleepUi) {
-            QTimer::singleShot(0, &app, [&]() { Ravel::runSleepUiVerify(engine); });
-        } else if (verifyStartPage) {
-            QTimer::singleShot(0, &app, [&]() { Ravel::runStartPageVerify(engine); });
-        } else if (verifyMediaSpaces) {
-            QTimer::singleShot(0, &app, [&]() { Ravel::runMediaSpacesVerify(engine); });
-        } else if (!verifyResumeRestartPhase.isEmpty()) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runSmartResumeRestartPhase(engine, verifyResumeRestartPhase, verifyResumeFixtureBase);
-            });
-        } else if (verifyResumeLive) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runSmartResumeLive(engine, verifyResumeLiveUrl, verifyResumeSeconds > 1.0 ? verifyResumeSeconds : 761.0);
-            });
-        }
-
-        if (verifyCrash) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runPageProblemVerify(engine, pageProblemServer, qmlWarnings);
-            });
-        }
-
-        if (verifySelect) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runSelectDropdownVerify(engine, qmlWarnings);
-            });
-        }
-
-        if (verifyDownloadFlood) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runDownloadFloodVerify(engine, downloadFloodSiteA, downloadFloodSiteB, qmlWarnings);
-            });
-        }
-
-        if (verifyContentBlocker) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runContentBlockerVerify(engine, contentBlockerServer, qmlWarnings);
-            });
-        }
-
-        if (verifyBeforeUnload) {
-            QTimer::singleShot(0, &app, [&]() {
-                Ravel::runBeforeUnloadVerify(engine, beforeUnloadServer, qmlWarnings);
-            });
-        }
-
-        // RAV-53 §5.2 / §5.3: --record-motion and --verify-motion.
-        if (motionHarness && !engine.rootObjects().isEmpty()) {
-            QTimer::singleShot(0, &app, [&]() {
-                auto* motionWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
-                if (!motionWindow) {
-                    std::cerr << "ravel-shell: motion harness needs the main window\n";
-                    QCoreApplication::exit(1);
-                    return;
-                }
-                int const rc = verifyMotion
-                    ? Ravel::MotionHarness::verifyMotion(motionWindow)
-                    : Ravel::MotionHarness::recordMotion(motionWindow, recordMotionScenario, recordMotionOut);
-                QCoreApplication::exit(rc);
             });
         }
 
@@ -18823,6 +18816,8 @@ Window {
         }
 
         exitCode = app.exec();
+        for (auto& cleanup : verifyCtx.afterExecCleanups)
+            cleanup();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
         if (verifyPeekClientThread.joinable())
