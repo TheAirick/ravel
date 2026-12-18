@@ -12,7 +12,8 @@ Scenario: 100 sites from `sites-100.tsv` plus 1 local probe page and the home ta
 | --- | --- | --- |
 | Memory, PSS (GB) | 0.92 | 0.72 |
 | Swapped out, SwapPss (GB) | 0.67 | 0.21 |
-| Peak memory while opening, PSS (GB) | 13.61 | 7.83 |
+| Peak memory, PSS (GB) | 13.61 | 7.83 |
+| Peak memory, PSS + swapped out (GB) | 17.02 | 7.83 |
 | Background CPU, 5 min idle (% of one core) | 0.074% | 0.116% |
 | CPU time used in that window (s) | 0.21 | 0.32 |
 | Tabs: awake / frozen / unloaded | 1 / 1 / 100 | 2 / 3 / 98 |

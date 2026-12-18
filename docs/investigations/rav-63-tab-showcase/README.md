@@ -11,7 +11,8 @@ and the raw files.
 
 | Run | Sites | Notes |
 | --- | --- | --- |
-| [2026-12-16](2026-12-16/README.md) | 100 (`sites-100.tsv`) | First full run: Ravel a6adec2 (default and most aggressive sleep), Chromium 159, Firefox 162 |
+| [2026-12-16](2026-12-16/README.md) | 100 (`sites-100.tsv`) | First full run, cloud machine: Ravel a6adec2 (default and most aggressive sleep), Chromium 159, Firefox 162. Runs Dec 17 to 18 |
+| [2026-12-17-local](2026-12-17-local/README.md) | 100 (Ravel stopped at 35) | Erik's PC (real hardware): Ravel 14d30db and Helium 0.19; Helium not comparable (its uBlock Origin was on) |
 
 ## How to run it again
 

@@ -215,10 +215,16 @@ def hero(data: dict, out: Path, skip: frozenset = frozenset()) -> None:
         draw.text((x, 120), f"{tabs} tabs open", fill="#ffffff", font=font(64))
         draw.text((x, 200), f"{asleep} of them asleep", fill="#9fb0c3", font=font(34, bold=False))
     draw.text((x, 300), f"{f.get('pss_mb', 0) / 1024:.2f} GB", fill="#257de0", font=font(96))
-    draw.text((x, 410), "memory, every Ravel process (PSS)", fill="#cfd8e3", font=font(28, bold=False))
+    swap = f.get("swap_pss_mb", 0) / 1024
+    draw.text((x, 410), "memory, every Ravel process (PSS)" + (f", plus {swap:.2f} GB swapped out" if swap >= 0.05 else ""),
+              fill="#cfd8e3", font=font(28 if swap < 0.05 else 24, bold=False))
     draw.text((x, 480), f"{f.get('idle_cpu_pct', 0):.2f}% CPU", fill="#ffffff", font=font(44))
     draw.text((x, 534), "while idle, % of one core", fill="#cfd8e3", font=font(28, bold=False))
-    others = [f"{SHORT[o]} {data[o]['results']['final']['pss_mb'] / 1024:.1f} GB" for o in ("chromium", "firefox", "helium", "zen")
+    def other(o):
+        fo = data[o]["results"]["final"]
+        sw = fo.get("swap_pss_mb", 0) / 1024
+        return f"{SHORT[o]} {fo['pss_mb'] / 1024:.1f} GB" + (f" (+{sw:.1f} swapped)" if sw >= 0.05 else "")
+    others = [other(o) for o in ("chromium", "firefox", "helium", "zen")
               if o not in skip
               if o in data and data[o]["results"].get("final")]
     if others:
