@@ -1,6 +1,6 @@
 ---
 kind: fixed
 ---
-Closed or other-Space tabs no longer linger behind rows in the sidebar.
+Tabs from another Space, or ones you just closed, no longer stay drawn in the sidebar.
 
-Switching Spaces or closing tabs quickly could leave a recycled tab row drawn in its old spot, half-hidden behind a split row or another tab. Sidebar rows now hide completely as soon as they leave the list.
+After switching Spaces or closing tabs quickly, an old tab could stay half-hidden behind a split row or another tab until you restarted Ravel. It now disappears right away.

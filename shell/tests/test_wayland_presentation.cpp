@@ -5184,12 +5184,16 @@ void test_hover_overlay_and_qml_policy()
                                             waitMs(350);
                                             QQuickItem* splitRowAfterBtn = rowFor(aLeft);
                                             QQuickItem* belowRowAfterBtn = rowFor(aBelow);
+                                            bool const closeXAuditOk = auditDelegates(QStringLiteral("close-x"));
+                                            qint64 const closeXDiffPixels = countDiffPixels(baselineA, grabListImage());
                                             bool const closeXOk = tabMgr->tabById(sBtn) == nullptr
-                                                && auditDelegates(QStringLiteral("close-x"))
+                                                && closeXAuditOk && closeXDiffPixels == 0
                                                 && splitRowAfterBtn && belowRowAfterBtn
                                                 && belowRowAfterBtn->y() >= splitRowAfterBtn->y() + splitRowAfterBtn->height() - 0.5;
                                             check(closeXOk,
                                                 "RAV-29: closing folder Settings via × next to a split row leaves zero pooled ghost and clean row geometry");
+                                            if (!closeXAuditOk || closeXDiffPixels != 0)
+                                                std::cerr << "  RAV-29 close-x: audit=" << closeXAuditOk << " diffPixels=" << closeXDiffPixels << "\n";
 
                                             // Scenario 2b: Close folder Settings via right-click context menu ("Close tab").
                                             int const sCtx = tabMgr->createTabInGroup(grpA, QStringLiteral("ravel://settings"), false);
@@ -5223,8 +5227,12 @@ void test_hover_overlay_and_qml_policy()
                                             }
                                             parkPointer();
                                             waitMs(350);
-                                            check(tabMgr->tabById(sCtx) == nullptr && auditDelegates(QStringLiteral("close-context-menu")),
+                                            bool const closeCtxAuditOk = auditDelegates(QStringLiteral("close-context-menu"));
+                                            qint64 const closeCtxDiffPixels = countDiffPixels(baselineA, grabListImage());
+                                            check(tabMgr->tabById(sCtx) == nullptr && closeCtxAuditOk && closeCtxDiffPixels == 0,
                                                 "RAV-29: closing folder Settings via right-click Close leaves zero pooled ghost and clean layout");
+                                            if (!closeCtxAuditOk || closeCtxDiffPixels != 0)
+                                                std::cerr << "  RAV-29 close-context-menu: audit=" << closeCtxAuditOk << " diffPixels=" << closeCtxDiffPixels << "\n";
 
                                             // Scenario 2c: Rapid close interrupting the 120ms remove transition inside the folder next to the split row.
                                             int const sRapid = tabMgr->createTabInGroup(grpA, QStringLiteral("ravel://settings"), false);
@@ -5233,11 +5241,26 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->reorderTabRelative(eRapid, sRapid, true);
                                             parkPointer();
                                             waitMs(300);
+                                            QPointer<QQuickItem> sRapidRow(rowFor(sRapid));
                                             tabMgr->closeTab(sRapid);
-                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
                                             if (curTabList)
                                                 QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                            QElapsedTimer fadePoll;
+                                            fadePoll.start();
+                                            bool sawMidFade = false;
+                                            double lastObservedFade = -1.0;
+                                            while (fadePoll.elapsed() < 250) {
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                                                if (!sRapidRow || sRapidRow->property("pooled").toBool())
+                                                    break;
+                                                lastObservedFade = sRapidRow->property("listFade").toDouble();
+                                                if (lastObservedFade > 0.05 && lastObservedFade < 0.95) {
+                                                    sawMidFade = true;
+                                                    break;
+                                                }
+                                                QThread::msleep(5);
+                                            }
                                             QThread::msleep(30); // Mid-120ms remove transition
                                             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
                                             tabMgr->closeTab(eRapid);
@@ -5245,11 +5268,13 @@ void test_hover_overlay_and_qml_policy()
                                             waitMs(350);
                                             bool const rapidAuditOk = auditDelegates(QStringLiteral("rapid-close"));
                                             qint64 const rapidDiffPixels = countDiffPixels(baselineA, grabListImage());
-                                            check(tabMgr->tabById(sRapid) == nullptr && tabMgr->tabById(eRapid) == nullptr
+                                            check(sawMidFade && tabMgr->tabById(sRapid) == nullptr && tabMgr->tabById(eRapid) == nullptr
                                                     && rapidAuditOk && rapidDiffPixels == 0,
                                                 "RAV-29: interrupting a folder Settings remove transition leaves zero ghost row behind the split row");
-                                            if (!rapidAuditOk || rapidDiffPixels != 0)
-                                                std::cerr << "  RAV-29 rapid-close: audit=" << rapidAuditOk << " diffPixels=" << rapidDiffPixels << "\n";
+                                            if (!sawMidFade || !rapidAuditOk || rapidDiffPixels != 0)
+                                                std::cerr << "  RAV-29 rapid-close: sawMidFade=" << sawMidFade
+                                                          << " lastFade=" << lastObservedFade
+                                                          << " audit=" << rapidAuditOk << " diffPixels=" << rapidDiffPixels << "\n";
 
                                             // Scenario 2d: Move Settings into and out of the folder, then close.
                                             int const sMove = tabMgr->createTab(QStringLiteral("ravel://settings"), false);
@@ -5262,10 +5287,16 @@ void test_hover_overlay_and_qml_policy()
                                             waitMs(350);
                                             bool const moveOutOk = auditDelegates(QStringLiteral("move-out"));
                                             tabMgr->closeTab(sMove);
+                                            parkPointer();
                                             waitMs(350);
-                                            bool const moveCloseOk = tabMgr->tabById(sMove) == nullptr && auditDelegates(QStringLiteral("move-close"));
+                                            bool const moveCloseAuditOk = auditDelegates(QStringLiteral("move-close"));
+                                            qint64 const moveCloseDiffPixels = countDiffPixels(baselineA, grabListImage());
+                                            bool const moveCloseOk = tabMgr->tabById(sMove) == nullptr && moveCloseAuditOk && moveCloseDiffPixels == 0;
                                             check(moveInOk && moveOutOk && moveCloseOk,
                                                 "RAV-29: moving Settings in/out of folder and closing preserves clean delegate pool and geometry");
+                                            if (!moveInOk || !moveOutOk || !moveCloseAuditOk || moveCloseDiffPixels != 0)
+                                                std::cerr << "  RAV-29 move: in=" << moveInOk << " out=" << moveOutOk
+                                                          << " audit=" << moveCloseAuditOk << " diffPixels=" << moveCloseDiffPixels << "\n";
 
                                             // Scenario 2e: Reuse pooled delegates for new tabs and confirm they appear visibly at opacity 1.
                                             int const r1 = tabMgr->createTab(htmlDataUrl(QStringLiteral("Reuse 1")), false);
