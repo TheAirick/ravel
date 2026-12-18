@@ -1323,9 +1323,31 @@ void RavelWebViewItem::updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitm
     QString nextSource;
     if (bitmap.has_value())
         nextSource = encode_favicon_data_url(*bitmap);
+    m_faviconUrl = nextSource.isEmpty() ? QString() : m_url;
     if (m_faviconSource == nextSource)
         return;
     m_faviconSource = nextSource;
+    emit faviconSourceChanged();
+}
+
+void RavelWebViewItem::setFaviconSourceForTesting(QString const& faviconSource, QString const& forUrl)
+{
+    m_faviconUrl = faviconSource.isEmpty() ? QString() : (forUrl.isEmpty() ? m_url : forUrl);
+    if (m_faviconSource == faviconSource)
+        return;
+    m_faviconSource = faviconSource;
+    emit faviconSourceChanged();
+}
+
+void RavelWebViewItem::clearFaviconIfCrossSite(QString const& prevUrl, QString const& nextUrl)
+{
+    if (m_faviconSource.isEmpty())
+        return;
+    QString const sourceUrl = !m_faviconUrl.isEmpty() ? m_faviconUrl : prevUrl;
+    if (sourceUrl.isEmpty() || isSameSiteForFavicon(sourceUrl, nextUrl))
+        return;
+    m_faviconSource.clear();
+    m_faviconUrl.clear();
     emit faviconSourceChanged();
 }
 
@@ -2263,6 +2285,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_url_change = [this](URL::URL const& new_url) {
         auto const serialized = qstring_from_ak_string(new_url.serialize());
         if (m_url != serialized) {
+            QString const prevUrl = m_url;
             QString const prevOrigin = normalizedOriginKey(m_url);
             QString const nextOrigin = normalizedOriginKey(serialized);
             if (prevOrigin != nextOrigin) {
@@ -2271,6 +2294,7 @@ void RavelWebViewItem::ensurePageView()
             }
             ++m_navigationGeneration;
             m_url = serialized;
+            clearFaviconIfCrossSite(prevUrl, serialized);
             emit urlChanged();
         }
     };
@@ -2330,6 +2354,7 @@ void RavelWebViewItem::ensurePageView()
             m_pageView->has_committed_document = true;
         auto const serialized = qstring_from_ak_string(loaded_url.serialize());
         if (m_url != serialized) {
+            QString const prevUrl = m_url;
             QString const prevOrigin = normalizedOriginKey(m_url);
             QString const nextOrigin = normalizedOriginKey(serialized);
             if (prevOrigin != nextOrigin) {
@@ -2338,7 +2363,10 @@ void RavelWebViewItem::ensurePageView()
             }
             ++m_navigationGeneration;
             m_url = serialized;
+            clearFaviconIfCrossSite(prevUrl, serialized);
             emit urlChanged();
+        } else {
+            clearFaviconIfCrossSite(m_url, serialized);
         }
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
@@ -2876,9 +2904,13 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     if (!m_pageView) {
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
+        QString const prevUrl = m_url;
         if (m_url != trimmed) {
             m_url = trimmed;
+            clearFaviconIfCrossSite(prevUrl, trimmed);
             emit urlChanged();
+        } else {
+            clearFaviconIfCrossSite(prevUrl, trimmed);
         }
         return;
     }
@@ -2907,15 +2939,25 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         m_agentNavBeforeUnloadTimer.stop();
     }
     auto const normalized = qstring_from_ak_string(parsed->serialize());
+    QString const prevUrl = m_url;
     if (m_url != normalized) {
         m_url = normalized;
+        clearFaviconIfCrossSite(prevUrl, normalized);
         emit urlChanged();
+    } else {
+        clearFaviconIfCrossSite(prevUrl, normalized);
     }
     m_pageView->load_from_browser_ui(*parsed);
 }
 
 void RavelWebViewItem::loadHtml(QString const& html)
 {
+    if (!m_faviconSource.isEmpty()) {
+        m_faviconSource.clear();
+        m_faviconUrl.clear();
+        emit faviconSourceChanged();
+    }
+
     if (!m_pageView) {
         m_pendingHtml = html;
         m_pendingUrl.clear();
@@ -4710,6 +4752,48 @@ QString RavelWebViewItem::normalizedOriginKey(QString const& rawUrl)
         return {};
     int const port = u.port(scheme == QStringLiteral("https") ? 443 : 80);
     return QStringLiteral("%1://%2:%3").arg(scheme, u.host().toLower()).arg(port);
+}
+
+QString RavelWebViewItem::faviconSiteKey(QString const& rawUrl)
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QUrl const u(trimmed, QUrl::TolerantMode);
+    if (!u.isValid() || u.scheme().isEmpty())
+        return {};
+    QString const scheme = u.scheme().toLower();
+    if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) {
+        QString host = u.host(QUrl::FullyEncoded).trimmed().toLower();
+        if (host.isEmpty())
+            return {};
+        if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+            host = QLatin1Char('[') + host + QLatin1Char(']');
+        int const port = u.port(scheme == QStringLiteral("https") ? 443 : 80);
+        return QStringLiteral("%1://%2:%3").arg(scheme, host).arg(port);
+    }
+    if (scheme == QStringLiteral("file"))
+        return QStringLiteral("file://") + u.path();
+    if (scheme == QStringLiteral("ravel"))
+        return QStringLiteral("ravel://") + u.host().toLower();
+    return {};
+}
+
+bool RavelWebViewItem::isSameSiteForFavicon(QString const& urlA, QString const& urlB)
+{
+    QString const a = urlA.trimmed();
+    QString const b = urlB.trimmed();
+    if (a.isEmpty() || b.isEmpty())
+        return false;
+    QString const keyA = faviconSiteKey(a);
+    QString const keyB = faviconSiteKey(b);
+    if (!keyA.isEmpty() || !keyB.isEmpty())
+        return !keyA.isEmpty() && keyA == keyB;
+    auto stripFrag = [](QString const& s) -> QString {
+        qsizetype const hash = s.indexOf(QLatin1Char('#'));
+        return hash >= 0 ? s.left(hash) : s;
+    };
+    return stripFrag(a) == stripFrag(b);
 }
 
 void RavelWebViewItem::enableConsoleCapture()

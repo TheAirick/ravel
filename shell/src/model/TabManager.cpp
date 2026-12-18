@@ -2008,6 +2008,25 @@ bool TabManager::isTabInGroupSubtree(TabEntry const& tab, QString const& groupId
     return false;
 }
 
+TabGroupEntry const* TabManager::outermostCollapsedAncestor(TabEntry const& tab) const
+{
+    if (tab.isEssential || tab.groupId.isEmpty())
+        return nullptr;
+    TabGroupEntry const* outermost = nullptr;
+    QSet<QString> visited;
+    QString gid = tab.groupId;
+    while (!gid.isEmpty() && !visited.contains(gid)) {
+        visited.insert(gid);
+        auto const* grp = groupById(gid);
+        if (!grp)
+            break;
+        if (!grp->isExpanded)
+            outermost = grp;
+        gid = grp->parentGroupId;
+    }
+    return outermost;
+}
+
 QVector<int> TabManager::activeTabIdsInGroupSubtree(QString const& groupId) const
 {
     QVector<int> out;
@@ -2100,6 +2119,59 @@ void TabManager::syncCollapsedKeptTabs()
     pruneCollapsedKeptTabs();
     if (m_activeTabId >= 0)
         recordActiveTabInCollapsedAncestors(m_activeTabId);
+}
+
+bool TabManager::isTabVisibleInCollapsedFolder(TabEntry const& tab, QString const& collapsedModeOverride) const
+{
+    QString const mode = !collapsedModeOverride.isEmpty()
+        ? collapsedModeOverride
+        : (effectiveConfig() ? effectiveConfig()->collapsedGroupShows() : QStringLiteral("active"));
+    if (mode == QStringLiteral("none"))
+        return false;
+    auto const* outermostCollapsed = outermostCollapsedAncestor(tab);
+    bool const kept = outermostCollapsed && outermostCollapsed->collapsedKeptTabIds.contains(tab.id);
+    if (mode == QStringLiteral("active"))
+        return tab.isActive || kept || tab.isAudible || tab.isInPip;
+    return tab.isActive || kept || tab.isLoaded || tab.isAudible || tab.isInPip;
+}
+
+bool TabManager::isTabVisibleInCollapsedFolder(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && isTabVisibleInCollapsedFolder(*tab);
+}
+
+bool TabManager::isTabVisibleInSidebar(TabEntry const& tab, QString const& collapsedModeOverride) const
+{
+    if (tab.isDraftTab)
+        return false;
+    if (tab.isEssential)
+        return true;
+    if (tab.workspaceId != m_currentWorkspaceId)
+        return false;
+    if (tab.isPinned && m_pinnedCollapsed)
+        return false;
+    if (isTabInCollapsedFolder(tab)) {
+        if (isTabVisibleInCollapsedFolder(tab, collapsedModeOverride))
+            return true;
+        // A split row is emitted in SidebarListModel if any pane in the split passes collapsed visibility.
+        if (!tab.splitGroupId.isEmpty()) {
+            if (auto const* sg = splitGroupById(tab.splitGroupId)) {
+                for (int paneId : sg->paneTabIds) {
+                    if (auto const* pane = tabById(paneId); pane && isTabVisibleInCollapsedFolder(*pane, collapsedModeOverride))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
+bool TabManager::isTabVisibleInSidebar(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && isTabVisibleInSidebar(*tab);
 }
 
 void TabManager::registerWindowActiveTab(QString const& windowKey, int tabId)
@@ -2273,7 +2345,7 @@ QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
         if (slotKey.startsWith(QStringLiteral("tab:"))) {
             bool ok = false;
             int const id = slotKey.mid(4).toInt(&ok);
-            if (ok && tabById(id) != nullptr && !seen.contains(id)) {
+            if (auto const* tab = ok ? tabById(id) : nullptr; tab && isTabVisibleInSidebar(*tab) && !seen.contains(id)) {
                 order.append(id);
                 seen.insert(id);
             }
@@ -2281,7 +2353,7 @@ QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
             QString const sid = slotKey.mid(6);
             if (auto const* st = stackById(sid)) {
                 for (int id : st->memberTabIds) {
-                    if (tabById(id) != nullptr && !seen.contains(id)) {
+                    if (auto const* tab = tabById(id); tab && isTabVisibleInSidebar(*tab) && !seen.contains(id)) {
                         order.append(id);
                         seen.insert(id);
                     }
@@ -2292,7 +2364,7 @@ QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
 
     // 2. Current Workspace Pinned tabs.
     for (auto const& tab : m_tabs) {
-        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && tab.isPinned && !seen.contains(tab.id)) {
+        if (!tab.isEssential && tab.isPinned && isTabVisibleInSidebar(tab) && !seen.contains(tab.id)) {
             order.append(tab.id);
             seen.insert(tab.id);
         }
@@ -2300,7 +2372,7 @@ QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
 
     // 3. Current Workspace Today tabs.
     for (auto const& tab : m_tabs) {
-        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned && !seen.contains(tab.id)) {
+        if (!tab.isEssential && !tab.isPinned && isTabVisibleInSidebar(tab) && !seen.contains(tab.id)) {
             order.append(tab.id);
             seen.insert(tab.id);
         }
@@ -3403,22 +3475,40 @@ void TabManager::clearClosedTabsForTesting()
 void TabManager::cycleNextTab()
 {
     QVector<int> const visible = visibleTabOrderForActiveWorkspace();
-    if (visible.size() <= 1)
+    QVector<int> cycleable;
+    cycleable.reserve(visible.size());
+    for (int id : visible) {
+        auto const* tab = tabById(id);
+        if (tab && (id == m_activeTabId || isTabAwake(*tab)))
+            cycleable.append(id);
+    }
+    if (cycleable.isEmpty())
         return;
-    int const idx = visible.indexOf(m_activeTabId);
-    int const next = (idx < 0) ? 0 : (idx + 1) % static_cast<int>(visible.size());
-    activateTab(visible.at(next));
+    if (cycleable.size() == 1 && cycleable.first() == m_activeTabId)
+        return;
+    int const idx = cycleable.indexOf(m_activeTabId);
+    int const next = (idx < 0) ? 0 : (idx + 1) % static_cast<int>(cycleable.size());
+    activateTab(cycleable.at(next));
 }
 
 void TabManager::cyclePreviousTab()
 {
     QVector<int> const visible = visibleTabOrderForActiveWorkspace();
-    if (visible.size() <= 1)
+    QVector<int> cycleable;
+    cycleable.reserve(visible.size());
+    for (int id : visible) {
+        auto const* tab = tabById(id);
+        if (tab && (id == m_activeTabId || isTabAwake(*tab)))
+            cycleable.append(id);
+    }
+    if (cycleable.isEmpty())
         return;
-    int const idx = visible.indexOf(m_activeTabId);
-    int const n = static_cast<int>(visible.size());
+    if (cycleable.size() == 1 && cycleable.first() == m_activeTabId)
+        return;
+    int const idx = cycleable.indexOf(m_activeTabId);
+    int const n = static_cast<int>(cycleable.size());
     int const prev = (idx <= 0) ? (n - 1) : (idx - 1);
-    activateTab(visible.at(prev));
+    activateTab(cycleable.at(prev));
 }
 
 void TabManager::navigateActive(QString const& rawUrl)
@@ -3557,12 +3647,23 @@ void TabManager::navigateActive(QString const& rawUrl)
     }
     int const row = activeIndex();
     if (row >= 0) {
+        QString const prevUrl = m_tabs[row].url;
+        bool clearedFavicon = false;
+        if (!m_tabs[row].faviconSource.isEmpty()
+            && !prevUrl.isEmpty()
+            && !RavelWebViewItem::isSameSiteForFavicon(prevUrl, resolvedUrl)) {
+            m_tabs[row].faviconSource.clear();
+            clearedFavicon = true;
+        }
         m_tabs[row].url = resolvedUrl;
         m_tabs[row].initialUrl = resolvedUrl;
         QString const host = displayHostForUrl(resolvedUrl);
         if (!host.isEmpty())
             m_tabs[row].title = host;
-        emitRowDataChanged(row, { UrlRole, InitialUrlRole, TitleRole });
+        QList<int> changedRoles { UrlRole, InitialUrlRole, TitleRole };
+        if (clearedFavicon)
+            changedRoles.append(FaviconSourceRole);
+        emitRowDataChanged(row, changedRoles);
         emit activeTabStateChanged();
         emit structureChanged();
     }
@@ -9280,13 +9381,27 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         if (row < 0)
             return;
         if (m_tabs[row].url != view->url()) {
-            m_tabs[row].url = view->url();
+            QString const prevUrl = m_tabs[row].url;
+            QString const nextUrl = view->url();
+            m_tabs[row].url = nextUrl;
+            bool clearedFavicon = false;
+            if (!m_tabs[row].faviconSource.isEmpty()
+                && !prevUrl.isEmpty()
+                && !nextUrl.isEmpty()
+                && !RavelWebViewItem::isSameSiteForFavicon(prevUrl, nextUrl)
+                && view->faviconSource().isEmpty()) {
+                m_tabs[row].faviconSource.clear();
+                clearedFavicon = true;
+            }
             if (m_tabs[row].readerState != QStringLiteral("off")) {
                 QString const newNoFrag = stripUrlFragment(m_tabs[row].url);
                 if (newNoFrag != m_tabs[row].readerUrlNoFragment)
                     exitReaderMode(tabId, QStringLiteral("navigation"));
             }
-            emitRowDataChanged(row, { UrlRole });
+            QList<int> changedRoles { UrlRole };
+            if (clearedFavicon)
+                changedRoles.append(FaviconSourceRole);
+            emitRowDataChanged(row, changedRoles);
             if (m_activeTabId == tabId)
                 emit activeTabStateChanged();
             emit structureChanged();
@@ -9546,6 +9661,7 @@ void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
         return;
 
     auto& tab = m_tabs[row];
+    QString const prevUrl = tab.url;
     if (!view->title().isEmpty())
         tab.title = view->title();
     if (!view->url().isEmpty())
@@ -9554,8 +9670,14 @@ void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
     tab.loadProgress = view->loadProgress();
     tab.canGoBack = view->canGoBack();
     tab.canGoForward = view->canGoForward();
-    if (!view->faviconSource().isEmpty())
+    if (!view->faviconSource().isEmpty()) {
         tab.faviconSource = view->faviconSource();
+    } else if (!tab.faviconSource.isEmpty()
+        && !prevUrl.isEmpty()
+        && !tab.url.isEmpty()
+        && !RavelWebViewItem::isSameSiteForFavicon(prevUrl, tab.url)) {
+        tab.faviconSource.clear();
+    }
     if (view->themeColor().isValid())
         tab.themeColor = view->themeColor();
     tab.isAudible = view->isAudible();
