@@ -52,7 +52,8 @@ hover_cards = true
 [lifecycle]
 enabled = true
 freeze_after = "2m"
-discard_after = "30m"
+discard_after = "15m"
+memory_budget = "auto"
 psi_discard = true
 psi_level = "some"
 psi_stall_ms = 100
