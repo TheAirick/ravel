@@ -430,6 +430,8 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
 set(RAVEL_VERIFY_SOURCES
     src/verify/LoopbackVerifyHttpServer.h
     src/verify/LoopbackVerifyHttpServer.cpp
+    src/verify/VerifyAgentBridge.cpp
+    src/verify/VerifyAuthRead.cpp
     src/verify/VerifyAutofill.cpp
     src/verify/VerifyContext.h
     src/verify/VerifyContext.cpp
@@ -440,6 +442,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyLifecycle.cpp
     src/verify/VerifyPalette.cpp
     src/verify/VerifyPeek.cpp
+    src/verify/VerifyPrivateSession.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp

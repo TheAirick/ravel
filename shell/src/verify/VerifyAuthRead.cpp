@@ -1,0 +1,569 @@
+#include "automation/AuthReadService.h"
+#include "automation/AutomationServer.h"
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/TabManager.h"
+#include "verify/LoopbackVerifyHttpServer.h"
+#include "verify/VerifyContext.h"
+#include "verify/VerifyGates.h"
+
+#include <QApplication>
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QList>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QString>
+#include <QStringList>
+#include <QStringLiteral>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
+
+#include <atomic>
+#include <csignal>
+#include <fcntl.h>
+#include <iostream>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+
+namespace Ravel {
+
+bool runVerifyAuthRead(VerifyContext& ctx)
+{
+    QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {
+        auto& ctx = *ctxPtr;
+        auto& engine = *ctx.engine;
+        auto& qmlWarnings = *ctx.qmlWarnings;
+        auto* config = ctx.config;
+        auto& automationServer = *ctx.automationServer;
+        auto& authReadService = *ctx.authReadService;
+        auto& verifyPeekHttpServer = *ctx.verifyPeekHttpServer;
+        auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
+        auto const& verifySandboxDownloadsDir = ctx.verifySandboxDownloadsDir;
+        auto const& activeAutomationSocketPath = ctx.activeAutomationSocketPath;
+        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
+        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
+        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
+        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
+        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
+        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
+        auto const& realUserDownloadsDir = ctx.snapshots.realUserDownloadsDir;
+        auto const& realUserDownloadsExistedBefore = ctx.snapshots.realUserDownloadsExistedBefore;
+        auto const& realUserDownloadsMtimeBefore = ctx.snapshots.realUserDownloadsMtimeBefore;
+        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
+        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
+        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
+        auto* rootWindow = engine.rootObjects().first();
+                int authFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-auth-read [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL")
+                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                              << std::flush;
+                    if (!ok)
+                        ++authFailures;
+                };
+                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        if (pred())
+                            return true;
+                        QThread::msleep(10);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return pred();
+                };
+                qint64 nextReqId = 1;
+                auto sendAutomationJson = [&](QJsonObject const& cmdObj, int timeoutMs = 15000) -> QJsonObject {
+                    QJsonObject env;
+                    env.insert(QStringLiteral("version"), 1);
+                    env.insert(QStringLiteral("id"), nextReqId++);
+                    env.insert(QStringLiteral("command"), cmdObj);
+                    QByteArray const line = QJsonDocument(env).toJson(QJsonDocument::Compact);
+                    std::atomic<bool> done { false };
+                    QByteArray respBytes;
+                    QString err;
+                    QString const sockCopy = activeAutomationSocketPath;
+                    std::thread worker([&, sockCopy, line, timeoutMs]() {
+                        Ravel::AutomationServer::sendRawRequest(sockCopy, line, respBytes, &err, timeoutMs);
+                        done.store(true, std::memory_order_release);
+                    });
+                    waitUntil([&]() { return done.load(std::memory_order_acquire); }, timeoutMs + 2000);
+                    if (worker.joinable())
+                        worker.join();
+                    QJsonParseError pe {};
+                    QJsonDocument const doc = QJsonDocument::fromJson(respBytes, &pe);
+                    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+                        return QJsonObject { { QStringLiteral("_transport_error"), err } };
+                    QJsonObject const res = doc.object().value(QStringLiteral("result")).toObject();
+                    if (res.value(QStringLiteral("payload")).isObject())
+                        return res.value(QStringLiteral("payload")).toObject();
+                    return res;
+                };
+
+                auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                if (!tabMgr || !verifyConfigSandboxDir || activeAutomationSocketPath.isEmpty()) {
+                    std::cerr << "ravel-shell: verify-auth-read FAILED: missing shell components or sandbox\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                if (!verifyPeekHttpServer.start()) {
+                    std::cerr << "ravel-shell: verify-auth-read FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                QString const localhostUrl = QStringLiteral("http://localhost:%1/foreign-secret").arg(verifyPeekHttpServer.port());
+
+                // Step 1: Kill switch (automation.enabled = false by default -> no socket bound, automation_disabled)
+                bool const initiallyDisabled = !config->automationEnabled();
+                bool const noSocketInitially = !automationServer.isListening() && !QFileInfo::exists(activeAutomationSocketPath);
+                QJsonObject disabledDirectResp;
+                bool disabledDirectDone = false;
+                Ravel::AuthReadRequestParams disabledParams;
+                disabledParams.space = QStringLiteral("default");
+                disabledParams.url = baseUrl + QStringLiteral("/auth-dashboard");
+                authReadService.startAuthRead(disabledParams, [&](QJsonObject const& res) {
+                    disabledDirectResp = res;
+                    disabledDirectDone = true;
+                });
+                waitUntil([&]() { return disabledDirectDone; }, 2000);
+                bool const step1Ok = initiallyDisabled
+                    && noSocketInitially
+                    && disabledDirectDone
+                    && !disabledDirectResp.value(QStringLiteral("ok")).toBool(true)
+                    && disabledDirectResp.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && disabledDirectResp.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_disabled");
+                reportStep(
+                    QStringLiteral("1.kill-switch"),
+                    step1Ok,
+                    QStringLiteral("enabled=%1 socketListening=%2 socketExists=%3 reason=%4")
+                        .arg(config->automationEnabled() ? "true" : "false")
+                        .arg(automationServer.isListening() ? "true" : "false")
+                        .arg(QFileInfo::exists(activeAutomationSocketPath) ? "true" : "false")
+                        .arg(disabledDirectResp.value(QStringLiteral("reason")).toString()));
+
+                // Step 2: Settings UI Automation section + 1-click Automation Space + Policy & Read-Only Guard
+                int const settingsTabId = tabMgr->createTab(QStringLiteral("ravel://settings#automation"), true);
+                Q_UNUSED(settingsTabId);
+                waitUntil([&]() {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return true;
+                }, 150);
+                QString const autoSpaceId = tabMgr->ensureAutomationSpace();
+                config->setAutomationEnabled(true);
+                config->addSpaceAutomationDomain(autoSpaceId, QStringLiteral("127.0.0.1"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+
+                struct stat sockSt {};
+                bool const sockExists0600 = automationServer.isListening()
+                    && ::lstat(QFile::encodeName(activeAutomationSocketPath).constData(), &sockSt) == 0
+                    && S_ISSOCK(sockSt.st_mode)
+                    && ((sockSt.st_mode & 0777) == 0600);
+
+                // Default Space has allow_agent_auth=false -> auth_not_allowed
+                QJsonObject const defaultDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("default") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
+                });
+                bool const authNotAllowedOk = defaultDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && defaultDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+
+                // Mutating action on read-only Automation Space -> read_only_violation
+                QJsonObject const roDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("space_action") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("action"), QStringLiteral("click") },
+                });
+                bool const readOnlyOk = roDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && roDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation");
+
+                // Non-allowlisted host (localhost when only 127.0.0.1 is allowlisted) -> domain_not_allowed
+                QJsonObject const hostDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), localhostUrl },
+                });
+                bool const hostDeniedOk = hostDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && hostDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+
+                // Cross-domain 302 redirect (127.0.0.1 -> localhost) -> domain_not_allowed with zero body leak
+                QJsonObject const redirDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-redirect-foreign") },
+                });
+                bool const redirDeniedOk = redirDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && redirDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && !redirDenied.contains(QStringLiteral("markdown"))
+                    && !redirDenied.contains(QStringLiteral("text"));
+
+                // M1: Cross-domain 302 redirect to foreign /login?evil=1 with surface_on_auth=true MUST return
+                // denied/domain_not_allowed and NEVER surface the foreign URL!
+                int const tabsBeforeForeignLogin = tabMgr->rowCount();
+                QJsonObject const foreignLoginDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-redirect-foreign-login") },
+                    { QStringLiteral("surface_on_auth"), true },
+                });
+                bool const foreignLoginOk = foreignLoginDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && foreignLoginDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && !foreignLoginDenied.value(QStringLiteral("surfaced")).toBool(false)
+                    && tabMgr->rowCount() == tabsBeforeForeignLogin;
+
+                // M3: Attachment download response MUST fail immediately (download_blocked) with ZERO files on disk!
+                QElapsedTimer attachTimer;
+                attachTimer.start();
+                QJsonObject const attachResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-attachment") },
+                    { QStringLiteral("timeout_ms"), 10000 },
+                });
+                qint64 const attachElapsedMs = attachTimer.elapsed();
+                QStringList const sandboxDlEntries = QDir(verifySandboxDownloadsDir).entryList(QDir::Files | QDir::NoDotAndDotDot);
+                bool const attachmentBlockedOk = attachResp.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && attachResp.value(QStringLiteral("reason")).toString() == QStringLiteral("download_blocked")
+                    && attachElapsedMs < 4000
+                    && sandboxDlEntries.isEmpty();
+
+                // S3: Page with alert('hi') MUST auto-dismiss and extract cleanly without hanging!
+                QElapsedTimer alertTimer;
+                alertTimer.start();
+                QJsonObject const alertResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-alert") },
+                    { QStringLiteral("timeout_ms"), 10000 },
+                });
+                bool const alertDismissedOk = alertResp.value(QStringLiteral("ok")).toBool(false)
+                    && alertResp.value(QStringLiteral("text")).toString().contains(QStringLiteral("After Alert"))
+                    && alertTimer.elapsed() < 5000;
+
+                bool const step2Ok = !autoSpaceId.isEmpty() && sockExists0600 && authNotAllowedOk && readOnlyOk
+                    && hostDeniedOk && redirDeniedOk && foreignLoginOk && attachmentBlockedOk && alertDismissedOk;
+                reportStep(
+                    QStringLiteral("2.policy-and-read-only-guard"),
+                    step2Ok,
+                    QStringLiteral("spaceId=%1 sock0600=%2 authDenied=%3 roViolation=%4 hostDenied=%5 redirDenied=%6 foreignLogin=%7 attachBlocked=%8(%9ms,dlFiles=%10) alertOk=%11")
+                        .arg(autoSpaceId)
+                        .arg(sockExists0600 ? "true" : "false")
+                        .arg(authNotAllowedOk ? "true" : "false")
+                        .arg(readOnlyOk ? "true" : "false")
+                        .arg(hostDeniedOk ? "true" : "false")
+                        .arg(redirDeniedOk ? "true" : "false")
+                        .arg(foreignLoginOk ? "true" : "false")
+                        .arg(attachmentBlockedOk ? "true" : "false")
+                        .arg(attachElapsedMs)
+                        .arg(sandboxDlEntries.size())
+                        .arg(alertDismissedOk ? "true" : "false"));
+
+                // Step 3: Live signed-in cookie sharing in Automation Space + immediate teardown + 0 focus steal
+                tabMgr->switchWorkspace(autoSpaceId);
+                int const seedTabId = tabMgr->createTab(baseUrl + QStringLiteral("/auth-set-cookie"), true);
+                bool const cookieSeeded = waitUntil([&]() {
+                    auto* v = tabMgr->activeWebView();
+                    return v != nullptr && !v->isLoading() && v->title() == QStringLiteral("Auth Session Ready");
+                }, 10000);
+                // Switch back to default Space so we also prove background read never switches Space or steals focus
+                tabMgr->switchWorkspace(QStringLiteral("default"));
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                int const tabCountBeforeRead = tabMgr->rowCount();
+                QString const activeWsBeforeRead = tabMgr->activeWorkspaceId();
+
+                QJsonObject const authOkResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
+                });
+                bool const teardownDone = waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 2000);
+                QString const authMd = authOkResp.value(QStringLiteral("markdown")).toString();
+                QString const authText = authOkResp.value(QStringLiteral("text")).toString();
+                bool const step3Ok = cookieSeeded
+                    && authOkResp.value(QStringLiteral("ok")).toBool(false)
+                    && authOkResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                    && authMd.contains(QStringLiteral("Severance Episode 4"))
+                    && authText.contains(QStringLiteral("Severance Episode 4"))
+                    && teardownDone
+                    && tabMgr->rowCount() == tabCountBeforeRead
+                    && tabMgr->activeWorkspaceId() == activeWsBeforeRead;
+                reportStep(
+                    QStringLiteral("3.live-cookie-sharing-and-teardown"),
+                    step3Ok,
+                    QStringLiteral("seeded=%1 ok=%2 status=%3 hasContent=%4 activeJobs=%5 wsUnchanged=%6 tabsUnchanged=%7")
+                        .arg(cookieSeeded ? "true" : "false")
+                        .arg(authOkResp.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                        .arg(authOkResp.value(QStringLiteral("status")).toString())
+                        .arg(authMd.contains(QStringLiteral("Severance Episode 4")) ? "true" : "false")
+                        .arg(authReadService.activeJobCount())
+                        .arg(tabMgr->activeWorkspaceId() == activeWsBeforeRead ? "true" : "false")
+                        .arg(tabMgr->rowCount() == tabCountBeforeRead ? "true" : "false"));
+
+                // Step 3b: Netflix-style React SPA with hanging subresource (/never-finishes) + 400ms hydration,
+                // plus near-empty SPA shell whose window.onload fires before React mounts!
+                QElapsedTimer spaTimer;
+                spaTimer.start();
+                QJsonObject const spaResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-spa-netflix") },
+                    { QStringLiteral("timeout_ms"), 12000 },
+                });
+                qint64 const spaElapsedMs = spaTimer.elapsed();
+                bool const spaTeardownDone = waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 2000);
+                QString const spaText = spaResp.value(QStringLiteral("text")).toString();
+                bool const spaHangingOk = spaResp.value(QStringLiteral("ok")).toBool(false)
+                    && spaResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                    && spaText.contains(QStringLiteral("Dark: Season 1 Episode 3"))
+                    && spaText.contains(QStringLiteral("Andor: Season 1 Episode 10"))
+                    && spaElapsedMs < 6000
+                    && spaTeardownDone;
+
+                QElapsedTimer emptyShellTimer;
+                emptyShellTimer.start();
+                QJsonObject const emptyShellResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-spa-empty-shell") },
+                    { QStringLiteral("timeout_ms"), 10000 },
+                });
+                qint64 const emptyShellElapsedMs = emptyShellTimer.elapsed();
+                bool const emptyShellTeardownDone = waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 2000);
+                QString const emptyShellText = emptyShellResp.value(QStringLiteral("text")).toString();
+                bool const emptyShellOk = emptyShellResp.value(QStringLiteral("ok")).toBool(false)
+                    && emptyShellResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                    && emptyShellText.contains(QStringLiteral("Hydrated Watchlist: Fallout Episode 2"))
+                    && emptyShellElapsedMs < 5000
+                    && emptyShellTeardownDone;
+
+                reportStep(
+                    QStringLiteral("4.spa-hydration-and-hanging-subresource"),
+                    spaHangingOk && emptyShellOk,
+                    QStringLiteral("netflixSpaOk=%1(%2ms) emptyShellOk=%3(%4ms) activeJobs=%5")
+                        .arg(spaHangingOk ? "true" : "false")
+                        .arg(spaElapsedMs)
+                        .arg(emptyShellOk ? "true" : "false")
+                        .arg(emptyShellElapsedMs)
+                        .arg(authReadService.activeJobCount()));
+
+                // Step 5: Login redirect & CAPTCHA -> needs_attention (silent by default, surfaced when requested)
+                int const tabsBeforeAttention = tabMgr->rowCount();
+                QJsonObject const loginSilent = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-redirect-login") },
+                    { QStringLiteral("surface_on_auth"), false },
+                });
+                bool const loginSilentOk = !loginSilent.value(QStringLiteral("ok")).toBool(true)
+                    && loginSilent.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && loginSilent.value(QStringLiteral("reason")).toString() == QStringLiteral("login_required")
+                    && !loginSilent.value(QStringLiteral("surfaced")).toBool(true)
+                    && tabMgr->rowCount() == tabsBeforeAttention;
+
+                QJsonObject const captchaSilent = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-captcha") },
+                    { QStringLiteral("surface_on_auth"), false },
+                });
+                bool const captchaSilentOk = !captchaSilent.value(QStringLiteral("ok")).toBool(true)
+                    && captchaSilent.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && captchaSilent.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha")
+                    && !captchaSilent.value(QStringLiteral("surfaced")).toBool(true)
+                    && tabMgr->rowCount() == tabsBeforeAttention;
+
+                QJsonObject const loginSurfaced = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-redirect-login") },
+                    { QStringLiteral("surface_on_auth"), true },
+                });
+                // RAV-42 §1.4 G3: surface_on_auth opens the login tab in Automation without switching
+                // the user's active Space, and flags attention_requested + Space attention indicator.
+                bool const stayedInDefaultBeforeSwitch = (tabMgr->activeWorkspaceId() == QStringLiteral("default"));
+                bool const attentionFlagged = loginSurfaced.value(QStringLiteral("attention_requested")).toBool(false)
+                    && tabMgr->spaceNeedsAttention(autoSpaceId);
+                tabMgr->switchWorkspace(autoSpaceId);
+                bool const loginTabQueuedInAuto = tabMgr->activeUrl().contains(QStringLiteral("/login"))
+                    && !tabMgr->spaceNeedsAttention(autoSpaceId);
+                bool const loginSurfacedOk = !loginSurfaced.value(QStringLiteral("ok")).toBool(true)
+                    && loginSurfaced.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && loginSurfaced.value(QStringLiteral("reason")).toString() == QStringLiteral("login_required")
+                    && loginSurfaced.value(QStringLiteral("surfaced")).toBool(false)
+                    && tabMgr->rowCount() == (tabsBeforeAttention + 1)
+                    && stayedInDefaultBeforeSwitch
+                    && attentionFlagged
+                    && loginTabQueuedInAuto;
+
+                bool const step5Ok = loginSilentOk && captchaSilentOk && loginSurfacedOk;
+                reportStep(
+                    QStringLiteral("5.login-captcha-silent-and-surface"),
+                    step5Ok,
+                    QStringLiteral("loginSilent=%1 captchaSilent=%2(reason=%3) loginSurfaced=%4")
+                        .arg(loginSilentOk ? "true" : "false")
+                        .arg(captchaSilentOk ? "true" : "false")
+                        .arg(captchaSilent.value(QStringLiteral("reason")).toString())
+                        .arg(loginSurfacedOk ? "true" : "false"));
+
+                // Step 6: --include-embedded YouTube captionTracks zero-click extraction + open_visible reconnect tab
+                QJsonObject const embeddedResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-video") },
+                    { QStringLiteral("include_embedded"), true },
+                });
+                QJsonObject const emb = embeddedResp.value(QStringLiteral("embedded")).toObject();
+                QJsonArray const tracks = emb.value(QStringLiteral("caption_tracks")).toArray();
+                QJsonObject const track0 = tracks.isEmpty() ? QJsonObject {} : tracks.first().toObject();
+                bool const captionsOk = embeddedResp.value(QStringLiteral("ok")).toBool(false)
+                    && !tracks.isEmpty()
+                    && track0.value(QStringLiteral("language_code")).toString() == QStringLiteral("en")
+                    && track0.value(QStringLiteral("transcript")).toString().contains(QStringLiteral("Welcome to Ravel signed-in captions"))
+                    && !emb.value(QStringLiteral("json_ld")).toArray().isEmpty()
+                    && emb.value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString() == QStringLiteral("Ravel Demo Video");
+
+                // M2: Caption URL on allowlisted origin that 302-redirects to foreign host MUST be blocked (0 foreign bytes)!
+                QJsonObject const capRedirResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-video-redirect-caption") },
+                    { QStringLiteral("include_embedded"), true },
+                });
+                QJsonArray const capRedirTracks = capRedirResp.value(QStringLiteral("embedded")).toObject().value(QStringLiteral("caption_tracks")).toArray();
+                QString const capRedirTranscript = capRedirTracks.isEmpty()
+                    ? QString()
+                    : capRedirTracks.first().toObject().value(QStringLiteral("transcript")).toString();
+                bool const capRedirectBlockedOk = capRedirResp.value(QStringLiteral("ok")).toBool(false)
+                    && capRedirTranscript.isEmpty()
+                    && !capRedirTranscript.contains(QStringLiteral("FOREIGN-HOST-SECRET"));
+
+                // M4: open_visible MUST enforce Space trust/allow_agent_auth AND allowed_domains!
+                tabMgr->switchWorkspace(QStringLiteral("default"));
+                QJsonObject const openVisDeniedSpace = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_visible") },
+                    { QStringLiteral("space"), QStringLiteral("default") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
+                });
+                bool const openVisDeniedSpaceOk = !openVisDeniedSpace.value(QStringLiteral("ok")).toBool(true)
+                    && openVisDeniedSpace.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && openVisDeniedSpace.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+
+                QJsonObject const openVisDeniedDomain = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_visible") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), localhostUrl },
+                });
+                bool const openVisDeniedDomainOk = !openVisDeniedDomain.value(QStringLiteral("ok")).toBool(true)
+                    && openVisDeniedDomain.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && openVisDeniedDomain.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+
+                QJsonObject const openVisResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_visible") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
+                });
+                bool const openVisStayedInDefault = (tabMgr->activeWorkspaceId() == QStringLiteral("default"))
+                    && openVisResp.value(QStringLiteral("attention_requested")).toBool(false)
+                    && tabMgr->spaceNeedsAttention(autoSpaceId);
+                tabMgr->switchWorkspace(autoSpaceId);
+                bool const openVisOk = openVisResp.value(QStringLiteral("ok")).toBool(false)
+                    && openVisResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                    && openVisStayedInDefault
+                    && tabMgr->activeWorkspaceId() == autoSpaceId
+                    && tabMgr->activeUrl() == (baseUrl + QStringLiteral("/auth-dashboard"));
+
+                bool const step6Ok = captionsOk && capRedirectBlockedOk && openVisDeniedSpaceOk && openVisDeniedDomainOk && openVisOk;
+                reportStep(
+                    QStringLiteral("6.embedded-captions-and-open-visible"),
+                    step6Ok,
+                    QStringLiteral("tracks=%1 transcriptOk=%2 capRedirBlocked=%3 openVisDeniedSpace=%4 openVisDeniedDom=%5 openVisible=%6")
+                        .arg(tracks.size())
+                        .arg(track0.value(QStringLiteral("transcript")).toString().contains(QStringLiteral("Welcome to Ravel signed-in captions")) ? "true" : "false")
+                        .arg(capRedirectBlockedOk ? "true" : "false")
+                        .arg(openVisDeniedSpaceOk ? "true" : "false")
+                        .arg(openVisDeniedDomainOk ? "true" : "false")
+                        .arg(openVisOk ? "true" : "false"));
+
+                // Step 7: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
+                if (seedTabId >= 0)
+                    tabMgr->closeTab(seedTabId);
+                config->setAutomationEnabled(false);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                bool const socketCleanedUp = !automationServer.isListening() && !QFileInfo::exists(activeAutomationSocketPath);
+                bool const zeroActiveJobs = waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 2000);
+
+                QFileInfo const cfgAfter(realUserRavelConfigDir);
+                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
+                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
+                QFileInfo const stateAfter(realUserRavelStateDir);
+                bool const stateUntouched = (stateAfter.exists() == realUserStateExistedBefore)
+                    && ((!stateAfter.exists()) || stateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
+                bool runtimeUntouched = true;
+                if (!realUserRavelRuntimeDir.isEmpty()) {
+                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
+                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
+                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
+                }
+
+                QFileInfo const dlAfter(realUserDownloadsDir);
+                bool const downloadsUntouched = (dlAfter.exists() == realUserDownloadsExistedBefore)
+                    && ((!dlAfter.exists()) || dlAfter.lastModified().toMSecsSinceEpoch() == realUserDownloadsMtimeBefore);
+
+                bool const step7Ok = socketCleanedUp && zeroActiveJobs && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched && downloadsUntouched;
+                reportStep(
+                    QStringLiteral("7.warnings-isolation-and-cleanup"),
+                    step7Ok,
+                    QStringLiteral("sockUnlinked=%1 activeJobs=%2 qmlWarnings=%3 cfgUntouched=%4 stateUntouched=%5 rtUntouched=%6 dlUntouched=%7")
+                        .arg(socketCleanedUp ? "true" : "false")
+                        .arg(authReadService.activeJobCount())
+                        .arg(qmlWarnings.size())
+                        .arg(cfgUntouched ? "true" : "false")
+                        .arg(stateUntouched ? "true" : "false")
+                        .arg(runtimeUntouched ? "true" : "false")
+                        .arg(downloadsUntouched ? "true" : "false"));
+
+                if (authFailures > 0) {
+                    std::cerr << "ravel-shell: verify-auth-read FAILED (" << authFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-auth-read OK (7/7 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+    });
+    return true;
+}
+
+} // namespace Ravel

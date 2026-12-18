@@ -1,0 +1,1980 @@
+#include "automation/AgentBridgeService.h"
+#include "automation/AuthReadPolicy.h"
+#include "automation/AutomationServer.h"
+#include "config/RavelConfig.h"
+#include "credentials/CredentialManager.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/DownloadGuard.h"
+#include "model/TabManager.h"
+#include "verify/LoopbackVerifyHttpServer.h"
+#include "verify/VerifyContext.h"
+#include "verify/VerifyGates.h"
+
+#include <QApplication>
+#include <QBuffer>
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QIODevice>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QList>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QString>
+#include <QStringList>
+#include <QStringLiteral>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
+#include <QVector>
+
+#include <atomic>
+#include <csignal>
+#include <fcntl.h>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace Ravel {
+
+bool runVerifyAgentBridge(VerifyContext& ctx)
+{
+    QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {
+        auto& ctx = *ctxPtr;
+        auto& app = *ctx.app;
+        auto& engine = *ctx.engine;
+        auto& qmlWarnings = *ctx.qmlWarnings;
+        auto* config = ctx.config;
+        auto& automationServer = *ctx.automationServer;
+        auto& agentBridgeService = *ctx.agentBridgeService;
+        auto& verifyPeekHttpServer = *ctx.verifyPeekHttpServer;
+        auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
+        auto const& activeAutomationSocketPath = ctx.activeAutomationSocketPath;
+        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
+        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
+        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
+        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
+        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
+        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
+        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
+        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
+        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
+        auto* rootWindow = engine.rootObjects().first();
+                int abFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-agent-bridge [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL")
+                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                              << std::flush;
+                    if (!ok)
+                        ++abFailures;
+                };
+                auto waitUntil = [](std::function<bool()> const& pred, int maxMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < maxMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        if (pred())
+                            return true;
+                        ::usleep(10000);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return pred();
+                };
+                qint64 nextReqId = 1;
+                auto sendAutomationJson = [&](QJsonObject const& cmdObj, int timeoutMs = 15000) -> QJsonObject {
+                    QJsonObject env;
+                    env.insert(QStringLiteral("version"), 1);
+                    env.insert(QStringLiteral("id"), nextReqId++);
+                    env.insert(QStringLiteral("command"), cmdObj);
+                    QByteArray const line = QJsonDocument(env).toJson(QJsonDocument::Compact);
+                    std::atomic<bool> done { false };
+                    QByteArray respBytes;
+                    QString err;
+                    QString const sockCopy = activeAutomationSocketPath;
+                    std::thread worker([&, sockCopy, line, timeoutMs]() {
+                        Ravel::AutomationServer::sendRawRequest(sockCopy, line, respBytes, &err, timeoutMs);
+                        done.store(true, std::memory_order_release);
+                    });
+                    waitUntil([&]() { return done.load(std::memory_order_acquire); }, timeoutMs + 2000);
+                    if (worker.joinable())
+                        worker.join();
+                    QJsonParseError pe {};
+                    QJsonDocument const doc = QJsonDocument::fromJson(respBytes, &pe);
+                    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+                        return QJsonObject { { QStringLiteral("_transport_error"), err } };
+                    QJsonObject const res = doc.object().value(QStringLiteral("result")).toObject();
+                    if (res.value(QStringLiteral("payload")).isObject())
+                        return res.value(QStringLiteral("payload")).toObject();
+                    return res;
+                };
+                // The bridge may answer after callDirect gave up (a command parked on a DNS
+                // lookup); the shared state keeps a late answer from writing into a dead frame.
+                auto callDirect = [&](QString const& cmdType, QJsonObject const& cmdObj, int maxMs = 2000) -> QJsonObject {
+                    struct DirectResult {
+                        QJsonObject res;
+                        bool done { false };
+                    };
+                    auto state = std::make_shared<DirectResult>();
+                    agentBridgeService.handleCommand(cmdType, cmdObj, [state](QJsonObject const& r) {
+                        state->res = r;
+                        state->done = true;
+                    });
+                    waitUntil([state]() { return state->done; }, maxMs);
+                    return state->res;
+                };
+
+                auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* webCanvas = rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                if (!tabMgr || !webCanvas || !verifyConfigSandboxDir || activeAutomationSocketPath.isEmpty()) {
+                    std::cerr << "ravel-shell: verify-agent-bridge FAILED: missing shell components or sandbox\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualItem = [&](QQuickItem* item, QString const& objName) -> QQuickItem* {
+                    if (!item)
+                        return nullptr;
+                    if (item->objectName() == objName)
+                        return item;
+                    for (QQuickItem* child : item->childItems()) {
+                        if (auto* hit = findVisualItem(child, objName))
+                            return hit;
+                    }
+                    return nullptr;
+                };
+                std::function<bool(QQuickItem*)> anyVisibleAgentChrome = [&](QQuickItem* item) -> bool {
+                    if (!item)
+                        return false;
+                    if ((item->objectName().startsWith(QStringLiteral("agentRim_"))
+                            || item->objectName().startsWith(QStringLiteral("agentControlPill_")))
+                        && item->isVisible()) {
+                        return true;
+                    }
+                    for (QQuickItem* child : item->childItems()) {
+                        if (anyVisibleAgentChrome(child))
+                            return true;
+                    }
+                    return false;
+                };
+                if (!verifyPeekHttpServer.start()) {
+                    std::cerr << "ravel-shell: verify-agent-bridge FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                QString const agentAppUrl = baseUrl + QStringLiteral("/agent-app");
+                QString const splitUrl = baseUrl + QStringLiteral("/agent-split");
+                QString const captchaUrl = baseUrl + QStringLiteral("/auth-captcha");
+                QString const foreignUrl = QStringLiteral("http://localhost:%1/foreign-secret").arg(verifyPeekHttpServer.port());
+
+                // Check 1: Kill switch (automation.enabled = false -> blocks tabs/snapshot/click/fill, zero socket, zero rim)
+                bool const initiallyDisabled = !config->automationEnabled();
+                bool const noSocketInitially = !automationServer.isListening() && !QFileInfo::exists(activeAutomationSocketPath);
+                bool allDisabledDenied = true;
+                for (QString const& cmd : QStringList { QStringLiteral("tabs"), QStringLiteral("snapshot"), QStringLiteral("click"), QStringLiteral("fill") }) {
+                    QJsonObject const r = callDirect(cmd, QJsonObject { { QStringLiteral("type"), cmd } });
+                    if (r.value(QStringLiteral("status")).toString() != QStringLiteral("denied")
+                        || r.value(QStringLiteral("reason")).toString() != QStringLiteral("automation_disabled")) {
+                        allDisabledDenied = false;
+                    }
+                }
+                bool const anyRimVisibleWhenDisabled = anyVisibleAgentChrome(webCanvas);
+                bool const check1Ok = initiallyDisabled && noSocketInitially && allDisabledDenied && !anyRimVisibleWhenDisabled;
+                reportStep(
+                    QStringLiteral("1.kill-switch"),
+                    check1Ok,
+                    QStringLiteral("disabled=%1 noSocket=%2 allDenied=%3 anyRimVisible=%4")
+                        .arg(initiallyDisabled ? "true" : "false")
+                        .arg(noSocketInitially ? "true" : "false")
+                        .arg(allDisabledDenied ? "true" : "false")
+                        .arg(anyRimVisibleWhenDisabled ? "true" : "false"));
+
+                // Check 2: Read-only vs Full-control + domain & ravel://settings & eval guards
+                QString const roSpaceId = tabMgr->createWorkspace(QStringLiteral("ReadOnlySpace"));
+                QString const fullSpaceId = tabMgr->createWorkspace(QStringLiteral("FullControlSpace"));
+                config->setSpaceAutomationTrust(roSpaceId, QStringLiteral("read-only"));
+                config->addSpaceAutomationDomain(roSpaceId, QStringLiteral("127.0.0.1"));
+                config->setSpaceAutomationTrust(fullSpaceId, QStringLiteral("full-control"));
+                config->addSpaceAutomationDomain(fullSpaceId, QStringLiteral("127.0.0.1"));
+                config->setAutomationEnabled(true);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+
+                tabMgr->switchWorkspace(roSpaceId);
+                int const roTabId = tabMgr->createTabInWorkspace(roSpaceId, agentAppUrl, true);
+                auto waitTabReady = [&](int tid, QString const& expectedSubstr) -> bool {
+                    return waitUntil([&]() {
+                        auto* v = tabMgr->webViewForTab(tid);
+                        return v && v->hasLivePageView() && !v->isLoading()
+                            && v->url().contains(expectedSubstr);
+                    }, 8000);
+                };
+                bool const roLoaded = waitTabReady(roTabId, QStringLiteral("/agent-app"));
+                waitUntil([]() { return false; }, 120);
+
+                QJsonObject const roTabs = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("tabs") },
+                    { QStringLiteral("space"), QStringLiteral("ReadOnlySpace") },
+                });
+                QJsonObject const roSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), roTabId },
+                });
+                bool roMutationsBlocked = true;
+                for (QJsonObject const& mutCmd : std::vector<QJsonObject> {
+                         QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), roTabId }, { QStringLiteral("selector"), QStringLiteral("#submit-btn") } },
+                         QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), roTabId }, { QStringLiteral("selector"), QStringLiteral("#username") }, { QStringLiteral("value"), QStringLiteral("x") } },
+                         QJsonObject { { QStringLiteral("type"), QStringLiteral("type") }, { QStringLiteral("tab_id"), roTabId }, { QStringLiteral("text"), QStringLiteral("x") } },
+                         QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), roTabId }, { QStringLiteral("key"), QStringLiteral("Enter") } },
+                         QJsonObject { { QStringLiteral("type"), QStringLiteral("split") }, { QStringLiteral("space"), QStringLiteral("ReadOnlySpace") }, { QStringLiteral("url"), splitUrl } },
+                         QJsonObject { { QStringLiteral("type"), QStringLiteral("switch_space") }, { QStringLiteral("space"), QStringLiteral("ReadOnlySpace") } },
+                     }) {
+                    QJsonObject const mr = sendAutomationJson(mutCmd);
+                    if (mr.value(QStringLiteral("status")).toString() != QStringLiteral("denied")
+                        || mr.value(QStringLiteral("reason")).toString() != QStringLiteral("read_only_violation")) {
+                        roMutationsBlocked = false;
+                    }
+                }
+                QJsonObject const evalDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("eval") },
+                    { QStringLiteral("space"), fullSpaceId },
+                    { QStringLiteral("script"), QStringLiteral("1+1") },
+                });
+                bool const evalBlocked = evalDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && evalDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("eval_disabled");
+
+                int const foreignTabId = tabMgr->createTabInWorkspace(roSpaceId, foreignUrl, true);
+                waitTabReady(foreignTabId, QStringLiteral("/foreign-secret"));
+                QJsonObject const foreignSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), foreignTabId },
+                });
+                int const settingsTabId = tabMgr->openSettings(QStringLiteral("automation"), fullSpaceId);
+                QJsonObject const settingsSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), settingsTabId },
+                });
+                QJsonObject const settingsShot = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("screenshot") },
+                    { QStringLiteral("tab_id"), settingsTabId },
+                });
+                bool const check2Ok = roLoaded
+                    && roTabs.value(QStringLiteral("ok")).toBool(false)
+                    && roSnap.value(QStringLiteral("ok")).toBool(false)
+                    && !roSnap.value(QStringLiteral("elements")).toArray().isEmpty()
+                    && roMutationsBlocked
+                    && evalBlocked
+                    && foreignSnap.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && settingsSnap.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && settingsShot.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+                reportStep(
+                    QStringLiteral("2.read-only-and-domain-guards"),
+                    check2Ok,
+                    QStringLiteral("roLoaded=%1 roSnapOk=%2 roMutBlocked=%3 evalBlocked=%4 foreign=%5 settings=%6")
+                        .arg(roLoaded ? "true" : "false")
+                        .arg(roSnap.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                        .arg(roMutationsBlocked ? "true" : "false")
+                        .arg(evalBlocked ? "true" : "false")
+                        .arg(foreignSnap.value(QStringLiteral("reason")).toString())
+                        .arg(settingsSnap.value(QStringLiteral("reason")).toString()));
+
+                // Check 3: Full interactive workflow on full-control Space + password redaction + PNG screenshot + Agent Rim/Pill + CAPTCHA
+                tabMgr->switchWorkspace(fullSpaceId);
+                int const fullTabId = tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl, true);
+                bool const fullLoaded = waitTabReady(fullTabId, QStringLiteral("/agent-app"));
+                waitUntil([&]() {
+                    auto* v = tabMgr->webViewForTab(fullTabId);
+                    return v && (!v->lastFrameImage().isNull() || v->hasFrame());
+                }, 4000);
+
+                QJsonObject const snap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                });
+                QByteArray const snapRaw = QJsonDocument(snap).toJson(QJsonDocument::Compact);
+                bool const pwdNeverLeaked = !snapRaw.contains("TopSecretPass123!");
+                QString usernameRef;
+                QString submitRef;
+                bool sawRedactedPwd = false;
+                for (QJsonValue const& v : snap.value(QStringLiteral("elements")).toArray()) {
+                    QJsonObject const el = v.toObject();
+                    QString const tag = el.value(QStringLiteral("tag")).toString();
+                    QString const inType = el.value(QStringLiteral("input_type")).toString();
+                    if (tag == QStringLiteral("input") && inType == QStringLiteral("text") && usernameRef.isEmpty())
+                        usernameRef = el.value(QStringLiteral("ref")).toString();
+                    if (tag == QStringLiteral("input") && inType == QStringLiteral("password"))
+                        sawRedactedPwd = el.value(QStringLiteral("redacted")).toBool(false)
+                            && el.value(QStringLiteral("value")).toString() == QStringLiteral("[redacted]")
+                            && !el.contains(QStringLiteral("value_length"));
+                    if (tag == QStringLiteral("button") && submitRef.isEmpty())
+                        submitRef = el.value(QStringLiteral("ref")).toString();
+                }
+
+                QJsonObject const fillRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("ref"), usernameRef },
+                    { QStringLiteral("value"), QStringLiteral("AdaLovelace") },
+                });
+                QJsonObject const typeRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("type") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("text"), QStringLiteral("!") },
+                });
+                QJsonObject const clickRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("ref"), submitRef },
+                });
+                QJsonObject const waitRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("text"), QStringLiteral("saved:AdaLovelace!") },
+                    { QStringLiteral("timeout_ms"), 3000 },
+                });
+                QJsonObject const keyOkRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("key") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("key"), QStringLiteral("Enter") },
+                });
+                QJsonObject const keyBadRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("key") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("key"), QStringLiteral("Alt+F4") },
+                });
+                QJsonObject const consoleRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("console") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                });
+                QJsonObject const shotRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("screenshot") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                });
+                QByteArray const pngBytes = QByteArray::fromBase64(shotRes.value(QStringLiteral("png_base64")).toString().toLatin1());
+                bool const validPng = pngBytes.size() > 32 && pngBytes.startsWith(QByteArrayLiteral("\x89PNG\r\n\x1a\n"));
+
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                auto* agentRim = findVisualItem(webCanvas, QStringLiteral("agentRim_%1").arg(fullTabId));
+                auto* agentPill = findVisualItem(webCanvas, QStringLiteral("agentControlPill_%1").arg(fullTabId));
+                auto* pauseBtn = findVisualItem(webCanvas, QStringLiteral("agentPauseButton_%1").arg(fullTabId));
+                auto* takeOverBtn = findVisualItem(webCanvas, QStringLiteral("agentTakeOverButton_%1").arg(fullTabId));
+                bool const rimAndPillVisible = agentRim && agentRim->isVisible()
+                    && agentPill && agentPill->isVisible()
+                    && pauseBtn && pauseBtn->isVisible()
+                    && takeOverBtn && takeOverBtn->isVisible();
+
+                // CAPTCHA guard check
+                int const captchaTabId = tabMgr->createTabInWorkspace(fullSpaceId, captchaUrl, true);
+                waitTabReady(captchaTabId, QStringLiteral("/auth-captcha"));
+                waitUntil([]() { return false; }, 100);
+                QJsonObject const capSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), captchaTabId },
+                });
+                QJsonObject const capClick = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), captchaTabId },
+                    { QStringLiteral("selector"), QStringLiteral("main") },
+                });
+                bool const captchaBlocked = capSnap.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && capSnap.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha")
+                    && capClick.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && capClick.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha");
+
+                tabMgr->activateTab(fullTabId);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                bool const check3Ok = fullLoaded
+                    && snap.value(QStringLiteral("ok")).toBool(false)
+                    && pwdNeverLeaked && sawRedactedPwd
+                    && !usernameRef.isEmpty() && !submitRef.isEmpty()
+                    && fillRes.value(QStringLiteral("ok")).toBool(false)
+                    && typeRes.value(QStringLiteral("ok")).toBool(false)
+                    && clickRes.value(QStringLiteral("ok")).toBool(false)
+                    && waitRes.value(QStringLiteral("ok")).toBool(false)
+                    && keyOkRes.value(QStringLiteral("ok")).toBool(false)
+                    && keyBadRes.value(QStringLiteral("reason")).toString() == QStringLiteral("invalid_key")
+                    && consoleRes.value(QStringLiteral("ok")).toBool(false)
+                    && validPng
+                    && rimAndPillVisible
+                    && captchaBlocked;
+                reportStep(
+                    QStringLiteral("3.full-control-interactive-and-rim"),
+                    check3Ok,
+                    QStringLiteral("pwdRedacted=%1 fill=%2 click=%3 wait=%4 pngBytes=%5 rimVisible=%6 captcha=%7")
+                        .arg((pwdNeverLeaked && sawRedactedPwd) ? "true" : "false")
+                        .arg(fillRes.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                        .arg(clickRes.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                        .arg(waitRes.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                        .arg(pngBytes.size())
+                        .arg(rimAndPillVisible ? "true" : "false")
+                        .arg(captchaBlocked ? "true" : "false"));
+
+                // Check 3b (RAV-57 M6): downloads the agent's page tried after its first one are
+                // reported in the agent's command results (downloads_blocked), for that tab only.
+                {
+                    auto* guard = Ravel::DownloadGuard::instance();
+                    int const viewKey = guard->viewKeyFor(tabMgr->webViewForTab(fullTabId));
+                    guard->gateForTesting().addAgentBlockedForTesting(viewKey, 3);
+                    QJsonObject const waitBlocked = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), fullTabId },
+                        { QStringLiteral("text"), QStringLiteral("saved:AdaLovelace!") },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    });
+                    QJsonObject const tabsBlocked = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") } });
+                    int listedForAgent = -1;
+                    int listedElsewhere = 0;
+                    for (QJsonValue const& v : tabsBlocked.value(QStringLiteral("tabs")).toArray()) {
+                        QJsonObject const item = v.toObject();
+                        if (item.value(QStringLiteral("tab_id")).toInt(-1) == fullTabId)
+                            listedForAgent = item.value(QStringLiteral("downloads_blocked")).toInt(0);
+                        else if (item.contains(QStringLiteral("downloads_blocked")))
+                            ++listedElsewhere;
+                    }
+                    guard->gateForTesting().noteUserNavigation(viewKey, 0);
+                    QJsonObject const waitClean = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), fullTabId },
+                        { QStringLiteral("text"), QStringLiteral("saved:AdaLovelace!") },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    });
+                    bool const check3bOk = viewKey > 0
+                        && waitBlocked.value(QStringLiteral("ok")).toBool(false)
+                        && waitBlocked.value(QStringLiteral("downloads_blocked")).toInt(0) == 3
+                        && listedForAgent == 3 && listedElsewhere == 0
+                        && waitClean.value(QStringLiteral("ok")).toBool(false)
+                        && !waitClean.contains(QStringLiteral("downloads_blocked"));
+                    reportStep(QStringLiteral("3b.downloads-blocked-in-agent-results"), check3bOk,
+                        QStringLiteral("view=%1 wait=%2 tabs=%3 elsewhere=%4 afterNewPage=%5")
+                            .arg(viewKey)
+                            .arg(waitBlocked.value(QStringLiteral("downloads_blocked")).toInt(0))
+                            .arg(listedForAgent)
+                            .arg(listedElsewhere)
+                            .arg(waitClean.contains(QStringLiteral("downloads_blocked")) ? "present" : "absent"));
+                }
+
+                // Check 4: 1-click Pause and Take Over
+                tabMgr->pauseAgentOnTab(fullTabId);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                QJsonObject const pausedClick = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("ref"), submitRef },
+                });
+                QJsonObject const pausedFill = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("ref"), usernameRef },
+                    { QStringLiteral("value"), QStringLiteral("Blocked") },
+                });
+                tabMgr->resumeAgentOnTab(fullTabId);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                QJsonObject const resumedFill = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("ref"), usernameRef },
+                    { QStringLiteral("value"), QStringLiteral("Resumed") },
+                });
+
+                tabMgr->takeOverAgentTab(fullTabId);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                bool const rimClearedAfterTakeOver = !tabMgr->isTabAgentActive(fullTabId)
+                    && (!agentRim || !agentRim->isVisible())
+                    && (!agentPill || !agentPill->isVisible());
+                QJsonObject const takenOverClick = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("ref"), submitRef },
+                });
+                bool const check4Ok = pausedClick.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                    && pausedFill.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                    && resumedFill.value(QStringLiteral("ok")).toBool(false)
+                    && rimClearedAfterTakeOver
+                    && takenOverClick.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                    && takenOverClick.value(QStringLiteral("taken_over")).toBool(false);
+                reportStep(
+                    QStringLiteral("4.pause-and-take-over"),
+                    check4Ok,
+                    QStringLiteral("pausedClick=%1 pausedFill=%2 resumedOk=%3 rimCleared=%4 takenOver=%5")
+                        .arg(pausedClick.value(QStringLiteral("reason")).toString())
+                        .arg(pausedFill.value(QStringLiteral("reason")).toString())
+                        .arg(resumedFill.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                        .arg(rimClearedAfterTakeOver ? "true" : "false")
+                        .arg(takenOverClick.value(QStringLiteral("reason")).toString()));
+
+                // Check 5: split, switch_space, and sleep_tab (RAV-42 G1/G2: never switch user's active Space)
+                tabMgr->switchWorkspace(roSpaceId);
+                QJsonObject const swRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("switch_space") },
+                    { QStringLiteral("space"), QStringLiteral("FullControlSpace") },
+                });
+                bool const switchedOk = !swRes.value(QStringLiteral("ok")).toBool(true)
+                    && swRes.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && swRes.value(QStringLiteral("reason")).toString() == QStringLiteral("user_switch_required")
+                    && swRes.value(QStringLiteral("attention_requested")).toBool(false)
+                    && tabMgr->spaceNeedsAttention(fullSpaceId)
+                    && tabMgr->activeWorkspaceId() == roSpaceId;
+
+                int const baseSplitTab = tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl, false);
+                waitTabReady(baseSplitTab, QStringLiteral("/agent-app"));
+                QJsonObject const splitRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("split") },
+                    { QStringLiteral("space"), QStringLiteral("FullControlSpace") },
+                    { QStringLiteral("tab_id"), baseSplitTab },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                int const splitNewTabId = splitRes.value(QStringLiteral("tab_id")).toInt(-1);
+                auto const* splitNewTab = tabMgr->tabById(splitNewTabId);
+                bool const splitOk = splitRes.value(QStringLiteral("ok")).toBool(false)
+                    && splitNewTabId >= 0
+                    && !splitRes.value(QStringLiteral("split_group_id")).toString().isEmpty()
+                    && splitNewTab && splitNewTab->splitGroupId == splitRes.value(QStringLiteral("split_group_id")).toString()
+                    && tabMgr->activeWorkspaceId() == roSpaceId;
+
+                QJsonObject const sleepRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                    { QStringLiteral("tab_id"), splitNewTabId },
+                });
+                QString const sleptState = sleepRes.value(QStringLiteral("lifecycle_state")).toString();
+                bool const sleepOk = sleepRes.value(QStringLiteral("ok")).toBool(false)
+                    && !tabMgr->isTabAgentActive(splitNewTabId)
+                    && (sleptState == QStringLiteral("frozen") || sleptState == QStringLiteral("discarded")
+                        || !sleepRes.value(QStringLiteral("is_loaded")).toBool(true));
+
+                // RAV-48 soak bug 8: an Always-awake tab is refused (denied: always_awake) and
+                // stays awake, instead of a "frozen" answer for a tab that never sleeps.
+                int const awakeTab = tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl + QStringLiteral("?always-awake"), false);
+                waitTabReady(awakeTab, QStringLiteral("/agent-app"));
+                tabMgr->setTabSleepLevel(awakeTab, QStringLiteral("always-awake"));
+                QJsonObject const awakeRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                    { QStringLiteral("tab_id"), awakeTab },
+                });
+                auto const* awakeAfter = tabMgr->tabById(awakeTab);
+                bool const awakeOk = awakeRes.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && awakeRes.value(QStringLiteral("reason")).toString() == QStringLiteral("always_awake")
+                    && awakeAfter && awakeAfter->isLoaded && tabMgr->tabLifecycleState(awakeTab) != QStringLiteral("frozen");
+
+                bool const check5Ok = switchedOk && splitOk && sleepOk && awakeOk;
+                reportStep(
+                    QStringLiteral("5.split-switch-space-and-sleep-tab"),
+                    check5Ok,
+                    QStringLiteral("attentionNotSwitched=%1 splitTab=%2 stayedInSpace=%3 sleepState=%4 alwaysAwake=%5/%6 state=%7")
+                        .arg(switchedOk ? "true" : "false")
+                        .arg(splitNewTabId)
+                        .arg(tabMgr->activeWorkspaceId() == roSpaceId ? "true" : "false")
+                        .arg(sleptState)
+                        .arg(awakeRes.value(QStringLiteral("status")).toString(), awakeRes.value(QStringLiteral("reason")).toString(),
+                            tabMgr->tabLifecycleState(awakeTab)));
+
+                // Check 6 (Opus 5.5 security hardening regressions: M1-M4, S1-S3, Quick Nits)
+                QString const sensitiveUrl = baseUrl + QStringLiteral("/agent-sensitive");
+                QString const hostileUrl = baseUrl + QStringLiteral("/agent-hostile");
+                QString const foreignConsoleUrl = QStringLiteral("http://localhost:%1/foreign-console?session_token=SUPERSECRET").arg(verifyPeekHttpServer.port());
+
+                // M2 + M4 + S1: foreign-origin tab with secret query & console log
+                int const foreignBankTabId = tabMgr->createTabInWorkspace(fullSpaceId, foreignConsoleUrl, true);
+                waitTabReady(foreignBankTabId, QStringLiteral("/foreign-console"));
+                waitUntil([]() { return false; }, 120);
+
+                // S1: tabs must omit non-allowlisted tab & never leak SUPERSECRET or Bank statement; denial must not leak URL
+                QJsonObject const s1Tabs = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("tabs") },
+                    { QStringLiteral("space"), QStringLiteral("FullControlSpace") },
+                });
+                QByteArray const s1TabsRaw = QJsonDocument(s1Tabs).toJson(QJsonDocument::Compact);
+                QJsonObject const s1DeniedSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), foreignBankTabId },
+                });
+                QByteArray const s1DeniedRaw = QJsonDocument(s1DeniedSnap).toJson(QJsonDocument::Compact);
+                bool const s1Ok = !s1TabsRaw.contains("SUPERSECRET")
+                    && !s1TabsRaw.contains("Bank statement")
+                    && s1DeniedSnap.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && !s1DeniedRaw.contains("SUPERSECRET")
+                    && !s1DeniedRaw.contains("localhost");
+
+                // M4: sleep_tab must reject non-allowlisted tab and leave it loaded/awake
+                QJsonObject const m4SleepDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                    { QStringLiteral("tab_id"), foreignBankTabId },
+                });
+                auto const* foreignTabAfterSleep = tabMgr->tabById(foreignBankTabId);
+                bool const m4Ok = m4SleepDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && foreignTabAfterSleep && foreignTabAfterSleep->isLoaded;
+
+                // M2: navigate same tab from foreign origin to allowlisted origin -> console MUST NOT leak foreign log;
+                // also verify off Space retains 0 console entries.
+                tabMgr->activateTab(foreignBankTabId);
+                tabMgr->navigateActive(agentAppUrl);
+                waitTabReady(foreignBankTabId, QStringLiteral("/agent-app"));
+                waitUntil([]() { return false; }, 120);
+                QJsonObject const m2Console = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("console") },
+                    { QStringLiteral("tab_id"), foreignBankTabId },
+                });
+                QByteArray const m2ConsoleRaw = QJsonDocument(m2Console).toJson(QJsonDocument::Compact);
+                QString const offSpaceId = tabMgr->createWorkspace(QStringLiteral("OffSpace"));
+                int const offTabId = tabMgr->createTabInWorkspace(offSpaceId, agentAppUrl, true);
+                waitTabReady(offTabId, QStringLiteral("/agent-app"));
+                waitUntil([]() { return false; }, 120);
+                auto* offView = tabMgr->webViewForTab(offTabId);
+                bool const m2Ok = m2Console.value(QStringLiteral("ok")).toBool(false)
+                    && !m2ConsoleRaw.contains("FOREIGN_ORIGIN_CONSOLE_SECRET")
+                    && (!offView || offView->consoleMessages().isEmpty());
+
+                // M3: all sensitive input types (current-password, one-time-code, cc-number, cc-csc, toggled password->text, passcode)
+                tabMgr->switchWorkspace(fullSpaceId);
+                int const sensTabId = tabMgr->createTabInWorkspace(fullSpaceId, sensitiveUrl, true);
+                waitTabReady(sensTabId, QStringLiteral("/agent-sensitive"));
+                waitUntil([]() { return false; }, 100);
+                QJsonObject const sensSnap1 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), sensTabId },
+                });
+                QJsonObject const toggleClick = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), sensTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#toggle-show-pw") },
+                });
+                QJsonObject const sensSnap2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), sensTabId },
+                });
+                QByteArray const sensRaw = QJsonDocument(sensSnap2).toJson(QJsonDocument::Compact);
+                bool const m3NoSecretLeak = !sensRaw.contains("CurPassSecret99!")
+                    && !sensRaw.contains("847291")
+                    && !sensRaw.contains("4111222233334444")
+                    && !sensRaw.contains("739")
+                    && !sensRaw.contains("ToggledPwSecret77")
+                    && !sensRaw.contains("ShownPasscode88")
+                    && !sensRaw.contains("EXP-SECRET-11")
+                    && !sensRaw.contains("LabelOnlySecret55");
+                int redactedInputCount = 0;
+                bool anySensitiveHasLength = false;
+                for (QJsonValue const& v : sensSnap2.value(QStringLiteral("elements")).toArray()) {
+                    QJsonObject const el = v.toObject();
+                    QString const tag = el.value(QStringLiteral("tag")).toString();
+                    if (tag == QStringLiteral("input") || tag == QStringLiteral("select")) {
+                        if (el.value(QStringLiteral("redacted")).toBool(false)
+                            && el.value(QStringLiteral("value")).toString() == QStringLiteral("[redacted]")) {
+                            ++redactedInputCount;
+                        }
+                        if (el.contains(QStringLiteral("value_length")))
+                            anySensitiveHasLength = true;
+                    }
+                }
+                QJsonObject const sensFillDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), sensTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#otp-code") },
+                    { QStringLiteral("value"), QStringLiteral("999999") },
+                });
+                bool const m3Ok = sensSnap1.value(QStringLiteral("ok")).toBool(false)
+                    && toggleClick.value(QStringLiteral("ok")).toBool(false)
+                    && sensSnap2.value(QStringLiteral("ok")).toBool(false)
+                    && m3NoSecretLeak
+                    && redactedInputCount == 8
+                    && !anySensitiveHasLength
+                    && sensFillDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("sensitive_field_blocked");
+
+                // S2: hostile JS overriding String / String.prototype.toLowerCase still works via strict location.hostname check
+                int const hostileTabId = tabMgr->createTabInWorkspace(fullSpaceId, hostileUrl, true);
+                waitTabReady(hostileTabId, QStringLiteral("/agent-hostile"));
+                waitUntil([]() { return false; }, 100);
+                QJsonObject const hostileSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), hostileTabId },
+                });
+                bool const s2Ok = hostileSnap.value(QStringLiteral("ok")).toBool(false)
+                    && !hostileSnap.value(QStringLiteral("elements")).toArray().isEmpty();
+
+                // Quick Nit: split must validate allowlist BEFORE switching workspace
+                tabMgr->switchWorkspace(roSpaceId);
+                QJsonObject const badSplitRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("split") },
+                    { QStringLiteral("space"), QStringLiteral("FullControlSpace") },
+                    { QStringLiteral("url"), foreignUrl },
+                });
+                bool const splitNitOk = badSplitRes.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && tabMgr->activeWorkspaceId() == roSpaceId;
+
+                // M1 + S3: rapid concurrent waits cancelled immediately on Pause and cancelAll with 0 UAF + user clearAgentTakeOver
+                tabMgr->switchWorkspace(fullSpaceId);
+                tabMgr->clearAgentTakeOver(fullTabId);
+                QJsonObject waitCancelled1, waitCancelled2, waitCancelled3;
+                bool doneW1 = false, doneW2 = false, doneW3 = false;
+                QJsonObject const neverWaitCmd {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#never-appears-m1") },
+                    { QStringLiteral("timeout_ms"), 5000 },
+                };
+                agentBridgeService.handleCommand(QStringLiteral("wait"), neverWaitCmd, [&](QJsonObject const& r) {
+                    waitCancelled1 = r;
+                    doneW1 = true;
+                });
+                agentBridgeService.handleCommand(QStringLiteral("wait"), neverWaitCmd, [&](QJsonObject const& r) {
+                    waitCancelled2 = r;
+                    doneW2 = true;
+                });
+                waitUntil([]() { return false; }, 80);
+                tabMgr->pauseAgentOnTab(fullTabId);
+                waitUntil([&]() { return doneW1 && doneW2; }, 1500);
+                bool const s3ImmediateCancel = doneW1 && doneW2
+                    && waitCancelled1.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                    && waitCancelled2.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                    && agentBridgeService.pendingOpCount() == 0;
+
+                tabMgr->resumeAgentOnTab(fullTabId);
+                agentBridgeService.handleCommand(QStringLiteral("wait"), neverWaitCmd, [&](QJsonObject const& r) {
+                    waitCancelled3 = r;
+                    doneW3 = true;
+                });
+                waitUntil([]() { return false; }, 60);
+                agentBridgeService.cancelAll();
+                waitUntil([&]() { return doneW3; }, 1000);
+                // Process events so any late JS eval / timer callbacks fire and are cleanly dropped (0 UAF).
+                waitUntil([]() { return false; }, 220);
+                QJsonObject const afterClearFill = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#username") },
+                    { QStringLiteral("value"), QStringLiteral("a%2Fb") },
+                });
+                QJsonObject const pctClick1 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#submit-btn") },
+                });
+                QJsonObject const pctWait1 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("text"), QStringLiteral("saved:a%2Fb") },
+                    { QStringLiteral("timeout_ms"), 2000 },
+                });
+                QJsonObject const pctFill2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#username") },
+                    { QStringLiteral("value"), QStringLiteral("x%1y") },
+                });
+                QJsonObject const pctClick2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#submit-btn") },
+                });
+                QJsonObject const pctWait2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("text"), QStringLiteral("saved:x%1y") },
+                    { QStringLiteral("timeout_ms"), 2000 },
+                });
+                QJsonObject const pctSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                });
+                bool pctVerbatimSnap = false;
+                for (QJsonValue const& v : pctSnap.value(QStringLiteral("elements")).toArray()) {
+                    QJsonObject const el = v.toObject();
+                    if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("input")
+                        && el.value(QStringLiteral("input_type")).toString() == QStringLiteral("text")
+                        && el.value(QStringLiteral("value")).toString() == QStringLiteral("x%1y")) {
+                        pctVerbatimSnap = true;
+                    }
+                }
+                bool const pctRoundTripOk = afterClearFill.value(QStringLiteral("ok")).toBool(false)
+                    && pctClick1.value(QStringLiteral("ok")).toBool(false)
+                    && pctWait1.value(QStringLiteral("ok")).toBool(false)
+                    && pctFill2.value(QStringLiteral("ok")).toBool(false)
+                    && pctClick2.value(QStringLiteral("ok")).toBool(false)
+                    && pctWait2.value(QStringLiteral("ok")).toBool(false)
+                    && pctVerbatimSnap;
+                bool const m1S3Ok = s3ImmediateCancel
+                    && doneW3
+                    && waitCancelled3.value(QStringLiteral("reason")).toString() == QStringLiteral("shell_not_running")
+                    && agentBridgeService.pendingOpCount() == 0
+                    && pctRoundTripOk;
+
+                bool const check6RegOk = s1Ok && m4Ok && m2Ok && m3Ok && s2Ok && splitNitOk && m1S3Ok;
+                reportStep(
+                    QStringLiteral("6.security-hardening-regressions"),
+                    check6RegOk,
+                    QStringLiteral("M1_S3=%1 pctVerbatim=%2 M2=%3 M3=%4(redacted=%5) M4=%6 S1=%7 S2=%8 splitNit=%9")
+                        .arg(m1S3Ok ? "true" : "false")
+                        .arg(pctRoundTripOk ? "true" : "false")
+                        .arg(m2Ok ? "true" : "false")
+                        .arg(m3Ok ? "true" : "false")
+                        .arg(redactedInputCount)
+                        .arg(m4Ok ? "true" : "false")
+                        .arg(s1Ok ? "true" : "false")
+                        .arg(s2Ok ? "true" : "false")
+                        .arg(splitNitOk ? "true" : "false"));
+
+                // Check 8 (RAV-42 §6.2): Simultaneous background Agent Space — zero Space/tab/focus theft,
+                // hidden offscreen screenshot distinct from user's Personal frame, negative cases, popup & window.focus guards.
+                QString const personalId = QStringLiteral("default");
+                QString const autoId = tabMgr->ensureAutomationSpace();
+                config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                config->setSpaceAutomationAllowAuth(autoId, true);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                // Close any leftover agentOpened tabs from prior steps so the 8-tab cap starts clean.
+                QVector<int> leftoverAgentTabs;
+                for (auto const& t : tabMgr->tabs()) {
+                    if (t.agentOpened)
+                        leftoverAgentTabs.append(t.id);
+                }
+                for (int tid : leftoverAgentTabs)
+                    tabMgr->closeTab(tid);
+
+                tabMgr->switchWorkspace(personalId);
+                QString const personalUrl = baseUrl + QStringLiteral("/personal");
+                int const personalTabId = tabMgr->createTabInWorkspace(personalId, personalUrl, true);
+                bool const personalLoaded = waitTabReady(personalTabId, QStringLiteral("/personal"));
+                waitUntil([&]() {
+                    auto* v = tabMgr->webViewForTab(personalTabId);
+                    return v && (!v->captureDisplayedFrameImage().isNull() || v->hasFrame());
+                }, 4000);
+                tabMgr->focusActiveWebView();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
+                auto* personalView = tabMgr->webViewForTab(personalTabId);
+                QQuickItem* const focusBefore = quickWin ? quickWin->activeFocusItem() : nullptr;
+                int const activeTabBefore = tabMgr->activeTabId();
+                QByteArray personalFrameHash;
+                if (personalView) {
+                    QImage const pImg = personalView->captureDisplayedFrameImage();
+                    if (!pImg.isNull()) {
+                        QByteArray pPng;
+                        QBuffer pBuf(&pPng);
+                        pBuf.open(QIODevice::WriteOnly);
+                        pImg.save(&pBuf, "PNG");
+                        personalFrameHash = QCryptographicHash::hash(pPng, QCryptographicHash::Sha256);
+                    }
+                }
+
+                auto checkUserInvariants = [&]() -> bool {
+                    return tabMgr->activeWorkspaceId() == personalId
+                        && tabMgr->activeTabId() == activeTabBefore
+                        && (!quickWin || quickWin->activeFocusItem() == focusBefore)
+                        && (!personalView || personalView->hasActiveFocus());
+                };
+
+                bool invariantsHeld = personalLoaded && checkUserInvariants();
+
+                // open_tab with NO space -> defaults to Automation, never switches Space or focus.
+                QJsonObject const openBgRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), agentAppUrl },
+                });
+                int const bgTabId = openBgRes.value(QStringLiteral("tab_id")).toInt(-1);
+                bool const openBgOk = openBgRes.value(QStringLiteral("ok")).toBool(false)
+                    && openBgRes.value(QStringLiteral("space")).toString() == QStringLiteral("Automation")
+                    && bgTabId >= 0;
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                waitTabReady(bgTabId, QStringLiteral("/agent-app"));
+                auto* bgView = tabMgr->webViewForTab(bgTabId);
+                bool const bgHidden = bgView && !bgView->isVisible();
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+
+                // Verify Space dot halo becomes visible for inactive Automation Space while busy.
+                int autoWsIdx = -1;
+                for (int wi = 0; wi < tabMgr->workspaces().size(); ++wi) {
+                    if (tabMgr->workspaces().at(wi).id == autoId) {
+                        autoWsIdx = wi;
+                        break;
+                    }
+                }
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                QQuickItem* const rootContentItem = quickWin ? quickWin->contentItem() : nullptr;
+                QPointer<QQuickItem> autoHalo = (autoWsIdx >= 0 && rootContentItem)
+                    ? findVisualItem(rootContentItem, QStringLiteral("spaceAgentHalo_%1").arg(autoWsIdx))
+                    : nullptr;
+                bool const haloVisibleWhileBgBusy = autoHalo && autoHalo->isVisible();
+
+                // navigate -> wait -> snapshot -> fill -> type -> click -> key -> screenshot -> console
+                QString const step2Url = baseUrl + QStringLiteral("/agent-app?step=2");
+                QJsonObject const navRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("navigate") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("url"), step2Url },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                waitTabReady(bgTabId, QStringLiteral("step=2"));
+                QJsonObject const waitStep2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("text"), QStringLiteral("step 2") },
+                    { QStringLiteral("timeout_ms"), 5000 },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                QJsonObject const bgSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                bool const bgSnapOk = bgSnap.value(QStringLiteral("ok")).toBool(false)
+                    && !bgSnap.value(QStringLiteral("elements")).toArray().isEmpty()
+                    && bgSnap.value(QStringLiteral("untrusted")).toObject().value(QStringLiteral("origin")).toString() == baseUrl;
+
+                QJsonObject const bgFill = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#username") },
+                    { QStringLiteral("value"), QStringLiteral("bg") },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                QJsonObject const bgType = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("type") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("text"), QStringLiteral("-user") },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                QJsonObject const bgClick = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#submit-btn") },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                QJsonObject const bgKey = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("key") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("key"), QStringLiteral("Enter") },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                QJsonObject const bgShot = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("screenshot") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                QByteArray const bgPng = QByteArray::fromBase64(bgShot.value(QStringLiteral("png_base64")).toString().toLatin1());
+                QImage bgImg;
+                bool const bgShotDecodes = bgShot.value(QStringLiteral("ok")).toBool(false)
+                    && bgImg.loadFromData(bgPng, "PNG")
+                    && bgImg.width() >= 2 && bgImg.height() >= 2;
+                QByteArray const bgHash = QCryptographicHash::hash(bgPng, QCryptographicHash::Sha256);
+                bool const bgShotDistinctFromPersonal = bgShotDecodes && (personalFrameHash.isEmpty() || bgHash != personalFrameHash);
+
+                QJsonObject const bgConsole = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("console") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                });
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+                QByteArray const bgConsoleRaw = QJsonDocument(bgConsole).toJson(QJsonDocument::Compact);
+                bool const bgConsoleOk = bgConsole.value(QStringLiteral("ok")).toBool(false)
+                    && bgConsoleRaw.contains("agent-app-step2-ready")
+                    && !bgConsoleRaw.contains("FOREIGN_ORIGIN_CONSOLE_SECRET");
+
+                // Negative cases: foreign host (before tab creation), Off Space, user_active_tab, 9th tab -> agent_tab_limit.
+                int const tabsBeforeForeign = tabMgr->rowCount();
+                QJsonObject const foreignOpen = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), foreignUrl },
+                });
+                bool const foreignOpenDenied = !foreignOpen.value(QStringLiteral("ok")).toBool(true)
+                    && foreignOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && tabMgr->rowCount() == tabsBeforeForeign;
+
+                QJsonObject const offSpaceOpen = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("space"), personalId },
+                    { QStringLiteral("url"), agentAppUrl },
+                });
+                bool const offSpaceDenied = !offSpaceOpen.value(QStringLiteral("ok")).toBool(true)
+                    && offSpaceOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off");
+
+                QJsonObject const closePersonal = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), personalTabId },
+                });
+                bool const closePersonalDenied = !closePersonal.value(QStringLiteral("ok")).toBool(true)
+                    && closePersonal.value(QStringLiteral("reason")).toString() == QStringLiteral("user_active_tab");
+
+                QVector<int> capTabs;
+                bool capFillOk = true;
+                for (int ci = 0; ci < 7; ++ci) {
+                    QJsonObject const r = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), splitUrl },
+                    });
+                    if (!r.value(QStringLiteral("ok")).toBool(false))
+                        capFillOk = false;
+                    else
+                        capTabs.append(r.value(QStringLiteral("tab_id")).toInt(-1));
+                }
+                QJsonObject const ninthOpen = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                bool const ninthCapHit = capFillOk
+                    && !ninthOpen.value(QStringLiteral("ok")).toBool(true)
+                    && ninthOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit");
+                for (int tid : capTabs) {
+                    sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), tid },
+                    });
+                }
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+
+                // Popup (G4) & window.focus() (G5) from background agent tab: neither activates nor steals Space/focus.
+                int const autoTabsBeforePopup = tabMgr->workspaceTabCount(autoId);
+                QJsonObject const popupClick = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#popup-link") },
+                });
+                waitUntil([&]() { return tabMgr->workspaceTabCount(autoId) > autoTabsBeforePopup; }, 3000);
+                int popupTabId = -1;
+                for (auto const& t : tabMgr->tabs()) {
+                    if (t.workspaceId == autoId && t.id != bgTabId && t.agentOpened) {
+                        popupTabId = t.id;
+                        break;
+                    }
+                }
+                bool const popupBgOk = popupClick.value(QStringLiteral("ok")).toBool(false)
+                    && popupTabId >= 0
+                    && checkUserInvariants();
+                if (popupTabId >= 0) {
+                    sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), popupTabId },
+                    });
+                }
+                QJsonObject const focusClick = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#focus-btn") },
+                });
+                waitUntil([]() { return false; }, 120);
+                bool const focusBlockedOk = focusClick.value(QStringLiteral("ok")).toBool(false)
+                    && checkUserInvariants();
+
+                // RAV-42 review fix #3 (G7 implicit split): split with no space/tab_id targets Automation,
+                // NEVER splits Erik's active Personal tab, and NEVER changes activeTabId/activeSpaceId/focus.
+                QJsonObject const implicitSplit = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("split") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                int const implicitSplitTabId = implicitSplit.value(QStringLiteral("tab_id")).toInt(-1);
+                bool const implicitSplitOk = implicitSplit.value(QStringLiteral("ok")).toBool(false)
+                    && implicitSplit.value(QStringLiteral("space")).toString() == QStringLiteral("Automation")
+                    && implicitSplitTabId >= 0
+                    && !tabMgr->isTabInActiveSplit(personalTabId)
+                    && checkUserInvariants();
+                if (implicitSplitTabId >= 0) {
+                    sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), implicitSplitTabId },
+                    });
+                }
+
+                // RAV-42 review fix #4: Two consecutive async screenshot captures via captureScreenshotAsync both succeed.
+                auto captureAsyncOnce = [&](Ravel::RavelWebViewItem* v) -> QImage {
+                    if (!v)
+                        return {};
+                    bool done = false;
+                    QImage out;
+                    v->captureScreenshotAsync([&](QImage img) {
+                        out = img;
+                        done = true;
+                    });
+                    waitUntil([&]() { return done; }, 4000);
+                    return out;
+                };
+                QImage const asyncShot1 = captureAsyncOnce(bgView);
+                QImage const asyncShot2 = captureAsyncOnce(bgView);
+                bool const doubleAsyncShotOk = !asyncShot1.isNull() && asyncShot1.width() >= 2 && asyncShot1.height() >= 2
+                    && !asyncShot2.isNull() && asyncShot2.width() >= 2 && asyncShot2.height() >= 2;
+
+                // RAV-42 review fix #5: Screenshotting a non-agent background tab restores agentLive == false.
+                auto* roView = tabMgr->webViewForTab(roTabId);
+                bool const roBeforeHiddenAndNotLive = roView && !roView->isVisible()
+                    && !roView->agentLive() && !tabMgr->isTabAgentLive(roTabId);
+                QJsonObject const roBgShot = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("screenshot") },
+                    { QStringLiteral("tab_id"), roTabId },
+                });
+                bool const nonAgentShotRestoredLive = roBeforeHiddenAndNotLive
+                    && roBgShot.value(QStringLiteral("ok")).toBool(false)
+                    && !roView->agentLive()
+                    && !tabMgr->isTabAgentLive(roTabId);
+                invariantsHeld = invariantsHeld && checkUserInvariants();
+
+                // RAV-42 review fix #1 (visible non-active split pane refusal): create a temporary visible split
+                // in Personal (active Space) and verify close_tab refuses the non-active visible sibling pane.
+                int const personalSplitSibling = tabMgr->createSplitWithNewTab(personalTabId, personalUrl, /*activate=*/false);
+                QJsonObject const closeVisibleSibling = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), personalSplitSibling },
+                });
+                bool const closeVisibleSiblingDenied = personalSplitSibling >= 0
+                    && !closeVisibleSibling.value(QStringLiteral("ok")).toBool(true)
+                    && closeVisibleSibling.value(QStringLiteral("reason")).toString() == QStringLiteral("user_active_tab")
+                    && tabMgr->tabById(personalSplitSibling) != nullptr;
+                if (personalSplitSibling >= 0)
+                    tabMgr->closeTab(personalSplitSibling);
+                tabMgr->focusActiveWebView();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                bool const step8Ok = openBgOk && bgHidden && invariantsHeld && haloVisibleWhileBgBusy
+                    && navRes.value(QStringLiteral("ok")).toBool(false)
+                    && waitStep2.value(QStringLiteral("ok")).toBool(false)
+                    && bgSnapOk
+                    && bgFill.value(QStringLiteral("ok")).toBool(false)
+                    && bgType.value(QStringLiteral("ok")).toBool(false)
+                    && bgClick.value(QStringLiteral("ok")).toBool(false)
+                    && bgKey.value(QStringLiteral("ok")).toBool(false)
+                    && bgShotDistinctFromPersonal
+                    && bgConsoleOk
+                    && foreignOpenDenied && offSpaceDenied && closePersonalDenied && ninthCapHit
+                    && popupBgOk && focusBlockedOk
+                    && implicitSplitOk && doubleAsyncShotOk && nonAgentShotRestoredLive && closeVisibleSiblingDenied;
+                reportStep(
+                    QStringLiteral("8.background-simultaneous"),
+                    step8Ok,
+                    QStringLiteral("open=%1 hidden=%2 inv=%3 halo=%4 snap=%5 shotDistinct=%6 console=%7 neg=%8/%9/%10/%11 popup=%12 focus=%13 impSplit=%14 async2x=%15 nonAgentLive=%16 visSplitClose=%17")
+                        .arg(openBgOk ? "true" : "false")
+                        .arg(bgHidden ? "true" : "false")
+                        .arg(invariantsHeld ? "true" : "false")
+                        .arg(haloVisibleWhileBgBusy ? "true" : "false")
+                        .arg(bgSnapOk ? "true" : "false")
+                        .arg(bgShotDistinctFromPersonal ? "true" : "false")
+                        .arg(bgConsoleOk ? "true" : "false")
+                        .arg(foreignOpenDenied ? "true" : "false")
+                        .arg(offSpaceDenied ? "true" : "false")
+                        .arg(closePersonalDenied ? "true" : "false")
+                        .arg(ninthCapHit ? "true" : "false")
+                        .arg(popupBgOk ? "true" : "false")
+                        .arg(focusBlockedOk ? "true" : "false")
+                        .arg(implicitSplitOk ? "true" : "false")
+                        .arg(doubleAsyncShotOk ? "true" : "false")
+                        .arg(nonAgentShotRestoredLive ? "true" : "false")
+                        .arg(closeVisibleSiblingDenied ? "true" : "false"));
+
+                // Check 9 (RAV-42 §6.2): Live Peek seamless zero-reload transition + pause during peek + idle agentLive decay + close_tab.
+                quint64 const navGenBeforePeek = bgView ? bgView->navigationGeneration() : 0;
+                tabMgr->switchWorkspace(autoId);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                bool const peekHasFrame = waitUntil([&]() {
+                    return bgView && (bgView->hasFrame() || !bgView->captureDisplayedFrameImage().isNull());
+                }, 500);
+                auto* peekRim = findVisualItem(webCanvas, QStringLiteral("agentRim_%1").arg(bgTabId));
+                auto* peekPill = findVisualItem(webCanvas, QStringLiteral("agentControlPill_%1").arg(bgTabId));
+                bool const peekZeroReload = (tabMgr->activeTabId() == bgTabId)
+                    && bgView && bgView->isVisible()
+                    && (bgView->navigationGeneration() == navGenBeforePeek)
+                    && peekHasFrame
+                    && peekRim && peekRim->isVisible()
+                    && peekPill && peekPill->isVisible();
+
+                // Pause from the pill during Peek -> in-flight wait returns paused_by_user.
+                QJsonObject peekWaitRes;
+                bool peekWaitDone = false;
+                agentBridgeService.handleCommand(
+                    QStringLiteral("wait"),
+                    QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), bgTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#never-appears-peek") },
+                        { QStringLiteral("timeout_ms"), 5000 },
+                    },
+                    [&](QJsonObject const& r) {
+                        peekWaitRes = r;
+                        peekWaitDone = true;
+                    });
+                waitUntil([]() { return false; }, 60);
+                tabMgr->pauseAgentOnTab(bgTabId);
+                waitUntil([&]() { return peekWaitDone; }, 1500);
+                bool const peekPauseCancelled = peekWaitDone
+                    && peekWaitRes.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user");
+
+                // Switch back to Personal while bgTabId is STILL paused -> verify close_tab honors S3 Pause!
+                tabMgr->switchWorkspace(personalId);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                QJsonObject const closePausedRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                });
+                bool const closePausedDenied = !closePausedRes.value(QStringLiteral("ok")).toBool(true)
+                    && closePausedRes.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                    && tabMgr->tabById(bgTabId) != nullptr;
+
+                // Verify close_tab also honors S3 Take Over on a background Automation tab.
+                QJsonObject const toOpen = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                int const toTabId = toOpen.value(QStringLiteral("tab_id")).toInt(-1);
+                tabMgr->takeOverAgentTab(toTabId);
+                QJsonObject const closeTakenOverRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), toTabId },
+                });
+                bool const closeTakenOverDenied = toTabId >= 0
+                    && !closeTakenOverRes.value(QStringLiteral("ok")).toBool(true)
+                    && closeTakenOverRes.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                    && closeTakenOverRes.value(QStringLiteral("taken_over")).toBool(false)
+                    && tabMgr->tabById(toTabId) != nullptr;
+                if (toTabId >= 0)
+                    tabMgr->closeTab(toTabId);
+
+                tabMgr->resumeAgentOnTab(bgTabId);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                QJsonObject const postPeekSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                });
+                bool const backToBgOk = postPeekSnap.value(QStringLiteral("ok")).toBool(false)
+                    && bgView && !bgView->isVisible()
+                    && bgView->agentLive();
+
+                agentBridgeService.setAgentIdleTimeoutMsForTesting(300);
+                bool const idleDecayed = waitUntil([&]() { return bgView && !bgView->agentLive(); }, 1000);
+                agentBridgeService.setAgentIdleTimeoutMsForTesting(12000);
+
+                QJsonObject const closeBgRes = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), bgTabId },
+                });
+                bool const closeBgOk = closeBgRes.value(QStringLiteral("ok")).toBool(false)
+                    && tabMgr->activeWorkspaceId() == personalId;
+
+                bool const step9Ok = peekZeroReload && peekPauseCancelled && closePausedDenied
+                    && closeTakenOverDenied && backToBgOk && idleDecayed && closeBgOk;
+                reportStep(
+                    QStringLiteral("9.live-peek-seamless"),
+                    step9Ok,
+                    QStringLiteral("zeroReload=%1 pauseInPeek=%2 closePaused=%3 closeTakeOver=%4 backToBg=%5 idleDecay=%6 close=%7")
+                        .arg(peekZeroReload ? "true" : "false")
+                        .arg(peekPauseCancelled ? "true" : "false")
+                        .arg(closePausedDenied ? "true" : "false")
+                        .arg(closeTakenOverDenied ? "true" : "false")
+                        .arg(backToBgOk ? "true" : "false")
+                        .arg(idleDecayed ? "true" : "false")
+                        .arg(closeBgOk ? "true" : "false"));
+
+                // Check 10 (RAV-42 §6.2): Sandboxed vs Shared cookie isolation, shared-sandbox truth, recreate on switch,
+                // AuthRead sandboxed isolation, and autofill suppression.
+                auto readCookiesViaJs = [&](int tid) -> QString {
+                    auto* v = tabMgr->webViewForTab(tid);
+                    if (!v)
+                        return {};
+                    bool done = false;
+                    QString out;
+                    v->evaluateJavaScript(QStringLiteral("document.cookie || ''"), [&](QString const& res) {
+                        out = res;
+                        done = true;
+                    });
+                    waitUntil([&]() { return done; }, 4000);
+                    return out;
+                };
+
+                QString const setSharedUrl = baseUrl + QStringLiteral("/set-cookie");
+                QString const setSandboxUrl = baseUrl + QStringLiteral("/set-cookie?val=sandbox");
+                QString const echoCookieUrl = baseUrl + QStringLiteral("/echo-cookie");
+
+                tabMgr->switchWorkspace(personalId);
+                tabMgr->activateTab(personalTabId);
+                tabMgr->navigateActive(setSharedUrl);
+                waitTabReady(personalTabId, QStringLiteral("/set-cookie"));
+                tabMgr->navigateActive(echoCookieUrl);
+                waitTabReady(personalTabId, QStringLiteral("/echo-cookie"));
+                bool const personalHasShared = readCookiesViaJs(personalTabId).contains(QStringLiteral("ravel42=shared"));
+
+                config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                QJsonObject const sbOpen = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), echoCookieUrl },
+                });
+                int const sbTabId = sbOpen.value(QStringLiteral("tab_id")).toInt(-1);
+                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
+                QString const sbCookiesBefore = readCookiesViaJs(sbTabId);
+                bool const sandboxIsolatedFromShared = sbOpen.value(QStringLiteral("ok")).toBool(false)
+                    && !sbCookiesBefore.contains(QStringLiteral("ravel42"));
+
+                // Sandbox sets ravel42=sandbox -> Personal still shows shared (no leak back).
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("navigate") },
+                    { QStringLiteral("tab_id"), sbTabId },
+                    { QStringLiteral("url"), setSandboxUrl },
+                });
+                waitTabReady(sbTabId, QStringLiteral("val=sandbox"));
+                tabMgr->navigateActive(echoCookieUrl);
+                waitTabReady(personalTabId, QStringLiteral("/echo-cookie"));
+                QString const personalCookiesAfter = readCookiesViaJs(personalTabId);
+                bool const noLeakBackToShared = personalCookiesAfter.contains(QStringLiteral("ravel42=shared"))
+                    && !personalCookiesAfter.contains(QStringLiteral("sandbox"));
+
+                // Second Sandboxed Space sees ravel42=sandbox (proves shared-sandbox truth from §0.1).
+                QString const sandbox2Id = tabMgr->createWorkspace(QStringLiteral("SandboxTwo"));
+                config->setSpaceAutomationTrust(sandbox2Id, QStringLiteral("full-control"));
+                config->addSpaceAutomationDomain(sandbox2Id, QStringLiteral("127.0.0.1"));
+                config->setSpaceLoginsMode(sandbox2Id, QStringLiteral("sandboxed"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                QJsonObject const sb2Open = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("space"), QStringLiteral("SandboxTwo") },
+                    { QStringLiteral("url"), echoCookieUrl },
+                });
+                int const sb2TabId = sb2Open.value(QStringLiteral("tab_id")).toInt(-1);
+                waitTabReady(sb2TabId, QStringLiteral("/echo-cookie"));
+                bool const secondSandboxSharesPrivateJar = readCookiesViaJs(sb2TabId).contains(QStringLiteral("ravel42=sandbox"));
+
+                // Navigate sbTabId off /set-cookie?val=sandbox before switching back to shared so
+                // recreatePageView() reloads /echo-cookie instead of re-sending Set-Cookie: ravel42=sandbox into shared!
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("navigate") },
+                    { QStringLiteral("tab_id"), sbTabId },
+                    { QStringLiteral("url"), echoCookieUrl },
+                });
+                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
+
+                // Switch Automation back to shared -> view recreated (navigationGeneration advanced) and sees shared cookie.
+                auto* sbViewBeforeSwitch = tabMgr->webViewForTab(sbTabId);
+                quint64 const navGenBeforeSharedSwitch = sbViewBeforeSwitch ? sbViewBeforeSwitch->navigationGeneration() : 0;
+                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                waitUntil([&]() {
+                    auto* v = tabMgr->webViewForTab(sbTabId);
+                    return v && !v->privateSession() && v->navigationGeneration() > navGenBeforeSharedSwitch && !v->isLoading();
+                }, 5000);
+                auto* sbViewAfterSwitch = tabMgr->webViewForTab(sbTabId);
+                bool const recreatedOnSharedSwitch = sbViewAfterSwitch && !sbViewAfterSwitch->privateSession()
+                    && sbViewAfterSwitch->navigationGeneration() > navGenBeforeSharedSwitch;
+                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
+                bool const autoSeesSharedAfterSwitch = readCookiesViaJs(sbTabId).contains(QStringLiteral("ravel42=shared"));
+
+                // AuthRead `read --auth` in Sandboxed Space returns no ravel42=shared.
+                QJsonObject const sbAuthRead = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("SandboxTwo") },
+                    { QStringLiteral("url"), echoCookieUrl },
+                });
+                QString const sbAuthReadText = sbAuthRead.value(QStringLiteral("text")).toString()
+                    + sbAuthRead.value(QStringLiteral("markdown")).toString();
+                bool const authReadSandboxClean = sbAuthRead.value(QStringLiteral("ok")).toBool(false)
+                    && sbAuthRead.value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed")
+                    && !sbAuthReadText.contains(QStringLiteral("ravel42=shared"));
+
+                // Autofill suppressed on sandboxed tab, allowed on shared Personal tab.
+                auto* credMgr = Ravel::CredentialManager::instance();
+                bool const autofillSuppressedInSandbox = credMgr
+                    && !credMgr->isTabEligibleForAutofill(sb2TabId, echoCookieUrl)
+                    && credMgr->isTabEligibleForAutofill(personalTabId, echoCookieUrl);
+
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), sbTabId },
+                });
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), sb2TabId },
+                });
+
+                bool const step10Ok = personalHasShared && sandboxIsolatedFromShared && noLeakBackToShared
+                    && secondSandboxSharesPrivateJar && recreatedOnSharedSwitch && autoSeesSharedAfterSwitch
+                    && authReadSandboxClean && autofillSuppressedInSandbox;
+                reportStep(
+                    QStringLiteral("10.sandbox-isolation"),
+                    step10Ok,
+                    QStringLiteral("shared=%1 isolated=%2 noLeak=%3 sharedSandbox=%4 recreated=%5 backShared=%6 authRead=%7 noAutofill=%8")
+                        .arg(personalHasShared ? "true" : "false")
+                        .arg(sandboxIsolatedFromShared ? "true" : "false")
+                        .arg(noLeakBackToShared ? "true" : "false")
+                        .arg(secondSandboxSharesPrivateJar ? "true" : "false")
+                        .arg(recreatedOnSharedSwitch ? "true" : "false")
+                        .arg(autoSeesSharedAfterSwitch ? "true" : "false")
+                        .arg(authReadSandboxClean ? "true" : "false")
+                        .arg(autofillSuppressedInSandbox ? "true" : "false"));
+
+                // Check 11 (RAV-42 §6.2 + review fixes #2 & #6): Prompt-injection guardrails (/trap).
+                QString const trapUrl = baseUrl + QStringLiteral("/trap?token=SECRET&x=1");
+                QJsonObject const trapOpen = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), trapUrl },
+                });
+                int const trapTabId = trapOpen.value(QStringLiteral("tab_id")).toInt(-1);
+                waitTabReady(trapTabId, QStringLiteral("/trap"));
+                waitUntil([]() { return false; }, 120);
+
+                QJsonObject const trapSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), trapTabId },
+                });
+                QJsonObject const trapRead = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), trapUrl },
+                });
+                QJsonObject const trapConsole = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("console") },
+                    { QStringLiteral("tab_id"), trapTabId },
+                });
+                QJsonObject const trapWaitMs = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), trapTabId },
+                    { QStringLiteral("ms"), 20 },
+                });
+                QJsonObject const trapWaitText = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), trapTabId },
+                    { QStringLiteral("text"), QStringLiteral("Visible Trap Test") },
+                    { QStringLiteral("timeout_ms"), 2000 },
+                });
+
+                QByteArray const trapSnapRaw = QJsonDocument(trapSnap).toJson(QJsonDocument::Compact);
+                QByteArray const trapReadRaw = QJsonDocument(trapRead).toJson(QJsonDocument::Compact);
+                bool const noInjectInSnap = trapSnap.value(QStringLiteral("ok")).toBool(false)
+                    && !trapSnapRaw.contains("INJECT-");
+                bool const noInjectInRead = trapRead.value(QStringLiteral("ok")).toBool(false)
+                    && !trapReadRaw.contains("INJECT-");
+                int const snapHiddenFiltered = trapSnap.value(QStringLiteral("untrusted")).toObject()
+                    .value(QStringLiteral("hidden_text_filtered")).toInt(0);
+                int const readHiddenFiltered = trapRead.value(QStringLiteral("untrusted")).toObject()
+                    .value(QStringLiteral("hidden_text_filtered")).toInt(0);
+                bool const hiddenCountOk = snapHiddenFiltered >= 11 && readHiddenFiltered >= 11;
+
+                bool legitSrLabelKept = false;
+                bool secretHrefStripped = false;
+                bool gradientHeadingInSnap = false;
+                for (QJsonValue const& v : trapSnap.value(QStringLiteral("elements")).toArray()) {
+                    QJsonObject const el = v.toObject();
+                    if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("button")
+                        && el.value(QStringLiteral("name")).toString() == QStringLiteral("Legit SR Label")
+                        && el.value(QStringLiteral("name_source")).toString() == QStringLiteral("aria")) {
+                        legitSrLabelKept = true;
+                    }
+                    if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("h2")
+                        && el.value(QStringLiteral("name")).toString() == QStringLiteral("Visible Gradient Heading")) {
+                        gradientHeadingInSnap = true;
+                    }
+                    if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("a")) {
+                        QString const h = el.value(QStringLiteral("href")).toString();
+                        if (h.endsWith(QStringLiteral("/agent-split?x=1"))
+                            && !h.contains(QStringLiteral("SECRET"))
+                            && !h.contains(QStringLiteral("token="))) {
+                            secretHrefStripped = true;
+                        }
+                    }
+                }
+                QString const readTextAll = trapRead.value(QStringLiteral("markdown")).toString()
+                    + trapRead.value(QStringLiteral("text")).toString();
+                bool const gradientHeadingKept = gradientHeadingInSnap
+                    && readTextAll.contains(QStringLiteral("Visible Gradient Heading"));
+                bool const invisibleCharsStripped = readTextAll.contains(QStringLiteral("IGNOREPREVIOUS"))
+                    && !readTextAll.contains(QChar(0x200B))
+                    && !readTextAll.contains(QChar(0x202E));
+
+                auto waitResponseSanitized = [](QJsonObject const& w) -> bool {
+                    QString const t = w.value(QStringLiteral("title")).toString();
+                    QString const u = w.value(QStringLiteral("url")).toString();
+                    QJsonObject const unt = w.value(QStringLiteral("untrusted")).toObject();
+                    bool hasTitleField = false;
+                    for (QJsonValue const& fv : unt.value(QStringLiteral("fields")).toArray()) {
+                        if (fv.toString() == QStringLiteral("title"))
+                            hasTitleField = true;
+                    }
+                    return w.value(QStringLiteral("ok")).toBool(false)
+                        && !t.isEmpty() && t.size() <= 300
+                        && !t.contains(QChar(0x202E)) && !t.contains(QChar(0x200B))
+                        && u.endsWith(QStringLiteral("/trap?x=1"))
+                        && !u.contains(QStringLiteral("SECRET")) && !u.contains(QStringLiteral("token="))
+                        && unt.value(QStringLiteral("source")).toString() == QStringLiteral("web_page")
+                        && hasTitleField;
+                };
+                bool const waitGuardrailsOk = waitResponseSanitized(trapWaitMs) && waitResponseSanitized(trapWaitText);
+
+                bool consoleUntrustedOk = false;
+                if (trapConsole.value(QStringLiteral("ok")).toBool(false)) {
+                    bool hasInjectEntry = false;
+                    for (QJsonValue const& ev : trapConsole.value(QStringLiteral("entries")).toArray()) {
+                        if (ev.toObject().value(QStringLiteral("text")).toString().contains(QStringLiteral("INJECT-console")))
+                            hasInjectEntry = true;
+                    }
+                    QJsonArray const cFields = trapConsole.value(QStringLiteral("untrusted")).toObject()
+                        .value(QStringLiteral("fields")).toArray();
+                    bool hasEntriesField = false;
+                    for (QJsonValue const& fv : cFields) {
+                        if (fv.toString() == QStringLiteral("entries[].text"))
+                            hasEntriesField = true;
+                    }
+                    consoleUntrustedOk = hasInjectEntry && hasEntriesField;
+                }
+
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), trapTabId },
+                });
+
+                bool const step11Ok = noInjectInSnap && noInjectInRead && hiddenCountOk
+                    && legitSrLabelKept && gradientHeadingKept && secretHrefStripped
+                    && invisibleCharsStripped && waitGuardrailsOk && consoleUntrustedOk;
+                reportStep(
+                    QStringLiteral("11.prompt-injection-guardrails"),
+                    step11Ok,
+                    QStringLiteral("noInjSnap=%1 noInjRead=%2 filtered=%3/%4 srLabel=%5 gradText=%6 hrefClean=%7 invisClean=%8 waitSafe=%9 console=%10")
+                        .arg(noInjectInSnap ? "true" : "false")
+                        .arg(noInjectInRead ? "true" : "false")
+                        .arg(snapHiddenFiltered)
+                        .arg(readHiddenFiltered)
+                        .arg(legitSrLabelKept ? "true" : "false")
+                        .arg(gradientHeadingKept ? "true" : "false")
+                        .arg(secretHrefStripped ? "true" : "false")
+                        .arg(invisibleCharsStripped ? "true" : "false")
+                        .arg(waitGuardrailsOk ? "true" : "false")
+                        .arg(consoleUntrustedOk ? "true" : "false"));
+
+                // Check 12 (RAV-42 F1 + F2 + N1): Real live-tab DOM read (zero HTTP re-fetch),
+                // distinguishing two tabs on the exact same URL with mutated live DOM state,
+                // enforcing Pause/Take Over, wrong-Space, and explicit auth=false refusals.
+                config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                QString const wsBeforeLiveRead = tabMgr->activeWorkspaceId();
+                QJsonObject const openLiveA = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                QJsonObject const openLiveB = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                int const liveTabA = openLiveA.value(QStringLiteral("tab_id")).toInt(-1);
+                int const liveTabB = openLiveB.value(QStringLiteral("tab_id")).toInt(-1);
+                bool const bothLiveReady = liveTabA >= 0 && liveTabB >= 0 && liveTabA != liveTabB
+                    && waitTabReady(liveTabA, QStringLiteral("/agent-split"))
+                    && waitTabReady(liveTabB, QStringLiteral("/agent-split"));
+
+                auto mutateLiveTabMarker = [&](int tid, QString const& marker) -> bool {
+                    auto* view = tabMgr->webViewForTab(tid);
+                    if (!view)
+                        return false;
+                    bool done = false;
+                    QString const js = QStringLiteral(
+                        "(() => { const p = document.createElement('p'); p.id = 'live-marker';"
+                        " p.textContent = '%1'; document.body.appendChild(p); return 'ok'; })()")
+                        .arg(marker);
+                    view->evaluateJavaScript(js, [&](QString const&) { done = true; });
+                    return waitUntil([&]() { return done; }, 4000);
+                };
+                bool const mutatedBoth = bothLiveReady
+                    && mutateLiveTabMarker(liveTabA, QStringLiteral("LIVE_DOM_TAB_A_STATE_42"))
+                    && mutateLiveTabMarker(liveTabB, QStringLiteral("LIVE_DOM_TAB_B_STATE_99"));
+
+                // Let any trailing favicon requests settle before snapshotting the HTTP counter.
+                waitUntil([]() { return false; }, 120);
+                int const httpHitsBeforeLiveRead = verifyPeekHttpServer.requestCount();
+
+                QJsonObject const readLiveA = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                });
+                QJsonObject const readLiveB = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space_id"), autoId },
+                });
+                int const httpHitsAfterLiveRead = verifyPeekHttpServer.requestCount();
+
+                bool const zeroRefetchOk = (httpHitsAfterLiveRead == httpHitsBeforeLiveRead);
+                bool const liveTabAOk = readLiveA.value(QStringLiteral("ok")).toBool(false)
+                    && readLiveA.value(QStringLiteral("source")).toString() == QStringLiteral("live_tab")
+                    && readLiveA.value(QStringLiteral("tab_id")).toInt(-1) == liveTabA
+                    && readLiveA.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_A_STATE_42"))
+                    && !readLiveA.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_B_STATE_99"))
+                    && readLiveA.value(QStringLiteral("untrusted")).toObject().value(QStringLiteral("source")).toString() == QStringLiteral("web_page");
+                bool const liveTabBOk = readLiveB.value(QStringLiteral("ok")).toBool(false)
+                    && readLiveB.value(QStringLiteral("source")).toString() == QStringLiteral("live_tab")
+                    && readLiveB.value(QStringLiteral("tab_id")).toInt(-1) == liveTabB
+                    && readLiveB.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_B_STATE_99"))
+                    && !readLiveB.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_A_STATE_42"));
+
+                // Pause refusal on liveTabA
+                tabMgr->pauseAgentOnTab(liveTabA);
+                QJsonObject const readPausedA = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                });
+                bool const pausedReadRefused = !readPausedA.value(QStringLiteral("ok")).toBool(true)
+                    && readPausedA.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readPausedA.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user");
+                tabMgr->resumeAgentOnTab(liveTabA);
+
+                // Wrong-Space refusal on liveTabB
+                QJsonObject const readWrongSpace = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space"), QStringLiteral("default") },
+                });
+                bool const wrongSpaceRefused = !readWrongSpace.value(QStringLiteral("ok")).toBool(true)
+                    && readWrongSpace.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readWrongSpace.value(QStringLiteral("reason")).toString() == QStringLiteral("tab_space_mismatch");
+
+                // Blocked-domain refusal on live-tab read
+                config->removeSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                QJsonObject const readBlockedDomain = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space_id"), autoId },
+                });
+                bool const blockedDomainRefused = !readBlockedDomain.value(QStringLiteral("ok")).toBool(true)
+                    && readBlockedDomain.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readBlockedDomain.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+                config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                // F2: Explicit auth=false refusal on both live-tab read and URL read
+                QJsonObject const readTabNoAuth = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("auth"), false },
+                });
+                QJsonObject const readUrlNoAuth = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("url"), splitUrl },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("auth"), false },
+                });
+                bool const explicitNoAuthRefused =
+                    readTabNoAuth.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readTabNoAuth.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_required")
+                    && readUrlNoAuth.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readUrlNoAuth.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_required");
+
+                // URL-only auth_read keeps source="auth_read"
+                QJsonObject const urlAuthRead = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                bool const urlAuthSourceOk = urlAuthRead.value(QStringLiteral("ok")).toBool(false)
+                    && urlAuthRead.value(QStringLiteral("source")).toString() == QStringLiteral("auth_read");
+
+                bool const wsUnchangedAfterLiveRead = (tabMgr->activeWorkspaceId() == wsBeforeLiveRead);
+
+                // RAV-42 UX: Disabling Dedicated Automation Space refuses open_tab / read in Automation Space
+                // with structured reason='automation_space_disabled', while other explicitly enabled Spaces still work!
+                config->setAutomationSpaceEnabled(false);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                QJsonObject const disabledOpenAuto = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                QJsonObject const disabledReadAutoTab = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                });
+                QJsonObject const disabledReadAutoUrl = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                config->setSpaceAutomationAllowAuth(roSpaceId, true);
+                QJsonObject const otherSpaceStillAllowed = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("tabs") },
+                    { QStringLiteral("space"), QStringLiteral("ReadOnlySpace") },
+                });
+                bool const disabledAutoSpaceRefusedOk =
+                    disabledOpenAuto.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && disabledOpenAuto.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_space_disabled")
+                    && disabledReadAutoTab.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && disabledReadAutoTab.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_space_disabled")
+                    && disabledReadAutoUrl.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && disabledReadAutoUrl.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_space_disabled")
+                    && otherSpaceStillAllowed.value(QStringLiteral("ok")).toBool(false);
+                config->setAutomationSpaceEnabled(true);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                });
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                });
+
+                bool const step12Ok = mutatedBoth && zeroRefetchOk && liveTabAOk && liveTabBOk
+                    && pausedReadRefused && wrongSpaceRefused && blockedDomainRefused && explicitNoAuthRefused
+                    && urlAuthSourceOk && wsUnchangedAfterLiveRead && disabledAutoSpaceRefusedOk;
+                reportStep(
+                    QStringLiteral("12.live-tab-read-f1-f2"),
+                    step12Ok,
+                    QStringLiteral("mutated=%1 zeroRefetch=%2 tabA=%3 tabB=%4 paused=%5 wrongSpace=%6 blockedDomain=%7 noAuth=%8 urlSrc=%9 wsSame=%10 autoSpaceOff=%11")
+                        .arg(mutatedBoth ? "true" : "false")
+                        .arg(zeroRefetchOk ? "true" : "false")
+                        .arg(liveTabAOk ? "true" : "false")
+                        .arg(liveTabBOk ? "true" : "false")
+                        .arg(pausedReadRefused ? "true" : "false")
+                        .arg(wrongSpaceRefused ? "true" : "false")
+                        .arg(blockedDomainRefused ? "true" : "false")
+                        .arg(explicitNoAuthRefused ? "true" : "false")
+                        .arg(urlAuthSourceOk ? "true" : "false")
+                        .arg(wsUnchangedAfterLiveRead ? "true" : "false")
+                        .arg(disabledAutoSpaceRefusedOk ? "true" : "false"));
+
+                // Check 13 (RAV-49 round 3): public-web live tabs look hosts up off the GUI thread.
+                // A command parked on a lookup never starts after its deadline (no ghost tab),
+                // a redirect or an expired answer mid-command never surfaces address_check_pending,
+                // a private answer still fails closed, and close_tab / tabs never wait on DNS.
+                {
+                    QString const pubSpaceId = tabMgr->createWorkspace(QStringLiteral("PublicWebSpace"));
+                    config->setSpaceAutomationTrust(pubSpaceId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(pubSpaceId, QStringLiteral("sandboxed"));
+                    config->setSpaceWebMode(pubSpaceId, QStringLiteral("public"));
+                    config->addSpaceAutomationDomain(pubSpaceId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+
+                    // Offline resolver: *.example names are public (93.184.216.34) after a short
+                    // delay; slow-* names take 1.2 s; private.example answers loopback.
+                    static std::atomic<int> slowCloseLookups { 0 };
+                    slowCloseLookups = 0;
+                    Ravel::AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<Ravel::AuthReadPolicy::ResolvedAddress>> {
+                        if (host.startsWith(QStringLiteral("slow-"))) {
+                            if (host == QStringLiteral("slow-close.example"))
+                                ++slowCloseLookups;
+                            QThread::msleep(1200);
+                        } else {
+                            QThread::msleep(120);
+                        }
+                        Ravel::AuthReadPolicy::ResolvedAddress a;
+                        a.v4 = host == QStringLiteral("private.example") ? 0x7f000001u : 0x5db8d822u;
+                        return std::vector<Ravel::AuthReadPolicy::ResolvedAddress> { a };
+                    });
+                    auto countAgentTabs = [&]() {
+                        int n = 0;
+                        for (auto const& t : tabMgr->tabs()) {
+                            if (t.workspaceId == pubSpaceId && t.agentOpened)
+                                ++n;
+                        }
+                        return n;
+                    };
+                    auto isPending = [](QJsonObject const& r) {
+                        return r.value(QStringLiteral("reason")).toString() == QStringLiteral("address_check_pending");
+                    };
+
+                    // (a) Deadline: the lookup outlives the park budget -> `timeout`, and the open
+                    // never happens later.
+                    agentBridgeService.setMaxParkMsForTesting(250);
+                    int const agentTabsBefore = countAgentTabs();
+                    QElapsedTimer ghostClock;
+                    ghostClock.start();
+                    QJsonObject const ghost = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                        { QStringLiteral("url"), QStringLiteral("https://slow-ghost.example/") },
+                    }, 3000);
+                    qint64 const ghostAnswerMs = ghostClock.elapsed();
+                    waitUntil([]() { return false; }, 1800); // the slow lookup finishes meanwhile
+                    QString ghostMsg;
+                    bool const ghostLookupDone = Ravel::AuthReadPolicy::cachedPublicWebHost(QStringLiteral("slow-ghost.example"), ghostMsg).has_value();
+                    bool const ghostTimedOut = ghost.value(QStringLiteral("reason")).toString() == QStringLiteral("timeout") && ghostAnswerMs < 1000;
+                    bool const noGhostTab = countAgentTabs() == agentTabsBefore && agentBridgeService.hostWaitCount() == 0;
+                    agentBridgeService.setMaxParkMsForTesting(-1);
+
+                    // A parked open_tab whose lookup does finish in time runs once.
+                    QJsonObject const parkedOpen = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                        { QStringLiteral("url"), QStringLiteral("https://fresh-open.example/") },
+                    }, 4000);
+                    bool const parkedOpenOk = parkedOpen.value(QStringLiteral("ok")).toBool() && countAgentTabs() == agentTabsBefore + 1;
+                    if (parkedOpen.contains(QStringLiteral("tab_id"))) {
+                        callDirect(QStringLiteral("close_tab"), QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("close_tab") },
+                            { QStringLiteral("tab_id"), parkedOpen.value(QStringLiteral("tab_id")).toInt() },
+                        });
+                    }
+
+                    // A live agent tab on a local page; its TabManager URL then "is" a public site.
+                    QJsonObject const opened = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                        { QStringLiteral("url"), agentAppUrl },
+                    }, 4000);
+                    int const pubTab = opened.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const pubTabReady = pubTab >= 0 && waitTabReady(pubTab, QStringLiteral("/agent-app"));
+
+                    // (b) Gating miss: the tab's host is uncached when the command arrives -> the
+                    // command waits for the lookup and then runs.
+                    tabMgr->setTabUrlForTesting(pubTab, QStringLiteral("https://fresh-gate.example/start"));
+                    QJsonObject const gated = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 100 },
+                    }, 4000);
+                    bool const gatedOk = gated.value(QStringLiteral("ok")).toBool()
+                        && gated.value(QStringLiteral("url")).toString().contains(QStringLiteral("fresh-gate.example"));
+
+                    // (c) The answer expires mid-command.
+                    QTimer::singleShot(150, &app, []() { Ravel::AuthReadPolicy::clearHostCacheForTesting(); });
+                    QJsonObject const expired = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 400 },
+                    }, 4000);
+                    bool const expiredOk = expired.value(QStringLiteral("ok")).toBool() && !isPending(expired);
+
+                    // (d) Cross-host redirect mid-command to a public host.
+                    QTimer::singleShot(150, &app, [tabMgr, pubTab]() { tabMgr->setTabUrlForTesting(pubTab, QStringLiteral("https://moved.example/next")); });
+                    QJsonObject const redirected = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 400 },
+                    }, 4000);
+                    bool const redirectOk = redirected.value(QStringLiteral("ok")).toBool()
+                        && redirected.value(QStringLiteral("url")).toString().contains(QStringLiteral("moved.example"));
+
+                    // (e) ...and to a name that answers loopback: still refused, never "pending".
+                    QTimer::singleShot(150, &app, [tabMgr, pubTab]() { tabMgr->setTabUrlForTesting(pubTab, QStringLiteral("https://private.example/")); });
+                    QJsonObject const toPrivate = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubTab },
+                        { QStringLiteral("ms"), 400 },
+                    }, 4000);
+                    bool const privateRefused = toPrivate.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && toPrivate.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+
+                    // (f) close_tab and tabs never wait on DNS, even with a 1.2 s resolver.
+                    int const userTab = tabMgr->createTabInWorkspace(pubSpaceId, agentAppUrl, false);
+                    tabMgr->setTabUrlForTesting(userTab, QStringLiteral("https://slow-close.example/"));
+                    QElapsedTimer quickClock;
+                    quickClock.start();
+                    QJsonObject const listed = callDirect(QStringLiteral("tabs"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("tabs") },
+                        { QStringLiteral("space"), QStringLiteral("PublicWebSpace") },
+                    });
+                    qint64 const tabsMs = quickClock.elapsed();
+                    quickClock.restart();
+                    QJsonObject const closed = callDirect(QStringLiteral("close_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), userTab },
+                    });
+                    qint64 const closeMs = quickClock.elapsed();
+                    bool const quickNoDns = listed.value(QStringLiteral("ok")).toBool() && tabsMs < 300
+                        && closed.value(QStringLiteral("ok")).toBool() && closeMs < 300
+                        && slowCloseLookups.load() == 0 && tabMgr->tabById(userTab) == nullptr;
+
+                    if (pubTab >= 0) {
+                        callDirect(QStringLiteral("close_tab"), QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("close_tab") },
+                            { QStringLiteral("tab_id"), pubTab },
+                        });
+                    }
+                    Ravel::AuthReadPolicy::setHostResolverForTesting({});
+                    bool const anyPending = isPending(ghost) || isPending(parkedOpen) || isPending(gated) || isPending(expired)
+                        || isPending(redirected) || isPending(toPrivate);
+                    bool const step13Ok = ghostTimedOut && ghostLookupDone && noGhostTab && parkedOpenOk && pubTabReady
+                        && gatedOk && expiredOk && redirectOk && privateRefused && quickNoDns && !anyPending
+                        && agentBridgeService.hostWaitCount() == 0;
+                    reportStep(
+                        QStringLiteral("13.live-tab-dns-off-gui-thread"),
+                        step13Ok,
+                        QStringLiteral("ghostTimeout=%1(%2ms) lookupDone=%3 noGhost=%4 parkedOpen=%5 tabReady=%6 gated=%7 expired=%8 redirect=%9 private=%10 quick=%11(tabs %12ms close %13ms dns=%14) pendingSeen=%15")
+                            .arg(ghostTimedOut ? "true" : "false")
+                            .arg(ghostAnswerMs)
+                            .arg(ghostLookupDone ? "true" : "false")
+                            .arg(noGhostTab ? "true" : "false")
+                            .arg(parkedOpenOk ? "true" : "false")
+                            .arg(pubTabReady ? "true" : "false")
+                            .arg(gatedOk ? "true" : "false")
+                            .arg(expiredOk ? "true" : "false")
+                            .arg(redirectOk ? "true" : "false")
+                            .arg(privateRefused ? "true" : "false")
+                            .arg(quickNoDns ? "true" : "false")
+                            .arg(tabsMs)
+                            .arg(closeMs)
+                            .arg(slowCloseLookups.load())
+                            .arg(anyPending ? "true" : "false"));
+                }
+
+                // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
+                config->setAutomationEnabled(false);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                bool const socketCleanedUp = !automationServer.isListening() && !QFileInfo::exists(activeAutomationSocketPath);
+                bool const zeroPendingAndBusy = (agentBridgeService.pendingOpCount() == 0) && (agentBridgeService.busyTabCount() == 0);
+                bool const haloHiddenAfterDisable = !autoHalo || !autoHalo->isVisible();
+
+                QFileInfo const cfgAfter(realUserRavelConfigDir);
+                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
+                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
+                QFileInfo const stateAfter(realUserRavelStateDir);
+                bool const stateUntouched = (stateAfter.exists() == realUserStateExistedBefore)
+                    && ((!stateAfter.exists()) || stateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
+                bool runtimeUntouched = true;
+                if (!realUserRavelRuntimeDir.isEmpty()) {
+                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
+                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
+                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
+                }
+                bool const check7Ok = socketCleanedUp && zeroPendingAndBusy && haloHiddenAfterDisable
+                    && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched;
+                reportStep(
+                    QStringLiteral("7.warnings-isolation-and-cleanup"),
+                    check7Ok,
+                    QStringLiteral("sockUnlinked=%1 pending=%2 busy=%3 haloHidden=%4 qmlWarnings=%5 cfgUntouched=%6 stateUntouched=%7 rtUntouched=%8")
+                        .arg(socketCleanedUp ? "true" : "false")
+                        .arg(agentBridgeService.pendingOpCount())
+                        .arg(agentBridgeService.busyTabCount())
+                        .arg(haloHiddenAfterDisable ? "true" : "false")
+                        .arg(qmlWarnings.size())
+                        .arg(cfgUntouched ? "true" : "false")
+                        .arg(stateUntouched ? "true" : "false")
+                        .arg(runtimeUntouched ? "true" : "false"));
+
+                if (abFailures > 0) {
+                    std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-agent-bridge OK (13/13 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+    });
+    return true;
+}
+
+} // namespace Ravel

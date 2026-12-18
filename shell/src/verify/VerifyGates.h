@@ -20,5 +20,8 @@ bool runVerifyPalette(VerifyContext& ctx);
 bool runVerifyContextActions(VerifyContext& ctx);
 bool runVerifyAutofill(VerifyContext& ctx);
 bool runVerifyEssentials(VerifyContext& ctx);
+bool runVerifyAuthRead(VerifyContext& ctx);
+bool runVerifyPrivateSession(VerifyContext& ctx);
+bool runVerifyAgentBridge(VerifyContext& ctx);
 
 } // namespace Ravel
