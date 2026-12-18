@@ -1,10 +1,15 @@
 #pragma once
 
+#include <QString>
+
 namespace Ravel {
 
 struct VerifyContext;
 
+QString defaultRenderCheckUrl(QString const& initialUrl, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris);
+
 // Return false to abort main() with exit code 1 before app.exec().
 bool runVerifySmoke(VerifyContext& ctx);
+bool runVerifyRenderCheck(VerifyContext& ctx);
 
 } // namespace Ravel

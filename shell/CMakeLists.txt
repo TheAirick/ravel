@@ -433,6 +433,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyContext.h
     src/verify/VerifyContext.cpp
     src/verify/VerifyGates.h
+    src/verify/VerifyRenderCheck.cpp
     src/verify/VerifySmoke.cpp
 )
 

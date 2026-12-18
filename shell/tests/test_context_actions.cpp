@@ -1555,7 +1555,8 @@ void testEverySpawnPathUsesHostEnvironment()
             {
                 { QStringLiteral("src/config/HostEnvironment.h"), 1 }, // startDetached() with forHostPrograms()
                 { QStringLiteral("src/config/UpdateWatcher.cpp"), 1 }, // restart: HostEnvironment::restore()
-                { QStringLiteral("src/main.cpp"), 5 }, // --verify-* gates: hyprctl (2), ravel-shell, the ravel CLI, true
+                { QStringLiteral("src/main.cpp"), 3 }, // --verify-* gates: ravel-shell, the ravel CLI, true
+                { QStringLiteral("src/verify/VerifyRenderCheck.cpp"), 2 }, // --verify-media-mpris: hyprctl (2)
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
                 { QStringLiteral("src/engine/SelectDropdownVerify.cpp"), 1 }, // --verify-select: ravel-shell itself at scale 1.33
                 { QStringLiteral("src/engine/ContentBlockerVerify.cpp"), 1 }, // --verify-content-blocker: ravel-shell itself (--headless-read persistence)
