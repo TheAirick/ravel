@@ -58,7 +58,7 @@ Item {
         && spaceSwitcher.funnelWorkspaceId === funnelWorkspaceId
     // §4.1: only the front card, only media from another Space, only while it plays, only with its dot
     // in view.
-    readonly property bool funnelVisible: showing && frontHasSpace && frontPlayingHeld && funnelDotOnScreen
+    readonly property bool funnelVisible: showing && frontHasSpace && (frontPlayingHeld || frontIsInPip) && funnelDotOnScreen
     // §4.2: paused or asleep media from another Space (or a dot scrolled out of view) carries the chip.
     readonly property bool frontChipShown: showing && frontHasSpace && !funnelVisible && !expanded
     readonly property bool chipCompact: itemCount >= 3 || card.width < Theme.mediaChipCompactBelow

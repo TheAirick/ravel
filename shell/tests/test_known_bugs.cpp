@@ -12,6 +12,8 @@
 //                                     invariant break per kind (exploration only, not in CTest)
 
 #include "config/RavelConfig.h"
+#include "lifecycle/DiscardSnapshot.h"
+#include "media/MediaController.h"
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
 
@@ -592,6 +594,296 @@ int run_fuzz(int sessions, int steps, int firstSeed)
     return 1;
 }
 
+// RAV-62 Scenario 20: fuzz guard for sidebar player rules (play, pause, switch tab/Space, PiP,
+// sleep, close). After every step:
+//   - a paused card put away by Rule 3 is never in visibleTabIds() until its own tab plays again
+//     (or enters PiP);
+//   - pausing the tab on screen never adds any tab to visibleTabIds();
+//   - Sandboxed Space media never leaks to another Space or MPRIS.
+int run_media_fuzz(int sessions, int steps, int firstSeed)
+{
+    QMap<QString, QString> firstByKind;
+    auto record = [&](QString const& kind, quint32 seed, int step, QString const& detail, QStringList const& log) {
+        if (firstByKind.contains(kind))
+            return;
+        QStringList const tail = log.mid(std::max<qsizetype>(0, log.size() - 12));
+        firstByKind.insert(kind, QStringLiteral("seed=%1 step=%2 %3\n      last ops:\n        %4")
+                                     .arg(seed).arg(step).arg(detail, tail.join(QStringLiteral("\n        "))));
+    };
+
+    for (int s = 0; s < sessions; ++s) {
+        quint32 const seed = static_cast<quint32>(firstSeed + s);
+        QRandomGenerator rng(seed);
+        Ravel::RavelConfig cfg(false);
+        cfg.setMediaHideWhenWatching(true);
+        cfg.setMediaAutoPip(false);
+        cfg.setMediaLeftPaused(rng.bounded(2) == 0 ? QStringLiteral("show") : QStringLiteral("hide"));
+        cfg.setMediaPausedElsewhere(rng.bounded(2) == 0 ? QStringLiteral("stay") : QStringLiteral("follow"));
+        int const pe = rng.bounded(3);
+        cfg.setMediaPlayingElsewhere(pe == 0 ? QStringLiteral("follow") : (pe == 1 ? QStringLiteral("stay") : QStringLiteral("pause")));
+        int const kp = rng.bounded(3);
+        cfg.setMediaKeepPaused(kp == 0 ? QStringLiteral("dismissed") : (kp == 1 ? QStringLiteral("1h") : QStringLiteral("off")));
+
+        Ravel::TabManager tabs;
+        tabs.setAutoSaveEnabled(false);
+        tabs.setConfigForTesting(&cfg);
+        Ravel::MediaController media;
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabs);
+
+        QString const ws1 = tabs.currentWorkspaceId();
+        QString const ws2 = tabs.createWorkspace(QStringLiteral("Space 2"));
+        QString const wsSand = tabs.createWorkspace(QStringLiteral("Private"));
+        cfg.setSpaceLoginsMode(wsSand, QStringLiteral("sandboxed"));
+        QStringList const spaces { ws1, ws2, wsSand };
+
+        tabs.createTabInWorkspace(ws1, QStringLiteral("https://home1.example/"), true);
+        tabs.createTabInWorkspace(ws2, QStringLiteral("https://home2.example/"), false);
+        tabs.createTabInWorkspace(wsSand, QStringLiteral("https://homesand.example/"), false);
+
+        QSet<int> putAwayByRule3;
+        QStringList log;
+        int urlSeq = 1;
+
+        auto pickTab = [&]() -> int {
+            auto const& ts = tabs.tabs();
+            if (ts.isEmpty())
+                return -1;
+            return ts.at(static_cast<int>(rng.bounded(ts.size()))).id;
+        };
+        auto checkCommon = [&](int step) -> bool {
+            QVector<int> const vis = media.visibleTabIds();
+            for (int id : vis) {
+                if (putAwayByRule3.contains(id)) {
+                    record(QStringLiteral("rule3-revived"), seed, step,
+                        QStringLiteral("put-away tab %1 reappeared in visibleTabIds()").arg(id), log);
+                    return false;
+                }
+            }
+            QString const curWs = tabs.currentWorkspaceId();
+            for (int id : vis) {
+                auto const* t = tabs.tabById(id);
+                if (t && !t->isEssential && tabs.isTabInSandboxedSpace(id) && t->workspaceId != curWs) {
+                    record(QStringLiteral("sandbox-leak-space"), seed, step,
+                        QStringLiteral("sandboxed tab %1 visible in space %2").arg(id).arg(curWs), log);
+                    return false;
+                }
+            }
+            if (int const mpris = media.mprisTabId(); mpris >= 0 && tabs.isTabInSandboxedSpace(mpris)) {
+                record(QStringLiteral("sandbox-leak-mpris"), seed, step,
+                    QStringLiteral("sandboxed tab %1 exposed via mprisTabId()").arg(mpris), log);
+                return false;
+            }
+            return true;
+        };
+        auto syncPutAway = [&]() {
+            for (auto const& t : tabs.tabs()) {
+                if (media.isSupersededForTesting(t.id))
+                    putAwayByRule3.insert(t.id);
+            }
+        };
+
+        for (int i = 0; i < steps; ++i) {
+            int const op = rng.bounded(14);
+            switch (op) {
+            case 0: {
+                QString const ws = spaces.at(rng.bounded(spaces.size()));
+                int const id = tabs.createTabInWorkspace(ws, QStringLiteral("https://v.example/%1").arg(urlSeq++), false);
+                log << QStringLiteral("open(%1 in %2)").arg(id).arg(ws);
+                break;
+            }
+            case 1: {
+                if (tabs.tabs().size() <= 1)
+                    break;
+                int const id = pickTab();
+                tabs.closeTab(id);
+                putAwayByRule3.remove(id);
+                log << QStringLiteral("close(%1)").arg(id);
+                break;
+            }
+            case 2: {
+                int const id = pickTab();
+                tabs.activateTab(id);
+                log << QStringLiteral("activate(%1)").arg(id);
+                break;
+            }
+            case 3: {
+                QString const ws = spaces.at(rng.bounded(spaces.size()));
+                tabs.switchWorkspace(ws);
+                log << QStringLiteral("switchWs(%1)").arg(ws);
+                break;
+            }
+            case 4:
+            case 5: {
+                int const id = pickTab();
+                if (id < 0)
+                    break;
+                auto const* t = tabs.tabById(id);
+                if (!t || !t->isLoaded)
+                    break;
+                if (op == 4)
+                    tabs.activateTab(id);
+                int const kind = rng.bounded(4); // 0: normal, 1: 2s ding, 2: muted, 3: 15s qualified
+                double const dur = (kind == 1) ? 2.0 : 600.0;
+                bool const muted = (kind == 2);
+                qint64 const played = (kind == 3) ? 15'000 : 0;
+                putAwayByRule3.remove(id);
+                media.setMediaStateForTesting(id, {
+                    { QStringLiteral("title"), QStringLiteral("T%1").arg(id) },
+                    { QStringLiteral("isPlaying"), true },
+                    { QStringLiteral("isAudible"), !muted },
+                    { QStringLiteral("isMuted"), muted },
+                    { QStringLiteral("hasVideo"), kind != 1 },
+                    { QStringLiteral("durationSec"), dur },
+                    { QStringLiteral("playedMs"), played },
+                });
+                log << QStringLiteral("play(%1 kind=%2)").arg(id).arg(kind);
+                break;
+            }
+            case 6: {
+                // Pause the active tab on screen: must never add any tab to visibleTabIds().
+                int const active = tabs.activeTabId();
+                if (active < 0)
+                    break;
+                QSet<int> before;
+                for (int id : media.visibleTabIds())
+                    before.insert(id);
+                bool const ended = rng.bounded(4) == 0;
+                media.setMediaStateForTesting(active, {
+                    { QStringLiteral("title"), QStringLiteral("T%1").arg(active) },
+                    { QStringLiteral("isPlaying"), false },
+                    { QStringLiteral("isAudible"), false },
+                    { QStringLiteral("hasVideo"), true },
+                    { QStringLiteral("ended"), ended },
+                    { QStringLiteral("durationSec"), 600.0 },
+                });
+                for (int id : media.visibleTabIds()) {
+                    if (!before.contains(id)) {
+                        record(QStringLiteral("pause-added-card"), seed, i,
+                            QStringLiteral("pausing active tab %1 immediately added %2").arg(active).arg(id), log);
+                        i = steps;
+                        break;
+                    }
+                }
+                if (i >= steps)
+                    break;
+                media.advanceClockForTesting(Ravel::MediaController::kPauseHoldMs + 50);
+                media.runHoldTickForTesting();
+                for (int id : media.visibleTabIds()) {
+                    if (!before.contains(id)) {
+                        record(QStringLiteral("pause-added-card-after-hold"), seed, i,
+                            QStringLiteral("pausing active tab %1 added %2 after hold").arg(active).arg(id), log);
+                        i = steps;
+                        break;
+                    }
+                }
+                log << QStringLiteral("pauseActive(%1 ended=%2)").arg(active).arg(ended);
+                break;
+            }
+            case 7: {
+                QVector<int> const vis = media.visibleTabIds();
+                if (vis.isEmpty())
+                    break;
+                int const id = vis.at(rng.bounded(vis.size()));
+                if (!media.isTabPlaying(id))
+                    putAwayByRule3.remove(id);
+                media.togglePlayPauseItem(id);
+                log << QStringLiteral("cardToggle(%1)").arg(id);
+                break;
+            }
+            case 8: {
+                if (rng.bounded(2) == 0) {
+                    int const id = pickTab();
+                    if (id >= 0) {
+                        putAwayByRule3.remove(id);
+                        media.enterPip(id);
+                        log << QStringLiteral("enterPip(%1)").arg(id);
+                    }
+                } else {
+                    if (rng.bounded(2) == 0)
+                        media.dismissPipManually();
+                    else
+                        media.returnToPipTab();
+                    log << QStringLiteral("exitPip");
+                }
+                break;
+            }
+            case 9: {
+                int const id = pickTab();
+                if (id < 0 || id == tabs.activeTabId())
+                    break;
+                int const action = rng.bounded(3);
+                if (action == 0) {
+                    tabs.setTabLifecycleState(id, Ravel::LifecycleState::Frozen);
+                    log << QStringLiteral("freeze(%1)").arg(id);
+                } else if (action == 1) {
+                    tabs.setTabLifecycleState(id, Ravel::LifecycleState::Awake);
+                    log << QStringLiteral("thaw(%1)").arg(id);
+                } else {
+                    auto const* t = tabs.tabById(id);
+                    if (t && t->isLoaded) {
+                        Ravel::DiscardSnapshot snap;
+                        snap.url = t->url;
+                        snap.valid = true;
+                        Ravel::CapturedMedia cm;
+                        cm.tag = QStringLiteral("video");
+                        cm.currentTime = 30.0;
+                        cm.duration = 600.0;
+                        snap.media.append(cm);
+                        tabs.discardTabWithSnapshot(id, snap);
+                        log << QStringLiteral("unload(%1)").arg(id);
+                    }
+                }
+                break;
+            }
+            case 10: {
+                QVector<int> const vis = media.visibleTabIds();
+                if (vis.isEmpty())
+                    break;
+                int const id = vis.at(rng.bounded(vis.size()));
+                media.dismissItem(id);
+                log << QStringLiteral("dismiss(%1)").arg(id);
+                break;
+            }
+            case 11: {
+                int const choices[4] = { 100, 400, 3000, 11000 };
+                int const dt = choices[rng.bounded(4)];
+                media.advanceClockForTesting(dt);
+                media.runHoldTickForTesting();
+                log << QStringLiteral("clock(+%1)").arg(dt);
+                break;
+            }
+            case 12: {
+                QString const v = cfg.mediaLeftPaused() == QStringLiteral("show") ? QStringLiteral("hide") : QStringLiteral("show");
+                cfg.setMediaLeftPaused(v);
+                log << QStringLiteral("leftPaused=%1").arg(v);
+                break;
+            }
+            case 13: {
+                QString const v = cfg.mediaPausedElsewhere() == QStringLiteral("stay") ? QStringLiteral("follow") : QStringLiteral("stay");
+                cfg.setMediaPausedElsewhere(v);
+                log << QStringLiteral("pausedElsewhere=%1").arg(v);
+                break;
+            }
+            }
+            if (i >= steps)
+                break;
+            syncPutAway();
+            if (!checkCommon(i))
+                break;
+        }
+    }
+
+    if (firstByKind.isEmpty()) {
+        std::cout << "media-fuzz: " << sessions << " sessions x " << steps << " steps, no invariant breaks\n";
+        return 0;
+    }
+    std::cout << "media-fuzz: " << firstByKind.size() << " kind(s) of invariant break:\n";
+    for (auto it = firstByKind.constBegin(); it != firstByKind.constEnd(); ++it)
+        std::cout << "  [" << it.key().toStdString() << "] " << it.value().toStdString() << '\n';
+    return 1;
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -614,8 +906,11 @@ int main(int argc, char* argv[])
         else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc)
             fuzzSeed = std::atoi(argv[++i]);
     }
-    if (fuzzSessions > 0)
-        return run_fuzz(fuzzSessions, fuzzSteps, fuzzSeed);
+    if (fuzzSessions > 0) {
+        int const rc1 = run_fuzz(fuzzSessions, fuzzSteps, fuzzSeed);
+        int const rc2 = run_media_fuzz(fuzzSessions, fuzzSteps, fuzzSeed);
+        return (rc1 != 0 || rc2 != 0) ? 1 : 0;
+    }
 
     std::cout << "ravel-known-bugs-tests: " << xfailCount << " known bug(s) still reproduce, "
               << xpassCount << " look fixed\n";
