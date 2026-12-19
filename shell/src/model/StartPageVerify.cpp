@@ -465,35 +465,42 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         auto* recentBox = findItem(content, QStringLiteral("startPageRecentClosed"));
 
         config->setStartPageLayout(QStringLiteral("search-only"));
-        pumpMs(30);
-        bool const layoutSearchOnly = shortcutsRow && !shortcutsRow->isVisible() && recentBox && !recentBox->isVisible();
+        bool const layoutSearchOnly = pumpUntil([&]() {
+            return shortcutsRow && !shortcutsRow->isVisible() && recentBox && !recentBox->isVisible();
+        }, 400);
 
         config->setStartPageLayout(QStringLiteral("search-and-shortcuts"));
-        pumpMs(30);
-        bool const layoutSearchShortcuts = shortcutsRow && shortcutsRow->isVisible() && recentBox && !recentBox->isVisible();
+        bool const layoutSearchShortcuts = pumpUntil([&]() {
+            return shortcutsRow && shortcutsRow->isVisible() && recentBox && !recentBox->isVisible();
+        }, 400);
 
         config->setStartPageLayout(QStringLiteral("full"));
-        pumpMs(30);
-        bool const layoutFull = shortcutsRow && shortcutsRow->isVisible() && recentBox && recentBox->isVisible();
+        bool const layoutFull = pumpUntil([&]() {
+            return shortcutsRow && shortcutsRow->isVisible() && recentBox && recentBox->isVisible();
+        }, 400);
 
         config->setStartPageShortcutLabels(true);
-        pumpMs(30);
-        bool const labelsOn = (shortcutsRow && shortcutsRow->height() >= 70.0);
+        bool const labelsOn = pumpUntil([&]() {
+            return shortcutsRow && shortcutsRow->height() >= 70.0;
+        }, 400);
         config->setStartPageShortcutLabels(false);
-        pumpMs(30);
-        bool const labelsOff = (shortcutsRow && shortcutsRow->height() <= 52.0);
+        bool const labelsOff = pumpUntil([&]() {
+            return shortcutsRow && shortcutsRow->height() <= 52.0;
+        }, 400);
 
         QString const ws2 = tabs->createWorkspace(QStringLiteral("Secondary"));
         tabs->addStartPageShortcut(QStringLiteral("kagi.com"), QStringLiteral("Kagi"));
         config->setStartPageShortcuts(QStringLiteral("custom"));
-        pumpMs(30);
         auto* addBtn = findItem(content, QStringLiteral("startPageAddShortcutBtn"));
-        bool const customOk = addBtn && addBtn->isVisible()
-            && tabs->startPageShortcutsForWorkspace().size() == 1
-            && tabs->startPageShortcutsForWorkspace(ws2).isEmpty();
+        bool const customOk = pumpUntil([&]() {
+            return addBtn && addBtn->isVisible()
+                && tabs->startPageShortcutsForWorkspace().size() == 1
+                && tabs->startPageShortcutsForWorkspace(ws2).isEmpty();
+        }, 400);
         config->setStartPageShortcuts(QStringLiteral("both"));
-        pumpMs(30);
-        bool const bothOk = (shortcutsRow && shortcutsRow->property("tileSlotCount").toInt() == 3); // 1 ess + 1 custom + '+'
+        bool const bothOk = pumpUntil([&]() {
+            return shortcutsRow && shortcutsRow->property("tileSlotCount").toInt() == 3;
+        }, 400); // 1 ess + 1 custom + '+'
         tabs->removeStartPageShortcut(QStringLiteral("https://kagi.com"));
         tabs->deleteWorkspace(ws2);
 
