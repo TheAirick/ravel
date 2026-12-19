@@ -347,11 +347,13 @@ public:
     static constexpr double kMaxZoomLevel = 3.00;
     static constexpr double kDefaultZoomLevel = 1.00;
     double zoomLevel() const;
+    QString committedUrl() const;
+    bool isCommittedHostMatching(QString const& targetUrl) const;
     Q_INVOKABLE double zoomIn(QString const& source = QStringLiteral("shortcut"));
     Q_INVOKABLE double zoomOut(QString const& source = QStringLiteral("shortcut"));
     Q_INVOKABLE double resetZoom(QString const& source = QStringLiteral("shortcut"));
     Q_INVOKABLE double setZoomLevel(double zoom, QString const& source = QStringLiteral("api"));
-    void applySavedZoomLevel(double zoom);
+    void applySavedZoomLevel(double zoom, QString const& targetUrl = {});
     Q_INVOKABLE void copySelection();
     Q_INVOKABLE void cutSelection();
     Q_INVOKABLE void pasteFromClipboard(bool plainTextOnly = false);
@@ -500,6 +502,7 @@ signals:
     void activateRequested();
     void closeRequested();
     void navigationStarted();
+    void navigationCommitted(QString const& url);
     void userInteracted();
     void pointerPressed();
     // RAV-57 M6: the user left-clicked, or pressed Enter or Space outside a text field, in this view
@@ -593,7 +596,7 @@ private:
     void updateWebContentPid();
     bool refreshHostingPids();
     void resetFindState();
-    void setZoomLevelInternal(double zoom, bool notifyUser, QString const& source);
+    void setZoomLevelInternal(double zoom, bool notifyUser, QString const& source, QString const& targetUrl = {});
     void handleEngineZoomChanged();
     void syncEngineHostZoomSetting(double zoom);
     void cancelPendingPasteConfirmation(bool answerDeny = false);

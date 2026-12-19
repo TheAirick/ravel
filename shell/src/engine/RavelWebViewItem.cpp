@@ -2891,13 +2891,16 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_top_level_navigation_commit = [safeCommitThis]() {
         if (!safeCommitThis || !safeCommitThis->m_pageView)
             return;
-        if (safeCommitThis->m_pageView->has_traversable()
-            && safeCommitThis->blockIfDisallowedAboutWebUi(
-                qstring_from_ak_string(safeCommitThis->m_pageView->url().serialize()))) {
-            return;
+        QString committed;
+        if (safeCommitThis->m_pageView->has_traversable()) {
+            committed = qstring_from_ak_string(safeCommitThis->m_pageView->url().serialize());
+            if (safeCommitThis->blockIfDisallowedAboutWebUi(committed))
+                return;
         }
         safeCommitThis->m_hasRecentCtrlWheel = false;
         safeCommitThis->m_pageView->has_committed_document = true;
+        if (!committed.isEmpty())
+            emit safeCommitThis->navigationCommitted(committed);
     };
 
     m_pageView->on_content_blocking_change = [this](WebView::ContentBlockingSnapshot const& snapshot) {
@@ -4005,6 +4008,14 @@ double normalize_zoom_level(double zoom)
     return std::round(clamped * 100.0) / 100.0;
 }
 
+QString normalize_host_for_compare(QString host)
+{
+    host = host.trimmed().toLower();
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')) && host.size() > 2)
+        host = host.mid(1, host.size() - 2);
+    return host;
+}
+
 } // namespace
 
 double RavelWebViewItem::zoomLevel() const
@@ -4012,6 +4023,27 @@ double RavelWebViewItem::zoomLevel() const
     if (m_pageView)
         return normalize_zoom_level(m_pageView->zoom_level());
     return m_zoomLevel;
+}
+
+QString RavelWebViewItem::committedUrl() const
+{
+    if (m_pageView && m_pageView->has_traversable()) {
+        QString const live = qstring_from_ak_string(m_pageView->url().serialize());
+        if (!live.isEmpty())
+            return live;
+    }
+    return m_url;
+}
+
+bool RavelWebViewItem::isCommittedHostMatching(QString const& targetUrl) const
+{
+    if (!m_pageView)
+        return true;
+    QString const committedHost = normalize_host_for_compare(
+        qstring_from_ak_string(m_pageView->current_host_for_settings()));
+    QString const targetHost = normalize_host_for_compare(
+        QUrl(targetUrl.trimmed()).host());
+    return committedHost == targetHost;
 }
 
 void RavelWebViewItem::syncEngineHostZoomSetting(double zoom)
@@ -4049,7 +4081,23 @@ void RavelWebViewItem::handleEngineZoomChanged()
         emit zoomLevelChanged();
     }
     if (!m_inShellZoomCall && !m_applyingSavedZoom && changed) {
-        bool const fromWheel = m_hasRecentCtrlWheel && m_lastCtrlWheelTimer.elapsed() < 1500;
+        // In Ladybird's zoom_in()/zoom_out(), update_zoom() runs before set_zoom_for_host(),
+        // so this view's own Ctrl+wheel step sees the old value in WebView::Settings.
+        // Engine broadcasts (content_settings_changed -> apply_zoom_for_current_host) already
+        // wrote the new value into WebView::Settings before calling update_zoom().
+        bool matchesEngineHostSetting = false;
+        if (WebView::Application::is_initialized()) {
+            auto const host = m_pageView->current_host_for_settings();
+            if (!host.is_empty()) {
+                auto const isPriv = m_pageView->is_private();
+                double const stored = normalize_zoom_level(
+                    WebView::Application::the().settings().zoom_for_host(host, isPriv));
+                matchesEngineHostSetting = std::abs(stored - actual) < 0.005;
+            }
+        }
+        bool const fromWheel = m_hasRecentCtrlWheel
+            && m_lastCtrlWheelTimer.elapsed() < 1500
+            && !matchesEngineHostSetting;
         if (fromWheel) {
             emit zoomChangedByUser(m_zoomLevel);
             emit zoomActionCompleted(m_zoomLevel, QStringLiteral("wheel"));
@@ -4057,7 +4105,7 @@ void RavelWebViewItem::handleEngineZoomChanged()
     }
 }
 
-void RavelWebViewItem::setZoomLevelInternal(double zoom, bool notifyUser, QString const& source)
+void RavelWebViewItem::setZoomLevelInternal(double zoom, bool notifyUser, QString const& source, QString const& targetUrl)
 {
     bool const prevShell = m_inShellZoomCall;
     bool const prevSaved = m_applyingSavedZoom;
@@ -4076,7 +4124,9 @@ void RavelWebViewItem::setZoomLevelInternal(double zoom, bool notifyUser, QStrin
             m_pageView->reset_zoom();
         } else {
             m_pageView->set_zoom(rounded);
-            syncEngineHostZoomSetting(rounded);
+            QString const effectiveUrl = !targetUrl.isEmpty() ? targetUrl : m_url;
+            if (notifyUser || isCommittedHostMatching(effectiveUrl))
+                syncEngineHostZoomSetting(rounded);
         }
     }
     double const applied = m_pageView
@@ -4116,9 +4166,9 @@ double RavelWebViewItem::setZoomLevel(double zoom, QString const& source)
     return zoomLevel();
 }
 
-void RavelWebViewItem::applySavedZoomLevel(double zoom)
+void RavelWebViewItem::applySavedZoomLevel(double zoom, QString const& targetUrl)
 {
-    setZoomLevelInternal(zoom, /*notifyUser=*/false, QStringLiteral("saved"));
+    setZoomLevelInternal(zoom, /*notifyUser=*/false, QStringLiteral("saved"), targetUrl);
 }
 
 QPointF RavelWebViewItem::mapDevicePointToLogicalItem(

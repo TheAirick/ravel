@@ -78,6 +78,8 @@ private:
     void handleActiveTabChanged();
     void applyHostZoomToView(int tabId, RavelWebViewItem* view, QString const& url, bool force);
     void propagateZoomToMatchingTabs(QString const& hostKey, bool isPrivate, double zoom, RavelWebViewItem* sourceView);
+    void syncUnloadedTabZoom(int tabId);
+    void syncAllUnloadedTabZooms();
     void handlePrivateSessionReset();
     void applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, QString const& url);
     void pollYouTubeTab(int tabId);
