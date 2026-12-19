@@ -92,7 +92,6 @@ public:
     QString activeLauncherName() const;
 
     Q_INVOKABLE void refreshLaunchers();
-    Q_INVOKABLE QString commandSnippetForProvider(QString const& providerId) const;
     Q_INVOKABLE QString displayNameForProvider(QString const& providerId) const;
 
     // Fast in-memory fuzzy search across open tabs, Spaces, archived tabs, and allow-listed actions.

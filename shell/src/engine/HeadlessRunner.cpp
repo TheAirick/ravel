@@ -124,6 +124,8 @@ AK::StringView network_error_code(Requests::NetworkError error)
     case NetworkError::IncompleteContent:
     case NetworkError::InvalidContentEncoding:
         return "bad_response"sv;
+    case NetworkError::CanceledByEmbedder:
+        return "canceled"sv;
     case NetworkError::RequestServerDied:
     case NetworkError::CacheReadFailed:
     case NetworkError::Unknown:

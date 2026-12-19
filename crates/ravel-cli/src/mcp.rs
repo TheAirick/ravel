@@ -65,11 +65,6 @@ fn read_bounded_raw_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
     }
 }
 
-/// Runs the opt-in stdio JSON-RPC 2.0 MCP server on stdin/stdout.
-pub fn run_mcp_stdio(config_path: &Path, socket_override: Option<&Path>) -> Result<(), CliError> {
-    run_mcp_stdio_with_warned(config_path, socket_override, Vec::new())
-}
-
 pub(crate) fn run_mcp_stdio_with_warned(
     config_path: &Path,
     socket_override: Option<&Path>,

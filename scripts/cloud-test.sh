@@ -7,6 +7,8 @@
 #   - the packaged --smoke-test and every offscreen `ravel-shell --verify-*` gate listed in
 #     AGENTS.md section 4 (read from the commit under test);
 #   - --verify-resume, which needs the tests-on shell;
+#   - --render-check=<local page> with --verify-frosted-peek;
+#   - --verify-media-mpris on a throwaway private D-Bus (never the host session bus);
 #   - cargo test --workspace inside `nix develop`.
 # It prints one results table and exits non-zero if anything failed.
 #
@@ -250,6 +252,23 @@ else
   record "gates listed in AGENTS.md section 4" FAIL 0 "none found"
 fi
 GATE_RETRY_TIMING=1 run_shell_gates "$RAVEL" "$TESTS" "$LOGS/agents-section-4.md" "$LOGS"
+
+RENDER_PAGE='data:text/html;charset=utf-8,%3Ctitle%3ERavel%20render%20check%3C/title%3E%3Cbody%20style%3D%22background%3A%231d4ed8%3Bcolor%3A%23fff%3Bfont%3A32px%20sans-serif%22%3E%3Ch1%3ERavel%20render%20check%3C/h1%3E%3C/body%3E'
+EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=300 \
+  step "--verify-frosted-peek (render)" "$LOGS/verify-frosted-peek.log" \
+  sandbox_run "$LOGS/verify-frosted-peek.log" "$RAVEL/bin/ravel-shell" "--render-check=$RENDER_PAGE" --verify-frosted-peek
+
+# --verify-media-mpris registers org.mpris.MediaPlayer2.ravel on the session bus, so it runs
+# only on a throwaway private D-Bus (and without RAVEL_DISABLE_MPRIS=1).
+DBUS_RUN_SESSION=$(command -v dbus-run-session 2>/dev/null \
+  || nix shell --inputs-from . nixpkgs#dbus -c sh -c 'command -v dbus-run-session' 2>/dev/null || true)
+if [ -n "$DBUS_RUN_SESSION" ]; then
+  EXTRA_ENV="RAVEL_DISABLE_HYPRLAND_PIP_IPC=1" STEP_TIMEOUT=600 \
+    step "--verify-media-mpris (private bus)" "$LOGS/verify-media-mpris.log" \
+    sandbox_run_private_dbus "$LOGS/verify-media-mpris.log" "$RAVEL/bin/ravel-shell" --verify-media-mpris
+else
+  record "--verify-media-mpris (private bus)" FAIL 0 "dbus-run-session not found (neither on PATH nor in nixpkgs#dbus)"
+fi
 
 # Section 4's Python checks (`nix develop --command python3 scripts/<name>.py [--flag ...]`, e.g. the
 # release-notes check), run in the commit's dev shell, also picked up without editing this script.

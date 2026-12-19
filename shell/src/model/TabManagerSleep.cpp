@@ -124,12 +124,6 @@ QString TabManager::groupSleepLevel(QString const& groupId) const
     return grp ? grp->sleepLevel : QString();
 }
 
-QString TabManager::groupSleepUnloadAfter(QString const& groupId) const
-{
-    auto const* grp = groupById(groupId);
-    return grp ? grp->sleepUnloadAfter : QString();
-}
-
 SleepFacts TabManager::sleepFactsForTab(int tabId) const
 {
     SleepFacts facts;

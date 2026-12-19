@@ -1931,12 +1931,6 @@ fn matches_normalized(rule: &Rule, nurl: &str, host: &str, target: &Target) -> b
     true
 }
 
-/// Whether every match key of `rule` matches `target`.
-pub fn rule_matches(rule: &Rule, target: &Target) -> bool {
-    let (nurl, host) = normalize_url(&target.url);
-    matches_normalized(rule, &nurl, &host, target)
-}
-
 fn decide(r: &Rule, index: usize, key: &str, event: &str) -> Decision {
     let mut d = Decision {
         key: key.to_owned(),

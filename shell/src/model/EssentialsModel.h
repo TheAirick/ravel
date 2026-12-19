@@ -87,9 +87,6 @@ public:
     TabManager* tabManager() const { return m_tabManager.data(); }
     void setTabManager(TabManager* manager);
 
-    Q_INVOKABLE int slotIndexForTab(int tabId) const;
-    Q_INVOKABLE int slotIndexForStack(QString const& stackId) const;
-
     EssentialSlotRow const* slotAt(int index) const;
 
 signals:

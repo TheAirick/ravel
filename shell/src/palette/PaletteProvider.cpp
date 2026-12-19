@@ -251,13 +251,6 @@ void PaletteProvider::refreshLaunchers()
     emit stateChanged();
 }
 
-QString PaletteProvider::commandSnippetForProvider(QString const& providerId) const
-{
-    if (providerId == QStringLiteral("auto"))
-        return LauncherDiscovery::commandSnippetForId(topDetectedLauncherId());
-    return LauncherDiscovery::commandSnippetForId(providerId);
-}
-
 QString PaletteProvider::displayNameForProvider(QString const& providerId) const
 {
     return LauncherDiscovery::displayNameForId(providerId);

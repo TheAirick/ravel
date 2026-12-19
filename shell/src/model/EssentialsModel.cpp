@@ -139,34 +139,6 @@ void EssentialsModel::setTabManager(TabManager* manager)
     rebuildSlots();
 }
 
-int EssentialsModel::slotIndexForTab(int tabId) const
-{
-    if (tabId < 0)
-        return -1;
-    for (int i = 0; i < m_slots.size(); ++i) {
-        if (m_slots.at(i).tabId == tabId)
-            return i;
-        if (m_slots.at(i).isStack && m_tabManager) {
-            if (auto const* st = m_tabManager->stackById(m_slots.at(i).stackId)) {
-                if (st->memberTabIds.contains(tabId))
-                    return i;
-            }
-        }
-    }
-    return -1;
-}
-
-int EssentialsModel::slotIndexForStack(QString const& stackId) const
-{
-    if (stackId.isEmpty())
-        return -1;
-    for (int i = 0; i < m_slots.size(); ++i) {
-        if (m_slots.at(i).isStack && m_slots.at(i).stackId == stackId)
-            return i;
-    }
-    return -1;
-}
-
 EssentialSlotRow const* EssentialsModel::slotAt(int index) const
 {
     if (index < 0 || index >= m_slots.size())

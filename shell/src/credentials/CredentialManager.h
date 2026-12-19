@@ -94,7 +94,6 @@ public:
 
     Q_INVOKABLE bool isTabEligibleForAutofill(int tabId, QString const& url) const;
     Q_INVOKABLE static bool isOriginEligible(QString const& url);
-    Q_INVOKABLE static QString eligibleOriginForUrl(QString const& url);
     Q_INVOKABLE static QString displayHostForUrl(QString const& url);
     Q_INVOKABLE static QString displayNameForProvider(QString const& providerId);
 
