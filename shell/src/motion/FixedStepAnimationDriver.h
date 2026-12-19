@@ -7,9 +7,9 @@ namespace Ravel {
 
 // RAV-53 §5.2: an animation clock the motion harness moves by hand.
 //
-// Fixed mode (--record-motion, curve checks): every step() moves the clock exactly `stepMs`
-// (1000 / 120 ms by default), so every run produces identical frames.
-// Real mode (--verify-motion budget): every step() moves the clock to the real elapsed time.
+// Fixed mode (--record-motion, curve checks, --verify-motion budgets): every step() moves the
+// clock exactly `stepMs` (1000 / 120 ms by default), so every run produces identical frames.
+// Real mode (optional): every step() moves the clock to the real elapsed time.
 //
 // Either way animations only advance when the harness calls step(); install() it after the
 // window exists and uninstall() it when done.

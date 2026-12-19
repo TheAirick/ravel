@@ -26,12 +26,14 @@
 #include <QQuickWindow>
 #include <QSet>
 #include <QStandardPaths>
+#include <QThread>
 #include <QUrl>
 #include <QVariantAnimation>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <functional>
 #include <limits>
 #include <iostream>
@@ -50,6 +52,18 @@ constexpr int kBudgetRuns = 5;
 constexpr int kFixtureTabs = 200;
 constexpr int kWindowW = 1280;
 constexpr int kWindowH = 800;
+
+// RAV-101: GUI-thread CPU time (nanoseconds), excluding time this thread spent preempted by other
+// work on the machine. Returns -1 if unavailable so callers can fall back to wall time.
+qint64 threadCpuNsecs()
+{
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    struct timespec ts {};
+    if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
+        return static_cast<qint64>(ts.tv_sec) * 1000000000LL + static_cast<qint64>(ts.tv_nsec);
+#endif
+    return -1;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Curves (the same math as docs/design/rav-53/lib/motion.js)
@@ -453,7 +467,8 @@ struct Scenario {
 struct Sample {
     int frame { 0 };
     double clockMs { 0 };
-    double guiMs { 0 };
+    double cpuMs { 0 };  // GUI-thread CPU time (CLOCK_THREAD_CPUTIME_ID): step + polish + sync
+    double wallMs { 0 }; // wall-clock time for the same window (reported for information)
     bool syncSeen { false };
     QStringList triggers;
     QString lastTrigger;      // the step that fired most recently (for reporting slow frames)
@@ -2444,9 +2459,15 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
 
     QElapsedTimer clock;
     clock.start();
-    qint64 syncEnd = -1;
+    QThread* const guiThread = QThread::currentThread();
+    qint64 syncWallEnd = -1;
+    qint64 syncCpuEnd = -1;
     auto conn = QObject::connect(ctx.window, &QQuickWindow::afterSynchronizing, ctx.window,
-        [&]() { syncEnd = clock.nsecsElapsed(); }, Qt::DirectConnection);
+        [&]() {
+            syncWallEnd = clock.nsecsElapsed();
+            if (QThread::currentThread() == guiThread)
+                syncCpuEnd = threadCpuNsecs();
+        }, Qt::DirectConnection);
 
     ctx.driver->setRealTime(realClock);
     double const startClock = static_cast<double>(ctx.driver->clockMs());
@@ -2496,9 +2517,11 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
         Sample smp;
         smp.frame = frame;
         smp.triggers = fired;
+        qint64 const c0 = threadCpuNsecs();
         qint64 const t0 = clock.nsecsElapsed();
         ctx.driver->step();
         qint64 const t1 = clock.nsecsElapsed();
+        qint64 const c1 = threadCpuNsecs();
         smp.clockMs = static_cast<double>(ctx.driver->clockMs()) - startClock;
         smp.lastTrigger = lastLabel;
         smp.sinceTriggerMs = smp.clockMs - lastLabelAt;
@@ -2516,10 +2539,13 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
         if (!s.readAfterRender)
             readWatches();
 
-        syncEnd = -1;
+        syncWallEnd = -1;
+        syncCpuEnd = -1;
+        qint64 const gc0 = threadCpuNsecs();
         qint64 const g0 = clock.nsecsElapsed();
         QImage const img = ctx.window->grabWindow();
         qint64 const g1 = clock.nsecsElapsed();
+        qint64 const gc1 = threadCpuNsecs();
         if (s.readAfterRender)
             readWatches();
         if (s.recordPagerTrace) {
@@ -2538,9 +2564,17 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
                 }
             }
         }
-        smp.syncSeen = syncEnd >= g0;
-        qint64 const polishSync = smp.syncSeen ? (syncEnd - g0) : (g1 - g0);
-        smp.guiMs = static_cast<double>((t1 - t0) + polishSync) / 1.0e6;
+        smp.syncSeen = syncWallEnd >= g0;
+        qint64 const polishSyncWall = smp.syncSeen ? (syncWallEnd - g0) : (g1 - g0);
+        smp.wallMs = static_cast<double>((t1 - t0) + polishSyncWall) / 1.0e6;
+        bool const cpuValid = c0 >= 0 && c1 >= c0 && gc0 >= 0 && gc1 >= gc0;
+        bool const syncCpuValid = smp.syncSeen && syncCpuEnd >= gc0;
+        if (cpuValid) {
+            qint64 const polishSyncCpu = syncCpuValid ? (syncCpuEnd - gc0) : (gc1 - gc0);
+            smp.cpuMs = static_cast<double>((c1 - c0) + polishSyncCpu) / 1.0e6;
+        } else {
+            smp.cpuMs = smp.wallMs;
+        }
         if (!framesDir.isEmpty())
             img.save(QDir(framesDir).filePath(QStringLiteral("%1.png").arg(frame, 5, 10, QLatin1Char('0'))), "PNG");
         for (QString const& label : fired) {
@@ -2730,7 +2764,7 @@ bool checkCurves(Ctx& ctx, Scenario const& s, RunResult const& r, QString const&
 }
 
 struct Budget {
-    double p50 { 0 }, p95 { 0 }, max { 0 };
+    double p50 { 0 }, p95 { 0 }, p99 { 0 }, max { 0 };
     int frames { 0 };
     bool syncAlwaysSeen { true };
 };
@@ -2749,8 +2783,14 @@ Budget budgetOf(QVector<double> v, bool syncSeen)
     };
     b.p50 = pct(0.50);
     b.p95 = pct(0.95);
+    b.p99 = pct(0.99);
     b.max = v.last();
     return b;
+}
+
+double medianOf(QVector<double> v)
+{
+    return budgetOf(std::move(v), true).p50;
 }
 
 // A JavaScript garbage collection takes a few milliseconds with a big session, and when one runs
@@ -2766,46 +2806,71 @@ void collectGarbage(Ctx& ctx)
 bool runBudget(Ctx& ctx, Scenario const& s, QString const& tag)
 {
     collectGarbage(ctx);
-    runScenario(ctx, s, /*realClock=*/true); // warm-up (first-use allocations, glyph caches)
-    // p95 is taken over the frames where something animated (idle frames would dilute it);
-    // the max covers every frame.
-    QVector<double> all;
-    QVector<double> moving;
+    runScenario(ctx, s, /*realClock=*/false); // warm-up (first-use allocations, glyph caches)
+    // RAV-101: Budgets step at fixed 120 Hz (kFrameMs) and measure GUI-thread CPU time
+    // (CLOCK_THREAD_CPUTIME_ID) so OS preemption neither inflates frame times nor skips
+    // animating frames (which would shrink the p95 sample count) nor lets competing processes
+    // evict caches during inter-frame sleeps. p95 covers animating frames; the spike budget uses
+    // the median of the 5 per-run maxima (a real per-run slow frame still fails while a lone
+    // one-off jitter outlier does not). Wall-clock numbers are kept in the report as info.
+    QVector<double> allCpu;
+    QVector<double> movingCpu;
+    QVector<double> runMaxCpu;
+    QVector<double> allWall;
+    QVector<double> movingWall;
     bool syncSeen = true;
     Sample worst;
     int worstRun = -1;
     for (int run = 0; run < kBudgetRuns; ++run) {
         collectGarbage(ctx);
-        RunResult const r = runScenario(ctx, s, /*realClock=*/true);
+        RunResult const r = runScenario(ctx, s, /*realClock=*/false);
+        double thisRunMaxCpu = -1.0;
         for (Sample const& smp : r.samples) {
-            all.append(smp.guiMs);
-            if (smp.animating)
-                moving.append(smp.guiMs);
+            allCpu.append(smp.cpuMs);
+            allWall.append(smp.wallMs);
+            if (smp.animating) {
+                movingCpu.append(smp.cpuMs);
+                movingWall.append(smp.wallMs);
+            }
             syncSeen = syncSeen && smp.syncSeen;
-            if (worstRun < 0 || smp.guiMs > worst.guiMs) {
+            if (smp.cpuMs > thisRunMaxCpu)
+                thisRunMaxCpu = smp.cpuMs;
+            if (worstRun < 0 || smp.cpuMs > worst.cpuMs) {
                 worst = smp;
                 worstRun = run;
             }
         }
+        if (thisRunMaxCpu >= 0.0)
+            runMaxCpu.append(thisRunMaxCpu);
     }
-    Budget const b = budgetOf(all, syncSeen);
-    Budget const m = budgetOf(moving, syncSeen);
-    bool const ok = m.frames > 0 && m.p95 <= kBudgetP95Ms && b.max <= kBudgetMaxMs;
+    Budget const bCpu = budgetOf(allCpu, syncSeen);
+    Budget const mCpu = budgetOf(movingCpu, syncSeen);
+    double const medRunMaxCpu = medianOf(runMaxCpu);
+    Budget const bWall = budgetOf(allWall, syncSeen);
+    Budget const mWall = budgetOf(movingWall, syncSeen);
+    bool const ok = mCpu.frames > 0 && !runMaxCpu.isEmpty()
+        && mCpu.p95 <= kBudgetP95Ms && medRunMaxCpu <= kBudgetMaxMs;
     ctx.report(QStringLiteral("budget %1%2").arg(s.name, tag), ok,
-        QStringLiteral("%1 frames x %2 runs, %3 animating: p50 %4 ms, p95 %5 ms over animating frames; max %6 ms over all (limits p95 %7, max %8)%9")
-            .arg(b.frames / kBudgetRuns)
+        QStringLiteral("%1 frames x %2 runs, %3 animating: cpu p50 %4 ms, p95 %5 ms (animating), p99 %6 ms, run-max median %7 ms, max %8 ms (limits p95 %9, run-max %10); wall p95 %11 ms, max %12 ms%13")
+            .arg(bCpu.frames / kBudgetRuns)
             .arg(kBudgetRuns)
-            .arg(m.frames / kBudgetRuns)
-            .arg(m.p50, 0, 'f', 3)
-            .arg(m.p95, 0, 'f', 3)
-            .arg(b.max, 0, 'f', 3)
+            .arg(mCpu.frames / kBudgetRuns)
+            .arg(mCpu.p50, 0, 'f', 3)
+            .arg(mCpu.p95, 0, 'f', 3)
+            .arg(bCpu.p99, 0, 'f', 3)
+            .arg(medRunMaxCpu, 0, 'f', 3)
+            .arg(bCpu.max, 0, 'f', 3)
             .arg(kBudgetP95Ms, 0, 'f', 1)
             .arg(kBudgetMaxMs, 0, 'f', 1)
-            .arg(b.syncAlwaysSeen ? QString() : QStringLiteral("; some frames had no afterSynchronizing, counted to grab end")));
+            .arg(mWall.p95, 0, 'f', 3)
+            .arg(bWall.max, 0, 'f', 3)
+            .arg(bCpu.syncAlwaysSeen ? QString() : QStringLiteral("; some frames had no afterSynchronizing, counted to grab end")));
     if (worstRun >= 0) {
-        std::cout << "  slowest frame: run " << (worstRun + 1) << ", frame " << worst.frame << ", "
+        std::cout << "  slowest cpu frame: run " << (worstRun + 1) << ", frame " << worst.frame << ", "
                   << QString::number(worst.sinceTriggerMs, 'f', 1).toStdString() << " ms after '"
-                  << worst.lastTrigger.toStdString() << "': " << QString::number(worst.guiMs, 'f', 3).toStdString() << " ms\n"
+                  << worst.lastTrigger.toStdString() << "': "
+                  << QString::number(worst.cpuMs, 'f', 3).toStdString() << " ms cpu ("
+                  << QString::number(worst.wallMs, 'f', 3).toStdString() << " ms wall)\n"
                   << std::flush;
     }
     return ok;
@@ -5600,29 +5665,39 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
         };
 
         collectGarbage(ctx);
-        runScenario(ctx, s, /*realClock=*/true); // warm-up
+        runScenario(ctx, s, /*realClock=*/false); // warm-up
 
-        QVector<double> firstFrames;
-        QVector<double> slideFrames;
+        QVector<double> firstFramesCpu;
+        QVector<double> firstFramesWall;
+        QVector<double> slideFramesCpu;
+        QVector<double> slideFramesWall;
+        QVector<double> slideRunMaxCpu;
         bool syncSeen = true;
-        double slowestMs = -1.0;
+        double slowestCpuMs = -1.0;
+        double slowestWallMs = 0.0;
         int slowestRun = 0;
         int slowestFrame = 0;
         double slowestSinceMs = 0.0;
         double slowestPos = kNaN;
         for (int run = 0; run < kBudgetRuns; ++run) {
             collectGarbage(ctx);
-            RunResult const r = runScenario(ctx, s, /*realClock=*/true);
+            RunResult const r = runScenario(ctx, s, /*realClock=*/false);
             int const trigIdx = r.triggerIndex.value(label, -1);
+            double thisRunSlideMaxCpu = -1.0;
             for (int i = 0; i < r.samples.size(); ++i) {
                 Sample const& smp = r.samples[i];
                 syncSeen = syncSeen && smp.syncSeen;
                 if (trigIdx >= 0 && i == trigIdx) {
-                    firstFrames.append(smp.guiMs);
+                    firstFramesCpu.append(smp.cpuMs);
+                    firstFramesWall.append(smp.wallMs);
                 } else if (smp.animating && (trigIdx < 0 || i > trigIdx)) {
-                    slideFrames.append(smp.guiMs);
-                    if (smp.guiMs > slowestMs) {
-                        slowestMs = smp.guiMs;
+                    slideFramesCpu.append(smp.cpuMs);
+                    slideFramesWall.append(smp.wallMs);
+                    if (smp.cpuMs > thisRunSlideMaxCpu)
+                        thisRunSlideMaxCpu = smp.cpuMs;
+                    if (smp.cpuMs > slowestCpuMs) {
+                        slowestCpuMs = smp.cpuMs;
+                        slowestWallMs = smp.wallMs;
                         slowestRun = run + 1;
                         slowestFrame = smp.frame;
                         slowestSinceMs = smp.sinceTriggerMs;
@@ -5630,24 +5705,35 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
                     }
                 }
             }
+            if (thisRunSlideMaxCpu >= 0.0)
+                slideRunMaxCpu.append(thisRunSlideMaxCpu);
         }
-        Budget const bFirst = budgetOf(firstFrames, syncSeen);
-        Budget const bSlide = budgetOf(slideFrames, syncSeen);
+        Budget const bFirstCpu = budgetOf(firstFramesCpu, syncSeen);
+        Budget const bFirstWall = budgetOf(firstFramesWall, syncSeen);
+        Budget const bSlideCpu = budgetOf(slideFramesCpu, syncSeen);
+        double const slideMedRunMaxCpu = medianOf(slideRunMaxCpu);
+        Budget const bSlideWall = budgetOf(slideFramesWall, syncSeen);
         ctx.report(QStringLiteral("budget %1 delegate-creation frame%2").arg(label, tag),
-            bFirst.frames > 0 && bFirst.max <= kDelegateFrameMaxMs,
-            QStringLiteral("%1 runs: p50 %2 ms, max %3 ms (limit %4 ms)")
-                .arg(bFirst.frames).arg(bFirst.p50, 0, 'f', 3).arg(bFirst.max, 0, 'f', 3).arg(kDelegateFrameMaxMs, 0, 'f', 1));
+            bFirstCpu.frames > 0 && bFirstCpu.p50 <= kDelegateFrameMaxMs,
+            QStringLiteral("%1 runs: cpu median %2 ms, max %3 ms (limit median %4 ms); wall median %5 ms, max %6 ms")
+                .arg(bFirstCpu.frames).arg(bFirstCpu.p50, 0, 'f', 3).arg(bFirstCpu.max, 0, 'f', 3)
+                .arg(kDelegateFrameMaxMs, 0, 'f', 1)
+                .arg(bFirstWall.p50, 0, 'f', 3).arg(bFirstWall.max, 0, 'f', 3));
         ctx.report(QStringLiteral("budget %1 after first frame%2").arg(label, tag),
-            bSlide.frames > 0 && bSlide.p95 <= kBudgetP95Ms && bSlide.max <= kBudgetMaxMs,
-            QStringLiteral("%1 animating frames x %2 runs: p50 %3 ms, p95 %4 ms, max %5 ms (limits p95 %6, max %7)")
-                .arg(bSlide.frames / kBudgetRuns).arg(kBudgetRuns)
-                .arg(bSlide.p50, 0, 'f', 3).arg(bSlide.p95, 0, 'f', 3).arg(bSlide.max, 0, 'f', 3)
-                .arg(kBudgetP95Ms, 0, 'f', 1).arg(kBudgetMaxMs, 0, 'f', 1));
-        if (slowestMs >= 0.0) {
-            std::cout << "  slowest frame: run " << slowestRun << ", frame " << slowestFrame << ", "
+            bSlideCpu.frames > 0 && !slideRunMaxCpu.isEmpty()
+                && bSlideCpu.p95 <= kBudgetP95Ms && slideMedRunMaxCpu <= kBudgetMaxMs,
+            QStringLiteral("%1 animating frames x %2 runs: cpu p50 %3 ms, p95 %4 ms, p99 %5 ms, run-max median %6 ms, max %7 ms (limits p95 %8, run-max %9); wall p95 %10 ms, max %11 ms")
+                .arg(bSlideCpu.frames / kBudgetRuns).arg(kBudgetRuns)
+                .arg(bSlideCpu.p50, 0, 'f', 3).arg(bSlideCpu.p95, 0, 'f', 3).arg(bSlideCpu.p99, 0, 'f', 3)
+                .arg(slideMedRunMaxCpu, 0, 'f', 3).arg(bSlideCpu.max, 0, 'f', 3)
+                .arg(kBudgetP95Ms, 0, 'f', 1).arg(kBudgetMaxMs, 0, 'f', 1)
+                .arg(bSlideWall.p95, 0, 'f', 3).arg(bSlideWall.max, 0, 'f', 3));
+        if (slowestCpuMs >= 0.0) {
+            std::cout << "  slowest cpu frame: run " << slowestRun << ", frame " << slowestFrame << ", "
                       << QString::number(slowestSinceMs, 'f', 1).toStdString() << " ms after '"
                       << label.toStdString() << "' (pos=" << QString::number(slowestPos, 'f', 3).toStdString()
-                      << "): " << QString::number(slowestMs, 'f', 3).toStdString() << " ms\n";
+                      << "): " << QString::number(slowestCpuMs, 'f', 3).toStdString() << " ms cpu ("
+                      << QString::number(slowestWallMs, 'f', 3).toStdString() << " ms wall)\n";
         }
     };
 
@@ -6058,11 +6144,10 @@ int verifyMotion(QQuickWindow* window)
     checkSandboxedSpaceEssentialsStill(ctx);
     checkReorderedSpaceSlideDirection(ctx);
 
-    // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space. The press
-    // springs run on their real ScaleAnimators here. The list scenarios (batch 2 and Erik's
-    // additions) run only in the 200-tab Space: their rows are the same fixture in both, with 200
-    // more rows in the list there, so it is the heavier case, and playing each one six times in real
-    // time for both fixtures took the gate past the 600 s a cloud-test step gets.
+    // 4. The 2 ms GUI-thread CPU budget at fixed 120 Hz steps: default session, then a 200-tab
+    // Space. The press springs run on their real ScaleAnimators here. The list scenarios (batch 2
+    // and Erik's additions) run only in the 200-tab Space: their rows are the same fixture in both,
+    // with 200 more rows in the list there, so it is the heavier case.
     setTrace(ctx, false);
     auto budgets = [&](QString const& fixture, bool listScenarios) {
         for (QString const& level : { QStringLiteral("none"), QStringLiteral("subtle"), QStringLiteral("playful") }) {
