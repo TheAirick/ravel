@@ -13,6 +13,7 @@ Item {
 
     Shortcut {
         sequences: ["Ctrl+L", "Alt+D"]
+        enabled: !shortcutsRoot.targetRoot.peekWindowActive
         onActivated: shortcutsRoot.targetRoot.focusUrlBarAndReveal()
     }
 
@@ -23,6 +24,7 @@ Item {
 
     Shortcut {
         sequence: "Ctrl+W"
+        enabled: !shortcutsRoot.targetRoot.peekWindowActive
         onActivated: {
             if (shortcutsRoot.tabManager.startPageState === "draft")
                 shortcutsRoot.tabManager.cancelDraft()
@@ -39,6 +41,7 @@ Item {
 
     Shortcut {
         sequence: "Alt+Left"
+        enabled: !shortcutsRoot.targetRoot.peekWindowActive
         onActivated: {
             if (shortcutsRoot.tabManager.activeTabId >= 0)
                 shortcutsRoot.tabManager.goBack()
@@ -47,6 +50,7 @@ Item {
 
     Shortcut {
         sequence: "Alt+Right"
+        enabled: !shortcutsRoot.targetRoot.peekWindowActive
         onActivated: {
             if (shortcutsRoot.tabManager.activeTabId >= 0)
                 shortcutsRoot.tabManager.goForward()
@@ -55,6 +59,7 @@ Item {
 
     Shortcut {
         sequences: ["Ctrl+R", StandardKey.Refresh, "F5"]
+        enabled: !shortcutsRoot.targetRoot.peekWindowActive
         onActivated: {
             if (shortcutsRoot.tabManager.activeTabId >= 0)
                 shortcutsRoot.tabManager.reload()
@@ -130,7 +135,7 @@ Item {
     Shortcut {
         sequence: "Ctrl+,"
         context: Qt.WindowShortcut
-        enabled: !shortcutsRoot.targetRoot.mainWindowClosing
+        enabled: !shortcutsRoot.targetRoot.mainWindowClosing && !shortcutsRoot.targetRoot.peekWindowActive
         onActivated: shortcutsRoot.targetRoot.toggleSettings("")
     }
 
@@ -251,7 +256,7 @@ Item {
     // Escape: cancel active drag, dismiss zero-chrome command bar, or dismiss floating peek
     Shortcut {
         sequence: "Escape"
-        enabled: shortcutsRoot.targetRoot.hasEscapeAction()
+        enabled: !shortcutsRoot.targetRoot.peekWindowActive && shortcutsRoot.targetRoot.hasEscapeAction()
         onActivated: shortcutsRoot.targetRoot.handleEscapeAction()
     }
 }
