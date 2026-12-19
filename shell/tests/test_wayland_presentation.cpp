@@ -1139,6 +1139,7 @@ void test_hover_overlay_and_qml_policy()
                  "WindowControls",
                  "WonderIcon",
                  "ZeroChromeCommandBar",
+                 "ZoomIndicator",
              }) {
             qmlRegisterType(
                 QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/") + QString::fromLatin1(comp) + QStringLiteral(".qml")),
@@ -9861,6 +9862,9 @@ void test_hover_overlay_and_qml_policy()
                         "    function testHover(cx, cy, cw, ch, sx, side, w, h, g, rcy, off) {\n"
                         "        return PopoutGeometry.tabHoverRect({ x: cx, y: cy, width: cw, height: ch }, sx, side, w, h, g, rcy, off)\n"
                         "    }\n"
+                        "    function testZoom(cx, cy, cw, ch, sx, side, sbVis, w, h, g) {\n"
+                        "        return PopoutGeometry.zoomIndicatorRect({ x: cx, y: cy, width: cw, height: ch }, sx, side, sbVis, w, h, g)\n"
+                        "    }\n"
                         "}\n").arg(geoJsUrl);
                     geoComp.setData(geoQml.toUtf8(), QUrl(QStringLiteral("qrc:/test_rav40_geometry.qml")));
                     QScopedPointer<QObject> geoObj(geoComp.create());
@@ -9922,6 +9926,33 @@ void test_hover_overlay_and_qml_policy()
                                 && ct.value(QStringLiteral("y")).toInt() == 14
                                 && cb.value(QStringLiteral("y")).toInt() == (6 + 788 - 8 - 103),
                             "RAV-40: PopoutGeometry left/right mirroring and top/bottom clamping exact");
+
+                        // RAV-116: ZoomIndicator geometry (left sidebar, right sidebar, hidden / Zero-Chrome top-left)
+                        QVariant zLeftV, zRightV, zHiddenV;
+                        QMetaObject::invokeMethod(geoObj.data(), "testZoom", Q_RETURN_ARG(QVariant, zLeftV),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, 6), Q_ARG(QVariant, 966), Q_ARG(QVariant, 788),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, QStringLiteral("left")), Q_ARG(QVariant, true),
+                            Q_ARG(QVariant, 180), Q_ARG(QVariant, 36), Q_ARG(QVariant, 8));
+                        QMetaObject::invokeMethod(geoObj.data(), "testZoom", Q_RETURN_ARG(QVariant, zRightV),
+                            Q_ARG(QVariant, 6), Q_ARG(QVariant, 6), Q_ARG(QVariant, 966), Q_ARG(QVariant, 788),
+                            Q_ARG(QVariant, 972), Q_ARG(QVariant, QStringLiteral("right")), Q_ARG(QVariant, true),
+                            Q_ARG(QVariant, 180), Q_ARG(QVariant, 36), Q_ARG(QVariant, 8));
+                        QMetaObject::invokeMethod(geoObj.data(), "testZoom", Q_RETURN_ARG(QVariant, zHiddenV),
+                            Q_ARG(QVariant, 0), Q_ARG(QVariant, 0), Q_ARG(QVariant, 1280), Q_ARG(QVariant, 800),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, QStringLiteral("right")), Q_ARG(QVariant, false),
+                            Q_ARG(QVariant, 180), Q_ARG(QVariant, 36), Q_ARG(QVariant, 8));
+                        QVariantMap const zl = zLeftV.toMap();
+                        QVariantMap const zr = zRightV.toMap();
+                        QVariantMap const zh = zHiddenV.toMap();
+                        check(zl.value(QStringLiteral("x")).toInt() == 316
+                                && zl.value(QStringLiteral("y")).toInt() == 14
+                                && zl.value(QStringLiteral("origin")).toString() == QStringLiteral("topLeft")
+                                && zr.value(QStringLiteral("x")).toInt() == 784
+                                && zr.value(QStringLiteral("origin")).toString() == QStringLiteral("topRight")
+                                && zh.value(QStringLiteral("x")).toInt() == 8
+                                && zh.value(QStringLiteral("y")).toInt() == 8
+                                && zh.value(QStringLiteral("origin")).toString() == QStringLiteral("topLeft"),
+                            "RAV-116: PopoutGeometry.zoomIndicatorRect places pill beside sidebar or top-left when hidden");
                     }
                 }
 

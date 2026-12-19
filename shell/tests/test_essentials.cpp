@@ -814,6 +814,64 @@ void test_site_prefs_zoom()
             "SitePrefsStore zoom: resets zoom to 1.0 when navigating from zoomed host to hostless file:// URL");
         tm.detachWebView(tid, &view);
     }
+
+    // RAV-116: Private zoom stays in memory (never written to site-prefs.json) and resets on privateSessionReset.
+    {
+        QTemporaryDir privDir;
+        QString const privPath = privDir.filePath(QStringLiteral("ravel/site-prefs.json"));
+        Ravel::TabManager tm;
+        Ravel::SitePrefsStore zoomPrefs;
+        zoomPrefs.setPrefsPathForTesting(privPath);
+        zoomPrefs.setPersistenceEnabled(true);
+        zoomPrefs.setTabManager(&tm);
+
+        zoomPrefs.setZoomForUrlInSession(QStringLiteral("https://priv.example/page"), 1.35, /*isPrivate=*/true);
+        check(std::abs(zoomPrefs.zoomForUrl(QStringLiteral("https://priv.example/page")) - 1.0) < 0.001
+                && std::abs(zoomPrefs.zoomForUrlInSession(QStringLiteral("https://priv.example/page"), true) - 1.35) < 0.001,
+            "RAV-116: private zoom stays isolated from normal site prefs");
+        check(zoomPrefs.saveNow(), "RAV-116: saveNow writes normal site prefs");
+        Ravel::SitePrefsStore reloader;
+        reloader.setPrefsPathForTesting(privPath);
+        reloader.setPersistenceEnabled(true);
+        reloader.load();
+        check(std::abs(reloader.zoomForUrl(QStringLiteral("https://priv.example/page")) - 1.0) < 0.001,
+            "RAV-116: private zoom is never written to site-prefs.json");
+        emit tm.privateSessionReset();
+        check(std::abs(zoomPrefs.zoomForUrlInSession(QStringLiteral("https://priv.example/page"), true) - 1.0) < 0.001,
+            "RAV-116: privateSessionReset clears in-memory private zoom");
+    }
+
+    // RAV-116: Two tabs on the same site (www. + bare host) stay in sync; another site is unaffected.
+    {
+        Ravel::TabManager tm;
+        Ravel::SitePrefsStore zoomPrefs;
+        zoomPrefs.setTabManager(&tm);
+
+        int const t1 = tm.createTab(QStringLiteral("https://www.sync.example/a"), true);
+        int const t2 = tm.createTab(QStringLiteral("https://sync.example/b"), false);
+        int const t3 = tm.createTab(QStringLiteral("https://other.example/c"), false);
+        Ravel::RavelWebViewItem v1, v2, v3;
+        tm.attachWebView(t1, &v1);
+        tm.attachWebView(t2, &v2);
+        tm.attachWebView(t3, &v3);
+        tm.setTabUrlForTesting(t1, QStringLiteral("https://www.sync.example/a"));
+        tm.setTabUrlForTesting(t2, QStringLiteral("https://sync.example/b"));
+        tm.setTabUrlForTesting(t3, QStringLiteral("https://other.example/c"));
+        v1.setPendingUrlForNavigationRaceTesting(QStringLiteral("https://www.sync.example/a"));
+        v2.setPendingUrlForNavigationRaceTesting(QStringLiteral("https://sync.example/b"));
+        v3.setPendingUrlForNavigationRaceTesting(QStringLiteral("https://other.example/c"));
+
+        v1.setZoomLevel(1.25, QStringLiteral("shortcut"));
+        check(std::abs(v1.zoomLevel() - 1.25) < 0.01
+                && std::abs(v2.zoomLevel() - 1.25) < 0.01
+                && std::abs(tm.tabZoomLevel(t2) - 1.25) < 0.01
+                && std::abs(v3.zoomLevel() - 1.0) < 0.01,
+            "RAV-116: zooming one tab syncs sibling tabs of the same site and leaves other sites alone");
+
+        tm.detachWebView(t1, &v1);
+        tm.detachWebView(t2, &v2);
+        tm.detachWebView(t3, &v3);
+    }
 }
 
 void test_file_picker_filters()
