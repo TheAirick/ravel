@@ -26,8 +26,9 @@ Item {
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property real availableWidth: Math.max(0, width - animatedRightInset)
+    readonly property bool hasSecondary: secondaryText.length > 0 && !elideLeftPrimary
     readonly property real contentImplicitWidth: label.implicitWidth
-        + (secondaryLabel.visible ? secondaryLabel.implicitWidth : 0)
+        + (hasSecondary && secondaryLoader.item ? secondaryLoader.item.implicitWidth : 0)
     readonly property bool overflowing: width > 1 && contentImplicitWidth > availableWidth + 0.5
     readonly property bool useShaderFade: overflowing && !isSoftwareRenderer && !elideLeftPrimary
 
@@ -42,7 +43,8 @@ Item {
     }
 
     implicitWidth: contentImplicitWidth
-    implicitHeight: Math.max(label.implicitHeight, secondaryLabel.visible ? secondaryLabel.implicitHeight : 0)
+    implicitHeight: Math.max(label.implicitHeight,
+        (hasSecondary && secondaryLoader.item) ? secondaryLoader.item.implicitHeight : 0)
 
     Item {
         id: textLayerHost
@@ -68,31 +70,31 @@ Item {
             }
         }
 
-        Row {
-            id: textRow
+        Text {
+            id: label
+            objectName: fadeRoot.primaryObjectName
             x: 0
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 0
+            width: fadeRoot.elideLeftPrimary ? fadeRoot.availableWidth : implicitWidth
+            text: fadeRoot.text
+            color: fadeRoot.color
+            font.family: Theme.fontFamily
+            font.pixelSize: fadeRoot.fontPixelSize
+            font.weight: fadeRoot.fontWeight
+            font.hintingPreference: Font.PreferNoHinting
+            elide: fadeRoot.elideLeftPrimary ? Text.ElideLeft : Text.ElideNone
+            wrapMode: Text.NoWrap
+            textFormat: Text.PlainText
+        }
 
-            Text {
-                id: label
-                objectName: fadeRoot.primaryObjectName
-                width: fadeRoot.elideLeftPrimary ? fadeRoot.availableWidth : implicitWidth
-                text: fadeRoot.text
-                color: fadeRoot.color
-                font.family: Theme.fontFamily
-                font.pixelSize: fadeRoot.fontPixelSize
-                font.weight: fadeRoot.fontWeight
-                font.hintingPreference: Font.PreferNoHinting
-                elide: fadeRoot.elideLeftPrimary ? Text.ElideLeft : Text.ElideNone
-                wrapMode: Text.NoWrap
-                textFormat: Text.PlainText
-            }
-
-            Text {
-                id: secondaryLabel
+        Loader {
+            id: secondaryLoader
+            active: fadeRoot.secondaryText.length > 0 || fadeRoot.secondaryObjectName.length > 0
+            anchors.left: label.right
+            anchors.verticalCenter: parent.verticalCenter
+            sourceComponent: Text {
                 objectName: fadeRoot.secondaryObjectName
-                visible: fadeRoot.secondaryText.length > 0 && !fadeRoot.elideLeftPrimary
+                visible: fadeRoot.hasSecondary
                 text: fadeRoot.secondaryText
                 color: fadeRoot.secondaryColor
                 font.family: Theme.fontFamily

@@ -104,11 +104,24 @@ Item {
     readonly property real pillOpacity: isDraft ? 0.50 : 1.0
     // RAV-53 item 2: the row is held down (left button, not dragging). Drives the press spring,
     // the pressed fill, and the shared pill's press.
-    readonly property bool pressVisual: rowMouse.pressed && (rowMouse.pressedButtons & Qt.LeftButton) && !rowMouse.dragging
+    property bool _pressCancelled: false
+    readonly property bool pressVisual: !tabRow._pressCancelled && rowMouse.pressed && (rowMouse.pressedButtons & Qt.LeftButton) && !rowMouse.dragging
+
+    function cancelHeldPress() {
+        if (rowMouse.dragging)
+            return
+        tabRow._pressCancelled = true
+        rowMouse.openedOnPress = false
+        rowMouse.focusOnRelease = false
+        if (pressSpringLoader.item)
+            pressSpringLoader.item.rest()
+        else
+            tabRow.scale = 1.0
+    }
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
-    readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || audioMouse.containsMouse
+    readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || (audioBtnLoader.item ? audioBtnLoader.item.audioHovered : false)
     readonly property bool showClose: tabRow.rowHovered || (RavelConfig.showCloseOnActive && tabRow.isActive)
     readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded && tabRow.canUnload
         && RavelConfig.closeButtonBehavior === "unload-then-close"
@@ -170,6 +183,8 @@ Item {
             tabRow.activeRowChanged(isActive, false)
     }
     onPressVisualChanged: {
+        if (pressVisual)
+            _pressSpringActive = true
         if (!tabRow.pooled)
             tabRow.pressHeldChanged(pressVisual)
     }
@@ -220,18 +235,24 @@ Item {
             tabRow.activeRowChanged(true, true)
     }
 
+    property bool _landingGlowActive: false
+    property bool _pressSpringActive: false
+
     function resetTransientState() {
-        rowDropPopAnim.stop()
-        landingGlowAnim.stop()
-        landingGlow.opacity = 0.0
+        tabRow._landingGlowActive = false
+        tabRow._pressSpringActive = false
         hoverWakeOpacityAnim.stop()
         hoverWakePill.opacity = 0.0
-        pressSpring.rest()
+        if (pressSpringLoader.item)
+            pressSpringLoader.item.rest()
+        else
+            tabRow.scale = 1.0
         // A drag under way keeps going: the pooled (or reused) row keeps its mouse grab, and its
         // release ends the drag where the pointer lets go (FolderTile, SplitTabRow and the folder
         // header do the same). Clearing it here dropped the grab with no dragEnded, and the drag
         // hung until Escape (a far auto-scroll, a Space switch or a closed tab mid-drag).
         if (!rowMouse.dragging) {
+            tabRow._pressCancelled = false
             rowMouse.openedOnPress = false
             rowMouse.focusOnRelease = false
         }
@@ -245,29 +266,30 @@ Item {
         tabRow.listShiftY = 0.0
     }
 
-    PressSpring {
-        id: pressSpring
-        target: tabRow
-        pressed: tabRow.pressVisual
-        pressedScale: Motion.pressScaleRow
-    }
-
-    // Archive warning tooltip, made only while it can show: an attached ToolTip on every row was
-    // ~3 % of a sidebar rebuild (RAV-55 finding 3).
+    // Lazy-loaded press spring so unpressed rows pay zero animation allocation on Space switch (RAV-108).
     Loader {
-        anchors.fill: parent
-        active: tabRow.rowHovered && !closeMouse.containsMouse && tabRow.archiveMinutesRemaining > 0
-            && !tabRow.isPinned && !tabRow.isActive && !RavelConfig.tabHoverCards
-        sourceComponent: Item {
-            ToolTip.visible: true
-            ToolTip.delay: 600
-            ToolTip.text: qsTr("Archives in %1 min \u00B7 Pin to keep").arg(tabRow.archiveMinutesRemaining)
+        id: pressSpringLoader
+        active: tabRow._pressSpringActive
+        sourceComponent: PressSpring {
+            target: tabRow
+            pressed: tabRow.pressVisual
+            pressedScale: Motion.pressScaleRow
+            onRunningChanged: {
+                if (!running && !tabRow.pressVisual && Math.abs(tabRow.scale - 1.0) < 0.0005)
+                    Qt.callLater(function() {
+                        if (tabRow && !tabRow.pressVisual && Math.abs(tabRow.scale - 1.0) < 0.0005)
+                            tabRow._pressSpringActive = false
+                    })
+            }
         }
     }
 
     function triggerLandingGlow() {
-        if (Motion.scale > 0.0)
-            landingGlowAnim.restart()
+        if (Motion.scale > 0.0) {
+            tabRow._landingGlowActive = true
+            if (transientFxLoader.item)
+                transientFxLoader.item.restartGlow()
+        }
     }
 
     Component.onCompleted: {
@@ -283,114 +305,159 @@ Item {
     }
 
     onDropTargetActiveChanged: {
-        if (dropTargetActive && Motion.scale > 0.0 && !tabRow.pooled)
-            rowDropPopAnim.restart()
+        if (dropTargetActive && Motion.scale > 0.0 && !tabRow.pooled && transientFxLoader.item)
+            transientFxLoader.item.triggerDropPop()
     }
 
     onSplitDropTargetActiveChanged: {
-        if (splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled)
-            rowDropPopAnim.restart()
+        if (splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled && transientFxLoader.item)
+            transientFxLoader.item.triggerDropPop()
     }
 
-    SequentialAnimation {
-        id: rowDropPopAnim
-        ScaleAnimator {
-            target: tabRow
-            from: 1.0
-            to: 1.03
-            duration: Math.max(1, Math.round(Motion.quick * 0.5))
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.popCurve
-        }
-        ScaleAnimator {
-            target: tabRow
-            from: 1.03
-            to: 1.0
-            duration: Math.max(1, Math.round(Motion.quick * 0.5))
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeOutCurve
-        }
-    }
-
-    Connections {
-        target: tabRow.tabManager
-        function onTabSpawnedInBackground(spawnedId) {
-            if (spawnedId === tabRow.tabId && !tabRow.pooled)
-                tabRow.triggerLandingGlow()
-        }
-    }
-
-    // Outer 2px accent drop ring during 220ms stack dwell (§3.6)
-    Rectangle {
-        visible: tabRow.dropTargetActive && !tabRow.splitDropTargetActive
-        x: tabRow.pillX - 2
-        y: -2
-        width: tabRow.pillWidth + 4
-        height: parent.height + 4
-        radius: Theme.radiusRow + 2
-        color: Theme.withA(Theme.workspaceAccent, 0.14)
-        border.width: 2
-        border.color: Theme.workspaceAccent
-    }
-
-    // Crisp 1.5px rounded outline + sliding left/right split drop slot preview during drag-to-split dwell (RAV-29)
-    Item {
-        objectName: "tabRowSplitDropOutline"
-        visible: tabRow.splitDropTargetActive
-        x: tabRow.pillX
-        y: 0
-        width: tabRow.pillWidth
-        height: parent.height
+    // Single lazy overlay for drag dwell rings, split-drop preview, drop pop, and landing glow
+    // so resting TabRows allocate zero extra Loaders/Components/Shapes/Animations (RAV-108).
+    Loader {
+        id: transientFxLoader
+        active: tabRow.dropTargetActive || tabRow.splitDropTargetActive || tabRow._landingGlowActive
+        anchors.fill: parent
         z: 8
+        sourceComponent: Item {
+            id: fxRoot
 
-        Rectangle {
-            x: -1
-            y: -1
-            width: parent.width + 2
-            height: parent.height + 2
-            radius: Theme.radiusRow + 1
-            color: Theme.withA(Theme.workspaceAccent, 0.10)
-            border.width: 1.5
-            border.color: Theme.withA(Theme.workspaceAccent, 0.85)
-        }
+            function triggerDropPop() {
+                if (Motion.scale > 0.0 && !tabRow.pooled)
+                    rowDropPopAnim.restart()
+            }
+            function restartGlow() {
+                landingGlowAnim.restart()
+            }
 
-        // Smoothly sliding incoming pane slot (left half vs right half, Ardia split_preview feel)
-        Rectangle {
-            readonly property real slotW: Math.max(20, (parent.width - 9) * 0.5)
-            x: tabRow.splitDropInsertLeft ? 3 : (3 + slotW + 3)
-            y: 3
-            width: slotW
-            height: Math.max(12, parent.height - 6)
-            radius: Math.max(4, Theme.radiusRow - 2)
-            color: Theme.withA(Theme.workspaceAccent, 0.22)
-            border.width: 1
-            border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+            Component.onCompleted: {
+                if (tabRow._landingGlowActive)
+                    landingGlowAnim.restart()
+                if ((tabRow.dropTargetActive || tabRow.splitDropTargetActive) && Motion.scale > 0.0 && !tabRow.pooled)
+                    rowDropPopAnim.restart()
+            }
 
-            Behavior on x {
-                enabled: tabRow.splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled
-                NumberAnimation {
-                    duration: Motion.quick
+            SequentialAnimation {
+                id: rowDropPopAnim
+                ScaleAnimator {
+                    target: tabRow
+                    from: 1.0
+                    to: 1.03
+                    duration: Math.max(1, Math.round(Motion.quick * 0.5))
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.popCurve
+                }
+                ScaleAnimator {
+                    target: tabRow
+                    from: 1.03
+                    to: 1.0
+                    duration: Math.max(1, Math.round(Motion.quick * 0.5))
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.easeOutCurve
                 }
             }
-        }
 
-        WonderIcon {
-            anchors.right: parent.right
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            name: "split-view"
-            opticalSize: 16
-            color: Theme.withA(Theme.workspaceAccent, 0.92)
-            opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
+            // Outer 2px accent drop ring during 220ms stack dwell (§3.6)
+            Rectangle {
+                visible: tabRow.dropTargetActive && !tabRow.splitDropTargetActive
+                x: tabRow.pillX - 2
+                y: -2
+                width: tabRow.pillWidth + 4
+                height: parent.height + 4
+                radius: Theme.radiusRow + 2
+                color: Theme.withA(Theme.workspaceAccent, 0.14)
+                border.width: 2
+                border.color: Theme.workspaceAccent
+            }
 
-            Behavior on opacity {
-                enabled: !Motion.reducedMotion && !tabRow.pooled
-                OpacityAnimator {
-                    duration: Motion.iconFadeIn
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
+            // Crisp 1.5px rounded outline + sliding left/right split drop slot preview (RAV-29)
+            Item {
+                objectName: "tabRowSplitDropOutline"
+                visible: tabRow.splitDropTargetActive
+                x: tabRow.pillX
+                y: 0
+                width: tabRow.pillWidth
+                height: parent.height
+
+                Rectangle {
+                    x: -1
+                    y: -1
+                    width: parent.width + 2
+                    height: parent.height + 2
+                    radius: Theme.radiusRow + 1
+                    color: Theme.withA(Theme.workspaceAccent, 0.10)
+                    border.width: 1.5
+                    border.color: Theme.withA(Theme.workspaceAccent, 0.85)
+                }
+
+                Rectangle {
+                    readonly property real slotW: Math.max(20, (parent.width - 9) * 0.5)
+                    x: tabRow.splitDropInsertLeft ? 3 : (3 + slotW + 3)
+                    y: 3
+                    width: slotW
+                    height: Math.max(12, parent.height - 6)
+                    radius: Math.max(4, Theme.radiusRow - 2)
+                    color: Theme.withA(Theme.workspaceAccent, 0.22)
+                    border.width: 1
+                    border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+                    Behavior on x {
+                        enabled: tabRow.splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled
+                        NumberAnimation {
+                            duration: Motion.quick
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.easeOutCurve
+                        }
+                    }
+                }
+
+                WonderIcon {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "split-view"
+                    opticalSize: 16
+                    color: Theme.withA(Theme.workspaceAccent, 0.92)
+                    opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
+
+                    Behavior on opacity {
+                        enabled: !Motion.reducedMotion && !tabRow.pooled
+                        OpacityAnimator {
+                            duration: Motion.iconFadeIn
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                    }
+                }
+            }
+
+            // 600 ms landing glow on background smart middle-click spawn (§4.2 & §5.2)
+            Rectangle {
+                id: landingGlow
+                x: tabRow.pillX
+                y: 0
+                width: tabRow.pillWidth
+                height: parent.height
+                radius: Theme.radiusRow
+                color: Theme.withA(Theme.workspaceAccent, 0.12)
+                opacity: 0.0
+                visible: opacity > 0.001
+
+                SequentialAnimation {
+                    id: landingGlowAnim
+                    PropertyAction { target: landingGlow; property: "opacity"; value: 1.0 }
+                    NumberAnimation {
+                        target: landingGlow
+                        property: "opacity"
+                        from: 1.0
+                        to: 0.0
+                        duration: Motion.ms(600)
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeOutCurve
+                    }
+                    onFinished: tabRow._landingGlowActive = false
                 }
             }
         }
@@ -462,33 +529,6 @@ Item {
         enabled: false
     }
 
-    // 600 ms landing glow on background smart middle-click spawn (§4.2 & §5.2)
-    Rectangle {
-        id: landingGlow
-        x: tabRow.pillX
-        y: 0
-        width: tabRow.pillWidth
-        height: parent.height
-        radius: Theme.radiusRow
-        color: Theme.withA(Theme.workspaceAccent, 0.12)
-        opacity: 0.0
-        visible: opacity > 0.001
-
-        SequentialAnimation {
-            id: landingGlowAnim
-            PropertyAction { target: landingGlow; property: "opacity"; value: 1.0 }
-            NumberAnimation {
-                target: landingGlow
-                property: "opacity"
-                from: 1.0
-                to: 0.0
-                duration: Motion.ms(600)
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
-    }
-
     HoverHandler {
         id: rowHover
         enabled: !tabRow.pooled
@@ -515,6 +555,7 @@ Item {
         onPressed: function(mouse) {
             if (tabRow.pooled && !dragging)
                 return
+            tabRow._pressCancelled = false
             tabRow.pressedForHoverCard()
             openedOnPress = false
             focusOnRelease = false
@@ -567,6 +608,12 @@ Item {
         }
 
         onReleased: function(mouse) {
+            if (tabRow._pressCancelled && !dragging) {
+                tabRow._pressCancelled = false
+                openedOnPress = false
+                focusOnRelease = false
+                return
+            }
             if (tabRow.pooled && !dragging)
                 return
             if (dragging) {
@@ -629,15 +676,6 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         opacity: tabRow.isDraft ? 0.55 : (!tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0))
 
-        Behavior on opacity {
-            enabled: Motion.scale > 0.0 && !tabRow.pooled
-            OpacityAnimator {
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
-            }
-        }
-
         Image {
             id: faviconImage
             anchors.fill: parent
@@ -688,63 +726,66 @@ Item {
     }
 
     // Stacked Pinned overlapping favicon cluster (up to 3 favicons overlapping by 6px with 1.5px glass border, §3.5)
-    Item {
-        id: stackFaviconCluster
-        objectName: "stackedPinnedFavicons"
-        visible: tabRow.isStack
+    // Lazy-loaded so plain tabs never instantiate the cluster Repeater (RAV-108).
+    Loader {
+        id: stackFaviconClusterLoader
+        active: tabRow.isStack
         x: tabRow.faviconX
         width: tabRow.stackClusterWidth
         height: Theme.favicon + 3
         anchors.verticalCenter: parent.verticalCenter
+        sourceComponent: Item {
+            objectName: "stackedPinnedFavicons"
 
-        Repeater {
-            model: tabRow.isStack ? Math.min(3, Math.max(2, tabRow.stackFavicons ? tabRow.stackFavicons.length : 2)) : 0
+            Repeater {
+                model: tabRow.isStack ? Math.min(3, Math.max(2, tabRow.stackFavicons ? tabRow.stackFavicons.length : 2)) : 0
 
-            delegate: Rectangle {
-                id: clusterChip
-                required property int index
-                readonly property string src: (tabRow.stackFavicons && index < tabRow.stackFavicons.length)
-                    ? String(tabRow.stackFavicons[index] || "")
-                    : ""
+                delegate: Rectangle {
+                    id: clusterChip
+                    required property int index
+                    readonly property string src: (tabRow.stackFavicons && index < tabRow.stackFavicons.length)
+                        ? String(tabRow.stackFavicons[index] || "")
+                        : ""
 
-                x: index * 10
-                anchors.verticalCenter: parent.verticalCenter
-                width: Theme.favicon + 2
-                height: Theme.favicon + 2
-                radius: 5
-                color: tabRow.isActive ? Theme.tabActiveFill : Theme.glass
-                border.width: 1.5
-                border.color: tabRow.isActive ? Theme.tabActiveBorder : Theme.glass
-                z: index
+                    x: index * 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.favicon + 2
+                    height: Theme.favicon + 2
+                    radius: 5
+                    color: tabRow.isActive ? Theme.tabActiveFill : Theme.glass
+                    border.width: 1.5
+                    border.color: tabRow.isActive ? Theme.tabActiveBorder : Theme.glass
+                    z: index
 
-                Image {
-                    id: cImg
-                    anchors.fill: parent
-                    anchors.margins: 1
-                    source: clusterChip.src
-                    asynchronous: true
-                    cache: true
-                    smooth: true
-                    sourceSize: Qt.size(32, 32)
-                    fillMode: Image.PreserveAspectFit
-                    visible: status === Image.Ready
-                }
+                    Image {
+                        id: cImg
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        source: clusterChip.src
+                        asynchronous: true
+                        cache: true
+                        smooth: true
+                        sourceSize: Qt.size(32, 32)
+                        fillMode: Image.PreserveAspectFit
+                        visible: status === Image.Ready
+                    }
 
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 1
-                    radius: 3
-                    color: Theme.fillMuted
-                    visible: cImg.status !== Image.Ready
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        radius: 3
+                        color: Theme.fillMuted
+                        visible: cImg.status !== Image.Ready
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: String(clusterChip.index + 1)
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 9
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
+                        Text {
+                            anchors.centerIn: parent
+                            text: String(clusterChip.index + 1)
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 9
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
                     }
                 }
             }
@@ -757,7 +798,7 @@ Item {
         visible: tabRow.isPeek
         x: tabRow.faviconX + tabRow.stackClusterWidth + 8
         anchors.verticalCenter: parent.verticalCenter
-        text: "/"
+        text: tabRow.isPeek ? "/" : ""
         color: Theme.textTertiary
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontBody
@@ -765,27 +806,68 @@ Item {
         font.hintingPreference: Font.PreferNoHinting
     }
 
-    // Single-line title with 24px right-edge alpha fade and zero ellipsis (§2.7)
-    FadeText {
-        id: titleFade
+    // Single-line title with 24px right-edge alpha fade and zero ellipsis (§2.7).
+    // Inlined without FadeText's secondaryLabel Loader or inset Behavior to keep delegate
+    // creation lean on Space switches (RAV-108).
+    Item {
+        id: titleHost
+        readonly property real availableWidth: Math.max(0, width - tabRow.trailingInset)
+        readonly property bool overflowing: width > 1 && titleLabel.implicitWidth > availableWidth + 0.5
+        readonly property bool useShaderFade: overflowing && !tabRow.isSoftwareRenderer
+
         x: tabRow.isPeek
             ? Math.round(peekSlash.x + peekSlash.implicitWidth + 5)
             : Math.round(tabRow.faviconX + tabRow.stackClusterWidth + Theme.iconTextGap)
         width: Math.max(0, tabRow.width - x - Theme.rowPadL - tabRow.pillRightInset)
         height: parent.height
-        rightInset: tabRow.trailingInset
-        text: tabRow.title.length > 0 ? tabRow.title : qsTr("New Tab")
-        color: tabRow.isDraft
-            ? Theme.inkA(0.60)
-            : (tabRow.isActive
-                ? (tabRow.isLoaded ? Theme.textActive : Theme.textSecondary)
-                : (!tabRow.isLoaded
-                    ? Theme.inkA(Theme.dark ? 0.50 : 0.48)
-                    : (tabRow.archiveSoon
-                        ? Theme.inkA(0.55)
-                        : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow))))
-        fontPixelSize: Theme.fontBody
-        fontWeight: Theme.fontWeightMedium
+
+        Item {
+            x: 0
+            y: 0
+            width: tabRow.isSoftwareRenderer ? titleHost.availableWidth : titleHost.width
+            height: titleHost.height
+            clip: tabRow.isSoftwareRenderer && titleHost.overflowing
+
+            layer.enabled: titleHost.useShaderFade
+            layer.smooth: true
+            layer.effect: tabTitleFadeEffect
+
+            Text {
+                id: titleLabel
+                x: 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: tabRow.title.length > 0 ? tabRow.title : qsTr("New Tab")
+                color: tabRow.isDraft
+                    ? Theme.inkA(0.60)
+                    : (tabRow.isActive
+                        ? (tabRow.isLoaded ? Theme.textActive : Theme.textSecondary)
+                        : (!tabRow.isLoaded
+                            ? Theme.inkA(Theme.dark ? 0.50 : 0.48)
+                            : (tabRow.archiveSoon
+                                ? Theme.inkA(0.55)
+                                : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow))))
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.weight: Theme.fontWeightMedium
+                font.hintingPreference: Font.PreferNoHinting
+                elide: Text.ElideNone
+                wrapMode: Text.NoWrap
+                textFormat: Text.PlainText
+            }
+        }
+    }
+
+    Component {
+        id: tabTitleFadeEffect
+        ShaderEffect {
+            property real fadeEnd: titleHost.width > 0.5
+                ? Math.max(0.0, Math.min(1.0, (titleHost.width - tabRow.trailingInset) / titleHost.width))
+                : 1.0
+            property real fadeStart: titleHost.width > 0.5
+                ? Math.max(0.0, Math.min(fadeEnd, (titleHost.width - tabRow.trailingInset - Theme.fadeW) / titleHost.width))
+                : 1.0
+            fragmentShader: "qrc:/ravel/shaders/fade_right.frag.qsb"
+        }
     }
 
     // Stacked Pinned count chip ("N", 11px / 600, ink α0.45, inset 8 from right, swaps to close on hover, §3.5)
@@ -796,7 +878,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: tabRow.pillRightInset + 8
         anchors.verticalCenter: parent.verticalCenter
-        text: String(tabRow.stackCount)
+        text: tabRow.showStackChip ? String(tabRow.stackCount) : ""
         color: Theme.inkA(0.45)
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSmall
@@ -804,49 +886,55 @@ Item {
         font.hintingPreference: Font.PreferNoHinting
     }
 
-    // Audio / mute indicator button (12px speaker glyph, §2.7)
-    Rectangle {
-        id: audioBtn
-        objectName: "tabAudioButton"
-        visible: tabRow.showAudio
-        width: Theme.closeBtnSize
-        height: Theme.closeBtnSize
-        radius: Theme.radiusClose
-        anchors.right: parent.right
-        anchors.rightMargin: tabRow.pillRightInset + (tabRow.showClose ? (Theme.closeBtnInset + Theme.closeBtnSize + 2) : Theme.closeBtnInset)
-        anchors.verticalCenter: parent.verticalCenter
-        color: audioMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
+    // Audio / mute indicator button (12px speaker glyph, §2.7).
+    // Lazy-loaded so silent rows never allocate AnimatedSoundIcon's 3 WonderIcon Shapes or Behavior (RAV-108).
+    Loader {
+        id: audioBtnLoader
+        active: tabRow.showAudio
+        anchors.fill: parent
+        sourceComponent: Rectangle {
+            id: audioBtn
+            objectName: "tabAudioButton"
+            readonly property bool audioHovered: audioMouse.containsMouse
+            width: Theme.closeBtnSize
+            height: Theme.closeBtnSize
+            anchors.right: parent.right
+            anchors.rightMargin: tabRow.pillRightInset + (tabRow.showClose ? (Theme.closeBtnInset + Theme.closeBtnSize + 2) : Theme.closeBtnInset)
+            anchors.verticalCenter: parent.verticalCenter
+            radius: Theme.radiusClose
+            color: audioMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
-        Behavior on anchors.rightMargin {
-            enabled: !tabRow.pooled
-            NumberAnimation {
-                duration: Motion.fast
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
+            Behavior on anchors.rightMargin {
+                enabled: !tabRow.pooled
+                NumberAnimation {
+                    duration: Motion.fast
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
             }
-        }
 
-        AnimatedSoundIcon {
-            anchors.centerIn: parent
-            muted: tabRow.isMuted
-            opticalSize: 16
-            color: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.58)
-            mutedColor: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.58)
-            crossColor: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.65)
-            hovered: audioMouse.containsMouse
-            pressed: audioMouse.pressed
-        }
+            AnimatedSoundIcon {
+                anchors.centerIn: parent
+                muted: tabRow.isMuted
+                opticalSize: 16
+                color: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.58)
+                mutedColor: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.58)
+                crossColor: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.65)
+                hovered: audioMouse.containsMouse
+                pressed: audioMouse.pressed
+            }
 
-        MouseArea {
-            id: audioMouse
-            enabled: !tabRow.pooled
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: {
-                if (tabRow.pooled)
-                    return
-                tabRow.toggleMuteRequested(tabRow.tabId)
+            MouseArea {
+                id: audioMouse
+                enabled: !tabRow.pooled
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (tabRow.pooled)
+                        return
+                    tabRow.toggleMuteRequested(tabRow.tabId)
+                }
             }
         }
     }
@@ -876,37 +964,43 @@ Item {
             }
         }
 
-        Behavior on scale {
-            enabled: Motion.scale > 0.0
-            ScaleAnimator {
-                duration: closeMouse.pressed ? Motion.pressDown : Motion.pressUp
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
-            }
-        }
-
-        // Made only while hovered (RAV-55 finding 3).
+        // Single lazy Loader for close icon + close/archive ToolTips (RAV-108).
         Loader {
             anchors.fill: parent
-            active: closeMouse.containsMouse
+            active: tabRow.rowHovered || (tabRow.showClose && !tabRow.showStackChip) || closeBtn.visible
             sourceComponent: Item {
-                ToolTip.visible: true
-                ToolTip.delay: 450
-                ToolTip.text: tabRow.unloadActionActive
-                    ? qsTr("Unload tab")
-                    : (tabRow.isStack ? qsTr("Close stack") : qsTr("Close tab"))
-            }
-        }
+                AnimatedCloseIcon {
+                    id: actionGlyph
+                    objectName: "tabActionGlyph"
+                    anchors.centerIn: parent
+                    mode: tabRow.unloadActionActive ? "minus" : "close"
+                    opticalSize: 16
+                    color: closeMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
+                    hovered: closeMouse.containsMouse
+                    pressed: closeMouse.pressed
+                }
 
-        AnimatedCloseIcon {
-            id: actionGlyph
-            objectName: "tabActionGlyph"
-            anchors.centerIn: parent
-            mode: tabRow.unloadActionActive ? "minus" : "close"
-            opticalSize: 16
-            color: closeMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
-            hovered: closeMouse.containsMouse
-            pressed: closeMouse.pressed
+                Item {
+                    anchors.fill: parent
+                    ToolTip.visible: closeMouse.containsMouse
+                    ToolTip.delay: 450
+                    ToolTip.text: tabRow.unloadActionActive
+                        ? qsTr("Unload tab")
+                        : (tabRow.isStack ? qsTr("Close stack") : qsTr("Close tab"))
+                }
+
+                Item {
+                    x: -closeBtn.x
+                    y: -closeBtn.y
+                    width: tabRow.width
+                    height: tabRow.height
+                    ToolTip.visible: tabRow.rowHovered && !closeMouse.containsMouse
+                        && tabRow.archiveMinutesRemaining > 0 && !tabRow.isPinned
+                        && !tabRow.isActive && !RavelConfig.tabHoverCards
+                    ToolTip.delay: 600
+                    ToolTip.text: qsTr("Archives in %1 min \u00B7 Pin to keep").arg(tabRow.archiveMinutesRemaining)
+                }
+            }
         }
 
         MouseArea {
