@@ -91,7 +91,7 @@ Item {
             id: secondaryLoader
             active: fadeRoot.secondaryText.length > 0 || fadeRoot.secondaryObjectName.length > 0
             anchors.left: label.right
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.top: label.top
             sourceComponent: Text {
                 objectName: fadeRoot.secondaryObjectName
                 visible: fadeRoot.hasSecondary

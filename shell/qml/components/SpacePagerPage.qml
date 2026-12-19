@@ -22,6 +22,9 @@ Item {
     property bool cacheActive: false
     property bool _warming: false
     property bool _needsLayout: true
+    // Notifying snapshot of workspacePinnedCount so cached pages never freeze stale "Pinned (N)"
+    // labels across reuse when tabs are pinned/unpinned (RAV-108 R1).
+    property int pinnedCountSnapshot: 0
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
@@ -34,6 +37,7 @@ Item {
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
 
     property bool _capturedVisible: false
+    property bool _pendingSync: false
     property bool _destroyed: false
     property Item _activeRowItem: null
 
@@ -74,7 +78,15 @@ Item {
         _syncActiveRow()
     }
 
-    function prepareForDisplay(pIndex, actTabId, contentY, snapMode, wsAccent) {
+    function _refreshPinnedCount() {
+        if (_destroyed)
+            return
+        pinnedCountSnapshot = (tabManager && workspaceId.length > 0)
+            ? tabManager.workspacePinnedCount(workspaceId)
+            : 0
+    }
+
+    function prepareForDisplay(pIndex, actTabId, contentY, snapMode, wsAccent, deferSync) {
         if (_destroyed)
             return
         _warming = false
@@ -85,10 +97,19 @@ Item {
         spaceAccent = wsAccent
         _capturedVisible = false
         cacheActive = true
+        if (deferSync && opacity <= 0.001) {
+            _pendingSync = true
+            return
+        }
+        _pendingSync = false
         pageModel.syncIfDirty()
+        _refreshPinnedCount()
         _applyScrollAndLayout(true)
-        if (useSnapshot)
-            snapshotSource.scheduleUpdate()
+        if (useSnapshot && opacity > 0.001) {
+            _capturedVisible = true
+            if (snapshotSourceLoader.item)
+                snapshotSourceLoader.item.scheduleUpdate()
+        }
     }
 
     function warmIdle(actTabId, wsAccent) {
@@ -99,6 +120,7 @@ Item {
         initialContentY = 0
         _warming = true
         pageModel.syncIfDirty()
+        _refreshPinnedCount()
         _applyScrollAndLayout(false)
         _warming = false
     }
@@ -107,6 +129,7 @@ Item {
         if (_destroyed)
             return
         _warming = false
+        _pendingSync = false
         cacheActive = false
         _capturedVisible = false
         pageIndex = -1
@@ -117,24 +140,35 @@ Item {
         Qt.callLater(function() {
             if (pageRoot && !pageRoot._destroyed && pageRoot.cacheActive) {
                 pageRoot._applyScrollAndLayout(true)
-                if (pageRoot.useSnapshot)
-                    snapshotSource.scheduleUpdate()
+                if (pageRoot.useSnapshot && snapshotSourceLoader.item)
+                    snapshotSourceLoader.item.scheduleUpdate()
             }
         })
     }
 
     onOpacityChanged: {
-        if (cacheActive && opacity > 0.001 && useSnapshot && !_capturedVisible) {
-            _capturedVisible = true
-            _applyScrollAndLayout(false)
-            snapshotSource.scheduleUpdate()
+        if (cacheActive && opacity > 0.001) {
+            if (_pendingSync) {
+                _pendingSync = false
+                pageModel.syncIfDirty()
+                _refreshPinnedCount()
+                _applyScrollAndLayout(true)
+            }
+            if (useSnapshot && !_capturedVisible) {
+                _capturedVisible = true
+                _applyScrollAndLayout(false)
+                if (snapshotSourceLoader.item)
+                    snapshotSourceLoader.item.scheduleUpdate()
+            }
         }
     }
     onWorkspaceIdChanged: {
         _capturedVisible = false
         _activeRowItem = null
         _needsLayout = true
+        _refreshPinnedCount()
     }
+    onTabManagerChanged: _refreshPinnedCount()
     onActiveTabIdChanged: {
         if (cacheActive)
             _syncActiveRow()
@@ -156,11 +190,12 @@ Item {
 
     Connections {
         target: pageModel
-        function onRowsInserted() { pageRoot._needsLayout = true }
-        function onRowsRemoved() { pageRoot._needsLayout = true }
+        function onRowsInserted() { pageRoot._needsLayout = true; pageRoot._refreshPinnedCount() }
+        function onRowsRemoved() { pageRoot._needsLayout = true; pageRoot._refreshPinnedCount() }
         function onRowsMoved() { pageRoot._needsLayout = true }
-        function onModelReset() { pageRoot._needsLayout = true }
-        function onWorkspaceIdChanged() { pageRoot._needsLayout = true }
+        function onModelReset() { pageRoot._needsLayout = true; pageRoot._refreshPinnedCount() }
+        function onDataChanged() { pageRoot._refreshPinnedCount() }
+        function onWorkspaceIdChanged() { pageRoot._needsLayout = true; pageRoot._refreshPinnedCount() }
     }
 
     // Lightweight read-only "+ New Tab" row matching resting NewTabRow.qml pixel-for-pixel
@@ -241,14 +276,17 @@ Item {
                     width: targetRow ? targetRow.pillWidth : 0
                     height: targetRow ? targetRow.height : Theme.rowH
 
-                    SoftShadow {
+                    Loader {
                         anchors.fill: parent
-                        radius: Theme.radiusRow
-                        spread: Math.min(10.0, Theme.sidebarPadX)
-                        blurSigma: 0.7 * spread
-                        offsetY: 0.0
-                        shadowColor: Theme.withA(pageRoot.spaceAccent, Theme.dark ? 0.20 : 0.16)
                         active: pagerActivePill.visible && !pageRoot.isSoftwareRenderer
+                        sourceComponent: SoftShadow {
+                            radius: Theme.radiusRow
+                            spread: Math.min(10.0, Theme.sidebarPadX)
+                            blurSigma: 0.7 * spread
+                            offsetY: 0.0
+                            shadowColor: Theme.withA(pageRoot.spaceAccent, Theme.dark ? 0.20 : 0.16)
+                            active: true
+                        }
                     }
 
                     Rectangle {
@@ -300,6 +338,7 @@ Item {
                             readonly property bool _pagerIsActiveRow: effectiveActive
 
                             width: pageListView.width
+                            useForcedActive: pageRoot.activeTabId >= 0
                             forceActive: pageRoot.activeTabId >= 0 && tabId === pageRoot.activeTabId
 
                             on_PagerIsActiveRowChanged: {
@@ -401,7 +440,7 @@ Item {
                             required property int index
                             property bool pooled: false
                             readonly property bool pinnedCollapsed: pageRoot.tabManager ? pageRoot.tabManager.pinnedCollapsed : false
-                            readonly property int pinnedCount: pageRoot.tabManager ? pageRoot.tabManager.workspacePinnedCount(pageRoot.workspaceId) : 0
+                            readonly property int pinnedCount: pageRoot.pinnedCountSnapshot
                             readonly property real dashLeftX: pinnedCollapsed && collapsedPinnedLoader.item
                                 ? Math.round(Theme.rowPadL + collapsedPinnedLoader.item.width + 7)
                                 : Theme.rowPadL
@@ -437,6 +476,7 @@ Item {
                                     }
 
                                     Text {
+                                        objectName: "pagerCollapsedPinnedLabel"
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: pagerDivider.pinnedCount > 0
                                             ? qsTr("Pinned (%1)").arg(pagerDivider.pinnedCount)
@@ -547,33 +587,42 @@ Item {
                         : 0
                     visible: height > 0
 
-                    PagerNewTabRow {
+                    Loader {
+                        active: parent.visible
                         y: Theme.rowGap
                         width: parent.width
+                        height: Theme.rowH
+                        sourceComponent: PagerNewTabRow {}
                     }
                 }
             }
         }
 
         // Sticky footer "+ New Tab" row when list overflows (matches SidebarList.qml)
-        PagerNewTabRow {
+        Loader {
             id: stickyBottomNewTabRow
-            visible: pageRoot.newTabPosition === "bottom" && pageRoot.listOverflows
+            readonly property bool shown: pageRoot.newTabPosition === "bottom" && pageRoot.listOverflows
+            active: shown
+            visible: shown
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
+            height: Theme.rowH
+            sourceComponent: PagerNewTabRow {}
         }
     }
 
     // One-shot GPU snapshot of the page while participating in a slide (0 GUI cost per frame;
-    // released when parked idle so cached pages hold zero idle GPU texture memory).
-    ShaderEffectSource {
-        id: snapshotSource
+    // lazy-loaded so software renderer and idle cached pages allocate zero ShaderEffectSource).
+    Loader {
+        id: snapshotSourceLoader
         anchors.fill: parent
-        sourceItem: pageRoot.useSnapshot ? pageContent : null
-        live: false
-        hideSource: pageRoot.useSnapshot
-        smooth: true
-        visible: pageRoot.useSnapshot
+        active: pageRoot.useSnapshot
+        sourceComponent: ShaderEffectSource {
+            sourceItem: pageContent
+            live: false
+            hideSource: true
+            smooth: true
+        }
     }
 }

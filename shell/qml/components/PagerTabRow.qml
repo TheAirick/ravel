@@ -14,6 +14,7 @@ Item {
     property int depth: 0
     property bool isActive: false
     property bool forceActive: false
+    property bool useForcedActive: false
     property bool isLoaded: true
     property bool canUnload: true
     property bool isLoading: false
@@ -36,7 +37,7 @@ Item {
     readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
-    readonly property bool effectiveActive: row.isActive || row.forceActive
+    readonly property bool effectiveActive: row.useForcedActive ? row.forceActive : (row.isActive || row.forceActive)
     readonly property bool showClose: RavelConfig.showCloseOnActive && row.effectiveActive
     readonly property bool unloadActionActive: !row.isStack && row.isLoaded && row.canUnload
         && RavelConfig.closeButtonBehavior === "unload-then-close"

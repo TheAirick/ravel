@@ -287,8 +287,8 @@ Item {
     function triggerLandingGlow() {
         if (Motion.scale > 0.0) {
             tabRow._landingGlowActive = true
-            if (transientFxLoader.item)
-                transientFxLoader.item.restartGlow()
+            if (underlayFxLoader.item)
+                underlayFxLoader.item.restartGlow()
         }
     }
 
@@ -305,25 +305,23 @@ Item {
     }
 
     onDropTargetActiveChanged: {
-        if (dropTargetActive && Motion.scale > 0.0 && !tabRow.pooled && transientFxLoader.item)
-            transientFxLoader.item.triggerDropPop()
+        if (dropTargetActive && Motion.scale > 0.0 && !tabRow.pooled && underlayFxLoader.item)
+            underlayFxLoader.item.triggerDropPop()
     }
 
     onSplitDropTargetActiveChanged: {
-        if (splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled && transientFxLoader.item)
-            transientFxLoader.item.triggerDropPop()
+        if (splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled && underlayFxLoader.item)
+            underlayFxLoader.item.triggerDropPop()
     }
 
-    // Single lazy overlay for drag dwell rings, split-drop preview, drop pop, and landing glow
-    // so resting TabRows allocate zero extra Loaders/Components/Shapes/Animations (RAV-108).
+    // Lazy underlay (no z, declared before favicon & title) for stack-drop dwell ring, drop pop,
+    // and landing glow so they paint underneath the row's favicon and text just like the original
+    // static items while costing zero allocations on resting rows (RAV-108).
     Loader {
-        id: transientFxLoader
+        id: underlayFxLoader
         active: tabRow.dropTargetActive || tabRow.splitDropTargetActive || tabRow._landingGlowActive
         anchors.fill: parent
-        z: 8
         sourceComponent: Item {
-            id: fxRoot
-
             function triggerDropPop() {
                 if (Motion.scale > 0.0 && !tabRow.pooled)
                     rowDropPopAnim.restart()
@@ -372,67 +370,6 @@ Item {
                 border.color: Theme.workspaceAccent
             }
 
-            // Crisp 1.5px rounded outline + sliding left/right split drop slot preview (RAV-29)
-            Item {
-                objectName: "tabRowSplitDropOutline"
-                visible: tabRow.splitDropTargetActive
-                x: tabRow.pillX
-                y: 0
-                width: tabRow.pillWidth
-                height: parent.height
-
-                Rectangle {
-                    x: -1
-                    y: -1
-                    width: parent.width + 2
-                    height: parent.height + 2
-                    radius: Theme.radiusRow + 1
-                    color: Theme.withA(Theme.workspaceAccent, 0.10)
-                    border.width: 1.5
-                    border.color: Theme.withA(Theme.workspaceAccent, 0.85)
-                }
-
-                Rectangle {
-                    readonly property real slotW: Math.max(20, (parent.width - 9) * 0.5)
-                    x: tabRow.splitDropInsertLeft ? 3 : (3 + slotW + 3)
-                    y: 3
-                    width: slotW
-                    height: Math.max(12, parent.height - 6)
-                    radius: Math.max(4, Theme.radiusRow - 2)
-                    color: Theme.withA(Theme.workspaceAccent, 0.22)
-                    border.width: 1
-                    border.color: Theme.withA(Theme.workspaceAccent, 0.55)
-
-                    Behavior on x {
-                        enabled: tabRow.splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled
-                        NumberAnimation {
-                            duration: Motion.quick
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.easeOutCurve
-                        }
-                    }
-                }
-
-                WonderIcon {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    name: "split-view"
-                    opticalSize: 16
-                    color: Theme.withA(Theme.workspaceAccent, 0.92)
-                    opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
-
-                    Behavior on opacity {
-                        enabled: !Motion.reducedMotion && !tabRow.pooled
-                        OpacityAnimator {
-                            duration: Motion.iconFadeIn
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                    }
-                }
-            }
-
             // 600 ms landing glow on background smart middle-click spawn (§4.2 & §5.2)
             Rectangle {
                 id: landingGlow
@@ -458,6 +395,72 @@ Item {
                         easing.bezierCurve: Motion.easeOutCurve
                     }
                     onFinished: tabRow._landingGlowActive = false
+                }
+            }
+        }
+    }
+
+    // Crisp 1.5px rounded outline + sliding left/right split drop slot preview at z: 8 (RAV-29)
+    Loader {
+        id: splitDropOverlayLoader
+        active: tabRow.splitDropTargetActive
+        anchors.fill: parent
+        z: 8
+        sourceComponent: Item {
+            objectName: "tabRowSplitDropOutline"
+            x: tabRow.pillX
+            y: 0
+            width: tabRow.pillWidth
+            height: parent.height
+
+            Rectangle {
+                x: -1
+                y: -1
+                width: parent.width + 2
+                height: parent.height + 2
+                radius: Theme.radiusRow + 1
+                color: Theme.withA(Theme.workspaceAccent, 0.10)
+                border.width: 1.5
+                border.color: Theme.withA(Theme.workspaceAccent, 0.85)
+            }
+
+            Rectangle {
+                readonly property real slotW: Math.max(20, (parent.width - 9) * 0.5)
+                x: tabRow.splitDropInsertLeft ? 3 : (3 + slotW + 3)
+                y: 3
+                width: slotW
+                height: Math.max(12, parent.height - 6)
+                radius: Math.max(4, Theme.radiusRow - 2)
+                color: Theme.withA(Theme.workspaceAccent, 0.22)
+                border.width: 1
+                border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+                Behavior on x {
+                    enabled: tabRow.splitDropTargetActive && Motion.scale > 0.0 && !tabRow.pooled
+                    NumberAnimation {
+                        duration: Motion.quick
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeOutCurve
+                    }
+                }
+            }
+
+            WonderIcon {
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                name: "split-view"
+                opticalSize: 16
+                color: Theme.withA(Theme.workspaceAccent, 0.92)
+                opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
+
+                Behavior on opacity {
+                    enabled: !Motion.reducedMotion && !tabRow.pooled
+                    OpacityAnimator {
+                        duration: Motion.iconFadeIn
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
                 }
             }
         }
@@ -676,6 +679,15 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         opacity: tabRow.isDraft ? 0.55 : (!tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0))
 
+        Behavior on opacity {
+            enabled: Motion.scale > 0.0 && !tabRow.pooled
+            OpacityAnimator {
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+
         Image {
             id: faviconImage
             anchors.fill: parent
@@ -806,68 +818,27 @@ Item {
         font.hintingPreference: Font.PreferNoHinting
     }
 
-    // Single-line title with 24px right-edge alpha fade and zero ellipsis (§2.7).
-    // Inlined without FadeText's secondaryLabel Loader or inset Behavior to keep delegate
-    // creation lean on Space switches (RAV-108).
-    Item {
-        id: titleHost
-        readonly property real availableWidth: Math.max(0, width - tabRow.trailingInset)
-        readonly property bool overflowing: width > 1 && titleLabel.implicitWidth > availableWidth + 0.5
-        readonly property bool useShaderFade: overflowing && !tabRow.isSoftwareRenderer
-
+    // Single-line title with 24px right-edge alpha fade and zero ellipsis (§2.7)
+    FadeText {
+        id: titleFade
         x: tabRow.isPeek
             ? Math.round(peekSlash.x + peekSlash.implicitWidth + 5)
             : Math.round(tabRow.faviconX + tabRow.stackClusterWidth + Theme.iconTextGap)
         width: Math.max(0, tabRow.width - x - Theme.rowPadL - tabRow.pillRightInset)
         height: parent.height
-
-        Item {
-            x: 0
-            y: 0
-            width: tabRow.isSoftwareRenderer ? titleHost.availableWidth : titleHost.width
-            height: titleHost.height
-            clip: tabRow.isSoftwareRenderer && titleHost.overflowing
-
-            layer.enabled: titleHost.useShaderFade
-            layer.smooth: true
-            layer.effect: tabTitleFadeEffect
-
-            Text {
-                id: titleLabel
-                x: 0
-                anchors.verticalCenter: parent.verticalCenter
-                text: tabRow.title.length > 0 ? tabRow.title : qsTr("New Tab")
-                color: tabRow.isDraft
-                    ? Theme.inkA(0.60)
-                    : (tabRow.isActive
-                        ? (tabRow.isLoaded ? Theme.textActive : Theme.textSecondary)
-                        : (!tabRow.isLoaded
-                            ? Theme.inkA(Theme.dark ? 0.50 : 0.48)
-                            : (tabRow.archiveSoon
-                                ? Theme.inkA(0.55)
-                                : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow))))
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                font.weight: Theme.fontWeightMedium
-                font.hintingPreference: Font.PreferNoHinting
-                elide: Text.ElideNone
-                wrapMode: Text.NoWrap
-                textFormat: Text.PlainText
-            }
-        }
-    }
-
-    Component {
-        id: tabTitleFadeEffect
-        ShaderEffect {
-            property real fadeEnd: titleHost.width > 0.5
-                ? Math.max(0.0, Math.min(1.0, (titleHost.width - tabRow.trailingInset) / titleHost.width))
-                : 1.0
-            property real fadeStart: titleHost.width > 0.5
-                ? Math.max(0.0, Math.min(fadeEnd, (titleHost.width - tabRow.trailingInset - Theme.fadeW) / titleHost.width))
-                : 1.0
-            fragmentShader: "qrc:/ravel/shaders/fade_right.frag.qsb"
-        }
+        rightInset: tabRow.trailingInset
+        text: tabRow.title.length > 0 ? tabRow.title : qsTr("New Tab")
+        color: tabRow.isDraft
+            ? Theme.inkA(0.60)
+            : (tabRow.isActive
+                ? (tabRow.isLoaded ? Theme.textActive : Theme.textSecondary)
+                : (!tabRow.isLoaded
+                    ? Theme.inkA(Theme.dark ? 0.50 : 0.48)
+                    : (tabRow.archiveSoon
+                        ? Theme.inkA(0.55)
+                        : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow))))
+        fontPixelSize: Theme.fontBody
+        fontWeight: Theme.fontWeightMedium
     }
 
     // Stacked Pinned count chip ("N", 11px / 600, ink α0.45, inset 8 from right, swaps to close on hover, §3.5)
