@@ -617,6 +617,14 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig&) {},
             [](RavelConfig& c) { c.setPeekOpenExternalLinks(false); },
             QStringLiteral("[peek]"), QStringLiteral("open_external_links_in_peek = false") },
+        { QStringLiteral("peek.pinned_links"),
+            [](RavelConfig& c) { c.setPeekPinnedLinks(QStringLiteral("bogus")); },
+            [](RavelConfig& c) { c.setPeekPinnedLinks(QStringLiteral("normal")); },
+            QStringLiteral("[peek]"), QStringLiteral("pinned_links = \"normal\"") },
+        { QStringLiteral("peek.tab_links"),
+            [](RavelConfig& c) { c.setPeekTabLinks(QStringLiteral("bogus")); },
+            [](RavelConfig& c) { c.setPeekTabLinks(QStringLiteral("peek")); },
+            QStringLiteral("[peek]"), QStringLiteral("tab_links = \"peek\"") },
         { QStringLiteral("fallback.browser"),
             [](RavelConfig& c) { c.setFallbackBrowser(QStringLiteral("   ")); },
             [](RavelConfig& c) { c.setFallbackBrowser(QStringLiteral("helium")); },
@@ -1826,6 +1834,56 @@ void testScrollingConfig()
         QStringLiteral("RAV-85: resetCategory(scrolling) restores scrollingSmooth = true"));
 }
 
+void testPeekLinkRoutingConfig()
+{
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("RAV-113: temp dir valid"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+
+    RavelConfig writer(false);
+    writer.loadFromPaths(cfgPath, themePath, false);
+    writer.setPersistenceEnabled(true);
+
+    writer.setPeekPinnedLinks(QStringLiteral("normal"));
+    writer.setPeekTabLinks(QStringLiteral("peek"));
+    expect(writer.setPeekSiteOverrideForUrl(QStringLiteral("https://www.example.com/feed"), QStringLiteral("normal")),
+        QStringLiteral("RAV-113: set peek site override for www.example.com"));
+    expect(writer.setPeekSiteOverrideForUrl(QStringLiteral("http://127.0.0.1:9000/page"), QStringLiteral("peek")),
+        QStringLiteral("RAV-113: set peek site override for 127.0.0.1"));
+    expect(!writer.setPeekSiteOverrideForUrl(QStringLiteral("about:blank"), QStringLiteral("peek")),
+        QStringLiteral("RAV-113: reject non-web URL override"));
+    writer.flushPendingWrites();
+
+    QString const text = QString::fromUtf8(readRawFile(cfgPath));
+    expect(text.contains(QStringLiteral("[peek]"))
+            && text.contains(QStringLiteral("pinned_links = \"normal\""))
+            && text.contains(QStringLiteral("tab_links = \"peek\""))
+            && text.contains(QStringLiteral("[peek.sites]"))
+            && text.contains(QStringLiteral("\"example.com\" = \"normal\""))
+            && text.contains(QStringLiteral("\"127.0.0.1\" = \"peek\"")),
+        QStringLiteral("RAV-113: config.toml persists [peek] and [peek.sites] cleanly:\n%1").arg(text));
+
+    RavelConfig reader(false);
+    reader.loadFromPaths(cfgPath, themePath, false);
+    expect(reader.lastConfigValid()
+            && reader.peekPinnedLinks() == QStringLiteral("normal")
+            && reader.peekTabLinks() == QStringLiteral("peek")
+            && reader.peekSiteOverrideForUrl(QStringLiteral("https://news.example.com/a")) == QStringLiteral("normal")
+            && reader.peekSiteOverrideForUrl(QStringLiteral("http://127.0.0.1:4321/x")) == QStringLiteral("peek"),
+        QStringLiteral("RAV-113: reloaded config matches written [peek] link settings"));
+
+    expect(writer.setPeekSiteOverrideForUrl(QStringLiteral("https://example.com/"), QStringLiteral("default")),
+        QStringLiteral("RAV-113: clear example.com override"));
+    expect(writer.setPeekSiteOverrideForUrl(QStringLiteral("http://127.0.0.1:9000/"), QStringLiteral("default")),
+        QStringLiteral("RAV-113: clear 127.0.0.1 override"));
+    writer.flushPendingWrites();
+
+    QString const clearedText = QString::fromUtf8(readRawFile(cfgPath));
+    expect(!clearedText.contains(QStringLiteral("[peek.sites]")),
+        QStringLiteral("RAV-113: empty [peek.sites] header is removed:\n%1").arg(clearedText));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1851,6 +1909,7 @@ int main(int argc, char** argv)
     testPrivacyConfig();
     testLifecycleKindTablesAndMigration();
     testUseDefaultKeepsMigratedLegacyMeaning();
+    testPeekLinkRoutingConfig();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

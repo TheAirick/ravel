@@ -142,6 +142,9 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString mediaKeepPaused READ mediaKeepPaused WRITE setMediaKeepPaused NOTIFY configChanged)
     Q_PROPERTY(bool peekEnabled READ peekEnabled WRITE setPeekEnabled NOTIFY configChanged)
     Q_PROPERTY(bool peekOpenExternalLinks READ peekOpenExternalLinks WRITE setPeekOpenExternalLinks NOTIFY configChanged)
+    Q_PROPERTY(QString peekPinnedLinks READ peekPinnedLinks WRITE setPeekPinnedLinks NOTIFY configChanged)
+    Q_PROPERTY(QString peekTabLinks READ peekTabLinks WRITE setPeekTabLinks NOTIFY configChanged)
+    Q_PROPERTY(QVariantMap peekSiteOverrides READ peekSiteOverridesVariant NOTIFY configChanged)
 
     Q_PROPERTY(QString fallbackBrowser READ fallbackBrowser WRITE setFallbackBrowser NOTIFY configChanged)
     Q_PROPERTY(QStringList fallbackDomains READ fallbackDomains NOTIFY configChanged)
@@ -225,6 +228,10 @@ public:
     static QString normalizePrivacySitePattern(QString const& raw, bool* ok = nullptr);
     static QString extractPrivacySiteFromUserInput(QString const& raw, bool* ok = nullptr);
     static QString siteHostForPrivacyUrl(QString const& urlStr);
+    static bool isValidPeekLinkTarget(QString const& value);
+    static QString normalizePeekSiteKey(QString const& raw, bool* ok = nullptr);
+    static QString registrableDomainForUrl(QString const& urlStr);
+    static bool isCrossSiteWebNavigation(QString const& sourceUrl, QString const& targetUrl);
     static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidLoginsMode(QString const& mode);
@@ -510,6 +517,16 @@ public:
     Q_INVOKABLE void setPeekEnabled(bool enabled);
     bool peekOpenExternalLinks() const { return m_state.peekOpenExternalLinks; }
     Q_INVOKABLE void setPeekOpenExternalLinks(bool enabled);
+    QString peekPinnedLinks() const { return m_state.peekPinnedLinks; }
+    Q_INVOKABLE void setPeekPinnedLinks(QString const& target);
+    QString peekTabLinks() const { return m_state.peekTabLinks; }
+    Q_INVOKABLE void setPeekTabLinks(QString const& target);
+    QMap<QString, QString> peekSiteOverrides() const { return m_state.peekSiteOverrides; }
+    QVariantMap peekSiteOverridesVariant() const;
+    Q_INVOKABLE QString peekSiteKeyForUrl(QString const& urlStr) const;
+    Q_INVOKABLE QString peekSiteOverrideForUrl(QString const& urlStr) const;
+    Q_INVOKABLE bool setPeekSiteOverrideForUrl(QString const& urlStr, QString const& target);
+    Q_INVOKABLE QString effectiveCrossSiteLinkBehavior(QString const& sourceUrl, bool isPinnedOrEssential) const;
 
     QString fallbackBrowser() const { return m_state.fallbackBrowser; }
     Q_INVOKABLE void setFallbackBrowser(QString const& browser);
@@ -762,6 +779,9 @@ private:
         QString mediaKeepPaused { QStringLiteral("dismissed") };
         bool peekEnabled { true };
         bool peekOpenExternalLinks { true };
+        QString peekPinnedLinks { QStringLiteral("peek") };
+        QString peekTabLinks { QStringLiteral("normal") };
+        QMap<QString, QString> peekSiteOverrides;
 
         QString fallbackBrowser { QStringLiteral("auto") };
         QStringList fallbackDomains;
