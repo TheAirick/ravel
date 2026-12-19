@@ -1713,36 +1713,52 @@ int main(int argc, char* argv[])
                 }
             }
 
-            // RAV-101: test-only GUI-thread slowdown hook (compiled only when RAVEL_BUILD_TESTS=ON,
-            // inactive unless RAVEL_TEST_MOTION_WORK_MS is set) to prove --verify-motion budgets
-            // still fail on real per-frame CPU slowdowns.
+            // RAV-101: test-only GUI-thread slowdown hooks (compiled only when RAVEL_BUILD_TESTS=ON,
+            // inactive unless RAVEL_TEST_MOTION_WORK_MS or RAVEL_TEST_SPACE_SWITCH_WORK_MS is set)
+            // to prove --verify-motion budgets still fail on real per-frame and Space-switch CPU slowdowns.
 #ifdef RAVEL_TIMING_FAULT_INJECTION
+            auto burnThreadCpuNs = [](qint64 targetNs) {
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+                auto nowNs = []() -> qint64 {
+                    struct timespec ts {};
+                    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+                    return static_cast<qint64>(ts.tv_sec) * 1000000000LL + static_cast<qint64>(ts.tv_nsec);
+                };
+                qint64 const start = nowNs();
+                volatile unsigned sink = 0;
+                while (nowNs() - start < targetNs) {
+                    for (int i = 0; i < 1000; ++i)
+                        sink = sink + static_cast<unsigned>(i);
+                }
+                (void)sink;
+#else
+                (void)targetNs;
+#endif
+            };
             double const motionWorkMs = qEnvironmentVariable("RAVEL_TEST_MOTION_WORK_MS").toDouble();
             if (motionWorkMs > 0.0 && motionWorkMs <= 50.0) {
                 int const everyN = std::max(1, qEnvironmentVariableIntValue("RAVEL_TEST_MOTION_WORK_EVERY_N"));
                 qint64 const targetNs = static_cast<qint64>(motionWorkMs * 1.0e6);
                 auto frameCounter = std::make_shared<int>(0);
                 QObject::connect(rootWindow, &QQuickWindow::beforeSynchronizing, rootWindow,
-                    [targetNs, everyN, frameCounter]() {
+                    [targetNs, everyN, frameCounter, burnThreadCpuNs]() {
                         int const n = ++(*frameCounter);
                         if ((n % everyN) != 0)
                             return;
-#if defined(CLOCK_THREAD_CPUTIME_ID)
-                        auto nowNs = []() -> qint64 {
-                            struct timespec ts {};
-                            ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-                            return static_cast<qint64>(ts.tv_sec) * 1000000000LL + static_cast<qint64>(ts.tv_nsec);
-                        };
-                        qint64 const start = nowNs();
-                        volatile unsigned sink = 0;
-                        while (nowNs() - start < targetNs) {
-                            for (int i = 0; i < 1000; ++i)
-                                sink = sink + static_cast<unsigned>(i);
-                        }
-                        (void)sink;
-#endif
+                        burnThreadCpuNs(targetNs);
                     },
                     Qt::DirectConnection);
+            }
+            double const spaceSwitchWorkMs = qEnvironmentVariable("RAVEL_TEST_SPACE_SWITCH_WORK_MS").toDouble();
+            if (spaceSwitchWorkMs > 0.0 && spaceSwitchWorkMs <= 50.0) {
+                if (auto* tabMgrForHook = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
+                    qint64 const targetNs = static_cast<qint64>(spaceSwitchWorkMs * 1.0e6);
+                    QObject::connect(tabMgrForHook, &Ravel::TabManager::activeWorkspaceChanged, tabMgrForHook,
+                        [targetNs, burnThreadCpuNs]() {
+                            burnThreadCpuNs(targetNs);
+                        },
+                        Qt::DirectConnection);
+                }
             }
 #endif
         }
