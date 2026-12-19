@@ -12,7 +12,9 @@
 #include "vim/VimHintController.h"
 #include "engine/BackingStoreRelease.h"
 #include "engine/DmaBufTextureImporter.h"
+#include "engine/FaviconPalette.h"
 #include "engine/HoverOverlayRenderer.h"
+#include "importer/ImportTypes.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/RoundedWebViewNode.h"
@@ -40,6 +42,7 @@
 #include "model/WorkspacesModel.h"
 #include "reader/ReaderText.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -49,6 +52,7 @@
 #include <QHoverEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QQuickItemGrabResult>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -12329,6 +12333,451 @@ void test_hover_overlay_and_qml_policy()
 
                 check(warnings.size() == warningsBeforeRav74,
                     "RAV-74 #2: sidebar focus & FindBar checks emit 0 QML warnings");
+            }
+
+            // RAV-46 (item 229): Non-square and offset-viewBox favicons must keep their natural
+            // aspect ratio and stay centered across Essentials, TabRow, PaletteResultRow, and
+            // HistoryPopover (and Ardia import stores empty faviconSource).
+            if (!engine.rootObjects().isEmpty()) {
+                auto* root = engine.rootObjects().first();
+                auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* ravelCfg = Ravel::RavelConfig::instance();
+                auto* historyStore = Ravel::HistoryStore::instance();
+                int const warningsBeforeRav46 = static_cast<int>(warnings.size());
+                QString const prevThemeMode = ravelCfg->themeMode();
+                QString const prevMotionMode = ravelCfg->motionMode();
+
+                ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                ravelCfg->setThemeMode(QStringLiteral("dark"));
+                QCoreApplication::processEvents();
+
+                auto encodePngDataUrl = [](QImage const& img) -> QString {
+                    QByteArray png;
+                    QBuffer buf(&png);
+                    buf.open(QIODevice::WriteOnly);
+                    img.save(&buf, "PNG");
+                    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+                };
+
+                // 1. Normal 32x32 square icon (red rounded tile with white play triangle).
+                QImage normalImg(32, 32, QImage::Format_ARGB32);
+                normalImg.fill(Qt::transparent);
+                {
+                    QPainter p(&normalImg);
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(QColor(QStringLiteral("#E11D48")));
+                    p.drawRoundedRect(QRect(2, 4, 28, 24), 6, 6);
+                    p.setBrush(Qt::white);
+                    QPolygon tri;
+                    tri << QPoint(13, 10) << QPoint(22, 16) << QPoint(13, 22);
+                    p.drawPolygon(tri);
+                }
+                QString const normalRedSquare = encodePngDataUrl(normalImg);
+
+                // 2. Linear-like 64x32 wide PNG (exact 2:1 dimensions emitted by Ladybird when
+                //    halving an undoubled-height BMP-in-ICO), with high-contrast top/bottom edges
+                //    so pixel height measurement in offscreen grabs is unambiguous.
+                QImage wideImg(64, 32, QImage::Format_ARGB32);
+                wideImg.fill(QColor(QStringLiteral("#0B0D12")));
+                {
+                    QPainter p(&wideImg);
+                    p.setRenderHint(QPainter::Antialiasing, false);
+                    p.fillRect(0, 0, 64, 3, QColor(QStringLiteral("#38BDF8")));
+                    p.fillRect(0, 29, 64, 3, QColor(QStringLiteral("#38BDF8")));
+                    p.setPen(QPen(Qt::white, 3));
+                    for (int offset = -24; offset < 72; offset += 10)
+                        p.drawLine(offset, 4, offset + 22, 27);
+                }
+                QString const linearLikeWidePng = encodePngDataUrl(wideImg);
+
+                // 3. Tall 32x64 narrow PNG (1:2 aspect ratio).
+                QImage tallImg(32, 64, QImage::Format_ARGB32);
+                tallImg.fill(Qt::transparent);
+                {
+                    QPainter p(&tallImg);
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(QColor(QStringLiteral("#10B981")));
+                    p.drawRoundedRect(QRect(2, 0, 28, 64), 6, 6);
+                    p.setBrush(Qt::white);
+                    p.drawRoundedRect(QRect(12, 10, 8, 44), 3, 3);
+                }
+                QString const tallNarrowPng = encodePngDataUrl(tallImg);
+
+                // 4. Offset-viewBox 32x16 SVG (2:1 aspect ratio, viewBox starts at 10 20).
+                QByteArray const svgBytes = QByteArrayLiteral(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"16\" viewBox=\"10 20 32 16\">"
+                    "<rect x=\"10\" y=\"20\" width=\"32\" height=\"16\" rx=\"2\" fill=\"#A78BFA\"/>"
+                    "<circle cx=\"26\" cy=\"28\" r=\"5\" fill=\"#FFFFFF\"/>"
+                    "</svg>");
+                QString const offsetViewBoxSvg = QStringLiteral("data:image/svg+xml;base64,")
+                    + QString::fromLatin1(svgBytes.toBase64());
+
+                check(Ravel::FaviconPalette::decodeFaviconDataUrl(linearLikeWidePng).size() == QSize(64, 32),
+                    "RAV-46: FaviconPalette preserves full 64x32 wide icon dimensions without cropping");
+
+                // Populate HistoryStore with all 4 test icons.
+                historyStore->clearForTesting();
+                qint64 const baseTs = 1700000100000LL;
+                historyStore->recordVisit(QStringLiteral("https://offset-svg.example/"), QStringLiteral("Offset SVG 32x16"), offsetViewBoxSvg, QStringLiteral("default"), baseTs + 1000);
+                historyStore->recordVisit(QStringLiteral("https://tall.example/"), QStringLiteral("Tall PNG 32x64"), tallNarrowPng, QStringLiteral("default"), baseTs + 2000);
+                historyStore->recordVisit(QStringLiteral("https://linear-wide.example/"), QStringLiteral("Linear Wide 64x32"), linearLikeWidePng, QStringLiteral("default"), baseTs + 3000);
+                historyStore->recordVisit(QStringLiteral("https://normal.example/"), QStringLiteral("Normal Square 32x32"), normalRedSquare, QStringLiteral("default"), baseTs + 4000);
+
+                // Verify Ardia-style import leaves Essential faviconSource empty (no cached icon copied).
+                if (tabMgr) {
+                    QVector<Ravel::ImportPlanItem> importItems;
+                    Ravel::ImportPlanItem essItem;
+                    essItem.url = QStringLiteral("https://linear-import.example/team/overview");
+                    essItem.title = QStringLiteral("Linear Import Test");
+                    essItem.isEssential = true;
+                    importItems.append(essItem);
+                    auto const importRes = tabMgr->applyImportPlan(tabMgr->currentWorkspaceId(), false, {}, importItems);
+                    bool importedEmptyFav = importRes.createdEssentialTabIds.size() == 1;
+                    if (importedEmptyFav) {
+                        auto const* importedTab = tabMgr->tabById(importRes.createdEssentialTabIds.first());
+                        importedEmptyFav = importedTab != nullptr && importedTab->faviconSource.isEmpty();
+                    }
+                    check(importedEmptyFav,
+                        "RAV-46: imported Essential tab starts with empty faviconSource (no Ardia icon stored)");
+                    if (!importRes.batchId.isEmpty())
+                        tabMgr->undoImportBatch(importRes.batchId);
+                    QCoreApplication::processEvents();
+                }
+
+                QQmlComponent favComp(&engine);
+                favComp.setData(QByteArrayLiteral(R"QML(
+import QtQuick
+import Ravel.Shell
+
+Window {
+    id: favWin
+    width: 860
+    height: 460
+    visible: true
+    color: Theme.canvasBackdrop
+
+    property string normalFav: ""
+    property string wideFav: ""
+    property string tallFav: ""
+    property string svgFav: ""
+    property alias essRowRef: essRow
+    property alias tabRowRef: tabRowSample
+    property alias paletteColRef: paletteCol
+    property alias histPopRef: histPop
+
+    Column {
+        x: 16
+        y: 16
+        width: 396
+        spacing: 10
+
+        Text {
+            text: "Essentials Grid (reference - PreserveAspectFit)"
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+        }
+
+        Row {
+            id: essRow
+            spacing: 8
+            EssentialTile {
+                width: 90; height: 42
+                title: "Normal"
+                url: "https://normal.example/"
+                activeFavicon: favWin.normalFav
+            }
+            EssentialTile {
+                width: 90; height: 42
+                title: "Linear Wide"
+                url: "https://linear-wide.example/"
+                activeFavicon: favWin.wideFav
+                isActive: true
+            }
+            EssentialTile {
+                width: 90; height: 42
+                title: "Tall"
+                url: "https://tall.example/"
+                activeFavicon: favWin.tallFav
+            }
+            EssentialTile {
+                width: 90; height: 42
+                title: "Offset SVG"
+                url: "https://offset-svg.example/"
+                activeFavicon: favWin.svgFav
+            }
+        }
+
+        Item { width: 1; height: 4 }
+
+        Text {
+            text: "Tab Row (reference)"
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+        }
+
+        TabRow {
+            id: tabRowSample
+            width: 384
+            title: "Linear (64x32 wide icon)"
+            url: "https://linear-wide.example/"
+            faviconSource: favWin.wideFav
+            isLoaded: true
+            isActive: true
+        }
+
+        Item { width: 1; height: 4 }
+
+        Text {
+            text: "Command Palette Rows (PaletteResultRow)"
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+        }
+
+        Column {
+            id: paletteCol
+            width: 384
+            spacing: 4
+
+            PaletteResultRow {
+                width: 384
+                index: 0
+                isSelected: false
+                modelData: ({ kind: "history", title: "Normal Square 32x32", subtitle: "normal.example", favicon: favWin.normalFav })
+            }
+            PaletteResultRow {
+                width: 384
+                index: 1
+                isSelected: true
+                modelData: ({ kind: "history", title: "Linear Wide 64x32", subtitle: "linear-wide.example", favicon: favWin.wideFav })
+            }
+            PaletteResultRow {
+                width: 384
+                index: 2
+                isSelected: false
+                modelData: ({ kind: "history", title: "Tall PNG 32x64", subtitle: "tall.example", favicon: favWin.tallFav })
+            }
+            PaletteResultRow {
+                width: 384
+                index: 3
+                isSelected: false
+                modelData: ({ kind: "history", title: "Offset SVG 32x16", subtitle: "offset-svg.example", favicon: favWin.svgFav })
+            }
+        }
+    }
+
+    Item {
+        id: historyHost
+        x: 428
+        y: 16
+        width: 416
+        height: 428
+
+        Text {
+            x: 0
+            y: 0
+            text: "History Popover (HistoryPopover)"
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+        }
+
+        Item {
+            id: historyPopupParent
+            x: 0
+            y: 22
+            width: 416
+            height: 406
+
+            HistoryPopover {
+                id: histPop
+            }
+        }
+    }
+}
+)QML"), QUrl(QStringLiteral("qrc:/qt/qml/Ravel/Shell/Rav46FaviconTest.qml")));
+
+                check(!favComp.isError(), "RAV-46: non-square favicon test harness QML compiles cleanly");
+                if (!favComp.isError()) {
+                    std::unique_ptr<QObject> favObj(favComp.create());
+                    auto* favWin = qobject_cast<QQuickWindow*>(favObj.get());
+                    if (favWin) {
+                        favWin->setProperty("normalFav", normalRedSquare);
+                        favWin->setProperty("wideFav", linearLikeWidePng);
+                        favWin->setProperty("tallFav", tallNarrowPng);
+                        favWin->setProperty("svgFav", offsetViewBoxSvg);
+
+                        auto* essRow = favWin->property("essRowRef").value<QQuickItem*>();
+                        auto* tabRowSample = favWin->property("tabRowRef").value<QQuickItem*>();
+                        auto* paletteCol = favWin->property("paletteColRef").value<QQuickItem*>();
+                        auto* histPop = favWin->property("histPopRef").value<QObject*>();
+                        if (histPop)
+                            QMetaObject::invokeMethod(histPop, "openHistory");
+                        QCoreApplication::processEvents();
+
+                        auto findImageBySource = [](QQuickItem* scope, QString const& src) -> QQuickItem* {
+                            if (!scope)
+                                return nullptr;
+                            QVector<QQuickItem*> stack;
+                            stack.append(scope);
+                            while (!stack.isEmpty()) {
+                                QQuickItem* cur = stack.takeLast();
+                                if (QByteArray(cur->metaObject()->className()).contains("QQuickImage")
+                                    && cur->property("source").toString() == src) {
+                                    return cur;
+                                }
+                                auto const children = cur->childItems();
+                                for (QQuickItem* ch : children) {
+                                    if (ch)
+                                        stack.append(ch);
+                                }
+                            }
+                            return nullptr;
+                        };
+                        auto* histContent = histPop
+                            ? qobject_cast<QQuickItem*>(histPop->property("contentItem").value<QObject*>())
+                            : nullptr;
+                        auto allImagesReady = [&]() -> bool {
+                            QStringList const srcs { normalRedSquare, linearLikeWidePng, tallNarrowPng, offsetViewBoxSvg };
+                            for (QString const& s : srcs) {
+                                auto* eImg = findImageBySource(essRow, s);
+                                auto* pImg = findImageBySource(paletteCol, s);
+                                auto* hImg = findImageBySource(histContent, s);
+                                if (!eImg || eImg->property("status").toInt() != 1
+                                    || !pImg || pImg->property("status").toInt() != 1
+                                    || !hImg || hImg->property("status").toInt() != 1) {
+                                    return false;
+                                }
+                            }
+                            auto* tImg = findImageBySource(tabRowSample, linearLikeWidePng);
+                            return tImg != nullptr && tImg->property("status").toInt() == 1;
+                        };
+
+                        bool const ready = wait_until(allImagesReady, 2000);
+                        QCoreApplication::processEvents();
+                        QThread::msleep(20);
+                        QCoreApplication::processEvents();
+                        check(ready, "RAV-46: all 4 test favicons loaded cleanly in Essentials, TabRow, PaletteResultRow, and HistoryPopover");
+
+                        QImage const grab = favWin->grabWindow();
+                        QString const shotPath = qEnvironmentVariable("RAVEL_FAVICON_SCREENSHOT_PATH").trimmed();
+                        if (!shotPath.isEmpty() && !grab.isNull())
+                            grab.save(shotPath);
+
+                        auto checkImageGeometry = [&](QQuickItem* img, char const* label, bool expectFit, qreal minW, qreal maxW, qreal minH, qreal maxH) {
+                            bool const ok = img != nullptr
+                                && (!expectFit || img->property("fillMode").toInt() == 1)
+                                && img->property("paintedWidth").toDouble() >= minW
+                                && img->property("paintedWidth").toDouble() <= maxW
+                                && img->property("paintedHeight").toDouble() >= minH
+                                && img->property("paintedHeight").toDouble() <= maxH;
+                            if (!ok) {
+                                std::cerr << "  [RAV-46 diag] " << label
+                                          << " img=" << (img ? "ok" : "null")
+                                          << " fillMode=" << (img ? img->property("fillMode").toInt() : -1)
+                                          << " painted=" << (img ? img->property("paintedWidth").toDouble() : -1)
+                                          << "x" << (img ? img->property("paintedHeight").toDouble() : -1) << '\n';
+                            }
+                            check(ok, label);
+                        };
+
+                        // Essentials Grid (16x16 slot, reference)
+                        checkImageGeometry(findImageBySource(essRow, normalRedSquare),
+                            "RAV-46: EssentialTile keeps normal 32x32 icon full square", true, 15.0, 16.5, 15.0, 16.5);
+                        checkImageGeometry(findImageBySource(essRow, linearLikeWidePng),
+                            "RAV-46: EssentialTile keeps wide 64x32 icon aspect-fitted (no crop/stretch)", true, 15.0, 16.5, 7.0, 9.0);
+                        checkImageGeometry(findImageBySource(essRow, tallNarrowPng),
+                            "RAV-46: EssentialTile keeps tall 32x64 icon aspect-fitted", true, 7.0, 9.0, 15.0, 16.5);
+                        checkImageGeometry(findImageBySource(essRow, offsetViewBoxSvg),
+                            "RAV-46: EssentialTile keeps offset-viewBox 32x16 SVG aspect-fitted", true, 15.0, 16.5, 7.0, 9.0);
+
+                        // TabRow (16x16 slot, reference)
+                        checkImageGeometry(findImageBySource(tabRowSample, linearLikeWidePng),
+                            "RAV-46: TabRow keeps wide 64x32 icon aspect-fitted", true, 15.0, 16.5, 7.0, 9.0);
+
+                        // PaletteResultRow (15x15 slot)
+                        checkImageGeometry(findImageBySource(paletteCol, normalRedSquare),
+                            "RAV-46: PaletteResultRow uses PreserveAspectFit for normal 32x32 icon", true, 14.0, 15.5, 14.0, 15.5);
+                        checkImageGeometry(findImageBySource(paletteCol, linearLikeWidePng),
+                            "RAV-46: PaletteResultRow keeps wide 64x32 icon aspect-fitted (not stretched)", true, 14.0, 15.5, 6.5, 8.5);
+                        checkImageGeometry(findImageBySource(paletteCol, tallNarrowPng),
+                            "RAV-46: PaletteResultRow keeps tall 32x64 icon aspect-fitted (not stretched)", true, 6.5, 8.5, 14.0, 15.5);
+                        checkImageGeometry(findImageBySource(paletteCol, offsetViewBoxSvg),
+                            "RAV-46: PaletteResultRow keeps offset-viewBox 32x16 SVG aspect-fitted", true, 14.0, 15.5, 6.5, 8.5);
+
+                        // HistoryPopover (15x15 slot)
+                        checkImageGeometry(findImageBySource(histContent, normalRedSquare),
+                            "RAV-46: HistoryPopover uses PreserveAspectFit for normal 32x32 icon", true, 14.0, 15.5, 14.0, 15.5);
+                        checkImageGeometry(findImageBySource(histContent, linearLikeWidePng),
+                            "RAV-46: HistoryPopover keeps wide 64x32 icon aspect-fitted (not stretched)", true, 14.0, 15.5, 6.5, 8.5);
+                        checkImageGeometry(findImageBySource(histContent, tallNarrowPng),
+                            "RAV-46: HistoryPopover keeps tall 32x64 icon aspect-fitted (not stretched)", true, 6.5, 8.5, 14.0, 15.5);
+                        checkImageGeometry(findImageBySource(histContent, offsetViewBoxSvg),
+                            "RAV-46: HistoryPopover keeps offset-viewBox 32x16 SVG aspect-fitted", true, 14.0, 15.5, 6.5, 8.5);
+
+                        // Pixel checks: inside the 15x15 slot for the wide 64x32 icon, painted pixels
+                        // must occupy a centered band (spanHeight <= 10, minY >= 2, maxY <= 12).
+                        auto checkVerticalBandPixels = [&](QQuickItem* img, char const* label) {
+                            bool ok = false;
+                            int minY = 999;
+                            int maxY = -1;
+                            if (img && img->parentItem() && !grab.isNull()) {
+                                qreal const dpr = (favWin->width() > 0)
+                                    ? (static_cast<qreal>(grab.width()) / static_cast<qreal>(favWin->width()))
+                                    : 1.0;
+                                QPointF const bgPt = img->parentItem()->mapToScene(QPointF(2.5, 2.5));
+                                QColor const bg = grab.pixelColor(
+                                    qBound(0, qRound(bgPt.x() * dpr), grab.width() - 1),
+                                    qBound(0, qRound(bgPt.y() * dpr), grab.height() - 1));
+                                QPointF const tl = img->mapToScene(QPointF(0.0, 0.0));
+                                for (int ly = 0; ly < 15; ++ly) {
+                                    bool rowHasIcon = false;
+                                    for (int lx = 0; lx < 15; ++lx) {
+                                        int const px = qBound(0, qRound((tl.x() + lx + 0.5) * dpr), grab.width() - 1);
+                                        int const py = qBound(0, qRound((tl.y() + ly + 0.5) * dpr), grab.height() - 1);
+                                        QColor const c = grab.pixelColor(px, py);
+                                        int const dist = qAbs(c.red() - bg.red()) + qAbs(c.green() - bg.green()) + qAbs(c.blue() - bg.blue());
+                                        if (dist > 35) {
+                                            rowHasIcon = true;
+                                            break;
+                                        }
+                                    }
+                                    if (rowHasIcon) {
+                                        minY = std::min(minY, ly);
+                                        maxY = std::max(maxY, ly);
+                                    }
+                                }
+                                int const span = (maxY >= minY) ? (maxY - minY + 1) : 0;
+                                ok = span > 0 && span <= 10 && minY >= 2 && maxY <= 12;
+                                if (!ok) {
+                                    std::cerr << "  [RAV-46 pixel diag] " << label
+                                              << " minY=" << minY << " maxY=" << maxY << " span=" << span
+                                              << " bg=" << bg.name().toStdString() << '\n';
+                                }
+                            }
+                            check(ok, label);
+                        };
+                        checkVerticalBandPixels(findImageBySource(paletteCol, linearLikeWidePng),
+                            "RAV-46 pixel check: PaletteResultRow renders 64x32 icon centered without vertical stretch");
+                        checkVerticalBandPixels(findImageBySource(histContent, linearLikeWidePng),
+                            "RAV-46 pixel check: HistoryPopover renders 64x32 icon centered without vertical stretch");
+
+                        if (histPop)
+                            QMetaObject::invokeMethod(histPop, "closeHistory");
+                        favWin->close();
+                    }
+                }
+
+                historyStore->clearForTesting();
+                ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"%1\"\n").arg(prevMotionMode));
+                ravelCfg->setThemeMode(prevThemeMode);
+                QCoreApplication::processEvents();
+                check(warnings.size() == warningsBeforeRav46,
+                    "RAV-46: non-square favicon checks emit 0 QML warnings");
             }
         }
     }

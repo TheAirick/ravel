@@ -62,6 +62,8 @@ Item {
                     source: rowItem.itemFavicon
                     smooth: true
                     mipmap: true
+                    sourceSize: Qt.size(32, 32)
+                    fillMode: Image.PreserveAspectFit
                 }
 
                 Rectangle {
