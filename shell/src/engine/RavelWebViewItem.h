@@ -291,15 +291,19 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stopLoading();
 
-    // RAV-56: crash card and hang notice. A crashed page shows upstream's crash state (the
-    // renderer was already replaced; reload() brings the page back). A visible page that answers
-    // no probe for kHangThresholdMs is "not responding": Wait checks again later, Reload ends the
+    // RAV-56 / RAV-103: crash card and idle-aware hang notice. A crashed page shows upstream's
+    // crash state (the renderer was already replaced; reload() brings the page back). A visible
+    // page in an exposed, non-minimised window is watched when it needs checking (just shown,
+    // loading, or after user/script activity) using a single-shot timer armed for the exact next
+    // due time, and stopped once the page is quiet and confirmed alive. A page that answers no
+    // probe for kHangThresholdMs is "not responding": Wait checks again later, Reload ends the
     // stuck renderer and reloads the page in a fresh one.
     static constexpr int kHangThresholdMs = 15000;
     static constexpr int kHangProbeTickMs = 500;
-    // A healthy page is asked every kHangHealthyPingMs, so its last answer is at most that old
-    // when it stops answering: the notice shows 13.5–15.5 s into a hang (Chromium waits 15 s).
-    static constexpr int kHangHealthyPingMs = 1500;
+    // While actively watched, ask after kHangHealthyPingMs of silence from the renderer.
+    static constexpr int kHangHealthyPingMs = 5000;
+    static constexpr int kHangRetryPingMs = 2000;
+    static constexpr int kHangInitialPingMs = 200;
     bool crashed() const { return m_crashed; }
     bool crashedForMemory() const { return m_crashedForMemory; }
     QString crashedUrl() const { return m_crashedUrl; }
@@ -310,6 +314,7 @@ public:
     void setCrashStateForTesting(bool crashed, bool forMemory);
     // Tests: the page answered at least one hang probe since its renderer started.
     bool hangProbeHeardFromPageForTesting() const { return m_hangHeardSinceRendererStart; }
+    bool hangProbeTimerActiveForTesting() const { return m_hangProbeTimer.isActive(); }
     // RAV-69: per-screen display metadata inspection & simulated-screen test hooks.
     double appliedDisplayRefreshRate() const { return m_appliedRefreshRate; }
     Optional<u64> appliedDisplayId() const { return m_appliedDisplayId; }
@@ -506,6 +511,7 @@ protected:
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
     void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override;
     void itemChange(ItemChange change, ItemChangeData const& value) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -731,6 +737,10 @@ private:
     void clearCrashAndHangState();
     void scheduleCrashRecoveryRepresent();
     bool shouldProbeForHang() const;
+    bool needsHangWatch() const;
+    void scheduleNextHangProbe();
+    void noteHangWatchActivity(bool immediate = false);
+    void noteHangRendererMessage();
     void hangProbeTick();
     void resetHangProbe(bool rendererChanged = true);
     void syncHangProbeTimer();
@@ -753,6 +763,8 @@ private:
     qint64 m_hangLastPingSentMs { -1 };
     qint64 m_hangLastReplyMs { -1 };
     bool m_hangHeardSinceRendererStart { false };
+    bool m_hangWatchRequested { true };
+    bool m_hangWatchImmediate { true };
     qint64 m_hangWaitUntilMs { -1 };
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };
@@ -793,7 +805,9 @@ private:
     bool m_screenRectsDirty { false };
     int m_displayMetadataSyncCount { 0 };
     QMetaObject::Connection m_windowVisibleConnection;
+    QMetaObject::Connection m_windowVisibilityConnection;
     QMetaObject::Connection m_windowActiveConnection;
+    QPointer<QQuickWindow> m_windowExposeFilterWindow;
     QMetaObject::Connection m_beforeSynchronizingConnection;
     QMetaObject::Connection m_afterRenderingConnection;
     QMetaObject::Connection m_renderFrameSwappedConnection;

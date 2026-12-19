@@ -525,9 +525,14 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             reloadPressed && recovered && noCard && !recovered->crashed() && !recovered->unresponsive()
                 && Harness::pumpUntil([&]() { return processGone(stuckPid); }, 3000),
             QStringLiteral("stuck pid %1 gone=%2, new pid %3").arg(stuckPid).arg(processGone(stuckPid)).arg(recovered ? recovered->webContentPid() : 0));
-        // A healthy page never shows the notice.
+        // A healthy page never shows the notice, and its hang-probe timer goes idle once confirmed alive.
         Harness::pumpMs(RavelWebViewItem::kHangThresholdMs + 2 * RavelWebViewItem::kHangProbeTickMs);
-        h.step(QStringLiteral("9.healthy-page-no-notice"), recovered && !recovered->unresponsive() && !shownCard(window, hangTab));
+        h.step(QStringLiteral("9.healthy-page-no-notice"),
+            recovered && !recovered->unresponsive() && !shownCard(window, hangTab)
+                && !recovered->hangProbeTimerActiveForTesting(),
+            QStringLiteral("unresponsive=%1 timerActive=%2")
+                .arg(recovered && recovered->unresponsive())
+                .arg(recovered && recovered->hangProbeTimerActiveForTesting()));
     }
 
     // ---- 3b. No false alarms: a page with scripting off, and a slow first load ----
