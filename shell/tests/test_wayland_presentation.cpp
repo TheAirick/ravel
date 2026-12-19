@@ -1029,7 +1029,6 @@ void test_hover_overlay_and_qml_policy()
                  "AnimatedThemeIcon",
                  "AppIconPicker",
                  "ArchiveDrawer",
-                 "ArchiveNoticeRow",
                  "AutofillPopup",
                  "BottomStrip",
                  "ChromeHost",

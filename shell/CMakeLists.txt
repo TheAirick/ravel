@@ -264,7 +264,6 @@ foreach(_comp
     AnimatedThemeIcon.qml
     AppIconPicker.qml
     ArchiveDrawer.qml
-    ArchiveNoticeRow.qml
     AutofillPopup.qml
     BottomStrip.qml
     ChromeHost.qml
@@ -712,7 +711,6 @@ qt_add_qml_module(ravel-shell
         qml/components/AnimatedThemeIcon.qml
         qml/components/AppIconPicker.qml
         qml/components/ArchiveDrawer.qml
-        qml/components/ArchiveNoticeRow.qml
         qml/components/AutofillPopup.qml
         qml/components/BottomStrip.qml
         qml/components/ChromeHost.qml
