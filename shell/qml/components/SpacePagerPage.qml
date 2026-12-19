@@ -1,14 +1,13 @@
 import QtQuick
+import QtQuick.Shapes
 import Qt.labs.qmlmodels
 import Ravel.Shell
 
-// RAV-76 / RAV-53 item 4: Pixel-faithful read-only page view of a non-active Space during a Space
-// pager transition (leaving page, intermediate page on a jump, or live neighbour during a swipe).
-// Uses the exact same row components as SidebarList (TabRow, SplitTabRow, TabGroupSection,
-// FolderTileGrid, SectionDivider, NewTabRow, DraftTabRow + ActiveRowPill appearance) so the
-// leaving page never visibly pops or flickers on the first moving frame.
-// In snapshotMode (pick/jump) on GPU, captures once into a ShaderEffectSource { live: false }
-// so the 277 ms slide costs 0 GUI-thread work per frame; released when the transition ends.
+// RAV-76 / RAV-53 item 4 / RAV-108: Pixel-faithful read-only page view of a non-active Space during
+// a Space pager transition (leaving page, intermediate page on a jump, or live neighbour during a
+// swipe). Kept in SpaceStrip's bounded LRU cache (max 4 pages), paused when idle (active: false on
+// SidebarListModel, snapshotSource released), and built from lightweight read-only PagerTabRow
+// delegates with ListView reuseItems: true so switching Spaces stays well under the 8 ms budget.
 Item {
     id: pageRoot
 
@@ -19,10 +18,14 @@ Item {
     property color spaceAccent: Theme.workspaceAccent
     property real initialContentY: 0
     property bool snapshotMode: true
+    // True while participating in an active transition (visible on screen) or being warmed.
+    property bool cacheActive: false
+    property bool _warming: false
+    property bool _needsLayout: true
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
-    readonly property bool useSnapshot: snapshotMode && !isSoftwareRenderer && width > 1 && height > 1
+    readonly property bool useSnapshot: cacheActive && snapshotMode && !isSoftwareRenderer && width > 1 && height > 1
     readonly property string newTabPosition: RavelConfig.newTabPosition
     readonly property int estimatedContentHeight: pageModel.count * (Theme.rowH + Theme.rowGap)
         + pageModel.tileLineCount * (Theme.folderTileH + Theme.tileGap)
@@ -31,7 +34,6 @@ Item {
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
 
     property bool _capturedVisible: false
-    property bool _completed: false
     property bool _destroyed: false
     property Item _activeRowItem: null
 
@@ -44,7 +46,7 @@ Item {
         var children = pageListView.contentItem ? pageListView.contentItem.children : []
         for (var i = 0; i < children.length; ++i) {
             var ch = children[i]
-            if (ch && ch._pagerIsActiveRow === true) {
+            if (ch && !ch.pooled && ch._pagerIsActiveRow === true) {
                 found = ch
                 break
             }
@@ -52,51 +54,149 @@ Item {
         pageRoot._activeRowItem = found
     }
 
-    function _scheduleCapture() {
-        Qt.callLater(function() {
-            if (pageRoot && !pageRoot._destroyed)
-                pageRoot.captureNow()
-        })
-    }
-
-    function captureNow() {
+    function _applyScrollAndLayout(forceScrollCheck) {
         if (_destroyed)
             return
-        pageListView.forceLayout()
-        if (initialContentY > 0 && pageListView.contentHeight > pageListView.height) {
-            var maxY = Math.max(0, pageListView.contentHeight - pageListView.height)
-            pageListView.contentY = Math.min(maxY, initialContentY)
+        if (_needsLayout) {
             pageListView.forceLayout()
+            _needsLayout = false
+        }
+        if (forceScrollCheck) {
+            var maxY = Math.max(0, pageListView.contentHeight - pageListView.height)
+            var wantY = (initialContentY > 0 && pageListView.contentHeight > pageListView.height)
+                ? Math.min(maxY, initialContentY)
+                : 0
+            if (Math.abs(pageListView.contentY - wantY) > 0.5) {
+                pageListView.contentY = wantY
+                pageListView.forceLayout()
+            }
         }
         _syncActiveRow()
+    }
+
+    function prepareForDisplay(pIndex, actTabId, contentY, snapMode, wsAccent) {
+        if (_destroyed)
+            return
+        _warming = false
+        pageIndex = pIndex
+        activeTabId = actTabId
+        initialContentY = contentY
+        snapshotMode = snapMode
+        spaceAccent = wsAccent
+        _capturedVisible = false
+        cacheActive = true
+        pageModel.syncIfDirty()
+        _applyScrollAndLayout(true)
         if (useSnapshot)
             snapshotSource.scheduleUpdate()
     }
 
+    function warmIdle(actTabId, wsAccent) {
+        if (_destroyed || cacheActive || workspaceId.length === 0)
+            return
+        activeTabId = actTabId
+        spaceAccent = wsAccent
+        initialContentY = 0
+        _warming = true
+        pageModel.syncIfDirty()
+        _applyScrollAndLayout(false)
+        _warming = false
+    }
+
+    function parkIdle() {
+        if (_destroyed)
+            return
+        _warming = false
+        cacheActive = false
+        _capturedVisible = false
+        pageIndex = -1
+        objectName = ""
+    }
+
+    function _scheduleCapture() {
+        Qt.callLater(function() {
+            if (pageRoot && !pageRoot._destroyed && pageRoot.cacheActive) {
+                pageRoot._applyScrollAndLayout(true)
+                if (pageRoot.useSnapshot)
+                    snapshotSource.scheduleUpdate()
+            }
+        })
+    }
+
     onOpacityChanged: {
-        if (opacity > 0.001 && useSnapshot && !_capturedVisible) {
+        if (cacheActive && opacity > 0.001 && useSnapshot && !_capturedVisible) {
             _capturedVisible = true
-            captureNow()
+            _applyScrollAndLayout(false)
+            snapshotSource.scheduleUpdate()
         }
     }
     onWorkspaceIdChanged: {
         _capturedVisible = false
         _activeRowItem = null
-        if (_completed)
-            _scheduleCapture()
+        _needsLayout = true
+    }
+    onActiveTabIdChanged: {
+        if (cacheActive)
+            _syncActiveRow()
     }
     onWidthChanged: if (useSnapshot) _scheduleCapture()
     onHeightChanged: if (useSnapshot) _scheduleCapture()
-    Component.onCompleted: {
-        _completed = true
-        captureNow()
-    }
 
     SidebarListModel {
         id: pageModel
+        // Declared first so idle cached pages do zero work while other Spaces mutate.
+        // In snapshotMode (pick/jump slides), prepareForDisplay() syncs once and keeps the model
+        // paused during the slide so switchWorkspace's subsequent workspacesChanged/structureChanged
+        // signals never trigger redundant 200-tab rebuilds on the switch frame (RAV-108).
+        active: (pageRoot.cacheActive && !pageRoot.snapshotMode) || pageRoot._warming
         tabManager: pageRoot.tabManager
         config: RavelConfig
         workspaceId: pageRoot.workspaceId
+    }
+
+    Connections {
+        target: pageModel
+        function onRowsInserted() { pageRoot._needsLayout = true }
+        function onRowsRemoved() { pageRoot._needsLayout = true }
+        function onRowsMoved() { pageRoot._needsLayout = true }
+        function onModelReset() { pageRoot._needsLayout = true }
+        function onWorkspaceIdChanged() { pageRoot._needsLayout = true }
+    }
+
+    // Lightweight read-only "+ New Tab" row matching resting NewTabRow.qml pixel-for-pixel
+    // without PressSpring, HoverHandler, MouseAreas, or Color/Rotation animations.
+    component PagerNewTabRow: Item {
+        height: Theme.rowH
+
+        WonderIcon {
+            x: Theme.rowPadL - 1
+            anchors.verticalCenter: parent.verticalCenter
+            name: "plus"
+            opticalSize: 18
+            animateColor: false
+            color: Theme.iconSecondary
+        }
+
+        Text {
+            x: Theme.rowPadL + Theme.favicon + Theme.iconTextGap
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("New Tab")
+            color: Theme.inkA(0.50)
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
+            font.weight: Theme.fontWeightMedium
+            font.hintingPreference: Font.PreferNoHinting
+        }
+
+        WonderIcon {
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.closeBtnInset + Math.round((Theme.closeBtnSize - 16) * 0.5)
+            anchors.verticalCenter: parent.verticalCenter
+            name: "chevron-down"
+            opticalSize: 16
+            animateColor: false
+            color: Theme.iconSecondary
+        }
     }
 
     Item {
@@ -124,6 +224,7 @@ Item {
                 interactive: false
                 boundsBehavior: Flickable.StopAtBounds
                 cacheBuffer: 0
+                reuseItems: true
                 currentIndex: -1
                 keyNavigationEnabled: false
 
@@ -134,7 +235,7 @@ Item {
                     z: -4
                     enabled: false
                     readonly property Item targetRow: pageRoot._activeRowItem
-                    visible: targetRow !== null && targetRow.visible
+                    visible: targetRow !== null && targetRow.visible && !targetRow.pooled
                     x: targetRow ? targetRow.pillX : 0
                     y: targetRow ? targetRow.y : 0
                     width: targetRow ? targetRow.pillWidth : 0
@@ -173,95 +274,55 @@ Item {
 
                     DelegateChoice {
                         roleValue: "tab"
-                        Item {
-                            id: tabWrap
+                        PagerTabRow {
+                            id: pagerTab
                             required property int index
-                            required property string rowKey
-                            required property int tabId
-                            required property string title
-                            required property string url
-                            required property string faviconSource
-                            required property int depth
-                            required property bool isActive
-                            required property bool isLoaded
-                            required property bool canUnload
-                            required property bool isLoading
-                            required property string lifecycleState
-                            required property bool agentActive
-                            required property bool agentPaused
-                            required property bool isAudible
-                            required property bool isMuted
-                            required property bool isPinned
-                            required property bool isPeek
-                            required property bool isDraft
-                            required property bool recentlySpawned
-                            required property string groupId
-                            required property bool isStack
-                            required property string stackId
-                            required property string stackName
-                            required property int stackCount
-                            required property var stackFavicons
-                            required property real archiveSoonFraction
-                            required property int archiveMinutesRemaining
+                            required tabId
+                            required title
+                            required faviconSource
+                            required depth
+                            required isActive
+                            required isLoaded
+                            required canUnload
+                            required isLoading
+                            required agentActive
+                            required agentPaused
+                            required isAudible
+                            required isMuted
+                            required isPinned
+                            required isPeek
+                            required isDraft
+                            required isStack
+                            required stackCount
+                            required stackFavicons
+                            required archiveSoonFraction
 
-                            readonly property bool _pagerIsActiveRow:
-                                isActive || (pageRoot.activeTabId >= 0 && tabId === pageRoot.activeTabId)
-                            readonly property real pillX: innerTab.pillX
-                            readonly property real pillWidth: innerTab.pillWidth
+                            readonly property bool _pagerIsActiveRow: effectiveActive
 
                             width: pageListView.width
-                            height: innerTab.height
+                            forceActive: pageRoot.activeTabId >= 0 && tabId === pageRoot.activeTabId
 
                             on_PagerIsActiveRowChanged: {
-                                if (_pagerIsActiveRow)
-                                    pageRoot._activeRowItem = tabWrap
-                                else if (pageRoot._activeRowItem === tabWrap)
+                                if (!pooled && _pagerIsActiveRow)
+                                    pageRoot._activeRowItem = pagerTab
+                                else if (pageRoot._activeRowItem === pagerTab)
                                     pageRoot._activeRowItem = null
+                            }
+                            ListView.onPooled: {
+                                if (pageRoot._activeRowItem === pagerTab)
+                                    pageRoot._activeRowItem = null
+                            }
+                            ListView.onReused: {
+                                if (_pagerIsActiveRow)
+                                    pageRoot._activeRowItem = pagerTab
                             }
                             Component.onCompleted: {
                                 if (_pagerIsActiveRow)
-                                    pageRoot._activeRowItem = tabWrap
+                                    pageRoot._activeRowItem = pagerTab
                             }
                             Component.onDestruction: {
-                                if (pageRoot._activeRowItem === tabWrap)
+                                if (pageRoot._activeRowItem === pagerTab)
                                     pageRoot._activeRowItem = null
-                            }
-
-                            TabRow {
-                                id: innerTab
-                                objectName: ""
-                                width: parent.width
-                                enabled: false
-                                tabManager: pageRoot.tabManager
-                                rowKey: tabWrap.rowKey
-                                tabId: tabWrap.tabId
-                                title: tabWrap.title
-                                url: tabWrap.url
-                                faviconSource: tabWrap.faviconSource
-                                depth: tabWrap.depth
-                                isActive: tabWrap._pagerIsActiveRow
-                                isLoaded: tabWrap.isLoaded
-                                canUnload: tabWrap.canUnload
-                                isLoading: tabWrap.isLoading
-                                lifecycleState: tabWrap.lifecycleState
-                                agentActive: tabWrap.agentActive
-                                agentPaused: tabWrap.agentPaused
-                                isAudible: tabWrap.isAudible
-                                isMuted: tabWrap.isMuted
-                                isPinned: tabWrap.isPinned
-                                isPeek: tabWrap.isPeek
-                                isDraft: tabWrap.isDraft
-                                recentlySpawned: false
-                                groupId: tabWrap.groupId
-                                isStack: tabWrap.isStack
-                                stackId: tabWrap.stackId
-                                stackName: tabWrap.stackName
-                                stackCount: tabWrap.stackCount
-                                stackFavicons: tabWrap.stackFavicons
-                                archiveSoonFraction: tabWrap.archiveSoonFraction
-                                archiveMinutesRemaining: tabWrap.archiveMinutesRemaining
-                                openOnPress: false
-                                suppressHoverHighlight: true
                             }
                         }
                     }
@@ -335,25 +396,95 @@ Item {
 
                     DelegateChoice {
                         roleValue: "divider"
-                        SectionDivider {
-                            objectName: ""
+                        Item {
+                            id: pagerDivider
                             required property int index
+                            property bool pooled: false
+                            readonly property bool pinnedCollapsed: pageRoot.tabManager ? pageRoot.tabManager.pinnedCollapsed : false
+                            readonly property int pinnedCount: pageRoot.tabManager ? pageRoot.tabManager.workspacePinnedCount(pageRoot.workspaceId) : 0
+                            readonly property real dashLeftX: pinnedCollapsed && collapsedPinnedLoader.item
+                                ? Math.round(Theme.rowPadL + collapsedPinnedLoader.item.width + 7)
+                                : Theme.rowPadL
+                            readonly property real dashWidth: Math.max(0, Math.round(width - Theme.rowPadL) - dashLeftX)
+
                             width: pageListView.width
-                            enabled: false
-                            pinnedCollapsed: pageRoot.tabManager ? pageRoot.tabManager.pinnedCollapsed : false
-                            pinnedCount: pageRoot.tabManager ? pageRoot.tabManager.workspacePinnedCount(pageRoot.workspaceId) : 0
-                            todayCount: pageRoot.tabManager ? pageRoot.tabManager.workspaceTodayCount(pageRoot.workspaceId) : 0
+                            height: Theme.dividerBlockH
+                            visible: !pooled
+                            ListView.onPooled: pagerDivider.pooled = true
+                            ListView.onReused: pagerDivider.pooled = false
+
+                            Loader {
+                                id: collapsedPinnedLoader
+                                active: pagerDivider.pinnedCollapsed
+                                x: Theme.rowPadL
+                                height: parent.height
+                                sourceComponent: Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 4
+                                    opacity: 0.78
+
+                                    Item {
+                                        width: 9
+                                        height: 9
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        WonderIcon {
+                                            anchors.centerIn: parent
+                                            name: "chevron-right"
+                                            opticalSize: 16
+                                            animateColor: false
+                                            color: Theme.iconSecondary
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: pagerDivider.pinnedCount > 0
+                                            ? qsTr("Pinned (%1)").arg(pagerDivider.pinnedCount)
+                                            : qsTr("Pinned")
+                                        color: Theme.textSecondary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSmall
+                                        font.weight: Theme.fontWeightMedium
+                                        font.hintingPreference: Font.PreferNoHinting
+                                    }
+                                }
+                            }
+
+                            Shape {
+                                id: pagerDashedLine
+                                x: pagerDivider.dashLeftX
+                                width: pagerDivider.dashWidth
+                                height: 2
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: pagerDivider.dashWidth >= 10
+
+                                ShapePath {
+                                    strokeWidth: 1
+                                    strokeColor: Theme.inkA(0.16)
+                                    fillColor: "transparent"
+                                    strokeStyle: ShapePath.DashLine
+                                    dashPattern: [2, 3]
+                                    startX: 0
+                                    startY: 1
+                                    PathLine {
+                                        x: pagerDashedLine.width
+                                        y: 1
+                                    }
+                                }
+                            }
                         }
                     }
 
                     DelegateChoice {
                         roleValue: "newTab"
-                        NewTabRow {
-                            objectName: ""
+                        PagerNewTabRow {
+                            id: pagerNewTabDelegate
                             required property int index
+                            property bool pooled: false
                             width: pageListView.width
-                            enabled: false
-                            todayMenuOpen: false
+                            visible: !pooled
+                            ListView.onPooled: pagerNewTabDelegate.pooled = true
+                            ListView.onReused: pagerNewTabDelegate.pooled = false
                         }
                     }
 
@@ -365,6 +496,7 @@ Item {
                             required property string title
                             required property string rowKey
                             required property bool isActive
+                            property bool pooled: false
 
                             readonly property bool _pagerIsActiveRow: isActive
                             readonly property real pillX: innerDraft.pillX
@@ -372,7 +504,18 @@ Item {
 
                             width: pageListView.width
                             height: innerDraft.height
+                            visible: !pooled
 
+                            ListView.onPooled: {
+                                draftWrap.pooled = true
+                                if (pageRoot._activeRowItem === draftWrap)
+                                    pageRoot._activeRowItem = null
+                            }
+                            ListView.onReused: {
+                                draftWrap.pooled = false
+                                if (_pagerIsActiveRow)
+                                    pageRoot._activeRowItem = draftWrap
+                            }
                             Component.onCompleted: {
                                 if (_pagerIsActiveRow)
                                     pageRoot._activeRowItem = draftWrap
@@ -404,31 +547,26 @@ Item {
                         : 0
                     visible: height > 0
 
-                    NewTabRow {
-                        objectName: ""
+                    PagerNewTabRow {
                         y: Theme.rowGap
                         width: parent.width
-                        enabled: false
-                        todayMenuOpen: false
                     }
                 }
             }
         }
 
         // Sticky footer "+ New Tab" row when list overflows (matches SidebarList.qml)
-        NewTabRow {
+        PagerNewTabRow {
             id: stickyBottomNewTabRow
-            objectName: ""
             visible: pageRoot.newTabPosition === "bottom" && pageRoot.listOverflows
-            enabled: false
-            todayMenuOpen: false
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
         }
     }
 
-    // One-shot GPU snapshot of the page when snapshotMode is active (0 GUI cost during slide).
+    // One-shot GPU snapshot of the page while participating in a slide (0 GUI cost per frame;
+    // released when parked idle so cached pages hold zero idle GPU texture memory).
     ShaderEffectSource {
         id: snapshotSource
         anchors.fill: parent
