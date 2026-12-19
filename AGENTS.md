@@ -76,6 +76,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-download-flood
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-content-blocker
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-before-unload
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-peek
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-motion
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
@@ -109,7 +112,9 @@ a throwaway HOME: an engine check (no AVX-512 in any engine library or helper ou
 a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel-known-bugs-tests`
 when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate and every
 `python3 scripts/*.py` check listed in §4 (read from the commit under test, so a new gate needs no
-script change), `--verify-resume` on the tests-on shell, and `cargo test --workspace`. It prints one
+script change), `--verify-resume` on the tests-on shell, `--render-check=<local page>` with
+`--verify-frosted-peek` and `--verify-rounded-corners`, `--verify-media-mpris` on a private D-Bus,
+and `cargo test --workspace`. It prints one
 results table, naming the failing checks of any failed step, and exits non-zero if any step failed.
 
 A gate that exits 1 with only timing checks failing (checks whose *name* says latency, p95, median or

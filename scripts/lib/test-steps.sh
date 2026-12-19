@@ -56,6 +56,51 @@ sandbox_run() { # log-file command...
   return $rc
 }
 
+# sandbox_run_private_dbus LOG COMMAND...: like sandbox_run, but runs COMMAND on a throwaway
+# private session D-Bus (short /tmp socket path) instead of the host bus, for checks such as
+# --verify-media-mpris that register well-known bus names. Set DBUS_RUN_SESSION to override lookup.
+sandbox_run_private_dbus() { # log-file command...
+  local log=$1; shift
+  local drs=${DBUS_RUN_SESSION:-$(command -v dbus-run-session 2>/dev/null || true)}
+  if [ -z "$drs" ]; then
+    echo "sandbox_run_private_dbus: dbus-run-session not found" > "$log"
+    return 127
+  fi
+  local sb=${SANDBOX_DIR:-}
+  [ -n "$sb" ] || sb=$(mktemp -d "${TMPDIR:-/tmp}/ravel-ct-XXXXXX")
+  mkdir -p "$sb"/{home,config,data,state,cache,run,tmp}; chmod 700 "$sb/run"
+  local dbus_dir
+  dbus_dir=$(mktemp -d /tmp/ravel-dbus-XXXXXX)
+  chmod 700 "$dbus_dir"
+  cat > "$dbus_dir/bus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$dbus_dir/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+  local dd_args=()
+  local sibling_dd
+  sibling_dd="$(dirname "$drs")/dbus-daemon"
+  [ -x "$sibling_dd" ] && dd_args=("--dbus-daemon=$sibling_dd")
+  # shellcheck disable=SC2086 # EXTRA_ENV is a list of NAME=value words
+  env -i PATH="$PATH" LANG=C.UTF-8 HOME="$sb/home" XDG_CONFIG_HOME="$sb/config" XDG_DATA_HOME="$sb/data" \
+    XDG_STATE_HOME="$sb/state" XDG_CACHE_HOME="$sb/cache" XDG_RUNTIME_DIR="$sb/run" TMPDIR="$sb/tmp" \
+    QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS="disabled:" \
+    ${EXTRA_ENV:-} timeout "${STEP_TIMEOUT:-900}" \
+    "$drs" "${dd_args[@]}" --config-file="$dbus_dir/bus.conf" -- "$@" > "$log" 2>&1
+  local rc=$?
+  rm -rf "$dbus_dir"
+  [ -n "${SANDBOX_DIR:-}" ] || rm -rf "$sb"
+  return $rc
+}
+
 # fail_names LOG: the name of every failing check in LOG, one per line, without its detail. Gates
 # print either "FAIL name (detail)" / "FAIL: name" or "ravel-shell: verify-x [name] FAIL (detail)".
 fail_names() {

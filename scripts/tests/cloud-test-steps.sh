@@ -124,6 +124,27 @@ main() {
     echo "FAIL: RETRIED=$RETRIED, want 7"; failures=$((failures + 1))
   fi
 
+  # sandbox_run_private_dbus: isolates the test command on a throwaway bus and cleans it up.
+  if command -v dbus-run-session > /dev/null; then
+    local pbus_addr pbus_dir
+    if BUS="/nonexistent/host-bus" DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/host-bus" \
+       sandbox_run_private_dbus "$dir/pbus.log" sh -c 'printf "%s\n" "$DBUS_SESSION_BUS_ADDRESS"'; then
+      pbus_addr=$(cat "$dir/pbus.log")
+      pbus_dir=$(printf '%s' "$pbus_addr" | sed -n -E 's|^unix:path=(/tmp/ravel-dbus-[^/]+)/bus.*|\1|p')
+      if [ -n "$pbus_dir" ] && ! printf '%s' "$pbus_addr" | grep -q '/nonexistent/host-bus' && [ ! -e "$pbus_dir" ]; then
+        echo "PASS: sandbox_run_private_dbus uses isolated /tmp bus and cleans up"
+      else
+        echo "FAIL: sandbox_run_private_dbus addr='$pbus_addr' dir='$pbus_dir' exists=$([ -e "$pbus_dir" ] && echo yes || echo no)"
+        failures=$((failures + 1))
+      fi
+    else
+      echo "FAIL: sandbox_run_private_dbus exited non-zero: $(cat "$dir/pbus.log")"
+      failures=$((failures + 1))
+    fi
+  else
+    echo "SKIP: sandbox_run_private_dbus: no dbus-run-session on PATH"
+  fi
+
   # newer_than: the runner's check for a clock that went back.
   mkdir -p "$dir/target"
   touch -d '1 hour ago' "$dir/target/old"
