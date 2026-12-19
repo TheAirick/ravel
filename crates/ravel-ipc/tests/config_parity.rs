@@ -302,3 +302,26 @@ fn config_parity_fuzz_corpus_matches() {
         "fuzz.expected.json is stale; rerun with RAVEL_UPDATE_CONFIG_FIXTURES=1"
     );
 }
+
+#[test]
+fn config_parity_media_left_paused() {
+    use ravel_ipc::config::MediaLeftPaused;
+    let load = |name: &str| {
+        let bytes = fs::read(fixtures_dir().join("media").join(name)).expect("fixture readable");
+        RavelConfig::from_toml_bytes_compat(&bytes)
+    };
+    let (show_cfg, show_warn) = load("media-left-paused-show.toml").expect("show parses");
+    assert_eq!(show_cfg.media.left_paused, MediaLeftPaused::Show);
+    assert!(show_warn.is_empty());
+
+    let (hide_cfg, hide_warn) = load("media-left-paused-hide.toml").expect("hide parses");
+    assert_eq!(hide_cfg.media.left_paused, MediaLeftPaused::Hide);
+    assert!(hide_warn.is_empty());
+
+    let (future_cfg, future_warn) =
+        load("media-left-paused-future-value.toml").expect("future value compat parses");
+    assert_eq!(future_cfg.media.left_paused, MediaLeftPaused::Show);
+    assert!(future_warn.contains(&"media.left_paused".to_string()));
+
+    assert!(load("media-left-paused-invalid-type.toml").is_err());
+}
