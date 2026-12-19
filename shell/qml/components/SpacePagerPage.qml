@@ -31,6 +31,7 @@ Item {
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
 
     property bool _capturedVisible: false
+    property bool _completed: false
     property bool _destroyed: false
     property Item _activeRowItem: null
 
@@ -81,11 +82,15 @@ Item {
     onWorkspaceIdChanged: {
         _capturedVisible = false
         _activeRowItem = null
-        _scheduleCapture()
+        if (_completed)
+            _scheduleCapture()
     }
     onWidthChanged: if (useSnapshot) _scheduleCapture()
     onHeightChanged: if (useSnapshot) _scheduleCapture()
-    Component.onCompleted: captureNow()
+    Component.onCompleted: {
+        _completed = true
+        captureNow()
+    }
 
     SidebarListModel {
         id: pageModel

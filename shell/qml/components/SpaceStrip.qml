@@ -204,7 +204,14 @@ Item {
         strip.swiping = false
         strip.reducedCrossFading = false
         strip.reducedProgress = 1.0
-        strip._auxPagesData = []
+        // Defer destroying auxiliary SpacePagerPages until after the final animation tick so
+        // multi-Space jump teardown never stalls the last composited frame (RAV-76).
+        if (strip._auxPagesData.length > 0) {
+            Qt.callLater(function() {
+                if (strip && !strip.moving && !strip.swiping && strip._auxPagesData.length > 0)
+                    strip._auxPagesData = []
+            })
+        }
     }
 
     function _buildAuxPages(fromIdx, toIdx, leavingContentY, snapshot) {
@@ -676,7 +683,11 @@ Item {
         anchors.fill: parent
         clip: strip.moving
 
-        layer.enabled: strip.moving && !strip.reducedCrossFading && !Motion.reducedMotion
+        // Only enable the offscreen layer when the GLSL feather shader is actually active;
+        // on QSGSoftwareRenderer (or shader load error) layer.effect is null and clip: true
+        // already clips QQuickShape icons without paying a multi-page layer teardown on the
+        // final slide frame (RAV-76).
+        layer.enabled: strip.moving && !strip.reducedCrossFading && !Motion.reducedMotion && !strip.useSoftwareScrims
         layer.smooth: true
         layer.effect: strip.useSoftwareScrims ? null : spaceViewportShaderEffect
 
@@ -700,8 +711,11 @@ Item {
                 height: viewport.height
                 y: 0
                 x: strip.reducedCrossFading ? 0 : strip.snapPx((pageIndex - strip.position) * strip.pagePitch)
-                opacity: strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x)
-                visible: strip.moving && (opacity > 0.001 || snapshotMode)
+                opacity: !strip.moving ? 0.0 : (strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x))
+                // Keep visible=true while aux pages exist so Qt Quick never destroys and rebuilds
+                // entire SpacePagerPage scene-graph subtrees mid-slide when opacity crosses 0;
+                // opacity=0 already culls rendering and Qt.callLater clears _auxPagesData at rest.
+                visible: true
                 enabled: false
             }
         }

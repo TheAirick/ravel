@@ -5464,6 +5464,11 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
         QVector<double> firstFrames;
         QVector<double> slideFrames;
         bool syncSeen = true;
+        double slowestMs = -1.0;
+        int slowestRun = 0;
+        int slowestFrame = 0;
+        double slowestSinceMs = 0.0;
+        double slowestPos = kNaN;
         for (int run = 0; run < kBudgetRuns; ++run) {
             collectGarbage(ctx);
             RunResult const r = runScenario(ctx, s, /*realClock=*/true);
@@ -5475,6 +5480,13 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
                     firstFrames.append(smp.guiMs);
                 } else if (smp.animating && (trigIdx < 0 || i > trigIdx)) {
                     slideFrames.append(smp.guiMs);
+                    if (smp.guiMs > slowestMs) {
+                        slowestMs = smp.guiMs;
+                        slowestRun = run + 1;
+                        slowestFrame = smp.frame;
+                        slowestSinceMs = smp.sinceTriggerMs;
+                        slowestPos = smp.values.value(0, kNaN);
+                    }
                 }
             }
         }
@@ -5490,6 +5502,12 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
                 .arg(bSlide.frames / kBudgetRuns).arg(kBudgetRuns)
                 .arg(bSlide.p50, 0, 'f', 3).arg(bSlide.p95, 0, 'f', 3).arg(bSlide.max, 0, 'f', 3)
                 .arg(kBudgetP95Ms, 0, 'f', 1).arg(kBudgetMaxMs, 0, 'f', 1));
+        if (slowestMs >= 0.0) {
+            std::cout << "  slowest frame: run " << slowestRun << ", frame " << slowestFrame << ", "
+                      << QString::number(slowestSinceMs, 'f', 1).toStdString() << " ms after '"
+                      << label.toStdString() << "' (pos=" << QString::number(slowestPos, 'f', 3).toStdString()
+                      << "): " << QString::number(slowestMs, 'f', 3).toStdString() << " ms\n";
+        }
     };
 
     measureDirection(QStringLiteral("space-pick"), ws1, ws0);
