@@ -1608,6 +1608,7 @@ int main(int argc, char* argv[])
         if (sessionPersistenceEnabled) {
             auto* updateWatcher = Ravel::UpdateWatcher::instance();
             if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
+                QPointer<QObject> safeRootObj(engine.rootObjects().first());
                 QPointer<Ravel::TabManager> safeTabMgr(tabMgr);
                 QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [safeTabMgr]() {
                     if (safeTabMgr)
@@ -1618,10 +1619,11 @@ int main(int argc, char* argv[])
                         safeTabMgr->saveSessionNow();
                 });
                 updateWatcher->setPrepareRestartCallback(
-                    [safeTabMgr](std::function<void()> onApproved, std::function<void()> onCancelled) {
+                    [safeRootObj, safeTabMgr](std::function<void()> onApproved, std::function<void()> onCancelled) {
                         if (!safeTabMgr)
                             return true;
-                        return safeTabMgr->prepareQuitForCallback(std::move(onApproved), std::move(onCancelled));
+                        return safeTabMgr->prepareQuitWithPeekForCallback(
+                            safeRootObj, std::move(onApproved), std::move(onCancelled));
                     });
                 QObject::connect(updateWatcher, &Ravel::UpdateWatcher::restartFailed, &app, [safeTabMgr](QString const&) {
                     if (safeTabMgr)

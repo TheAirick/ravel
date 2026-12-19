@@ -35,6 +35,10 @@ Window {
     property bool _pendingClosePromptShowing: false
 
     readonly property bool isSettingsMode: internalPage === "settings"
+    // RAV-92: true only when Peek actually owns QGuiApplication::focusWindow() (not merely
+    // Window.active via transientParent), preventing Qt Quick Controls WindowShortcut ambiguity.
+    readonly property bool isFocusWindow: peekWin.visible
+        && (!peekWin.tabManager || peekWin.tabManager.focusWindow === null || peekWin.tabManager.focusWindow === peekWin)
     readonly property var activeWebView: webViewLoader.item
     // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
     readonly property var downloadPrompt: peekWin.downloadPromptFor(peekWin.activeWebView, DownloadGuard.revision)
@@ -110,6 +114,8 @@ Window {
 
     signal promotedToSpace(string workspaceId, string url, int createdTabId)
     signal dismissed()
+    signal restartCheckApproved()
+    signal restartCheckCancelled()
 
     title: isSettingsMode
         ? qsTr("Settings \u2014 Peek")
@@ -345,6 +351,21 @@ Window {
         peekWin._pendingClosePromptShowing = false
     }
 
+    function cancelPendingPeekCloseAndNotify() {
+        var wasRestart = (peekWin._pendingCloseAction === "restart")
+        cancelPendingPeekClose()
+        if (wasRestart)
+            peekWin.restartCheckCancelled()
+    }
+
+    function dismissCleanForRestart() {
+        if (peekWin.peekActive) {
+            completeDismissPeek(Boolean(!peekWin.isSettingsMode
+                && peekWin.activeWebView
+                && peekWin.activeWebView.hasLivePage()))
+        }
+    }
+
     function completeOpenInternalSettings(settingsUrl, focusUrl, detachClean) {
         cancelPendingPeekClose()
         if (webViewLoader.item) {
@@ -448,6 +469,10 @@ Window {
             return
         }
         completeDismissPeek(detachClean)
+        if (action === "restart") {
+            peekWin.restartCheckApproved()
+            return
+        }
         if (action === "main-quit" && peekWin.mainWindow && !peekWin.mainWindowClosing) {
             Qt.callLater(function() {
                 if (peekWin.mainWindow)
@@ -466,6 +491,10 @@ Window {
                 return -1
             }
             completeDismissPeek(cleanLive)
+            if (action === "restart") {
+                peekWin.restartCheckApproved()
+                return -1
+            }
             if (action === "main-quit" && peekWin.mainWindow && !peekWin.mainWindowClosing) {
                 Qt.callLater(function() {
                     if (peekWin.mainWindow)
@@ -493,6 +522,19 @@ Window {
             cancelPendingPeekClose()
         }
 
+        // If a navigation Leave site prompt is already showing, record this action and wait for
+        // that answer rather than starting a second close request or 3 s timeout behind it.
+        if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) {
+            peekWin._pendingCloseAction = action
+            peekWin._pendingPromoteWorkspaceId = promoteWs || ""
+            peekWin._pendingSettingsUrl = settingsUrl || ""
+            peekWin._pendingSettingsFocusUrl = Boolean(settingsFocus)
+            peekWin._pendingClosePromptShowing = true
+            peekWin.raise()
+            peekWin.requestActivate()
+            return -1
+        }
+
         peekWin._pendingCloseAction = action
         peekWin._pendingPromoteWorkspaceId = promoteWs || ""
         peekWin._pendingSettingsUrl = settingsUrl || ""
@@ -510,6 +552,10 @@ Window {
 
     function requestCloseForMainQuit() {
         requestCloseWithAction("main-quit", "", "", false)
+    }
+
+    function requestCloseForRestart() {
+        requestCloseWithAction("restart", "", "", false)
     }
 
     function promoteToSpace(workspaceId) {
@@ -648,28 +694,28 @@ Window {
     Shortcut {
         sequences: ["Ctrl+L", "Alt+D"]
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: peekWin.focusUrlBar()
     }
 
     Shortcut {
         sequence: "Ctrl+O"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: peekWin.promoteToSpace(peekWin.activeSpaceId)
     }
 
     Shortcut {
         sequence: "Ctrl+W"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: peekWin.dismissPeek()
     }
 
     Shortcut {
         sequences: ["Ctrl+R", StandardKey.Refresh, "F5"]
         context: Qt.WindowShortcut
-        enabled: peekWin.visible && peekWin.activeWebView !== null
+        enabled: peekWin.isFocusWindow && peekWin.activeWebView !== null
         onActivated: {
             if (peekWin.activeWebView)
                 peekWin.activeWebView.reload()
@@ -679,7 +725,7 @@ Window {
     Shortcut {
         sequence: "Alt+Left"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible && peekWin.canGoBack
+        enabled: peekWin.isFocusWindow && peekWin.canGoBack
         onActivated: {
             if (peekWin.activeWebView)
                 peekWin.activeWebView.goBack()
@@ -689,7 +735,7 @@ Window {
     Shortcut {
         sequence: "Alt+Right"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible && peekWin.canGoForward
+        enabled: peekWin.isFocusWindow && peekWin.canGoForward
         onActivated: {
             if (peekWin.activeWebView)
                 peekWin.activeWebView.goForward()
@@ -699,7 +745,7 @@ Window {
     Shortcut {
         sequence: "Escape"
         context: Qt.WindowShortcut
-        enabled: peekWin.hasEscapeAction()
+        enabled: peekWin.isFocusWindow && peekWin.hasEscapeAction()
         onActivated: peekWin.handleEscapeAction()
     }
 
@@ -707,7 +753,7 @@ Window {
     Shortcut {
         sequence: "Ctrl+,"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: {
             if (peekWin.isSettingsMode) {
                 peekWin.dismissPeek()
@@ -1415,7 +1461,7 @@ Window {
                         if (peekWin._pendingCloseAction.length === 0)
                             return
                         if (!leave) {
-                            peekWin.cancelPendingPeekClose()
+                            peekWin.cancelPendingPeekCloseAndNotify()
                         } else {
                             peekWin._pendingClosePromptShowing = false
                             peekCloseTimeoutTimer.interval = peekWin.closeTimeoutMs
@@ -1424,7 +1470,7 @@ Window {
                     }
                     onBeforeUnloadDismissed: {
                         if (peekWin._pendingCloseAction.length > 0)
-                            peekWin.cancelPendingPeekClose()
+                            peekWin.cancelPendingPeekCloseAndNotify()
                     }
                     onCloseRequested: {
                         Qt.callLater(function() {

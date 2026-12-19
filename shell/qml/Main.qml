@@ -104,7 +104,8 @@ Window {
             chromeHost.focusUrlBarAndReveal()
     }
 
-    readonly property bool peekWindowActive: peekWindow.visible && peekWindow.active
+    // RAV-92: actual focus window (unlike Window.active, does not stay true when main has focus).
+    readonly property bool peekWindowFocused: peekWindow.visible && tabManager.focusWindow === peekWindow
 
     function openPeekWindow(url, focusUrl) {
         if (!RavelConfig.peekEnabled) {

@@ -114,6 +114,11 @@ void TabManager::handleTabCloseRequested(int tabId)
         finishDrainedQuitTab(tabId);
         return;
     }
+    if (auto it = m_pendingTabCloses.find(tabId); it != m_pendingTabCloses.end() && it.value().unloadOnly) {
+        cancelPendingTabCloseTimer(tabId);
+        unloadTab(tabId);
+        return;
+    }
     closeTab(tabId);
 }
 
@@ -167,9 +172,13 @@ void TabManager::handleTabBeforeUnloadDismissed(int tabId)
 
 void TabManager::handleTabWebContentCrashed(int tabId)
 {
-    if (m_pendingTabCloses.contains(tabId)) {
+    if (auto it = m_pendingTabCloses.find(tabId); it != m_pendingTabCloses.end()) {
+        bool const unloadOnly = it.value().unloadOnly;
         cancelPendingTabCloseTimer(tabId);
-        closeTab(tabId);
+        if (unloadOnly)
+            unloadTab(tabId);
+        else
+            closeTab(tabId);
     }
     if (m_quitPhase == QuitPhase::Preflight && m_quitCurrentTabId == tabId) {
         m_quitTimer.stop();
@@ -402,7 +411,8 @@ bool TabManager::requestCloseTab(int tabId)
         return closeTab(tabId);
 
     if (m_pendingTabCloses.contains(tabId)) {
-        PendingTabClose const& pending = m_pendingTabCloses.value(tabId);
+        PendingTabClose& pending = m_pendingTabCloses[tabId];
+        pending.unloadOnly = false;
         bool const promptVisible = tab.webView ? tab.webView->beforeUnloadPending() : pending.promptShowing;
         if (promptVisible) {
             focusTabForBeforeUnload(tabId);
@@ -426,7 +436,7 @@ bool TabManager::requestCloseTab(int tabId)
 
     auto* timer = new QTimer(this);
     timer->setSingleShot(true);
-    m_pendingTabCloses.insert(tabId, PendingTabClose { timer, false });
+    m_pendingTabCloses.insert(tabId, PendingTabClose { timer, false, false });
     connect(timer, &QTimer::timeout, this, [this, tabId]() {
         if (!m_pendingTabCloses.contains(tabId))
             return;
@@ -434,6 +444,54 @@ bool TabManager::requestCloseTab(int tabId)
         if (auto const* tab = tabById(tabId); tab && tab->webView)
             tab->webView->cancelPendingBeforeUnload(false);
         closeTab(tabId);
+    });
+    timer->start(m_closeTimeoutMs);
+
+    if (m_closeHooksForTesting.requestClose)
+        m_closeHooksForTesting.requestClose(tabId);
+    else if (tab.webView)
+        tab.webView->requestClose();
+    return true;
+}
+
+bool TabManager::requestUnloadTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || !canUnloadEntry(m_tabs[row]))
+        return false;
+
+    TabEntry const& tab = m_tabs.at(row);
+    if (!isLiveWebTab(tab) || !needsBeforeUnloadCheckForTab(tab))
+        return unloadTab(tabId);
+
+    if (m_pendingTabCloses.contains(tabId)) {
+        PendingTabClose const& pending = m_pendingTabCloses.value(tabId);
+        bool const promptVisible = tab.webView ? tab.webView->beforeUnloadPending() : pending.promptShowing;
+        if (promptVisible) {
+            focusTabForBeforeUnload(tabId);
+            return true;
+        }
+        if (pending.timer && pending.timer->isActive())
+            return true;
+        cancelPendingTabCloseTimer(tabId);
+    }
+
+    notifyBeforeTabWake(tabId);
+
+    auto* timer = new QTimer(this);
+    timer->setSingleShot(true);
+    m_pendingTabCloses.insert(tabId, PendingTabClose { timer, false, /*unloadOnly=*/true });
+    connect(timer, &QTimer::timeout, this, [this, tabId]() {
+        if (!m_pendingTabCloses.contains(tabId))
+            return;
+        bool const unloadOnly = m_pendingTabCloses.value(tabId).unloadOnly;
+        cancelPendingTabCloseTimer(tabId);
+        if (auto const* tab = tabById(tabId); tab && tab->webView)
+            tab->webView->cancelPendingBeforeUnload(false);
+        if (unloadOnly)
+            unloadTab(tabId);
+        else
+            closeTab(tabId);
     });
     timer->start(m_closeTimeoutMs);
 
@@ -550,8 +608,87 @@ bool TabManager::prepareQuitForCallback(std::function<void()> onApproved, std::f
     return outcome == BatchStartOutcome::NoLiveTabsImmediate;
 }
 
+bool TabManager::prepareQuitWithPeekForCallback(
+    QObject* rootObject,
+    std::function<void()> onApproved,
+    std::function<void()> onCancelled)
+{
+    QObject* peekWin = rootObject ? rootObject->findChild<QObject*>(QStringLiteral("peekWindow")) : nullptr;
+    bool peekNeedsCheck = false;
+    if (peekWin && peekWin->property("visible").toBool()) {
+        QVariant res;
+        if (QMetaObject::invokeMethod(peekWin, "needsLiveBeforeUnloadCheck", Q_RETURN_ARG(QVariant, res)))
+            peekNeedsCheck = res.toBool();
+    }
+
+    if (peekNeedsCheck) {
+        if (m_peekRestartWindow == peekWin
+            && peekWin->property("_pendingCloseAction").toString() == QStringLiteral("restart")) {
+            QMetaObject::invokeMethod(peekWin, "requestCloseForRestart");
+            return false;
+        }
+        if (m_peekRestartWindow)
+            QObject::disconnect(m_peekRestartWindow, nullptr, this, nullptr);
+        m_peekRestartWindow = peekWin;
+        m_peekRestartApprovedAction = std::move(onApproved);
+        m_peekRestartCancelAction = std::move(onCancelled);
+        QObject::connect(peekWin, SIGNAL(restartCheckApproved()), this, SLOT(onPeekRestartCheckApproved()), Qt::UniqueConnection);
+        QObject::connect(peekWin, SIGNAL(restartCheckCancelled()), this, SLOT(onPeekRestartCheckCancelled()), Qt::UniqueConnection);
+        QMetaObject::invokeMethod(peekWin, "requestCloseForRestart");
+        return false;
+    }
+
+    QPointer<QObject> safePeek(peekWin);
+    auto wrappedOnApproved = [safePeek, approved = std::move(onApproved)]() mutable {
+        if (safePeek && safePeek->property("visible").toBool())
+            QMetaObject::invokeMethod(safePeek, "dismissCleanForRestart");
+        if (approved)
+            approved();
+    };
+
+    bool const noLiveTabs = prepareQuitForCallback(std::move(wrappedOnApproved), std::move(onCancelled));
+    if (noLiveTabs) {
+        if (safePeek && safePeek->property("visible").toBool())
+            QMetaObject::invokeMethod(safePeek, "dismissCleanForRestart");
+        return true;
+    }
+    return false;
+}
+
+void TabManager::onPeekRestartCheckApproved()
+{
+    if (m_peekRestartWindow)
+        QObject::disconnect(m_peekRestartWindow, nullptr, this, nullptr);
+    m_peekRestartWindow.clear();
+    std::function<void()> approved = std::move(m_peekRestartApprovedAction);
+    std::function<void()> cancelled = std::move(m_peekRestartCancelAction);
+    m_peekRestartApprovedAction = {};
+    m_peekRestartCancelAction = {};
+
+    bool const noLiveTabs = prepareQuitForCallback(approved, std::move(cancelled));
+    if (noLiveTabs && approved)
+        approved();
+}
+
+void TabManager::onPeekRestartCheckCancelled()
+{
+    if (m_peekRestartWindow)
+        QObject::disconnect(m_peekRestartWindow, nullptr, this, nullptr);
+    m_peekRestartWindow.clear();
+    std::function<void()> cancelled = std::move(m_peekRestartCancelAction);
+    m_peekRestartApprovedAction = {};
+    m_peekRestartCancelAction = {};
+    if (cancelled)
+        cancelled();
+}
+
 void TabManager::recoverFromFailedRestart()
 {
+    if (m_peekRestartWindow)
+        QObject::disconnect(m_peekRestartWindow, nullptr, this, nullptr);
+    m_peekRestartWindow.clear();
+    m_peekRestartApprovedAction = {};
+    m_peekRestartCancelAction = {};
     if (m_quitPhase != QuitPhase::Approved && m_restartDrainedTabIds.isEmpty())
         return;
 

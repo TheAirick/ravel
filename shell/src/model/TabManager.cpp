@@ -14,6 +14,7 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QGuiApplication>
+#include <QWindow>
 #include <QHash>
 #include <QSet>
 #include <QTimer>
@@ -91,7 +92,15 @@ TabManager::TabManager(QObject* parent)
     connect(this, &TabManager::archiveNoticeChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::archiveChanged, this, &TabManager::scheduleSessionSave);
 
+    if (qGuiApp)
+        connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &TabManager::focusWindowChanged);
+
     connectConfigSignals();
+}
+
+QObject* TabManager::focusWindow() const
+{
+    return QGuiApplication::focusWindow();
 }
 
 void TabManager::connectConfigSignals()
