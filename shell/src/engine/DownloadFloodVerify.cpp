@@ -44,8 +44,8 @@ QByteArray htmlResponse(QByteArray const& body)
 QByteArray pageHead(QByteArray const& title, QByteArray const& background)
 {
     return QByteArrayLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>") + title
-        + QByteArrayLiteral("</title><style>html,body{margin:0;height:100%;background:") + background
-        + QByteArrayLiteral(";color:#fff;font:600 26px sans-serif}h1{padding:40px 32px 0}p{padding:0 32px;font-weight:400;"
+        + QByteArrayLiteral("</title><style>html,body{margin:0;height:100%;overflow:hidden;background:") + background
+        + QByteArrayLiteral(";color:#fff;font:600 26px sans-serif}h1{margin:0;padding:40px 32px 0}p{padding:0 32px;font-weight:400;"
                             "font-size:17px;opacity:.85}a{display:none}</style></head><body>");
 }
 
@@ -446,6 +446,8 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         QPointF const centre = view->mapToScene(QPointF(view->width() * 0.5, view->height() * 0.6));
         QPointF const global = window->mapToGlobal(centre);
         // A middle click is not a download gesture (only a left click is).
+        // pageHead keeps /click-flood non-scrollable so this middle click does not start
+        // middle-button autoscroll (which consumes the following left click since Ladybird 10bc5c9b4c72).
         QMouseEvent middlePress(QEvent::MouseButtonPress, centre, centre, global, Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
         QMouseEvent middleRelease(QEvent::MouseButtonRelease, centre, centre, global, Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
         QCoreApplication::sendEvent(window, &middlePress);
