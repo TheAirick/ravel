@@ -1596,7 +1596,9 @@ Window {
         tabManager: tabManager
         backdropSourceItem: windowContentLayer
         addressAnchorRect: {
-            var r = webCanvas.startPageSearchRect
+            if ((!commandPalette.isOpen && !commandPalette.visible) || commandPalette.mode !== "address")
+                return Qt.rect(0, 0, 0, 0)
+            var r = webCanvas.computeStartPageSearchRect()
             return Qt.rect(webCanvas.x + r.x, webCanvas.y + r.y, r.width, r.height)
         }
         onClosed: {

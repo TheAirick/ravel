@@ -1720,7 +1720,7 @@ Item {
         }
     }
 
-    readonly property rect startPageSearchRect: {
+    function computeStartPageSearchRect() {
         var w = Math.min(560, Math.max(260, canvasFrame.width - 48))
         var sx = Math.round((canvasFrame.width - w) * 0.5)
         var headerOffset = mainStartPage ? mainStartPage.searchSlotOffsetY : 32
