@@ -1095,7 +1095,7 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
                 && !it->unloadedForResume
                 && !it->sessionUrl.isEmpty()
                 && !isSameMediaPage(it->sessionUrl, tab->url)) {
-                if (it->isPlaying || it->isAudible || tab->isAudible || holdActive(*it, nowMs()) || endGraceActive(*it, nowMs())) {
+                if (it->isPlaying || it->isAudible || tab->isAudible || endGraceActive(*it, nowMs())) {
                     // Media kept playing across an in-page address change (playlist, next track,
                     // SPA browsing): same listening session; follow the new address, keep PiP and card.
                     it->sessionUrl = tab->url;

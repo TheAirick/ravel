@@ -767,15 +767,34 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 }
                 if (i >= steps)
                     break;
+                QSet<int> wasPlaying;
+                QSet<int> wasQualified;
+                for (auto const& t : tabs.tabs()) {
+                    if (media.isTabPlaying(t.id))
+                        wasPlaying.insert(t.id);
+                    if (media.isQualifiedForTesting(t.id))
+                        wasQualified.insert(t.id);
+                }
                 media.advanceClockForTesting(Ravel::MediaController::kPauseHoldMs + 50);
                 media.runHoldTickForTesting();
                 for (int id : media.visibleTabIds()) {
-                    if (!before.contains(id)) {
-                        record(QStringLiteral("pause-added-card-after-hold"), seed, i,
-                            QStringLiteral("pausing active tab %1 added %2 after hold").arg(active).arg(id), log);
-                        i = steps;
-                        break;
+                    if (before.contains(id))
+                        continue;
+                    // Advancing 350 ms can legitimately finish the 10 s qualification of an
+                    // unrelated tab that was already playing before active was paused.
+                    if (wasPlaying.contains(id) && !wasQualified.contains(id)
+                        && media.isTabPlaying(id) && media.isQualifiedForTesting(id)) {
+                        continue;
                     }
+                    record(QStringLiteral("pause-added-card-after-hold"), seed, i,
+                        QStringLiteral("pausing active tab %1 added %2 after hold (wasPlaying=%3 wasQual=%4 nowPlaying=%5 nowQual=%6 pip=%7 activeNow=%8)")
+                            .arg(active).arg(id)
+                            .arg(wasPlaying.contains(id)).arg(wasQualified.contains(id))
+                            .arg(media.isTabPlaying(id)).arg(media.isQualifiedForTesting(id))
+                            .arg(media.pipTabId()).arg(tabs.activeTabId()),
+                        log);
+                    i = steps;
+                    break;
                 }
                 log << QStringLiteral("pauseActive(%1 ended=%2)").arg(active).arg(ended);
                 break;

@@ -3093,7 +3093,16 @@ void test_media_controller_mpris_and_pip_geometry()
         tabMgr.closeTab(splitVid);
         check(!media.pipActive(), "RAV-30: closing PiP tab exits PiP cleanly");
 
-        // Paused mini player stays visible until dismissed, then reappears on resume
+        // Paused mini player stays visible until dismissed, then reappears on resume.
+        // RAV-62: splitVid played earlier and put tabAudio away (Rule 3), so play tabAudio
+        // again before pausing it here.
+        media.setMediaStateForTesting(tabAudio, {
+            { QStringLiteral("title"), QStringLiteral("Paused Track") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("durationSec"), 120.0 },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+        });
         media.setMediaStateForTesting(tabAudio, {
             { QStringLiteral("title"), QStringLiteral("Paused Track") },
             { QStringLiteral("isPlaying"), false },
@@ -8534,6 +8543,15 @@ void test_media_controller_rav62_player_rules()
         f.media.advanceClockForTesting(2'000);
         f.media.runHoldTickForTesting();
         bool const afterDing = f.shows(a);
+        // The 2 s ding finishes before the muted autoplay starts.
+        f.media.setMediaStateForTesting(ding, {
+            { QStringLiteral("title"), QStringLiteral("Ding") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("ended"), true },
+            { QStringLiteral("hasVideo"), false },
+            { QStringLiteral("durationSec"), 2.0 },
+        });
         f.media.setMediaStateForTesting(muted, {
             { QStringLiteral("title"), QStringLiteral("Muted") },
             { QStringLiteral("isPlaying"), true },
