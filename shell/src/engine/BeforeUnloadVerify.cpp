@@ -18,6 +18,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QThread>
+#include <QUrl>
 #include <QUrlQuery>
 
 #include <arpa/inet.h>
@@ -114,6 +115,69 @@ QByteArray hungCleanPageHtml()
         "</script></body></html>");
 }
 
+QByteArray shadowComposerPageHtml(QByteArray const& tag, QByteArray const& mode)
+{
+    return QByteArrayLiteral(
+               "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Shadow Composer</title>"
+               "<style>"
+               "html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#f8fafc;}"
+               "shreddit-like-composer{display:block;width:100%;height:100%;}"
+               "</style></head><body>"
+               "<shreddit-like-composer id=\"comp\"></shreddit-like-composer>"
+               "<script>"
+               "window.__probe='shadow-")
+        + tag
+        + QByteArrayLiteral("';window.__mode='")
+        + mode
+        + QByteArrayLiteral("';window.__hasHandler=false;window.__beforeUnloadFired=0;"
+                            "class ShredditLikeComposer extends HTMLElement{"
+                            "constructor(){super();const r=this.attachShadow({mode:'open'});"
+                            "const ed=document.createElement('div');ed.id='ed';ed.contentEditable='true';"
+                            "ed.style.cssText='width:100vw;height:100vh;box-sizing:border-box;padding:24px;outline:none;font:16px sans-serif;';"
+                            "r.appendChild(ed);this._ed=ed;"
+                            "ed.addEventListener('input',()=>{"
+                            "if(window.__hasHandler)return;"
+                            "if((ed.textContent||'').trim().length===0)return;"
+                            "window.__hasHandler=true;"
+                            "const m=window.__mode;"
+                            "if(m==='spa-pushstate'){history.pushState({draft:true},'','/r/test/comments/draft-'+")
+        + QByteArrayLiteral("'") + tag + QByteArrayLiteral("');}"
+                            "if(m==='prevent-only'||m==='autofocus'){"
+                            "window.addEventListener('beforeunload',function(e){window.__beforeUnloadFired++;e.preventDefault();});"
+                            "}else if(m==='return-value-nonempty'){"
+                            "window.addEventListener('beforeunload',function(e){window.__beforeUnloadFired++;e.returnValue='unsaved';});"
+                            "}else if(m==='return-value-empty-only'){"
+                            "window.addEventListener('beforeunload',function(e){window.__beforeUnloadFired++;e.returnValue='';});"
+                            "}else if(m==='onbeforeunload-empty'){"
+                            "window.onbeforeunload=function(){window.__beforeUnloadFired++;return '';};"
+                            "}else if(m==='onbeforeunload-text'){"
+                            "window.onbeforeunload=function(){window.__beforeUnloadFired++;return 'unsaved';};"
+                            "}else if(m==='body-onbeforeunload'){"
+                            "document.body.onbeforeunload=function(){window.__beforeUnloadFired++;return 'unsaved';};"
+                            "}else{"
+                            "window.addEventListener('beforeunload',function(e){window.__beforeUnloadFired++;e.preventDefault();e.returnValue='';});"
+                            "}});}}"
+                            "customElements.define('shreddit-like-composer',ShredditLikeComposer);"
+                            "window.__edText=function(){const c=document.getElementById('comp');return c&&c._ed?(c._ed.textContent||''):'';};"
+                            "window.__userActive=function(){return Boolean(navigator.userActivation&&navigator.userActivation.hasBeenActive);};"
+                            "if(window.__mode==='autofocus'){const c=document.getElementById('comp');if(c&&c._ed)c._ed.focus();}"
+                            "</script></body></html>");
+}
+
+QByteArray iframeHostPageHtml(QByteArray const& tag, QByteArray const& iframeSrc)
+{
+    return QByteArrayLiteral(
+               "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Iframe Host</title>"
+               "<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;display:block;}</style>"
+               "</head><body><iframe id=\"child\" src=\"")
+        + iframeSrc
+        + QByteArrayLiteral("\"></iframe><script>window.__probe='iframe-")
+        + tag
+        + QByteArrayLiteral("';window.__iframeLoaded=false;"
+                            "document.getElementById('child').addEventListener('load',function(){window.__iframeLoaded=true;});"
+                            "</script></body></html>");
+}
+
 struct VerifyHarness {
     int failures { 0 };
 
@@ -201,6 +265,63 @@ bool deliverClickActivation(QQuickWindow* window, RavelWebViewItem* view)
         }
     }
     return false;
+}
+
+QByteArray cleanMode(QString const& raw)
+{
+    QByteArray out;
+    for (QChar const c : raw) {
+        if ((c.isLetterOrNumber() || c == QLatin1Char('-')) && c.unicode() < 128)
+            out.append(static_cast<char>(c.unicode()));
+    }
+    return out.isEmpty() ? QByteArrayLiteral("prevent-and-empty") : out.left(32);
+}
+
+void sendRealText(QQuickWindow* window, QString const& text)
+{
+    if (!window)
+        return;
+    for (QChar const ch : text) {
+        int qtKey = Qt::Key_unknown;
+        Qt::KeyboardModifiers mods = Qt::NoModifier;
+        if (ch == QLatin1Char(' ')) {
+            qtKey = Qt::Key_Space;
+        } else if (ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) {
+            qtKey = Qt::Key_A + (ch.unicode() - 'a');
+        } else if (ch >= QLatin1Char('A') && ch <= QLatin1Char('Z')) {
+            qtKey = Qt::Key_A + (ch.unicode() - 'A');
+            mods = Qt::ShiftModifier;
+        } else if (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) {
+            qtKey = Qt::Key_0 + (ch.unicode() - '0');
+        }
+        QString const s(ch);
+        QKeyEvent press(QEvent::KeyPress, qtKey, mods, s);
+        QKeyEvent release(QEvent::KeyRelease, qtKey, mods, s);
+        QCoreApplication::sendEvent(window, &press);
+        QCoreApplication::sendEvent(window, &release);
+        VerifyHarness::pumpMs(35);
+    }
+}
+
+void sendCtrlW(QQuickWindow* window)
+{
+    if (!window)
+        return;
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier, QStringLiteral("w"));
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_W, Qt::ControlModifier, QStringLiteral("w"));
+    QCoreApplication::sendEvent(window, &press);
+    QCoreApplication::sendEvent(window, &release);
+}
+
+void clickWebViewCenter(QQuickWindow* window, RavelWebViewItem* view)
+{
+    if (!window || !view)
+        return;
+    QPointF const center = view->mapToScene(QPointF(view->width() * 0.5, view->height() * 0.5));
+    QMouseEvent press(QEvent::MouseButtonPress, center, center, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, center, center, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &press);
+    QCoreApplication::sendEvent(window, &release);
 }
 
 } // namespace
@@ -321,6 +442,12 @@ void BeforeUnloadFixtureServer::handleClient(int fd)
         resp = htmlResponse(hangPageHtml());
     } else if (path == "/hung-clean") {
         resp = htmlResponse(hungCleanPageHtml());
+    } else if (path == "/shadow-composer") {
+        QByteArray const mode = cleanMode(query.queryItemValue(QStringLiteral("mode")));
+        resp = htmlResponse(shadowComposerPageHtml(tag, mode));
+    } else if (path == "/iframe-host") {
+        QByteArray const iframeSrc = query.queryItemValue(QStringLiteral("src"), QUrl::FullyDecoded).toUtf8();
+        resp = htmlResponse(iframeHostPageHtml(tag, iframeSrc));
     } else if (path == "/beacon") {
         QString const id = QString::fromLatin1(tag);
         QString const ev = query.queryItemValue(QStringLiteral("ev"));
@@ -680,6 +807,256 @@ void runBeforeUnloadVerify(
     h.step(QStringLiteral("11.hung-page-times-out"),
         hangDirtyServerStarted && hangClosed && hangMs >= 600,
         QStringLiteral("started=%1 ms=%2").arg(hangDirtyServerStarted).arg(hangMs));
+
+    // 6b. RAV-73 real-sites follow-up: realistic input into Shadow DOM contenteditable composer,
+    // dynamic beforeunload registration on input, real Ctrl+W shortcut, handler variants, iframes,
+    // and UI close triggers (TabRow X and middle-click).
+    {
+        window->requestActivate();
+        VerifyHarness::pumpMs(80);
+
+        // 11b. Shadow DOM contenteditable + click + real typing (including 'f') + dynamic listener + Ctrl+W.
+        int const shTab = openAndActivate(
+            base + QStringLiteral("/shadow-composer?id=sh1&mode=prevent-and-empty"),
+            QStringLiteral("shadow-sh1"),
+            false);
+        auto* shView = shTab >= 0 ? tabs->webViewForTab(shTab) : nullptr;
+        bool const cleanBeforeTyping = shView && !shView->needsBeforeUnloadCheck();
+        if (shView) {
+            shView->forceActiveFocus();
+            VerifyHarness::pumpMs(60);
+            clickWebViewCenter(window, shView);
+            VerifyHarness::pumpMs(100);
+            sendRealText(window, QStringLiteral("hello from draft"));
+        }
+        bool const shTypedAndArmed = shView && VerifyHarness::pumpUntil([&]() {
+            return VerifyHarness::evalJs(shView, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("draft"))
+                && VerifyHarness::evalJs(shView, QStringLiteral("String(window.__hasHandler)"), 600) == QStringLiteral("true")
+                && shView->needsBeforeUnloadCheck();
+        }, 5000);
+        QString const shText = VerifyHarness::evalJs(shView, QStringLiteral("window.__edText()"), 600);
+        QString const shActive = VerifyHarness::evalJs(shView, QStringLiteral("String(window.__userActive())"), 600);
+        bool const shFocusedBeforeCtrlW = shView && shView->hasActiveFocus();
+        if (shTypedAndArmed)
+            sendCtrlW(window);
+        bool const shPromptShown = shTypedAndArmed && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 6000);
+        if (auto* b = bar())
+            QMetaObject::invokeMethod(b, "denyClicked");
+        bool const shStayed = shPromptShown && VerifyHarness::pumpUntil([&]() { return bar() == nullptr; }, 4000)
+            && tabs->tabById(shTab) != nullptr;
+        if (shStayed) {
+            shView->forceActiveFocus();
+            VerifyHarness::pumpMs(50);
+            sendCtrlW(window);
+        }
+        bool const shPrompt2 = shStayed && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 6000);
+        if (auto* b = bar())
+            QMetaObject::invokeMethod(b, "allowClicked");
+        bool const shClosed = shPrompt2 && VerifyHarness::pumpUntil([&]() { return tabs->tabById(shTab) == nullptr; }, 6000);
+        h.step(QStringLiteral("11b.shadow-dom-contenteditable-typing-ctrl-w"),
+            cleanBeforeTyping && shTypedAndArmed && shActive == QStringLiteral("true")
+                && shFocusedBeforeCtrlW && shPromptShown && shStayed && shClosed,
+            QStringLiteral("cleanPre=%1 armed=%2 text=\"%3\" active=%4 focus=%5 p1=%6 stay=%7 closed=%8")
+                .arg(cleanBeforeTyping).arg(shTypedAndArmed).arg(shText, shActive)
+                .arg(shFocusedBeforeCtrlW).arg(shPromptShown).arg(shStayed).arg(shClosed));
+        if (tabs->tabById(shTab))
+            tabs->closeTab(shTab);
+
+        // 11c. Keyboard-only user activation (NO mouse click) into auto-focused Shadow DOM contenteditable + Ctrl+W.
+        int const kbTab = openAndActivate(
+            base + QStringLiteral("/shadow-composer?id=kb1&mode=autofocus"),
+            QStringLiteral("shadow-kb1"),
+            false);
+        auto* kbView = kbTab >= 0 ? tabs->webViewForTab(kbTab) : nullptr;
+        if (kbView) {
+            kbView->forceActiveFocus();
+            VerifyHarness::pumpMs(100);
+            sendRealText(window, QStringLiteral("keys only"));
+        }
+        bool const kbArmed = kbView && VerifyHarness::pumpUntil([&]() {
+            return VerifyHarness::evalJs(kbView, QStringLiteral("String(window.__hasHandler)"), 600) == QStringLiteral("true")
+                && kbView->needsBeforeUnloadCheck();
+        }, 5000);
+        QString const kbText = VerifyHarness::evalJs(kbView, QStringLiteral("window.__edText()"), 600);
+        QString const kbActive = VerifyHarness::evalJs(kbView, QStringLiteral("String(window.__userActive())"), 600);
+        if (kbArmed)
+            sendCtrlW(window);
+        bool const kbPrompt = kbArmed && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 6000);
+        if (auto* b = bar())
+            QMetaObject::invokeMethod(b, "allowClicked");
+        bool const kbClosed = kbPrompt && VerifyHarness::pumpUntil([&]() { return tabs->tabById(kbTab) == nullptr; }, 6000);
+        h.step(QStringLiteral("11c.keyboard-only-activation-ctrl-w"),
+            kbArmed && kbActive == QStringLiteral("true") && kbPrompt && kbClosed,
+            QStringLiteral("armed=%1 text=\"%2\" active=%3 prompt=%4 closed=%5")
+                .arg(kbArmed).arg(kbText, kbActive).arg(kbPrompt).arg(kbClosed));
+        if (tabs->tabById(kbTab))
+            tabs->closeTab(kbTab);
+
+        // 11d. Handler registration variants via real typing + Ctrl+W.
+        struct VariantCase {
+            char const* id;
+            char const* mode;
+            bool expectPrompt;
+        };
+        VariantCase const variants[] = {
+            { "v1", "prevent-only", true },
+            { "v2", "return-value-nonempty", true },
+            { "v3", "onbeforeunload-empty", true },
+            { "v4", "onbeforeunload-text", true },
+            { "v5", "body-onbeforeunload", true },
+            { "v6", "spa-pushstate", true },
+            { "v7", "return-value-empty-only", false },
+        };
+        bool allVariantsOk = true;
+        QStringList variantReport;
+        for (auto const& vc : variants) {
+            int const vt = openAndActivate(
+                base + QStringLiteral("/shadow-composer?id=%1&mode=%2").arg(QLatin1String(vc.id), QLatin1String(vc.mode)),
+                QStringLiteral("shadow-%1").arg(QLatin1String(vc.id)),
+                false);
+            auto* vv = vt >= 0 ? tabs->webViewForTab(vt) : nullptr;
+            if (vv) {
+                vv->forceActiveFocus();
+                VerifyHarness::pumpMs(50);
+                clickWebViewCenter(window, vv);
+                VerifyHarness::pumpMs(80);
+                sendRealText(window, QStringLiteral("abc"));
+            }
+            bool const armed = vv && VerifyHarness::pumpUntil([&]() {
+                return VerifyHarness::evalJs(vv, QStringLiteral("String(window.__hasHandler)"), 600) == QStringLiteral("true")
+                    && vv->needsBeforeUnloadCheck();
+            }, 4000);
+            bool needsChk = vv && vv->needsBeforeUnloadCheck();
+            if (armed)
+                sendCtrlW(window);
+            bool prompt = false;
+            bool closed = false;
+            if (vc.expectPrompt) {
+                prompt = armed && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+                if (auto* b = bar())
+                    QMetaObject::invokeMethod(b, "allowClicked");
+                closed = prompt && VerifyHarness::pumpUntil([&]() { return tabs->tabById(vt) == nullptr; }, 5000);
+            } else {
+                closed = armed && VerifyHarness::pumpUntil([&]() { return tabs->tabById(vt) == nullptr; }, 5000);
+                prompt = (bar() != nullptr);
+            }
+            bool const ok = armed && needsChk && (prompt == vc.expectPrompt) && closed;
+            if (!ok)
+                allVariantsOk = false;
+            variantReport.append(QStringLiteral("%1:armed=%2,chk=%3,p=%4,cl=%5")
+                .arg(QLatin1String(vc.mode)).arg(armed).arg(needsChk).arg(prompt).arg(closed));
+            if (tabs->tabById(vt))
+                tabs->closeTab(vt);
+        }
+        h.step(QStringLiteral("11d.beforeunload-handler-variants"), allVariantsOk, variantReport.join(QStringLiteral(" | ")));
+
+        // 11e. Same-origin and cross-origin iframe handlers via click + typing + Ctrl+W.
+        BeforeUnloadFixtureServer crossOriginServer;
+        bool const crossOriginStarted = crossOriginServer.start(0x7f000004u);
+        auto runIframeCase = [&](QString const& tag, QString const& childUrl, QString& outDetail) -> bool {
+            QString const encoded = QString::fromLatin1(QUrl::toPercentEncoding(childUrl));
+            int const ft = openAndActivate(
+                base + QStringLiteral("/iframe-host?id=%1&src=%2").arg(tag, encoded),
+                QStringLiteral("iframe-%1").arg(tag),
+                false);
+            auto* fv = ft >= 0 ? tabs->webViewForTab(ft) : nullptr;
+            bool const childLoaded = fv && VerifyHarness::pumpUntil([&]() {
+                return VerifyHarness::evalJs(fv, QStringLiteral("String(window.__iframeLoaded)"), 600) == QStringLiteral("true");
+            }, 6000);
+            if (childLoaded) {
+                fv->forceActiveFocus();
+                VerifyHarness::pumpMs(60);
+                clickWebViewCenter(window, fv);
+                VerifyHarness::pumpMs(100);
+                sendRealText(window, QStringLiteral("frame text"));
+            }
+            bool const needsChk = childLoaded && VerifyHarness::pumpUntil([&]() {
+                return fv->needsBeforeUnloadCheck();
+            }, 4000);
+            if (needsChk)
+                sendCtrlW(window);
+            bool const prompt = needsChk && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 6000);
+            if (auto* b = bar())
+                QMetaObject::invokeMethod(b, "allowClicked");
+            bool const closed = prompt && VerifyHarness::pumpUntil([&]() { return tabs->tabById(ft) == nullptr; }, 6000);
+            outDetail = QStringLiteral("loaded=%1 chk=%2 prompt=%3 closed=%4").arg(childLoaded).arg(needsChk).arg(prompt).arg(closed);
+            if (tabs->tabById(ft))
+                tabs->closeTab(ft);
+            return childLoaded && needsChk && prompt && closed;
+        };
+        QString sameDetail;
+        bool const sameOk = runIframeCase(QStringLiteral("same"), base + QStringLiteral("/shadow-composer?id=if1&mode=prevent-and-empty"), sameDetail);
+        h.step(QStringLiteral("11e.same-origin-iframe-beforeunload-ctrl-w"), sameOk, sameDetail);
+
+        QString crossDetail;
+        bool const crossOk = crossOriginStarted
+            && runIframeCase(QStringLiteral("cross"), crossOriginServer.baseUrl() + QStringLiteral("/shadow-composer?id=if2&mode=prevent-and-empty"), crossDetail);
+        h.step(QStringLiteral("11f.cross-origin-iframe-beforeunload-ctrl-w"), crossOk, crossDetail);
+        crossOriginServer.stop();
+
+        // 11g. UI close paths: TabRow X close button and TabRow middle-click.
+        QString const prevCloseBehavior = config->closeButtonBehavior();
+        config->setCloseButtonBehavior(QStringLiteral("close"));
+        int const uiTab = openAndActivate(
+            base + QStringLiteral("/shadow-composer?id=ui1&mode=prevent-and-empty"),
+            QStringLiteral("shadow-ui1"),
+            false);
+        auto* uiView = uiTab >= 0 ? tabs->webViewForTab(uiTab) : nullptr;
+        if (uiView) {
+            uiView->forceActiveFocus();
+            VerifyHarness::pumpMs(50);
+            clickWebViewCenter(window, uiView);
+            VerifyHarness::pumpMs(80);
+            sendRealText(window, QStringLiteral("ui close"));
+        }
+        bool const uiArmed = uiView && VerifyHarness::pumpUntil([&]() {
+            return uiView->needsBeforeUnloadCheck();
+        }, 4000);
+        auto* tabRowMouse = findVisibleItem(window->contentItem(), QStringLiteral("tabRowMouse_%1").arg(uiTab));
+        auto* tabRowItem = tabRowMouse ? tabRowMouse->parentItem() : nullptr;
+        QQuickItem* tabCloseMouse = nullptr;
+        bool xPrompt = false;
+        bool midPrompt = false;
+        bool uiClosed = false;
+        if (uiArmed && tabRowMouse) {
+            // Test middle-click on TabRow
+            QPointF const rowCenter = tabRowMouse->mapToScene(QPointF(tabRowMouse->width() * 0.4, tabRowMouse->height() * 0.5));
+            QMouseEvent mPress(QEvent::MouseButtonPress, rowCenter, rowCenter, Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+            QMouseEvent mRel(QEvent::MouseButtonRelease, rowCenter, rowCenter, Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &mPress);
+            QCoreApplication::sendEvent(window, &mRel);
+            midPrompt = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+            if (auto* b = bar())
+                QMetaObject::invokeMethod(b, "denyClicked");
+            VerifyHarness::pumpUntil([&]() { return bar() == nullptr; }, 4000);
+        }
+        if (uiArmed && tabRowItem) {
+            // Hover TabRow so close button becomes visible, then click X.
+            tabRowItem->setProperty("forceHoverForTesting", true);
+            VerifyHarness::pumpUntil([&]() {
+                tabCloseMouse = findVisibleItem(window->contentItem(), QStringLiteral("tabCloseMouse_%1").arg(uiTab));
+                return tabCloseMouse != nullptr;
+            }, 1500);
+            if (tabCloseMouse) {
+                QPointF const xCenter = tabCloseMouse->mapToScene(QPointF(tabCloseMouse->width() * 0.5, tabCloseMouse->height() * 0.5));
+                QMouseEvent xPress(QEvent::MouseButtonPress, xCenter, xCenter, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent xRel(QEvent::MouseButtonRelease, xCenter, xCenter, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(window, &xPress);
+                QCoreApplication::sendEvent(window, &xRel);
+                xPrompt = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+                if (auto* b = bar())
+                    QMetaObject::invokeMethod(b, "allowClicked");
+                uiClosed = xPrompt && VerifyHarness::pumpUntil([&]() { return tabs->tabById(uiTab) == nullptr; }, 5000);
+            }
+        }
+        config->setCloseButtonBehavior(prevCloseBehavior);
+        h.step(QStringLiteral("11g.ui-tabrow-middle-click-and-x-prompt"),
+            uiArmed && tabRowMouse && midPrompt && xPrompt && uiClosed,
+            QStringLiteral("armed=%1 row=%2 midP=%3 xBtn=%4 xP=%5 closed=%6")
+                .arg(uiArmed).arg(tabRowMouse != nullptr).arg(midPrompt).arg(tabCloseMouse != nullptr).arg(xPrompt).arg(uiClosed));
+        if (tabs->tabById(uiTab))
+            tabs->closeTab(uiTab);
+    }
 
     // 7. Multi-tab window close: Leave+Stay cancels, then Leave+Leave drains all & approves.
     int const q1 = openAndActivate(base + QStringLiteral("/dirty?id=q1"), QStringLiteral("dirty-q1"), true);
