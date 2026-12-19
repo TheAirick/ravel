@@ -173,6 +173,7 @@ TabManager::~TabManager()
         CredentialManager::instance()->setIsTabSandboxedCallback({});
         RavelWebViewItem::setNewWebViewCallback({});
         RavelWebViewItem::setCrossSiteLinkInterceptCallback({});
+        RavelWebViewItem::clearStagingNewTabViews();
         if (WebView::Application::is_initialized()) {
             RavelWebApplication::the().set_open_url_in_new_tab_handler({});
             RavelWebApplication::the().set_open_navigation_in_new_tab_handler({});
@@ -998,49 +999,25 @@ bool TabManager::isTabPinned(int tabId) const
     return tab && !tab->isEssential && tab->isPinned;
 }
 
+bool TabManager::isTabAgentDriven(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    if (!tab)
+        return false;
+    if (tab->agentActive || tab->agentOpened || tab->agentLive || tab->agentBusy)
+        return true;
+    return tab->webView && tab->webView->recentAutomationInput();
+}
+
 bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& targetUrl)
 {
     if (sourceTabId < 0 || isInternalUrl(targetUrl) || is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
         return false;
     auto const* cfg = effectiveConfig();
-    if (!cfg || !cfg->peekEnabled()) {
-        m_pendingNewWebViewOrigins.remove(sourceTabId);
+    if (!cfg || !cfg->peekEnabled())
         return false;
-    }
-
-    // Handle a freshly created target="_blank" tab whose first navigation came from a user click.
-    if (auto it = m_pendingNewWebViewOrigins.find(sourceTabId); it != m_pendingNewWebViewOrigins.end()) {
-        PendingNewWebViewOrigin const origin = it.value();
-        m_pendingNewWebViewOrigins.erase(it);
-        qint64 const ageMs = QDateTime::currentMSecsSinceEpoch() - origin.createdMs;
-        if (ageMs < 0 || ageMs > 5000 || !origin.activate || origin.hadCtrlOrMiddle)
-            return false;
-        if (!RavelConfig::isCrossSiteWebNavigation(origin.sourceUrl, targetUrl))
-            return false;
-        if (cfg->effectiveCrossSiteLinkBehavior(origin.sourceUrl, origin.isPinnedOrEssential) != QStringLiteral("peek"))
-            return false;
-        if (origin.isPrivate && !m_peekSupportsPrivate)
-            return false;
-
-        int const tempTabId = sourceTabId;
-        int const origTabId = origin.sourceTabId;
-        QString const spaceId = origin.spaceId;
-        bool const isPrivate = origin.isPrivate;
-        QPointer<TabManager> self(this);
-        QMetaObject::invokeMethod(
-            this,
-            [self, targetUrl, spaceId, isPrivate, tempTabId, origTabId]() {
-                if (!self)
-                    return;
-                self->requestOpenInPeekForSpace(targetUrl, false, spaceId, isPrivate);
-                if (origTabId >= 0 && self->tabById(origTabId))
-                    self->activateTab(origTabId);
-                if (self->tabById(tempTabId))
-                    self->closeTab(tempTabId);
-            },
-            Qt::QueuedConnection);
-        return true;
-    }
+    if (isTabAgentDriven(sourceTabId))
+        return false;
 
     auto const* sourceTab = tabById(sourceTabId);
     if (!sourceTab)

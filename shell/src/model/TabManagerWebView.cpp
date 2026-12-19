@@ -15,6 +15,9 @@
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
 #include <LibWebCommon/HTML/UserNavigationInvolvement.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/CanonicalBrowsingContext.h>
+#include <LibWebView/CanonicalNavigable.h>
+#include <LibWebView/CanonicalTraversable.h>
 
 #include <QDateTime>
 #include <QMetaObject>
@@ -448,8 +451,9 @@ void TabManager::bindToWebApplication()
             return selfForCreds->fillAutofillCredential(tabId, expectedOrigin, secret, totpOnly, fieldKind, detailOut);
         });
 
+    QPointer<TabManager> selfForPeek(this);
     RavelWebViewItem::setNewWebViewCallback(
-        [this](int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
+        [this, selfForPeek](int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
             std::optional<bool> parentIsPrivate;
             QString sourceUrl;
             bool sourceIsPinnedOrEssential = false;
@@ -468,36 +472,57 @@ void TabManager::bindToWebApplication()
                     parentIsPrivate = !sourceTab->isEssential && isWorkspaceSandboxed(sourceTab->workspaceId);
                 }
             }
+            bool const hasOpener = (traversable.active_browsing_context().opener_browsing_context() != nullptr)
+                || traversable.active_browsing_context().is_auxiliary();
+            auto const* cfg = effectiveConfig();
+            bool const isPrivate = parentIsPrivate.value_or(false);
+            bool const shouldStage = !hasOpener
+                && activate
+                && sourceTabId >= 0
+                && !sourceUrl.isEmpty()
+                && !sourceHadCtrlOrMiddle
+                && !isTabAgentDriven(sourceTabId)
+                && cfg
+                && cfg->peekEnabled()
+                && cfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) == QStringLiteral("peek")
+                && !(isPrivate && !m_peekSupportsPrivate);
+            if (shouldStage) {
+                return RavelWebViewItem::createStagingPageViewForNewTab(
+                    traversable,
+                    sourceUrl,
+                    isPrivate,
+                    [selfForPeek, sourceTabId, sourceUrl, sourceIsPinnedOrEssential, sourceSpaceId, isPrivate](QString const& targetUrl) {
+                        if (!selfForPeek)
+                            return;
+                        if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
+                            return;
+                        auto const* liveCfg = selfForPeek->effectiveConfig();
+                        if (isInternalUrl(targetUrl)
+                            || !liveCfg
+                            || !liveCfg->peekEnabled()
+                            || liveCfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) != QStringLiteral("peek")
+                            || selfForPeek->isTabAgentDriven(sourceTabId)
+                            || (isPrivate && !selfForPeek->m_peekSupportsPrivate)) {
+                            selfForPeek->openUrlFromSource(targetUrl, true, sourceTabId, /*skipStartPage=*/false);
+                            return;
+                        }
+                        selfForPeek->requestOpenInPeekForSpace(targetUrl, false, sourceSpaceId, isPrivate);
+                    },
+                    [selfForPeek, sourceTabId, activate]() {
+                        if (!selfForPeek)
+                            return;
+                        selfForPeek->openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
+                    });
+            }
             RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate);
             int const newTabId = openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
             RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt);
-            if (newTabId >= 0 && sourceTabId >= 0 && !sourceUrl.isEmpty()) {
-                qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
-                for (auto it = m_pendingNewWebViewOrigins.begin(); it != m_pendingNewWebViewOrigins.end();) {
-                    qint64 const ageMs = nowMs - it.value().createdMs;
-                    if (ageMs < 0 || ageMs > 5000)
-                        it = m_pendingNewWebViewOrigins.erase(it);
-                    else
-                        ++it;
-                }
-                m_pendingNewWebViewOrigins.insert(newTabId, PendingNewWebViewOrigin {
-                    .sourceTabId = sourceTabId,
-                    .sourceUrl = sourceUrl,
-                    .isPinnedOrEssential = sourceIsPinnedOrEssential,
-                    .spaceId = sourceSpaceId,
-                    .isPrivate = parentIsPrivate.value_or(false),
-                    .hadCtrlOrMiddle = sourceHadCtrlOrMiddle,
-                    .activate = activate,
-                    .createdMs = nowMs,
-                });
-            }
             auto const* entry = tabById(newTabId);
             if (entry && entry->webView)
                 return entry->webView->pageViewHandle();
             return {};
         });
 
-    QPointer<TabManager> selfForPeek(this);
     RavelWebViewItem::setCrossSiteLinkInterceptCallback([selfForPeek](int sourceTabId, QString const& targetUrl) -> bool {
         return selfForPeek && selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceTabId, targetUrl);
     });
@@ -535,14 +560,16 @@ void TabManager::bindToWebApplication()
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
             auto const* sourceViewItem = selfForPeek->webViewForTab(sourceId);
             bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
+            bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
             QMetaObject::invokeMethod(
                 selfForPeek.data(),
-                [selfForPeek, serialized, activate, sourceId, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle]() {
+                [selfForPeek, serialized, activate, sourceId, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput]() {
                     if (!selfForPeek)
                         return;
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
-                    if (sourceId >= 0 && activate && !hadCtrlOrMiddle
+                    if (sourceId >= 0 && activate && !hadCtrlOrMiddle && !hadAgentInput
+                        && !selfForPeek->isTabAgentDriven(sourceId)
                         && isUserActivation && !isFormSubmission && !hasDocumentResource
                         && selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceId, serialized)) {
                         return;

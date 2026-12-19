@@ -432,6 +432,7 @@ public:
         bool isPrivate);
     bool peekSupportsPrivate() const { return m_peekSupportsPrivate; }
     Q_INVOKABLE void setPeekSupportsPrivate(bool supported);
+    bool isTabAgentDriven(int tabId) const;
     bool maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& targetUrl);
     Q_INVOKABLE int openUrlFromSource(
         QString const& url,
@@ -1214,17 +1215,6 @@ private:
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
     bool m_peekSupportsPrivate { true };
-    struct PendingNewWebViewOrigin {
-        int sourceTabId { -1 };
-        QString sourceUrl;
-        bool isPinnedOrEssential { false };
-        QString spaceId;
-        bool isPrivate { false };
-        bool hadCtrlOrMiddle { false };
-        bool activate { true };
-        qint64 createdMs { 0 };
-    };
-    QHash<int, PendingNewWebViewOrigin> m_pendingNewWebViewOrigins;
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configChangedConn;
     QMetaObject::Connection m_configSidebarWidthConn;
