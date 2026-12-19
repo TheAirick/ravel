@@ -359,6 +359,7 @@ foreach(_comp
     SpacePagerPage.qml
     SpaceStrip.qml
     SpaceSwitcher.qml
+    SpaceTintHeader.qml
     SplitTabRow.qml
     StackPopover.qml
     StartPage.qml
@@ -806,6 +807,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SpacePagerPage.qml
         qml/components/SpaceStrip.qml
         qml/components/SpaceSwitcher.qml
+        qml/components/SpaceTintHeader.qml
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml
         qml/components/StartPage.qml
