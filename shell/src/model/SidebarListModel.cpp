@@ -204,23 +204,23 @@ void SidebarListModel::setTabManager(TabManager* manager)
             m_tabManager,
             &TabManager::structureChanged,
             this,
-            &SidebarListModel::rebuildRows);
+            &SidebarListModel::markDirtyOrRebuild);
         m_archiveNoticeConn = QObject::connect(
             m_tabManager,
             &TabManager::archiveNoticeChanged,
             this,
-            &SidebarListModel::rebuildRows);
+            &SidebarListModel::markDirtyOrRebuild);
         m_startPageConn = QObject::connect(
             m_tabManager,
             &TabManager::startPageStateChanged,
             this,
-            &SidebarListModel::rebuildRows);
+            &SidebarListModel::markDirtyOrRebuild);
         updateWorkspaceConnections();
     }
 
     emit tabManagerChanged();
     emit workspaceIdChanged();
-    rebuildRows();
+    markDirtyOrRebuild();
 }
 
 void SidebarListModel::updateWorkspaceConnections()
@@ -242,15 +242,19 @@ void SidebarListModel::updateWorkspaceConnections()
             &TabManager::activeWorkspaceChanged,
             this,
             [this]() {
+                if (m_deferWorkspaceChanges) {
+                    m_dirty = true;
+                    return;
+                }
                 emit workspaceIdChanged();
-                rebuildRows();
+                markDirtyOrRebuild();
             });
     } else {
         m_workspacesConn = QObject::connect(
             m_tabManager,
             &TabManager::workspacesChanged,
             this,
-            &SidebarListModel::rebuildRows);
+            &SidebarListModel::markDirtyOrRebuild);
     }
 }
 
@@ -261,6 +265,41 @@ void SidebarListModel::setWorkspaceId(QString const& workspaceId)
     m_workspaceId = workspaceId;
     updateWorkspaceConnections();
     emit workspaceIdChanged();
+    markDirtyOrRebuild();
+}
+
+void SidebarListModel::setActive(bool active)
+{
+    if (m_active == active)
+        return;
+    m_active = active;
+    emit activeChanged();
+    if (m_active && m_dirty)
+        rebuildRows();
+}
+
+void SidebarListModel::setDeferWorkspaceChanges(bool defer)
+{
+    if (m_deferWorkspaceChanges == defer)
+        return;
+    m_deferWorkspaceChanges = defer;
+    emit deferWorkspaceChangesChanged();
+    if (!m_deferWorkspaceChanges && m_active && m_dirty)
+        rebuildRows();
+}
+
+void SidebarListModel::syncIfDirty()
+{
+    if (m_dirty)
+        rebuildRows();
+}
+
+void SidebarListModel::markDirtyOrRebuild()
+{
+    if (!m_active) {
+        m_dirty = true;
+        return;
+    }
     rebuildRows();
 }
 
@@ -287,11 +326,11 @@ void SidebarListModel::setConfig(RavelConfig* cfg)
             m_config,
             &RavelConfig::configChanged,
             this,
-            &SidebarListModel::rebuildRows);
+            &SidebarListModel::markDirtyOrRebuild);
     }
 
     emit configChanged();
-    rebuildRows();
+    markDirtyOrRebuild();
 }
 
 void SidebarListModel::setScopeGroupId(QString const& groupId)
@@ -300,7 +339,7 @@ void SidebarListModel::setScopeGroupId(QString const& groupId)
         return;
     m_scopeGroupId = groupId;
     emit scopeChanged();
-    rebuildRows();
+    markDirtyOrRebuild();
 }
 
 void SidebarListModel::setScopePeekOnly(bool peekOnly)
@@ -309,7 +348,7 @@ void SidebarListModel::setScopePeekOnly(bool peekOnly)
         return;
     m_scopePeekOnly = peekOnly;
     emit scopeChanged();
-    rebuildRows();
+    markDirtyOrRebuild();
 }
 
 void SidebarListModel::setArchiveClockOverrideForTesting(qint64 nowMs)
@@ -322,6 +361,8 @@ int SidebarListModel::rowIndexForTab(int tabId) const
 {
     if (tabId < 0)
         return -1;
+    if (m_dirty)
+        const_cast<SidebarListModel*>(this)->syncIfDirty();
     for (int i = 0; i < m_rows.size(); ++i) {
         SidebarRow const& row = m_rows.at(i);
         if (row.kind == QStringLiteral("tileGrid")) {
@@ -356,6 +397,8 @@ int SidebarListModel::rowIndexForGroup(QString const& groupId) const
 {
     if (groupId.isEmpty())
         return -1;
+    if (m_dirty)
+        const_cast<SidebarListModel*>(this)->syncIfDirty();
     for (int i = 0; i < m_rows.size(); ++i) {
         if (m_rows.at(i).kind == QStringLiteral("group") && m_rows.at(i).groupId == groupId)
             return i;
@@ -367,6 +410,8 @@ int SidebarListModel::rowIndexForStack(QString const& stackId) const
 {
     if (stackId.isEmpty())
         return -1;
+    if (m_dirty)
+        const_cast<SidebarListModel*>(this)->syncIfDirty();
     for (int i = 0; i < m_rows.size(); ++i) {
         if (m_rows.at(i).kind == QStringLiteral("tab") && m_rows.at(i).isStack && m_rows.at(i).stackId == stackId)
             return i;
@@ -378,6 +423,8 @@ int SidebarListModel::rowIndexForSplitGroup(QString const& splitGroupId) const
 {
     if (splitGroupId.isEmpty())
         return -1;
+    if (m_dirty)
+        const_cast<SidebarListModel*>(this)->syncIfDirty();
     for (int i = 0; i < m_rows.size(); ++i) {
         if (m_rows.at(i).kind == QStringLiteral("split") && m_rows.at(i).splitGroupId == splitGroupId)
             return i;
@@ -1053,6 +1100,7 @@ void SidebarListModel::updateTileLayoutMetrics()
 
 void SidebarListModel::rebuildRows()
 {
+    m_dirty = false;
     bool const nextMissing = !m_workspaceId.isEmpty()
         && (!m_tabManager || m_tabManager->workspaceById(m_workspaceId) == nullptr);
     if (m_workspaceMissing != nextMissing) {
@@ -1063,6 +1111,8 @@ void SidebarListModel::rebuildRows()
     bool const workspaceSwitched = !m_lastBuiltWorkspaceId.isEmpty()
         && nextWsId != m_lastBuiltWorkspaceId;
     m_lastBuiltWorkspaceId = nextWsId;
+    if (workspaceSwitched && m_deferWorkspaceChanges)
+        emit workspaceIdChanged();
     applyDiff(buildRows(), workspaceSwitched);
 }
 

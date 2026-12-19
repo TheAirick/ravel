@@ -2,6 +2,9 @@
 
 #include "config/RavelConfig.h"
 
+#include <QHash>
+#include <QSet>
+
 namespace Ravel {
 
 WorkspacesModel::WorkspacesModel(QObject* parent)
@@ -161,6 +164,15 @@ void WorkspacesModel::rebuildRows()
         bool const automationOn = cfg && cfg->automationEnabled();
         bool const automationSpaceVisible = m_tabManager->isAutomationSpaceEffectivelyEnabled();
         QColor const defaultAccent = cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
+        auto const& allTabs = m_tabManager->tabs();
+        QHash<QString, int> tabCounts;
+        QSet<QString> busyWorkspaces;
+        for (TabEntry const& t : allTabs) {
+            if (!t.isEssential)
+                tabCounts[t.workspaceId] += 1;
+            if (automationOn && t.agentActive && !t.agentPaused)
+                busyWorkspaces.insert(t.workspaceId);
+        }
         for (auto const& ws : m_tabManager->workspaces()) {
             bool const isAuto = m_tabManager->isAutomationWorkspace(ws.id);
             if (isAuto && !automationSpaceVisible)
@@ -171,17 +183,12 @@ void WorkspacesModel::rebuildRows()
             row.icon = ws.icon;
             row.accent = (ws.accent.isValid() && ws.accent.alpha() > 0) ? ws.accent : defaultAccent;
             row.isActive = (ws.id == activeId);
-            row.tabCount = m_tabManager->workspaceTabCount(ws.id);
+            row.tabCount = tabCounts.value(ws.id, 0);
             row.profileKey = ws.profileKey;
             row.isSandboxed = m_tabManager->isWorkspaceSandboxed(ws.id);
             row.isAutomation = isAuto;
             if (automationOn) {
-                for (TabEntry const& t : m_tabManager->tabs()) {
-                    if (t.workspaceId == ws.id && t.agentActive && !t.agentPaused) {
-                        row.agentBusy = true;
-                        break;
-                    }
-                }
+                row.agentBusy = busyWorkspaces.contains(ws.id);
                 row.needsAttention = m_tabManager->spaceNeedsAttention(ws.id);
             }
             next.append(row);
