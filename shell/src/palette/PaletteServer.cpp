@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
@@ -20,6 +21,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <thread>
 #include <unistd.h>
 
 namespace Ravel {
@@ -550,6 +552,14 @@ QByteArray PaletteServer::handleRequestLine(QByteArray const& line)
     }
 
     if (cmdType == QStringLiteral("palette_list")) {
+#ifdef RAVEL_TIMING_FAULT_INJECTION
+        static double const testDelayMs = []() {
+            double const v = qEnvironmentVariable("RAVEL_TEST_PALETTE_DELAY_MS").toDouble();
+            return (v > 0.0 && v <= 500.0) ? v : 0.0;
+        }();
+        if (testDelayMs > 0.0)
+            std::this_thread::sleep_for(std::chrono::microseconds(static_cast<long long>(testDelayMs * 1000.0)));
+#endif
         QString const query = cmdObj.value(QStringLiteral("query")).toString();
         QString const kind = cmdObj.value(QStringLiteral("kind")).toString(QStringLiteral("all"));
         if (!PaletteProvider::isValidKindFilter(kind)) {

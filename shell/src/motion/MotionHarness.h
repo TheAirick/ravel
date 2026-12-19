@@ -23,8 +23,10 @@ QStringList scenarioNames();
 int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir);
 
 // --verify-motion: motion tokens and Bounce sets, live switching, Reduced/Off/System behaviour,
-// curve checks at every Bounce level, then every scenario 5 times on the real clock (default
-// session and a 200-tab Space): fails if p95 > 2.0 ms or any frame > 4.0 ms. Returns the exit code.
+// curve checks at every Bounce level, then every scenario 5 times at fixed 120 Hz steps (default
+// session and a 200-tab Space): budgets measure GUI-thread CPU time (CLOCK_THREAD_CPUTIME_ID)
+// and fail if animating p95 > 2.0 ms or the median of the 5 per-run maxima > 4.0 ms (wall-clock
+// p95 and max are reported for information). Returns the exit code.
 int verifyMotion(QQuickWindow* window);
 
 }

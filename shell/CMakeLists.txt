@@ -1034,6 +1034,15 @@ install(TARGETS ravel-helper-launcher
 if(RAVEL_BUILD_TESTS)
 enable_testing()
 
+# RAV-101: test-only slowdown hooks so --verify-motion and --verify-palette can prove that real
+# slowdowns still fail their budgets. Compiled only into test builds (off in shipped .#ravel) and
+# inactive unless the corresponding RAVEL_TEST_* env var is set.
+set_source_files_properties(
+    src/main.cpp
+    src/palette/PaletteServer.cpp
+    PROPERTIES COMPILE_DEFINITIONS RAVEL_TIMING_FAULT_INJECTION=1
+)
+
 # RAV-48 step 3: the --verify-resume fixture video (100 s, 64x36 VP8, ~59 KB).
 # RAV-30: resume-wake.webm (100 s, 640x360 flat colour VP8, ~40 KB) for the media-wake steps.
 qt_add_resources(ravel-shell "ravel_verify_fixtures"
