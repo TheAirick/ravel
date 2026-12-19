@@ -23,7 +23,6 @@ QtObject {
     // ---- surface & color tokens (§2.12) ----
     readonly property color glass: withA(RavelConfig.glassColor, glassOn ? RavelConfig.glassOpacity : 1.0)
     readonly property color elevated: withA(RavelConfig.elevatedColor, dark ? 0.95 : 1.0)
-    readonly property color elevatedStroke: inkA(0.10)
     readonly property color popover: withA(RavelConfig.popoverColor, glassOn ? 0.94 : 1.0)
     readonly property color popoverStroke: inkA(0.12)
     readonly property color canvasRim: dark ? inkA(0.07) : inkA(0.08)
@@ -111,9 +110,7 @@ QtObject {
     readonly property color settingsDangerFill: withA(danger, 0.10)
     readonly property color settingsDangerStroke: withA(danger, 0.35)
 
-    readonly property int settingsPageTitleSize: pick(20, 22, 24)
     readonly property int settingsRailItemH: pick(30, 32, 36)
-    readonly property int settingsPagePadTop: pick(28, 32, 36)
     readonly property int settingsPagePadX: pick(24, 28, 32)
     readonly property int settingsCardRadius: pick(10, 12, 14)
     // RAV-51: one minimum row height; rows with a description grow to fit (about 54 at default).
@@ -246,12 +243,9 @@ QtObject {
 
     readonly property int closeBtnSize: 22
     readonly property int closeBtnInset: 5
-    readonly property int closeGlyphSize: 13
-    readonly property int newTabGlyphSize: 12
     readonly property int windowControlSize: 24
     readonly property int windowControlGap: 4
     readonly property int windowControlGroupGap: 6
-    readonly property int windowControlGlyphSize: 12
 
     readonly property int sidebarDefaultWidth: pick(280, 308, 336)
     readonly property int sidebarMinWidth: pick(220, 220, 240)
