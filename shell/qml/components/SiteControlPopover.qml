@@ -384,8 +384,14 @@ GlassPopup {
         moreFlyout.closeInternally()
     }
 
-    onAboutToShow: siteControls.refresh()
-    onOpened: cardContent.forceActiveFocus()
+    onAboutToShow: {
+        if (!_cancellingExit)
+            siteControls.refresh()
+    }
+    onOpened: {
+        if (!_cancellingExit)
+            cardContent.forceActiveFocus()
+    }
 
     onClosed: {
         siteControls.closeSubmenusInternally()

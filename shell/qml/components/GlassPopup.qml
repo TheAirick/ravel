@@ -45,6 +45,7 @@ Popup {
 
     property point anchorOriginLocal: Qt.point(width * 0.5, height * 0.5)
     property bool _openIntent: false
+    property bool _cancellingExit: false
     readonly property bool isOpen: _openIntent
     readonly property alias glassBackground: popupGlassBg
 
@@ -125,7 +126,21 @@ Popup {
         var prevExit = exit
         exit = null
         close()
+        if (visible) {
+            // Qt Quick's QQuickPopup::close() is a no-op while an exit transition is already
+            // running, leaving visible=true and delaying onClosed until the fade finishes.
+            // Re-entering and closing with null transitions cancels the exit synchronously.
+            var prevEnter = enter
+            _cancellingExit = true
+            enter = null
+            open()
+            close()
+            _cancellingExit = false
+            enter = prevEnter
+        }
         exit = prevExit
+        opacity = 1.0
+        scale = 1.0
     }
 
     property Transition _glassEnterTransition: Transition {
@@ -216,6 +231,8 @@ Popup {
     }
 
     onAboutToShow: {
+        if (_cancellingExit)
+            return
         _openIntent = true
         syncBackdropOffset()
     }
@@ -251,7 +268,7 @@ Popup {
             if (!glassPopup.visible) {
                 glassPopup.syncGlassTransitions()
             } else if (!glassPopup._openIntent) {
-                glassPopup.visible = false
+                glassPopup.closeImmediately()
                 glassPopup.syncGlassTransitions()
             }
         }

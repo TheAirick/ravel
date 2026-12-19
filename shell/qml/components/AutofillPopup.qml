@@ -27,13 +27,15 @@ GlassPopup {
     signal credentialSelected(string providerId, string itemId, bool totpOnly)
     signal refreshRequested()
 
-    focus: manualFocus
+    focus: manualFocus && !_cancellingExit
     padding: 6
     margins: 6
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     z: zAutofill
 
     onAboutToShow: {
+        if (_cancellingExit)
+            return
         closedBySelection = false
         closedByEscape = false
         closedInternally = false
@@ -156,7 +158,7 @@ GlassPopup {
 
     contentItem: FocusScope {
         id: contentFocusScope
-        focus: popup.manualFocus
+        focus: popup.manualFocus && !popup._cancellingExit
         implicitWidth: popup.cardMinWidth - popup.leftPadding - popup.rightPadding
         implicitHeight: layoutCol.implicitHeight
 
