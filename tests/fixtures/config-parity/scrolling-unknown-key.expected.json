@@ -1,0 +1,23 @@
+{
+  "automation": {
+    "allow_agent_auth": false,
+    "automation_space_enabled": true,
+    "default_trust": "off",
+    "enabled": false,
+    "spaces": {}
+  },
+  "ok": true,
+  "privacy": {
+    "allowed_sites": [],
+    "block_ads_and_trackers": true,
+    "hide_cookie_popups": true,
+    "update_lists_daily": false
+  },
+  "rules": {
+    "allow_run": false,
+    "enabled": true
+  },
+  "scrolling": {
+    "smooth": false
+  }
+}

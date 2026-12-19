@@ -127,6 +127,8 @@ class RavelConfig : public QObject {
     // KDE AnimationDurationFactor = 0). Settings shows it under System.
     Q_PROPERTY(bool desktopReducesMotion READ desktopReducesMotion NOTIFY configChanged)
     Q_PROPERTY(QString motionBounce READ motionBounce WRITE setMotionBounce NOTIFY configChanged)
+    Q_PROPERTY(bool scrollingSmooth READ scrollingSmooth WRITE setScrollingSmooth NOTIFY configChanged)
+    Q_PROPERTY(bool effectiveSmoothScrolling READ effectiveSmoothScrolling NOTIFY configChanged)
     Q_PROPERTY(bool mediaAutoPip READ mediaAutoPip WRITE setMediaAutoPip NOTIFY configChanged)
     Q_PROPERTY(bool mediaMiniPlayer READ mediaMiniPlayer WRITE setMediaMiniPlayer NOTIFY configChanged)
     Q_PROPERTY(bool mediaMpris READ mediaMpris WRITE setMediaMpris NOTIFY configChanged)
@@ -479,6 +481,9 @@ public:
     bool desktopReducesMotion() const { return m_osAnimationsEnabled.has_value() && !*m_osAnimationsEnabled; }
     QString motionBounce() const { return m_state.motionBounce; }
     Q_INVOKABLE void setMotionBounce(QString const& bounce);
+    bool scrollingSmooth() const { return m_state.scrollingSmooth; }
+    bool effectiveSmoothScrolling() const { return m_state.effectiveSmoothScrolling; }
+    Q_INVOKABLE void setScrollingSmooth(bool enabled);
     bool mediaAutoPip() const { return m_state.mediaAutoPip; }
     Q_INVOKABLE void setMediaAutoPip(bool enabled);
     bool mediaMiniPlayer() const { return m_state.mediaMiniPlayer; }
@@ -737,6 +742,8 @@ private:
         QString motionMode { QStringLiteral("system") };     // RAV-53: a missing key follows the desktop
         QString effectiveMotionMode { QStringLiteral("full") }; // derived: "full" | "reduced" | "off"
         QString motionBounce { QStringLiteral("subtle") };
+        bool scrollingSmooth { true };
+        bool effectiveSmoothScrolling { true };
         bool mediaAutoPip { true };
         bool mediaMiniPlayer { true };
         bool mediaMpris { true };

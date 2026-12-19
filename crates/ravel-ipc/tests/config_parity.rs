@@ -53,6 +53,9 @@ fn summary(bytes: &[u8]) -> Value {
     }
     json!({
         "ok": true,
+        "scrolling": {
+            "smooth": cfg.scrolling.smooth,
+        },
         "privacy": {
             "block_ads_and_trackers": cfg.privacy.block_ads_and_trackers,
             "hide_cookie_popups": cfg.privacy.hide_cookie_popups,

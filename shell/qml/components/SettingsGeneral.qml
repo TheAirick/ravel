@@ -234,6 +234,31 @@ Column {
         }
     }
 
+    // ---- Scrolling (RAV-85) ----
+    SettingsCard {
+        groupTitle: qsTr("Scrolling")
+
+        SettingsRow {
+            objectName: "settingsRow_scrolling_smooth"
+            title: qsTr("Smooth scrolling")
+            subtitle: RavelConfig.effectiveMotionMode !== "full"
+                ? qsTr("Off while motion is reduced.")
+                : qsTr("Mouse wheel scrolling glides instead of jumping.")
+            infoTip: qsTr("Turning this off makes mouse wheel clicks jump straight to the spot and stops touchpad flicks from coasting. Two-finger touchpad scrolling stays direct either way. Also turns off when Motion is reduced.")
+            stacked: generalRoot.stacked
+            showDivider: false
+            clickableRow: true
+            rowEnabled: generalRoot.controlsEnabled && RavelConfig.effectiveMotionMode === "full"
+            onRowClicked: RavelConfig.setScrollingSmooth(!RavelConfig.scrollingSmooth)
+
+            SettingsToggle {
+                objectName: "settingsControl_scrolling_smooth"
+                currentValue: RavelConfig.scrollingSmooth
+                onActivated: function(v) { RavelConfig.setScrollingSmooth(Boolean(v)) }
+            }
+        }
+    }
+
     // ---- Command Palette & Launcher card (RAV-8) ----
     SettingsCard {
         objectName: "settingsCard_palette"

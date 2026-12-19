@@ -7,6 +7,7 @@
 #include <LibCore/AnonymousBuffer.h>
 #include <LibURL/URL.h>
 #include <LibWebCommon/CSS/PreferredColorScheme.h>
+#include <LibWebCommon/CSS/PreferredMotion.h>
 #include <LibWebView/Application.h>
 
 #include <QColor>
@@ -29,6 +30,7 @@ public:
 
     static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
     static bool platform_reports_scroll_momentum_for_qt_platform(QStringView platform_name);
+    static Web::CSS::PreferredMotion preferred_motion_for_reduces_motion(bool reduces_motion);
     static QColor resolve_selection_accent(QColor const& preferredAccent);
     static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
     static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark, QColor const& accentColor = QColor());
@@ -39,6 +41,8 @@ public:
 
     void set_preferred_color_scheme(Web::CSS::PreferredColorScheme scheme) { m_preferred_color_scheme = scheme; }
     Web::CSS::PreferredColorScheme preferred_color_scheme() const { return m_preferred_color_scheme; }
+    void sync_preferred_motion(bool reduces_motion);
+    Web::CSS::PreferredMotion synced_preferred_motion() const { return m_last_synced_preferred_motion; }
 
     void set_active_view(WebView::ViewImplementation* view) { m_active_view = view; }
     void clear_active_view(WebView::ViewImplementation* view)
@@ -109,6 +113,8 @@ private:
     EventLoopMode m_event_loop_mode { EventLoopMode::QtGui };
     ProcessCoordination m_process_coordination { ProcessCoordination::Isolated };
     Web::CSS::PreferredColorScheme m_preferred_color_scheme { Web::CSS::PreferredColorScheme::Dark };
+    bool m_has_synced_preferred_motion { false };
+    Web::CSS::PreferredMotion m_last_synced_preferred_motion { Web::CSS::PreferredMotion::Auto };
     WebView::ViewImplementation* m_active_view { nullptr };
     Function<void(URL::URL const&)> m_on_open_url;
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;

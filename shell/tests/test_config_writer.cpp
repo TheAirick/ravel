@@ -593,6 +593,10 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("fast")); },
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("reduced")); },
             QStringLiteral("[motion]"), QStringLiteral("mode = \"reduced\"") },
+        { QStringLiteral("scrolling.smooth"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setScrollingSmooth(false); },
+            QStringLiteral("[scrolling]"), QStringLiteral("smooth = false") },
         { QStringLiteral("media.auto_pip"),
             [](RavelConfig&) {},
             [](RavelConfig& c) { c.setMediaAutoPip(false); },
@@ -1736,6 +1740,88 @@ void testPrivacyConfig()
         QStringLiteral("RAV-71: resetCategory(page:privacy) restores defaults"));
 }
 
+void testScrollingConfig()
+{
+    RavelConfig def(false);
+    expect(def.scrollingSmooth() && def.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: default scrolling.smooth and effectiveSmoothScrolling are true"));
+
+    RavelConfig parsed(false);
+    expect(parsed.loadFromTomlStrings(QStringLiteral("[scrolling]\nsmooth = false\n"))
+            && !parsed.scrollingSmooth()
+            && !parsed.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: parses [scrolling] smooth = false"));
+    expect(parsed.loadFromTomlStrings(QStringLiteral("[scrolling]\nsmooth = true\n"))
+            && parsed.scrollingSmooth()
+            && parsed.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: parses [scrolling] smooth = true"));
+
+    expect(parsed.loadFromTomlStrings(QStringLiteral("[scrolling]\nsmooth = false\nfuture_curve = \"linear\"\n"))
+            && parsed.lastConfigValid()
+            && !parsed.scrollingSmooth()
+            && parsed.configWarnings().contains(QStringLiteral("scrolling.future_curve")),
+        QStringLiteral("RAV-85: unknown key in [scrolling] warns and keeps smooth = false"));
+
+    for (QString const& badToml : {
+             QStringLiteral("[scrolling]\nsmooth = \"false\"\n"),
+             QStringLiteral("[scrolling]\nsmooth = 1\n"),
+         }) {
+        expect(!parsed.loadFromTomlStrings(badToml),
+            QStringLiteral("RAV-85: rejects wrong type in [scrolling]: %1").arg(badToml.trimmed()));
+    }
+
+    // Reduced motion / Motion off turns effectiveSmoothScrolling off without overwriting saved preference.
+    RavelConfig live(false);
+    live.setMotionMode(QStringLiteral("reduced"));
+    expect(live.scrollingSmooth() && !live.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: reduced motion turns effectiveSmoothScrolling off and preserves scrollingSmooth"));
+    live.setMotionMode(QStringLiteral("off"));
+    expect(live.scrollingSmooth() && !live.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: motion off turns effectiveSmoothScrolling off and preserves scrollingSmooth"));
+    live.setMotionMode(QStringLiteral("system"));
+    live.setOsAnimationsEnabled(false);
+    expect(live.scrollingSmooth() && !live.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: system reduced motion turns effectiveSmoothScrolling off live"));
+    live.setOsAnimationsEnabled(true);
+    expect(live.scrollingSmooth() && live.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: system full motion restores effectiveSmoothScrolling live"));
+    live.setMotionMode(QStringLiteral("full"));
+    live.setScrollingSmooth(false);
+    expect(!live.scrollingSmooth() && !live.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: full motion with scrolling.smooth=false turns effectiveSmoothScrolling off"));
+
+    // Disk round-trip and resetCategory.
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("RAV-85: temp dir valid for scrolling round-trip"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    RavelConfig writer(false);
+    writer.loadFromPaths(cfgPath, themePath, false);
+    writer.setPersistenceEnabled(true);
+    writer.setScrollingSmooth(false);
+    writer.flushPendingWrites();
+    QString const disk = QString::fromUtf8(readRawFile(cfgPath));
+    expect(disk.contains(QStringLiteral("[scrolling]")) && disk.contains(QStringLiteral("smooth = false")),
+        QStringLiteral("RAV-85: writes [scrolling] smooth = false to disk:\n%1").arg(disk));
+
+    RavelConfig reader(false);
+    reader.loadFromPaths(cfgPath, themePath, false);
+    expect(reader.lastConfigValid() && !reader.scrollingSmooth() && !reader.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: reloads [scrolling] smooth = false from disk"));
+
+    writer.resetCategory(QStringLiteral("page:general"));
+    writer.flushPendingWrites();
+    expect(writer.scrollingSmooth() && writer.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: resetCategory(page:general) restores scrollingSmooth = true"));
+
+    writer.setScrollingSmooth(false);
+    writer.flushPendingWrites();
+    writer.resetCategory(QStringLiteral("scrolling"));
+    writer.flushPendingWrites();
+    expect(writer.scrollingSmooth() && writer.effectiveSmoothScrolling(),
+        QStringLiteral("RAV-85: resetCategory(scrolling) restores scrollingSmooth = true"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1757,6 +1843,7 @@ int main(int argc, char** argv)
     testAppearanceStrictness();
     testAutomationSpaceEnabledConfig();
     testMotionConfig();
+    testScrollingConfig();
     testPrivacyConfig();
     testLifecycleKindTablesAndMigration();
     testUseDefaultKeepsMigratedLegacyMeaning();

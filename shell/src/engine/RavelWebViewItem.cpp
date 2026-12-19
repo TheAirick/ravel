@@ -282,22 +282,6 @@ double scroll_bench_trace_ms()
 }
 #endif
 
-Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
-{
-    switch (event.phase()) {
-    case Qt::ScrollBegin:
-    case Qt::ScrollUpdate:
-        return Web::ScrollGesturePhase::Ongoing;
-    case Qt::ScrollMomentum:
-        return Web::ScrollGesturePhase::Momentum;
-    case Qt::ScrollEnd:
-        return Web::ScrollGesturePhase::Ended;
-    case Qt::NoScrollPhase:
-        break;
-    }
-    return Web::ScrollGesturePhase::None;
-}
-
 }
 
 struct RavelWebViewItem::RenderSideState {
@@ -1509,6 +1493,8 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             if (auto* cfg = RavelConfig::instance()) {
                 if (cfg->accent() != m_lastAppliedAccent || cfg->darkMode() != m_lastAppliedDarkMode)
                     applyColorScheme(cfg->darkMode());
+                if (WebView::Application::is_initialized())
+                    RavelWebApplication::the().sync_preferred_motion(cfg->effectiveMotionMode() != QStringLiteral("full"));
             }
         });
 }
@@ -2191,6 +2177,8 @@ void RavelWebViewItem::ensurePageView()
         ? Web::CSS::PreferredColorScheme::Dark
         : Web::CSS::PreferredColorScheme::Light;
     RavelWebApplication::the().set_preferred_color_scheme(scheme);
+    RavelWebApplication::the().sync_preferred_motion(
+        RavelConfig::instance()->effectiveMotionMode() != QStringLiteral("full"));
 
     auto theme_or_error = RavelWebApplication::load_system_theme(darkMode, accentColor);
     if (theme_or_error.is_error()) {
@@ -4640,8 +4628,11 @@ void RavelWebViewItem::applyColorScheme(bool dark)
         : Web::CSS::PreferredColorScheme::Light;
     QColor const accentColor = RavelConfig::instance() ? RavelConfig::instance()->accent() : QColor();
 
-    if (WebView::Application::is_initialized())
+    if (WebView::Application::is_initialized()) {
         RavelWebApplication::the().set_preferred_color_scheme(scheme);
+        if (auto* cfg = RavelConfig::instance())
+            RavelWebApplication::the().sync_preferred_motion(cfg->effectiveMotionMode() != QStringLiteral("full"));
+    }
 
     if (m_hasAppliedColorScheme && m_lastAppliedDarkMode == dark && m_lastAppliedAccent == accentColor)
         return;
@@ -6591,13 +6582,20 @@ void RavelWebViewItem::wheelEvent(QWheelEvent* event)
         static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
     };
 
-    auto const delta = compute_wheel_delta(*event);
+    bool const smoothScrolling = RavelConfig::instance()
+        ? RavelConfig::instance()->effectiveSmoothScrolling()
+        : true;
+    auto const input = compute_wheel_input(*event, smoothScrolling);
+    if (!input.dispatch) {
+        event->accept();
+        return;
+    }
 #ifdef RAVEL_SCROLL_BENCH
     std::cerr << "SCROLL_TRACE wheel_in " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
-              << " dx=" << delta.delta.x() << " dy=" << delta.delta.y()
-              << " ty=" << delta.tick_120ths.y()
-              << " prec=" << (delta.precision == Web::WheelDeltaPrecision::Discrete ? "D" : "P")
-              << " phase=" << static_cast<int>(event->phase()) << '\n';
+              << " dx=" << input.delta.x() << " dy=" << input.delta.y()
+              << " ty=" << input.tick_120ths.y()
+              << " prec=" << (input.precision == Web::WheelDeltaPrecision::Discrete ? "D" : "P")
+              << " phase=" << static_cast<int>(input.phase) << '\n';
 #endif
     m_pageView->enqueue_input_event(Web::MouseEvent {
         Web::MouseEvent::Type::MouseWheel,
@@ -6606,12 +6604,12 @@ void RavelWebViewItem::wheelEvent(QWheelEvent* event)
         Web::UIEvents::MouseButton::None,
         to_web_mouse_buttons(event->buttons()),
         to_web_modifiers(event->modifiers()),
-        delta.delta.x(),
-        delta.delta.y(),
-        delta.tick_120ths.x(),
-        delta.tick_120ths.y(),
-        delta.precision,
-        to_scroll_gesture_phase(*event),
+        input.delta.x(),
+        input.delta.y(),
+        input.tick_120ths.x(),
+        input.tick_120ths.y(),
+        input.precision,
+        input.phase,
         0,
         nullptr,
     });

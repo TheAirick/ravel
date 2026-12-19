@@ -91,6 +91,10 @@ QJsonObject summarize(QTemporaryDir const& dir, QByteArray const& bytes)
     }
     return QJsonObject {
         { QStringLiteral("ok"), true },
+        { QStringLiteral("scrolling"),
+            QJsonObject {
+                { QStringLiteral("smooth"), cfg.scrollingSmooth() },
+            } },
         { QStringLiteral("privacy"),
             QJsonObject {
                 { QStringLiteral("block_ads_and_trackers"), cfg.privacyBlockAdsAndTrackers() },

@@ -81,6 +81,9 @@ fill_totp = true
 mode = "system"
 bounce = "subtle"
 
+[scrolling]
+smooth = true
+
 [media]
 auto_pip = true
 mini_player = true
