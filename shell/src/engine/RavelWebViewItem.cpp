@@ -749,6 +749,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_request_paste_confirmation = nullptr;
     view.on_cancel_paste_confirmation = nullptr;
     view.on_request_before_unload = nullptr;
+    view.on_input_method_state_change = nullptr;
     view.on_request_select_dropdown = nullptr;
     view.on_close_select_dropdown = nullptr;
     view.on_request_file_picker = nullptr;
@@ -1117,6 +1118,10 @@ void RavelWebViewItem::unloadPageView()
     m_agentNavBeforeUnloadTimer.stop();
     m_autoAcceptAgentNavigationBeforeUnload = false;
     m_closeBeforeUnloadInFlight = false;
+    if (m_editableFieldFocused) {
+        m_editableFieldFocused = false;
+        emit editableFieldFocusedChanged();
+    }
     m_resizeCoalescer.reset();
     m_viewportSyncDeferred = false;
     m_hasAppliedDisplayMetadata = false;
@@ -1175,6 +1180,7 @@ void RavelWebViewItem::unloadPageView()
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
         m_pageView->on_request_before_unload = nullptr;
+        m_pageView->on_input_method_state_change = nullptr;
         m_pageView->on_console_message = nullptr;
         m_pageView->on_request_select_dropdown = nullptr;
         m_pageView->on_close_select_dropdown = nullptr;
@@ -1542,6 +1548,10 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
     m_agentNavBeforeUnloadTimer.stop();
     m_autoAcceptAgentNavigationBeforeUnload = false;
     m_closeBeforeUnloadInFlight = false;
+    if (m_editableFieldFocused) {
+        m_editableFieldFocused = false;
+        emit editableFieldFocusedChanged();
+    }
     m_resizeCoalescer.reset();
     if (m_screenChangedConnection) {
         QObject::disconnect(m_screenChangedConnection);
@@ -2309,6 +2319,10 @@ void RavelWebViewItem::ensurePageView()
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         cancelPendingBeforeUnload(false);
+        if (m_editableFieldFocused) {
+            m_editableFieldFocused = false;
+            emit editableFieldFocusedChanged();
+        }
         cancelPendingVimProbe(/*replayKeys=*/false);
         if (VimHintController::instance()->isActiveForView(this))
             VimHintController::instance()->dismiss();
@@ -2617,6 +2631,10 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
         safeThis->m_agentNavBeforeUnloadTimer.stop();
         safeThis->cancelPendingBeforeUnload(false);
+        if (safeThis->m_editableFieldFocused) {
+            safeThis->m_editableFieldFocused = false;
+            emit safeThis->editableFieldFocusedChanged();
+        }
         safeThis->clearSelectDropdown();
         safeThis->resetHangProbe();
         safeThis->updateWebContentPid();
@@ -2691,6 +2709,16 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_beforeUnloadPending = true;
         emit safeThis->beforeUnloadChanged();
         emit safeThis->beforeUnloadRequested();
+    };
+
+    m_pageView->on_input_method_state_change = [safeThis]() {
+        if (!safeThis || !safeThis->m_pageView)
+            return;
+        bool const editableNow = safeThis->m_pageView->input_method_state().is_enabled;
+        if (safeThis->m_editableFieldFocused != editableNow) {
+            safeThis->m_editableFieldFocused = editableNow;
+            emit safeThis->editableFieldFocusedChanged();
+        }
     };
 
     // A <select> drawn as a drop-down box (and an <input list>'s suggestions) asks the browser to

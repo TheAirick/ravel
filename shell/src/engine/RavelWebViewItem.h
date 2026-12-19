@@ -120,6 +120,8 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
     Q_PROPERTY(bool beforeUnloadPending READ beforeUnloadPending NOTIFY beforeUnloadChanged)
     Q_PROPERTY(QString beforeUnloadSource READ beforeUnloadSource NOTIFY beforeUnloadChanged)
+    // RAV-92: true while the page's focused element accepts text input (<input>, <textarea>, contenteditable).
+    Q_PROPERTY(bool editableFieldFocused READ editableFieldFocused NOTIFY editableFieldFocusedChanged)
     // The page asks for the list of a <select> (or the suggestions of an <input list>) that it doesn't
     // draw itself. QML shows SelectPopup from this and answers with chooseSelectDropdownItem() or
     // dismissSelectDropdown(); until it answers, the page keeps that select open and refuses others.
@@ -340,13 +342,14 @@ public:
     Q_INVOKABLE void answerPasteConfirmation(bool allow);
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     QString beforeUnloadSource() const { return m_beforeUnloadSource; }
-    bool hasLivePage() const;
-    bool needsBeforeUnloadCheck() const;
-    void requestClose();
+    bool editableFieldFocused() const { return m_editableFieldFocused; }
+    Q_INVOKABLE bool hasLivePage() const;
+    Q_INVOKABLE bool needsBeforeUnloadCheck() const;
+    Q_INVOKABLE void requestClose();
     void requestCloseWithoutPrompting();
     void requestClosePreflight(std::function<void(bool)> onComplete);
     Q_INVOKABLE void answerBeforeUnload(bool leave);
-    void cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave = false, bool notifyDismissed = true);
+    Q_INVOKABLE void cancelPendingBeforeUnload(bool sendAnswer, bool answerLeave = false, bool notifyDismissed = true);
     bool selectDropdownOpen() const { return m_selectDropdownRequestId.has_value(); }
     QVariantMap selectDropdown() const { return m_selectDropdown; }
     QString selectDropdownRequestId() const
@@ -407,7 +410,7 @@ public:
     void syncSystemFocus();
 
     void shutdown();
-    void detachForCleanClose(int timeoutMs = 3000);
+    Q_INVOKABLE void detachForCleanClose(int timeoutMs = 3000);
     static void shutdownAllDetachedClosingViews();
 
     // Maps a Ladybird device-pixel context menu point (already scaled by DPR * zoom)
@@ -493,6 +496,7 @@ signals:
     void beforeUnloadRequested();
     void beforeUnloadAnswered(bool leave);
     void beforeUnloadDismissed();
+    void editableFieldFocusedChanged();
     void selectDropdownChanged();
     void vimInputBlockedChanged();
     void contentBlockingChanged();
@@ -808,6 +812,7 @@ private:
     Function<void(bool)> m_pendingBeforeUnloadCallback;
     bool m_beforeUnloadPending { false };
     QString m_beforeUnloadSource;
+    bool m_editableFieldFocused { false };
     bool m_visibilityBoostedForCloseCheck { false };
     bool m_closeBeforeUnloadInFlight { false };
     bool m_autoAcceptAgentNavigationBeforeUnload { false };

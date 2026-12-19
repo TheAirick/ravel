@@ -2,6 +2,7 @@
 
 #include "automation/AgentBridgeService.h"
 #include "config/RavelConfig.h"
+#include "config/UpdateWatcher.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 
@@ -97,7 +98,8 @@ QByteArray cleanPageHtml(QByteArray const& tag)
 QByteArray hangPageHtml()
 {
     return QByteArrayLiteral(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Hung Unload</title></head>"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Hung Unload</title>"
+        "<style>html,body{margin:0;height:100%;}</style></head>"
         "<body><h1>Hung Page</h1><script>"
         "window.__probe='hang';window.__clicks=0;"
         "document.addEventListener('click',function(){window.__clicks++;});"
@@ -129,12 +131,17 @@ QByteArray shadowComposerPageHtml(QByteArray const& tag, QByteArray const& mode)
         + tag
         + QByteArrayLiteral("';window.__mode='")
         + mode
-        + QByteArrayLiteral("';window.__hasHandler=false;window.__beforeUnloadFired=0;"
+        + QByteArrayLiteral("';window.__hasHandler=false;window.__beforeUnloadFired=0;window.__escCount=0;window.__blurOnEsc=false;window.__sent=false;"
+                            "window.addEventListener('pagehide',function(){if(window.__sent)return;window.__sent=true;"
+                            "navigator.sendBeacon('/beacon?id=")
+        + tag
+        + QByteArrayLiteral("&ev=pagehide','ok');});"
                             "class ShredditLikeComposer extends HTMLElement{"
                             "constructor(){super();const r=this.attachShadow({mode:'open'});"
                             "const ed=document.createElement('div');ed.id='ed';ed.contentEditable='true';"
                             "ed.style.cssText='width:100vw;height:100vh;box-sizing:border-box;padding:24px;outline:none;font:16px sans-serif;';"
                             "r.appendChild(ed);this._ed=ed;"
+                            "ed.addEventListener('keydown',function(ev){if(ev.key==='Escape'){window.__escCount++;if(window.__blurOnEsc)ed.blur();}});"
                             "ed.addEventListener('input',()=>{"
                             "if(window.__hasHandler)return;"
                             "if((ed.textContent||'').trim().length===0)return;"
@@ -311,6 +318,16 @@ void sendCtrlW(QQuickWindow* window)
     QKeyEvent release(QEvent::KeyRelease, Qt::Key_W, Qt::ControlModifier, QStringLiteral("w"));
     QCoreApplication::sendEvent(window, &press);
     QCoreApplication::sendEvent(window, &release);
+}
+
+bool activateWindowAndWait(QQuickWindow* targetWin)
+{
+    if (!targetWin)
+        return false;
+    targetWin->requestActivate();
+    return VerifyHarness::pumpUntil([&]() {
+        return QGuiApplication::focusWindow() == targetWin;
+    }, 1500);
 }
 
 void clickWebViewCenter(QQuickWindow* window, RavelWebViewItem* view)
@@ -1056,6 +1073,698 @@ void runBeforeUnloadVerify(
                 .arg(uiArmed).arg(tabRowMouse != nullptr).arg(midPrompt).arg(tabCloseMouse != nullptr).arg(xPrompt).arg(uiClosed));
         if (tabs->tabById(uiTab))
             tabs->closeTab(uiTab);
+
+        // 11h. RAV-73 reviewer gap: ShortcutOverride key path (verifies RavelWebViewItem does not
+        // accept ShortcutOverride for Ctrl+W, so Qt's QShortcutMap delivers Ctrl+W to CoreShortcuts).
+        {
+            int const soTab = openAndActivate(
+                base + QStringLiteral("/shadow-composer?id=so1&mode=prevent-and-empty"),
+                QStringLiteral("shadow-so1"),
+                false);
+            auto* soView = soTab >= 0 ? tabs->webViewForTab(soTab) : nullptr;
+            if (soView) {
+                soView->forceActiveFocus();
+                VerifyHarness::pumpMs(50);
+                clickWebViewCenter(window, soView);
+                VerifyHarness::pumpMs(80);
+                sendRealText(window, QStringLiteral("override path"));
+            }
+            bool const soArmed = soView && VerifyHarness::pumpUntil([&]() {
+                return soView->needsBeforeUnloadCheck();
+            }, 4000);
+            bool overrideIgnored = false;
+            bool soPrompt = false;
+            bool soClosed = false;
+            if (soArmed) {
+                soView->forceActiveFocus();
+                VerifyHarness::pumpMs(30);
+                QKeyEvent overrideEvt(QEvent::ShortcutOverride, Qt::Key_W, Qt::ControlModifier, QStringLiteral("w"));
+                overrideEvt.setAccepted(false);
+                QCoreApplication::sendEvent(soView, &overrideEvt);
+                overrideIgnored = !overrideEvt.isAccepted();
+                sendCtrlW(window);
+                soPrompt = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+                if (auto* b = bar())
+                    QMetaObject::invokeMethod(b, "allowClicked");
+                soClosed = soPrompt && VerifyHarness::pumpUntil([&]() { return tabs->tabById(soTab) == nullptr; }, 5000);
+            }
+            h.step(QStringLiteral("11h.shortcut-override-ctrl-w-path"),
+                soArmed && overrideIgnored && soPrompt && soClosed,
+                QStringLiteral("armed=%1 overrideIgnored=%2 prompt=%3 closed=%4")
+                    .arg(soArmed).arg(overrideIgnored).arg(soPrompt).arg(soClosed));
+            if (tabs->tabById(soTab))
+                tabs->closeTab(soTab);
+        }
+
+        // 11i. Default unload-then-close mode for X: clicking X on a dirty tab asks Leave site
+        // (Stay keeps it loaded with typed text; Leave unloads it and fires pagehide); a clean tab
+        // still unloads immediately without prompting; Shift+X closes and prompts.
+        {
+            QString const prevBehavior = config->closeButtonBehavior();
+            config->setCloseButtonBehavior(QStringLiteral("unload-then-close"));
+            int const ulTab = openAndActivate(
+                base + QStringLiteral("/shadow-composer?id=ul1&mode=prevent-and-empty"),
+                QStringLiteral("shadow-ul1"),
+                false);
+            auto* ulView = ulTab >= 0 ? tabs->webViewForTab(ulTab) : nullptr;
+            if (ulView) {
+                ulView->forceActiveFocus();
+                VerifyHarness::pumpMs(50);
+                clickWebViewCenter(window, ulView);
+                VerifyHarness::pumpMs(80);
+                sendRealText(window, QStringLiteral("unload me"));
+            }
+            bool const ulArmed = ulView && VerifyHarness::pumpUntil([&]() {
+                return ulView->needsBeforeUnloadCheck();
+            }, 4000);
+            auto* ulRowMouse = findVisibleItem(window->contentItem(), QStringLiteral("tabRowMouse_%1").arg(ulTab));
+            auto* ulRow = ulRowMouse ? ulRowMouse->parentItem() : nullptr;
+            QQuickItem* ulCloseMouse = nullptr;
+            bool xPromptedStayKept = false;
+            bool xLeaveUnloaded = false;
+            if (ulArmed && ulRow) {
+                ulRow->setProperty("forceHoverForTesting", true);
+                VerifyHarness::pumpUntil([&]() {
+                    ulCloseMouse = findVisibleItem(window->contentItem(), QStringLiteral("tabCloseMouse_%1").arg(ulTab));
+                    return ulCloseMouse != nullptr;
+                }, 1500);
+                if (ulCloseMouse) {
+                    QPointF const xc = ulCloseMouse->mapToScene(QPointF(ulCloseMouse->width() * 0.5, ulCloseMouse->height() * 0.5));
+                    QMouseEvent p(QEvent::MouseButtonPress, xc, xc, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent r(QEvent::MouseButtonRelease, xc, xc, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(window, &p);
+                    QCoreApplication::sendEvent(window, &r);
+                    bool const ulPrompt = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+                    if (auto* b = bar())
+                        QMetaObject::invokeMethod(b, "denyClicked");
+                    bool const ulBarGone = ulPrompt && VerifyHarness::pumpUntil([&]() { return bar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                    auto const* stayEntry = tabs->tabById(ulTab);
+                    xPromptedStayKept = ulBarGone && stayEntry != nullptr && stayEntry->isLoaded
+                        && VerifyHarness::evalJs(ulView, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("unload me"));
+
+                    if (xPromptedStayKept) {
+                        QMouseEvent p2(QEvent::MouseButtonPress, xc, xc, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent r2(QEvent::MouseButtonRelease, xc, xc, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(window, &p2);
+                        QCoreApplication::sendEvent(window, &r2);
+                        bool const ulPrompt2 = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+                        if (auto* b = bar())
+                            QMetaObject::invokeMethod(b, "allowClicked");
+                        bool const becameUnloaded = ulPrompt2 && VerifyHarness::pumpUntil([&]() {
+                            auto const* e = tabs->tabById(ulTab);
+                            return e != nullptr && !e->isLoaded;
+                        }, 5000);
+                        bool const ulBeacon = VerifyHarness::pumpUntil([&]() {
+                            return server.hasBeacon(QStringLiteral("ul1"));
+                        }, 5000);
+                        xLeaveUnloaded = becameUnloaded && ulBeacon && tabs->tabById(ulTab) != nullptr;
+                    }
+                }
+            }
+            if (tabs->tabById(ulTab))
+                tabs->closeTab(ulTab);
+
+            // Clean tab in unload-then-close mode still unloads immediately without prompting.
+            int const cleanUlTab = tabs->createTab(base + QStringLiteral("/clean?id=ulclean"), true, -1, true);
+            bool const cleanUlLoaded = cleanUlTab >= 0 && waitForTabProbe(cleanUlTab, QStringLiteral("clean-ulclean"));
+            auto* cleanUlRowMouse = cleanUlLoaded
+                ? findVisibleItem(window->contentItem(), QStringLiteral("tabRowMouse_%1").arg(cleanUlTab))
+                : nullptr;
+            auto* cleanUlRow = cleanUlRowMouse ? cleanUlRowMouse->parentItem() : nullptr;
+            QQuickItem* cleanUlCloseMouse = nullptr;
+            bool cleanXUnloaded = false;
+            if (cleanUlLoaded && cleanUlRow) {
+                cleanUlRow->setProperty("forceHoverForTesting", true);
+                VerifyHarness::pumpUntil([&]() {
+                    cleanUlCloseMouse = findVisibleItem(window->contentItem(), QStringLiteral("tabCloseMouse_%1").arg(cleanUlTab));
+                    return cleanUlCloseMouse != nullptr;
+                }, 1500);
+                if (cleanUlCloseMouse) {
+                    QPointF const xc = cleanUlCloseMouse->mapToScene(QPointF(cleanUlCloseMouse->width() * 0.5, cleanUlCloseMouse->height() * 0.5));
+                    QMouseEvent p(QEvent::MouseButtonPress, xc, xc, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent r(QEvent::MouseButtonRelease, xc, xc, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(window, &p);
+                    QCoreApplication::sendEvent(window, &r);
+                    VerifyHarness::pumpMs(150);
+                    auto const* e = tabs->tabById(cleanUlTab);
+                    cleanXUnloaded = (e != nullptr && !e->isLoaded && bar() == nullptr);
+                }
+            }
+            if (tabs->tabById(cleanUlTab))
+                tabs->closeTab(cleanUlTab);
+
+            // Second dirty tab in unload-then-close mode: Shift+X closes and prompts.
+            int const shxTab = openAndActivate(
+                base + QStringLiteral("/shadow-composer?id=shx1&mode=prevent-and-empty"),
+                QStringLiteral("shadow-shx1"),
+                false);
+            auto* shxView = shxTab >= 0 ? tabs->webViewForTab(shxTab) : nullptr;
+            if (shxView) {
+                shxView->forceActiveFocus();
+                VerifyHarness::pumpMs(50);
+                clickWebViewCenter(window, shxView);
+                VerifyHarness::pumpMs(80);
+                sendRealText(window, QStringLiteral("shift close"));
+            }
+            bool const shxArmed = shxView && VerifyHarness::pumpUntil([&]() {
+                return shxView->needsBeforeUnloadCheck();
+            }, 4000);
+            auto* shxRowMouse = findVisibleItem(window->contentItem(), QStringLiteral("tabRowMouse_%1").arg(shxTab));
+            auto* shxRow = shxRowMouse ? shxRowMouse->parentItem() : nullptr;
+            QQuickItem* shxCloseMouse = nullptr;
+            bool shiftXPrompt = false;
+            bool shiftXClosed = false;
+            if (shxArmed && shxRow) {
+                shxRow->setProperty("forceHoverForTesting", true);
+                VerifyHarness::pumpUntil([&]() {
+                    shxCloseMouse = findVisibleItem(window->contentItem(), QStringLiteral("tabCloseMouse_%1").arg(shxTab));
+                    return shxCloseMouse != nullptr;
+                }, 1500);
+                if (shxCloseMouse) {
+                    QPointF const xc = shxCloseMouse->mapToScene(QPointF(shxCloseMouse->width() * 0.5, shxCloseMouse->height() * 0.5));
+                    QMouseEvent p(QEvent::MouseButtonPress, xc, xc, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+                    QMouseEvent r(QEvent::MouseButtonRelease, xc, xc, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+                    QCoreApplication::sendEvent(window, &p);
+                    QCoreApplication::sendEvent(window, &r);
+                    shiftXPrompt = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+                    if (auto* b = bar())
+                        QMetaObject::invokeMethod(b, "allowClicked");
+                    shiftXClosed = shiftXPrompt && VerifyHarness::pumpUntil([&]() { return tabs->tabById(shxTab) == nullptr; }, 5000);
+                }
+            }
+            config->setCloseButtonBehavior(prevBehavior);
+            h.step(QStringLiteral("11i.default-unload-then-close-x-vs-shift-x"),
+                ulArmed && xPromptedStayKept && xLeaveUnloaded && cleanXUnloaded && shxArmed && shiftXPrompt && shiftXClosed,
+                QStringLiteral("ulArmed=%1 stayKept=%2 leaveUnloaded=%3 cleanUnloaded=%4 shxArmed=%5 shiftXP=%6 shiftXCl=%7")
+                    .arg(ulArmed).arg(xPromptedStayKept).arg(xLeaveUnloaded).arg(cleanXUnloaded)
+                    .arg(shxArmed).arg(shiftXPrompt).arg(shiftXClosed));
+            if (tabs->tabById(shxTab))
+                tabs->closeTab(shxTab);
+        }
+
+        // 11j. RAV-73 reviewer gap: hover pop-out (StackPopover) close prompts on dirty member.
+        {
+            int const st1 = openAndActivate(
+                base + QStringLiteral("/shadow-composer?id=st1&mode=prevent-and-empty"),
+                QStringLiteral("shadow-st1"),
+                false);
+            auto* st1View = st1 >= 0 ? tabs->webViewForTab(st1) : nullptr;
+            if (st1View) {
+                st1View->forceActiveFocus();
+                VerifyHarness::pumpMs(50);
+                clickWebViewCenter(window, st1View);
+                VerifyHarness::pumpMs(80);
+                sendRealText(window, QStringLiteral("stack draft"));
+            }
+            bool const st1Armed = st1View && VerifyHarness::pumpUntil([&]() {
+                return st1View->needsBeforeUnloadCheck();
+            }, 4000);
+            int const st2 = tabs->createTab(base + QStringLiteral("/clean?id=st2"), false, -1, true);
+            tabs->moveTabToPinned(st1);
+            tabs->moveTabToPinned(st2);
+            QString const stackId = tabs->stackTabs(st1, st2);
+            VerifyHarness::pumpMs(150);
+            auto* stackPopover = rootObj->findChild<QObject*>(QStringLiteral("stackPopover"));
+            auto* anchorItem = findVisibleItem(window->contentItem(), QStringLiteral("tabList"));
+            bool popOpened = false;
+            bool popMidPrompt = false;
+            bool popClosed = false;
+            if (st1Armed && !stackId.isEmpty() && stackPopover && anchorItem) {
+                QMetaObject::invokeMethod(
+                    stackPopover,
+                    "openForStack",
+                    Q_ARG(QVariant, stackId),
+                    Q_ARG(QVariant, QStringLiteral("Drafts")),
+                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(anchorItem))),
+                    Q_ARG(QVariant, false));
+                popOpened = VerifyHarness::pumpUntil([&]() {
+                    return stackPopover->property("visible").toBool()
+                        && findVisibleItem(window->contentItem(), QStringLiteral("stackMemberMouse_0")) != nullptr;
+                }, 3000);
+                if (popOpened) {
+                    // Find which stack member row corresponds to st1.
+                    QVariantList const members = stackPopover->property("members").toList();
+                    int dirtyIdx = -1;
+                    for (int i = 0; i < members.size(); ++i) {
+                        if (members.at(i).toMap().value(QStringLiteral("tabId")).toInt() == st1) {
+                            dirtyIdx = i;
+                            break;
+                        }
+                    }
+                    auto* memberMouse = dirtyIdx >= 0
+                        ? findVisibleItem(window->contentItem(), QStringLiteral("stackMemberMouse_%1").arg(dirtyIdx))
+                        : nullptr;
+                    if (memberMouse) {
+                        QPointF const mc = memberMouse->mapToScene(QPointF(memberMouse->width() * 0.4, memberMouse->height() * 0.5));
+                        QMouseEvent mp(QEvent::MouseButtonPress, mc, mc, Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+                        QMouseEvent mr(QEvent::MouseButtonRelease, mc, mc, Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(window, &mp);
+                        QCoreApplication::sendEvent(window, &mr);
+                        popMidPrompt = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+                        if (auto* b = bar())
+                            QMetaObject::invokeMethod(b, "allowClicked");
+                        popClosed = popMidPrompt && VerifyHarness::pumpUntil([&]() { return tabs->tabById(st1) == nullptr; }, 5000);
+                    }
+                }
+                QMetaObject::invokeMethod(stackPopover, "close");
+            }
+            h.step(QStringLiteral("11j.stack-popover-close-prompts"),
+                st1Armed && !stackId.isEmpty() && popOpened && popMidPrompt && popClosed,
+                QStringLiteral("armed=%1 sid=%2 open=%3 prompt=%4 closed=%5")
+                    .arg(st1Armed).arg(!stackId.isEmpty()).arg(popOpened).arg(popMidPrompt).arg(popClosed));
+            if (tabs->tabById(st1))
+                tabs->closeTab(st1);
+            if (tabs->tabById(st2))
+                tabs->closeTab(st2);
+        }
+
+        // 11k–11m. RAV-92: Peek window Escape-in-editable-field, Leave site check on all close
+        // paths (Esc, Ctrl+W, close button, window close, promoteToSpace), and clean/hung timing.
+        auto* peekWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+        auto peekBar = [&]() -> QQuickItem* {
+            return peekWin ? findVisibleItem(peekWin->contentItem(), QStringLiteral("peekBeforeUnloadBar")) : nullptr;
+        };
+        auto peekViewOf = [&]() -> RavelWebViewItem* {
+            if (!peekWin)
+                return nullptr;
+            if (auto* active = qobject_cast<RavelWebViewItem*>(peekWin->property("activeWebView").value<QObject*>()))
+                return active;
+            return peekWin->findChild<RavelWebViewItem*>(QStringLiteral("peekWebView"));
+        };
+        auto sendEscTo = [](QQuickWindow* targetWin) {
+            if (!targetWin)
+                return;
+            QKeyEvent p(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QKeyEvent r(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+            QCoreApplication::sendEvent(targetWin, &p);
+            QCoreApplication::sendEvent(targetWin, &r);
+        };
+
+        // 11k. Escape while typing in an editable field inside Peek goes to the page first, not dismissing Peek.
+        {
+            bool peekOpened = false;
+            bool peekArmed = false;
+            bool escWentToPage = false;
+            bool escAfterBlurPrompted = false;
+            bool stayKeptDraft = false;
+            QString escCountStr;
+            QString draftAfterStay;
+            if (peekWin) {
+                QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                    Q_ARG(QVariant, base + QStringLiteral("/shadow-composer?id=pk1&mode=prevent-and-empty")),
+                    Q_ARG(QVariant, false));
+                peekOpened = VerifyHarness::pumpUntil([&]() {
+                    auto* pv = peekViewOf();
+                    return peekWin->isVisible() && pv && !pv->isLoading()
+                        && VerifyHarness::evalJs(pv, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("shadow-pk1");
+                }, 12000);
+                auto* pv = peekViewOf();
+                if (peekOpened && pv) {
+                    activateWindowAndWait(peekWin);
+                    pv->forceActiveFocus();
+                    VerifyHarness::pumpMs(100);
+                    clickWebViewCenter(peekWin, pv);
+                    VerifyHarness::pumpMs(120);
+                    sendRealText(peekWin, QStringLiteral("peek draft"));
+                    peekArmed = VerifyHarness::pumpUntil([&]() {
+                        return VerifyHarness::evalJs(pv, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("peek draft"))
+                            && pv->needsBeforeUnloadCheck();
+                    }, 5000);
+                    if (peekArmed) {
+                        // First Escape while focused in contenteditable: must go to page, NOT dismiss Peek or prompt!
+                        sendEscTo(peekWin);
+                        VerifyHarness::pumpMs(250);
+                        escCountStr = VerifyHarness::evalJs(pv, QStringLiteral("String(window.__escCount || 0)"), 600);
+                        escWentToPage = peekWin->isVisible()
+                            && peekBar() == nullptr
+                            && escCountStr.toInt() >= 1
+                            && VerifyHarness::evalJs(pv, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("peek draft"));
+
+                        // Blur the field via Escape (page handles Esc -> blur), then press Escape again:
+                        // now outside an editable field, Escape should trigger the Leave site prompt!
+                        VerifyHarness::evalJs(pv, QStringLiteral("(window.__blurOnEsc = true, 'ok')"), 600);
+                        sendEscTo(peekWin);
+                        VerifyHarness::pumpUntil([&]() { return !pv->editableFieldFocused(); }, 2000);
+                        VerifyHarness::pumpMs(100);
+                        sendEscTo(peekWin);
+                        escAfterBlurPrompted = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                        if (auto* pb = peekBar())
+                            QMetaObject::invokeMethod(pb, "denyClicked");
+                        bool const barGone = VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
+                        VerifyHarness::pumpMs(300);
+                        draftAfterStay = VerifyHarness::evalJs(pv, QStringLiteral("window.__edText()"), 600);
+                        stayKeptDraft = barGone && peekWin->isVisible() && draftAfterStay.contains(QStringLiteral("peek draft"));
+                    }
+                }
+            }
+            h.step(QStringLiteral("11k.peek-escape-editable-and-leave-site"),
+                peekOpened && peekArmed && escWentToPage && escAfterBlurPrompted && stayKeptDraft,
+                QStringLiteral("open=%1 armed=%2 escPage=%3 escCnt=%4 escPrompt=%5 stay=%6 text=\"%7\"")
+                    .arg(peekOpened).arg(peekArmed).arg(escWentToPage).arg(escCountStr)
+                    .arg(escAfterBlurPrompted).arg(stayKeptDraft).arg(draftAfterStay));
+
+            // 11l. Peek close paths: Ctrl+W (with ShortcutOverride), close button X, window close,
+            // and promoteToSpace (expand-to-tab replacing Peek) all ask Leave site; Stay keeps draft;
+            // Leave promotes & fires pagehide.
+            bool ctrlWPrompt = false;
+            bool xBtnPrompt = false;
+            bool winClosePrompt = false;
+            bool promoteStayBlocked = false;
+            bool promoteLeaveDone = false;
+            if (peekWin && peekWin->isVisible() && stayKeptDraft) {
+                auto* pv = peekViewOf();
+                // 1) Ctrl+W via ShortcutOverride
+                if (pv) {
+                    activateWindowAndWait(peekWin);
+                    pv->forceActiveFocus();
+                    VerifyHarness::pumpMs(80);
+                    QKeyEvent ov(QEvent::ShortcutOverride, Qt::Key_W, Qt::ControlModifier, QStringLiteral("w"));
+                    ov.setAccepted(false);
+                    QCoreApplication::sendEvent(pv, &ov);
+                    sendCtrlW(peekWin);
+                    ctrlWPrompt = !ov.isAccepted() && VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                    if (auto* pb = peekBar())
+                        QMetaObject::invokeMethod(pb, "denyClicked");
+                    VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                }
+                // 2) Close button X
+                auto* closeBtn = findVisibleItem(peekWin->contentItem(), QStringLiteral("peekCloseButton"));
+                if (closeBtn && peekWin->isVisible()) {
+                    QMetaObject::invokeMethod(closeBtn, "clicked");
+                    xBtnPrompt = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                    if (auto* pb = peekBar())
+                        QMetaObject::invokeMethod(pb, "denyClicked");
+                    VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                }
+                // 3) OS window close (peekWin->close())
+                if (peekWin->isVisible()) {
+                    peekWin->close();
+                    winClosePrompt = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000) && peekWin->isVisible();
+                    if (auto* pb = peekBar())
+                        QMetaObject::invokeMethod(pb, "denyClicked");
+                    VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                }
+                // 4) Expand-to-tab (promoteToSpace) Stay blocks tab creation; Leave promotes and fires pagehide.
+                int const tabsBefore = tabs->rowCount();
+                if (peekWin->isVisible()) {
+                    QVariant resStay;
+                    QMetaObject::invokeMethod(peekWin, "promoteToSpace",
+                        Q_RETURN_ARG(QVariant, resStay),
+                        Q_ARG(QVariant, personalWs));
+                    bool const pPrompt = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                    if (auto* pb = peekBar())
+                        QMetaObject::invokeMethod(pb, "denyClicked");
+                    bool const pGone = VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                    promoteStayBlocked = pPrompt && pGone && peekWin->isVisible()
+                        && tabs->rowCount() == tabsBefore
+                        && VerifyHarness::evalJs(pv, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("peek draft"));
+                }
+                if (promoteStayBlocked && peekWin->isVisible()) {
+                    QVariant resLeave;
+                    QMetaObject::invokeMethod(peekWin, "promoteToSpace",
+                        Q_RETURN_ARG(QVariant, resLeave),
+                        Q_ARG(QVariant, personalWs));
+                    bool const pPrompt2 = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                    if (auto* pb = peekBar())
+                        QMetaObject::invokeMethod(pb, "allowClicked");
+                    bool const peekClosed = pPrompt2 && VerifyHarness::pumpUntil([&]() { return !peekWin->isVisible(); }, 6000);
+                    bool const tabCreated = peekClosed && VerifyHarness::pumpUntil([&]() { return tabs->rowCount() == tabsBefore + 1; }, 4000);
+                    bool const pkBeacon = VerifyHarness::pumpUntil([&]() { return server.hasBeacon(QStringLiteral("pk1")); }, 5000);
+                    promoteLeaveDone = peekClosed && tabCreated && pkBeacon;
+                    if (tabCreated) {
+                        int const promotedId = tabs->activeTabId();
+                        if (promotedId >= 0)
+                            tabs->closeTab(promotedId);
+                    }
+                }
+            }
+            h.step(QStringLiteral("11l.peek-close-paths-and-promote"),
+                ctrlWPrompt && xBtnPrompt && winClosePrompt && promoteStayBlocked && promoteLeaveDone,
+                QStringLiteral("ctrlW=%1 xBtn=%2 winClose=%3 promoteStay=%4 promoteLeave=%5")
+                    .arg(ctrlWPrompt).arg(xBtnPrompt).arg(winClosePrompt).arg(promoteStayBlocked).arg(promoteLeaveDone));
+            if (peekWin && peekWin->isVisible())
+                QMetaObject::invokeMethod(peekWin, "teardownWebView");
+            if (peekWin)
+                peekWin->setVisible(false);
+        }
+
+        // 11m. Peek clean page closes synchronously and fires pagehide; hung dirty page times out cleanly.
+        {
+            bool cleanClosedSync = false;
+            bool cleanBeacon = false;
+            bool hangLoaded = false;
+            bool hangActivated = false;
+            bool hangNeedsChk = false;
+            bool hungTimedOut = false;
+            qint64 hungMs = -1;
+            if (peekWin) {
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                VerifyHarness::pumpMs(60);
+                QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                    Q_ARG(QVariant, base + QStringLiteral("/clean?id=pkclean")),
+                    Q_ARG(QVariant, false));
+                bool const cleanLoaded = VerifyHarness::pumpUntil([&]() {
+                    auto* pv = peekViewOf();
+                    return peekWin->isVisible() && pv && !pv->isLoading()
+                        && VerifyHarness::evalJs(pv, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("clean-pkclean");
+                }, 12000);
+                if (cleanLoaded) {
+                    QMetaObject::invokeMethod(peekWin, "dismissPeek");
+                    cleanClosedSync = !peekWin->isVisible() && !peekWin->property("peekActive").toBool();
+                    cleanBeacon = VerifyHarness::pumpUntil([&]() { return server.hasBeacon(QStringLiteral("pkclean")); }, 5000);
+                }
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                VerifyHarness::pumpMs(80);
+
+                BeforeUnloadFixtureServer peekHangServer;
+                bool const peekHangStarted = peekHangServer.start(0x7f000005u);
+                if (peekHangStarted) {
+                    peekWin->setProperty("closeTimeoutMs", 800);
+                    QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                        Q_ARG(QVariant, peekHangServer.baseUrl() + QStringLiteral("/hang")),
+                        Q_ARG(QVariant, false));
+                    hangLoaded = VerifyHarness::pumpUntil([&]() {
+                        auto* pv = peekViewOf();
+                        return peekWin->isVisible() && pv && !pv->isLoading()
+                            && VerifyHarness::evalJs(pv, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("hang");
+                    }, 12000);
+                    auto* pv = peekViewOf();
+                    if (hangLoaded && pv) {
+                        activateWindowAndWait(peekWin);
+                        pv->forceActiveFocus();
+                        VerifyHarness::pumpMs(120);
+                        hangActivated = deliverClickActivation(peekWin, pv);
+                        hangNeedsChk = pv->needsBeforeUnloadCheck();
+                    }
+                    if (hangActivated) {
+                        activateWindowAndWait(peekWin);
+                        VerifyHarness::pumpMs(80);
+                        QElapsedTimer ht;
+                        ht.start();
+                        sendCtrlW(peekWin);
+                        bool const closed = VerifyHarness::pumpUntil([&]() { return !peekWin->isVisible(); }, 6000);
+                        hungMs = ht.elapsed();
+                        hungTimedOut = closed && hungMs >= 600;
+                    }
+                    peekWin->setProperty("closeTimeoutMs", 3000);
+                    peekHangServer.stop();
+                }
+                if (peekWin->isVisible())
+                    QMetaObject::invokeMethod(peekWin, "teardownWebView");
+                peekWin->setVisible(false);
+            }
+            h.step(QStringLiteral("11m.peek-clean-and-hung-close"),
+                cleanClosedSync && cleanBeacon && hungTimedOut,
+                QStringLiteral("cleanSync=%1 cleanBeacon=%2 hLoad=%3 hAct=%4 hChk=%5 hungClosed=%6 hungMs=%7")
+                    .arg(cleanClosedSync).arg(cleanBeacon).arg(hangLoaded).arg(hangActivated).arg(hangNeedsChk)
+                    .arg(hungTimedOut).arg(hungMs));
+        }
+
+        // 11n. Focus routing with Peek open: when main window is focused, Ctrl+W and Esc act on
+        // main and leave Peek alone; when Peek is focused, Ctrl+W and Esc act on Peek and leave main alone.
+        {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            VerifyHarness::pumpMs(60);
+            int const mainTab = openAndActivate(
+                base + QStringLiteral("/shadow-composer?id=fm1&mode=prevent-and-empty"),
+                QStringLiteral("shadow-fm1"),
+                false);
+            auto* mainView = mainTab >= 0 ? tabs->webViewForTab(mainTab) : nullptr;
+            bool mainArmed = false;
+            if (mainView) {
+                activateWindowAndWait(window);
+                mainView->forceActiveFocus();
+                VerifyHarness::pumpMs(60);
+                clickWebViewCenter(window, mainView);
+                VerifyHarness::pumpMs(80);
+                sendRealText(window, QStringLiteral("main draft"));
+                mainArmed = VerifyHarness::pumpUntil([&]() {
+                    return mainView->needsBeforeUnloadCheck();
+                }, 4000);
+            }
+            bool peekFocusArmed = false;
+            if (peekWin && mainArmed) {
+                QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                    Q_ARG(QVariant, base + QStringLiteral("/shadow-composer?id=fp1&mode=prevent-and-empty")),
+                    Q_ARG(QVariant, false));
+                bool const fpLoaded = VerifyHarness::pumpUntil([&]() {
+                    auto* pv = peekViewOf();
+                    return peekWin->isVisible() && pv && !pv->isLoading()
+                        && VerifyHarness::evalJs(pv, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("shadow-fp1");
+                }, 12000);
+                auto* pv = peekViewOf();
+                if (fpLoaded && pv) {
+                    activateWindowAndWait(peekWin);
+                    pv->forceActiveFocus();
+                    VerifyHarness::pumpMs(80);
+                    clickWebViewCenter(peekWin, pv);
+                    VerifyHarness::pumpMs(100);
+                    sendRealText(peekWin, QStringLiteral("peek focus"));
+                    peekFocusArmed = VerifyHarness::pumpUntil([&]() {
+                        return pv->needsBeforeUnloadCheck();
+                    }, 4000);
+                    if (peekFocusArmed) {
+                        VerifyHarness::evalJs(pv, QStringLiteral("(window.__blurOnEsc = true, 'ok')"), 600);
+                        sendEscTo(peekWin);
+                        VerifyHarness::pumpUntil([&]() { return !pv->editableFieldFocused(); }, 2000);
+                    }
+                }
+            }
+            bool mainFocusedOk = false;
+            bool mainCtrlWOk = false;
+            bool mainEscOk = false;
+            bool peekFocusedOk = false;
+            bool peekCtrlWOk = false;
+            bool peekEscOk = false;
+            if (mainArmed && peekFocusArmed && peekWin && peekWin->isVisible()) {
+                // Part A: Main window focused while Peek is open & visible.
+                mainFocusedOk = activateWindowAndWait(window);
+                if (mainView)
+                    mainView->forceActiveFocus();
+                VerifyHarness::pumpMs(80);
+                sendCtrlW(window);
+                mainCtrlWOk = VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000)
+                    && peekWin->isVisible() && peekBar() == nullptr;
+                if (mainCtrlWOk) {
+                    sendEscTo(window);
+                    bool const mainBarClosed = VerifyHarness::pumpUntil([&]() { return bar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                    mainEscOk = mainBarClosed && tabs->tabById(mainTab) != nullptr
+                        && peekWin->isVisible() && peekBar() == nullptr;
+                }
+
+                // Part B: Mirror — Peek window focused while main tab is dirty & open.
+                peekFocusedOk = activateWindowAndWait(peekWin);
+                if (auto* pv = peekViewOf())
+                    pv->forceActiveFocus();
+                VerifyHarness::pumpMs(80);
+                sendCtrlW(peekWin);
+                peekCtrlWOk = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000)
+                    && bar() == nullptr;
+                if (peekCtrlWOk) {
+                    sendEscTo(peekWin);
+                    bool const peekBarClosed = VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                    peekEscOk = peekBarClosed && peekWin->isVisible() && bar() == nullptr;
+                }
+            }
+            h.step(QStringLiteral("11n.peek-open-focus-routing-main-vs-peek"),
+                mainArmed && peekFocusArmed && mainFocusedOk && mainCtrlWOk && mainEscOk
+                    && peekFocusedOk && peekCtrlWOk && peekEscOk,
+                QStringLiteral("mArm=%1 pArm=%2 mFoc=%3 mCtrlW=%4 mEsc=%5 pFoc=%6 pCtrlW=%7 pEsc=%8")
+                    .arg(mainArmed).arg(peekFocusArmed).arg(mainFocusedOk).arg(mainCtrlWOk).arg(mainEscOk)
+                    .arg(peekFocusedOk).arg(peekCtrlWOk).arg(peekEscOk));
+            if (peekWin && peekWin->isVisible())
+                QMetaObject::invokeMethod(peekWin, "teardownWebView");
+            if (peekWin)
+                peekWin->setVisible(false);
+            if (tabs->tabById(mainTab))
+                tabs->closeTab(mainTab);
+            activateWindowAndWait(window);
+        }
+
+        // 11o. Restart to update checks Peek's Leave site prompt (Stay cancels restart and keeps
+        // draft; Leave dismisses Peek, fires pagehide, and approves restart).
+        {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            VerifyHarness::pumpMs(60);
+            auto* watcher = UpdateWatcher::instance();
+            watcher->resetForTesting();
+            watcher->triggerUpdateAvailableForTesting(true, QStringLiteral("Test update"));
+            watcher->setPrepareRestartCallback(
+                [rootObj, tabs](std::function<void()> onApproved, std::function<void()> onCancelled) {
+                    return tabs->prepareQuitWithPeekForCallback(
+                        rootObj, std::move(onApproved), std::move(onCancelled));
+                });
+
+            bool restartArmed = false;
+            bool stayCancelledRestart = false;
+            bool leaveApprovedRestart = false;
+            if (peekWin) {
+                QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                    Q_ARG(QVariant, base + QStringLiteral("/shadow-composer?id=pkupd&mode=prevent-and-empty")),
+                    Q_ARG(QVariant, false));
+                bool const updLoaded = VerifyHarness::pumpUntil([&]() {
+                    auto* pv = peekViewOf();
+                    return peekWin->isVisible() && pv && !pv->isLoading()
+                        && VerifyHarness::evalJs(pv, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("shadow-pkupd");
+                }, 12000);
+                auto* pv = peekViewOf();
+                if (updLoaded && pv) {
+                    activateWindowAndWait(peekWin);
+                    pv->forceActiveFocus();
+                    VerifyHarness::pumpMs(80);
+                    clickWebViewCenter(peekWin, pv);
+                    VerifyHarness::pumpMs(100);
+                    sendRealText(peekWin, QStringLiteral("restart draft"));
+                    restartArmed = VerifyHarness::pumpUntil([&]() {
+                        return pv->needsBeforeUnloadCheck();
+                    }, 4000);
+                }
+                if (restartArmed && pv) {
+                    watcher->restartToUpdate();
+                    bool const p1 = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                    if (auto* pb = peekBar())
+                        QMetaObject::invokeMethod(pb, "denyClicked");
+                    bool const barGone = p1 && VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
+                    VerifyHarness::pumpMs(300);
+                    stayCancelledRestart = barGone && peekWin->isVisible()
+                        && !watcher->restartRequestedForTesting()
+                        && VerifyHarness::evalJs(pv, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("restart draft"));
+
+                    if (stayCancelledRestart) {
+                        watcher->restartToUpdate();
+                        bool const p2 = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                        if (auto* pb = peekBar())
+                            QMetaObject::invokeMethod(pb, "allowClicked");
+                        bool const peekClosed = p2 && VerifyHarness::pumpUntil([&]() { return !peekWin->isVisible(); }, 6000);
+                        bool const restartReq = peekClosed && VerifyHarness::pumpUntil([&]() {
+                            return watcher->restartRequestedForTesting();
+                        }, 6000);
+                        bool const updBeacon = VerifyHarness::pumpUntil([&]() {
+                            return server.hasBeacon(QStringLiteral("pkupd"));
+                        }, 5000);
+                        leaveApprovedRestart = peekClosed && restartReq && updBeacon;
+                    }
+                }
+            }
+            watcher->resetForTesting();
+            tabs->recoverFromFailedRestart();
+            if (peekWin && peekWin->isVisible())
+                QMetaObject::invokeMethod(peekWin, "teardownWebView");
+            if (peekWin)
+                peekWin->setVisible(false);
+            activateWindowAndWait(window);
+            h.step(QStringLiteral("11o.restart-to-update-checks-peek"),
+                restartArmed && stayCancelledRestart && leaveApprovedRestart,
+                QStringLiteral("armed=%1 stayCancelled=%2 leaveApproved=%3")
+                    .arg(restartArmed).arg(stayCancelledRestart).arg(leaveApprovedRestart));
+        }
     }
 
     // 7. Multi-tab window close: Leave+Stay cancels, then Leave+Leave drains all & approves.

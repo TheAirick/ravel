@@ -104,6 +104,9 @@ Window {
             chromeHost.focusUrlBarAndReveal()
     }
 
+    // RAV-92: actual focus window (unlike Window.active, does not stay true when main has focus).
+    readonly property bool peekWindowFocused: peekWindow.visible && tabManager.focusWindow === peekWindow
+
     function openPeekWindow(url, focusUrl) {
         if (!RavelConfig.peekEnabled) {
             if (url && url.length > 0)
@@ -1000,9 +1003,16 @@ Window {
     }
 
     onClosing: function(close) {
-        if (!root._windowCloseApproved && tabManager && !tabManager.prepareWindowClose()) {
-            close.accepted = false
-            return
+        if (!root._windowCloseApproved) {
+            if (peekWindow.visible && peekWindow.needsLiveBeforeUnloadCheck()) {
+                close.accepted = false
+                peekWindow.requestCloseForMainQuit()
+                return
+            }
+            if (tabManager && !tabManager.prepareWindowClose()) {
+                close.accepted = false
+                return
+            }
         }
         root._windowCloseApproved = false
         root.mainWindowClosing = true
@@ -1014,7 +1024,13 @@ Window {
         DownloadsManager.detachFromWebApplication()
         DownloadGuard.detachFromWebApplication()
         mediaController.exitPip(false)
-        peekWindow.teardownWebView()
+        if (peekWindow.peekActive) {
+            peekWindow.completeDismissPeek(Boolean(!peekWindow.isSettingsMode
+                && peekWindow.activeWebView
+                && peekWindow.activeWebView.hasLivePage()))
+        } else {
+            peekWindow.teardownWebView()
+        }
         if (root.sessionPersistenceEnabled) {
             pipGeometryStore.saveNow()
             peekGeometryStore.saveNow()

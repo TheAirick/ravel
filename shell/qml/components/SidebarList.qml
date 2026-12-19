@@ -2299,7 +2299,7 @@ Item {
                         onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                         onUnloadRequested: function(id) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.unloadTab(id)
+                                sidebarList.tabManager.requestUnloadTab(id)
                         }
                         onCloseRequested: function(id) {
                             if (sidebarList.tabManager)
@@ -2370,7 +2370,7 @@ Item {
                         }
                         onUnloadPaneRequested: function(id) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.unloadTab(id)
+                                sidebarList.tabManager.requestUnloadTab(id)
                         }
                         onClosePaneRequested: function(id) {
                             if (sidebarList.tabManager)
@@ -2558,7 +2558,7 @@ Item {
                         }
                         onUnloadTabRequested: function(id) {
                             if (sidebarList.tabManager)
-                                sidebarList.tabManager.unloadTab(id)
+                                sidebarList.tabManager.requestUnloadTab(id)
                         }
                         onCloseStackRequested: function(sid) {
                             if (sidebarList.tabManager)
@@ -2891,7 +2891,7 @@ Item {
             } else if (actionId === "allow-agent-again") {
                 sidebarList.tabManager.clearAgentTakeOver(targetTabId)
             } else if (actionId === "unload") {
-                sidebarList.tabManager.unloadTab(targetTabId)
+                sidebarList.tabManager.requestUnloadTab(targetTabId)
             } else if (actionId === "close") {
                 sidebarList.tabManager.requestCloseTab(targetTabId)
             }
@@ -2927,7 +2927,7 @@ Item {
             } else if (actionId === "unsplit-pane" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.unsplitTab(targetPaneTabId)
             } else if (actionId === "unload-pane" && targetPaneTabId >= 0) {
-                sidebarList.tabManager.unloadTab(targetPaneTabId)
+                sidebarList.tabManager.requestUnloadTab(targetPaneTabId)
             } else if (actionId === "close-pane" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.requestCloseTab(targetPaneTabId)
             } else if (actionId === "close-split") {

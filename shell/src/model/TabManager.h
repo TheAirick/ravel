@@ -285,6 +285,8 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int startPageShortcutsRevision READ startPageShortcutsRevision NOTIFY startPageShortcutsChanged)
     Q_PROPERTY(QString sessionNotice READ sessionNotice NOTIFY sessionNoticeChanged)
     Q_PROPERTY(bool sessionWriteProtected READ sessionWriteProtected NOTIFY sessionWriteProtectedChanged)
+    // RAV-92: actual QGuiApplication::focusWindow() (unlike Window.active, does not propagate across transientParent).
+    Q_PROPERTY(QObject* focusWindow READ focusWindow NOTIFY focusWindowChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -437,9 +439,14 @@ public:
     Q_INVOKABLE bool closeTab(int tabId);
     Q_INVOKABLE bool closeTabFromAgent(int tabId);
     Q_INVOKABLE bool requestCloseTab(int tabId);
+    Q_INVOKABLE bool requestUnloadTab(int tabId);
     Q_INVOKABLE bool answerBeforeUnload(int tabId, bool leave);
     Q_INVOKABLE bool prepareWindowClose();
     bool prepareQuitForCallback(std::function<void()> onApproved, std::function<void()> onCancelled = nullptr);
+    bool prepareQuitWithPeekForCallback(
+        QObject* rootObject,
+        std::function<void()> onApproved,
+        std::function<void()> onCancelled = nullptr);
     void recoverFromFailedRestart();
     Q_INVOKABLE int reopenLastClosedTab();
     Q_INVOKABLE int reopenClosedTabAt(int closedIndex);
@@ -772,6 +779,7 @@ public:
     QString sessionNotice() const { return m_sessionNotice; }
     Q_INVOKABLE void clearSessionNotice();
     bool sessionWriteProtected() const { return m_sessionWriteProtected; }
+    QObject* focusWindow() const;
     // RAV-55: the debounced save. Snapshot on the GUI thread, encode + write + fsync on the
     // session writer's thread. Coalesces with a write already in flight.
     void saveSessionInBackground();
@@ -886,6 +894,7 @@ signals:
     // RAV-81: emitted when session.json is saved so SessionCookiesStore stays in step.
     void sessionSavedSync();
     void sessionSavedBackground();
+    void focusWindowChanged();
 
 private:
     struct CreateTabOptions {
@@ -1226,11 +1235,20 @@ private:
         Draining,
         Approved,
     };
+private Q_SLOTS:
+    void onPeekRestartCheckApproved();
+    void onPeekRestartCheckCancelled();
+
+private:
     struct PendingTabClose {
         QPointer<QTimer> timer;
         bool promptShowing { false };
+        bool unloadOnly { false };
     };
     QHash<int, PendingTabClose> m_pendingTabCloses;
+    QPointer<QObject> m_peekRestartWindow;
+    std::function<void()> m_peekRestartApprovedAction;
+    std::function<void()> m_peekRestartCancelAction;
     QuitPhase m_quitPhase { QuitPhase::Idle };
     BatchCloseKind m_batchCloseKind { BatchCloseKind::None };
     QVector<int> m_batchTargetTabIds;

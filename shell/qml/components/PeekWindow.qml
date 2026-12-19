@@ -27,8 +27,18 @@ Window {
     property bool spacePickerOpen: false
     property bool _geometryInitialized: false
     property int _compactToggleRestoreWidth: 960
+    property int closeTimeoutMs: 3000
+    property string _pendingCloseAction: ""
+    property string _pendingPromoteWorkspaceId: ""
+    property string _pendingSettingsUrl: ""
+    property bool _pendingSettingsFocusUrl: false
+    property bool _pendingClosePromptShowing: false
 
     readonly property bool isSettingsMode: internalPage === "settings"
+    // RAV-92: true only when Peek actually owns QGuiApplication::focusWindow() (not merely
+    // Window.active via transientParent), preventing Qt Quick Controls WindowShortcut ambiguity.
+    readonly property bool isFocusWindow: peekWin.visible
+        && (!peekWin.tabManager || peekWin.tabManager.focusWindow === null || peekWin.tabManager.focusWindow === peekWin)
     readonly property var activeWebView: webViewLoader.item
     // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
     readonly property var downloadPrompt: peekWin.downloadPromptFor(peekWin.activeWebView, DownloadGuard.revision)
@@ -104,6 +114,8 @@ Window {
 
     signal promotedToSpace(string workspaceId, string url, int createdTabId)
     signal dismissed()
+    signal restartCheckApproved()
+    signal restartCheckCancelled()
 
     title: isSettingsMode
         ? qsTr("Settings \u2014 Peek")
@@ -220,14 +232,8 @@ Window {
         if (trimmed.length === 0)
             return
         if (isInternalSettingsUrl(trimmed)) {
-            if (webViewLoader.item)
-                webViewLoader.item.unloadPageView()
-            peekWin.internalPage = "settings"
-            peekWin.internalSection = sectionForSettingsUrl(trimmed)
-            peekWin.targetUrl = peekWin.currentUrl
             peekWin.blurUrlBarToCanvas()
-            if (settingsLoader.item)
-                settingsLoader.item.forceActiveFocus()
+            requestCloseWithAction("open-settings", "", trimmed, false)
             return
         }
         var resolved = RavelConfig.resolveAddressInput(trimmed)
@@ -285,25 +291,7 @@ Window {
         copiedResetTimer.stop()
 
         if (isInternal) {
-            if (webViewLoader.item)
-                webViewLoader.item.unloadPageView()
-            peekWin.internalPage = "settings"
-            peekWin.internalSection = sectionForSettingsUrl(nextUrl)
-            peekWin.targetUrl = peekWin.currentUrl
-            peekWin._launchInitialUrl = ""
-            if (!peekWin.peekActive || !peekWin.visible) {
-                peekWin._geometryInitialized = false
-                applyInitialGeometry()
-                peekWin.peekActive = true
-                peekWin.visible = true
-                peekWin._geometryInitialized = true
-            }
-            peekWin.raise()
-            peekWin.requestActivate()
-            if (wantFocusUrl)
-                Qt.callLater(peekWin.focusUrlBar)
-            else if (settingsLoader.item)
-                Qt.callLater(function() { if (settingsLoader.item) settingsLoader.item.forceActiveFocus() })
+            requestCloseWithAction("open-settings", "", nextUrl, wantFocusUrl)
             return
         }
 
@@ -346,7 +334,66 @@ Window {
             Qt.callLater(function() { if (peekWin.activeWebView) peekWin.activeWebView.forceActiveFocus() })
     }
 
+    function needsLiveBeforeUnloadCheck() {
+        return Boolean(!peekWin.isSettingsMode
+            && peekWin.peekActive
+            && peekWin.activeWebView
+            && peekWin.activeWebView.hasLivePage()
+            && peekWin.activeWebView.needsBeforeUnloadCheck())
+    }
+
+    function cancelPendingPeekClose() {
+        peekCloseTimeoutTimer.stop()
+        peekWin._pendingCloseAction = ""
+        peekWin._pendingPromoteWorkspaceId = ""
+        peekWin._pendingSettingsUrl = ""
+        peekWin._pendingSettingsFocusUrl = false
+        peekWin._pendingClosePromptShowing = false
+    }
+
+    function cancelPendingPeekCloseAndNotify() {
+        var wasRestart = (peekWin._pendingCloseAction === "restart")
+        cancelPendingPeekClose()
+        if (wasRestart)
+            peekWin.restartCheckCancelled()
+    }
+
+    function dismissCleanForRestart() {
+        if (peekWin.peekActive) {
+            completeDismissPeek(Boolean(!peekWin.isSettingsMode
+                && peekWin.activeWebView
+                && peekWin.activeWebView.hasLivePage()))
+        }
+    }
+
+    function completeOpenInternalSettings(settingsUrl, focusUrl, detachClean) {
+        cancelPendingPeekClose()
+        if (webViewLoader.item) {
+            if (detachClean && webViewLoader.item.hasLivePage())
+                webViewLoader.item.detachForCleanClose(peekWin.closeTimeoutMs)
+            webViewLoader.item.unloadPageView()
+        }
+        peekWin.internalPage = "settings"
+        peekWin.internalSection = sectionForSettingsUrl(settingsUrl)
+        peekWin.targetUrl = peekWin.currentUrl
+        peekWin._launchInitialUrl = ""
+        if (!peekWin.peekActive || !peekWin.visible) {
+            peekWin._geometryInitialized = false
+            applyInitialGeometry()
+            peekWin.peekActive = true
+            peekWin.visible = true
+            peekWin._geometryInitialized = true
+        }
+        peekWin.raise()
+        peekWin.requestActivate()
+        if (focusUrl)
+            Qt.callLater(peekWin.focusUrlBar)
+        else if (settingsLoader.item)
+            Qt.callLater(function() { if (settingsLoader.item) settingsLoader.item.forceActiveFocus() })
+    }
+
     function teardownWebView() {
+        cancelPendingPeekClose()
         if (webViewLoader.item) {
             webViewLoader.item.unloadPageView()
         }
@@ -356,7 +403,8 @@ Window {
         peekWin._launchInitialUrl = ""
     }
 
-    function dismissPeek() {
+    function completeDismissPeek(detachClean) {
+        cancelPendingPeekClose()
         geometrySaveDebounce.stop()
         if (peekWin._geometryInitialized) {
             persistCurrentGeometry(true)
@@ -366,6 +414,8 @@ Window {
         peekWin.copiedFeedback = false
         peekWin.spacePickerOpen = false
         var wasStandalone = peekWin.standaloneMode
+        if (detachClean && webViewLoader.item && webViewLoader.item.hasLivePage())
+            webViewLoader.item.detachForCleanClose(peekWin.closeTimeoutMs)
         teardownWebView()
         if (peekWin.visible)
             peekWin.visible = false
@@ -378,7 +428,7 @@ Window {
         }
     }
 
-    function promoteToSpace(workspaceId) {
+    function completePromoteToSpace(workspaceId, detachClean) {
         if (!peekWin.tabManager)
             return -1
         var targetSpace = (workspaceId && workspaceId.length > 0)
@@ -398,10 +448,143 @@ Window {
         }
         peekWin.standaloneMode = false
         peekWin.promotedToSpace(targetSpace, promoteUrl, createdTabId)
-        peekWin.dismissPeek()
+        peekWin.completeDismissPeek(detachClean)
         if (peekWin.tabManager)
             Qt.callLater(function() { if (peekWin.tabManager) peekWin.tabManager.focusActiveWebView() })
         return createdTabId
+    }
+
+    function finishPendingCloseAction(detachClean) {
+        var action = peekWin._pendingCloseAction.length > 0 ? peekWin._pendingCloseAction : "dismiss"
+        var promoteWs = peekWin._pendingPromoteWorkspaceId
+        var settingsUrl = peekWin._pendingSettingsUrl
+        var settingsFocus = peekWin._pendingSettingsFocusUrl
+        cancelPendingPeekClose()
+        if (action === "promote") {
+            completePromoteToSpace(promoteWs, detachClean)
+            return
+        }
+        if (action === "open-settings") {
+            completeOpenInternalSettings(settingsUrl, settingsFocus, detachClean)
+            return
+        }
+        completeDismissPeek(detachClean)
+        if (action === "restart") {
+            peekWin.restartCheckApproved()
+            return
+        }
+        if (action === "main-quit" && peekWin.mainWindow && !peekWin.mainWindowClosing) {
+            Qt.callLater(function() {
+                if (peekWin.mainWindow)
+                    peekWin.mainWindow.close()
+            })
+        }
+    }
+
+    function requestCloseWithAction(action, promoteWs, settingsUrl, settingsFocus) {
+        if (!peekWin.needsLiveBeforeUnloadCheck()) {
+            var cleanLive = Boolean(!peekWin.isSettingsMode && peekWin.activeWebView && peekWin.activeWebView.hasLivePage())
+            if (action === "promote")
+                return completePromoteToSpace(promoteWs || "", cleanLive)
+            if (action === "open-settings") {
+                completeOpenInternalSettings(settingsUrl || "ravel://settings", Boolean(settingsFocus), cleanLive)
+                return -1
+            }
+            completeDismissPeek(cleanLive)
+            if (action === "restart") {
+                peekWin.restartCheckApproved()
+                return -1
+            }
+            if (action === "main-quit" && peekWin.mainWindow && !peekWin.mainWindowClosing) {
+                Qt.callLater(function() {
+                    if (peekWin.mainWindow)
+                        peekWin.mainWindow.close()
+                })
+            }
+            return -1
+        }
+
+        if (peekWin._pendingCloseAction.length > 0) {
+            peekWin._pendingCloseAction = action
+            if (action === "promote") {
+                peekWin._pendingPromoteWorkspaceId = promoteWs || ""
+            } else if (action === "open-settings") {
+                peekWin._pendingSettingsUrl = settingsUrl || "ravel://settings"
+                peekWin._pendingSettingsFocusUrl = Boolean(settingsFocus)
+            }
+            if ((peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) || peekWin._pendingClosePromptShowing) {
+                peekWin.raise()
+                peekWin.requestActivate()
+                return -1
+            }
+            if (peekCloseTimeoutTimer.running)
+                return -1
+            cancelPendingPeekClose()
+        }
+
+        // If a navigation Leave site prompt is already showing, record this action and wait for
+        // that answer rather than starting a second close request or 3 s timeout behind it.
+        if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) {
+            peekWin._pendingCloseAction = action
+            peekWin._pendingPromoteWorkspaceId = promoteWs || ""
+            peekWin._pendingSettingsUrl = settingsUrl || ""
+            peekWin._pendingSettingsFocusUrl = Boolean(settingsFocus)
+            peekWin._pendingClosePromptShowing = true
+            peekWin.raise()
+            peekWin.requestActivate()
+            return -1
+        }
+
+        peekWin._pendingCloseAction = action
+        peekWin._pendingPromoteWorkspaceId = promoteWs || ""
+        peekWin._pendingSettingsUrl = settingsUrl || ""
+        peekWin._pendingSettingsFocusUrl = Boolean(settingsFocus)
+        peekWin._pendingClosePromptShowing = false
+        peekCloseTimeoutTimer.interval = peekWin.closeTimeoutMs
+        peekCloseTimeoutTimer.restart()
+        peekWin.activeWebView.requestClose()
+        return -1
+    }
+
+    function dismissPeek() {
+        requestCloseWithAction("dismiss", "", "", false)
+    }
+
+    function requestCloseForMainQuit() {
+        requestCloseWithAction("main-quit", "", "", false)
+    }
+
+    function requestCloseForRestart() {
+        requestCloseWithAction("restart", "", "", false)
+    }
+
+    function promoteToSpace(workspaceId) {
+        if (!peekWin.tabManager)
+            return -1
+        return requestCloseWithAction("promote", workspaceId || "", "", false)
+    }
+
+    function hasEscapeAction() {
+        if (!peekWin.visible)
+            return false
+        if (peekSelectPopup.visible)
+            return true
+        if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
+            return true
+        if (peekWin.spacePickerOpen)
+            return true
+        if (peekWin.urlBarFocused)
+            return true
+        // RAV-92: When focus is in an editable field inside the Peek page, Escape goes to the
+        // page first instead of dismissing Peek (matching Arc and Ardia).
+        if (!peekWin.isSettingsMode
+                && peekWin.activeWebView
+                && peekWin.activeWebView.activeFocus
+                && (peekWin.activeWebView.editableFieldFocused
+                    || peekWin.activeWebView.htmlFullscreen)) {
+            return false
+        }
+        return true
     }
 
     function handleEscapeAction() {
@@ -422,6 +605,19 @@ Window {
             return
         }
         peekWin.dismissPeek()
+    }
+
+    Timer {
+        id: peekCloseTimeoutTimer
+        interval: peekWin.closeTimeoutMs
+        repeat: false
+        onTriggered: {
+            if (peekWin._pendingCloseAction.length === 0)
+                return
+            if (peekWin.activeWebView)
+                peekWin.activeWebView.cancelPendingBeforeUnload(false)
+            peekWin.finishPendingCloseAction(false)
+        }
     }
 
     Timer {
@@ -471,15 +667,17 @@ Window {
         // Only intercept WM-initiated close while Peek is open alongside a visible main window.
         // When the main window is closing/hidden or in standalone Peek mode, accept close cleanly
         // so Qt 6 exits with zero lingering WebContent or helper processes.
-        if (!peekWin.mainWindowClosing
-                && !peekWin.standaloneMode
-                && peekWin.mainWindow
-                && peekWin.mainWindow.visible
-                && peekWin.peekActive) {
-            close.accepted = false
-            peekWin.dismissPeek()
-            return
+        if (!peekWin.mainWindowClosing && peekWin.peekActive) {
+            if ((!peekWin.standaloneMode && peekWin.mainWindow && peekWin.mainWindow.visible)
+                    || peekWin.needsLiveBeforeUnloadCheck()) {
+                close.accepted = false
+                peekWin.dismissPeek()
+                return
+            }
         }
+        var cleanLive = Boolean(!peekWin.isSettingsMode && peekWin.activeWebView && peekWin.activeWebView.hasLivePage())
+        if (cleanLive && webViewLoader.item)
+            webViewLoader.item.detachForCleanClose(peekWin.closeTimeoutMs)
         teardownWebView()
         close.accepted = true
         if (peekWin.standaloneMode && peekWin.mainWindow && !peekWin.mainWindow.visible) {
@@ -496,28 +694,28 @@ Window {
     Shortcut {
         sequences: ["Ctrl+L", "Alt+D"]
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: peekWin.focusUrlBar()
     }
 
     Shortcut {
         sequence: "Ctrl+O"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: peekWin.promoteToSpace(peekWin.activeSpaceId)
     }
 
     Shortcut {
         sequence: "Ctrl+W"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: peekWin.dismissPeek()
     }
 
     Shortcut {
         sequences: ["Ctrl+R", StandardKey.Refresh, "F5"]
         context: Qt.WindowShortcut
-        enabled: peekWin.visible && peekWin.activeWebView !== null
+        enabled: peekWin.isFocusWindow && peekWin.activeWebView !== null
         onActivated: {
             if (peekWin.activeWebView)
                 peekWin.activeWebView.reload()
@@ -527,7 +725,7 @@ Window {
     Shortcut {
         sequence: "Alt+Left"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible && peekWin.canGoBack
+        enabled: peekWin.isFocusWindow && peekWin.canGoBack
         onActivated: {
             if (peekWin.activeWebView)
                 peekWin.activeWebView.goBack()
@@ -537,7 +735,7 @@ Window {
     Shortcut {
         sequence: "Alt+Right"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible && peekWin.canGoForward
+        enabled: peekWin.isFocusWindow && peekWin.canGoForward
         onActivated: {
             if (peekWin.activeWebView)
                 peekWin.activeWebView.goForward()
@@ -547,7 +745,7 @@ Window {
     Shortcut {
         sequence: "Escape"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow && peekWin.hasEscapeAction()
         onActivated: peekWin.handleEscapeAction()
     }
 
@@ -555,7 +753,7 @@ Window {
     Shortcut {
         sequence: "Ctrl+,"
         context: Qt.WindowShortcut
-        enabled: peekWin.visible
+        enabled: peekWin.isFocusWindow
         onActivated: {
             if (peekWin.isSettingsMode) {
                 peekWin.dismissPeek()
@@ -1251,6 +1449,39 @@ Window {
                     // Vim keys stay out of the page while its select list has the keyboard.
                     vimInputBlocked: peekSelectPopup.visible || peekBeforeUnloadBar.visible
                     onSelectDropdownChanged: peekSelectPopup.syncFromView(peekWebView)
+                    onBeforeUnloadRequested: {
+                        if (peekWin._pendingCloseAction.length > 0) {
+                            peekWin._pendingClosePromptShowing = true
+                            peekCloseTimeoutTimer.stop()
+                            peekWin.raise()
+                            peekWin.requestActivate()
+                        }
+                    }
+                    onBeforeUnloadAnswered: function(leave) {
+                        if (peekWin._pendingCloseAction.length === 0)
+                            return
+                        if (!leave) {
+                            peekWin.cancelPendingPeekCloseAndNotify()
+                        } else {
+                            peekWin._pendingClosePromptShowing = false
+                            peekCloseTimeoutTimer.interval = peekWin.closeTimeoutMs
+                            peekCloseTimeoutTimer.restart()
+                        }
+                    }
+                    onBeforeUnloadDismissed: {
+                        if (peekWin._pendingCloseAction.length > 0)
+                            peekWin.cancelPendingPeekCloseAndNotify()
+                    }
+                    onCloseRequested: {
+                        Qt.callLater(function() {
+                            if (peekWin.peekActive)
+                                peekWin.finishPendingCloseAction(false)
+                        })
+                    }
+                    onCrashStateChanged: {
+                        if (peekWebView.crashed && peekWin._pendingCloseAction.length > 0)
+                            peekWin.finishPendingCloseAction(false)
+                    }
                 }
             }
 

@@ -268,6 +268,7 @@ bool TabManager::unloadTab(int tabId)
     if (row < 0 || !canUnloadEntry(m_tabs[row]))
         return false;
 
+    cancelPendingTabCloseTimer(tabId);
     notifyBeforeTabWake(tabId);
     exitTabHtmlFullscreen(tabId);
     if (auto const* pre = tabById(tabId); pre && pre->readerState != QStringLiteral("off"))
