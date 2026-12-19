@@ -339,8 +339,7 @@ for attr in ladybird-engine ravel ravel-tests; do
   [ "$rc" = 0 ] && [ -z "$out" ] && rc=1
   printf '%s\t%s\t%s\t%s\n' "$attr" "$rc" $((SECONDS - start)) "$out" >> "$RUN/build.tsv"
   if [ "$rc" != 0 ]; then
-    note "Last lines of the .#$attr build log:"
-    tail -n 25 "$RUN/build-$attr.log" | sed 's/^/    /' >> "$RUN/notes.txt"
+    note "Full .#$attr build log: $RUN/build-$attr.log"
     finish; return $?
   fi
   nix-store --add-root "$GCROOTS/ladybird-nightly-$DATE-$attr" --indirect --realise "$out" >/dev/null 2>&1 \

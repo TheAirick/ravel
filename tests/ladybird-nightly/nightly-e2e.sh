@@ -310,6 +310,8 @@ rm -f "$R/.git/hooks/pre-commit"
 # ---- 10. a build that fails ----------------------------------------------------------------------------------
 nightly buildfail FAKE_BUILD_FAIL=ravel
 expect "a failing build of .#ravel is build-broke" build-broke 10 no
+grep -q 'error: builder for ravel failed' "$T"/state-buildfail/runs/*/report.md \
+  && pass "the build-broke report includes the build error line" || fail "build error line missing from report"
 
 echo
 if [ "$fails" = 0 ]; then echo "nightly-e2e: all checks passed"; else echo "nightly-e2e: $fails check(s) failed"; fi
