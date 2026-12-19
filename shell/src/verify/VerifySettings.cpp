@@ -2367,7 +2367,9 @@ bool runVerifySettings(VerifyContext& ctx)
                         routes << QStringLiteral("general/import") << QStringLiteral("about/licenses");
                         QStringList rowsWithoutEntry;
                         QStringList entriesWithoutRow;
+                        QStringList titleMismatches;
                         int rowsSeen = 0;
+                        int titlesChecked = 0;
                         for (QString const& route : routes) {
                             QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, route));
                             settleOn(route);
@@ -2384,6 +2386,16 @@ bool runVerifySettings(VerifyContext& ctx)
                                 ++rowsSeen;
                                 if (!callPage("indexCovers", id).toBool())
                                     rowsWithoutEntry.append(route + QLatin1Char('/') + id);
+                                QString const idxTitle = callPage("indexTitleForId", id).toString();
+                                if (!idxTitle.isEmpty() && id != QStringLiteral("about_update")
+                                    && it->metaObject()->indexOfProperty("title") >= 0) {
+                                    QString const rowTitle = it->property("title").toString();
+                                    ++titlesChecked;
+                                    if (rowTitle != idxTitle) {
+                                        titleMismatches.append(QStringLiteral("%1/%2: row='%3' idx='%4'")
+                                                                   .arg(route, id, rowTitle, idxTitle));
+                                    }
+                                }
                             }
                             for (QQuickItem* it : findAllQuickItems(cat, QStringLiteral("settingsControl_")))
                                 names.insert(it->objectName());
@@ -2400,7 +2412,11 @@ bool runVerifySettings(VerifyContext& ctx)
                             fail19(QStringLiteral("rows without an index entry: %1").arg(rowsWithoutEntry.join(QStringLiteral(", "))));
                         if (!entriesWithoutRow.isEmpty())
                             fail19(QStringLiteral("index entries without a row: %1").arg(entriesWithoutRow.join(QStringLiteral(", "))));
-                        std::cout << "  step19: index parity over " << rowsSeen << " rows\n";
+                        if (titlesChecked < 70)
+                            fail19(QStringLiteral("too few row titles checked (%1)").arg(titlesChecked));
+                        if (!titleMismatches.isEmpty())
+                            fail19(QStringLiteral("row/index title mismatch: %1").arg(titleMismatches.join(QStringLiteral("; "))));
+                        std::cout << "  step19: index parity over " << rowsSeen << " rows (" << titlesChecked << " titles matched)\n";
 
                         // (b) "close": result ids, rail counts, dimmed rail items, header title.
                         QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));

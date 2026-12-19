@@ -84,7 +84,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_actions_enabled"
-            title: qsTr("Enable Right-Click Actions")
+            title: qsTr("Enable right-click actions")
             subtitle: qsTr("Show built-in and custom Send-To-Anything actions in web page right-click menus.")
             stacked: shortcutsRoot.stacked
             showDivider: false
@@ -259,7 +259,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_vim_enabled"
-            title: qsTr("Enable Vim Link Hints")
+            title: qsTr("Enable Vim link hints")
             subtitle: qsTr("Press f to follow a link or button, Shift+F to open a link in a background tab, and Esc to cancel.")
             stacked: shortcutsRoot.stacked
             showDivider: false
@@ -279,7 +279,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_vim_hint_chars"
-            title: qsTr("Hint Characters")
+            title: qsTr("Hint characters")
             subtitle: qsTr("Letters used to label visible links (at least 4 unique letters).")
             caption: shortcutsRoot.vimHintCharsError
             captionActionLabel: (shortcutsRoot.vimHintCharsError.length > 0 || RavelConfig.vimHintChars !== "asdfghjkl")

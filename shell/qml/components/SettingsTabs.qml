@@ -50,7 +50,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_tabs_essential_glow"
-            title: qsTr("Essential Tab Glow")
+            title: qsTr("Essential tab glow")
             subtitle: qsTr("The glow around your active Essential.")
             stacked: tabsRoot.stacked
             showDivider: false
@@ -255,7 +255,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_tabs_close_button_behavior"
-            title: qsTr("Hover Close Button")
+            title: qsTr("Hover close button")
             subtitle: qsTr("What the \u00D7 on a tab does first.")
             stacked: tabsRoot.stacked
             showDivider: false
@@ -275,7 +275,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_tabs_show_close_on_active"
-            title: qsTr("Always Show Close on Active Tab")
+            title: qsTr("Always show close on the active tab")
             stacked: tabsRoot.stacked
             clickableRow: true
             rowEnabled: tabsRoot.controlsEnabled
@@ -311,7 +311,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_tabs_link_open_position"
-            title: qsTr("Middle-Click Links Open")
+            title: qsTr("Middle-clicked links open")
             subtitle: qsTr("Where new tabs from links appear.")
             stacked: tabsRoot.stacked
             showDivider: false
@@ -332,7 +332,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_tabs_inherit_folder"
-            title: qsTr("Keep Folder Links in Their Folder")
+            title: qsTr("Keep folder links in their folder")
             subtitle: qsTr("Links from a tab in a folder open in that folder.")
             stacked: tabsRoot.stacked
             clickableRow: true
@@ -348,7 +348,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_sidebar_new_tab_position"
-            title: qsTr("New Tab Position")
+            title: qsTr("New tab position")
             stacked: tabsRoot.stacked
             rowEnabled: tabsRoot.controlsEnabled
 
@@ -371,7 +371,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_tabs_archive_after"
-            title: qsTr("Auto-Archive Idle Tabs")
+            title: qsTr("Auto-archive idle tabs")
             subtitle: qsTr("Unused Today tabs move to the Archive.")
             stacked: tabsRoot.stacked
             showDivider: false
@@ -394,7 +394,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_sidebar_stack_popover_trigger"
-            title: qsTr("Stacked Tabs Open On")
+            title: qsTr("Stacked tabs open on")
             stacked: tabsRoot.stacked
             rowEnabled: tabsRoot.controlsEnabled
 
@@ -412,7 +412,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_tabs_collapsed_group_shows"
-            title: qsTr("Collapsed Folder Shows")
+            title: qsTr("Collapsed folder shows")
             subtitle: qsTr("Which tabs stay visible when a folder is closed.")
             stacked: tabsRoot.stacked
             rowEnabled: tabsRoot.controlsEnabled

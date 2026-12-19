@@ -41,7 +41,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_credentials_enabled"
-            title: qsTr("Enable Password Autofill")
+            title: qsTr("Enable password autofill")
             subtitle: qsTr("Offer saved logins and verification codes from your password manager.")
             stacked: passwordsRoot.stacked
             showDivider: false
@@ -61,7 +61,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_credentials_provider"
-            title: qsTr("Password Manager")
+            title: qsTr("Password manager")
             subtitle: qsTr("Choose where Ravel looks up saved logins when you ask to fill a form.")
             stacked: passwordsRoot.stacked
             showDivider: true
@@ -187,7 +187,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_credentials_inline_popup"
-            title: qsTr("Show Autofill Dropdown on Login Fields")
+            title: qsTr("Show autofill dropdown on login fields")
             subtitle: qsTr("Open a dropdown under login, password, and verification fields when you click them.")
             stacked: passwordsRoot.stacked
             showDivider: true
@@ -207,7 +207,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_credentials_fill_totp"
-            title: qsTr("Offer One-Time Codes (2FA)")
+            title: qsTr("Offer one-time codes (2FA)")
             subtitle: qsTr("Show a quick Fill Code button when a saved login includes a one-time code.")
             stacked: passwordsRoot.stacked
             showDivider: true
