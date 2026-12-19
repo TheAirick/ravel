@@ -300,6 +300,13 @@ int main(int argc, char* argv[])
     Ravel::BuildInfo::initFromEnvironment();
     QString const launchWrapperBinary = Ravel::UpdateWatcher::validatedLaunchWrapperPath(
         QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")));
+    // RAV-103: the Nix wrapper sets RAVEL_QML_SKIP_AOT_VALIDATION=1 (same Qt closure as
+    // qmlcachegen). Apply QV4_SKIP_AOT_VALIDATION=1 via HostEnvironment::setForRavelOnly so
+    // host programs Ravel launches (xdg-open, context actions, editors) never inherit it.
+    if (Ravel::HostEnvironment::takeForRavel("RAVEL_QML_SKIP_AOT_VALIDATION") == "1"
+        && !qEnvironmentVariableIsSet("QV4_SKIP_AOT_VALIDATION")) {
+        Ravel::HostEnvironment::setForRavelOnly("QV4_SKIP_AOT_VALIDATION", "1");
+    }
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
     QString headlessUrl;
