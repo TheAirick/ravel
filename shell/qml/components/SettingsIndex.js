@@ -178,6 +178,12 @@ var entries = [
     { id: "peek_open_external_links_in_peek", page: "general", card: "Mini Ravel", title: "Open links from other apps in Mini Ravel",
       desc: "Links from chat or mail open small, not as tabs.", keywords: ["peek", "external", "default browser"],
       key: "peek.open_external_links_in_peek", kind: "toggle" },
+    { id: "peek_pinned_links", page: "general", card: "Mini Ravel", title: "Links to other sites from Essentials and Pinned tabs",
+      desc: "Open links to another website in Mini Ravel instead of leaving your Essential or pinned tab.", keywords: ["mini ravel", "peek", "links", "other sites", "essentials", "pinned"],
+      key: "peek.pinned_links", kind: "dropdown" },
+    { id: "peek_tab_links", page: "general", card: "Mini Ravel", title: "Links to other sites from other tabs",
+      desc: "Choose whether links to another website from ordinary tabs open normally or in Mini Ravel.", keywords: ["mini ravel", "peek", "links", "other sites", "tabs", "ordinary"],
+      key: "peek.tab_links", kind: "dropdown" },
     { id: "import", page: "general", card: "Your Data", title: "Import from another browser",
       desc: "Bookmarks, pinned tabs and Essentials from Ardia, Chromium, Helium or Firefox.", keywords: ["bookmarks", "migrate", "chrome", "firefox"],
       key: "", kind: "page" },
@@ -941,6 +947,8 @@ function valueText(entry, cfg, launcher) {
     case "palette_disable_builtin_when_external": return onOff(cfg.paletteDisableBuiltinWhenExternal)
     case "peek_enabled": return onOff(cfg.peekEnabled)
     case "peek_open_external_links_in_peek": return onOff(cfg.peekOpenExternalLinks)
+    case "peek_pinned_links": return labelFor(cfg.peekPinnedLinks, ["peek", "Open in Mini Ravel", "normal", "Open normally"])
+    case "peek_tab_links": return labelFor(cfg.peekTabLinks, ["normal", "Open normally", "peek", "Open in Mini Ravel"])
     case "theme_mode": return labelFor(cfg.themeMode, [])
     case "theme_accent": return colorLabel(cfg.themeAccent, true)
     case "appearance_app_icon": return labelFor(cfg.appIcon, [])

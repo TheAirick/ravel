@@ -32,6 +32,7 @@ GlassPopup {
         activeTabIsSplit: false,
         activeSplitCount: 0,
         activeTabIsEssential: false,
+        activeTabIsPinned: false,
         activeInternalPage: "",
         sendTo: []
     })
@@ -47,7 +48,7 @@ GlassPopup {
 
     readonly property int cardRadius: Theme.glassRadius
     readonly property int radius: cardRadius
-    readonly property bool hasSubmenuOpen: sendToFlyout.visible || moreFlyout.visible || downloadsFlyout.visible
+    readonly property bool hasSubmenuOpen: sendToFlyout.visible || moreFlyout.visible || downloadsFlyout.visible || peekLinksFlyout.visible
     readonly property int contentW: Math.max(180, Theme.siteControlsW - 2 * Theme.popoutPad)
     readonly property int tileGap: 6
     readonly property int tileW: Math.floor((contentW - 3 * tileGap) / 4)
@@ -159,8 +160,29 @@ GlassPopup {
         downloadsFlyout.openAt(downloadsRow, downloadsRow.width - 4, 0)
     }
 
+    readonly property string peekSiteKey: RavelConfig.peekSiteKeyForUrl(String(siteControls.site.url || ""))
+    readonly property string peekSiteOverride: {
+        // Touch the Q_PROPERTY so QML re-evaluates immediately on configChanged.
+        void(RavelConfig.peekSiteOverrides)
+        return siteControls.peekSiteKey.length > 0
+            ? RavelConfig.peekSiteOverrideForUrl(String(siteControls.site.url || ""))
+            : ""
+    }
+    readonly property bool showPeekLinksRow: !siteControls.isInternalPage && siteControls.isWebUrl
+        && siteControls.peekSiteKey.length > 0 && RavelConfig.peekEnabled
+
+    function openPeekLinksMenu(): void {
+        const current = siteControls.peekSiteOverride.length > 0 ? siteControls.peekSiteOverride : "default"
+        peekLinksFlyout.menuItems = [
+            { id: "default", label: qsTr("Default"), checkGroup: "peek-links", checked: current === "default" },
+            { id: "peek", label: qsTr("Mini Ravel"), checkGroup: "peek-links", checked: current === "peek" },
+            { id: "normal", label: qsTr("Open normally"), checkGroup: "peek-links", checked: current === "normal" }
+        ]
+        peekLinksFlyout.openAt(peekLinksRow, peekLinksRow.width - 4, 0)
+    }
+
     readonly property bool showThisSiteSection: siteControls.showContentBlockerRow || siteControls.showBoostRow || siteControls.showFallbackRow || siteControls.showReadsRow
-        || siteControls.showDownloadsRow
+        || siteControls.showDownloadsRow || siteControls.showPeekLinksRow
 
     readonly property string fallbackPatternRaw: String(siteControls.site.fallbackPattern || "")
     readonly property string fallbackDisplayPattern: siteControls.fallbackPatternRaw.indexOf("*.") === 0
@@ -252,6 +274,9 @@ GlassPopup {
         const isEss = (tid >= 0 && typeof siteControls.tabManager.isTabEssential === "function")
             ? Boolean(siteControls.tabManager.isTabEssential(tid))
             : false
+        const isPin = (tid >= 0 && typeof siteControls.tabManager.isTabPinned === "function")
+            ? Boolean(siteControls.tabManager.isTabPinned(tid))
+            : false
         const internalPg = siteControls.tabManager.activeInternalPage !== undefined
             ? String(siteControls.tabManager.activeInternalPage || "")
             : ""
@@ -275,6 +300,7 @@ GlassPopup {
             activeTabIsSplit: isSplit,
             activeSplitCount: splitPanes ? Number(splitPanes.length) : 0,
             activeTabIsEssential: isEss,
+            activeTabIsPinned: isPin,
             activeInternalPage: internalPg,
             sendTo: sendToList
         }
@@ -1249,6 +1275,43 @@ GlassPopup {
                             onClicked: siteControls.openDownloadsMenu()
                         }
                     }
+
+                    // 5. Links to other sites row (RAV-113): per-site Mini Ravel override.
+                    SiteControlRow {
+                        id: peekLinksRow
+                        objectName: "siteControlPeekLinksRow"
+                        visible: siteControls.showPeekLinksRow
+                        iconName: "arrow-up-right"
+                        active: siteControls.peekSiteOverride === "peek"
+                        title: qsTr("Links to other sites")
+                        subtitle: {
+                            if (siteControls.peekSiteOverride === "peek")
+                                return qsTr("Mini Ravel")
+                            if (siteControls.peekSiteOverride === "normal")
+                                return qsTr("Open normally")
+                            const isPinOrEss = Boolean(siteControls.site.activeTabIsEssential || siteControls.site.activeTabIsPinned)
+                            const eff = isPinOrEss ? RavelConfig.peekPinnedLinks : RavelConfig.peekTabLinks
+                            return eff === "peek"
+                                ? qsTr("Default \u00B7 Mini Ravel")
+                                : qsTr("Default \u00B7 Open normally")
+                        }
+                        clickableRow: true
+                        onRowClicked: siteControls.openPeekLinksMenu()
+
+                        IconButton {
+                            id: peekLinksMenuChevron
+                            objectName: "siteControlsPeekLinksMenuButton"
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconOpticalSize: 15
+                            iconName: "chevron-right"
+                            active: peekLinksFlyout.visible
+                            activeGlyphColor: Theme.iconSecondary
+                            hoverGlyphColor: Theme.iconPrimary
+                            tooltipText: qsTr("Default, Mini Ravel or Open normally")
+                            onClicked: siteControls.openPeekLinksMenu()
+                        }
+                    }
                 }
             }
         }
@@ -1417,6 +1480,18 @@ GlassPopup {
         onMenuItemTriggered: function(actionId) {
             downloadsFlyout.closeInternally()
             DownloadGuard.setSitePermission(siteControls.downloadsSiteKey, actionId, siteControls.downloadsPrivate)
+        }
+    }
+
+    // "Links to other sites" choices (RAV-113)
+    PopoverCard {
+        id: peekLinksFlyout
+        objectName: "siteControlPeekLinksFlyout"
+        hostPopupItem: siteControls.contentItem
+        z: 120
+        onMenuItemTriggered: function(actionId) {
+            peekLinksFlyout.closeInternally()
+            RavelConfig.setPeekSiteOverrideForUrl(String(siteControls.site.url || ""), String(actionId || "default"))
         }
     }
 }
