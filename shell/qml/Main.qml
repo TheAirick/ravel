@@ -331,17 +331,6 @@ Window {
             webCanvas.findPrevious()
     }
 
-    function showZoomToast(level) {
-        var pct = Math.round(Number(level) * 100)
-        if (pct !== 100) {
-            actionToast.pendingPrimaryAction = "reset-zoom"
-            actionToast.showToast(qsTr("Zoom %1%").arg(pct), true, qsTr("Reset"), "", "")
-        } else {
-            actionToast.pendingPrimaryAction = ""
-            actionToast.showToast(qsTr("Zoom 100%"), true, "", "", "")
-        }
-    }
-
     function toggleReaderMode() {
         if (!tabManager)
             return false
@@ -365,9 +354,7 @@ Window {
             showReaderTextSizeToast()
             return tabManager.activeZoomLevel
         }
-        var nextZoom = tabManager.zoomInActive()
-        showZoomToast(nextZoom)
-        return nextZoom
+        return tabManager.zoomInActive("shortcut")
     }
 
     function zoomOutActiveTab() {
@@ -378,9 +365,7 @@ Window {
             showReaderTextSizeToast()
             return tabManager.activeZoomLevel
         }
-        var nextZoom = tabManager.zoomOutActive()
-        showZoomToast(nextZoom)
-        return nextZoom
+        return tabManager.zoomOutActive("shortcut")
     }
 
     function resetZoomActiveTab() {
@@ -391,9 +376,7 @@ Window {
             showReaderTextSizeToast()
             return tabManager.activeZoomLevel
         }
-        var nextZoom = tabManager.resetZoomActive()
-        showZoomToast(nextZoom)
-        return nextZoom
+        return tabManager.resetZoomActive("shortcut")
     }
 
     function copyActiveUrlWithToast() {
@@ -1216,6 +1199,7 @@ Window {
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
                 externalOverlayOpen: commandPalette.isOpen || historyPopover.isOpen || onboardingWizard.isOpen
+                zoomIndicatorVisible: zoomIndicator.visible
                 onMoveSettingsToPeekRequested: function(tid) {
                     root.moveSettingsToPeek(tid)
                 }
@@ -1504,7 +1488,41 @@ Window {
         objectName: "fullscreenExitToast"
     }
 
-    // Subtle frosted toast for web context menu, zoom, copy URL, & Send-To-Anything actions (RAV-10 & RAV-35).
+    // RAV-116: Glass zoom indicator pill (shown on Ctrl+wheel, shortcuts, hover reset, and pill buttons).
+    ZoomIndicator {
+        id: zoomIndicator
+        objectName: "zoomIndicator"
+        tabManager: tabManager
+        canvasItem: webCanvas
+        sidebarItem: (chromeHost && chromeHost.sidebarItem) ? chromeHost.sidebarItem : null
+        sidebarVisible: !root.isZeroChrome && !root.isHtmlFullscreen && (!root.sidebarCollapsed || root.sidebarPeeking)
+        side: RavelConfig.sidebarSide
+    }
+
+    Connections {
+        target: tabManager
+        function onTabZoomActionCompleted(tabId, level, source) {
+            if (String(source) === "panel")
+                return
+            if (chromeHost && chromeHost.sidebarSiteControlsOpen)
+                return
+            var tid = Number(tabId)
+            if (tid !== Number(tabManager.activeTabId) && !tabManager.isTabInActiveSplit(tid))
+                return
+            zoomIndicator.showForTab(tid, level)
+        }
+    }
+
+    Connections {
+        target: chromeHost
+        ignoreUnknownSignals: true
+        function onSidebarSiteControlsOpenChanged() {
+            if (chromeHost && chromeHost.sidebarSiteControlsOpen && zoomIndicator.visible)
+                zoomIndicator.dismissNow()
+        }
+    }
+
+    // Subtle frosted toast for web context menu, copy URL, & Send-To-Anything actions (RAV-10 & RAV-35).
     ToastBanner {
         id: actionToast
         objectName: "actionToastBanner"
@@ -1520,10 +1538,7 @@ Window {
             }
         }
         onPrimaryActionClicked: {
-            if (pendingPrimaryAction === "reset-zoom") {
-                pendingPrimaryAction = ""
-                root.resetZoomActiveTab()
-            } else if (pendingPrimaryAction.indexOf("open-boost:") === 0) {
+            if (pendingPrimaryAction.indexOf("open-boost:") === 0) {
                 var boostDomain = pendingPrimaryAction.slice("open-boost:".length)
                 pendingPrimaryAction = ""
                 BoostsManager.openBoostFile(boostDomain)

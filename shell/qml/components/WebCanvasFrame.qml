@@ -24,6 +24,7 @@ Item {
     property bool sidebarPeeking: false
     property bool sidebarHasOpenOverlay: false
     property bool externalOverlayOpen: false
+    property bool zoomIndicatorVisible: false
     property bool splitResizing: false
     readonly property bool webContextMenuOpen: webContextMenu.visible
     readonly property var webContextMenuPopup: webContextMenu
@@ -800,6 +801,7 @@ Item {
                                     : (canvasFrame.sidebarPeeking
                                         || canvasFrame.sidebarHasOpenOverlay
                                         || canvasFrame.externalOverlayOpen
+                                        || canvasFrame.zoomIndicatorVisible
                                         || canvasFrame.webContextMenuOpen
                                         || canvasFrame.autofillPopupOpen
                                         || canvasFrame.selectPopupOpen

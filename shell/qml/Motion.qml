@@ -81,6 +81,7 @@ QtObject {
     readonly property int folderTileStagger: ms(14)           // per-tile entrance delay
     readonly property int folderTileStaggerMax: ms(84)        // cap (7th tile onward lands together)
     readonly property int tabHoverTileRetargetDelay: 110      // NOT scaled: dwell timer, like tabHoverOpenDelay
+    readonly property int zoomIndicatorHold: 1500             // NOT scaled: zoom pill auto-hide dwell (RAV-116)
 
     // RAV-51 Settings
     readonly property int settingsPageIn: quick          // 140

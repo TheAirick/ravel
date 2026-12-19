@@ -375,6 +375,7 @@ foreach(_comp
     ToastSpring.qml
     TopUtilityRow.qml
     TravelGhost.qml
+    ZoomIndicator.qml
     UrlPill.qml
     VimHintOverlay.qml
     WebCanvasFrame.qml
@@ -466,6 +467,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifySpaceOrganizer.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
+    src/verify/VerifyZoom.cpp
 )
 
 # RAV-77: TabManager partial implementation files (shared by ravel-shell and test targets).
@@ -821,6 +823,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ToastSpring.qml
         qml/components/TopUtilityRow.qml
         qml/components/TravelGhost.qml
+        qml/components/ZoomIndicator.qml
         qml/components/UrlPill.qml
         qml/components/VimHintOverlay.qml
         qml/components/WebCanvasFrame.qml

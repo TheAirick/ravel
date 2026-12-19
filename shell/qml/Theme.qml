@@ -289,6 +289,14 @@ QtObject {
     readonly property color popoutTileStroke: inkA(dark ? 0.09 : 0.095)
     readonly property color popoutDivider: inkA(0.06)
 
+    // ---- RAV-116 Zoom indicator pill ----
+    readonly property int zoomIndicatorH: pick(34, 36, 38)
+    readonly property int zoomIndicatorPadX: pick(6, 7, 8)
+    readonly property int zoomIndicatorGap: 4
+    readonly property int zoomIndicatorBtnSize: pick(24, 26, 28)
+    readonly property int zoomIndicatorLevelMinW: 42
+    readonly property int zoomIndicatorResetPadX: 8
+
     // ---- RAV-40 styled hover tooltips (global frosted pill) ----
     readonly property color tooltipBg: dark
         ? withA(Qt.darker(RavelConfig.popoverColor, 1.25), 0.96)

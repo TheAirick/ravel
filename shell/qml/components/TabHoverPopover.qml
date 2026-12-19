@@ -52,6 +52,10 @@ GlassPopup {
     property bool tabIsAudible: false
     property bool tabIsMuted: false
     property int tabArchiveMinutesRemaining: -1
+    property real tabZoomLevel: 1.0
+    readonly property int tabZoomPercent: Math.round(hoverCard.tabZoomLevel * 100)
+    readonly property bool tabIsInternal: String(RavelConfig.urlDisplayParts(hoverCard.tabUrl).kind || "") === "internal"
+    readonly property bool showZoomReadout: hoverCard.tabId >= 0 && !hoverCard.tabIsInternal && hoverCard.tabZoomPercent !== 100
     property bool canSplitTab: true
     property string splitDisabledReason: ""
 
@@ -151,6 +155,20 @@ GlassPopup {
         hoverCard.tabArchiveMinutesRemaining = rowItem.archiveMinutesRemaining !== undefined ? Number(rowItem.archiveMinutesRemaining) : -1
         hoverCard.refreshSplitEligibility()
         hoverCard.refreshMeter()
+        hoverCard.refreshZoom()
+    }
+
+    function refreshZoom(): void {
+        if (!hoverCard.tabManager || hoverCard.tabId < 0) {
+            hoverCard.tabZoomLevel = 1.0
+            return
+        }
+        if (typeof hoverCard.tabManager.tabZoomLevel === "function")
+            hoverCard.tabZoomLevel = Number(hoverCard.tabManager.tabZoomLevel(hoverCard.tabId))
+        else if (hoverCard.tabIsActive && hoverCard.tabManager.activeZoomLevel !== undefined)
+            hoverCard.tabZoomLevel = Number(hoverCard.tabManager.activeZoomLevel)
+        else
+            hoverCard.tabZoomLevel = 1.0
     }
 
     function refreshMeter(): void {
@@ -535,6 +553,13 @@ GlassPopup {
         function onTabUnloaded(changedTabId) {
             if (changedTabId === hoverCard.tabId)
                 hoverCard.refreshMeter()
+        }
+        function onTabZoomChanged(changedTabId, level) {
+            if (changedTabId === hoverCard.tabId)
+                hoverCard.tabZoomLevel = Number(level)
+        }
+        function onActiveTabStateChanged() {
+            hoverCard.refreshZoom()
         }
     }
 
@@ -1068,6 +1093,8 @@ GlassPopup {
                     objectName: "tabHoverMeterLeft"
                     property string text: meterRow.leftText
                     x: Theme.favicon + 7
+                    width: Math.min(implicitWidth, Math.max(40, meterContent.width - x - (hoverCard.showZoomReadout ? (zoomFooterRow.width + 8) : 0)))
+                    clip: true
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 0
 
@@ -1105,11 +1132,87 @@ GlassPopup {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(contentImplicitWidth, room)
                     height: Theme.hoverMeterH
-                    visible: text.length > 0
+                    visible: !hoverCard.showZoomReadout && text.length > 0
                     text: meterRow.rightText
                     color: Theme.textTertiary
                     fontPixelSize: Theme.fontSmall
                     fontWeight: Theme.fontWeightRegular
+                }
+
+                Row {
+                    id: zoomFooterRow
+                    objectName: "tabHoverZoomRow"
+                    visible: hoverCard.showZoomReadout
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 0
+
+                    Text {
+                        objectName: "tabHoverZoomPercent"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: hoverCard.tabZoomPercent + "%"
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Font.Medium
+                        font.features: ({ "tnum": 1 })
+                        font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: " \u00B7 "
+                        color: Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
+                    }
+
+                    Item {
+                        id: zoomFooterResetBtn
+                        objectName: "tabHoverZoomReset"
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: zoomFooterResetLabel.implicitWidth + 6
+                        height: Theme.hoverMeterH
+
+                        function triggerReset(): void {
+                            if (!hoverCard.tabManager || hoverCard.tabId < 0)
+                                return
+                            if (typeof hoverCard.tabManager.resetZoomForTab === "function")
+                                hoverCard.tabManager.resetZoomForTab(hoverCard.tabId, "hover")
+                            else if (hoverCard.tabManager.resetZoomActive)
+                                hoverCard.tabManager.resetZoomActive("hover")
+                            hoverCard.refreshZoom()
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusClose
+                            color: zoomFooterResetMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+                        }
+
+                        Text {
+                            id: zoomFooterResetLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Reset")
+                            color: zoomFooterResetMouse.containsMouse ? Theme.textPrimary : Theme.workspaceAccent
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                            textFormat: Text.PlainText
+                        }
+
+                        MouseArea {
+                            id: zoomFooterResetMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: zoomFooterResetBtn.triggerReset()
+                        }
+                    }
                 }
             }
         }

@@ -637,9 +637,9 @@ GlassPopup {
                             if (!siteControls.tabManager || siteControls.isInternalPage || siteControls.readerState === "on")
                                 return
                             if (steps > 0 && siteControls.tabManager.zoomInActive)
-                                siteControls.tabManager.zoomInActive()
+                                siteControls.tabManager.zoomInActive("panel")
                             else if (steps < 0 && siteControls.tabManager.zoomOutActive)
-                                siteControls.tabManager.zoomOutActive()
+                                siteControls.tabManager.zoomOutActive("panel")
                             siteControls.refresh()
                         }
                     }
@@ -741,10 +741,11 @@ GlassPopup {
                             implicitHeight: 24
                             iconOpticalSize: 15
                             iconName: "minus"
+                            enabled: siteControls.zoomPercent > 50
                             activeFocusOnTab: siteControls.zoomStepperOpen
                             onClicked: {
                                 if (siteControls.tabManager && siteControls.tabManager.zoomOutActive) {
-                                    siteControls.tabManager.zoomOutActive()
+                                    siteControls.tabManager.zoomOutActive("panel")
                                     siteControls.refresh()
                                 }
                             }
@@ -767,7 +768,7 @@ GlassPopup {
 
                             function triggerReset(): void {
                                 if (siteControls.tabManager && siteControls.tabManager.resetZoomActive) {
-                                    siteControls.tabManager.resetZoomActive()
+                                    siteControls.tabManager.resetZoomActive("panel")
                                     siteControls.refresh()
                                 }
                             }
@@ -810,10 +811,11 @@ GlassPopup {
                             implicitHeight: 24
                             iconOpticalSize: 15
                             iconName: "plus"
+                            enabled: siteControls.zoomPercent < 300
                             activeFocusOnTab: siteControls.zoomStepperOpen
                             onClicked: {
                                 if (siteControls.tabManager && siteControls.tabManager.zoomInActive) {
-                                    siteControls.tabManager.zoomInActive()
+                                    siteControls.tabManager.zoomInActive("panel")
                                     siteControls.refresh()
                                 }
                             }
