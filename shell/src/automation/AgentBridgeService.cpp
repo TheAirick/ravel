@@ -231,7 +231,7 @@ QString sharedCaptchaAndHostCheckJs()
             if (!node) return '';
             if (node.nodeType === 3) return node.nodeValue || '';
             if (node.nodeType !== 1) return '';
-            if (excludeEl && (node === excludeEl || node.contains(excludeEl))) return '';
+            if (excludeEl && node === excludeEl) return '';
             const tag = (node.tagName || '').toUpperCase();
             if (SKIP.has(tag)) return '';
             if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
@@ -326,12 +326,12 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
 
     function labelAccessibleText(lbl, excludeEl) {
         if (!lbl || lbl.nodeType !== 1) return '';
-        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD']);
+        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
         function walk(node) {
             if (!node) return '';
             if (node.nodeType === 3) return node.nodeValue || '';
             if (node.nodeType !== 1) return '';
-            if (excludeEl && (node === excludeEl || node.contains(excludeEl))) return '';
+            if (excludeEl && node === excludeEl) return '';
             const tag = (node.tagName || '').toUpperCase();
             if (SKIP.has(tag)) return '';
             if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';

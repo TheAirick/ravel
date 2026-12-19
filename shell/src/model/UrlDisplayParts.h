@@ -40,33 +40,42 @@ inline QString internal_page_for_url(QString const& url)
     return {};
 }
 
-// RAV-98 (S3): Returns true for privileged upstream Ladybird about: WebUI hosts that web pages
-// must never navigate to (settings, crashes, extensions, support), plus about:certificate when
-// there is no real certificate error on the view. Keeps about:blank and about:srcdoc allowed.
+// RAV-98 (S3): Strict allowlist for top-level about: URLs loaded in a web view.
+// Only about:blank, about:srcdoc, and about:certificate (when the view actually has
+// a live certificate warning) are allowed. Every other about: host — including
+// settings, welcome, crashes, extensions, support, about, future WebUI pages, and
+// percent-encoded, mixed-case, or path-suffixed variants — is blocked.
 inline bool is_blocked_about_webui_url(QString const& rawUrl, bool hasCertificateWarning = false)
 {
     QString const trimmed = rawUrl.trimmed();
     if (!trimmed.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive))
         return false;
 
-    QString rest = trimmed.mid(6);
-    while (rest.startsWith(QLatin1Char('/')))
-        rest.remove(0, 1);
-    qsizetype end = rest.size();
-    for (char sep : { '/', '?', '#' }) {
-        qsizetype const idx = rest.indexOf(QLatin1Char(sep));
+    QString rawPath = trimmed.mid(6);
+    qsizetype end = rawPath.size();
+    for (char sep : { '?', '#' }) {
+        qsizetype const idx = rawPath.indexOf(QLatin1Char(sep));
         if (idx >= 0 && idx < end)
             end = idx;
     }
-    QString const host = rest.left(end).trimmed().toLower();
-    if (host == QStringLiteral("blank") || host == QStringLiteral("srcdoc"))
+    rawPath = rawPath.left(end);
+
+    // Strip WHATWG URL tab/newline characters, then percent-decode and normalize case.
+    QString cleaned;
+    cleaned.reserve(rawPath.size());
+    for (QChar const ch : rawPath) {
+        if (ch != QLatin1Char('\t') && ch != QLatin1Char('\r') && ch != QLatin1Char('\n'))
+            cleaned.append(ch);
+    }
+    QString const normalizedRaw = cleaned.trimmed().toLower();
+    QString const decoded = QUrl::fromPercentEncoding(normalizedRaw.toUtf8()).trimmed().toLower();
+    if ((normalizedRaw == QStringLiteral("blank") && decoded == QStringLiteral("blank"))
+        || (normalizedRaw == QStringLiteral("srcdoc") && decoded == QStringLiteral("srcdoc"))) {
         return false;
-    if (host == QStringLiteral("certificate"))
+    }
+    if (normalizedRaw == QStringLiteral("certificate") && decoded == QStringLiteral("certificate"))
         return !hasCertificateWarning;
-    return host == QStringLiteral("settings")
-        || host == QStringLiteral("crashes")
-        || host == QStringLiteral("extensions")
-        || host == QStringLiteral("support");
+    return true;
 }
 
 // WHATWG special-scheme backslash normalization: for http/https/ws/wss/ftp URLs,

@@ -1959,6 +1959,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QJsonObject const clickPlainVal = clickSel(QStringLiteral("#plain-val"));
                     QJsonObject const clickLeakDiv = clickSel(QStringLiteral("#leak-div"));
                     QJsonObject const clickLabeled = clickSel(QStringLiteral("#labeled-input"));
+                    QJsonObject const clickWrapped = clickSel(QStringLiteral("#wrap-input"));
                     QJsonObject const clickAria = clickSel(QStringLiteral("#aria-btn"));
                     QJsonObject const clickLongAria = clickSel(QStringLiteral("#long-aria-btn"));
 
@@ -1989,6 +1990,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const labelOk = clickLabeled.value(QStringLiteral("ok")).toBool(false)
                         && clickLabeled.value(QStringLiteral("name")).toString() == QStringLiteral("Account Nickname")
                         && !QJsonDocument(clickLabeled).toJson(QJsonDocument::Compact).contains("DoNotReturnValue")
+                        && clickWrapped.value(QStringLiteral("ok")).toBool(false)
+                        && clickWrapped.value(QStringLiteral("name")).toString() == QStringLiteral("Wrap-OK")
+                        && !QJsonDocument(clickWrapped).toJson(QJsonDocument::Compact).contains("DoNotReturnWrap")
                         && clickAria.value(QStringLiteral("ok")).toBool(false)
                         && clickAria.value(QStringLiteral("name")).toString() == QStringLiteral("Save changes")
                         && !QJsonDocument(clickAria).toJson(QJsonDocument::Compact).contains("Ignored innerText")

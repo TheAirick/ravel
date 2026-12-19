@@ -10,13 +10,16 @@
 #include "config/UpdateWatcher.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
 #include "importer/BrowserImportService.h"
 #include "model/SettingsRoutes.h"
 #include "model/TabManager.h"
+#include "model/UrlDisplayParts.h"
 #include "rules/RulesManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 
+#include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/Settings.h>
 
@@ -3807,31 +3810,89 @@ bool runVerifySettings(VerifyContext& ctx)
                     }
                     tabMgr->closeTab(scratchWeb);
 
-                    // Renderer-initiated top-level navigations to about: WebUI hosts are refused; about:blank still works.
+                    // Renderer-initiated top-level navigations to any non-allowlisted about: host (including
+                    // welcome, percent-encoded, mixed-case, meta-refresh, HTTP 302 redirect, and window.open/new-tab)
+                    // are refused; about:blank still works.
                     if (!ctx.verifyPeekHttpServer || !ctx.verifyPeekHttpServer->start()) {
                         step23Fail << QStringLiteral("failed to start local loopback server");
                     } else {
                         QString const localBase = QStringLiteral("http://127.0.0.1:%1").arg(ctx.verifyPeekHttpServer->port());
-                        for (QString const& host : { QStringLiteral("settings"), QStringLiteral("crashes"),
-                                 QStringLiteral("extensions"), QStringLiteral("support"), QStringLiteral("certificate") }) {
-                            int const navTab = tabMgr->createTab(localBase + QStringLiteral("/nav-about-") + host, true, -1, true);
+                        static QStringList const forbiddenTitles {
+                            QStringLiteral("Settings"),
+                            QStringLiteral("Welcome"),
+                            QStringLiteral("Crash Reports"),
+                            QStringLiteral("Extensions"),
+                            QStringLiteral("Support"),
+                            QStringLiteral("About URLs"),
+                            QStringLiteral("Untrusted Certificate"),
+                        };
+                        QStringList const navRoutes {
+                            QStringLiteral("/nav-about-settings"),
+                            QStringLiteral("/nav-about-pct-settings"),
+                            QStringLiteral("/nav-about-mixed-settings"),
+                            QStringLiteral("/nav-about-crashes"),
+                            QStringLiteral("/nav-about-pct-crashes"),
+                            QStringLiteral("/nav-about-welcome"),
+                            QStringLiteral("/nav-about-pct-welcome"),
+                            QStringLiteral("/nav-about-mixed-welcome"),
+                            QStringLiteral("/nav-about-extensions"),
+                            QStringLiteral("/nav-about-support"),
+                            QStringLiteral("/nav-about-about"),
+                            QStringLiteral("/nav-about-certificate"),
+                            QStringLiteral("/meta-about-pct-settings"),
+                            QStringLiteral("/meta-about-welcome"),
+                            QStringLiteral("/redir-about-pct-settings"),
+                            QStringLiteral("/redir-about-welcome"),
+                        };
+                        for (QString const& route : navRoutes) {
+                            int const navTab = tabMgr->createTab(localBase + route, true, -1, true);
                             pumpUntil([&]() {
                                 auto* v = tabMgr->webViewForTab(navTab);
                                 return v && v->hasLivePageView();
                             }, 4000);
-                            pumpMs(600);
+                            pumpMs(500);
                             auto* v = tabMgr->webViewForTab(navTab);
                             auto const* te = tabMgr->tabById(navTab);
                             QString const curUrl = v ? v->url() : QString();
                             QString const curTitle = te ? te->title : QString();
-                            if (curUrl.contains(QStringLiteral("about:") + host, Qt::CaseInsensitive)
-                                || (host == QStringLiteral("settings") && curTitle == QStringLiteral("Settings"))) {
-                                step23Fail << QStringLiteral("renderer reached about:%1 (url='%2' title='%3')")
-                                                  .arg(host, curUrl, curTitle);
+                            bool const blockedUrlStillLoaded = Ravel::is_blocked_about_webui_url(curUrl, /*hasCertificateWarning=*/false);
+                            bool const landedOnForbiddenTitle = forbiddenTitles.contains(curTitle);
+                            if (blockedUrlStillLoaded || landedOnForbiddenTitle) {
+                                step23Fail << QStringLiteral("route %1 reached blocked about: page (url='%2' title='%3')")
+                                                  .arg(route, curUrl, curTitle);
                             }
                             tabMgr->closeTab(navTab);
-                            pumpMs(40);
+                            pumpMs(30);
                         }
+
+                        // window.open + Application::open_url_in_new_tab must also refuse blocked about: URLs.
+                        int const tabsBeforeNewTab = tabMgr->rowCount();
+                        int const winOpenTab = tabMgr->createTab(localBase + QStringLiteral("/winopen-about-welcome"), true, -1, true);
+                        pumpUntil([&]() {
+                            auto* v = tabMgr->webViewForTab(winOpenTab);
+                            return v && v->hasLivePageView();
+                        }, 4000);
+                        pumpMs(400);
+                        if (tabMgr->rowCount() != tabsBeforeNewTab + 1)
+                            step23Fail << QStringLiteral("winopen-about-welcome opened extra tab (%1 vs %2)")
+                                              .arg(tabMgr->rowCount()).arg(tabsBeforeNewTab + 1);
+                        tabMgr->closeTab(winOpenTab);
+                        pumpMs(40);
+
+                        int const tabsBeforeAppOpen = tabMgr->rowCount();
+                        for (QString const& raw : { QStringLiteral("about:welcome"), QStringLiteral("about:%73ettings"),
+                                 QStringLiteral("about:%57elcome"), QStringLiteral("about:crashes"),
+                                 QStringLiteral("AbOuT:SeTtInGs") }) {
+                            auto const rawAk = Ravel::ak_byte_string_from_qstring(raw);
+                            if (auto parsed = URL::Parser::basic_parse(rawAk.view()); parsed.has_value())
+                                WebView::Application::the().open_url_in_new_tab(*parsed, Web::HTML::ActivateTab::Yes);
+                        }
+                        pumpMs(150);
+                        if (tabMgr->rowCount() != tabsBeforeAppOpen) {
+                            step23Fail << QStringLiteral("open_url_in_new_tab opened blocked about: tab (%1 vs %2)")
+                                              .arg(tabMgr->rowCount()).arg(tabsBeforeAppOpen);
+                        }
+
                         int const blankTab = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
                         bool const blankOk = pumpUntil([&]() {
                             auto* v = tabMgr->webViewForTab(blankTab);
