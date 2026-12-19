@@ -520,6 +520,9 @@ private:
         bool superseded { false }; // Rule 3: put away because something new started playing
         bool leftPaused { false }; // Q1: switched away from this tab while paused
         bool pausedBySpaceSwitch { false }; // paused automatically by "Playing media: Pauses"
+        bool pendingLeftPausedCheck { false }; // left tab while it still appeared playing; waiting on fresh probe
+        quint64 leftCheckMinProbeSeq { 0 }; // fresh probe seq required to confirm whether left tab was paused
+        quint64 ignorePlayingProbeBeforeSeq { 0 }; // probes started before pauseOnTab/leaving paused cannot revive playing/clear leftPaused
         bool resumedByControl { false }; // started from sidebar card or MPRIS/media keys (not "something new")
         bool supersedeFiredForSession { false }; // already ran Rule 3 during this continuous playback run
         bool ended { false }; // Rule 7: HTMLMediaElement.ended

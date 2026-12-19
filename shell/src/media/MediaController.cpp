@@ -1016,6 +1016,9 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
         keepPolling(st);
         if (edge)
             markPlayStarted(st);
+        st.pendingLeftPausedCheck = false;
+        st.leftCheckMinProbeSeq = 0;
+        st.ignorePlayingProbeBeforeSeq = 0;
         st.ended = false;
         st.endedAtMs = -1;
         recomputePrimaryMedia();
@@ -1031,7 +1034,7 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
         // Poll a little longer so the mini player sees the pause (or the next track) settle.
         keepPolling(m_tabStates[tabId]);
         if (!m_tabStates[tabId].injectedForTesting)
-            probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/false);
+            probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
         recomputePrimaryMedia();
         updatePollTimer();
     }
@@ -1107,26 +1110,55 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
                 }
             }
         }
-        if (tab->isAudible) {
-            auto& st = m_tabStates[tab->id];
-            st.tabId = tab->id;
-            if (st.sessionUrl.isEmpty() && !tab->url.isEmpty())
-                st.sessionUrl = tab->url;
-            st.unloadedForResume = false;
-            if (!st.isAudible) {
-                bool const wasPlaying = st.isPlaying || st.wakePending;
-                st.isAudible = true;
-                st.isPlaying = true;
-                notePlayStart(st, wasPlaying);
-                keepPolling(st);
-                markPlayStarted(st);
-                st.ended = false;
-                st.endedAtMs = -1;
-                if (!st.injectedForTesting) {
-                    m_pollTimer.stop();
-                    probeTab(tab->id, /*openPipIfVideoFound=*/false, /*urgent=*/true);
+        bool const audibleRole = roles.isEmpty() || roles.contains(TabManager::IsAudibleRole);
+        bool const mutedRole = roles.isEmpty() || roles.contains(TabManager::IsMutedRole);
+        if (audibleRole) {
+            if (tab->isAudible) {
+                auto& st = m_tabStates[tab->id];
+                st.tabId = tab->id;
+                if (st.sessionUrl.isEmpty() && !tab->url.isEmpty())
+                    st.sessionUrl = tab->url;
+                st.unloadedForResume = false;
+                if (!st.isAudible) {
+                    bool const wasPlaying = st.isPlaying || st.wakePending;
+                    st.isAudible = true;
+                    st.isPlaying = true;
+                    notePlayStart(st, wasPlaying);
+                    keepPolling(st);
+                    markPlayStarted(st);
+                    st.pendingLeftPausedCheck = false;
+                    st.leftCheckMinProbeSeq = 0;
+                    st.ignorePlayingProbeBeforeSeq = 0;
+                    st.ended = false;
+                    st.endedAtMs = -1;
+                    if (!st.injectedForTesting) {
+                        m_pollTimer.stop();
+                        probeTab(tab->id, /*openPipIfVideoFound=*/false, /*urgent=*/true);
+                    }
                 }
+                st.isMuted = tab->isMuted;
+                if (st.isMuted) {
+                    st.autoPipEligible = false;
+                    cancelPendingAutoPip(tab->id);
+                }
+                changed = true;
+            } else if (m_tabStates.contains(tab->id)) {
+                auto& st = m_tabStates[tab->id];
+                bool const wasAudible = st.isAudible;
+                if (wasAudible)
+                    keepPolling(st);
+                st.isAudible = false;
+                st.isMuted = tab->isMuted;
+                if (st.isMuted) {
+                    st.autoPipEligible = false;
+                    cancelPendingAutoPip(tab->id);
+                }
+                if (wasAudible && !st.injectedForTesting)
+                    probeTab(tab->id, /*openPipIfVideoFound=*/false, /*urgent=*/true);
+                changed = true;
             }
+        } else if (mutedRole && m_tabStates.contains(tab->id)) {
+            auto& st = m_tabStates[tab->id];
             st.isMuted = tab->isMuted;
             if (st.isMuted) {
                 st.autoPipEligible = false;
@@ -1134,15 +1166,6 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
             }
             changed = true;
         } else if (m_tabStates.contains(tab->id)) {
-            auto& st = m_tabStates[tab->id];
-            if (st.isAudible)
-                keepPolling(st);
-            st.isAudible = false;
-            st.isMuted = tab->isMuted;
-            if (st.isMuted) {
-                st.autoPipEligible = false;
-                cancelPendingAutoPip(tab->id);
-            }
             changed = true;
         }
     }
@@ -1201,20 +1224,37 @@ void MediaController::handleActiveTabChanged()
         return;
 
     // RAV-62 Q1: track whether a tab was left paused (for media.left_paused = "hide").
+    bool needLeftConfirmProbe = false;
     if (oldId >= 0) {
         if (auto it = m_tabStates.find(oldId); it != m_tabStates.end()) {
             bool const oldPlaying = it->isPlaying || it->isAudible || it->wakePending;
             bool const oldInPip = m_pipActive && m_pipTabId == oldId;
-            if (!oldPlaying && !oldInPip && !it->pausedBySpaceSwitch)
+            if (!oldPlaying && !oldInPip && !it->pausedBySpaceSwitch) {
                 it->leftPaused = true;
-            else if (oldPlaying)
+                it->pendingLeftPausedCheck = false;
+                it->leftCheckMinProbeSeq = 0;
+                it->ignorePlayingProbeBeforeSeq = std::max(it->ignorePlayingProbeBeforeSeq, m_nextProbeSeq);
+            } else if (oldPlaying) {
                 it->leftPaused = false;
+                if (!oldInPip && !it->pausedBySpaceSwitch) {
+                    bool const audibleCandidate = !it->isMuted && it->volume > 0.01
+                        && (it->isAudible || it->hadAudiblePlayback || it->qualified);
+                    if (audibleCandidate) {
+                        it->pendingLeftPausedCheck = true;
+                        it->leftCheckMinProbeSeq = m_nextProbeSeq;
+                        needLeftConfirmProbe = !it->injectedForTesting;
+                    }
+                }
+            }
         }
     }
     if (newId >= 0) {
         if (auto it = m_tabStates.find(newId); it != m_tabStates.end()) {
             it->leftPaused = false;
             it->pausedBySpaceSwitch = false;
+            it->pendingLeftPausedCheck = false;
+            it->leftCheckMinProbeSeq = 0;
+            it->ignorePlayingProbeBeforeSeq = 0;
         }
     }
 
@@ -1245,11 +1285,20 @@ void MediaController::handleActiveTabChanged()
     if (newId >= 0 && newId == m_autoPipSuppressedTabId)
         m_autoPipSuppressedTabId = -1;
 
+    auto fireLeftConfirmProbeIfNeeded = [&]() {
+        if (!needLeftConfirmProbe || oldId < 0)
+            return;
+        if (m_pendingAutoPipTabId == oldId || (m_pipActive && m_pipTabId == oldId))
+            return;
+        probeTab(oldId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
+    };
+
     // Switching back to an Auto-PiP tab closes PiP and restores the video into the canvas.
     // PiP opened manually by the user (shortcut, button, menu) stays open when returning.
     if (m_pipActive && newId >= 0 && newId == m_pipTabId) {
         if (m_pipOpenedByAuto)
             exitPip(false);
+        fireLeftConfirmProbeIfNeeded();
         return;
     }
 
@@ -1304,6 +1353,7 @@ void MediaController::handleActiveTabChanged()
             }
         }
     }
+    fireLeftConfirmProbeIfNeeded();
 }
 
 void MediaController::handleTabClosed(int tabId)
@@ -1617,9 +1667,19 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     bool const wasPlayingAny = it->isPlaying || it->isAudible || it->wakePending;
     bool const ended = obj.value(QStringLiteral("ended")).toBool(false);
     bool const userPausedProbe = obj.value(QStringLiteral("userPaused")).toBool(false);
+    bool const probeIsPlaying = obj.value(QStringLiteral("isPlaying")).toBool(false);
+    if (probeIsPlaying && it->ignorePlayingProbeBeforeSeq > 0 && probeSeq < it->ignorePlayingProbeBeforeSeq) {
+        if (needReprobe)
+            probeTab(tabId, openPipIfVideoFound, false);
+        else if (m_pendingAutoPipTabId == tabId)
+            cancelPendingAutoPip(tabId);
+        return;
+    }
+    if (probeIsPlaying && probeSeq >= it->ignorePlayingProbeBeforeSeq)
+        it->ignorePlayingProbeBeforeSeq = 0;
     it->hasMediaElement = true;
     it->suppressedAdOnly = false;
-    it->isPlaying = obj.value(QStringLiteral("isPlaying")).toBool(false);
+    it->isPlaying = probeIsPlaying;
     if (it->isPlaying) {
         it->unloadedForResume = false;
         if (it->wakePending || it->needsTap)
@@ -1641,6 +1701,20 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     if (userPausedProbe && !ended && !it->isPlaying && (it->hadAudiblePlayback || wasPlayingAny)) {
         it->userPaused = true;
         it->qualified = true;
+    }
+    bool const isActiveTab = m_tabManager && m_tabManager->activeTabId() == tabId;
+    bool const inPip = m_pipActive && m_pipTabId == tabId;
+    if (it->pendingLeftPausedCheck && probeSeq >= it->leftCheckMinProbeSeq) {
+        it->pendingLeftPausedCheck = false;
+        it->leftCheckMinProbeSeq = 0;
+        if (!it->isPlaying && !it->wakePending && !isActiveTab && !inPip && !it->pausedBySpaceSwitch) {
+            it->leftPaused = true;
+            it->ignorePlayingProbeBeforeSeq = std::max(it->ignorePlayingProbeBeforeSeq, m_nextProbeSeq);
+        }
+    } else if (!it->isPlaying && !it->wakePending && !isActiveTab && !inPip && !it->pausedBySpaceSwitch
+        && userPausedProbe && !ended && (it->hadAudiblePlayback || wasPlayingAny)) {
+        it->leftPaused = true;
+        it->ignorePlayingProbeBeforeSeq = std::max(it->ignorePlayingProbeBeforeSeq, m_nextProbeSeq);
     }
     bool const jsMuted = obj.value(QStringLiteral("isMuted")).toBool(false);
     auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
@@ -2503,6 +2577,21 @@ void MediaController::handleWorkspaceSwitched()
             pauseOnTab(id, false, /*noHold=*/true, /*userInitiated=*/false);
         }
     }
+    if (m_tabManager && m_tabManager->activeTabId() >= 0 && !prev.isEmpty()) {
+        int const activeId = m_tabManager->activeTabId();
+        if (auto const* tab = m_tabManager->tabById(activeId); tab && !tab->isEssential && tab->workspaceId == prev) {
+            if (auto it = m_tabStates.find(activeId); it != m_tabStates.end()) {
+                bool const activePlaying = it->isPlaying || it->isAudible || it->wakePending;
+                bool const activeInPip = m_pipActive && m_pipTabId == activeId;
+                if (!activePlaying && !activeInPip && !it->pausedBySpaceSwitch) {
+                    it->leftPaused = true;
+                    it->pendingLeftPausedCheck = false;
+                    it->leftCheckMinProbeSeq = 0;
+                    it->ignorePlayingProbeBeforeSeq = std::max(it->ignorePlayingProbeBeforeSeq, m_nextProbeSeq);
+                }
+            }
+        }
+    }
     recomputePrimaryMedia();
 }
 
@@ -2753,6 +2842,9 @@ void MediaController::playOnTab(int tabId)
         it->superseded = false;
         it->leftPaused = false;
         it->pausedBySpaceSwitch = false;
+        it->pendingLeftPausedCheck = false;
+        it->leftCheckMinProbeSeq = 0;
+        it->ignorePlayingProbeBeforeSeq = 0;
         it->ended = false;
         it->endedAtMs = -1;
         startWake(tabId, sleep);
@@ -2770,6 +2862,9 @@ void MediaController::playOnTab(int tabId)
     st.superseded = false;
     st.leftPaused = false;
     st.pausedBySpaceSwitch = false;
+    st.pendingLeftPausedCheck = false;
+    st.leftCheckMinProbeSeq = 0;
+    st.ignorePlayingProbeBeforeSeq = 0;
     st.ended = false;
     st.endedAtMs = -1;
     st.needsTap = false;
@@ -2809,6 +2904,9 @@ void MediaController::pauseOnTab(int tabId, bool fromPlayer, bool noHold, bool u
         st.pausedHereSpaceId = currentWorkspaceId();
         st.leftPaused = false;
     }
+    st.pendingLeftPausedCheck = false;
+    st.leftCheckMinProbeSeq = 0;
+    st.ignorePlayingProbeBeforeSeq = std::max(st.ignorePlayingProbeBeforeSeq, m_nextProbeSeq);
     if (st.wakePending)
         cancelWake(st);
     st.isPlaying = false;
@@ -2895,6 +2993,8 @@ void MediaController::keepUnloadedState(int tabId)
             it->qualified = true;
     }
     it->unloadedForResume = true;
+    it->pendingLeftPausedCheck = false;
+    it->leftCheckMinProbeSeq = 0;
     it->wakePending = false;
     it->wakeReloads = false;
     it->wokenForPlayback = false;
@@ -2943,6 +3043,9 @@ void MediaController::startWake(int tabId, TabSleep sleep)
         st.resumedByControl = true;
         st.superseded = false;
         st.leftPaused = false;
+        st.pendingLeftPausedCheck = false;
+        st.leftCheckMinProbeSeq = 0;
+        st.ignorePlayingProbeBeforeSeq = 0;
         st.ended = false;
         st.endedAtMs = -1;
         st.lastActiveStamp = ++m_monotonicStamp;
@@ -3649,6 +3752,9 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
     pipSt.dismissedWhilePlaying = false;
     pipSt.superseded = false;
     pipSt.leftPaused = false;
+    pipSt.pendingLeftPausedCheck = false;
+    pipSt.leftCheckMinProbeSeq = 0;
+    pipSt.ignorePlayingProbeBeforeSeq = 0;
     if (pipSt.sessionUrl.isEmpty() && !tab->url.isEmpty())
         pipSt.sessionUrl = tab->url;
     if (pipSt.lastActiveStamp == 0)
@@ -3960,6 +4066,9 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
         st.dismissedWhilePlaying = false;
         st.superseded = false;
         st.leftPaused = false;
+        st.pendingLeftPausedCheck = false;
+        st.leftCheckMinProbeSeq = 0;
+        st.ignorePlayingProbeBeforeSeq = 0;
         st.ended = false;
         st.endedAtMs = -1;
     } else {
