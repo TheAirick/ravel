@@ -57,6 +57,7 @@ QStringList const kKnownConfigSections = {
     QStringLiteral("actions"),
     QStringLiteral("credentials"),
     QStringLiteral("motion"),
+    QStringLiteral("scrolling"),
     QStringLiteral("media"),
     QStringLiteral("peek"),
     QStringLiteral("fallback"),
@@ -3071,6 +3072,17 @@ void RavelConfig::setMotionBounce(QString const& bounce)
         [bounce](ConfigState& s) { s.motionBounce = bounce; });
 }
 
+void RavelConfig::setScrollingSmooth(bool enabled)
+{
+    if (m_state.scrollingSmooth == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("scrolling"),
+        QStringLiteral("smooth"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.scrollingSmooth = enabled; });
+}
+
 bool RavelConfig::isValidAppIcon(QString const& variant)
 {
     return variant == QStringLiteral("carbon")
@@ -4463,6 +4475,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         s.motionBounce = QStringLiteral("subtle");
         return true;
     }
+    if (section == QStringLiteral("scrolling") && key == QStringLiteral("smooth")) {
+        s.scrollingSmooth = true;
+        return true;
+    }
     if (section == QStringLiteral("media")) {
         if (key == QStringLiteral("auto_pip")) {
             s.mediaAutoPip = true;
@@ -4756,15 +4772,20 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("vim"), QStringLiteral("hint_chars") },
         };
     } else if (category == QStringLiteral("page:general")) {
-        // RAV-51 General page: Search, Command Palette and Mini Ravel cards.
+        // RAV-51 General page: Search, Scrolling, Command Palette and Mini Ravel cards.
         keys = {
             { QStringLiteral("search"), QStringLiteral("engine") },
             { QStringLiteral("search"), QStringLiteral("custom_url") },
+            { QStringLiteral("scrolling"), QStringLiteral("smooth") },
             { QStringLiteral("palette"), QStringLiteral("enabled") },
             { QStringLiteral("palette"), QStringLiteral("provider") },
             { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
             { QStringLiteral("peek"), QStringLiteral("enabled") },
             { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+        };
+    } else if (category == QStringLiteral("scrolling")) {
+        keys = {
+            { QStringLiteral("scrolling"), QStringLiteral("smooth") },
         };
     } else if (category == QStringLiteral("page:tabs")) {
         keys = {
@@ -5520,6 +5541,19 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                 return;
             }
 
+            if (section == QStringLiteral("scrolling")) {
+                if (key == QStringLiteral("smooth")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("scrolling.smooth must be a boolean"));
+                    else
+                        target.scrollingSmooth = enabled;
+                } else {
+                    unknown(QStringLiteral("scrolling.") + key);
+                }
+                return;
+            }
+
             if (section == QStringLiteral("media")) {
                 if (key == QStringLiteral("auto_pip")) {
                     bool enabled = true;
@@ -6157,6 +6191,8 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
         target.effectiveMotionMode = m_osAnimationsEnabled.value_or(true) ? QStringLiteral("full") : QStringLiteral("reduced");
     else
         target.effectiveMotionMode = target.motionMode;
+
+    target.effectiveSmoothScrolling = effective_smooth_scrolling(target.scrollingSmooth, target.effectiveMotionMode);
 
     QString effectiveMode = target.themeMode;
     if (!target.themeModeExplicitInConfig && target.hasThemeFileMode)

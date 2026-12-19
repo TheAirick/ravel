@@ -12,6 +12,7 @@
   "actions",
   "credentials",
   "motion",
+  "scrolling",
   "media",
   "peek",
   "fallback",

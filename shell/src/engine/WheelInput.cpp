@@ -161,4 +161,91 @@ ComputedWheelDelta compute_wheel_delta(QWheelEvent const& wheel_event)
     return compute_wheel_delta(wheel_event, is_running_on_wayland());
 }
 
+Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
+{
+    switch (event.phase()) {
+    case Qt::ScrollBegin:
+    case Qt::ScrollUpdate:
+        return Web::ScrollGesturePhase::Ongoing;
+    case Qt::ScrollMomentum:
+        return Web::ScrollGesturePhase::Momentum;
+    case Qt::ScrollEnd:
+        return Web::ScrollGesturePhase::Ended;
+    case Qt::NoScrollPhase:
+        break;
+    }
+    return Web::ScrollGesturePhase::None;
+}
+
+ComputedWheelInput compute_wheel_input(
+    QWheelEvent const& wheel_event,
+    bool is_wayland,
+    bool smooth_scrolling,
+    bool engine_wheel_steps_jump)
+{
+    auto const computed = compute_wheel_delta(wheel_event, is_wayland);
+    auto const raw_phase = to_scroll_gesture_phase(wheel_event);
+    if (smooth_scrolling) {
+        return {
+            computed.delta,
+            computed.tick_120ths,
+            computed.precision,
+            raw_phase,
+            /*dispatch=*/true,
+        };
+    }
+
+    auto precision = computed.precision;
+    if (precision == Web::WheelDeltaPrecision::Discrete && !engine_wheel_steps_jump) {
+#if defined(AK_OS_MACOS)
+        bool const platform_ctrl_held = wheel_event.modifiers().testFlag(Qt::MetaModifier);
+#else
+        bool const platform_ctrl_held = wheel_event.modifiers().testFlag(Qt::ControlModifier);
+#endif
+        // Keep Ctrl+wheel Discrete so Web::wheel_step_zooms_the_browser still zooms; otherwise
+        // mark wheel steps Precise so Ladybird's compositor jumps straight to the target offset.
+        // Under Reduced/Off motion, engine_wheel_steps_jump is true: Ladybird already jumps
+        // Discrete wheel steps via PreferredMotion::Reduce -> user_scrolls_jump, so keeping
+        // them Discrete preserves CSS scroll-snap direction snapping.
+        if (!platform_ctrl_held)
+            precision = Web::WheelDeltaPrecision::Precise;
+    }
+
+    if (raw_phase == Web::ScrollGesturePhase::Momentum) {
+        return {
+            computed.delta,
+            computed.tick_120ths,
+            precision,
+            Web::ScrollGesturePhase::None,
+            /*dispatch=*/false,
+        };
+    }
+    if (raw_phase == Web::ScrollGesturePhase::Ended && computed.delta.isNull()) {
+        return {
+            computed.delta,
+            computed.tick_120ths,
+            precision,
+            Web::ScrollGesturePhase::None,
+            /*dispatch=*/false,
+        };
+    }
+
+    // Clear the gesture phase so touchpad scrolling stays 1:1 without accumulating fling velocity.
+    return {
+        computed.delta,
+        computed.tick_120ths,
+        precision,
+        Web::ScrollGesturePhase::None,
+        /*dispatch=*/true,
+    };
+}
+
+ComputedWheelInput compute_wheel_input(
+    QWheelEvent const& wheel_event,
+    bool smooth_scrolling,
+    bool engine_wheel_steps_jump)
+{
+    return compute_wheel_input(wheel_event, is_running_on_wayland(), smooth_scrolling, engine_wheel_steps_jump);
+}
+
 }

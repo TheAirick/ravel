@@ -350,6 +350,8 @@ bool runVerifySettings(VerifyContext& ctx)
                             QStringLiteral("reduced"), QStringLiteral("mode = \"reduced\""), QStringLiteral("\"full\""), QStringLiteral("full") },
                         { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_bounce"), QStringLiteral("motion"), QStringLiteral("bounce"),
                             QStringLiteral("playful"), QStringLiteral("bounce = \"playful\""), QStringLiteral("\"none\""), QStringLiteral("none") },
+                        { QStringLiteral("general"), QStringLiteral("settingsControl_scrolling_smooth"), QStringLiteral("scrolling"), QStringLiteral("smooth"),
+                            false, QStringLiteral("smooth = false"), QStringLiteral("true"), true },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_essential_glow"), QStringLiteral("tabs"), QStringLiteral("essential_glow"),
                             QStringLiteral("workspace"), QStringLiteral("essential_glow = \"workspace\""), QStringLiteral("\"os-theme\""), QStringLiteral("os-theme") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_new_tab_page"), QStringLiteral("tabs"), QStringLiteral("new_tab_page"),
@@ -686,6 +688,157 @@ bool runVerifySettings(VerifyContext& ctx)
                             QStringLiteral("collapsed=%1 expanded=%2 valid=%3 invalid=%4 kept=%5 info=%6 foldShortcuts=%7")
                                 .arg(collapsedInitially).arg(expandedOnWebsite).arg(validSaved)
                                 .arg(invalidRejected).arg(keptOnCollapse).arg(infoOpenedAndClosed).arg(shortcutsFoldedSearchOnly));
+                    }
+
+                    // ---- Step 2d (RAV-85): Smooth scrolling switch, InfoTip, reduced motion, reset ----
+                    {
+                        QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                        config->setMotionMode(QStringLiteral("full"));
+                        config->setScrollingSmooth(true);
+                        config->flushPendingWrites();
+
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));
+                        QQuickItem* smoothRow = nullptr;
+                        QQuickItem* smoothCtrl = nullptr;
+                        QQuickItem* smoothInfo = nullptr;
+                        pumpUntil([&]() {
+                            smoothRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_scrolling_smooth"));
+                            smoothCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_scrolling_smooth"));
+                            smoothInfo = findVisibleQuickItem(settingsPage, QStringLiteral("settingsInfoButton_scrolling_smooth"));
+                            return smoothRow && smoothCtrl && smoothInfo;
+                        }, 800);
+
+                        QString smoothFailure;
+                        auto failS = [&](QString const& why) {
+                            if (smoothFailure.isEmpty())
+                                smoothFailure = why;
+                        };
+                        if (!smoothRow || !smoothCtrl || !smoothInfo) {
+                            failS(QStringLiteral("Smooth scrolling row, control, or InfoTip missing"));
+                        } else {
+                            if (!smoothRow->property("rowEnabled").toBool()
+                                || !smoothCtrl->property("currentValue").toBool()
+                                || !config->effectiveSmoothScrolling()
+                                || smoothRow->property("subtitle").toString()
+                                    != QStringLiteral("Mouse wheel scrolling glides instead of jumping.")) {
+                                failS(QStringLiteral("initial state wrong (enabled=%1 value=%2 effective=%3 sub='%4')")
+                                          .arg(smoothRow->property("rowEnabled").toBool())
+                                          .arg(smoothCtrl->property("currentValue").toBool())
+                                          .arg(config->effectiveSmoothScrolling())
+                                          .arg(smoothRow->property("subtitle").toString()));
+                            }
+
+                            if (!shotDir.isEmpty()) {
+                                QDir().mkpath(shotDir);
+                                if (auto* toast = findQuickItem(rootWindow->contentItem(), QStringLiteral("chromeToastBanner")))
+                                    QMetaObject::invokeMethod(toast, "dismiss");
+                                if (auto* tray = findQuickItem(rootWindow->contentItem(), QStringLiteral("sidebarTray")))
+                                    QMetaObject::invokeMethod(tray, "dismissChromeError");
+                                config->setChromeMode(QStringLiteral("sidebar"));
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-dark.png")));
+                                config->setThemeMode(QStringLiteral("light"));
+                                config->flushPendingWrites();
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-light.png")));
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(120);
+                            }
+
+                            QMetaObject::invokeMethod(smoothCtrl, "activate", Q_ARG(QVariant, false));
+                            config->flushPendingWrites();
+                            QString const diskOff = readTempFile(verifySandboxConfigPath);
+                            if (!diskOff.contains(QStringLiteral("smooth = false"))
+                                || config->scrollingSmooth()
+                                || config->effectiveSmoothScrolling()) {
+                                failS(QStringLiteral("toggling off did not persist smooth = false"));
+                            }
+
+                            QMetaObject::invokeMethod(smoothCtrl, "activate", Q_ARG(QVariant, true));
+                            config->flushPendingWrites();
+                            QString const diskOn = readTempFile(verifySandboxConfigPath);
+                            if (!diskOn.contains(QStringLiteral("smooth = true"))
+                                || !config->scrollingSmooth()
+                                || !config->effectiveSmoothScrolling()) {
+                                failS(QStringLiteral("toggling on did not persist smooth = true"));
+                            }
+
+                            bool const closedBefore = !smoothInfo->property("tipOpen").toBool();
+                            QMetaObject::invokeMethod(smoothInfo, "toggleTip");
+                            bool const opened = pumpUntil([&]() { return smoothInfo->property("tipOpen").toBool(); }, 400);
+                            QMetaObject::invokeMethod(smoothInfo, "toggleTip");
+                            bool const closedAfter = pumpUntil([&]() { return !smoothInfo->property("tipOpen").toBool(); }, 400);
+                            if (!closedBefore || !opened || !closedAfter)
+                                failS(QStringLiteral("InfoTip toggle failed (before=%1 opened=%2 after=%3)")
+                                          .arg(closedBefore).arg(opened).arg(closedAfter));
+
+                            // Reduced motion disables the row and shows effective state (off) while preserving the saved preference.
+                            config->setMotionMode(QStringLiteral("reduced"));
+                            pumpUntil([&]() { return !smoothRow->property("rowEnabled").toBool() && !smoothCtrl->property("currentValue").toBool(); }, 400);
+                            if (smoothRow->property("rowEnabled").toBool()
+                                || smoothRow->property("subtitle").toString()
+                                    != QStringLiteral("Turned off while motion is reduced. Your choice comes back with full motion.")
+                                || smoothCtrl->property("currentValue").toBool()
+                                || !config->scrollingSmooth()
+                                || config->effectiveSmoothScrolling()) {
+                                failS(QStringLiteral("row not properly disabled under Reduced motion (enabled=%1 ctrl=%2 saved=%3 sub='%4')")
+                                          .arg(smoothRow->property("rowEnabled").toBool())
+                                          .arg(smoothCtrl->property("currentValue").toBool())
+                                          .arg(config->scrollingSmooth())
+                                          .arg(smoothRow->property("subtitle").toString()));
+                            }
+                            if (!shotDir.isEmpty()) {
+                                if (auto* toast = findQuickItem(rootWindow->contentItem(), QStringLiteral("chromeToastBanner")))
+                                    QMetaObject::invokeMethod(toast, "dismiss");
+                                if (auto* tray = findQuickItem(rootWindow->contentItem(), QStringLiteral("sidebarTray")))
+                                    QMetaObject::invokeMethod(tray, "dismissChromeError");
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-reduced-dark.png")));
+                                config->setThemeMode(QStringLiteral("light"));
+                                config->flushPendingWrites();
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-reduced-light.png")));
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(120);
+                            }
+
+                            config->setMotionMode(QStringLiteral("off"));
+                            pumpMs(40);
+                            if (smoothRow->property("rowEnabled").toBool() || config->effectiveSmoothScrolling())
+                                failS(QStringLiteral("row not disabled under motion.mode=off"));
+
+                            std::optional<bool> const desktopBefore = config->osAnimationsEnabled();
+                            config->setMotionMode(QStringLiteral("system"));
+                            config->setOsAnimationsEnabled(false);
+                            pumpUntil([&]() { return !smoothRow->property("rowEnabled").toBool(); }, 400);
+                            if (smoothRow->property("rowEnabled").toBool() || config->effectiveSmoothScrolling())
+                                failS(QStringLiteral("row not disabled under system reduced motion"));
+                            config->setOsAnimationsEnabled(desktopBefore);
+                            config->setMotionMode(QStringLiteral("full"));
+                            pumpUntil([&]() { return smoothRow->property("rowEnabled").toBool() && smoothCtrl->property("currentValue").toBool(); }, 400);
+                            if (!smoothRow->property("rowEnabled").toBool()
+                                || !smoothCtrl->property("currentValue").toBool()
+                                || !config->effectiveSmoothScrolling()) {
+                                failS(QStringLiteral("row did not re-enable with saved state when motion returned to full"));
+                            }
+
+                            config->setScrollingSmooth(false);
+                            config->flushPendingWrites();
+                            config->resetCategory(QStringLiteral("page:general"));
+                            config->flushPendingWrites();
+                            if (!config->scrollingSmooth() || !config->effectiveSmoothScrolling())
+                                failS(QStringLiteral("resetCategory(page:general) did not restore scrollingSmooth = true"));
+                        }
+                        reportStep(QStringLiteral("2d.scrolling-smooth"), smoothFailure.isEmpty(),
+                            smoothFailure.isEmpty()
+                                ? QStringLiteral("on/off persists scrolling.smooth, InfoTip toggles, disabled under Reduced/Off/desktop-reduced, page:general resets to true")
+                                : smoothFailure);
                     }
                 }
 

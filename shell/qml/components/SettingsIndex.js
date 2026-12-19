@@ -156,6 +156,10 @@ var entries = [
     { id: "search_custom_url", page: "general", card: "Search", title: "Custom search URL",
       desc: "A web address with %s where your search words go.", keywords: ["template", "query"],
       key: "search.custom_url", kind: "text" },
+    { id: "scrolling_smooth", page: "general", card: "Scrolling", title: "Smooth scrolling",
+      desc: "Mouse wheel scrolling glides instead of jumping.",
+      keywords: ["scroll", "wheel", "mouse", "touchpad", "glide", "fling", "inertia", "momentum", "animation", "reduced motion"],
+      key: "scrolling.smooth", kind: "toggle" },
     { id: "palette_provider", page: "general", card: "Command Palette", title: "Command palette",
       desc: "Ravel's own palette, or hand search to your desktop launcher.", keywords: ["launcher", "rofi", "fuzzel", "walker", "anyrun", "ctrl k"],
       key: "palette.provider", kind: "dropdown" },
@@ -931,6 +935,7 @@ function valueText(entry, cfg, launcher) {
         return ""
     switch (entry.id) {
     case "search_engine": return labelFor(cfg.searchEngine, ["duckduckgo", "DuckDuckGo", "kagi", "Kagi", "google", "Google", "brave", "Brave", "startpage", "Startpage", "custom", "Custom"])
+    case "scrolling_smooth": return onOff(cfg.effectiveSmoothScrolling)
     case "palette_provider": return labelFor(cfg.paletteProvider, ["builtin", "Built-in", "auto", "Auto", "none", "Off"])
     case "palette_enabled": return onOff(cfg.paletteEnabled)
     case "palette_disable_builtin_when_external": return onOff(cfg.paletteDisableBuiltinWhenExternal)

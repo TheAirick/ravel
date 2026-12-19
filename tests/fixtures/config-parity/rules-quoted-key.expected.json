@@ -16,5 +16,8 @@
   "rules": {
     "allow_run": true,
     "enabled": false
+  },
+  "scrolling": {
+    "smooth": true
   }
 }

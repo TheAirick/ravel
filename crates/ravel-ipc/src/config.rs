@@ -22,6 +22,7 @@ pub struct RavelConfig {
     pub actions: ActionsConfig,
     pub credentials: CredentialsConfig,
     pub motion: MotionConfig,
+    pub scrolling: ScrollingConfig,
     pub media: MediaConfig,
     pub peek: PeekConfig,
     pub fallback: FallbackConfig,
@@ -704,6 +705,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
         &["enabled", "provider", "inline_popup", "fill_totp"],
     ),
     ("motion", &["mode", "bounce"]),
+    ("scrolling", &["smooth"]),
     (
         "media",
         &[
@@ -2035,6 +2037,19 @@ pub enum MotionBounce {
     #[default]
     Subtle,
     Playful,
+}
+
+/// Scrolling behavior configuration (`[scrolling]`, RAV-85).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScrollingConfig {
+    pub smooth: bool,
+}
+
+impl Default for ScrollingConfig {
+    fn default() -> Self {
+        Self { smooth: true }
+    }
 }
 
 /// Media playback, mini player, MPRIS D-Bus, and Auto-PiP configuration (`[media]`).
@@ -4625,6 +4640,35 @@ mod tests {
         );
         assert_eq!(cfg.motion.mode, MotionMode::System);
         assert_eq!(cfg.motion.bounce, MotionBounce::Subtle);
+    }
+
+    #[test]
+    fn rav85_scrolling_config_defaults_round_trip_and_validation() {
+        let defaults = RavelConfig::from_toml_str("").expect("empty config parses with defaults");
+        assert!(defaults.scrolling.smooth);
+
+        let off = ScrollingConfig { smooth: false };
+        let raw_off = toml::to_string(&off).expect("serialize");
+        assert!(raw_off.contains("smooth = false"), "{raw_off}");
+        let back_off: ScrollingConfig = toml::from_str(&raw_off).expect("deserialize");
+        assert_eq!(back_off, off);
+
+        let on = ScrollingConfig { smooth: true };
+        let raw_on = toml::to_string(&on).expect("serialize");
+        assert!(raw_on.contains("smooth = true"), "{raw_on}");
+        let back_on: ScrollingConfig = toml::from_str(&raw_on).expect("deserialize");
+        assert_eq!(back_on, on);
+
+        let wrong_type = "[scrolling]\nsmooth = \"yes\"\n";
+        assert!(RavelConfig::from_toml_str(wrong_type).is_err());
+        assert!(RavelConfig::from_toml_str_compat(wrong_type).is_err());
+
+        let unknown_field = "[scrolling]\nsmooth = false\nfuture_curve = \"linear\"\n";
+        assert!(RavelConfig::from_toml_str(unknown_field).is_err());
+        let (compat, warnings) =
+            RavelConfig::from_toml_str_compat(unknown_field).expect("compat must load");
+        assert!(!compat.scrolling.smooth);
+        assert_eq!(warnings, vec!["scrolling.future_curve".to_owned()]);
     }
 
     #[test]

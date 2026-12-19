@@ -264,6 +264,21 @@ bool RavelWebApplication::platform_reports_scroll_momentum() const
     return platform_reports_scroll_momentum_for_qt_platform(QGuiApplication::platformName());
 }
 
+Web::CSS::PreferredMotion RavelWebApplication::preferred_motion_for_reduces_motion(bool reduces_motion)
+{
+    return reduces_motion ? Web::CSS::PreferredMotion::Reduce : Web::CSS::PreferredMotion::NoPreference;
+}
+
+void RavelWebApplication::sync_preferred_motion(bool reduces_motion)
+{
+    auto const target = preferred_motion_for_reduces_motion(reduces_motion);
+    if (m_has_synced_preferred_motion && m_last_synced_preferred_motion == target)
+        return;
+    m_has_synced_preferred_motion = true;
+    m_last_synced_preferred_motion = target;
+    set_preferred_motion(target);
+}
+
 Optional<WebView::ViewImplementation&> RavelWebApplication::active_web_view() const
 {
     if (m_active_view)

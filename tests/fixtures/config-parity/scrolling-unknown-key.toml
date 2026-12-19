@@ -1,0 +1,3 @@
+[scrolling]
+smooth = false
+future_curve = "linear"
