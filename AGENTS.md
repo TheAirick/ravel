@@ -79,6 +79,16 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-peek
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen
+# RAV-101 honest timing budgets:
+# - --verify-motion steps budget scenarios at fixed 120 Hz (kFrameMs) and measures GUI-thread CPU
+#   time (CLOCK_THREAD_CPUTIME_ID across animation tick + polish + sync under QSG_RENDER_LOOP=basic),
+#   so OS preemption neither inflates frame times nor skips animating frames. Limits are unchanged:
+#   animating p95 <= 2.0 ms and the median of the 5 per-run maxima <= 4.0 ms (Space-switch
+#   delegate-creation frame median <= 8.0 ms). Wall-clock p95 and max stay in the log as info.
+# - --verify-palette 3b.socket-latency enforces median < 10 ms and logs p95 as information.
+# - Test builds (RAVEL_BUILD_TESTS=ON; never shipped in .#ravel) expose RAVEL_TEST_MOTION_WORK_MS
+#   (optional RAVEL_TEST_MOTION_WORK_EVERY_N) and RAVEL_TEST_PALETTE_DELAY_MS to prove real
+#   slowdowns still fail these budgets.
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-motion
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
