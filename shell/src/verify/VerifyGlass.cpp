@@ -1,7 +1,9 @@
 #include "verify/VerifyGates.h"
 
+#include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/HistoryStore.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
@@ -26,6 +28,7 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QRegularExpression>
 #include <QSet>
 #include <QString>
@@ -864,15 +867,40 @@ Item {
                 pumpMs(60);
             }
 
-            // Optional batch-2 before/after screenshots of all 9 reference surfaces (dark + light).
+            // Optional batch-3 live-glass before/after screenshots over pure white and black pages.
             QString const batch2ShotDir = qEnvironmentVariable("RAVEL_GLASS_SHOT_DIR");
             if (!batch2ShotDir.isEmpty()) {
                 QDir().mkpath(batch2ShotDir);
                 LoopbackVerifyHttpServer shotServer;
                 shotServer.start();
                 QString const shotUrl = shotServer.port() > 0
-                    ? QStringLiteral("http://127.0.0.1:%1/glass-shot").arg(shotServer.port())
+                    ? QStringLiteral("http://127.0.0.1:%1/glass-white").arg(shotServer.port())
                     : QStringLiteral("https://example.invalid/articles/glass-design");
+
+                bool const gpuApi = rootWindow->rendererInterface()
+                    && rootWindow->rendererInterface()->graphicsApi() != QSGRendererInterface::Software;
+                config->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+                config->flushPendingWrites();
+                std::cout << "ravel-shell: verify-glass [shots] graphicsApi="
+                          << (rootWindow->rendererInterface() ? static_cast<int>(rootWindow->rendererInterface()->graphicsApi()) : -1)
+                          << " gpuApi=" << gpuApi
+                          << " glassAvailable=" << config->glassAvailable() << '\n' << std::flush;
+
+                auto* historyStore = HistoryStore::instance();
+                auto* onboardMgr = OnboardingManager::instance();
+                historyStore->setHistoryPathForTesting(verifyConfigSandboxDir->filePath(QStringLiteral("glass-shot-history.json")));
+                historyStore->setPersistenceEnabled(false);
+                historyStore->clearForTesting();
+                qint64 const histNow = QDateTime::currentMSecsSinceEpoch();
+                historyStore->recordVisit(QStringLiteral("https://ravelbrowser.com/docs"), QStringLiteral("Ravel Documentation"), QString(), QString(), histNow - 120000);
+                historyStore->recordVisit(QStringLiteral("https://ladybird.org/"), QStringLiteral("Ladybird Browser"), QString(), QString(), histNow - 600000);
+                historyStore->recordVisit(QStringLiteral("https://github.com/TheAirick/ravel"), QStringLiteral("TheAirick/ravel"), QString(), QString(), histNow - 1800000);
+                historyStore->recordVisit(QStringLiteral("https://nixos.org/manual/"), QStringLiteral("NixOS Manual"), QString(), QString(), histNow - 3600000);
+
+                onboardMgr->setPathsForTesting(
+                    verifyConfigSandboxDir->filePath(QStringLiteral("glass-shot-onboarding.json")),
+                    verifySandboxConfigPath,
+                    verifyConfigSandboxDir->filePath(QStringLiteral("glass-shot-session.json")));
 
                 auto* chromeHost = findItemByName(rootWindow->contentItem(), QStringLiteral("chromeHost"));
                 if (chromeHost)
@@ -889,270 +917,123 @@ Item {
                 auto shootPair = [&](QString const& name) {
                     config->setThemeMode(QStringLiteral("dark"));
                     config->flushPendingWrites();
-                    pumpMs(200);
+                    pumpMs(240);
                     rootWindow->grabWindow().save(QDir(batch2ShotDir).filePath(name + QStringLiteral("-dark.png")));
                     config->setThemeMode(QStringLiteral("light"));
                     config->flushPendingWrites();
-                    pumpMs(200);
+                    pumpMs(240);
                     rootWindow->grabWindow().save(QDir(batch2ShotDir).filePath(name + QStringLiteral("-light.png")));
                     config->setThemeMode(QStringLiteral("dark"));
                     config->flushPendingWrites();
-                    pumpMs(120);
+                    pumpMs(140);
                 };
 
                 auto* sidebar = findItemByName(rootWindow->contentItem(), QStringLiteral("sidebar"));
-                auto* sidebarList = findItemByName(rootWindow->contentItem(), QStringLiteral("sidebarList"));
                 auto* urlPill = findItemByName(rootWindow->contentItem(), QStringLiteral("urlPill"));
-                auto* tabHoverPopover = rootWindow->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
                 auto* siteControlsPopover = rootWindow->findChild<QObject*>(QStringLiteral("siteControlsPopover"));
-                auto* stackPopover = rootWindow->findChild<QObject*>(QStringLiteral("stackPopover"));
-                auto* selectPopup = rootWindow->findChild<QObject*>(QStringLiteral("selectPopup"));
-                auto* autofillPopup = rootWindow->findChild<QObject*>(QStringLiteral("autofillPopup"));
-                auto* actionToast = rootWindow->findChild<QObject*>(QStringLiteral("actionToastBanner"));
-                auto* confirmCard = rootWindow->findChild<QObject*>(QStringLiteral("spaceMoveConfirmCard"));
-                auto* archiveDrawer = findItemByName(rootWindow->contentItem(), QStringLiteral("archiveDrawer"));
+                auto* historyPopover = rootWindow->findChild<QObject*>(QStringLiteral("historyPopover"));
+                auto* findBar = rootWindow->findChild<QQuickItem*>(QStringLiteral("findBar"));
+                auto* onboardingWizard = rootWindow->findChild<QObject*>(QStringLiteral("onboardingWizard"));
                 auto* activeView = tabMgr->activeWebView();
 
-                auto rowForTab = [&](int tid) -> QQuickItem* {
-                    if (!sidebarList)
-                        return nullptr;
-                    QVariant v;
-                    QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
-                    return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                auto loadShotBackdrop = [&](QString const& path) {
+                    if (shotServer.port() == 0)
+                        return;
+                    QString const url = QStringLiteral("http://127.0.0.1:%1%2").arg(shotServer.port()).arg(path);
+                    tabMgr->navigateActive(url);
+                    pumpUntil([&]() {
+                        activeView = tabMgr->activeWebView();
+                        return activeView && !activeView->isLoading() && activeView->hasFrame()
+                            && activeView->url().contains(path);
+                    }, 8000);
+                    pumpMs(320);
                 };
 
-                // 1. TabHoverPopover
-                if (tabHoverPopover) {
-                    QQuickItem* row = rowForTab(shotTabId);
-                    if (!row)
-                        row = sidebarList;
-                    if (row) {
-                        QMetaObject::invokeMethod(tabHoverPopover, "openForRow",
-                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
+                for (auto const& backdrop : { std::pair { "white", "/glass-white" }, std::pair { "black", "/glass-black" } }) {
+                    QString const tag = QString::fromLatin1(backdrop.first);
+                    loadShotBackdrop(QString::fromLatin1(backdrop.second));
+                    activeView = tabMgr->activeWebView();
+
+                    // Reference pop-out: SiteControlPopover
+                    if (siteControlsPopover) {
+                        QQuickItem* scAnchor = urlPill ? urlPill : sidebar;
+                        QMetaObject::invokeMethod(siteControlsPopover, "openNear",
+                            Q_ARG(QQuickItem*, scAnchor), Q_ARG(bool, false));
                         pumpUntil([&]() {
-                            return tabHoverPopover->property("visible").toBool()
-                                && tabHoverPopover->property("opacity").toDouble() > 0.9;
+                            return siteControlsPopover->property("visible").toBool()
+                                && siteControlsPopover->property("opacity").toDouble() > 0.9;
                         }, 1500);
-                        shootPair(QStringLiteral("tab-hover"));
-                        QMetaObject::invokeMethod(tabHoverPopover, "dismiss", Q_ARG(bool, true));
+                        auto* scBg = siteControlsPopover->property("glassBackground").value<QQuickItem*>();
+                        auto* scFrost = scBg ? findItemByName(scBg, QStringLiteral("glassBackgroundFrosted")) : nullptr;
+                        std::cout << "ravel-shell: verify-glass [shots] " << tag.toStdString()
+                                  << " site-controls gpuBlurEnabled="
+                                  << (scFrost && scFrost->property("gpuBlurEnabled").toBool() ? 1 : 0)
+                                  << " usesLiveBlur="
+                                  << (scBg && scBg->property("usesLiveBlur").toBool() ? 1 : 0)
+                                  << '\n' << std::flush;
+                        shootPair(QStringLiteral("b3-site-controls-") + tag);
+                        QMetaObject::invokeMethod(siteControlsPopover, "close");
+                        pumpMs(180);
+                    }
+
+                    // HistoryPopover (re-seed deterministic entries so ephemeral shot port never appears)
+                    if (historyPopover) {
+                        historyStore->clearForTesting();
+                        historyStore->recordVisit(QStringLiteral("https://ravelbrowser.com/docs"), QStringLiteral("Ravel Documentation"), QString(), QString(), histNow - 120000);
+                        historyStore->recordVisit(QStringLiteral("https://ladybird.org/"), QStringLiteral("Ladybird Browser"), QString(), QString(), histNow - 600000);
+                        historyStore->recordVisit(QStringLiteral("https://github.com/TheAirick/ravel"), QStringLiteral("TheAirick/ravel"), QString(), QString(), histNow - 1800000);
+                        historyStore->recordVisit(QStringLiteral("https://nixos.org/manual/"), QStringLiteral("NixOS Manual"), QString(), QString(), histNow - 3600000);
+                        QMetaObject::invokeMethod(rootWindow, "openHistoryPopover");
+                        pumpUntil([&]() {
+                            return historyPopover->property("visible").toBool()
+                                && historyPopover->property("opacity").toDouble() > 0.9;
+                        }, 1500);
+                        shootPair(QStringLiteral("b3-history-") + tag);
+                        QMetaObject::invokeMethod(rootWindow, "closeHistoryPopover");
+                        pumpUntil([&]() { return !historyPopover->property("visible").toBool(); }, 1000);
+                        pumpMs(80);
+                    }
+
+                    // FindBar
+                    if (findBar && activeView) {
+                        QMetaObject::invokeMethod(rootWindow, "openFindBar");
+                        QMetaObject::invokeMethod(findBar, "setQueryText", Q_ARG(QVariant, QStringLiteral("glass")));
+                        pumpUntil([&]() {
+                            return findBar->property("open").toBool() && findBar->opacity() > 0.9
+                                && activeView->findMatchCount() >= 1;
+                        }, 3000);
+                        shootPair(QStringLiteral("b3-findbar-") + tag);
+                        QMetaObject::invokeMethod(rootWindow, "closeFindBar");
+                        pumpMs(180);
+                    }
+
+                    // OnboardingWizard
+                    if (onboardingWizard) {
+                        onboardMgr->openWizard();
+                        pumpUntil([&]() {
+                            return onboardingWizard->property("visible").toBool()
+                                && onboardingWizard->property("opacity").toDouble() > 0.9;
+                        }, 1500);
+                        shootPair(QStringLiteral("b3-onboarding-") + tag);
+                        onboardMgr->skipWizard();
+                        pumpUntil([&]() { return !onboardingWizard->property("visible").toBool(); }, 1000);
                         pumpMs(80);
                     }
                 }
 
-                // 2. SiteControlPopover
-                if (siteControlsPopover) {
-                    QQuickItem* scAnchor = urlPill ? urlPill : sidebar;
-                    QMetaObject::invokeMethod(siteControlsPopover, "openNear",
-                        Q_ARG(QQuickItem*, scAnchor), Q_ARG(bool, false));
-                    pumpUntil([&]() {
-                        return siteControlsPopover->property("visible").toBool()
-                            && siteControlsPopover->property("opacity").toDouble() > 0.9;
-                    }, 1500);
-                    shootPair(QStringLiteral("site-controls"));
+                // Ensure all captured popups/bars are closed before the resting-state audit runs.
+                if (siteControlsPopover && siteControlsPopover->property("visible").toBool())
                     QMetaObject::invokeMethod(siteControlsPopover, "close");
-                    pumpMs(160);
-                }
+                if (historyPopover && historyPopover->property("visible").toBool())
+                    QMetaObject::invokeMethod(rootWindow, "closeHistoryPopover");
+                if (findBar && findBar->property("open").toBool())
+                    QMetaObject::invokeMethod(rootWindow, "closeFindBar");
+                if (onboardingWizard && onboardingWizard->property("visible").toBool())
+                    onboardMgr->skipWizard();
 
-                // 3. StackPopover (default windowRadius=10 and windowRadius=24 proof)
-                if (stackPopover) {
-                    int const st1 = tabMgr->createTab(shotUrl, false, -1, true);
-                    int const st2 = tabMgr->createTab(shotUrl, false, -1, true);
-                    tabMgr->setTabPinned(st1, true);
-                    tabMgr->setTabPinned(st2, true);
-                    QString const stackId = tabMgr->stackTabs(st1, st2);
-                    pumpMs(140);
-                    QQuickItem* stAnchor = nullptr;
-                    if (sidebarList && !stackId.isEmpty()) {
-                        QVariant sv;
-                        QMetaObject::invokeMethod(sidebarList, "rowItemForStack", Q_RETURN_ARG(QVariant, sv), Q_ARG(QVariant, stackId));
-                        stAnchor = qobject_cast<QQuickItem*>(sv.value<QObject*>());
-                    }
-                    if (!stAnchor)
-                        stAnchor = rowForTab(st1);
-                    if (!stAnchor)
-                        stAnchor = sidebarList;
-                    if (!stackId.isEmpty() && stAnchor) {
-                        int const origRadius = config->windowRadius();
-                        config->setWindowRadius(10);
-                        pumpMs(60);
-                        QMetaObject::invokeMethod(stackPopover, "openForStack",
-                            Q_ARG(QVariant, stackId),
-                            Q_ARG(QVariant, QStringLiteral("Design")),
-                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(stAnchor))),
-                            Q_ARG(QVariant, false));
-                        pumpUntil([&]() {
-                            return stackPopover->property("visible").toBool()
-                                && stackPopover->property("opacity").toDouble() > 0.9;
-                        }, 1500);
-                        shootPair(QStringLiteral("stack-popover"));
-
-                        config->setWindowRadius(24);
-                        pumpMs(120);
-                        shootPair(QStringLiteral("stack-popover-r24"));
-                        config->setWindowRadius(origRadius);
-                        pumpMs(60);
-                        QMetaObject::invokeMethod(stackPopover, "close");
-                        pumpMs(160);
-                    }
-                    tabMgr->unstackTab(st2);
-                    tabMgr->closeTab(st2);
-                    tabMgr->closeTab(st1);
-                    pumpMs(80);
-                }
-
-                tabMgr->activateTab(shotTabId);
-                pumpUntil([&]() { return tabMgr->activeTabId() == shotTabId && tabMgr->activeWebView() != nullptr; }, 1500);
-                activeView = tabMgr->activeWebView();
-
-                // 4. SelectPopup
-                if (selectPopup && activeView) {
-                    QVariantList items;
-                    items.append(QVariantMap { { QStringLiteral("type"), QStringLiteral("group") }, { QStringLiteral("label"), QStringLiteral("Appearance") } });
-                    items.append(QVariantMap { { QStringLiteral("type"), QStringLiteral("option") }, { QStringLiteral("id"), 1 }, { QStringLiteral("label"), QStringLiteral("Dark") }, { QStringLiteral("grouped"), true }, { QStringLiteral("selected"), true }, { QStringLiteral("disabled"), false } });
-                    items.append(QVariantMap { { QStringLiteral("type"), QStringLiteral("option") }, { QStringLiteral("id"), 2 }, { QStringLiteral("label"), QStringLiteral("Light") }, { QStringLiteral("grouped"), true }, { QStringLiteral("selected"), false }, { QStringLiteral("disabled"), false } });
-                    items.append(QVariantMap { { QStringLiteral("type"), QStringLiteral("option") }, { QStringLiteral("id"), 3 }, { QStringLiteral("label"), QStringLiteral("System") }, { QStringLiteral("grouped"), true }, { QStringLiteral("selected"), false }, { QStringLiteral("disabled"), false } });
-                    items.append(QVariantMap { { QStringLiteral("type"), QStringLiteral("separator") } });
-                    items.append(QVariantMap { { QStringLiteral("type"), QStringLiteral("option") }, { QStringLiteral("id"), 4 }, { QStringLiteral("label"), QStringLiteral("Match desktop") }, { QStringLiteral("grouped"), false }, { QStringLiteral("selected"), false }, { QStringLiteral("disabled"), false } });
-                    QVariantMap req {
-                        { QStringLiteral("requestId"), QStringLiteral("glass-shot-select") },
-                        { QStringLiteral("kind"), QStringLiteral("select") },
-                        { QStringLiteral("x"), 160.0 },
-                        { QStringLiteral("y"), 120.0 },
-                        { QStringLiteral("width"), 200.0 },
-                        { QStringLiteral("height"), 34.0 },
-                        { QStringLiteral("items"), items },
-                    };
-                    QMetaObject::invokeMethod(selectPopup, "openFor",
-                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
-                        Q_ARG(QVariant, req));
-                    pumpUntil([&]() {
-                        return selectPopup->property("visible").toBool()
-                            && selectPopup->property("opacity").toDouble() > 0.9;
-                    }, 1500);
-                    shootPair(QStringLiteral("select-popup"));
-                    QMetaObject::invokeMethod(selectPopup, "closeQuietly");
-                    pumpMs(100);
-                }
-
-                // 5. AutofillPopup
-                if (autofillPopup && activeView) {
-                    QVariantList entries;
-                    entries.append(QVariantMap {
-                        { QStringLiteral("providerId"), QStringLiteral("1password") },
-                        { QStringLiteral("itemId"), QStringLiteral("shot-1") },
-                        { QStringLiteral("title"), QStringLiteral("GitHub") },
-                        { QStringLiteral("username"), QStringLiteral("erik@ravelbrowser.com") },
-                        { QStringLiteral("providerName"), QStringLiteral("1Password") },
-                        { QStringLiteral("hasTotp"), true },
-                    });
-                    entries.append(QVariantMap {
-                        { QStringLiteral("providerId"), QStringLiteral("ravault") },
-                        { QStringLiteral("itemId"), QStringLiteral("shot-2") },
-                        { QStringLiteral("title"), QStringLiteral("GitHub Work") },
-                        { QStringLiteral("username"), QStringLiteral("dev@ravelbrowser.com") },
-                        { QStringLiteral("providerName"), QStringLiteral("Ravault") },
-                        { QStringLiteral("hasTotp"), false },
-                    });
-                    QVariantMap fieldRect {
-                        { QStringLiteral("x"), 160.0 },
-                        { QStringLiteral("y"), 120.0 },
-                        { QStringLiteral("width"), 260.0 },
-                        { QStringLiteral("height"), 34.0 },
-                    };
-                    QMetaObject::invokeMethod(autofillPopup, "openForField",
-                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
-                        Q_ARG(QVariant, fieldRect),
-                        Q_ARG(QVariant, QStringLiteral("https://github.com")),
-                        Q_ARG(QVariant, QStringLiteral("github.com")),
-                        Q_ARG(QVariant, entries),
-                        Q_ARG(QVariant, QStringLiteral("username")),
-                        Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, true));
-                    pumpUntil([&]() {
-                        return autofillPopup->property("visible").toBool()
-                            && autofillPopup->property("opacity").toDouble() > 0.9;
-                    }, 1500);
-                    shootPair(QStringLiteral("autofill-popup"));
-                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
-                    pumpMs(100);
-                }
-
-                // 6. ToastBanner
-                if (actionToast) {
-                    QMetaObject::invokeMethod(actionToast, "showToast",
-                        Q_ARG(QVariant, QStringLiteral("Link copied to clipboard")),
-                        Q_ARG(QVariant, true),
-                        Q_ARG(QVariant, QStringLiteral("Undo")),
-                        Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, QStringLiteral("check")));
-                    pumpMs(350);
-                    shootPair(QStringLiteral("toast-banner"));
-                    QMetaObject::invokeMethod(actionToast, "dismiss");
-                    pumpMs(180);
-                }
-
-                // 7. PageProblemCard
-                if (activeView) {
-                    activeView->setCrashStateForTesting(true, false);
-                    pumpUntil([&]() {
-                        auto* card = findItemByName(rootWindow->contentItem(), QStringLiteral("pageProblemCard_"), true);
-                        return card && card->isVisible() && card->opacity() > 0.95;
-                    }, 1500);
-                    pumpMs(260);
-                    shootPair(QStringLiteral("page-problem"));
-                    activeView->setCrashStateForTesting(false, false);
-                    pumpMs(180);
-                }
-
-                // 8. SpaceMoveConfirmCard
-                if (confirmCard) {
-                    QString const sandboxWs = tabMgr->createWorkspace(
-                        QStringLiteral("Research"), QString(), QColor(QStringLiteral("#F7768E")));
-                    config->setSpaceLoginsMode(sandboxWs, QStringLiteral("sandboxed"));
-                    config->flushPendingWrites();
-                    pumpMs(60);
-                    QQuickItem* moveAnchor = rowForTab(shotTabId);
-                    if (!moveAnchor)
-                        moveAnchor = urlPill ? urlPill : sidebar;
-                    QMetaObject::invokeMethod(confirmCard, "openFor",
-                        Q_ARG(QVariant, QStringLiteral("tab")),
-                        Q_ARG(QVariant, QString::number(shotTabId)),
-                        Q_ARG(QVariant, sandboxWs),
-                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(moveAnchor))),
-                        Q_ARG(QVariant, QVariantMap()));
-                    pumpUntil([&]() {
-                        return confirmCard->property("visible").toBool()
-                            && confirmCard->property("opacity").toDouble() > 0.9;
-                    }, 1500);
-                    shootPair(QStringLiteral("space-move-confirm"));
-                    QMetaObject::invokeMethod(confirmCard, "cancelMove");
-                    pumpMs(160);
-                    tabMgr->deleteWorkspace(sandboxWs);
-                    pumpMs(60);
-                }
-
-                // 9. ArchiveDrawer
-                if (sidebar && archiveDrawer) {
-                    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
-                    int const ar1 = tabMgr->createTab(shotUrl, false, -1, true);
-                    int const ar2 = tabMgr->createTab(shotUrl, false, -1, true);
-                    tabMgr->setTabLastActiveMsForTesting(ar1, nowMs - 14LL * 3600LL * 1000LL);
-                    tabMgr->setTabLastActiveMsForTesting(ar2, nowMs - 15LL * 3600LL * 1000LL);
-                    tabMgr->runAutoArchivePass(nowMs);
-                    pumpMs(80);
-                    QMetaObject::invokeMethod(sidebar, "openArchiveDrawer");
-                    pumpMs(350);
-                    shootPair(QStringLiteral("archive-drawer"));
-                    QMetaObject::invokeMethod(archiveDrawer, "closeDrawer");
-                    pumpMs(260);
-                    QVariantList const archived = tabMgr->archivedTabs();
-                    for (QVariant const& av : archived) {
-                        QString const aid = av.toMap().value(QStringLiteral("archiveId")).toString();
-                        if (!aid.isEmpty())
-                            tabMgr->forgetArchivedTab(aid);
-                    }
-                }
-
+                config->refreshPlatformCapabilities();
+                historyStore->clearForTesting();
+                onboardMgr->clearTestingOverrides();
                 tabMgr->closeTab(shotTabId);
                 tabMgr->activateTab(probeTabId);
                 if (chromeHost)
