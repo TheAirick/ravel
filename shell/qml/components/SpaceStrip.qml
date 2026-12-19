@@ -547,16 +547,30 @@ Item {
         }
 
         function onWorkspacesChanged() {
-            if (!strip.tabManager || strip.moving || strip.swiping)
-                return
-            var curId = String(strip.tabManager.activeWorkspaceId || "")
-            var idx = strip.spaceIndexForId(curId)
-            if (idx >= 0 && idx !== strip.activeIndex) {
-                strip._lastWsIndex = idx
-                strip.activeIndex = idx
-                strip.targetIndex = idx
-                strip.position = idx
-            }
+            strip._syncActiveIndexToModel()
+        }
+    }
+
+    function _syncActiveIndexToModel() {
+        if (!strip.tabManager || strip.moving || strip.swiping)
+            return
+        var curId = String(strip.tabManager.activeWorkspaceId || "")
+        var idx = strip.spaceIndexForId(curId)
+        if (idx >= 0 && (idx !== strip.activeIndex || idx !== strip._lastWsIndex || Math.abs(strip.position - idx) > 0.0001)) {
+            strip._lastWsIndex = idx
+            strip.activeIndex = idx
+            strip.targetIndex = idx
+            strip.position = idx
+        }
+    }
+
+    Connections {
+        target: pagerSpaces
+        function onModelReset() {
+            strip._syncActiveIndexToModel()
+        }
+        function onRowsMoved() {
+            strip._syncActiveIndexToModel()
         }
     }
 

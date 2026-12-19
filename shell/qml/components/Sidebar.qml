@@ -28,12 +28,12 @@ Item {
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.resizeDragging
     readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
-    readonly property bool dragActive: dragState.active
+    readonly property bool dragActive: dragState.active || bottomStrip.reordering
     readonly property bool swipeTintActive: spaceStrip.swipeTintActive
     readonly property color swipeTintColor: spaceStrip.swipeTintColor
     // RAV-53: a row or tile is held down (rows and tiles open their tab on the press, and the press
     // may still become a drag); ChromeHost keeps the hover sidebar up under it.
-    readonly property bool pointerHeld: sidebarList.pressHeld || essentialsGrid.pressHeld
+    readonly property bool pointerHeld: sidebarList.pressHeld || essentialsGrid.pressHeld || bottomStrip.pressHeld
     readonly property bool hasRenameTarget: {
         if (lastRenameKind === "group")
             return lastRenameId.length > 0 && sidebarList.hasGroupRow(lastRenameId)
@@ -58,10 +58,12 @@ Item {
     readonly property bool hasOpenOverlay: hasInteractiveOverlay
         || tabHoverCard.visible
         || dragState.active
+        || bottomStrip.reordering
 
     // Tab hover card suppression (§4.2): intentionally excludes tabHoverCard.visible itself.
     readonly property bool tabHoverSuppressed: !RavelConfig.tabHoverCards
         || dragState.active
+        || bottomStrip.reordering
         || resizeMouse.resizeDragging
         || resizeMouse.collapseSnapActive
         || sidebarList.hasOpenOverlay
@@ -232,6 +234,10 @@ Item {
     }
 
     function cancelActiveDrag() {
+        if (bottomStrip.reordering) {
+            bottomStrip.cancelSpaceReorder()
+            return
+        }
         if (!dragState.active)
             return
         stackDwellTimer.stop()
@@ -252,6 +258,7 @@ Item {
 
     onCollapsedChanged: {
         if (collapsed) {
+            bottomStrip.cancelSpaceReorder()
             utilityRow.closeAppMenu()
             stackPopover.close()
             siteControls.close()
@@ -1264,7 +1271,7 @@ Item {
     WheelHandler {
         id: spaceSwipeHandler
         orientation: Qt.Horizontal
-        enabled: sidebar.tabManager !== null && sidebar.tabManager.workspaceCount > 1 && !dragState.active
+        enabled: sidebar.tabManager !== null && sidebar.tabManager.workspaceCount > 1 && !dragState.active && !bottomStrip.reordering
         onWheel: function(event) {
             if (event.phase === Qt.ScrollEnd) {
                 swipeSettleTimer.stop()
