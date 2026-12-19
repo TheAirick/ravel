@@ -24,6 +24,7 @@
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "lifecycle/TabMemorySampler.h"
+#include "engine/StartPageWashItem.h"
 #include "rules/RulesManager.h"
 #include "palette/PaletteProvider.h"
 #include "media/HyprlandPipPlacement.h"
@@ -943,6 +944,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::SitePrefsStore>("Ravel.Shell", 1, 0, "SitePrefsStore");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
         qmlRegisterType<Ravel::StartPageController>("Ravel.Shell", 1, 0, "StartPageController");
+        qmlRegisterType<Ravel::StartPageWashItem>("Ravel.Shell", 1, 0, "StartPageWashItem");
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
         qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
@@ -1117,6 +1119,7 @@ void test_hover_overlay_and_qml_policy()
                  "SplitTabRow",
                  "StackPopover",
                  "StartPage",
+                 "StartPageWash",
                  "TabGroupSection",
                  "TabHoverPopover",
                  "TabRow",
@@ -13655,6 +13658,87 @@ int main()
     test_resize_coalescer_and_uv_anchoring();
     test_off_wayland_and_zero_telemetry();
     test_hover_overlay_and_qml_policy();
+
+    // RAV-83: smooth dithered StartPageWash rendering across dark/light themes, accents, and HiDPI scales.
+    {
+        auto measureWash = [](QImage const& raw, int w, int h) -> std::pair<int, double> {
+            QImage const img = raw.convertToFormat(QImage::Format_RGB32);
+            int const x0 = int(std::round(w * 0.30));
+            int const x1 = int(std::round(w * 0.72));
+            int const y0 = int(std::round(h * 0.07));
+            int const y1 = int(std::round(h * 0.15));
+            int maxPlateau = 0;
+            double maxDev = 0.0;
+            for (int y = y0; y <= y1; ++y) {
+                QRgb const* row = reinterpret_cast<QRgb const*>(img.constScanLine(y));
+                int run = 1;
+                for (int x = x0 + 1; x <= x1; ++x) {
+                    if (row[x] == row[x - 1]) {
+                        ++run;
+                    } else {
+                        maxPlateau = std::max(maxPlateau, run);
+                        run = 1;
+                    }
+                }
+                maxPlateau = std::max(maxPlateau, run);
+            }
+            for (int y = y0; y <= y1; y += std::max(1, (y1 - y0) / 4)) {
+                for (int x = x0; x <= x1; x += std::max(1, (x1 - x0) / 20)) {
+                    if (x < 4 || x + 4 >= w || y < 4 || y + 4 >= h)
+                        continue;
+                    double sr = 0.0, sg = 0.0, sb = 0.0;
+                    for (int dy = -4; dy <= 4; ++dy) {
+                        QRgb const* kr = reinterpret_cast<QRgb const*>(img.constScanLine(y + dy));
+                        for (int dx = -4; dx <= 4; ++dx) {
+                            sr += qRed(kr[x + dx]);
+                            sg += qGreen(kr[x + dx]);
+                            sb += qBlue(kr[x + dx]);
+                        }
+                    }
+                    QRgb const p = reinterpret_cast<QRgb const*>(img.constScanLine(y))[x];
+                    maxDev = std::max({ maxDev, std::abs(qRed(p) - sr / 81.0),
+                        std::abs(qGreen(p) - sg / 81.0), std::abs(qBlue(p) - sb / 81.0) });
+                }
+            }
+            return { maxPlateau, maxDev };
+        };
+
+        QVector<QString> const accents {
+            QStringLiteral("#7AA2F7"), QStringLiteral("#E06C75"),
+            QStringLiteral("#9ECE6A"), QStringLiteral("#9D7CD8"),
+            QStringLiteral("#F5B342"),
+        };
+        int worstUndithered = 0;
+        int worstDithered = 0;
+        double worstDitheredDev = 0.0;
+        for (double scale : { 1.0, 1.33 }) {
+            int const pw = int(std::lround(960 * scale));
+            int const ph = int(std::lround(784 * scale));
+            for (bool dark : { true, false }) {
+                QColor const bg = dark ? QColor(QStringLiteral("#111318")) : QColor(QStringLiteral("#FFFFFF"));
+                qreal const topA = dark ? 0.22 : 0.12;
+                qreal const botA = dark ? 0.13 : 0.07;
+                for (QString const& acc : accents) {
+                    QImage const und = Ravel::StartPageWashItem::renderWashImage(pw, ph, 960, 784, bg, QColor(acc), topA, botA, 0.0, false);
+                    QImage const dit = Ravel::StartPageWashItem::renderWashImage(pw, ph, 960, 784, bg, QColor(acc), topA, botA, 0.0, true);
+                    auto const um = measureWash(und, pw, ph);
+                    auto const dm = measureWash(dit, pw, ph);
+                    worstUndithered = std::max(worstUndithered, um.first);
+                    worstDithered = std::max(worstDithered, dm.first);
+                    worstDitheredDev = std::max(worstDitheredDev, dm.second);
+                }
+            }
+        }
+        check(worstUndithered >= 17, "RAV-83: undithered radial wash exhibits long 8-bit banding plateaus");
+        check(worstDithered <= 20 && worstDithered * 2 <= worstUndithered && worstDitheredDev <= 2.5,
+            "RAV-83: dithered StartPageWash removes banding across dark/light themes, 5 accents, and 1.0/1.33 scales");
+
+        // Rounded corner AA mask clips outside corners transparently.
+        QImage const rounded = Ravel::StartPageWashItem::renderWashImage(200, 200, 200, 200,
+            QColor(QStringLiteral("#111318")), QColor(QStringLiteral("#7AA2F7")), 0.22, 0.13, 16.0, true);
+        check(qAlpha(rounded.pixel(0, 0)) == 0 && qAlpha(rounded.pixel(100, 100)) == 255,
+            "RAV-83: StartPageWashItem anti-aliases rounded corners cleanly");
+    }
 
     if (failures > 0) {
         std::cerr << failures << " presentation/telemetry test(s) failed\n";

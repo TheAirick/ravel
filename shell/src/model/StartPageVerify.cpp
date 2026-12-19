@@ -1,23 +1,32 @@
 #include "model/StartPageVerify.h"
 
 #include "config/RavelConfig.h"
+#include "model/HistoryStore.h"
 #include "model/StartPageController.h"
 #include "model/TabManager.h"
 #include "palette/PaletteProvider.h"
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QImage>
 #include <QJSValue>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QStringList>
 #include <QThread>
 #include <QUrl>
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
 #include <iostream>
+#include <vector>
 
 namespace Ravel {
 
@@ -115,6 +124,176 @@ int countLiveWebViews(TabManager const* tabs)
             ++live;
     }
     return live;
+}
+
+QQuickItem* findInPopup(QObject* popup, QString const& name)
+{
+    if (!popup)
+        return nullptr;
+    if (auto* bg = popup->property("background").value<QQuickItem*>()) {
+        if (auto* found = findItem(bg, name))
+            return found;
+    }
+    if (auto* ci = popup->property("contentItem").value<QQuickItem*>()) {
+        if (auto* found = findItem(ci, name))
+            return found;
+    }
+    return nullptr;
+}
+
+bool isAncestorOrSelf(QQuickItem* candidate, QQuickItem* item)
+{
+    for (QQuickItem* cur = item; cur && candidate; cur = cur->parentItem()) {
+        if (cur == candidate)
+            return true;
+    }
+    return false;
+}
+
+bool colorsNear(QColor const& a, QColor const& b, int tol = 1)
+{
+    return std::abs(a.red() - b.red()) <= tol
+        && std::abs(a.green() - b.green()) <= tol
+        && std::abs(a.blue() - b.blue()) <= tol
+        && std::abs(a.alpha() - b.alpha()) <= tol;
+}
+
+QtMessageHandler g_prevVerifyMsgHandler = nullptr;
+QStringList* g_verifyShaderWarnings = nullptr;
+void collectVerifyShaderWarnings(QtMsgType type, QMessageLogContext const& context, QString const& message)
+{
+    if (g_verifyShaderWarnings && message.contains(QStringLiteral("ShaderEffectSource")))
+        g_verifyShaderWarnings->append(message);
+    if (g_prevVerifyMsgHandler)
+        g_prevVerifyMsgHandler(type, context, message);
+}
+
+struct BandingMetrics {
+    int maxPlateau { 0 };
+    double maxLocalDev { 0.0 };
+    int rowsMeasured { 0 };
+    int maxChannelSpan { 0 };
+    int worstY { -1 };
+    int worstX0 { -1 };
+    int worstX1 { -1 };
+    QRgb worstRgb { 0 };
+    int imgW { 0 };
+    int imgH { 0 };
+    qreal dpr { 1.0 };
+};
+
+BandingMetrics measureGlowBanding(QImage const& rawImg, QRectF const& canvasSceneRect, qreal logicalWindowWidth)
+{
+    BandingMetrics out;
+    if (rawImg.isNull() || canvasSceneRect.width() < 200 || canvasSceneRect.height() < 200)
+        return out;
+    QImage const img = rawImg.convertToFormat(QImage::Format_RGB32);
+    // On QT_QPA_PLATFORM=offscreen with QT_SCALE_FACTOR=1.33, grabWindow() returns physical pixels
+    // while img.devicePixelRatio() can still report 1.0; derive effective scale from window width.
+    qreal const dpr = (logicalWindowWidth > 0.0 && img.width() > 0)
+        ? (qreal(img.width()) / logicalWindowWidth)
+        : (img.devicePixelRatio() > 0.0 ? img.devicePixelRatio() : 1.0);
+    out.imgW = img.width();
+    out.imgH = img.height();
+    out.dpr = dpr;
+
+    int const x0 = std::clamp(int(std::round((canvasSceneRect.left() + canvasSceneRect.width() * 0.30) * dpr)), 4, img.width() - 5);
+    int const x1 = std::clamp(int(std::round((canvasSceneRect.left() + canvasSceneRect.width() * 0.72) * dpr)), x0 + 1, img.width() - 5);
+    int const y0 = std::clamp(int(std::round((canvasSceneRect.top() + canvasSceneRect.height() * 0.07) * dpr)), 4, img.height() - 5);
+    int const y1 = std::clamp(int(std::round((canvasSceneRect.top() + canvasSceneRect.height() * 0.15) * dpr)), y0 + 1, img.height() - 5);
+
+    for (int y = y0; y <= y1; ++y) {
+        QRgb const* row = reinterpret_cast<QRgb const*>(img.constScanLine(y));
+        int minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+        for (int x = x0; x <= x1; ++x) {
+            QRgb const p = row[x];
+            minR = std::min(minR, qRed(p));
+            maxR = std::max(maxR, qRed(p));
+            minG = std::min(minG, qGreen(p));
+            maxG = std::max(maxG, qGreen(p));
+            minB = std::min(minB, qBlue(p));
+            maxB = std::max(maxB, qBlue(p));
+        }
+        int const span = std::max({ maxR - minR, maxG - minG, maxB - minB });
+        out.maxChannelSpan = std::max(out.maxChannelSpan, span);
+        if (span < 4)
+            continue;
+        ++out.rowsMeasured;
+        int run = 1;
+        int runStart = x0;
+        for (int x = x0 + 1; x <= x1; ++x) {
+            if (row[x] == row[x - 1]) {
+                ++run;
+            } else {
+                if (run > out.maxPlateau) {
+                    out.maxPlateau = run;
+                    out.worstY = y;
+                    out.worstX0 = runStart;
+                    out.worstX1 = x - 1;
+                    out.worstRgb = row[x - 1];
+                }
+                run = 1;
+                runStart = x;
+            }
+        }
+        if (run > out.maxPlateau) {
+            out.maxPlateau = run;
+            out.worstY = y;
+            out.worstX0 = runStart;
+            out.worstX1 = x1;
+            out.worstRgb = row[x1];
+        }
+    }
+
+    // Check coarse noise / grain against local 9x9 mean on a sparse grid.
+    int const stepX = std::max(1, (x1 - x0) / 40);
+    int const stepY = std::max(1, (y1 - y0) / 6);
+    for (int y = y0; y <= y1; y += stepY) {
+        for (int x = x0; x <= x1; x += stepX) {
+            double sr = 0.0, sg = 0.0, sb = 0.0;
+            for (int dy = -4; dy <= 4; ++dy) {
+                QRgb const* krow = reinterpret_cast<QRgb const*>(img.constScanLine(y + dy));
+                for (int dx = -4; dx <= 4; ++dx) {
+                    QRgb const kp = krow[x + dx];
+                    sr += qRed(kp);
+                    sg += qGreen(kp);
+                    sb += qBlue(kp);
+                }
+            }
+            QRgb const cp = reinterpret_cast<QRgb const*>(img.constScanLine(y))[x];
+            double const dev = std::max({ std::abs(qRed(cp) - sr / 81.0),
+                std::abs(qGreen(cp) - sg / 81.0),
+                std::abs(qBlue(cp) - sb / 81.0) });
+            out.maxLocalDev = std::max(out.maxLocalDev, dev);
+        }
+    }
+    return out;
+}
+
+QImage cropGlowPatch(QImage const& rawImg, QRectF const& canvasSceneRect, qreal logicalWindowWidth, int zoom = 1)
+{
+    if (rawImg.isNull())
+        return QImage();
+    qreal const dpr = (logicalWindowWidth > 0.0 && rawImg.width() > 0)
+        ? (qreal(rawImg.width()) / logicalWindowWidth)
+        : (rawImg.devicePixelRatio() > 0.0 ? rawImg.devicePixelRatio() : 1.0);
+    QRect const cropRect(
+        std::clamp(int(std::round((canvasSceneRect.left() + canvasSceneRect.width() * 0.24) * dpr)), 0, std::max(0, rawImg.width() - 1)),
+        std::clamp(int(std::round((canvasSceneRect.top() + canvasSceneRect.height() * 0.03) * dpr)), 0, std::max(0, rawImg.height() - 1)),
+        std::max(1, int(std::round(240 * dpr))),
+        std::max(1, int(std::round(120 * dpr))));
+    QImage const clipped = rawImg.copy(cropRect.intersected(rawImg.rect()));
+    if (zoom <= 1 || clipped.isNull())
+        return clipped;
+    return clipped.scaled(clipped.width() * zoom, clipped.height() * zoom, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+}
+
+QRectF sceneRectOf(QQuickItem* item)
+{
+    if (!item)
+        return QRectF();
+    QPointF const tl = item->mapToScene(QPointF(0, 0));
+    return QRectF(tl.x(), tl.y(), item->width(), item->height());
 }
 
 } // namespace
@@ -566,6 +745,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             && !(zeroBar && zeroBar->property("open").toBool());
         tabs->cancelDraft();
         config->setChromeMode(QStringLiteral("sidebar"));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         pumpMs(40);
 
         // Split-pane draft opens compact StartPage in right pane only, 0 WebContent until committed
@@ -587,11 +767,527 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 .arg(multiWinOk).arg(zeroChromeOk).arg(splitDraftOk));
     }
 
+    // ---- 6. RAV-83: Start page glass / border / radius / shadow parity with TabHoverPopover ----
+    {
+        auto* history = HistoryStore::instance();
+        QString const prevTheme = config->themeMode();
+        QString const prevShortcuts = config->startPageShortcuts();
+        QString const prevLayout = config->startPageLayout();
+        bool const prevHoverCards = config->tabHoverCards();
+        bool const prevCollapsed = config->sidebarCollapsed();
+        QString const prevSide = config->sidebarSide();
+        window->resize(1280, 800);
+        config->setChromeMode(QStringLiteral("sidebar"));
+        config->setSidebarSide(QStringLiteral("left"));
+        config->setSidebarCollapsed(false);
+        config->setThemeMode(QStringLiteral("dark"));
+        config->setMotionMode(QStringLiteral("off"));
+        config->setTabHoverCards(true);
+        config->setStartPageLayout(QStringLiteral("full"));
+        config->setStartPageShortcuts(QStringLiteral("custom"));
+        config->setNewTabPage(QStringLiteral("start-page"));
+        pumpMs(60);
+
+        if (history) {
+            history->clearHistory();
+            history->recordVisit(QStringLiteral("https://github.com/LadybirdBrowser/ladybird"), QStringLiteral("GitHub - Ladybird"));
+            history->recordVisit(QStringLiteral("https://gitlab.com/"), QStringLiteral("GitLab"));
+            history->recordVisit(QStringLiteral("https://nixos.org/"), QStringLiteral("NixOS"));
+            history->recordVisit(QStringLiteral("https://gnu.org/"), QStringLiteral("GNU"));
+        }
+
+        int const tabForHover = tabs->createTab(QStringLiteral("about:blank"), false, -1, true);
+        tabs->setTabUrlForTesting(tabForHover, QStringLiteral("https://wiki.archlinux.org/"));
+        tabs->setTabPresentationForTesting(tabForHover, QStringLiteral("ArchWiki"), svgFavicon(QStringLiteral("#1793D1"), QStringLiteral("A")));
+        tabs->setTabPinned(tabForHover, true);
+        tabs->unloadTab(tabForHover);
+        tabs->addStartPageShortcut(QStringLiteral("https://kagi.com/"), QStringLiteral("Kagi"));
+        pumpUntil([&]() { return tabs->startPageState() == QStringLiteral("resting") && tabs->activeTabId() == -1; }, 600);
+        pumpMs(60);
+
+        auto* spRoot = findItem(content, QStringLiteral("startPageRoot"));
+        auto* spSearchInput = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchInput")) : nullptr;
+        auto* spSuggestions = spRoot ? findItem(spRoot, QStringLiteral("startPageSuggestions")) : nullptr;
+        auto* addPopup = spRoot ? spRoot->findChild<QObject*>(QStringLiteral("startPageAddShortcutPopup")) : nullptr;
+        auto* ctxMenu = spRoot ? spRoot->findChild<QObject*>(QStringLiteral("startPageShortcutContextMenu")) : nullptr;
+        auto* chromeHost = rootObj->property("chromeHost").value<QObject*>();
+        auto* liveSidebar = chromeHost ? chromeHost->property("sidebarItem").value<QQuickItem*>() : nullptr;
+        auto* tabHoverCard = liveSidebar ? liveSidebar->findChild<QObject*>(QStringLiteral("tabHoverPopover")) : nullptr;
+        auto* sidebarList = liveSidebar ? liveSidebar->findChild<QQuickItem*>(QStringLiteral("sidebarList")) : nullptr;
+        QVariant const prevWinActiveOverride = chromeHost ? chromeHost->property("windowActiveOverride") : QVariant();
+        if (chromeHost)
+            chromeHost->setProperty("windowActiveOverride", true);
+        window->requestActivate();
+        pumpMs(20);
+
+        // Type FIRST so promoteRestingToDraft()'s structureChanged() settles before looking up the row & opening tabHoverCard.
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QStringLiteral("g"));
+        pumpUntil([&]() { return spSuggestions && spSuggestions->isVisible(); }, 800);
+        pumpMs(80);
+        QVariant rowVar;
+        bool rowInvoked = false;
+        QQuickItem* tabRow = nullptr;
+        QQuickItem* tabListItem = sidebarList ? sidebarList->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
+        QObject* tabListObj = tabListItem;
+        (void)window->grabWindow();
+        if (tabListObj) {
+            QMetaObject::invokeMethod(tabListObj, "positionViewAtIndex", Q_ARG(int, 0), Q_ARG(int, 0));
+            QMetaObject::invokeMethod(tabListObj, "forceLayout");
+        }
+        pumpMs(30);
+        pumpUntil([&]() {
+            if (!sidebarList)
+                return false;
+            rowVar = QVariant();
+            rowInvoked = QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, tabForHover));
+            tabRow = qobject_cast<QQuickItem*>(rowVar.value<QObject*>());
+            if (!tabRow)
+                tabRow = rowVar.value<QQuickItem*>();
+            return tabRow != nullptr;
+        }, 600);
+        bool const openInvoked = tabHoverCard && tabRow
+            && QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(tabRow)));
+        bool const hoverOpened = pumpUntil([&]() { return tabHoverCard && tabHoverCard->property("visible").toBool(); }, 800);
+        QString hoverDiag;
+        if (!hoverOpened) {
+            QObject* listModelObj = sidebarList ? sidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")) : nullptr;
+            int rowIdx = -99;
+            if (listModelObj)
+                QMetaObject::invokeMethod(listModelObj, "rowIndexForTab", Q_RETURN_ARG(int, rowIdx), Q_ARG(int, tabForHover));
+            QQuickItem* directIt = nullptr;
+            if (tabListObj)
+                QMetaObject::invokeMethod(tabListObj, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, directIt), Q_ARG(int, 0));
+            QQuickItem* ci = tabListObj ? tabListObj->property("contentItem").value<QQuickItem*>() : nullptr;
+            int const ciCnt = ci ? ci->childItems().size() : -1;
+            QString matchTab = QStringLiteral("none");
+            if (ci) {
+                for (QQuickItem* ch : ci->childItems()) {
+                    if (ch && ch->property("tabId").isValid() && ch->property("tabId").toInt() == tabForHover) {
+                        matchTab = QStringLiteral("y=%1,vis=%2,pooled=%3")
+                                       .arg(ch->y(), 0, 'f', 1)
+                                       .arg(ch->isVisible())
+                                       .arg(ch->property("pooled").toBool());
+                        break;
+                    }
+                }
+            }
+            hoverDiag = QStringLiteral(" [sl=%1 rowInv=%2 row=%3 rowType=%4 rowObj=%5 rowIdx=%6 lvCnt=%7 lv=(%8x%9 vis=%10 cy=%11 oy=%12 ch=%13) direct0=%14 ciCnt=%15 matchTab=%16 ch=%17 supp=%18 winAct=%19 extOv=%20 openCnt=%21 inv=%22]")
+                            .arg(sidebarList != nullptr)
+                            .arg(rowInvoked)
+                            .arg(tabRow != nullptr)
+                            .arg(QString::fromLatin1(rowVar.typeName() ? rowVar.typeName() : "null"))
+                            .arg(rowVar.value<QObject*>() != nullptr)
+                            .arg(rowIdx)
+                            .arg(tabListObj ? tabListObj->property("count").toInt() : -1)
+                            .arg(tabListItem ? tabListItem->width() : -1.0, 0, 'f', 0)
+                            .arg(tabListItem ? tabListItem->height() : -1.0, 0, 'f', 0)
+                            .arg(tabListItem ? tabListItem->isVisible() : false)
+                            .arg(tabListObj ? tabListObj->property("contentY").toDouble() : -1.0, 0, 'f', 1)
+                            .arg(tabListObj ? tabListObj->property("originY").toDouble() : -1.0, 0, 'f', 1)
+                            .arg(tabListObj ? tabListObj->property("contentHeight").toDouble() : -1.0, 0, 'f', 1)
+                            .arg(directIt != nullptr)
+                            .arg(ciCnt)
+                            .arg(matchTab)
+                            .arg(chromeHost != nullptr)
+                            .arg(tabHoverCard ? tabHoverCard->property("suppressed").toBool() : true)
+                            .arg(chromeHost ? chromeHost->property("windowActive").toBool() : false)
+                            .arg(chromeHost ? chromeHost->property("externalOverlayOpen").toBool() : false)
+                            .arg(tabHoverCard ? tabHoverCard->property("openCount").toInt() : -1)
+                            .arg(openInvoked);
+        }
+        pumpMs(60);
+
+        auto* hoverFrost = findInPopup(tabHoverCard, QStringLiteral("tabHoverFrostedBackdrop"));
+        auto* hoverShadow = findInPopup(tabHoverCard, QStringLiteral("tabHoverSoftShadow"));
+        auto* suggFrost = spRoot ? findItem(spRoot, QStringLiteral("startPageSuggestionsFrostedBackdrop")) : nullptr;
+        auto* suggShadow = spRoot ? findItem(spRoot, QStringLiteral("startPageSuggestionsSoftShadow")) : nullptr;
+        auto* searchFrost = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchFrostedBackdrop")) : nullptr;
+        auto* searchShadow = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchSoftShadow")) : nullptr;
+        auto* addFrost = findInPopup(addPopup, QStringLiteral("startPageAddShortcutFrostedBackdrop"));
+        auto* addShadow = findInPopup(addPopup, QStringLiteral("startPageAddShortcutSoftShadow"));
+
+        // GPU live blur & zero ShaderEffectSource recursion warnings (while all 3 cards are open).
+        bool const isSoftware = !window->rendererInterface()
+            || window->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+        bool gpuBlurOk = true;
+        QString gpuDetail = QStringLiteral("software");
+        if (!isSoftware && suggFrost && searchFrost && hoverFrost) {
+            QStringList warnings;
+            g_verifyShaderWarnings = &warnings;
+            g_prevVerifyMsgHandler = qInstallMessageHandler(collectVerifyShaderWarnings);
+            config->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+            bool const blurLive = pumpUntil([&]() {
+                return suggFrost->property("gpuBlurEnabled").toBool()
+                    && searchFrost->property("gpuBlurEnabled").toBool()
+                    && hoverFrost->property("gpuBlurEnabled").toBool();
+            }, 2500);
+            pumpMs(200);
+            qInstallMessageHandler(g_prevVerifyMsgHandler);
+            g_verifyShaderWarnings = nullptr;
+            config->refreshPlatformCapabilities();
+            gpuBlurOk = blurLive && warnings.isEmpty();
+            gpuDetail = QStringLiteral("sugg=%1/search=%2/hover=%3 warns=%4%5")
+                            .arg(suggFrost->property("gpuBlurEnabled").toBool())
+                            .arg(searchFrost->property("gpuBlurEnabled").toBool())
+                            .arg(hoverFrost->property("gpuBlurEnabled").toBool())
+                            .arg(warnings.size())
+                            .arg(warnings.isEmpty() ? QString() : QStringLiteral(":") + warnings.first());
+        }
+
+        auto frostMatches = [&](QQuickItem* f) -> bool {
+            if (!f || !hoverFrost)
+                return false;
+            auto* src = f->property("sourceItem").value<QQuickItem*>();
+            if (!src || isAncestorOrSelf(src, f))
+                return false;
+            return qAbs(f->property("radius").toDouble() - hoverFrost->property("radius").toDouble()) < 0.01
+                && qAbs(f->property("borderWidth").toDouble() - hoverFrost->property("borderWidth").toDouble()) < 0.01
+                && qAbs(f->property("blurScale").toDouble() - hoverFrost->property("blurScale").toDouble()) < 0.01
+                && colorsNear(f->property("tintColor").value<QColor>(), hoverFrost->property("tintColor").value<QColor>())
+                && colorsNear(f->property("opaqueFallbackColor").value<QColor>(), hoverFrost->property("opaqueFallbackColor").value<QColor>())
+                && colorsNear(f->property("workspaceTint").value<QColor>(), hoverFrost->property("workspaceTint").value<QColor>());
+        };
+        auto shadowMatches = [&](QQuickItem* s) -> bool {
+            if (!s || !hoverShadow)
+                return false;
+            return qAbs(s->property("radius").toDouble() - hoverShadow->property("radius").toDouble()) < 0.01
+                && qAbs(s->property("blurSigma").toDouble() - hoverShadow->property("blurSigma").toDouble()) < 0.01
+                && qAbs(s->property("spread").toDouble() - hoverShadow->property("spread").toDouble()) < 0.01
+                && qAbs(s->property("offsetY").toDouble() - hoverShadow->property("offsetY").toDouble()) < 0.01;
+        };
+
+        bool const suggOrderOk = spRoot && spRoot->property("suggestions").toList().size() >= 2
+            && spRoot->property("suggestions").toList().first().toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("search");
+        if (spRoot) {
+            int const n = spRoot->property("suggestions").toList().size();
+            spRoot->setProperty("selectedSuggestion", 0);
+            if (n >= 2)
+                spRoot->setProperty("selectedSuggestion", 1);
+        }
+
+        // Open add-shortcut popup to confirm its frosted surface matches as well.
+        if (addPopup)
+            QMetaObject::invokeMethod(addPopup, "open");
+        pumpMs(40);
+        bool const addOk = addPopup && frostMatches(addFrost) && shadowMatches(addShadow);
+        if (addPopup)
+            QMetaObject::invokeMethod(addPopup, "close");
+        pumpMs(30);
+
+        // Open context menu on a custom shortcut and check its PopoverCard backdrop source.
+        bool ctxOk = false;
+        if (ctxMenu && spRoot) {
+            QVariantList items;
+            QVariantMap rm;
+            rm.insert(QStringLiteral("id"), QStringLiteral("remove"));
+            rm.insert(QStringLiteral("label"), QStringLiteral("Remove"));
+            rm.insert(QStringLiteral("icon"), QStringLiteral("close"));
+            rm.insert(QStringLiteral("destructive"), true);
+            items.append(rm);
+            ctxMenu->setProperty("menuItems", items);
+            QMetaObject::invokeMethod(ctxMenu, "openAt",
+                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(spRoot))),
+                Q_ARG(QVariant, 40.0), Q_ARG(QVariant, 40.0));
+            pumpMs(40);
+            auto* ctxFrost = findInPopup(ctxMenu, QStringLiteral("popoverFrostedBackdrop"));
+            auto* ctxSrc = ctxFrost ? ctxFrost->property("sourceItem").value<QQuickItem*>() : nullptr;
+            ctxOk = ctxFrost && ctxSrc && !isAncestorOrSelf(ctxSrc, ctxFrost);
+            QMetaObject::invokeMethod(ctxMenu, "close");
+            pumpMs(30);
+        }
+
+        // Empty query hides suggestions backdrop and deactivates live capture.
+        if (tabHoverCard)
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        pumpMs(40);
+        bool const suggIdleOff = suggFrost
+            && !suggFrost->property("active").toBool()
+            && !suggFrost->property("backdropLive").toBool();
+
+        // Showing a real tab hides StartPage and deactivates all StartPage backdrops.
+        int const realTab = tabs->createTab(dataUrl(QStringLiteral("Hide Start")), true);
+        bool const spHidden = pumpUntil([&]() { return spRoot && !spRoot->isVisible(); }, 800);
+        pumpMs(40);
+        bool const allIdleOff = spHidden && suggIdleOff
+            && searchFrost && !searchFrost->property("active").toBool() && !searchFrost->property("backdropLive").toBool()
+            && (!addFrost || (!addFrost->property("active").toBool() && !addFrost->property("backdropLive").toBool()));
+        tabs->closeTab(realTab);
+        tabs->clearClosedTabsForTesting();
+        pumpUntil([&]() { return tabs->startPageState() == QStringLiteral("resting"); }, 600);
+
+        bool const suggOk = frostMatches(suggFrost) && shadowMatches(suggShadow);
+        bool const searchOk = frostMatches(searchFrost) && shadowMatches(searchShadow);
+        c.step(QStringLiteral("6.glass-popout-parity"),
+            suggOk && searchOk && addOk && ctxOk && suggOrderOk && allIdleOff && hoverOpened && gpuBlurOk,
+            QStringLiteral("sugg=%1 search=%2 add=%3 ctx=%4 order=%5 idleOff=%6 hoverOpen=%7%8 gpu=%9")
+                .arg(suggOk).arg(searchOk).arg(addOk).arg(ctxOk).arg(suggOrderOk).arg(allIdleOff).arg(hoverOpened).arg(hoverDiag, gpuDetail));
+
+        tabs->removeStartPageShortcut(QStringLiteral("https://kagi.com/"));
+        tabs->closeTab(tabForHover);
+        tabs->clearClosedTabsForTesting();
+        if (history)
+            history->clearHistory();
+        config->setThemeMode(prevTheme);
+        config->setStartPageShortcuts(prevShortcuts);
+        config->setStartPageLayout(prevLayout);
+        config->setTabHoverCards(prevHoverCards);
+        config->setSidebarCollapsed(prevCollapsed);
+        config->setSidebarSide(prevSide);
+        if (chromeHost)
+            chromeHost->setProperty("windowActiveOverride", prevWinActiveOverride);
+        pumpMs(40);
+    }
+
+    // ---- 7. RAV-83: Background glow fades smoothly without 8-bit banding ----
+    {
+        QString const prevTheme = config->themeMode();
+        QString const prevLayout = config->startPageLayout();
+        QString const prevWsId = tabs->activeWorkspaceId();
+        QString const wsName = tabs->activeWorkspaceName();
+        QColor const prevAccent = tabs->workspaceAccentForId(prevWsId);
+
+        config->setChromeMode(QStringLiteral("sidebar"));
+        config->setSidebarSide(QStringLiteral("left"));
+        config->setSidebarCollapsed(false);
+        config->setMotionMode(QStringLiteral("off"));
+        config->setStartPageLayout(QStringLiteral("search-only"));
+        window->resize(1280, 800);
+        pumpMs(60);
+
+        auto* spRoot = findItem(content, QStringLiteral("startPageRoot"));
+        QVector<QString> const themes { QStringLiteral("dark"), QStringLiteral("light") };
+        QVector<QString> const accents {
+            QStringLiteral("#7AA2F7"),
+            QStringLiteral("#E06C75"),
+            QStringLiteral("#9ECE6A"),
+            QStringLiteral("#9D7CD8"),
+            QStringLiteral("#F5B342"),
+        };
+
+        int worstPlateau = 0;
+        double worstDev = 0.0;
+        int combosMeasured = 0;
+        QString worstDetail;
+        for (QString const& th : themes) {
+            config->setThemeMode(th);
+            for (QString const& acc : accents) {
+                tabs->updateWorkspace(prevWsId, wsName, QString(), QColor(acc));
+                pumpMs(70);
+                window->requestUpdate();
+                pumpMs(70);
+                QImage const img = window->grabWindow();
+                BandingMetrics const bm = measureGlowBanding(img, sceneRectOf(spRoot), window->width());
+                if (bm.rowsMeasured > 0)
+                    ++combosMeasured;
+                if (bm.maxPlateau > worstPlateau) {
+                    worstPlateau = bm.maxPlateau;
+                    worstDetail = QStringLiteral("%1/%2 plateau=%3 y=%4 x=%5..%6 rgb=(%7,%8,%9) dev=%10 span=%11 img=%12x%13 dpr=%14")
+                                      .arg(th, acc).arg(bm.maxPlateau).arg(bm.worstY).arg(bm.worstX0).arg(bm.worstX1)
+                                      .arg(qRed(bm.worstRgb)).arg(qGreen(bm.worstRgb)).arg(qBlue(bm.worstRgb))
+                                      .arg(bm.maxLocalDev, 0, 'f', 2).arg(bm.maxChannelSpan)
+                                      .arg(bm.imgW).arg(bm.imgH).arg(bm.dpr, 0, 'f', 2);
+                }
+                worstDev = std::max(worstDev, bm.maxLocalDev);
+            }
+        }
+        bool const glowOk = combosMeasured == themes.size() * accents.size()
+            && worstPlateau <= 20
+            && worstDev <= 2.5;
+        c.step(QStringLiteral("7.glow-no-banding"), glowOk,
+            QStringLiteral("measured=%1/%2 worstPlateau=%3 maxDev=%4 (%5)")
+                .arg(combosMeasured).arg(themes.size() * accents.size())
+                .arg(worstPlateau).arg(worstDev, 0, 'f', 2).arg(worstDetail));
+
+        tabs->updateWorkspace(prevWsId, wsName, QString(), prevAccent);
+        config->setThemeMode(prevTheme);
+        config->setStartPageLayout(prevLayout);
+        pumpMs(40);
+    }
+
+    // ---- 8. RAV-83: Search-box-only New Tab matches Start Page search box position ----
+    {
+        QString const prevSide = config->sidebarSide();
+        bool const prevCollapsed = config->sidebarCollapsed();
+        QString const prevLayout = config->startPageLayout();
+        QString const prevNewTab = config->newTabPage();
+        window->resize(1280, 800);
+        config->setChromeMode(QStringLiteral("sidebar"));
+        config->setMotionMode(QStringLiteral("off"));
+        config->setStartPageLayout(QStringLiteral("full"));
+
+        auto* canvasItem = findItem(content, QStringLiteral("webCanvasFrame"));
+        auto* palette = rootObj->findChild<QObject*>(QStringLiteral("commandPalette"));
+        auto* spRoot = findItem(content, QStringLiteral("startPageRoot"));
+
+        auto checkParity = [&](QString const& side, bool collapsed, QString* outDetail) -> bool {
+            config->setSidebarSide(side);
+            config->setSidebarCollapsed(collapsed);
+            config->setNewTabPage(QStringLiteral("start-page"));
+            pumpMs(60);
+            QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
+            pumpUntil([&]() { return spRoot && spRoot->isVisible() && tabs->startPageState() == QStringLiteral("draft"); }, 600);
+            pumpMs(60);
+            auto* spField = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchField")) : nullptr;
+            QRectF const spRect = sceneRectOf(spField);
+            QRectF const canvasRect = sceneRectOf(canvasItem);
+            tabs->cancelDraft();
+            pumpMs(30);
+
+            config->setNewTabPage(QStringLiteral("search-box"));
+            pumpMs(40);
+            QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
+            pumpUntil([&]() {
+                return palette && palette->property("isOpen").toBool()
+                    && palette->property("mode").toString() == QStringLiteral("address");
+            }, 600);
+            pumpMs(60);
+            auto* cpItem = palette ? palette->property("contentItem").value<QQuickItem*>() : nullptr;
+            QRectF const cpRect = sceneRectOf(cpItem);
+            qreal const dx = qAbs(cpRect.x() - spRect.x());
+            qreal const dy = qAbs(cpRect.y() - spRect.y());
+            qreal const dw = qAbs(cpRect.width() - spRect.width());
+            qreal const cpCenterX = cpRect.x() + cpRect.width() * 0.5;
+            qreal const canvasCenterX = canvasRect.x() + canvasRect.width() * 0.5;
+            qreal const dcx = qAbs(cpCenterX - canvasCenterX);
+
+            // Typing must not make the top edge jump upward.
+            if (palette)
+                QMetaObject::invokeMethod(palette, "setQueryText", Q_ARG(QVariant, QStringLiteral("git")));
+            pumpMs(50);
+            qreal const cpYTyped = sceneRectOf(cpItem).y();
+            qreal const dyTyped = qAbs(cpYTyped - spRect.y());
+            if (palette)
+                QMetaObject::invokeMethod(palette, "closePalette");
+            pumpMs(40);
+
+            bool const ok = spField && cpItem
+                && dx <= 1.0 && dy <= 1.0 && dw <= 1.0 && dcx <= 1.0 && dyTyped <= 1.0;
+            if (outDetail) {
+                *outDetail = QStringLiteral("%1/%2: sp=(%3,%4 %5) cp=(%6,%7 %8) dx=%9 dy=%10 dw=%11 dcx=%12 dyTyped=%13")
+                                 .arg(side).arg(collapsed ? QStringLiteral("collapsed") : QStringLiteral("open"))
+                                 .arg(spRect.x(), 0, 'f', 1).arg(spRect.y(), 0, 'f', 1).arg(spRect.width(), 0, 'f', 1)
+                                 .arg(cpRect.x(), 0, 'f', 1).arg(cpRect.y(), 0, 'f', 1).arg(cpRect.width(), 0, 'f', 1)
+                                 .arg(dx, 0, 'f', 1).arg(dy, 0, 'f', 1).arg(dw, 0, 'f', 1).arg(dcx, 0, 'f', 1).arg(dyTyped, 0, 'f', 1);
+            }
+            return ok;
+        };
+
+        QString dLeft, dRight, dCollapsed;
+        bool const okLeft = checkParity(QStringLiteral("left"), false, &dLeft);
+        bool const okRight = checkParity(QStringLiteral("right"), false, &dRight);
+        bool const okCollapsed = checkParity(QStringLiteral("left"), true, &dCollapsed);
+
+        // Command mode (Ctrl+K) still centers on the whole window.
+        config->setSidebarSide(QStringLiteral("left"));
+        config->setSidebarCollapsed(false);
+        config->setNewTabPage(QStringLiteral("start-page"));
+        pumpMs(40);
+        QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+        pumpUntil([&]() {
+            return palette && palette->property("isOpen").toBool()
+                && palette->property("mode").toString() == QStringLiteral("command");
+        }, 600);
+        pumpMs(40);
+        auto* cpCmdItem = palette ? palette->property("contentItem").value<QQuickItem*>() : nullptr;
+        QRectF const cmdRect = sceneRectOf(cpCmdItem);
+        bool const cmdCenteredOk = cpCmdItem && qAbs((cmdRect.x() + cmdRect.width() * 0.5) - window->width() * 0.5) <= 2.0;
+        if (palette)
+            QMetaObject::invokeMethod(palette, "closePalette");
+        pumpMs(30);
+
+        c.step(QStringLiteral("8.search-box-position-parity"),
+            okLeft && okRight && okCollapsed && cmdCenteredOk,
+            QStringLiteral("%1 | %2 | %3 | cmdCenter=%4").arg(dLeft, dRight, dCollapsed).arg(cmdCenteredOk));
+
+        config->setSidebarSide(prevSide);
+        config->setSidebarCollapsed(prevCollapsed);
+        config->setStartPageLayout(prevLayout);
+        config->setNewTabPage(prevNewTab);
+        pumpMs(40);
+    }
+
+    // ---- Budget check: start-page typing frame time (separate timing step per test-steps.sh) ----
+    {
+        auto* history = HistoryStore::instance();
+        QString const prevLayout = config->startPageLayout();
+        config->setChromeMode(QStringLiteral("sidebar"));
+        config->setSidebarCollapsed(false);
+        config->setMotionMode(QStringLiteral("off"));
+        config->setStartPageLayout(QStringLiteral("full"));
+        config->setNewTabPage(QStringLiteral("start-page"));
+        window->resize(1280, 800);
+        if (history) {
+            history->clearHistory();
+            history->recordVisit(QStringLiteral("https://github.com/LadybirdBrowser/ladybird"), QStringLiteral("GitHub"));
+            history->recordVisit(QStringLiteral("https://nixos.org/manual/"), QStringLiteral("NixOS Manual"));
+            history->recordVisit(QStringLiteral("https://search.nixos.org/"), QStringLiteral("NixOS Search"));
+            history->recordVisit(QStringLiteral("https://wiki.archlinux.org/"), QStringLiteral("ArchWiki"));
+        }
+        pumpUntil([&]() { return tabs->startPageState() == QStringLiteral("resting") && tabs->activeTabId() == -1; }, 600);
+        auto* spRoot = findItem(content, QStringLiteral("startPageRoot"));
+        auto* spSearchInput = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchInput")) : nullptr;
+        QStringList const seq {
+            QStringLiteral("g"), QStringLiteral("gi"), QStringLiteral("git"), QStringLiteral("gith"),
+            QStringLiteral("githu"), QStringLiteral("github"), QStringLiteral("githu"), QStringLiteral("gith"),
+            QStringLiteral("git"), QStringLiteral("gi"), QStringLiteral("g"), QStringLiteral(""),
+            QStringLiteral("n"), QStringLiteral("ni"), QStringLiteral("nix"), QStringLiteral("nixo"),
+            QStringLiteral("nixos"), QStringLiteral("")
+        };
+        if (spSearchInput) {
+            spSearchInput->setProperty("text", QStringLiteral("g"));
+            (void)window->grabWindow();
+            spSearchInput->setProperty("text", QString());
+            (void)window->grabWindow();
+        }
+        std::vector<double> samplesMs;
+        samplesMs.reserve(seq.size() * 2);
+        for (int run = 0; run < 2; ++run) {
+            for (QString const& q : seq) {
+                QElapsedTimer t;
+                t.start();
+                if (spSearchInput)
+                    spSearchInput->setProperty("text", q);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                (void)window->grabWindow();
+                samplesMs.push_back(t.nsecsElapsed() / 1e6);
+            }
+        }
+        std::sort(samplesMs.begin(), samplesMs.end());
+        auto pct = [&](double p) -> double {
+            if (samplesMs.empty())
+                return 0.0;
+            size_t const idx = std::min(samplesMs.size() - 1, size_t(std::floor(p * (samplesMs.size() - 1))));
+            return samplesMs[idx];
+        };
+        double const p50 = pct(0.50);
+        double const p95 = pct(0.95);
+        double const mx = samplesMs.empty() ? 0.0 : samplesMs.back();
+        constexpr double kTypingP95LimitMs = 60.0;
+        c.step(QStringLiteral("budget start-page-typing-p95"), p95 <= kTypingP95LimitMs,
+            QStringLiteral("%1 samples, p50=%2ms p95=%3ms max=%4ms (limit p95 %5ms)")
+                .arg(samplesMs.size())
+                .arg(p50, 0, 'f', 2)
+                .arg(p95, 0, 'f', 2)
+                .arg(mx, 0, 'f', 2)
+                .arg(kTypingP95LimitMs, 0, 'f', 1));
+        if (history)
+            history->clearHistory();
+        config->setStartPageLayout(prevLayout);
+        pumpMs(40);
+    }
+
     // ---- Optional offscreen screenshots for visual inspection ($RAVEL_START_PAGE_SHOT_DIR) ----
     QString const shotDir = qEnvironmentVariable("RAVEL_START_PAGE_SHOT_DIR").trimmed();
     if (!shotDir.isEmpty()) {
         QDir().mkpath(shotDir);
         QString const prevWindowControls = config->windowControls();
+        bool const isSoftware = !window->rendererInterface()
+            || window->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+        if (!isSoftware)
+            config->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
         window->resize(1280, 800);
         config->setWindowControls(QStringLiteral("none"));
         config->setChromeMode(QStringLiteral("sidebar"));
@@ -713,10 +1409,160 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         if (auto* infoBtn = findVisibleItem(content, QStringLiteral("settingsInfoButton_tabs_new_tab_page")))
             QMetaObject::invokeMethod(infoBtn, "closeTip");
 
+        // 9. RAV-83 side-by-side glass comparisons, zoomed glow crops, and mode-parity shots.
+        {
+            auto* history = HistoryStore::instance();
+            if (history) {
+                history->clearHistory();
+                history->recordVisit(QStringLiteral("https://github.com/LadybirdBrowser/ladybird"), QStringLiteral("GitHub · Ladybird"));
+                history->recordVisit(QStringLiteral("https://nixos.org/manual/"), QStringLiteral("NixOS Manual · Flakes"));
+                history->recordVisit(QStringLiteral("https://search.nixos.org/"), QStringLiteral("NixOS Search"));
+                history->recordVisit(QStringLiteral("https://docs.rs/"), QStringLiteral("Docs.rs · Rust Crates"));
+            }
+            config->setNewTabPage(QStringLiteral("start-page"));
+            config->setStartPageLayout(QStringLiteral("full"));
+            config->setStartPageShortcuts(QStringLiteral("essentials"));
+            config->setTabHoverCards(true);
+            tabs->closeTab(todayActive);
+            if (tabs->activeTabId() >= 0)
+                tabs->closeTab(tabs->activeTabId());
+            pumpUntil([&]() { return tabs->activeTabId() == -1 && tabs->startPageState() == QStringLiteral("resting"); }, 800);
+
+            auto* spRoot = findItem(content, QStringLiteral("startPageRoot"));
+            auto* spSearchInput = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchInput")) : nullptr;
+            auto* chromeHost = rootObj->property("chromeHost").value<QObject*>();
+            auto* liveSidebar = chromeHost ? chromeHost->property("sidebarItem").value<QQuickItem*>() : nullptr;
+            auto* tabHoverCard = liveSidebar ? liveSidebar->findChild<QObject*>(QStringLiteral("tabHoverPopover")) : nullptr;
+            QVariant const prevWinActiveOverride = chromeHost ? chromeHost->property("windowActiveOverride") : QVariant();
+            if (chromeHost)
+                chromeHost->setProperty("windowActiveOverride", true);
+            window->requestActivate();
+            pumpMs(20);
+            auto* sidebarList = liveSidebar ? liveSidebar->findChild<QQuickItem*>(QStringLiteral("sidebarList")) : nullptr;
+
+            auto saveImg = [&](QImage const& img, QString const& filename) {
+                bool const saved = !img.isNull() && img.save(QDir(shotDir).filePath(filename));
+                std::cout << "screenshot: " << filename.toStdString() << " -> " << (saved ? "saved" : "failed") << "\n";
+            };
+
+            auto captureCompare = [&](QString const& theme, QString const& file) {
+                config->setThemeMode(theme);
+                pumpMs(60);
+                // Type first so promoteRestingToDraft()'s structureChanged() settles before looking up the row & opening tabHoverCard.
+                if (spSearchInput)
+                    spSearchInput->setProperty("text", QStringLiteral("ni"));
+                pumpMs(100);
+                QVariant rowVar;
+                QQuickItem* pinRowItem = nullptr;
+                (void)window->grabWindow();
+                if (sidebarList) {
+                    if (auto* tabList = sidebarList->findChild<QQuickItem*>(QStringLiteral("tabList"))) {
+                        QMetaObject::invokeMethod(tabList, "positionViewAtIndex", Q_ARG(int, 0), Q_ARG(int, 0));
+                        QMetaObject::invokeMethod(tabList, "forceLayout");
+                    }
+                }
+                pumpMs(30);
+                pumpUntil([&]() {
+                    if (!sidebarList)
+                        return false;
+                    rowVar = QVariant();
+                    QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, pinRowId));
+                    pinRowItem = qobject_cast<QQuickItem*>(rowVar.value<QObject*>());
+                    if (!pinRowItem)
+                        pinRowItem = rowVar.value<QQuickItem*>();
+                    return pinRowItem != nullptr;
+                }, 600);
+                if (tabHoverCard && pinRowItem)
+                    QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(pinRowItem)));
+                pumpUntil([&]() { return tabHoverCard && tabHoverCard->property("visible").toBool(); }, 800);
+                pumpMs(140);
+                window->requestUpdate();
+                pumpMs(90);
+                saveImg(window->grabWindow(), file);
+                if (tabHoverCard)
+                    QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+                if (spSearchInput)
+                    spSearchInput->setProperty("text", QString());
+                pumpMs(40);
+            };
+            captureCompare(QStringLiteral("dark"), QStringLiteral("rav83-compare-dark.png"));
+            captureCompare(QStringLiteral("light"), QStringLiteral("rav83-compare-light.png"));
+
+            // Glow crops (1x + 4x nearest-neighbor) and 2x2 accent composite.
+            config->setStartPageLayout(QStringLiteral("search-only"));
+            config->setThemeMode(QStringLiteral("dark"));
+            pumpMs(90);
+            window->requestUpdate();
+            pumpMs(90);
+            QImage const glowDarkImg = window->grabWindow();
+            QRectF const spScene = sceneRectOf(spRoot);
+            saveImg(cropGlowPatch(glowDarkImg, spScene, window->width(), 1), QStringLiteral("rav83-glow-dark-crop.png"));
+            saveImg(cropGlowPatch(glowDarkImg, spScene, window->width(), 4), QStringLiteral("rav83-glow-dark-crop-4x.png"));
+
+            config->setThemeMode(QStringLiteral("light"));
+            pumpMs(90);
+            window->requestUpdate();
+            pumpMs(90);
+            saveImg(cropGlowPatch(window->grabWindow(), spScene, window->width(), 4), QStringLiteral("rav83-glow-light-crop-4x.png"));
+
+            QString const wsId = tabs->activeWorkspaceId();
+            QString const wsName = tabs->activeWorkspaceName();
+            QColor const prevAccent = tabs->workspaceAccentForId(wsId);
+            QVector<QString> const accentHexes {
+                QStringLiteral("#7AA2F7"), QStringLiteral("#E06C75"),
+                QStringLiteral("#9ECE6A"), QStringLiteral("#F5B342")
+            };
+            config->setThemeMode(QStringLiteral("dark"));
+            QVector<QImage> tiles;
+            for (QString const& hex : accentHexes) {
+                tabs->updateWorkspace(wsId, wsName, QString(), QColor(hex));
+                pumpMs(80);
+                window->requestUpdate();
+                pumpMs(80);
+                tiles.append(cropGlowPatch(window->grabWindow(), spScene, window->width(), 2));
+            }
+            tabs->updateWorkspace(wsId, wsName, QString(), prevAccent);
+            if (tiles.size() == 4 && !tiles[0].isNull()) {
+                int const tw = tiles[0].width();
+                int const th = tiles[0].height();
+                QImage grid(tw * 2, th * 2, QImage::Format_ARGB32_Premultiplied);
+                QPainter p(&grid);
+                for (int i = 0; i < 4; ++i)
+                    p.drawImage((i % 2) * tw, (i / 2) * th, tiles[i]);
+                p.end();
+                saveImg(grid, QStringLiteral("rav83-glow-accents.png"));
+            }
+
+            // Start-page vs search-box New Tab mode comparison shots.
+            config->setStartPageLayout(QStringLiteral("full"));
+            config->setThemeMode(QStringLiteral("dark"));
+            config->setNewTabPage(QStringLiteral("start-page"));
+            pumpMs(60);
+            QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
+            pumpMs(100);
+            grabShot(QStringLiteral("rav83-mode-start-page.png"));
+            tabs->cancelDraft();
+            pumpMs(40);
+
+            config->setNewTabPage(QStringLiteral("search-box"));
+            pumpMs(60);
+            QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
+            pumpMs(100);
+            grabShot(QStringLiteral("rav83-mode-search-box.png"));
+            if (auto* palette = rootObj->findChild<QObject*>(QStringLiteral("commandPalette")))
+                QMetaObject::invokeMethod(palette, "closePalette");
+            if (history)
+                history->clearHistory();
+            if (chromeHost)
+                chromeHost->setProperty("windowActiveOverride", prevWinActiveOverride);
+            pumpMs(40);
+        }
+
+        if (!isSoftware)
+            config->refreshPlatformCapabilities();
         config->setWindowControls(prevWindowControls);
         config->setNewTabPage(QStringLiteral("start-page"));
         config->setNewTabUrl(QString());
-        tabs->closeTab(todayActive);
         tabs->closeTab(pinRowId);
         for (int eid : essIds)
             tabs->closeTab(eid);

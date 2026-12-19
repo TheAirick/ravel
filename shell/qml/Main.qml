@@ -1595,6 +1595,10 @@ Window {
         parent: root.contentItem
         tabManager: tabManager
         backdropSourceItem: windowContentLayer
+        addressAnchorRect: {
+            var r = webCanvas.startPageSearchRect
+            return Qt.rect(webCanvas.x + r.x, webCanvas.y + r.y, r.width, r.height)
+        }
         onClosed: {
             if (tabManager.activeTabId >= 0)
                 tabManager.focusActiveWebView()

@@ -354,9 +354,18 @@ Popup {
     z: 220
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-    width: Math.min(580, Math.max(280, (parent ? parent.width : 640) - 32))
-    x: Math.round(((parent ? parent.width : width) - width) / 2)
-    y: Math.max(28, Math.round(((parent ? parent.height : 480) - height) * 0.22))
+    property rect addressAnchorRect: Qt.rect(0, 0, 0, 0)
+    readonly property bool _useAddressAnchor: palettePopup.mode === "address" && palettePopup.addressAnchorRect.width > 0
+
+    width: _useAddressAnchor
+        ? Math.round(palettePopup.addressAnchorRect.width)
+        : Math.min(580, Math.max(280, (parent ? parent.width : 640) - 32))
+    x: _useAddressAnchor
+        ? Math.round(palettePopup.addressAnchorRect.x)
+        : Math.round(((parent ? parent.width : width) - width) / 2)
+    y: _useAddressAnchor
+        ? Math.max(28, Math.min(Math.round(palettePopup.addressAnchorRect.y), Math.max(28, (parent ? parent.height : 480) - 64)))
+        : Math.max(28, Math.round(((parent ? parent.height : 480) - height) * 0.22))
     implicitHeight: contentCol.implicitHeight
 
     onClosed: {
