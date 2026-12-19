@@ -27,17 +27,35 @@ Popup {
     property real _anchorLocalY: 0
     property Item _overlayParent: null
     property bool _hasAnchor: false
-    // RAV-76 / item 16: anchor point in card-local coordinates (governs transformOrigin) and
-    // shared gliding row highlight state (Motion.menuGlide, 90 ms emilEaseOut).
+    // RAV-76: anchor point in card-local coordinates (governs transformOrigin) and shared
+    // critically-damped GlassHighlight state with keyboard/mouse handoff.
     property point anchorOriginLocal: Qt.point(0, 0)
     property Item _hoveredRowItem: null
     property Item _submenuOpenRowItem: null
-    property bool _highlightGlideArmed: false
     property Item _submenuHoveredRowItem: null
-    property bool _submenuHighlightGlideArmed: false
-    readonly property Item _effectiveHighlightRow: _hoveredRowItem
-        ? _hoveredRowItem
-        : (submenuPopup.visible ? _submenuOpenRowItem : null)
+    property bool _keyboardActive: false
+    property int _keyboardRowIndex: -1
+    property int _submenuKeyboardRowIndex: -1
+    property point _keyboardLastPointerScene: Qt.point(-1, -1)
+    property bool _hasKeyboardPointerOrigin: false
+    readonly property Item _effectiveHighlightRow: {
+        if (_keyboardActive && !submenuPopup._openIntent && _keyboardRowIndex >= 0) {
+            var kbRow = menuRepeater.itemAt(_keyboardRowIndex)
+            if (kbRow && kbRow.isAction && kbRow.isEnabled)
+                return kbRow
+        }
+        if (_hoveredRowItem)
+            return _hoveredRowItem
+        return submenuPopup._openIntent ? _submenuOpenRowItem : null
+    }
+    readonly property Item _effectiveSubmenuHighlightRow: {
+        if (_keyboardActive && submenuPopup._openIntent && _submenuKeyboardRowIndex >= 0) {
+            var kbSub = submenuRepeater.itemAt(_submenuKeyboardRowIndex)
+            if (kbSub && kbSub.isAction && kbSub.isEnabled)
+                return kbSub
+        }
+        return _submenuHoveredRowItem
+    }
     // RAV-48 §2.0: a level picked in a menu shows its check (and chip) at once, then the menu
     // closes after Motion.tileConfirm.
     property string pendingCheckGroup: ""
@@ -85,6 +103,12 @@ Popup {
     onMenuItemsChanged: {
         if (card.contentItem === menuScroll)
             menuScroll.contentY = 0
+        _hoveredRowItem = null
+        _submenuOpenRowItem = null
+        _keyboardActive = false
+        _keyboardRowIndex = -1
+        _submenuKeyboardRowIndex = -1
+        _hasKeyboardPointerOrigin = false
         if (card.visible && card._hasAnchor)
             card.updateCardGeometry()
         if (!submenuPopup.visible || card.activeSubmenuId.length === 0 || !card.menuItems)
@@ -110,7 +134,11 @@ Popup {
         pendingChipId = ""
         _hoveredRowItem = null
         _submenuOpenRowItem = null
-        _highlightGlideArmed = false
+        _keyboardActive = false
+        _keyboardRowIndex = -1
+        _submenuKeyboardRowIndex = -1
+        _hasKeyboardPointerOrigin = false
+        menuHighlight.resetGlide()
     }
 
     onAboutToHide: {
@@ -140,9 +168,13 @@ Popup {
         activeSubmenuId = ""
         _hoveredRowItem = null
         _submenuOpenRowItem = null
-        _highlightGlideArmed = false
         _submenuHoveredRowItem = null
-        _submenuHighlightGlideArmed = false
+        _keyboardActive = false
+        _keyboardRowIndex = -1
+        _submenuKeyboardRowIndex = -1
+        _hasKeyboardPointerOrigin = false
+        menuHighlight.resetGlide()
+        submenuHighlight.resetGlide()
         if (submenuPopup.visible || submenuPopup._openIntent) {
             submenuPopup._openIntent = false
             submenuPopup.closedBySelection = true
@@ -153,24 +185,159 @@ Popup {
         card.scale = 1.0
     }
 
-    function setHoveredRow(rowItem, inSubmenu) {
-        if (inSubmenu) {
-            if (_submenuHoveredRowItem && _submenuHoveredRowItem !== rowItem)
-                _submenuHighlightGlideArmed = true
-            _submenuHoveredRowItem = rowItem
-        } else {
-            if (_effectiveHighlightRow && _effectiveHighlightRow !== rowItem)
-                _highlightGlideArmed = true
-            _hoveredRowItem = rowItem
+    function _isRowEnabledAction(rowItem) {
+        return Boolean(rowItem && rowItem.isAction && rowItem.isEnabled)
+    }
+
+    function _indexForRowItem(rowItem, inSubmenu) {
+        if (!rowItem)
+            return -1
+        var repeater = inSubmenu ? submenuRepeater : menuRepeater
+        for (var i = 0; i < repeater.count; ++i) {
+            if (repeater.itemAt(i) === rowItem)
+                return i
         }
+        return -1
+    }
+
+    function _firstEnabledActionIndexInModel(items) {
+        if (!items)
+            return -1
+        for (var i = 0; i < items.length; ++i) {
+            var m = items[i]
+            if (!m || m.separator || m.header || m.caption || m.swatches || m.chips)
+                continue
+            if (m.enabled !== undefined && !Boolean(m.enabled))
+                continue
+            return i
+        }
+        return -1
+    }
+
+    function _captureKeyboardPointerOrigin() {
+        if (submenuPopup._openIntent && submenuHover.hovered) {
+            _keyboardLastPointerScene = submenuHover.point.scenePosition
+            _hasKeyboardPointerOrigin = true
+        } else if (cardHover.hovered) {
+            _keyboardLastPointerScene = cardHover.point.scenePosition
+            _hasKeyboardPointerOrigin = true
+        } else {
+            _hasKeyboardPointerOrigin = false
+        }
+    }
+
+    function _stepKeyboardRow(delta, inSubmenu) {
+        var repeater = inSubmenu ? submenuRepeater : menuRepeater
+        var count = repeater.count
+        if (count <= 0)
+            return
+        var curIdx = inSubmenu ? _submenuKeyboardRowIndex : _keyboardRowIndex
+        if (!_keyboardActive || curIdx < 0 || curIdx >= count) {
+            var seedRow = inSubmenu
+                ? _submenuHoveredRowItem
+                : (_hoveredRowItem ? _hoveredRowItem : (submenuPopup._openIntent ? _submenuOpenRowItem : null))
+            curIdx = _indexForRowItem(seedRow, inSubmenu)
+        }
+        var nextIdx = -1
+        if (curIdx < 0) {
+            var start = delta >= 0 ? 0 : count - 1
+            for (var k = 0; k < count; ++k) {
+                var idx0 = (start + k * delta + count) % count
+                if (_isRowEnabledAction(repeater.itemAt(idx0))) {
+                    nextIdx = idx0
+                    break
+                }
+            }
+        } else {
+            for (var step = 1; step <= count; ++step) {
+                var cand = (curIdx + step * delta + count) % count
+                if (_isRowEnabledAction(repeater.itemAt(cand))) {
+                    nextIdx = cand
+                    break
+                }
+            }
+        }
+        if (nextIdx < 0)
+            return
+        _captureKeyboardPointerOrigin()
+        _keyboardActive = true
+        if (inSubmenu) {
+            _submenuKeyboardRowIndex = nextIdx
+        } else {
+            _keyboardRowIndex = nextIdx
+            if (card.contentItem === menuScroll) {
+                var rowItem = repeater.itemAt(nextIdx)
+                if (rowItem) {
+                    var top = rowItem.y
+                    var bottom = rowItem.y + rowItem.height
+                    if (top < menuScroll.contentY)
+                        menuScroll.contentY = top
+                    else if (bottom > menuScroll.contentY + menuScroll.height)
+                        menuScroll.contentY = Math.max(0, bottom - menuScroll.height)
+                }
+            }
+        }
+    }
+
+    function _releaseKeyboardToMouse(rowItem, inSubmenu) {
+        _keyboardActive = false
+        _keyboardRowIndex = -1
+        _submenuKeyboardRowIndex = -1
+        _hasKeyboardPointerOrigin = false
+        if (inSubmenu)
+            _submenuHoveredRowItem = rowItem
+        else
+            _hoveredRowItem = rowItem
+    }
+
+    function setHoveredRow(rowItem, inSubmenu) {
+        if (inSubmenu ? !submenuPopup._openIntent : !card._openIntent)
+            return
+        _releaseKeyboardToMouse(rowItem, inSubmenu)
+    }
+
+    function pointerEnteredRow(rowItem, inSubmenu) {
+        if (inSubmenu ? !submenuPopup._openIntent : !card._openIntent)
+            return false
+        if (_keyboardActive)
+            return false
+        if (inSubmenu)
+            _submenuHoveredRowItem = rowItem
+        else
+            _hoveredRowItem = rowItem
+        return true
+    }
+
+    function pointerMovedOnRow(rowItem, inSubmenu, localX, localY) {
+        if (inSubmenu ? !submenuPopup._openIntent : !card._openIntent)
+            return false
+        if (_keyboardActive) {
+            var scenePt = rowItem.mapToItem(null, localX, localY)
+            if (_hasKeyboardPointerOrigin) {
+                var dx = scenePt.x - _keyboardLastPointerScene.x
+                var dy = scenePt.y - _keyboardLastPointerScene.y
+                if (dx * dx + dy * dy < 4.0)
+                    return false
+            }
+            _releaseKeyboardToMouse(rowItem, inSubmenu)
+            return true
+        }
+        var current = inSubmenu ? _submenuHoveredRowItem : _hoveredRowItem
+        if (current === rowItem)
+            return false
+        if (inSubmenu)
+            _submenuHoveredRowItem = rowItem
+        else
+            _hoveredRowItem = rowItem
+        return true
     }
 
     function clearHoveredRow(rowItem, inSubmenu) {
         if (inSubmenu) {
-            if (_submenuHoveredRowItem === rowItem)
+            if (!rowItem || _submenuHoveredRowItem === rowItem)
                 _submenuHoveredRowItem = null
         } else {
-            if (_hoveredRowItem === rowItem)
+            if (!rowItem || _hoveredRowItem === rowItem)
                 _hoveredRowItem = null
         }
     }
@@ -802,51 +969,93 @@ Popup {
             event.accepted = true
         }
 
-        HoverHandler {
-            id: cardHover
+        Keys.onDownPressed: function(event) {
+            card._stepKeyboardRow(1, submenuPopup._openIntent)
+            event.accepted = true
         }
 
-        // RAV-76 / item 16: single gliding row highlight (90 ms emilEaseOut).
-        Rectangle {
+        Keys.onUpPressed: function(event) {
+            card._stepKeyboardRow(-1, submenuPopup._openIntent)
+            event.accepted = true
+        }
+
+        Keys.onRightPressed: function(event) {
+            if (submenuPopup._openIntent) {
+                event.accepted = true
+                return
+            }
+            var rowItem = card._effectiveHighlightRow
+            if (rowItem && rowItem.hasSubmenu) {
+                card._captureKeyboardPointerOrigin()
+                card._keyboardActive = true
+                card._keyboardRowIndex = card._indexForRowItem(rowItem, false)
+                card.openSubmenuForRow(rowItem.modelData, rowItem.anchorRow)
+                card._submenuKeyboardRowIndex = card._firstEnabledActionIndexInModel(rowItem.modelData.submenu)
+                event.accepted = true
+            }
+        }
+
+        Keys.onLeftPressed: function(event) {
+            if (submenuPopup._openIntent) {
+                var parentIdx = card._indexForRowItem(card._submenuOpenRowItem, false)
+                submenuPopup.closedBySelection = true
+                submenuPopup.close()
+                if (card._keyboardActive && parentIdx >= 0)
+                    card._keyboardRowIndex = parentIdx
+                event.accepted = true
+            }
+        }
+
+        Keys.onReturnPressed: function(event) {
+            var activeRow = submenuPopup._openIntent ? card._effectiveSubmenuHighlightRow : card._effectiveHighlightRow
+            if (activeRow && activeRow.isAction && activeRow.isEnabled) {
+                if (!submenuPopup._openIntent && activeRow.hasSubmenu) {
+                    card._captureKeyboardPointerOrigin()
+                    card._keyboardActive = true
+                    card._keyboardRowIndex = card._indexForRowItem(activeRow, false)
+                    card.openSubmenuForRow(activeRow.modelData, activeRow.anchorRow)
+                    card._submenuKeyboardRowIndex = card._firstEnabledActionIndexInModel(activeRow.modelData.submenu)
+                } else {
+                    card.triggerRow(activeRow.modelData, activeRow.anchorRow, submenuPopup._openIntent)
+                }
+                event.accepted = true
+            }
+        }
+
+        Keys.onEnterPressed: function(event) {
+            var activeRow = submenuPopup._openIntent ? card._effectiveSubmenuHighlightRow : card._effectiveHighlightRow
+            if (activeRow && activeRow.isAction && activeRow.isEnabled) {
+                if (!submenuPopup._openIntent && activeRow.hasSubmenu) {
+                    card._captureKeyboardPointerOrigin()
+                    card._keyboardActive = true
+                    card._keyboardRowIndex = card._indexForRowItem(activeRow, false)
+                    card.openSubmenuForRow(activeRow.modelData, activeRow.anchorRow)
+                    card._submenuKeyboardRowIndex = card._firstEnabledActionIndexInModel(activeRow.modelData.submenu)
+                } else {
+                    card.triggerRow(activeRow.modelData, activeRow.anchorRow, submenuPopup._openIntent)
+                }
+                event.accepted = true
+            }
+        }
+
+        HoverHandler {
+            id: cardHover
+            onHoveredChanged: {
+                if (!hovered)
+                    card.clearHoveredRow(null, false)
+            }
+        }
+
+        // RAV-76: shared critically-damped GlassHighlight pill (never jumps to y=0 on gaps/exit).
+        GlassHighlight {
             id: menuHighlight
             objectName: "popoverMenuHighlight"
-            z: -1
-            enabled: false
-            x: 0
-            width: menuColumn.width
-            y: card._effectiveHighlightRow ? card._effectiveHighlightRow.y : 0
-            height: card._effectiveHighlightRow ? card._effectiveHighlightRow.height : 28
-            radius: Theme.radiusRow - 2
-            color: Theme.fillButtonHover
-            opacity: card._effectiveHighlightRow ? 1.0 : 0.0
-            visible: opacity > 0.001
-
-            Behavior on y {
-                enabled: !Motion.reducedMotion && card._highlightGlideArmed
-                NumberAnimation {
-                    duration: Motion.menuGlide
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on height {
-                enabled: !Motion.reducedMotion && card._highlightGlideArmed
-                NumberAnimation {
-                    duration: Motion.menuGlide
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on opacity {
-                enabled: Motion.fadesAllowed
-                NumberAnimation {
-                    duration: card._effectiveHighlightRow ? Motion.fade(50) : Motion.fade(200)
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
+            targetItem: card._effectiveHighlightRow
+            size: "card"
+            cornerRadius: Theme.radiusRow - 2
+            targetWidth: menuColumn.width
+            highlighted: card._effectiveHighlightRow !== null
+            current: false
         }
 
         Column {
@@ -895,7 +1104,8 @@ Popup {
         onAboutToShow: {
             _openIntent = true
             card._submenuHoveredRowItem = null
-            card._submenuHighlightGlideArmed = false
+            card._submenuKeyboardRowIndex = -1
+            submenuHighlight.resetGlide()
             slideOffsetX = Motion.reducedMotion ? 0.0 : slideFromX
         }
 
@@ -910,7 +1120,8 @@ Popup {
             card.activeSubmenuId = ""
             card._submenuOpenRowItem = null
             card._submenuHoveredRowItem = null
-            card._submenuHighlightGlideArmed = false
+            card._submenuKeyboardRowIndex = -1
+            submenuHighlight.resetGlide()
             slideOffsetX = 0.0
             syncSubmenuTransitions()
             submenuPopup.opacity = 1.0
@@ -1065,53 +1276,24 @@ Popup {
             HoverHandler {
                 id: submenuHover
                 onHoveredChanged: {
-                    if (hovered)
+                    if (hovered) {
                         submenuCloseTimer.stop()
-                    else
+                    } else {
+                        card.clearHoveredRow(null, true)
                         card.scheduleCloseSubmenu()
+                    }
                 }
             }
 
-            Rectangle {
+            GlassHighlight {
                 id: submenuHighlight
                 objectName: "popoverSubmenuHighlight"
-                z: -1
-                enabled: false
-                x: 0
-                width: submenuColumn.width
-                y: card._submenuHoveredRowItem ? card._submenuHoveredRowItem.y : 0
-                height: card._submenuHoveredRowItem ? card._submenuHoveredRowItem.height : 28
-                radius: Theme.radiusRow - 2
-                color: Theme.fillButtonHover
-                opacity: card._submenuHoveredRowItem ? 1.0 : 0.0
-                visible: opacity > 0.001
-
-                Behavior on y {
-                    enabled: !Motion.reducedMotion && card._submenuHighlightGlideArmed
-                    NumberAnimation {
-                        duration: Motion.menuGlide
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                }
-
-                Behavior on height {
-                    enabled: !Motion.reducedMotion && card._submenuHighlightGlideArmed
-                    NumberAnimation {
-                        duration: Motion.menuGlide
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                }
-
-                Behavior on opacity {
-                    enabled: Motion.fadesAllowed
-                    NumberAnimation {
-                        duration: card._submenuHoveredRowItem ? Motion.fade(50) : Motion.fade(200)
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                }
+                targetItem: card._effectiveSubmenuHighlightRow
+                size: "card"
+                cornerRadius: Theme.radiusRow - 2
+                targetWidth: submenuColumn.width
+                highlighted: card._effectiveSubmenuHighlightRow !== null
+                current: false
             }
 
             Column {
