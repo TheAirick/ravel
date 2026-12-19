@@ -2,6 +2,7 @@
 // Runs inside a throwaway HOME/XDG sandbox and private headless Wayland compositor, driving
 // in-process QWheelEvent / QKeyEvent directly on RavelWebViewItem without touching host desktop input.
 
+#include "config/RavelConfig.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/WaylandGpu.h"
@@ -16,6 +17,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -26,16 +28,26 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QThread>
 #include <QTimer>
 #include <QWheelEvent>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -382,6 +394,273 @@ void begin_input_sequence(std::shared_ptr<BenchState> const& st)
     });
 }
 
+bool pump_until(std::function<bool()> const& pred, int timeoutMs)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+        if (pred())
+            return true;
+        QThread::msleep(5);
+    }
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+    return pred();
+}
+
+void pump_ms(int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
+}
+
+class ScrollSnapFixtureServer {
+public:
+    ~ScrollSnapFixtureServer() { stop(); }
+
+    bool start()
+    {
+        m_listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (m_listenFd < 0)
+            return false;
+        int yes = 1;
+        (void)::setsockopt(m_listenFd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
+        sockaddr_in addr {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (::bind(m_listenFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            stop();
+            return false;
+        }
+        socklen_t len = sizeof(addr);
+        if (::getsockname(m_listenFd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+            stop();
+            return false;
+        }
+        m_port = ntohs(addr.sin_port);
+        if (::listen(m_listenFd, 8) != 0) {
+            stop();
+            return false;
+        }
+        m_stopping.store(false);
+        m_thread = std::thread([this]() { serveLoop(); });
+        return true;
+    }
+
+    void stop()
+    {
+        m_stopping.store(true);
+        if (m_thread.joinable())
+            m_thread.join();
+        if (m_listenFd >= 0) {
+            ::close(m_listenFd);
+            m_listenFd = -1;
+        }
+    }
+
+    QString baseUrl() const
+    {
+        return QStringLiteral("http://127.0.0.1:%1").arg(m_port);
+    }
+
+private:
+    static QByteArray htmlResponse(QByteArray const& body)
+    {
+        return QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                 "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+            + QByteArray::number(body.size()) + QByteArrayLiteral("\r\n\r\n") + body;
+    }
+
+    static QByteArray pageForPath(QByteArray const& path)
+    {
+        if (path == "/snap-outer") {
+            return htmlResponse(QByteArrayLiteral(
+                "<!doctype html><html><head><style>"
+                "html{scroll-snap-type:y mandatory;margin:0}body{margin:0}"
+                "section{height:100vh;scroll-snap-align:start;font:40px sans-serif;"
+                "display:flex;align-items:center;justify-content:center}"
+                "section:nth-child(odd){background:#cde}section:nth-child(even){background:#edc}"
+                "</style></head><body>"
+                "<section>1</section><section>2</section><section>3</section><section>4</section><section>5</section>"
+                "<section>6</section><section>7</section><section>8</section><section>9</section><section>10</section>"
+                "<script>window.__scrollBenchReport=function(){return {final:Math.round(window.scrollY),vh:window.innerHeight};};</script>"
+                "</body></html>"));
+        }
+        if (path == "/snap-inner") {
+            return htmlResponse(QByteArrayLiteral(
+                "<!doctype html><html><head><style>"
+                "body{margin:0}#f{height:100vh;overflow-y:scroll;scroll-snap-type:y mandatory}"
+                "#f div{height:100vh;scroll-snap-align:start;font:40px sans-serif}"
+                "#f div:nth-child(odd){background:#cde}#f div:nth-child(even){background:#edc}"
+                "</style></head><body>"
+                "<div id=f><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div>"
+                "<script>var f=document.getElementById('f');"
+                "window.__scrollBenchReport=function(){return {final:Math.round(f.scrollTop),vh:window.innerHeight};};</script>"
+                "</body></html>"));
+        }
+        if (path == "/plain") {
+            return htmlResponse(QByteArrayLiteral(
+                "<!doctype html><html><body style=\"margin:0\">"
+                "<div style=\"height:20000px;background:linear-gradient(#fff,#000)\"></div>"
+                "<script>window.__scrollBenchReport=function(){return {final:Math.round(window.scrollY),vh:window.innerHeight};};</script>"
+                "</body></html>"));
+        }
+        return QByteArrayLiteral("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    }
+
+    void serveLoop()
+    {
+        while (!m_stopping.load()) {
+            pollfd pfd {};
+            pfd.fd = m_listenFd;
+            pfd.events = POLLIN;
+            int const pr = ::poll(&pfd, 1, 100);
+            if (pr <= 0 || !(pfd.revents & POLLIN))
+                continue;
+            int const cfd = ::accept(m_listenFd, nullptr, nullptr);
+            if (cfd < 0)
+                continue;
+            char buf[4096];
+            ssize_t const n = ::recv(cfd, buf, sizeof(buf) - 1, 0);
+            if (n > 0) {
+                buf[n] = '\0';
+                QByteArray const req(buf, static_cast<qsizetype>(n));
+                qsizetype const lineEnd = req.indexOf("\r\n");
+                QByteArray const firstLine = lineEnd >= 0 ? req.left(lineEnd) : req;
+                QList<QByteArray> const parts = firstLine.split(' ');
+                QByteArray target = parts.size() >= 2 ? parts.at(1) : QByteArrayLiteral("/");
+                qsizetype const q = target.indexOf('?');
+                if (q >= 0)
+                    target = target.left(q);
+                QByteArray const resp = pageForPath(target);
+                (void)::send(cfd, resp.constData(), static_cast<size_t>(resp.size()), MSG_NOSIGNAL);
+            }
+            ::close(cfd);
+        }
+    }
+
+    int m_listenFd { -1 };
+    int m_port { 0 };
+    std::atomic<bool> m_stopping { false };
+    std::thread m_thread;
+};
+
+int run_scroll_snap_verify(Ravel::RavelWebViewItem* view, QQuickWindow* window)
+{
+    struct SnapCase {
+        char const* name;
+        char const* motionMode;
+        bool smooth;
+        char const* path;
+        int notches;
+        int minFinal;
+        char const* knownFailRef;
+    };
+    SnapCase const cases[] = {
+        { "outer-snap.smooth-on", "full", true, "/snap-outer", 1, 700, "" },
+        { "outer-snap.reduced-motion", "reduced", true, "/snap-outer", 1, 700, "" },
+        { "inner-snap.smooth-on", "full", true, "/snap-inner", 1, 700, "" },
+        { "inner-snap.reduced-motion", "reduced", true, "/snap-inner", 1, 700, "" },
+        { "plain.smooth-off", "full", false, "/plain", 3, 200, "" },
+        { "outer-snap.smooth-off", "full", false, "/snap-outer", 1, 700, "RAV-89" },
+        { "inner-snap.smooth-off", "full", false, "/snap-inner", 1, 700, "RAV-89" },
+    };
+
+    ScrollSnapFixtureServer server;
+    if (!server.start()) {
+        std::cerr << "FAIL scroll-snap-fixture-server (failed to bind loopback socket)\n";
+        return 1;
+    }
+
+    auto* cfg = Ravel::RavelConfig::instance();
+    int failures = 0;
+    int idx = 0;
+    for (auto const& c : cases) {
+        ++idx;
+        cfg->setMotionMode(QString::fromLatin1(c.motionMode));
+        cfg->setScrollingSmooth(c.smooth);
+        pump_ms(100);
+
+        QString const marker = QStringLiteral("case=%1").arg(idx);
+        QString const url = server.baseUrl() + QString::fromLatin1(c.path) + QLatin1Char('?') + marker;
+        view->loadUrl(url);
+        bool const loaded = pump_until([&]() {
+            return !view->isLoading() && view->hasFrame() && view->url().contains(marker);
+        }, 15000);
+        if (!loaded) {
+            std::cerr << "FAIL " << c.name << " (page load timed out: " << url.toStdString() << ")\n" << std::flush;
+            ++failures;
+            continue;
+        }
+        pump_ms(800);
+        view->forceActiveFocus();
+
+        QPointF const localPos(view->width() * 0.5, view->height() * 0.5);
+        QPointF const globalPos = view->mapToGlobal(localPos);
+        for (int n = 0; n < c.notches; ++n) {
+            QWheelEvent ev(
+                localPos,
+                globalPos,
+                QPoint(0, 0),
+                QPoint(0, -120),
+                Qt::NoButton,
+                Qt::NoModifier,
+                Qt::NoScrollPhase,
+                false,
+                Qt::MouseEventNotSynthesized);
+            QCoreApplication::sendEvent(view, &ev);
+            if (n + 1 < c.notches)
+                pump_ms(120);
+        }
+        pump_ms(1600);
+
+        bool gotReport = false;
+        int finalVal = -1;
+        view->evaluateJavaScript(
+            QStringLiteral("typeof window.__scrollBenchReport === 'function' ? JSON.stringify(window.__scrollBenchReport()) : JSON.stringify({final:-1})"),
+            [&](QString const& result) {
+                auto doc = QJsonDocument::fromJson(result.toUtf8());
+                if (!doc.isObject())
+                    doc = QJsonDocument::fromJson(doc.toVariant().toString().toUtf8());
+                if (doc.isObject()) {
+                    finalVal = doc.object().value(QStringLiteral("final")).toInt(-1);
+                    gotReport = true;
+                }
+            });
+        pump_until([&]() { return gotReport; }, 4000);
+
+        bool const met = gotReport && finalVal >= c.minFinal;
+        if (!gotReport) {
+            std::cerr << "FAIL " << c.name << " (report JS timed out)\n" << std::flush;
+            ++failures;
+        } else if (c.knownFailRef[0] != '\0') {
+            if (met) {
+                std::cout << "XPASS " << c.name << " (" << c.knownFailRef
+                          << "; final=" << finalVal << " >= " << c.minFinal << ")\n" << std::flush;
+            } else {
+                std::cout << "KNOWN-FAIL " << c.name << " (" << c.knownFailRef
+                          << "; final=" << finalVal << " < " << c.minFinal << ")\n" << std::flush;
+            }
+        } else if (met) {
+            std::cout << "PASS " << c.name << " (final=" << finalVal << " >= " << c.minFinal << ")\n" << std::flush;
+        } else {
+            std::cerr << "FAIL " << c.name << " (final=" << finalVal << " < " << c.minFinal << ")\n" << std::flush;
+            ++failures;
+        }
+    }
+
+    server.stop();
+    std::cout << "ravel-scroll-bench: verify-scroll-snap summary: failures=" << failures << '\n' << std::flush;
+    Q_UNUSED(window);
+    return failures == 0 ? 0 : 1;
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -398,26 +677,36 @@ int main(int argc, char* argv[])
         QStringLiteral("spec"),
         QStringLiteral("Path to JSON benchmark spec."),
         QStringLiteral("path"));
+    QCommandLineOption const verifyScrollSnapOption(
+        QStringLiteral("verify-scroll-snap"),
+        QStringLiteral("Run scroll-snap wheel checks (RAV-99; smooth-off snap cases are known-fail for RAV-89)."));
     parser.addOption(specOption);
+    parser.addOption(verifyScrollSnapOption);
     parser.process(app);
 
+    bool const verifyScrollSnap = parser.isSet(verifyScrollSnapOption);
     QString const specPath = parser.value(specOption).trimmed();
-    if (specPath.isEmpty()) {
-        std::cerr << "ravel-scroll-bench: --spec=<path.json> is required\n";
-        return 2;
-    }
+    QJsonObject obj;
+    if (!verifyScrollSnap) {
+        if (specPath.isEmpty()) {
+            std::cerr << "ravel-scroll-bench: --spec=<path.json> or --verify-scroll-snap is required\n";
+            return 2;
+        }
 
-    QFile f(specPath);
-    if (!f.open(QIODevice::ReadOnly)) {
-        std::cerr << "ravel-scroll-bench: cannot open spec: " << specPath.toStdString() << '\n';
-        return 2;
+        QFile f(specPath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            std::cerr << "ravel-scroll-bench: cannot open spec: " << specPath.toStdString() << '\n';
+            return 2;
+        }
+        auto const doc = QJsonDocument::fromJson(f.readAll());
+        if (!doc.isObject()) {
+            std::cerr << "ravel-scroll-bench: invalid JSON spec\n";
+            return 2;
+        }
+        obj = doc.object();
+    } else {
+        Ravel::RavelConfig::instance()->setPersistenceEnabled(false);
     }
-    auto const doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject()) {
-        std::cerr << "ravel-scroll-bench: invalid JSON spec\n";
-        return 2;
-    }
-    auto const obj = doc.object();
 
     Ravel::start_presentation_gpu_probe();
     ScopeGuard joinProbe { [] { (void)Ravel::presentation_gpu_info(); } };
@@ -470,6 +759,12 @@ int main(int argc, char* argv[])
     view->setHeight(winH);
     view->setVisible(true);
     static_cast<QQmlParserStatus*>(view)->componentComplete();
+
+    if (verifyScrollSnap) {
+        int const rc = run_scroll_snap_verify(view, &window);
+        view->shutdown();
+        return rc;
+    }
 
     auto st = std::make_shared<BenchState>();
     st->url = obj.value(QStringLiteral("url")).toString();
