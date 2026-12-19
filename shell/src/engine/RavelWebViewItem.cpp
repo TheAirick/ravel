@@ -13,6 +13,7 @@
 #include "config/RavelConfig.h"
 #include "credentials/CredentialMatcher.h"
 #include "model/DownloadGuard.h"
+#include "model/UrlDisplayParts.h"
 #include "model/TabManager.h"
 #include "reader/ReaderExtractor.h"
 #include "vim/VimHintController.h"
@@ -1171,6 +1172,11 @@ void RavelWebViewItem::unloadPageView()
     releaseAllRetiredBackingStores();
 
     if (m_pageView) {
+        if (m_navigationListenerId != 0) {
+            m_pageView->remove_navigation_listener(m_navigationListenerId);
+            m_navigationListenerId = 0;
+        }
+        m_blockingAboutWebUi = false;
         m_pageView->on_fullscreen_window = nullptr;
         m_pageView->on_exit_fullscreen_window = nullptr;
         m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
@@ -1610,6 +1616,11 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
 
     OwnPtr<RavelPageView> detachedPageView;
     if (m_pageView) {
+        if (m_navigationListenerId != 0) {
+            m_pageView->remove_navigation_listener(m_navigationListenerId);
+            m_navigationListenerId = 0;
+        }
+        m_blockingAboutWebUi = false;
         clearAllPageViewCallbacks(*m_pageView);
         cancelPendingPasteConfirmation(false);
         cancelPendingBeforeUnload(false);
@@ -2280,8 +2291,24 @@ void RavelWebViewItem::ensurePageView()
         emit closeRequested();
     };
 
+    QPointer<RavelWebViewItem> safeNavThis(this);
+    m_navigationListenerId = m_pageView->add_navigation_listener({
+        .on_load_start = [safeNavThis](URL::URL const& starting_url) {
+            if (!safeNavThis)
+                return;
+            safeNavThis->blockIfDisallowedAboutWebUi(qstring_from_ak_string(starting_url.serialize()));
+        },
+        .on_load_finish = [safeNavThis](URL::URL const& finished_url) {
+            if (!safeNavThis)
+                return;
+            safeNavThis->blockIfDisallowedAboutWebUi(qstring_from_ak_string(finished_url.serialize()));
+        },
+    });
+
     m_pageView->on_url_change = [this](URL::URL const& new_url) {
         auto const serialized = qstring_from_ak_string(new_url.serialize());
+        if (blockIfDisallowedAboutWebUi(serialized))
+            return;
         if (m_url != serialized) {
             QString const prevUrl = m_url;
             QString const prevOrigin = normalizedOriginKey(m_url);
@@ -2298,6 +2325,13 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_title_change = [this](Utf16String const& new_title) {
+        if (m_blockingAboutWebUi)
+            return;
+        if (m_pageView && m_pageView->has_traversable()) {
+            bool const hasCertWarning = m_pageView->certificate_warning().has_value();
+            if (is_blocked_about_webui_url(qstring_from_ak_string(m_pageView->url().serialize()), hasCertWarning))
+                return;
+        }
         auto const qt_title = qstring_from_ak_string(new_title.to_utf8());
         if (m_title != qt_title) {
             m_title = qt_title;
@@ -2352,9 +2386,11 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
+        auto const serialized = qstring_from_ak_string(loaded_url.serialize());
+        if (blockIfDisallowedAboutWebUi(serialized))
+            return;
         if (m_pageView)
             m_pageView->has_committed_document = true;
-        auto const serialized = qstring_from_ak_string(loaded_url.serialize());
         if (m_url != serialized) {
             QString const prevUrl = m_url;
             QString const prevOrigin = normalizedOriginKey(m_url);
@@ -2399,8 +2435,14 @@ void RavelWebViewItem::ensurePageView()
 
     QPointer<RavelWebViewItem> safeCommitThis(this);
     m_pageView->on_top_level_navigation_commit = [safeCommitThis]() {
-        if (safeCommitThis && safeCommitThis->m_pageView)
-            safeCommitThis->m_pageView->has_committed_document = true;
+        if (!safeCommitThis || !safeCommitThis->m_pageView)
+            return;
+        if (safeCommitThis->m_pageView->has_traversable()
+            && safeCommitThis->blockIfDisallowedAboutWebUi(
+                qstring_from_ak_string(safeCommitThis->m_pageView->url().serialize()))) {
+            return;
+        }
+        safeCommitThis->m_pageView->has_committed_document = true;
     };
 
     m_pageView->on_content_blocking_change = [this](WebView::ContentBlockingSnapshot const& snapshot) {
@@ -2911,10 +2953,38 @@ void RavelWebViewItem::loadUrlFromAgent(QString const& url)
     loadUrlInternal(url, /*fromAgent=*/true);
 }
 
+bool RavelWebViewItem::blockIfDisallowedAboutWebUi(QString const& serializedUrl)
+{
+    bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
+    if (!is_blocked_about_webui_url(serializedUrl, hasCertWarning))
+        return false;
+    if (m_pageView)
+        m_pageView->stop_loading();
+    if (!m_blockingAboutWebUi) {
+        m_blockingAboutWebUi = true;
+        QPointer<RavelWebViewItem> safeThis(this);
+        QTimer::singleShot(0, this, [safeThis]() {
+            if (!safeThis)
+                return;
+            safeThis->m_blockingAboutWebUi = false;
+            if (safeThis->m_pageView && safeThis->m_pageView->has_traversable()) {
+                safeThis->m_pageView->load_from_browser_ui(
+                    URL::about_blank(),
+                    Web::Bindings::NavigationHistoryBehavior::Replace);
+            }
+        });
+    }
+    return true;
+}
+
 void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
 {
     auto const trimmed = url.trimmed();
     if (trimmed.isEmpty())
+        return;
+
+    bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
+    if (is_blocked_about_webui_url(trimmed, hasCertWarning))
         return;
 
     if (!m_pageView) {

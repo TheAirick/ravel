@@ -728,8 +728,8 @@ bool UpdateWatcher::finishRestartToUpdate()
     }
     if (customEnv)
         proc.setProcessEnvironment(restartEnv);
-    // The new Ravel raises its own open-file limit; it starts from the user's, as the first one did.
-    proc.setChildProcessModifier(HostEnvironment::restoreFileLimitInChild);
+    // The new Ravel sets its own open-file and core-dump limits; it starts from the user's, as the first one did.
+    proc.setChildProcessModifier(HostEnvironment::restoreHostLimitsInChild);
 
     if (!proc.startDetached())
         return failRestart();

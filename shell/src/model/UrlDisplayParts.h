@@ -40,6 +40,44 @@ inline QString internal_page_for_url(QString const& url)
     return {};
 }
 
+// RAV-98 (S3): Strict allowlist for top-level about: URLs loaded in a web view.
+// Only about:blank, about:srcdoc, and about:certificate (when the view actually has
+// a live certificate warning) are allowed. Every other about: host — including
+// settings, welcome, crashes, extensions, support, about, future WebUI pages, and
+// percent-encoded, mixed-case, or path-suffixed variants — is blocked.
+inline bool is_blocked_about_webui_url(QString const& rawUrl, bool hasCertificateWarning = false)
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (!trimmed.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive))
+        return false;
+
+    QString rawPath = trimmed.mid(6);
+    qsizetype end = rawPath.size();
+    for (char sep : { '?', '#' }) {
+        qsizetype const idx = rawPath.indexOf(QLatin1Char(sep));
+        if (idx >= 0 && idx < end)
+            end = idx;
+    }
+    rawPath = rawPath.left(end);
+
+    // Strip WHATWG URL tab/newline characters, then percent-decode and normalize case.
+    QString cleaned;
+    cleaned.reserve(rawPath.size());
+    for (QChar const ch : rawPath) {
+        if (ch != QLatin1Char('\t') && ch != QLatin1Char('\r') && ch != QLatin1Char('\n'))
+            cleaned.append(ch);
+    }
+    QString const normalizedRaw = cleaned.trimmed().toLower();
+    QString const decoded = QUrl::fromPercentEncoding(normalizedRaw.toUtf8()).trimmed().toLower();
+    if ((normalizedRaw == QStringLiteral("blank") && decoded == QStringLiteral("blank"))
+        || (normalizedRaw == QStringLiteral("srcdoc") && decoded == QStringLiteral("srcdoc"))) {
+        return false;
+    }
+    if (normalizedRaw == QStringLiteral("certificate") && decoded == QStringLiteral("certificate"))
+        return !hasCertificateWarning;
+    return true;
+}
+
 // WHATWG special-scheme backslash normalization: for http/https/ws/wss/ftp URLs,
 // backslashes in the authority/path portion (before '?' or '#') act as '/' separators.
 // Normalizing them before QUrl parsing prevents authority confusion like

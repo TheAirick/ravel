@@ -27,6 +27,7 @@
 #include <iostream>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -339,6 +340,23 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     if (!view) {
         QCoreApplication::exit(1);
         return;
+    }
+
+    // RAV-98 (S5): Ravel disables core dumps (RLIMIT_CORE soft=0) at startup so crashed
+    // renderers never leave Sandboxed cookies/text in systemd-coredump, unless RAVEL_ALLOW_CORE_DUMPS=1.
+    if (qEnvironmentVariable("RAVEL_ALLOW_CORE_DUMPS") != QStringLiteral("1")) {
+        struct rlimit selfLim {};
+        struct rlimit helperLim {};
+        pid_t const helperPid = static_cast<pid_t>(view->webContentPid());
+        bool const selfZero = (::getrlimit(RLIMIT_CORE, &selfLim) == 0) && selfLim.rlim_cur == 0;
+        bool const helperZero = (helperPid > 1)
+            && (::prlimit(helperPid, RLIMIT_CORE, nullptr, &helperLim) == 0)
+            && helperLim.rlim_cur == 0;
+        h.step(QStringLiteral("1b.rav98-no-core-dumps"), selfZero && helperZero,
+            QStringLiteral("selfSoft=%1 helperPid=%2 helperSoft=%3")
+                .arg(static_cast<qulonglong>(selfLim.rlim_cur))
+                .arg(static_cast<qint64>(helperPid))
+                .arg(static_cast<qulonglong>(helperLim.rlim_cur)));
     }
     pid_t const pid1 = static_cast<pid_t>(view->webContentPid());
     bool const noCardBefore = !shownCard(window, tab) && !view->crashed() && !view->unresponsive();

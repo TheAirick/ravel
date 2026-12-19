@@ -278,6 +278,10 @@ int main(int argc, char* argv[])
 {
     // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
     ::signal(SIGPIPE, SIG_IGN);
+    // RAV-98 (S5): disable core dumps for Ravel and every Ladybird helper it spawns so crashed
+    // Sandboxed renderers never leave cookies or page text in systemd-coredump. Restored for
+    // host programs by HostEnvironment. Set RAVEL_ALLOW_CORE_DUMPS=1 to keep dumps on.
+    Ravel::HostEnvironment::disableCoreDumpsForRavel();
     // RAV-56: raise the soft open-file limit to the hard limit before anything opens files or
     // starts helpers (they inherit it): under systemd the soft limit is 1024, which ran out at
     // about 25 tabs. Then hold back a few descriptors for saving the session.
@@ -724,14 +728,14 @@ int main(int argc, char* argv[])
         && !headlessAny
         && !Ravel::SessionStore::isSessionDisabledByEnvironment();
     const QStringList positionalArgs = parser.positionalArguments();
-    const QString peekUrl = !peekInlineUrl.isEmpty()
+    QString peekUrl = !peekInlineUrl.isEmpty()
         ? peekInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
     QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
         ? renderCheckInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
     renderCheckUrl = Ravel::defaultRenderCheckUrl(renderCheckUrl, renderCheck, verifyHtmlFullscreen, verifyUnload, verifyMediaMpris);
-    const QString initialUrl = renderCheck
+    QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
 
@@ -803,6 +807,27 @@ int main(int argc, char* argv[])
         config->setPersistenceEnabled(true);
     } else {
         config->setPersistenceEnabled(sessionPersistenceEnabled);
+    }
+
+    // RAV-98 (S6): run first-launch CLI URLs through ShellHandoff::validateHandoffUrl, matching
+    // the running-Ravel handoff check so schemes like data:, javascript:, file:, or local paths
+    // cannot be opened on first launch either.
+    if (!renderCheck && !headlessAny) {
+        QString const cliTarget = peekFlag ? peekUrl : initialUrl;
+        if (!cliTarget.isEmpty()) {
+            QString normalizedCliUrl;
+            QString cliUrlErr;
+            if (!Ravel::ShellHandoff::validateHandoffUrl(cliTarget, normalizedCliUrl, &cliUrlErr)) {
+                std::cerr << "ravel-shell: disallowed command-line URL: "
+                          << cliTarget.toStdString()
+                          << (cliUrlErr.isEmpty() ? "" : (" (" + cliUrlErr.toStdString() + ")")) << '\n';
+                return 1;
+            }
+            if (peekFlag)
+                peekUrl = normalizedCliUrl;
+            else
+                initialUrl = normalizedCliUrl;
+        }
     }
     config->refreshPlatformCapabilities();
     bool const appIconDesktopWritesAllowed = sessionPersistenceEnabled
@@ -1124,6 +1149,7 @@ int main(int argc, char* argv[])
             }
         }
         auto lastAppliedPrivacy = config->privacySettings();
+        webApp->set_filter_list_updates_allowed(lastAppliedPrivacy.updateListsDaily);
         Ravel::ContentBlockerBridge::applyPolicy(*webApp, lastAppliedPrivacy);
         QObject::connect(config, &Ravel::RavelConfig::configChanged, &app, [config, &webApp, lastAppliedPrivacy]() mutable {
             if (!webApp || !WebView::Application::is_initialized())
@@ -1132,6 +1158,7 @@ int main(int argc, char* argv[])
             if (nextPrivacy == lastAppliedPrivacy)
                 return;
             lastAppliedPrivacy = nextPrivacy;
+            webApp->set_filter_list_updates_allowed(nextPrivacy.updateListsDaily);
             Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy);
         }, Qt::DirectConnection);
         // The engine has already waited for the GPU probe while launching its helpers.

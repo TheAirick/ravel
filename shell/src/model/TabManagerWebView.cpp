@@ -8,6 +8,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 #include "model/DownloadGuard.h"
+#include "model/UrlDisplayParts.h"
 
 #include <LibWebView/Application.h>
 
@@ -468,7 +469,7 @@ void TabManager::bindToWebApplication()
             QMetaObject::invokeMethod(
                 this,
                 [this, serialized, activate, sourceId]() {
-                    if (isInternalUrl(serialized))
+                    if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
                     openUrlFromSource(serialized, activate, sourceId, /*skipStartPage=*/false);
                 },

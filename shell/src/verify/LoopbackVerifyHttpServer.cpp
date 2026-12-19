@@ -719,6 +719,93 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/nav-about-")) {
+                QByteArray target = "about:settings";
+                if (req.contains("/nav-about-pct-settings"))
+                    target = "about:%73ettings";
+                else if (req.contains("/nav-about-pct-crashes"))
+                    target = "about:%63rashes";
+                else if (req.contains("/nav-about-pct-welcome"))
+                    target = "about:%57elcome";
+                else if (req.contains("/nav-about-mixed-settings"))
+                    target = "AbOuT:SeTtInGs";
+                else if (req.contains("/nav-about-mixed-welcome"))
+                    target = "AbOuT:WeLcOmE";
+                else if (req.contains("/nav-about-welcome"))
+                    target = "about:welcome";
+                else if (req.contains("/nav-about-about"))
+                    target = "about:about";
+                else if (req.contains("/nav-about-crashes"))
+                    target = "about:crashes";
+                else if (req.contains("/nav-about-extensions"))
+                    target = "about:extensions";
+                else if (req.contains("/nav-about-support"))
+                    target = "about:support";
+                else if (req.contains("/nav-about-certificate"))
+                    target = "about:certificate";
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>About Nav PoC</title></head>"
+                    "<body><p>Redirecting...</p><script>setTimeout(function(){location.href='")
+                    + target
+                    + QByteArrayLiteral("';},50);</script></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/meta-about-")) {
+                QByteArray const target = req.contains("/meta-about-welcome")
+                    ? QByteArrayLiteral("about:welcome")
+                    : QByteArrayLiteral("about:%73ettings");
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Meta Refresh PoC</title>"
+                    "<meta http-equiv=\"refresh\" content=\"0;url=")
+                    + target
+                    + QByteArrayLiteral("\"></head><body><p>Meta refresh</p></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/redir-about-")) {
+                QByteArray const target = req.contains("/redir-about-welcome")
+                    ? QByteArrayLiteral("about:welcome")
+                    : QByteArrayLiteral("about:%73ettings");
+                resp = QByteArrayLiteral("HTTP/1.1 302 Found\r\nLocation: ")
+                    + target
+                    + QByteArrayLiteral("\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            } else if (req.contains("/winopen-about-welcome")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>WinOpen PoC</title></head>"
+                    "<body><p>Popup test</p><script>setTimeout(function(){"
+                    "try{window.open('about:welcome');}catch(_){}"
+                    "try{window.open('about:%73ettings');}catch(_){}"
+                    "},50);</script></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/agent-click-poc")) {
+                QByteArray const longAria(200, 'A');
+                QByteArray bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Click Redaction PoC</title>"
+                    "<style>input,button,div{display:block;margin:6px 0;padding:6px;min-width:80px;min-height:24px;}</style></head>"
+                    "<body><main>"
+                    "<input id=\"p\" type=\"password\" value=\"hunter2-SECRET\">"
+                    "<input id=\"cc\" autocomplete=\"cc-number\" value=\"4111111111111111\">"
+                    "<input id=\"otp\" autocomplete=\"one-time-code\" value=\"123456\">"
+                    "<input id=\"cc-custom\" autocomplete=\"cc-csc\" value=\"987\">"
+                    "<input id=\"plain-val\" type=\"text\" value=\"PlainAttrValue999\">"
+                    "<div id=\"leak-div\">INNER_TEXT_COOKIE_LEAK=1</div>"
+                    "<label for=\"labeled-input\">Account Nickname</label>"
+                    "<input id=\"labeled-input\" type=\"text\" value=\"DoNotReturnValue\">"
+                    "<label>Wrap-OK <input id=\"wrap-input\" type=\"text\" value=\"DoNotReturnWrap\"></label>"
+                    "<button id=\"aria-btn\" type=\"button\" aria-label=\"Save changes\">Ignored innerText</button>"
+                    "<button id=\"long-aria-btn\" type=\"button\" aria-label=\"")
+                    + longAria
+                    + QByteArrayLiteral("\">x</button></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/agent-sensitive")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Sensitive Form Probe</title></head>"

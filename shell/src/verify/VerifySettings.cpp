@@ -8,12 +8,20 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
 #include "importer/BrowserImportService.h"
 #include "model/SettingsRoutes.h"
 #include "model/TabManager.h"
+#include "model/UrlDisplayParts.h"
 #include "rules/RulesManager.h"
+#include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
+
+#include <LibURL/Parser.h>
+#include <LibWebView/Application.h>
+#include <LibWebView/Settings.h>
 
 #include <QApplication>
 #include <QByteArray>
@@ -1488,7 +1496,12 @@ bool runVerifySettings(VerifyContext& ctx)
                     };
                     bool const cliRejected = runCliReject({ QStringLiteral("--peek"), QStringLiteral("ravel://settings") })
                         && runCliReject({ QStringLiteral("about:settings") })
-                        && runCliReject({ QStringLiteral("chrome://settings") });
+                        && runCliReject({ QStringLiteral("chrome://settings") })
+                        && runCliReject({ QStringLiteral("data:text/html,<script>1</script>") })
+                        && runCliReject({ QStringLiteral("--peek"), QStringLiteral("data:text/html,<script>1</script>") })
+                        && runCliReject({ QStringLiteral("javascript:alert(1)") })
+                        && runCliReject({ QStringLiteral("file:///etc/passwd") })
+                        && runCliReject({ QStringLiteral("/etc/passwd") });
 
                     QFileInfo const afterInfo(realUserRavelConfigDir);
                     bool const existedAfter = afterInfo.exists();
@@ -3755,11 +3768,169 @@ bool runVerifySettings(VerifyContext& ctx)
                     reportStep(QStringLiteral("22.rav48-rules-page"), step22Fail.isEmpty(), step22Fail.join(QStringLiteral("; ")));
                 }
 
+                // ---- Step 23 (RAV-98 S3): Engine telemetry settings stay locked off, about:settings opens ravel://settings,
+                // and renderer-initiated top-level navigations to about: WebUI hosts are refused ----
+                {
+                    QStringList step23Fail;
+                    auto& engSettings = WebView::Application::settings();
+                    engSettings.set_crash_report_sending(WebView::CrashReportSending::AskMe);
+                    engSettings.set_background_networking_enabled(true);
+                    engSettings.set_filter_list_updates_enabled(true);
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+                    engSettings.set_update_checks_enabled(true);
+#endif
+                    pumpMs(30);
+
+                    bool const crashOff = engSettings.crash_report_sending() == WebView::CrashReportSending::NeverSend;
+                    bool const bgOff = !engSettings.background_networking_enabled();
+                    bool const filterOff = !engSettings.filter_list_updates_enabled();
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+                    bool const updateOff = !engSettings.update_checks_enabled();
+#else
+                    bool const updateOff = true;
+#endif
+                    if (!crashOff)
+                        step23Fail << QStringLiteral("crash_report_sending stayed enabled");
+                    if (!bgOff)
+                        step23Fail << QStringLiteral("background_networking stayed enabled");
+                    if (!filterOff)
+                        step23Fail << QStringLiteral("filter_list_updates stayed enabled");
+                    if (!updateOff)
+                        step23Fail << QStringLiteral("update_checks stayed enabled");
+
+                    // Typing about:settings (including query variants) resolves to ravel://settings and opens Ravel Settings.
+                    QString const resolvedPlain = Ravel::RavelConfig::resolveAddressInput(
+                        QStringLiteral("about:settings"), QStringLiteral("https://duckduckgo.com/?q=%s"));
+                    QString const resolvedQuery = Ravel::RavelConfig::resolveAddressInput(
+                        QStringLiteral("about:settings?x=1"), QStringLiteral("https://duckduckgo.com/?q=%s"));
+                    if (!resolvedPlain.startsWith(QStringLiteral("ravel://settings")))
+                        step23Fail << QStringLiteral("resolveAddressInput(about:settings)='%1'").arg(resolvedPlain);
+                    if (!resolvedQuery.startsWith(QStringLiteral("ravel://settings")))
+                        step23Fail << QStringLiteral("resolveAddressInput(about:settings?x=1)='%1'").arg(resolvedQuery);
+
+                    int const scratchWeb = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                    pumpMs(80);
+                    tabMgr->navigateActive(QStringLiteral("about:settings"));
+                    pumpMs(80);
+                    if (tabMgr->activeInternalPage() != QStringLiteral("settings")
+                        || !tabMgr->activeUrl().startsWith(QStringLiteral("ravel://settings"))) {
+                        step23Fail << QStringLiteral("navigateActive(about:settings) landed on '%1'").arg(tabMgr->activeUrl());
+                    }
+                    tabMgr->activateTab(scratchWeb);
+                    pumpMs(40);
+                    tabMgr->navigateActive(QStringLiteral("about:settings?x=1"));
+                    pumpMs(80);
+                    if (tabMgr->activeInternalPage() != QStringLiteral("settings")
+                        || !tabMgr->activeUrl().startsWith(QStringLiteral("ravel://settings"))) {
+                        step23Fail << QStringLiteral("navigateActive(about:settings?x=1) landed on '%1'").arg(tabMgr->activeUrl());
+                    }
+                    tabMgr->closeTab(scratchWeb);
+
+                    // Renderer-initiated top-level navigations to any non-allowlisted about: host (including
+                    // welcome, percent-encoded, mixed-case, meta-refresh, HTTP 302 redirect, and window.open/new-tab)
+                    // are refused; about:blank still works.
+                    if (!ctx.verifyPeekHttpServer || !ctx.verifyPeekHttpServer->start()) {
+                        step23Fail << QStringLiteral("failed to start local loopback server");
+                    } else {
+                        QString const localBase = QStringLiteral("http://127.0.0.1:%1").arg(ctx.verifyPeekHttpServer->port());
+                        static QStringList const forbiddenTitles {
+                            QStringLiteral("Settings"),
+                            QStringLiteral("Welcome"),
+                            QStringLiteral("Crash Reports"),
+                            QStringLiteral("Extensions"),
+                            QStringLiteral("Support"),
+                            QStringLiteral("About URLs"),
+                            QStringLiteral("Untrusted Certificate"),
+                        };
+                        QStringList const navRoutes {
+                            QStringLiteral("/nav-about-settings"),
+                            QStringLiteral("/nav-about-pct-settings"),
+                            QStringLiteral("/nav-about-mixed-settings"),
+                            QStringLiteral("/nav-about-crashes"),
+                            QStringLiteral("/nav-about-pct-crashes"),
+                            QStringLiteral("/nav-about-welcome"),
+                            QStringLiteral("/nav-about-pct-welcome"),
+                            QStringLiteral("/nav-about-mixed-welcome"),
+                            QStringLiteral("/nav-about-extensions"),
+                            QStringLiteral("/nav-about-support"),
+                            QStringLiteral("/nav-about-about"),
+                            QStringLiteral("/nav-about-certificate"),
+                            QStringLiteral("/meta-about-pct-settings"),
+                            QStringLiteral("/meta-about-welcome"),
+                            QStringLiteral("/redir-about-pct-settings"),
+                            QStringLiteral("/redir-about-welcome"),
+                        };
+                        for (QString const& route : navRoutes) {
+                            int const navTab = tabMgr->createTab(localBase + route, true, -1, true);
+                            pumpUntil([&]() {
+                                auto* v = tabMgr->webViewForTab(navTab);
+                                return v && v->hasLivePageView();
+                            }, 4000);
+                            pumpMs(500);
+                            auto* v = tabMgr->webViewForTab(navTab);
+                            auto const* te = tabMgr->tabById(navTab);
+                            QString const curUrl = v ? v->url() : QString();
+                            QString const curTitle = te ? te->title : QString();
+                            bool const blockedUrlStillLoaded = Ravel::is_blocked_about_webui_url(curUrl, /*hasCertificateWarning=*/false);
+                            bool const landedOnForbiddenTitle = forbiddenTitles.contains(curTitle);
+                            if (blockedUrlStillLoaded || landedOnForbiddenTitle) {
+                                step23Fail << QStringLiteral("route %1 reached blocked about: page (url='%2' title='%3')")
+                                                  .arg(route, curUrl, curTitle);
+                            }
+                            tabMgr->closeTab(navTab);
+                            pumpMs(30);
+                        }
+
+                        // window.open + Application::open_url_in_new_tab must also refuse blocked about: URLs.
+                        int const tabsBeforeNewTab = tabMgr->rowCount();
+                        int const winOpenTab = tabMgr->createTab(localBase + QStringLiteral("/winopen-about-welcome"), true, -1, true);
+                        pumpUntil([&]() {
+                            auto* v = tabMgr->webViewForTab(winOpenTab);
+                            return v && v->hasLivePageView();
+                        }, 4000);
+                        pumpMs(400);
+                        if (tabMgr->rowCount() != tabsBeforeNewTab + 1)
+                            step23Fail << QStringLiteral("winopen-about-welcome opened extra tab (%1 vs %2)")
+                                              .arg(tabMgr->rowCount()).arg(tabsBeforeNewTab + 1);
+                        tabMgr->closeTab(winOpenTab);
+                        pumpMs(40);
+
+                        int const tabsBeforeAppOpen = tabMgr->rowCount();
+                        for (QString const& raw : { QStringLiteral("about:welcome"), QStringLiteral("about:%73ettings"),
+                                 QStringLiteral("about:%57elcome"), QStringLiteral("about:crashes"),
+                                 QStringLiteral("AbOuT:SeTtInGs") }) {
+                            auto const rawAk = Ravel::ak_byte_string_from_qstring(raw);
+                            if (auto parsed = URL::Parser::basic_parse(rawAk.view()); parsed.has_value())
+                                WebView::Application::the().open_url_in_new_tab(*parsed, Web::HTML::ActivateTab::Yes);
+                        }
+                        pumpMs(150);
+                        if (tabMgr->rowCount() != tabsBeforeAppOpen) {
+                            step23Fail << QStringLiteral("open_url_in_new_tab opened blocked about: tab (%1 vs %2)")
+                                              .arg(tabMgr->rowCount()).arg(tabsBeforeAppOpen);
+                        }
+
+                        int const blankTab = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                        bool const blankOk = pumpUntil([&]() {
+                            auto* v = tabMgr->webViewForTab(blankTab);
+                            return v && v->hasLivePageView() && !v->isLoading()
+                                && v->url() == QStringLiteral("about:blank");
+                        }, 4000);
+                        if (!blankOk)
+                            step23Fail << QStringLiteral("about:blank failed to load");
+                        tabMgr->closeTab(blankTab);
+                        ctx.verifyPeekHttpServer->stop();
+                    }
+
+                    reportStep(QStringLiteral("23.rav98-engine-telemetry-and-about-webui"), step23Fail.isEmpty(),
+                        step23Fail.isEmpty() ? QStringLiteral("telemetryLocked=true aboutSettingsMapped=true webUiBlocked=true")
+                                             : step23Fail.join(QStringLiteral("; ")));
+                }
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (22/22 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (23/23 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

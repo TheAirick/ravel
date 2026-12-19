@@ -281,7 +281,7 @@ bool runCommandWithStdinJson(
         ::close(stderrPipe[1]);
         return false;
     }
-    HostEnvironment::restoreFileLimitOf(pid); // the user's open-file limit, not Ravel's raised one
+    HostEnvironment::restoreHostLimitsOf(pid); // the user's open-file and core-dump limits, not Ravel's
 
     ::close(stdinPipe[0]);
     ::close(stderrPipe[1]);

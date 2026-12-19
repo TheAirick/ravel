@@ -1006,6 +1006,10 @@ void testSearchConfigAndAddressResolution()
         QStringLiteral("internal ravel:// passes through"));
     expect(RavelConfig::resolveAddressInput(QStringLiteral("about:blank"), kagi) == QStringLiteral("about:blank"),
         QStringLiteral("about: passes through"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("about:settings"), kagi) == QStringLiteral("ravel://settings"),
+        QStringLiteral("about:settings maps to ravel://settings"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("about:settings?foo=1"), kagi) == QStringLiteral("ravel://settings"),
+        QStringLiteral("about:settings?foo=1 maps to ravel://settings"));
     expect(RavelConfig::resolveAddressInput(QStringLiteral("https://netflix.com/browse"), kagi) == QStringLiteral("https://netflix.com/browse"),
         QStringLiteral("explicit https:// passes through"));
     expect(RavelConfig::resolveAddressInput(QStringLiteral("http://example.com"), kagi) == QStringLiteral("http://example.com"),
