@@ -8987,6 +8987,341 @@ void test_media_controller_rav62_player_rules()
             QStringLiteral("RAV-62 S19: order playing newest-start, 200ms hold keeps front, paused latest-pause first (play=%1 hold=%2 pause=%3)")
                 .arg(playingOrder).arg(holdKeepsB).arg(pausedLatestFirst).toUtf8().constData());
     }
+
+    // S20: Async in-page pause + tab/Space switch races, stale in-flight probe, and unrelated dataChanged
+    // under Erik's exact Settings > Media (Hide while watching: off, Playing: Follows me, Paused: Stays,
+    // Paused videos you switch away from: Hide them, Keep paused: Until dismissed).
+    {
+        auto runAsyncRace = [&](bool autoPip, bool probeBeforeAudioOff, bool withPreSwitchInFlight) {
+            Rav62Fixture f;
+            f.cfg.setMediaHideWhenWatching(false);
+            f.cfg.setMediaPlayingElsewhere(QStringLiteral("follow"));
+            f.cfg.setMediaPausedElsewhere(QStringLiteral("stay"));
+            f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            f.cfg.setMediaKeepPaused(QStringLiteral("dismissed"));
+            f.cfg.setMediaAutoPip(autoPip);
+            f.media.setPollTreatsTabsAsLiveForTesting(true);
+            QVector<ProbeReq> probes;
+            f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+                probes.append(ProbeReq { tabId, seq, std::move(cb) });
+            });
+            auto drain = [&](bool playing, bool userPaused) {
+                while (!probes.isEmpty()) {
+                    auto p = probes.takeFirst();
+                    p.cb(makeProbeJson(p.seq, playing, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), userPaused));
+                }
+            };
+
+            int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/s20-tab"));
+            f.tabs.activateTab(vid);
+            f.media.simulateAudioPlayStateForTesting(vid, true);
+            drain(true, false);
+            f.media.advanceClockForTesting(15'000);
+            f.media.runHoldTickForTesting();
+
+            ProbeReq preSwitch;
+            if (withPreSwitchInFlight) {
+                f.media.probeTabNow(vid);
+                if (!probes.isEmpty())
+                    preSwitch = probes.takeFirst();
+            }
+
+            if (probeBeforeAudioOff) {
+                f.tabs.activateTab(f.home);
+                if (withPreSwitchInFlight && preSwitch.cb)
+                    preSwitch.cb(makeProbeJson(preSwitch.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), false));
+                drain(false, true);
+                f.media.simulateAudioPlayStateForTesting(vid, false);
+            } else {
+                f.media.simulateAudioPlayStateForTesting(vid, false);
+                f.tabs.activateTab(f.home);
+                if (withPreSwitchInFlight && preSwitch.cb)
+                    preSwitch.cb(makeProbeJson(preSwitch.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), false));
+                drain(false, true);
+            }
+            // Drain any follow-up probe requested by the audio-off / switch transition.
+            drain(false, true);
+            f.afterHold();
+            return !f.shows(vid) && f.media.visibleTabIds().isEmpty() && !f.media.pipActive();
+        };
+
+        bool const okA_pip = runAsyncRace(true, false, false);
+        bool const okB_pip = runAsyncRace(true, true, false);
+        bool const okA_nopip = runAsyncRace(false, false, false);
+        bool const okB_nopip = runAsyncRace(false, true, false);
+        bool const okPre_pip = runAsyncRace(true, false, true);
+        bool const okPre_nopip = runAsyncRace(false, true, true);
+        check(okA_pip && okB_pip && okA_nopip && okB_nopip && okPre_pip && okPre_nopip,
+            QStringLiteral("RAV-62 S20a: async in-page pause + tab switch hides card under left_paused=hide "
+                           "(Apip=%1 Bpip=%2 Anp=%3 Bnp=%4 Ppip=%5 Pnp=%6)")
+                .arg(okA_pip).arg(okB_pip).arg(okA_nopip).arg(okB_nopip).arg(okPre_pip).arg(okPre_nopip)
+                .toUtf8().constData());
+
+        // Async in-page pause + Space switch (both to a Space with an awake tab and to an empty Space / Start Page).
+        auto runAsyncSpaceRace = [&](bool emptyTargetSpace) {
+            Rav62Fixture f;
+            f.cfg.setMediaHideWhenWatching(false);
+            f.cfg.setMediaPlayingElsewhere(QStringLiteral("follow"));
+            f.cfg.setMediaPausedElsewhere(QStringLiteral("follow"));
+            f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            f.cfg.setMediaKeepPaused(QStringLiteral("dismissed"));
+            f.cfg.setMediaAutoPip(false);
+            f.media.setPollTreatsTabsAsLiveForTesting(true);
+            QVector<ProbeReq> probes;
+            f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+                probes.append(ProbeReq { tabId, seq, std::move(cb) });
+            });
+            auto drain = [&](bool playing, bool userPaused) {
+                while (!probes.isEmpty()) {
+                    auto p = probes.takeFirst();
+                    p.cb(makeProbeJson(p.seq, playing, false, 1.0, 20.0, 600.0, QStringLiteral("SpaceVid"), userPaused));
+                }
+            };
+            QString targetWs = f.test;
+            if (emptyTargetSpace)
+                targetWs = f.tabs.createWorkspace(QStringLiteral("Empty"), QString(), QColor(QStringLiteral("#7DCFFF")));
+
+            int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/s20-space"));
+            f.tabs.activateTab(vid);
+            f.media.simulateAudioPlayStateForTesting(vid, true);
+            drain(true, false);
+            f.media.advanceClockForTesting(15'000);
+            f.media.runHoldTickForTesting();
+
+            f.media.simulateAudioPlayStateForTesting(vid, false);
+            f.tabs.switchWorkspace(targetWs);
+            drain(false, true);
+            f.afterHold();
+            bool const hiddenInOther = !f.shows(vid) && f.media.visibleTabIds().isEmpty();
+            f.goTo(f.personal);
+            bool const hiddenBackHome = !f.shows(vid) && f.media.visibleTabIds().isEmpty();
+            return hiddenInOther && hiddenBackHome;
+        };
+        bool const okSpaceAwake = runAsyncSpaceRace(false);
+        bool const okSpaceEmpty = runAsyncSpaceRace(true);
+        check(okSpaceAwake && okSpaceEmpty,
+            QStringLiteral("RAV-62 S20b: async in-page pause + Space switch hides card in both Spaces (awake=%1 empty=%2)")
+                .arg(okSpaceAwake).arg(okSpaceEmpty).toUtf8().constData());
+
+        // Stale in-flight probe returning playing=true after card pause on-tab + tab switch.
+        {
+            Rav62Fixture f;
+            f.cfg.setMediaHideWhenWatching(false);
+            f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            f.cfg.setMediaAutoPip(false);
+            f.media.setPollTreatsTabsAsLiveForTesting(true);
+            QVector<ProbeReq> probes;
+            f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+                probes.append(ProbeReq { tabId, seq, std::move(cb) });
+            });
+            int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/s20-stale"));
+            f.tabs.activateTab(vid);
+            f.media.simulateAudioPlayStateForTesting(vid, true);
+            while (!probes.isEmpty()) {
+                auto p = probes.takeFirst();
+                p.cb(makeProbeJson(p.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("StaleVid"), false));
+            }
+            f.media.advanceClockForTesting(15'000);
+            f.media.runHoldTickForTesting();
+            // Start an in-flight probe while playing, then pause on-tab and leave.
+            f.media.probeTabNow(vid);
+            ProbeReq stale = probes.takeFirst();
+            f.media.pause();
+            f.afterHold();
+            f.tabs.activateTab(f.home);
+            bool const hiddenBeforeStale = !f.shows(vid);
+            // Deliver the stale probe started before pause.
+            stale.cb(makeProbeJson(stale.seq, true, false, 1.0, 21.0, 600.0, QStringLiteral("StaleVid"), false));
+            while (!probes.isEmpty()) {
+                auto p = probes.takeFirst();
+                p.cb(makeProbeJson(p.seq, false, false, 1.0, 21.0, 600.0, QStringLiteral("StaleVid"), true));
+            }
+            f.afterHold();
+            bool const hiddenAfterStale = !f.shows(vid) && !f.media.isTabPlaying(vid);
+            check(hiddenBeforeStale && hiddenAfterStale,
+                QStringLiteral("RAV-62 S20c: stale in-flight playing probe cannot resurrect paused-and-left card (before=%1 after=%2)")
+                    .arg(hiddenBeforeStale).arg(hiddenAfterStale).toUtf8().constData());
+        }
+
+        // Unrelated TitleRole dataChanged while tab->isAudible lags after pauseOnTab.
+        {
+            Rav62Fixture f;
+            f.cfg.setMediaHideWhenWatching(false);
+            f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            f.cfg.setMediaAutoPip(false);
+            int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/s20-title"));
+            f.tabs.activateTab(vid);
+            f.tabs.setTabAudibleForTesting(vid, true);
+            f.media.advanceClockForTesting(15'000);
+            f.media.runHoldTickForTesting();
+            f.media.pause();
+            f.afterHold();
+            f.tabs.activateTab(f.home);
+            bool const hiddenBeforeTitle = !f.shows(vid);
+            // Simulate Ladybird sending a title update while TabEntry::isAudible is still true.
+            f.tabs.setTabPresentationForTesting(vid, QStringLiteral("Updated Title"), QString());
+            f.afterHold();
+            bool const hiddenAfterTitle = !f.shows(vid) && !f.media.isTabPlaying(vid);
+            check(hiddenBeforeTitle && hiddenAfterTitle,
+                QStringLiteral("RAV-62 S20d: unrelated TitleRole update cannot resurrect paused-and-left card (before=%1 after=%2)")
+                    .arg(hiddenBeforeTitle).arg(hiddenAfterTitle).toUtf8().constData());
+        }
+
+        // Full 2 x 2 x 4 matrix: left_paused x paused_elsewhere x keep_paused, both tab switch and Space switch.
+        {
+            bool matrixOk = true;
+            QString matrixDetail;
+            for (QString const left : { QStringLiteral("hide"), QStringLiteral("show") }) {
+                for (QString const pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+                    for (QString const kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
+                        // Play -> pause -> switch tab (stay in same Space).
+                        {
+                            Rav62Fixture f;
+                            f.cfg.setMediaHideWhenWatching(false);
+                            f.cfg.setMediaLeftPaused(left);
+                            f.cfg.setMediaPausedElsewhere(pe);
+                            f.cfg.setMediaKeepPaused(kp);
+                            int const v = f.tabIn(f.personal, QStringLiteral("https://video.example/m-tab"));
+                            f.tabs.activateTab(v);
+                            f.play(v, QStringLiteral("M"));
+                            f.pauseInPage(v, QStringLiteral("M"));
+                            f.afterHold();
+                            f.tabs.activateTab(f.home);
+                            bool const wantTab = (left == QStringLiteral("show")) && (kp != QStringLiteral("off"));
+                            bool ok = (f.shows(v) == wantTab);
+                            if (wantTab && kp == QStringLiteral("1h")) {
+                                f.media.advanceClockForTesting(59LL * 60 * 1000);
+                                f.media.runHoldTickForTesting();
+                                ok = ok && f.shows(v);
+                                f.media.advanceClockForTesting(2LL * 60 * 1000);
+                                f.media.runHoldTickForTesting();
+                                ok = ok && !f.shows(v);
+                            } else if (wantTab && kp == QStringLiteral("1d")) {
+                                f.media.advanceClockForTesting(23LL * 60 * 60 * 1000);
+                                f.media.runHoldTickForTesting();
+                                ok = ok && f.shows(v);
+                                f.media.advanceClockForTesting(2LL * 60 * 60 * 1000);
+                                f.media.runHoldTickForTesting();
+                                ok = ok && !f.shows(v);
+                            }
+                            if (!ok) {
+                                matrixOk = false;
+                                matrixDetail += QStringLiteral(" tab(%1,%2,%3)").arg(left, pe, kp);
+                            }
+                        }
+                        // Play -> pause -> switch Space, then return to personal home.
+                        {
+                            Rav62Fixture f;
+                            f.cfg.setMediaHideWhenWatching(false);
+                            f.cfg.setMediaLeftPaused(left);
+                            f.cfg.setMediaPausedElsewhere(pe);
+                            f.cfg.setMediaKeepPaused(kp);
+                            int const v = f.tabIn(f.personal, QStringLiteral("https://video.example/m-ws"));
+                            f.tabs.activateTab(v);
+                            f.play(v, QStringLiteral("M"));
+                            f.pauseInPage(v, QStringLiteral("M"));
+                            f.afterHold();
+                            f.goTo(f.test);
+                            bool const wantOther = (left == QStringLiteral("show"))
+                                && (pe == QStringLiteral("follow"))
+                                && (kp != QStringLiteral("off"));
+                            bool ok = (f.shows(v) == wantOther);
+                            f.goTo(f.personal);
+                            bool const wantHome = (left == QStringLiteral("show")) && (kp != QStringLiteral("off"));
+                            ok = ok && (f.shows(v) == wantHome);
+                            if (!ok) {
+                                matrixOk = false;
+                                matrixDetail += QStringLiteral(" ws(%1,%2,%3)").arg(left, pe, kp);
+                            }
+                        }
+                    }
+                }
+            }
+            // PiP stays visible under Hide them + Don't keep; card-pause while already away stays under Hide them.
+            Rav62Fixture fExc;
+            fExc.cfg.setMediaHideWhenWatching(false);
+            fExc.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            fExc.cfg.setMediaKeepPaused(QStringLiteral("off"));
+            int const pipV = fExc.tabIn(fExc.personal, QStringLiteral("https://video.example/m-pip"));
+            fExc.tabs.activateTab(pipV);
+            fExc.play(pipV, QStringLiteral("PiP"));
+            bool const entered = fExc.media.enterPip(pipV);
+            fExc.pauseInPage(pipV, QStringLiteral("PiP"));
+            fExc.afterHold();
+            fExc.tabs.activateTab(fExc.home);
+            bool const pipKept = entered && fExc.shows(pipV);
+            fExc.media.exitPip(false);
+            int const cardV = fExc.tabIn(fExc.personal, QStringLiteral("https://video.example/m-card"));
+            fExc.play(cardV, QStringLiteral("Card"));
+            fExc.media.togglePlayPauseItem(cardV);
+            fExc.afterHold();
+            bool const cardAwayKept = fExc.shows(cardV);
+            check(matrixOk && pipKept && cardAwayKept,
+                QStringLiteral("RAV-62 S20e: 2x2x4 paused-media matrix + PiP/card-away exceptions (m=%1 pip=%2 card=%3%4)")
+                    .arg(matrixOk).arg(pipKept).arg(cardAwayKept).arg(matrixDetail).toUtf8().constData());
+        }
+
+        // Stack eligibility matrix.
+        {
+            Rav62Fixture f;
+            f.cfg.setMediaHideWhenWatching(true);
+            f.cfg.setMediaPlayingElsewhere(QStringLiteral("follow"));
+            f.cfg.setMediaPausedElsewhere(QStringLiteral("follow"));
+            f.cfg.setMediaLeftPaused(QStringLiteral("show"));
+            f.cfg.setMediaKeepPaused(QStringLiteral("dismissed"));
+            int const a = f.tabIn(f.personal, QStringLiteral("https://video.example/st-a"));
+            int const b = f.tabIn(f.test, QStringLiteral("https://video.example/st-b"));
+            f.play(a, QStringLiteral("A"));
+            f.play(b, QStringLiteral("B"));
+            bool const twoPlaying = f.media.itemCount() == 2;
+            f.tabs.activateTab(a);
+            f.pauseInPage(a, QStringLiteral("A"));
+            f.afterHold();
+            f.tabs.activateTab(f.home);
+            bool const onePlayOnePausedShow = f.media.itemCount() == 2;
+            f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            bool const onePlayOnePausedHide = f.media.itemCount() == 1 && f.shows(b) && !f.shows(a);
+            f.cfg.setMediaLeftPaused(QStringLiteral("show"));
+            f.tabs.activateTab(b);
+            f.pauseInPage(b, QStringLiteral("B"));
+            f.afterHold();
+            f.goTo(f.personal);
+            bool const twoPausedShow = f.media.itemCount() == 2;
+            f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            bool const twoPausedHide = f.media.itemCount() == 0 && !f.media.visibleInTray();
+            // PiP paused + 1 playing -> 2 even under hide + off.
+            f.cfg.setMediaKeepPaused(QStringLiteral("off"));
+            f.play(a, QStringLiteral("A"));
+            bool const entered = f.media.enterPip(a);
+            f.pauseInPage(a, QStringLiteral("A"));
+            f.afterHold();
+            f.play(b, QStringLiteral("B"));
+            bool const pipAndPlaying = entered && f.media.itemCount() == 2;
+            f.media.exitPip(false);
+            // Sequential A -> pause -> B -> pause -> 1 (Rule 3 puts A away).
+            Rav62Fixture fSeq;
+            fSeq.cfg.setMediaLeftPaused(QStringLiteral("show"));
+            fSeq.cfg.setMediaKeepPaused(QStringLiteral("dismissed"));
+            int const sa = fSeq.tabIn(fSeq.personal, QStringLiteral("https://video.example/seq-a"));
+            int const sb = fSeq.tabIn(fSeq.personal, QStringLiteral("https://video.example/seq-b"));
+            fSeq.tabs.activateTab(sa);
+            fSeq.play(sa, QStringLiteral("SA"));
+            fSeq.pauseInPage(sa, QStringLiteral("SA"));
+            fSeq.afterHold();
+            fSeq.tabs.activateTab(sb);
+            fSeq.play(sb, QStringLiteral("SB"));
+            fSeq.pauseInPage(sb, QStringLiteral("SB"));
+            fSeq.afterHold();
+            fSeq.tabs.activateTab(fSeq.home);
+            bool const seqOnlyOne = fSeq.media.itemCount() == 1 && fSeq.shows(sb) && !fSeq.shows(sa);
+            check(twoPlaying && onePlayOnePausedShow && onePlayOnePausedHide && twoPausedShow && twoPausedHide
+                    && pipAndPlaying && seqOnlyOne,
+                QStringLiteral("RAV-62 S20f: stack eligibility matrix (2p=%1 1p1ps=%2 1p1ph=%3 2ps=%4 2ph=%5 pip=%6 seq=%7)")
+                    .arg(twoPlaying).arg(onePlayOnePausedShow).arg(onePlayOnePausedHide)
+                    .arg(twoPausedShow).arg(twoPausedHide).arg(pipAndPlaying).arg(seqOnlyOne)
+                    .toUtf8().constData());
+        }
+    }
 }
 
 static void test_rav71_content_blocker_bridge_manifest_and_counts()
