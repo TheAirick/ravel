@@ -266,7 +266,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_about_release_notes"
-            title: qsTr("Release Notes")
+            title: qsTr("Release notes")
             kind: "link"
             clickableRow: true
             showDivider: false
@@ -275,7 +275,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_about_report_problem"
-            title: qsTr("Report a Problem")
+            title: qsTr("Report a problem")
             subtitle: qsTr("Opens GitHub with your version filled in. You review it before posting.")
             kind: "link"
             clickableRow: true

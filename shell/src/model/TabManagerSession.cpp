@@ -43,12 +43,7 @@ QColor parse_optional_color(QString const& hex)
 
 QString sanitize_session_url(QString const& rawUrl)
 {
-    QString const trimmed = rawUrl.trimmed();
-    if (trimmed.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) == 0
-        || trimmed.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0) {
-        return {};
-    }
-    return trimmed;
+    return SessionStore::sanitizeSessionUrl(rawUrl);
 }
 
 } // namespace
@@ -344,10 +339,13 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
 
     QJsonArray archivedArr;
     for (auto const& arch : snap.archivedTabs) {
+        QString const sanitizedArchUrl = sanitize_session_url(arch.url);
+        if (sanitizedArchUrl.isEmpty())
+            continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("archiveId"), arch.archiveId);
         obj.insert(QStringLiteral("title"), arch.title);
-        obj.insert(QStringLiteral("url"), arch.url);
+        obj.insert(QStringLiteral("url"), sanitizedArchUrl);
         obj.insert(QStringLiteral("faviconSource"), arch.faviconSource);
         obj.insert(QStringLiteral("workspaceId"), arch.workspaceId);
         obj.insert(QStringLiteral("groupId"), arch.groupId);
@@ -808,9 +806,13 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         seenArchiveIds.insert(archId);
         maxArchiveNum = std::max(maxArchiveNum, numeric_suffix_for_prefix(archId, QStringLiteral("archive-")));
 
+        QString const sanitizedArchUrl = sanitize_session_url(obj.value(QStringLiteral("url")).toString());
+        if (sanitizedArchUrl.isEmpty())
+            continue;
+
         ArchivedTabEntry arch;
         arch.archiveId = archId;
-        arch.url = obj.value(QStringLiteral("url")).toString().trimmed();
+        arch.url = sanitizedArchUrl;
         arch.title = obj.value(QStringLiteral("title")).toString().trimmed();
         if (arch.title.isEmpty())
             arch.title = arch.url.isEmpty() ? QStringLiteral("Archived Tab") : displayHostForUrl(arch.url);

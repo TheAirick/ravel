@@ -415,6 +415,11 @@ Rectangle {
         return SettingsIndex.entryById(rowId) !== null || SettingsIndex.templateForId(rowId) !== null
     }
 
+    function indexTitleForId(rowId) {
+        var e = SettingsIndex.entryById(rowId)
+        return e ? String(e.title || "") : ""
+    }
+
     function indexIdsForRoute(route) {
         var out = []
         var split = SettingsIndex.splitRoute(route)

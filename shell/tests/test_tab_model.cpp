@@ -2087,6 +2087,117 @@ void test_session_persistence_and_lazy_restore()
                 && withLink.tabById(linkTab)->url == QStringLiteral("https://link.example/"),
             "Session restore with zero saved tabs plus a startup link opens only the link tab (RAV-56)");
     }
+
+    // 7. RAV-99: Session URL allow-list keeps http, https, ravel, non-blank about, file, and
+    // safe view-source URLs on save and restore while dropping javascript: and data:.
+    {
+        QStringList const allowed {
+            QStringLiteral("http://example.com"),
+            QStringLiteral("https://example.com/p?q=1"),
+            QStringLiteral("ravel://settings/general"),
+            QStringLiteral("about:settings"),
+            QStringLiteral("about:preferences"),
+            QStringLiteral("about:version"),
+            QStringLiteral("file:///tmp/local.html"),
+            QStringLiteral("view-source:https://example.com"),
+            QStringLiteral("view-source:http://example.com/a"),
+            QStringLiteral("view-source:file:///tmp/a.html"),
+        };
+        bool allowedOk = true;
+        for (QString const& u : allowed) {
+            if (Ravel::SessionStore::sanitizeSessionUrl(u) != u)
+                allowedOk = false;
+        }
+        check(allowedOk, "RAV-99: sanitizeSessionUrl allows http, https, ravel, non-blank about, file, and safe view-source URLs");
+
+        QStringList const rejected {
+            QStringLiteral("javascript:alert(1)"),
+            QStringLiteral("  JaVaScRiPt:alert(1)"),
+            QStringLiteral("java\nscript:alert(1)"),
+            QStringLiteral("data:text/html,hi"),
+            QStringLiteral("blob:https://example.com/id"),
+            QStringLiteral("view-source:javascript:alert(1)"),
+            QStringLiteral("view-source:data:text/html,hi"),
+            QStringLiteral("view-source:view-source:https://example.com"),
+            QStringLiteral("view-source:"),
+            QStringLiteral("file://"),
+            QStringLiteral("ftp://example.com/a"),
+            QStringLiteral("about:blank"),
+            QStringLiteral("about:blank#x"),
+            QStringLiteral("about:srcdoc"),
+            QStringLiteral("http:nohost"),
+            QStringLiteral("https://"),
+            QStringLiteral("not-a-url"),
+        };
+        bool rejectedOk = true;
+        for (QString const& u : rejected) {
+            if (!Ravel::SessionStore::sanitizeSessionUrl(u).isEmpty())
+                rejectedOk = false;
+        }
+        check(rejectedOk, "RAV-99: sanitizeSessionUrl rejects javascript, data, unsafe view-source, blank, and malformed URLs");
+
+        QJsonObject badRoot;
+        badRoot.insert(QStringLiteral("version"), Ravel::SessionStore::kSchemaVersion);
+        badRoot.insert(QStringLiteral("tabs"), QJsonArray {
+            QJsonObject { { QStringLiteral("id"), -5 }, { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") }, { QStringLiteral("title"), QJsonValue::Null } },
+            QJsonObject { { QStringLiteral("id"), 1 }, { QStringLiteral("url"), 42 }, { QStringLiteral("title"), QStringLiteral("bad") } },
+            QJsonObject { { QStringLiteral("id"), 2 }, { QStringLiteral("url"), QStringLiteral("data:text/html,x") }, { QStringLiteral("title"), QStringLiteral("data") } },
+            QJsonObject { { QStringLiteral("id"), 3 }, { QStringLiteral("url"), QStringLiteral("view-source:javascript:alert(1)") }, { QStringLiteral("title"), QStringLiteral("vsjs") } },
+        });
+        Ravel::TabManager badDst;
+        badDst.setAutoSaveEnabled(false);
+        check(badDst.restoreSessionFromJson(badRoot)
+                && badDst.rowCount() == 0
+                && badDst.startPageState() == QStringLiteral("resting"),
+            "RAV-99: damaged session with only unsafe tabs falls back to resting start page");
+
+        QJsonObject mixedRoot;
+        mixedRoot.insert(QStringLiteral("version"), Ravel::SessionStore::kSchemaVersion);
+        mixedRoot.insert(QStringLiteral("tabs"), QJsonArray {
+            QJsonObject { { QStringLiteral("id"), 1 }, { QStringLiteral("url"), QStringLiteral("https://ok.example.com") }, { QStringLiteral("title"), QStringLiteral("OK") } },
+            QJsonObject { { QStringLiteral("id"), 2 }, { QStringLiteral("url"), QStringLiteral("ravel://settings/general") }, { QStringLiteral("title"), QStringLiteral("Settings") } },
+            QJsonObject { { QStringLiteral("id"), 3 }, { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") }, { QStringLiteral("title"), QStringLiteral("JS") } },
+            QJsonObject { { QStringLiteral("id"), 4 }, { QStringLiteral("url"), QStringLiteral("file:///tmp/local.html") }, { QStringLiteral("title"), QStringLiteral("File") } },
+            QJsonObject { { QStringLiteral("id"), 5 }, { QStringLiteral("url"), QStringLiteral("view-source:https://example.com") }, { QStringLiteral("title"), QStringLiteral("Source") } },
+            QJsonObject { { QStringLiteral("id"), 6 }, { QStringLiteral("url"), QStringLiteral("data:text/html,x") }, { QStringLiteral("title"), QStringLiteral("Data") } },
+        });
+        mixedRoot.insert(QStringLiteral("archivedTabs"), QJsonArray {
+            QJsonObject { { QStringLiteral("archiveId"), QStringLiteral("a-1") }, { QStringLiteral("url"), QStringLiteral("file:///tmp/arch.html") }, { QStringLiteral("title"), QStringLiteral("ArchFile") } },
+            QJsonObject { { QStringLiteral("archiveId"), QStringLiteral("a-2") }, { QStringLiteral("url"), QStringLiteral("https://arch.example.com") }, { QStringLiteral("title"), QStringLiteral("Arch") } },
+            QJsonObject { { QStringLiteral("archiveId"), QStringLiteral("a-3") }, { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") }, { QStringLiteral("title"), QStringLiteral("BadJS") } },
+            QJsonObject { { QStringLiteral("archiveId"), QStringLiteral("a-4") }, { QStringLiteral("url"), QStringLiteral("data:text/html,bad") }, { QStringLiteral("title"), QStringLiteral("BadData") } },
+        });
+        Ravel::TabManager mixedDst;
+        mixedDst.setAutoSaveEnabled(false);
+        check(mixedDst.restoreSessionFromJson(mixedRoot)
+                && mixedDst.rowCount() == 4
+                && mixedDst.tabById(1) != nullptr
+                && mixedDst.tabById(2) != nullptr
+                && mixedDst.tabById(3) == nullptr
+                && mixedDst.tabById(4) != nullptr
+                && mixedDst.tabById(5) != nullptr
+                && mixedDst.tabById(6) == nullptr
+                && mixedDst.archivedCount() == 2,
+            "RAV-99: mixed session keeps safe, file, and view-source tabs and archive entries while dropping javascript and data");
+
+        QTemporaryDir roundTripDir;
+        QString const roundTripPath = roundTripDir.filePath(QStringLiteral("session.json"));
+        mixedDst.setSessionPathForTesting(roundTripPath);
+        Ravel::TabManager reloaded;
+        reloaded.setAutoSaveEnabled(false);
+        reloaded.setSessionPathForTesting(roundTripPath);
+        QJsonObject roundTripJson;
+        check(mixedDst.saveSessionNow()
+                && Ravel::SessionStore::loadJsonFromFile(roundTripPath, roundTripJson)
+                && reloaded.restoreSessionFromJson(roundTripJson)
+                && reloaded.rowCount() == 4
+                && reloaded.tabById(1) != nullptr
+                && reloaded.tabById(2) != nullptr
+                && reloaded.tabById(4) != nullptr
+                && reloaded.tabById(5) != nullptr
+                && reloaded.archivedCount() == 2,
+            "RAV-99: save and reload round-trip preserves file and view-source tabs and archive entries");
+    }
 }
 
 // RAV-56 bugs 9 and 10 (found by the ravel-known-bugs-tests structure fuzzer).

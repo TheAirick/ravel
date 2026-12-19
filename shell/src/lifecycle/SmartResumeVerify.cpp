@@ -1527,6 +1527,71 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
     // ---- 18. RAV-30: Play and PiP wake a sleeping media tab in another Space ----
     runMediaWakeChecks(h, env.root, tabs, lifecycle, baseA, baseC);
 
+    // ---- 19. RAV-99: Unload-level Sleep now and bulk sleep preserve smart-resume state ----
+    {
+        auto runSleepResumeCheck = [&](QString const& stepName, QString const& noteText, QString const& pickVal, bool useBulk) {
+            int const tab = tabs->createTab(baseA + QStringLiteral("/resume-start"), true, -1, true);
+            RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-start"), 15000);
+            if (view)
+                view->loadUrl(baseA + QStringLiteral("/resume-page"));
+            view = view ? waitForPage(tabs, tab, QStringLiteral("/resume-page"), 15000) : nullptr;
+            bool const ready = view && fixtureVideoReady(view, 15000);
+            bool const stateSet = ready && setFixtureState(view, noteText, pickVal, /*withSecrets=*/true);
+            int const anchor = tabs->createTab(baseA + QStringLiteral("/resume-plain"), true, -1, true);
+            waitForPage(tabs, anchor, QStringLiteral("/resume-plain"), 15000);
+            tabs->setTabSleepLevel(tab, QStringLiteral("unload"), QStringLiteral("15m"));
+            bool sawPrompt = false;
+            QMetaObject::Connection promptConn = QObject::connect(tabs, &TabManager::beforeUnloadPromptShown, tabs, [&](int tid) {
+                if (tid == tab)
+                    sawPrompt = true;
+            });
+            bool invoked = false;
+            int slept = 0;
+            if (stateSet) {
+                if (useBulk) {
+                    slept = lifecycle->sleepHiddenTabsNow();
+                    invoked = slept >= 1;
+                } else {
+                    invoked = lifecycle->sleepTabNow(tab);
+                }
+            }
+            bool const unloaded = invoked && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+            QObject::disconnect(promptConn);
+            QJsonObject last;
+            qint64 const ms = unloaded
+                ? msUntilRestored(view, [&]() { tabs->activateTab(tab); },
+                    [&](QJsonObject const& s) { return restoredLike(s, noteText, pickVal); }, last)
+                : -1;
+            bool const ok = stateSet && invoked && unloaded && !sawPrompt && ms >= 0
+                && last.value(QStringLiteral("pw")).toString().isEmpty()
+                && last.value(QStringLiteral("ss")).toString() == QStringLiteral("kept-42")
+                && view->canGoBack()
+                && last.value(QStringLiteral("hs")).toString() == QStringLiteral("state-7")
+                && last.value(QStringLiteral("hl")).toInt() >= 2;
+            h.step(stepName, ok,
+                QStringLiteral("ready=%1 set=%2 slept=%3 unloaded=%4 prompt=%5 ms=%6 back=%7 state=%8")
+                    .arg(yesNo(ready), yesNo(stateSet))
+                    .arg(slept)
+                    .arg(yesNo(unloaded), yesNo(sawPrompt))
+                    .arg(ms)
+                    .arg(yesNo(view && view->canGoBack()), describe(last)));
+            if (tabs->tabById(tab))
+                tabs->closeTab(tab);
+            if (tabs->tabById(anchor))
+                tabs->closeTab(anchor);
+        };
+        runSleepResumeCheck(
+            QStringLiteral("19a.sleep-now-keeps-scroll-history-storage-and-form"),
+            QStringLiteral("sleep-now draft"),
+            QStringLiteral("b"),
+            /*useBulk=*/false);
+        runSleepResumeCheck(
+            QStringLiteral("19b.bulk-sleep-keeps-smart-resume-and-skips-user-edits"),
+            QStringLiteral("bulk draft"),
+            QStringLiteral("c"),
+            /*useBulk=*/true);
+    }
+
     if (h.failures == 0)
         std::cout << "--verify-resume: all smart resume checks passed\n" << std::flush;
     else

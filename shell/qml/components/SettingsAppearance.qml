@@ -72,7 +72,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_theme_accent"
-            title: qsTr("Accent Color")
+            title: qsTr("Accent color")
             subtitle: qsTr("Used for focus, selection, and Spaces without a color.")
             caption: {
                 if (RavelConfig.themeAccent === "system" && appearanceRoot.themeHasAccent)
@@ -122,7 +122,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_appearance_app_icon_desktop"
-            title: qsTr("Use in Dock and App Launcher")
+            title: qsTr("Use in dock and app launcher")
             subtitle: qsTr("Shows this icon outside Ravel too. Switching back to Carbon restores the default.")
             caption: AppIconManager.desktopStatusText
             stacked: appearanceRoot.stacked
@@ -145,7 +145,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_window_glass"
-            title: qsTr("Glass Effect")
+            title: qsTr("Glass effect")
             subtitle: qsTr("Frosted, see-through sidebar. Auto uses it when your desktop supports blur.")
             caption: RavelConfig.glassRestartRequired ? qsTr("Restart Ravel to turn glass back on") : ""
             stacked: appearanceRoot.stacked
@@ -167,7 +167,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_theme_glass_opacity"
-            title: qsTr("Glass Opacity")
+            title: qsTr("Glass opacity")
             subtitle: qsTr("How solid the sidebar looks.")
             caption: {
                 if (!RavelConfig.glassAvailable)
@@ -200,7 +200,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_theme_glass_tint"
-            title: qsTr("Glass Tint")
+            title: qsTr("Glass tint")
             subtitle: qsTr("A soft color behind the glass. Clear follows light or dark mode.")
             caption: {
                 if (RavelConfig.themeGlassTintExplicit && appearanceRoot.themeHasGlassColor)
@@ -256,7 +256,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_sidebar_side"
-            title: qsTr("Sidebar Side")
+            title: qsTr("Sidebar side")
             stacked: appearanceRoot.stacked
             rowEnabled: appearanceRoot.controlsEnabled
 
@@ -294,7 +294,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_window_inset"
-            title: qsTr("Window Inset")
+            title: qsTr("Window inset")
             subtitle: qsTr("Gap between the page and the window edge.")
             caption: RavelConfig.chromeMode === "none" ? qsTr("Not used in Zero-Chrome.") : ""
             stacked: appearanceRoot.stacked
@@ -315,7 +315,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_window_radius"
-            title: qsTr("Corner Radius")
+            title: qsTr("Corner radius")
             subtitle: qsTr("Roundness of the page corners.")
             caption: RavelConfig.chromeMode === "none" ? qsTr("Not used in Zero-Chrome.") : ""
             stacked: appearanceRoot.stacked
@@ -336,7 +336,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_window_controls"
-            title: qsTr("Window Controls")
+            title: qsTr("Window controls")
             subtitle: qsTr("Close and minimize buttons. Auto hides them on tiling desktops.")
             caption: RavelConfig.windowControls === "auto"
                 ? (RavelConfig.effectiveWindowControls === "none"

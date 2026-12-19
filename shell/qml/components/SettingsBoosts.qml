@@ -75,7 +75,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_boosts_allow_js"
-            title: qsTr("Allow Custom Scripts")
+            title: qsTr("Allow custom scripts")
             subtitle: qsTr("Off by default for safety. Lets matching script files run when a page finishes loading.")
             stacked: boostsRoot.stacked
             showDivider: true

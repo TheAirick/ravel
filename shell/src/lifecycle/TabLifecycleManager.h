@@ -323,6 +323,7 @@ private:
     // menus' counts use the same test, so "Sleep 2 tabs now" acts on those 2.
     bool isBulkSleepCandidate(TabEntry const& tab, QSet<int> const& visible) const;
     int sleepTabsInBulk(QVector<int> const& ids);
+    bool sleepTabNowInternal(int tabId, bool promptIfDirty);
     RavelConfig* effectiveConfig() const;
     qint64 currentTimeMs() const;
     bool isTabExemptEntry(TabEntry const& tab, bool forFreeze) const;

@@ -9,6 +9,7 @@
 #include <QJsonParseError>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include <algorithm>
 #include <atomic>
@@ -442,6 +443,61 @@ bool SessionStore::isMeaningfulSessionBytes(QByteArray const& bytes)
     if (err.error != QJsonParseError::NoError || !doc.isObject())
         return false;
     return isMeaningfulSession(doc.object());
+}
+
+QString SessionStore::sanitizeSessionUrl(QString const& rawUrl)
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    for (QChar const ch : trimmed) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || u == 0x7f)
+            return {};
+    }
+    QUrl const parsed(trimmed, QUrl::TolerantMode);
+    if (!parsed.isValid())
+        return {};
+    QString const scheme = parsed.scheme().toLower();
+    if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) {
+        if (parsed.host().trimmed().isEmpty())
+            return {};
+        return trimmed;
+    }
+    if (scheme == QLatin1String("ravel"))
+        return trimmed;
+    if (scheme == QLatin1String("about")) {
+        QString const path = parsed.path().trimmed();
+        if (trimmed.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0
+            || trimmed.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
+            || path.compare(QStringLiteral("blank"), Qt::CaseInsensitive) == 0
+            || path.compare(QStringLiteral("srcdoc"), Qt::CaseInsensitive) == 0) {
+            return {};
+        }
+        return trimmed;
+    }
+    if (scheme == QLatin1String("file")) {
+        if (parsed.path().trimmed().isEmpty())
+            return {};
+        return trimmed;
+    }
+    if (scheme == QLatin1String("view-source")) {
+        QString const inner = trimmed.mid(12).trimmed();
+        if (inner.isEmpty())
+            return {};
+        QUrl const innerParsed(inner, QUrl::TolerantMode);
+        if (!innerParsed.isValid())
+            return {};
+        QString const innerScheme = innerParsed.scheme().toLower();
+        if ((innerScheme == QLatin1String("http") || innerScheme == QLatin1String("https"))
+            && !innerParsed.host().trimmed().isEmpty()) {
+            return trimmed;
+        }
+        if (innerScheme == QLatin1String("file") && !innerParsed.path().trimmed().isEmpty())
+            return trimmed;
+        return {};
+    }
+    return {};
 }
 
 bool SessionStore::isLegacyBlankSessionTab(QString const& rawUrl, QString const& rawTitle)

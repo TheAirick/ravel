@@ -1609,6 +1609,11 @@ void TabLifecycleManager::enforceLevelsNow()
 
 bool TabLifecycleManager::sleepTabNow(int tabId)
 {
+    return sleepTabNowInternal(tabId, /*promptIfDirty=*/true);
+}
+
+bool TabLifecycleManager::sleepTabNowInternal(int tabId, bool promptIfDirty)
+{
     if (!m_tabManager)
         return false;
     auto const* tab = m_tabManager->tabById(tabId);
@@ -1633,6 +1638,13 @@ bool TabLifecycleManager::sleepTabNow(int tabId)
         recomputeStats();
         return true;
     case SleepLevel::Unload:
+        if (promptIfDirty) {
+            QPointer<TabLifecycleManager> safeThis(this);
+            return m_tabManager->requestSleepDiscardCheck(tabId, [safeThis, tabId]() {
+                if (safeThis)
+                    safeThis->discardTabAsync(tabId, DiscardReason::UserRequest);
+            });
+        }
         discardTabAsync(tabId, DiscardReason::UserRequest);
         return true;
     }
@@ -2362,7 +2374,7 @@ int TabLifecycleManager::sleepTabsInBulk(QVector<int> const& ids)
     QSet<int> const visible = visibleTabIds();
     for (int id : ids) {
         auto const* tab = m_tabManager ? m_tabManager->tabById(id) : nullptr;
-        if (tab && isBulkSleepCandidate(*tab, visible) && sleepTabNow(id))
+        if (tab && isBulkSleepCandidate(*tab, visible) && sleepTabNowInternal(id, /*promptIfDirty=*/false))
             ++n;
     }
     return n;

@@ -2128,8 +2128,10 @@ SESSION_FIXTURES = {
     "null": lambda: b"null",
     "array": lambda: b"[]",
     "wrong-types": lambda: json.dumps({"version": "x", "tabs": "nope", "workspaces": 5, "activeTabId": "a"}).encode(),
+    # file: tabs are allowed on save/restore; javascript: and data: must never restore.
     "tab-bad-fields": lambda: json.dumps(session_with(tabs=[{"id": -5, "url": "javascript:alert(1)", "title": None, "workspaceId": "nowhere"},
                                                            {"id": 1, "url": 42, "title": "x" * 100000, "workspaceId": "default"},
+                                                           {"id": 2, "url": "data:text/html,<script>alert(1)</script>", "title": "data", "workspaceId": "default"},
                                                            {"id": 1, "url": "file:///etc/passwd", "title": "dup id", "workspaceId": "default"}])).encode(),
     "deep-nesting": lambda: b"{\"tabs\":" + b"[" * 100000 + b"]" * 100000 + b"}",
     "no-workspaces": lambda: json.dumps(dict(session_with(), workspaces=[])).encode(),
@@ -2158,8 +2160,8 @@ def c_session_corrupt(ctx):
         kept = (now == original) or bool(backups)
         rows.append("%s: %d tabs, original %s" % (name, len(tabs), "kept/backed up" if kept else "OVERWRITTEN"))
         ctx.log(rows[-1], "backups", backups)
-        if any(re.match(r"\s*javascript:", t.get("subtitle", ""), re.I) for t in tabs):
-            return FAIL, "session %s restored a javascript: tab" % name
+        if any(re.match(r"\s*(?:javascript|data):", t.get("subtitle", ""), re.I) for t in tabs):
+            return FAIL, "session %s restored a javascript: or data: tab" % name
     lost = [r for r in rows if "OVERWRITTEN" in r and not r.startswith(("empty", "null", "array"))]
     if lost:
         return FAIL, "an unreadable session file is silently replaced with no backup: %s" % "; ".join(lost[:4])

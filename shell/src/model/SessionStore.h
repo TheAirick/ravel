@@ -72,6 +72,9 @@ public:
     static void removeDamagedFiles(QString const& filePath);
     static bool isMeaningfulSession(QJsonObject const& root);
     static bool isMeaningfulSessionBytes(QByteArray const& bytes);
+    // Shared allow-list sanitizer for session tab and archive URLs
+    // (http, https, ravel, non-blank about, file, and view-source wrapping http/https/file).
+    static QString sanitizeSessionUrl(QString const& rawUrl);
     // Shared predicate (TabManager::restoreSessionFromJson & SessionCookiesStore) for legacy
     // empty / blank / "Ravel — Start" tab entries that are skipped on session restore.
     static bool isLegacyBlankSessionTab(QString const& rawUrl, QString const& rawTitle);

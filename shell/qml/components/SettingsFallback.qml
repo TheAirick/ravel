@@ -133,7 +133,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_fallback_browser"
-            title: qsTr("Fallback Browser")
+            title: qsTr("Fallback browser")
             caption: {
                 if (fallbackRoot.isDiscovering)
                     return ""
@@ -189,7 +189,7 @@ Column {
         SettingsRow {
             objectName: "settingsRow_fallback_custom_command"
             visible: fallbackRoot.customCommandOpen
-            title: qsTr("Custom Command")
+            title: qsTr("Custom command")
             subtitle: qsTr("Use a program name, a path, or a full command.")
             caption: fallbackRoot.customCommandError
             captionDanger: fallbackRoot.customCommandError.length > 0
@@ -277,7 +277,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_fallback_auto_redirect"
-            title: qsTr("Open Listed Sites Automatically")
+            title: qsTr("Open listed sites automatically")
             subtitle: qsTr("Sites below skip Ravel and open in your fallback browser.")
             stacked: fallbackRoot.stacked
             clickableRow: true
@@ -298,7 +298,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_fallback_domains"
-            title: qsTr("Sites That Always Open in Fallback")
+            title: qsTr("Sites that always open in fallback")
             stacked: true
             showDivider: false
             rowEnabled: fallbackRoot.controlsEnabled

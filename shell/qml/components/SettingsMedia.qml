@@ -26,7 +26,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_media_auto_pip"
-            title: qsTr("Auto Picture-in-Picture")
+            title: qsTr("Auto picture-in-picture")
             subtitle: qsTr("Pop playing video out when you switch tabs.")
             stacked: mediaRoot.stacked
             showDivider: false
@@ -43,7 +43,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_media_mpris"
-            title: qsTr("System Media Controls")
+            title: qsTr("System media controls")
             subtitle: qsTr("Use media keys and your desktop's player controls.")
             stacked: mediaRoot.stacked
             clickableRow: true
@@ -66,7 +66,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_media_mini_player"
-            title: qsTr("Mini Player in Sidebar")
+            title: qsTr("Mini player in sidebar")
             subtitle: qsTr("Show what's playing at the bottom of the sidebar.")
             stacked: mediaRoot.stacked
             showDivider: false
@@ -83,7 +83,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_media_hide_when_watching"
-            title: qsTr("Hide While You're Watching It")
+            title: qsTr("Hide while you're watching it")
             subtitle: qsTr("Tuck the player away while its tab is on screen.")
             indent: true
             isNew: true
@@ -101,7 +101,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_media_playing_elsewhere"
-            title: qsTr("Playing Media")
+            title: qsTr("Playing media")
             subtitle: qsTr("When you switch to another Space.")
             indent: true
             isNew: true
@@ -129,7 +129,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_media_paused_elsewhere"
-            title: qsTr("Paused Media")
+            title: qsTr("Paused media")
             subtitle: qsTr("Videos you paused, even after their tab goes to sleep.")
             indent: true
             isNew: true
@@ -173,7 +173,7 @@ Column {
 
         SettingsRow {
             objectName: "settingsRow_media_keep_paused"
-            title: qsTr("Keep Paused Media")
+            title: qsTr("Keep paused media")
             subtitle: qsTr("So you can pick up where you left off.")
             indent: true
             isNew: true

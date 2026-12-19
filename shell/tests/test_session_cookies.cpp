@@ -143,6 +143,23 @@ int main(int argc, char* argv[])
             QStringLiteral("policy: corrupt primary session.json"));
         expect(SessionCookiesStore::shouldRestoreForSession(true, false, sessionPath),
             QStringLiteral("policy: damaged session.json falls back to valid .last-good backup"));
+
+        // RAV-99: Only javascript:/data: tabs -> no restorable tabs -> do not restore session cookies
+        QJsonArray unsafeTabs;
+        unsafeTabs.append(QJsonObject { { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") }, { QStringLiteral("title"), QStringLiteral("JS") } });
+        unsafeTabs.append(QJsonObject { { QStringLiteral("url"), QStringLiteral("data:text/html,hi") }, { QStringLiteral("title"), QStringLiteral("Data") } });
+        expect(SessionStore::saveJsonToFile(sessionPath, make_session_json(unsafeTabs)),
+            QStringLiteral("policy: write unsafe-only session.json"));
+        expect(!SessionCookiesStore::shouldRestoreForSession(true, false, sessionPath),
+            QStringLiteral("policy: javascript/data-only tabs do not restore session cookies"));
+
+        // RAV-99: file: tabs are allowed on save/restore, so they count as restorable
+        QJsonArray fileTabs;
+        fileTabs.append(QJsonObject { { QStringLiteral("url"), QStringLiteral("file:///tmp/local.html") }, { QStringLiteral("title"), QStringLiteral("File") } });
+        expect(SessionStore::saveJsonToFile(sessionPath, make_session_json(fileTabs)),
+            QStringLiteral("policy: write file-tab session.json"));
+        expect(SessionCookiesStore::shouldRestoreForSession(true, false, sessionPath),
+            QStringLiteral("policy: file tabs count as restorable for session cookies"));
     }
 
     // 2. Capture, deterministic encoding, 0600/0700 file permissions, and full CookieJar round-trip
