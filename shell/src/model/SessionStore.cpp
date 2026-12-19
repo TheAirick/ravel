@@ -18,6 +18,7 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace Ravel {
@@ -88,6 +89,12 @@ bool write_bytes_atomically(
             *errorOut = QStringLiteral("failed to open temp session file: %1").arg(file.errorString());
         return false;
     }
+    // Tighten the temp file to 0600 before writing/committing so it is never created world/group-readable.
+    // Call fchmod on the open temp fd directly: QSaveFile's QFileDevice::setPermissions() targets the
+    // final filename rather than the open temporary file.
+    if (int const fd = file.handle(); fd >= 0)
+        (void)::fchmod(fd, S_IRUSR | S_IWUSR);
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
     std::function<void()> hook;
     if (runMidWriteHook) {
@@ -435,6 +442,16 @@ bool SessionStore::isMeaningfulSessionBytes(QByteArray const& bytes)
     if (err.error != QJsonParseError::NoError || !doc.isObject())
         return false;
     return isMeaningfulSession(doc.object());
+}
+
+bool SessionStore::isLegacyBlankSessionTab(QString const& rawUrl, QString const& rawTitle)
+{
+    QString const trimmedUrl = rawUrl.trimmed();
+    QString const trimmedTitle = rawTitle.trimmed();
+    return trimmedUrl.isEmpty()
+        || trimmedTitle == QStringLiteral("Ravel — Start")
+        || trimmedUrl.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
+        || trimmedUrl.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0;
 }
 
 void SessionStore::updateSessionBackups(

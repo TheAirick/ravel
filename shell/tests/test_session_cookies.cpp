@@ -1,5 +1,7 @@
+#include "config/RavelConfig.h"
 #include "model/SessionCookiesStore.h"
 #include "model/SessionStore.h"
+#include "model/TabManager.h"
 
 #include <AK/Time.h>
 #include <LibHTTP/Cookie/Cookie.h>
@@ -9,14 +11,21 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QThread>
 
+#include <dirent.h>
+#include <functional>
 #include <iostream>
+#include <limits.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 using Ravel::SessionCookieRecord;
 using Ravel::SessionCookiesStore;
@@ -270,6 +279,259 @@ int main(int argc, char* argv[])
             QStringLiteral("removeSnapshot deletes existing snapshot"));
         expect(SessionCookiesStore::removeSnapshot(snapPath),
             QStringLiteral("removeSnapshot succeeds when file is already absent"));
+    }
+
+    auto waitFor = [](std::function<bool()> const& pred, int timeoutMs = 5000) -> bool {
+        QElapsedTimer timer;
+        timer.start();
+        while (!pred()) {
+            if (timer.elapsed() >= timeoutMs)
+                return false;
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+        return true;
+    };
+
+    // 5. RAV-81 N1: skip rewrites when only lastAccessTime changed; DirSync::No on background saves
+    {
+        qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+        qint64 const sessionExpiryMs = 32503680000000LL;
+
+        auto jar = WebView::CookieJar::create(WebView::IsPrivate::No);
+        jar->update_cookie(make_cookie(
+            "wide", "1", "youtube.com", "/", /*persistent=*/false,
+            nowMs - 5000, nowMs - 2000, sessionExpiryMs,
+            /*secure=*/true, /*httpOnly=*/false, /*hostOnly=*/false,
+            HTTP::Cookie::SameSite::Lax));
+
+        auto const snapA = SessionCookiesStore::captureFromJar(*jar, nowMs);
+        auto snapB = snapA;
+        snapB[0].lastAccessTimeMs += 5000;
+        expect(SessionCookiesStore::sameSnapshotContent(snapA, snapB),
+            QStringLiteral("N1: sameSnapshotContent ignores lastAccessTimeMs-only differences"));
+        snapB[0].value = QStringLiteral("0");
+        expect(!SessionCookiesStore::sameSnapshotContent(snapA, snapB),
+            QStringLiteral("N1: sameSnapshotContent detects value changes"));
+
+        QString const snapPath = tempDir.filePath(QStringLiteral("n1/session-cookies.json"));
+        SessionCookiesStore store;
+        store.setPersistenceEnabled(true);
+        store.setSnapshotPath(snapPath);
+        store.setJarProviderForTesting([&jar]() { return jar.ptr(); });
+
+        int const dirSyncBefore = SessionStore::directorySyncCountForTesting();
+        expect(store.saveNow(), QStringLiteral("N1: initial saveNow succeeds"));
+        expect(store.writeCountForTesting() == 1, QStringLiteral("N1: initial saveNow performs 1 write"));
+        expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 1,
+            QStringLiteral("N1: saveNow uses DirSync::Yes"));
+
+        // Bump only last_access_time (same as a read-only cookie access during page navigation/XHR)
+        jar->update_cookie(make_cookie(
+            "wide", "1", "youtube.com", "/", /*persistent=*/false,
+            nowMs - 5000, nowMs + 5000, sessionExpiryMs,
+            /*secure=*/true, /*httpOnly=*/false, /*hostOnly=*/false,
+            HTTP::Cookie::SameSite::Lax));
+
+        store.saveInBackground();
+        expect(store.waitForIdle(), QStringLiteral("N1: background save finishes"));
+        expect(store.writeCountForTesting() == 1,
+            QStringLiteral("N1: background save skips rewrite when only lastAccessTime changed"));
+        expect(store.skippedWriteCountForTesting() == 1,
+            QStringLiteral("N1: skippedWriteCount increments on lastAccessTime-only background save"));
+        expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 1,
+            QStringLiteral("N1: skipped background save performs no directory fsync"));
+
+        // Sync save with only lastAccessTime changed after an already dir-synced write also skips.
+        expect(store.saveNow(), QStringLiteral("N1: saveNow with unchanged content succeeds"));
+        expect(store.writeCountForTesting() == 1 && store.skippedWriteCountForTesting() == 2,
+            QStringLiteral("N1: saveNow skips rewrite when already dir-synced with unchanged content"));
+        expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 1,
+            QStringLiteral("N1: skipped saveNow performs no extra directory fsync"));
+
+        // Mutate cookie value -> background save MUST write, and MUST use DirSync::No.
+        jar->update_cookie(make_cookie(
+            "wide", "0", "youtube.com", "/", /*persistent=*/false,
+            nowMs - 5000, nowMs + 9000, sessionExpiryMs,
+            /*secure=*/true, /*httpOnly=*/false, /*hostOnly=*/false,
+            HTTP::Cookie::SameSite::Lax));
+        store.saveInBackground();
+        expect(store.waitForIdle(), QStringLiteral("N1: mutated background save finishes"));
+        expect(store.writeCountForTesting() == 2,
+            QStringLiteral("N1: background save writes when cookie value changed"));
+        expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 1,
+            QStringLiteral("N1: background save uses DirSync::No"));
+
+        auto verifyJar = WebView::CookieJar::create(WebView::IsPrivate::No);
+        expect(SessionCookiesStore::restoreFileIntoJar(*verifyJar, snapPath, nowMs) == 1,
+            QStringLiteral("N1: mutated background snapshot restores 1 cookie"));
+        auto const ytUrl = URL::Parser::basic_parse("https://www.youtube.com/watch?v=123"sv);
+        expect(ytUrl.has_value()
+                && verifyJar->get_cookie(*ytUrl, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site()) == "wide=0"sv,
+            QStringLiteral("N1: disk snapshot reflects updated value wide=0"));
+
+        // Clean quit saveNow after a DirSync::No background write ensures durability.
+        expect(store.saveNow(), QStringLiteral("N1: final saveNow after background write succeeds"));
+        expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 2,
+            QStringLiteral("N1: saveNow after DirSync::No background write restores DirSync::Yes durability"));
+
+        store.shutdown();
+    }
+
+    // 6. RAV-81 N2: periodic 30 s refresh while non-private tabs are open, writing only on change
+    {
+        expect(SessionCookiesStore::kRefreshIntervalMs == 30000,
+            QStringLiteral("N2: default periodic refresh interval is 30 seconds"));
+
+        qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+        qint64 const sessionExpiryMs = 32503680000000LL;
+        auto jar = WebView::CookieJar::create(WebView::IsPrivate::No);
+
+        Ravel::RavelConfig cfg(/*autoLoadFromDisk=*/false);
+        Ravel::TabManager tabs;
+        tabs.setConfigForTesting(&cfg);
+
+        QString const snapPath = tempDir.filePath(QStringLiteral("n2/session-cookies.json"));
+        SessionCookiesStore store;
+        store.setPersistenceEnabled(true);
+        store.setSnapshotPath(snapPath);
+        store.setJarProviderForTesting([&jar]() { return jar.ptr(); });
+        store.setRefreshIntervalForTesting(25);
+        store.bindTabManager(&tabs);
+
+        expect(!store.refreshTimerActiveForTesting(),
+            QStringLiteral("N2: refresh timer is stopped when no tabs are open"));
+
+        // A tab in a Sandboxed Space must NOT start the shared-session refresh timer.
+        QString const defaultWs = tabs.activeWorkspaceId();
+        QString const sandboxWs = tabs.createWorkspace(QStringLiteral("Sandbox"));
+        cfg.setSpaceLoginsMode(sandboxWs, QStringLiteral("sandboxed"));
+        tabs.switchWorkspace(sandboxWs);
+        int const sandboxTab = tabs.createTab(QStringLiteral("https://sandbox.example.test/"), true);
+        expect(sandboxTab > 0 && !store.refreshTimerActiveForTesting(),
+            QStringLiteral("N2: refresh timer stays stopped when only Sandboxed tabs are open"));
+
+        // Opening a non-private tab starts the refresh timer and catches jar mutations with no navigation/input.
+        jar->update_cookie(make_cookie(
+            "wide", "1", "youtube.com", "/", /*persistent=*/false,
+            nowMs - 2000, nowMs - 1000, sessionExpiryMs,
+            /*secure=*/true, /*httpOnly=*/false, /*hostOnly=*/false,
+            HTTP::Cookie::SameSite::Lax));
+        tabs.switchWorkspace(defaultWs);
+        int const normalTab = tabs.createTab(QStringLiteral("https://www.youtube.com/watch?v=123"), true);
+        expect(normalTab > 0 && store.refreshTimerActiveForTesting(),
+            QStringLiteral("N2: refresh timer starts when a non-private tab is open"));
+
+        expect(waitFor([&]() { return store.writeCountForTesting() >= 1; }),
+            QStringLiteral("N2: periodic refresh writes initial session cookie snapshot"));
+        expect(store.waitForIdle(), QStringLiteral("N2: initial periodic refresh settles"));
+        expect(store.writeCountForTesting() == 1,
+            QStringLiteral("N2: initial periodic refresh wrote exactly once"));
+
+        // Subsequent ticks with only last_access_time changes must skip disk writes.
+        jar->update_cookie(make_cookie(
+            "wide", "1", "youtube.com", "/", /*persistent=*/false,
+            nowMs - 2000, nowMs + 4000, sessionExpiryMs,
+            /*secure=*/true, /*httpOnly=*/false, /*hostOnly=*/false,
+            HTTP::Cookie::SameSite::Lax));
+        expect(waitFor([&]() { return store.skippedWriteCountForTesting() >= 2; }),
+            QStringLiteral("N2: subsequent refresh ticks skip writes when nothing changed"));
+        expect(store.writeCountForTesting() == 1,
+            QStringLiteral("N2: writeCount remains 1 across unchanged refresh ticks"));
+
+        // Delete the cookie directly in the jar (simulating a mid-page XHR/JS removal without navigation or input).
+        WebView::CookieStorageKey const wideKey {
+            MUST(AK::String::from_utf8("wide"sv)),
+            MUST(AK::String::from_utf8("youtube.com"sv)),
+            /*host_only=*/false,
+            MUST(AK::String::from_utf8("/"sv)),
+            {},
+        };
+        expect(jar->delete_cookie(wideKey), QStringLiteral("N2: deleted wide cookie from jar"));
+        expect(waitFor([&]() { return store.writeCountForTesting() >= 2; }),
+            QStringLiteral("N2: periodic refresh detects cookie deletion and rewrites snapshot"));
+        expect(store.waitForIdle(), QStringLiteral("N2: post-deletion periodic refresh settles"));
+
+        auto checkJar = WebView::CookieJar::create(WebView::IsPrivate::No);
+        expect(SessionCookiesStore::restoreFileIntoJar(*checkJar, snapPath, nowMs) == 0,
+            QStringLiteral("N2: updated snapshot reflects cookie deletion (0 cookies restored)"));
+
+        // Unloading the last non-private tab stops the timer; closing it also keeps it stopped.
+        expect(tabs.unloadTab(normalTab), QStringLiteral("N2: unload non-private tab succeeds"));
+        expect(!store.refreshTimerActiveForTesting(),
+            QStringLiteral("N2: refresh timer stops when last non-private tab is unloaded"));
+        expect(tabs.activateTab(normalTab), QStringLiteral("N2: waking non-private tab succeeds"));
+        expect(store.refreshTimerActiveForTesting(),
+            QStringLiteral("N2: refresh timer restarts when non-private tab wakes"));
+        expect(tabs.closeTab(normalTab), QStringLiteral("N2: closing non-private tab succeeds"));
+        expect(!store.refreshTimerActiveForTesting(),
+            QStringLiteral("N2: refresh timer stops when last non-private tab is closed"));
+
+        store.shutdown();
+    }
+
+    // 7. RAV-81 N3: QSaveFile tightens temp file to 0600 BEFORE commit() even under permissive umask
+    {
+        mode_t const prevMask = ::umask(0022);
+        QString const dirPath = tempDir.filePath(QStringLiteral("n3"));
+        QString const targetPath = QDir(dirPath).filePath(QStringLiteral("session-cookies.json"));
+        bool sawTempFile = false;
+        bool tempFileWas0600 = false;
+        SessionStore::setMidWriteHookForTesting([&]() {
+            QString const canonicalDir = QFileInfo(dirPath).canonicalFilePath();
+            QString const prefix = (canonicalDir.isEmpty() ? dirPath : canonicalDir) + QLatin1Char('/');
+            // Inspect open fds first so Linux O_TMPFILE inodes (which have no directory entry until
+            // linkat() in QSaveFile::commit() and appear as "(deleted)" symlinks in /proc/self/fd)
+            // are checked directly before commit().
+            if (DIR* procDir = ::opendir("/proc/self/fd")) {
+                while (dirent* ent = ::readdir(procDir)) {
+                    if (ent->d_name[0] == '.')
+                        continue;
+                    bool ok = false;
+                    int const fd = QString::fromLatin1(ent->d_name).toInt(&ok);
+                    if (!ok || fd < 0)
+                        continue;
+                    char linkBuf[PATH_MAX] {};
+                    QByteArray const fdPath = QStringLiteral("/proc/self/fd/%1").arg(fd).toUtf8();
+                    ssize_t const n = ::readlink(fdPath.constData(), linkBuf, sizeof(linkBuf) - 1);
+                    if (n <= 0)
+                        continue;
+                    linkBuf[n] = '\0';
+                    QString const target = QFile::decodeName(QByteArray(linkBuf, static_cast<qsizetype>(n)));
+                    if (!target.startsWith(prefix))
+                        continue;
+                    struct stat st {};
+                    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+                        sawTempFile = true;
+                        tempFileWas0600 = ((st.st_mode & 0777) == 0600);
+                    }
+                }
+                ::closedir(procDir);
+            }
+            if (!sawTempFile) {
+                QDir const d(dirPath);
+                for (QFileInfo const& fi : d.entryInfoList(QDir::Files | QDir::Hidden | QDir::NoSymLinks)) {
+                    struct stat st {};
+                    if (::stat(QFile::encodeName(fi.absoluteFilePath()).constData(), &st) == 0) {
+                        sawTempFile = true;
+                        tempFileWas0600 = ((st.st_mode & 0777) == 0600);
+                    }
+                }
+            }
+        });
+        bool const saved = SessionCookiesStore::saveSnapshotBytes(
+            targetPath,
+            QByteArrayLiteral("{\"version\":1,\"cookies\":[]}"));
+        SessionStore::setMidWriteHookForTesting({});
+        ::umask(prevMask);
+
+        expect(saved, QStringLiteral("N3: saveSnapshotBytes succeeds under permissive umask 0022"));
+        expect(sawTempFile && tempFileWas0600,
+            QStringLiteral("N3: QSaveFile temp file is already 0600 before commit()"));
+        struct stat finalSt {};
+        expect(::stat(QFile::encodeName(targetPath).constData(), &finalSt) == 0
+                && (finalSt.st_mode & 0777) == 0600,
+            QStringLiteral("N3: committed snapshot file has 0600 permissions"));
     }
 
     if (g_failures > 0) {

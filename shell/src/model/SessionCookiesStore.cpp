@@ -13,6 +13,7 @@
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/Profile.h>
 
+#include <QAbstractItemModel>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -89,6 +90,10 @@ SessionCookiesStore::SessionCookiesStore(QObject* parent)
     m_debounceTimer.setSingleShot(true);
     m_debounceTimer.setInterval(kDebounceMs);
     connect(&m_debounceTimer, &QTimer::timeout, this, &SessionCookiesStore::saveInBackground);
+
+    m_refreshTimer.setSingleShot(false);
+    m_refreshTimer.setInterval(kRefreshIntervalMs);
+    connect(&m_refreshTimer, &QTimer::timeout, this, &SessionCookiesStore::saveInBackground);
 }
 
 SessionCookiesStore::~SessionCookiesStore()
@@ -130,14 +135,10 @@ bool SessionCookiesStore::sessionJsonHasRestorableTabs(QJsonObject const& root)
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
-        QString const rawUrl = obj.value(QStringLiteral("url")).toString().trimmed();
-        QString const rawTitle = obj.value(QStringLiteral("title")).toString().trimmed();
-        if (rawUrl.isEmpty()
-            || rawTitle == QStringLiteral("Ravel — Start")
-            || rawUrl.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
-            || rawUrl.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0) {
+        QString const rawUrl = obj.value(QStringLiteral("url")).toString();
+        QString const rawTitle = obj.value(QStringLiteral("title")).toString();
+        if (SessionStore::isLegacyBlankSessionTab(rawUrl, rawTitle))
             continue;
-        }
         return true;
     }
     return false;
@@ -226,6 +227,34 @@ QVector<SessionCookieRecord> SessionCookiesStore::captureFromJar(WebView::Cookie
             < std::tie(b.domain, b.path, b.name, b.hostOnly, b.partitionKey);
     });
     return records;
+}
+
+bool SessionCookiesStore::sameSnapshotContent(
+    QVector<SessionCookieRecord> const& a,
+    QVector<SessionCookieRecord> const& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        SessionCookieRecord const& x = a.at(i);
+        SessionCookieRecord const& y = b.at(i);
+        // Intentionally ignore lastAccessTimeMs: read-only accesses update last_access_time in
+        // Ladybird's memory and should not cause disk rewrites while typing or clicking.
+        if (x.name != y.name
+            || x.value != y.value
+            || x.sameSite != y.sameSite
+            || x.creationTimeMs != y.creationTimeMs
+            || x.expiryTimeMs != y.expiryTimeMs
+            || x.domain != y.domain
+            || x.path != y.path
+            || x.secure != y.secure
+            || x.httpOnly != y.httpOnly
+            || x.hostOnly != y.hostOnly
+            || x.partitionKey != y.partitionKey) {
+            return false;
+        }
+    }
+    return true;
 }
 
 QByteArray SessionCookiesStore::encodeSnapshot(QVector<SessionCookieRecord> const& cookies)
@@ -318,9 +347,13 @@ bool SessionCookiesStore::decodeSnapshot(
     return true;
 }
 
-bool SessionCookiesStore::saveSnapshotBytes(QString const& path, QByteArray const& bytes, QString* errorOut)
+bool SessionCookiesStore::saveSnapshotBytes(
+    QString const& path,
+    QByteArray const& bytes,
+    QString* errorOut,
+    SessionStore::DirSync dirSync)
 {
-    return SessionStore::saveBytesToFile(path, bytes, errorOut, SessionStore::DirSync::Yes);
+    return SessionStore::saveBytesToFile(path, bytes, errorOut, dirSync);
 }
 
 bool SessionCookiesStore::removeSnapshot(QString const& path)
@@ -407,11 +440,63 @@ void SessionCookiesStore::setPersistenceEnabled(bool enabled)
     m_persistenceEnabled = enabled;
     if (!m_persistenceEnabled)
         m_debounceTimer.stop();
+    updateRefreshTimer();
 }
 
 void SessionCookiesStore::setSnapshotPath(QString const& path)
 {
     m_snapshotPath = path.trimmed();
+    updateRefreshTimer();
+}
+
+void SessionCookiesStore::setJarProviderForTesting(std::function<WebView::CookieJar*()> provider)
+{
+    m_jarProviderForTesting = std::move(provider);
+}
+
+void SessionCookiesStore::setRefreshIntervalForTesting(int intervalMs)
+{
+    m_refreshTimer.setInterval(std::max(1, intervalMs));
+}
+
+WebView::CookieJar* SessionCookiesStore::resolveJar() const
+{
+    if (m_jarProviderForTesting)
+        return m_jarProviderForTesting();
+    if (!WebView::Application::is_initialized())
+        return nullptr;
+    return WebView::Application::default_session().cookie_jar.ptr();
+}
+
+bool SessionCookiesStore::hasOpenNonPrivateTab() const
+{
+    auto const* tabs = m_tabManager.data();
+    if (!tabs)
+        return false;
+    for (auto const& tab : tabs->tabs()) {
+        if (!tab.isLoaded || !tab.internalPage.isEmpty())
+            continue;
+        if (!tab.isEssential && tabs->isWorkspaceSandboxed(tab.workspaceId))
+            continue;
+        if (tab.webView && tab.webView->privateSession())
+            continue;
+        return true;
+    }
+    return false;
+}
+
+void SessionCookiesStore::updateRefreshTimer()
+{
+    bool const want = m_persistenceEnabled
+        && !m_shutdown
+        && !m_snapshotPath.isEmpty()
+        && hasOpenNonPrivateTab();
+    if (want) {
+        if (!m_refreshTimer.isActive())
+            m_refreshTimer.start();
+    } else if (m_refreshTimer.isActive()) {
+        m_refreshTimer.stop();
+    }
 }
 
 void SessionCookiesStore::bindTabManager(TabManager* tabManager)
@@ -420,8 +505,10 @@ void SessionCookiesStore::bindTabManager(TabManager* tabManager)
         return;
     disconnectAll();
     m_tabManager = tabManager;
-    if (!m_tabManager || m_shutdown)
+    if (!m_tabManager || m_shutdown) {
+        updateRefreshTimer();
         return;
+    }
 
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::sessionSavedSync, this, [this]() {
         saveNow();
@@ -431,11 +518,32 @@ void SessionCookiesStore::bindTabManager(TabManager* tabManager)
     }));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabWebViewAttached, this, &SessionCookiesStore::attachToWebView));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, &SessionCookiesStore::handleTabClosed));
+    m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::rowsInserted, this, &SessionCookiesStore::updateRefreshTimer));
+    m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::rowsRemoved, this, &SessionCookiesStore::updateRefreshTimer));
+    m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::modelReset, this, &SessionCookiesStore::updateRefreshTimer));
+    m_tabManagerConns.append(connect(
+        m_tabManager,
+        &QAbstractItemModel::dataChanged,
+        this,
+        [this](QModelIndex const&, QModelIndex const&, QList<int> const& roles) {
+            if (roles.isEmpty()
+                || roles.contains(TabManager::IsLoadedRole)
+                || roles.contains(TabManager::InternalPageRole)
+                || roles.contains(TabManager::IsEssentialRole)
+                || roles.contains(TabManager::WorkspaceSandboxedRole)) {
+                updateRefreshTimer();
+            }
+        }));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::workspacesChanged, this, &SessionCookiesStore::updateRefreshTimer));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabUnloaded, this, &SessionCookiesStore::updateRefreshTimer));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabLifecycleStateChanged, this, &SessionCookiesStore::updateRefreshTimer));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabsMovedToWorkspace, this, &SessionCookiesStore::updateRefreshTimer));
 
     for (auto const& tab : m_tabManager->tabs()) {
         if (tab.webView)
             attachToWebView(tab.id, tab.webView);
     }
+    updateRefreshTimer();
 }
 
 void SessionCookiesStore::attachToWebView(int tabId, RavelWebViewItem* view)
@@ -456,10 +564,13 @@ void SessionCookiesStore::attachToWebView(int tabId, RavelWebViewItem* view)
             return;
         scheduleSave();
     }));
+    conns.append(connect(view, &RavelWebViewItem::privateSessionChanged, this, &SessionCookiesStore::updateRefreshTimer));
     conns.append(connect(view, &RavelWebViewItem::destroyed, this, [this, tabId]() {
         m_webViewConns.remove(tabId);
+        updateRefreshTimer();
     }));
     m_webViewConns.insert(tabId, std::move(conns));
+    updateRefreshTimer();
 }
 
 void SessionCookiesStore::handleTabClosed(int tabId)
@@ -469,6 +580,7 @@ void SessionCookiesStore::handleTabClosed(int tabId)
             disconnect(conn);
         m_webViewConns.erase(it);
     }
+    updateRefreshTimer();
 }
 
 void SessionCookiesStore::disconnectAll()
@@ -496,14 +608,11 @@ bool SessionCookiesStore::saveNow()
     m_debounceTimer.stop();
     if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
         return false;
-    if (!WebView::Application::is_initialized())
-        return false;
-    auto* jar = WebView::Application::default_session().cookie_jar.ptr();
+    auto* jar = resolveJar();
     if (!jar)
         return false;
 
     QVector<SessionCookieRecord> const records = captureFromJar(*jar);
-    QByteArray const bytes = encodeSnapshot(records);
 
     quint64 seq = 0;
     {
@@ -515,7 +624,7 @@ bool SessionCookiesStore::saveNow()
         seq = m_nextSeq++;
     }
     std::lock_guard writeLock(m_writeMutex);
-    return writeLocked(m_snapshotPath, bytes, seq, /*skipIfSame=*/true);
+    return writeLocked(m_snapshotPath, records, seq, /*skipIfSame=*/true, SessionStore::DirSync::Yes);
 }
 
 void SessionCookiesStore::saveInBackground()
@@ -523,9 +632,7 @@ void SessionCookiesStore::saveInBackground()
     m_debounceTimer.stop();
     if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
         return;
-    if (!WebView::Application::is_initialized())
-        return;
-    auto* jar = WebView::Application::default_session().cookie_jar.ptr();
+    auto* jar = resolveJar();
     if (!jar)
         return;
 
@@ -541,20 +648,32 @@ void SessionCookiesStore::saveInBackground()
     m_wake.notify_one();
 }
 
-bool SessionCookiesStore::writeLocked(QString const& path, QByteArray const& bytes, quint64 seq, bool skipIfSame)
+bool SessionCookiesStore::writeLocked(
+    QString const& path,
+    QVector<SessionCookieRecord> const& records,
+    quint64 seq,
+    bool skipIfSame,
+    SessionStore::DirSync dirSync)
 {
     if (seq < m_lastCommittedSeq)
         return true;
-    if (skipIfSame && path == m_lastPath && bytes == m_lastBytes && QFileInfo::exists(path)) {
+    bool const needDirSync = (dirSync == SessionStore::DirSync::Yes && !m_lastDirSynced);
+    if (skipIfSame && !needDirSync && m_hasCommittedRecords && path == m_lastPath
+        && QFileInfo::exists(path) && sameSnapshotContent(records, m_lastCommittedRecords)) {
         m_lastCommittedSeq = seq;
+        m_skippedWriteCount.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
+    QByteArray const bytes = encodeSnapshot(records);
     QString err;
-    bool const ok = saveSnapshotBytes(path, bytes, &err);
+    bool const ok = saveSnapshotBytes(path, bytes, &err, dirSync);
     if (ok) {
         m_lastCommittedSeq = seq;
         m_lastPath = path;
-        m_lastBytes = bytes;
+        m_lastCommittedRecords = records;
+        m_hasCommittedRecords = true;
+        m_lastDirSynced = (dirSync == SessionStore::DirSync::Yes);
+        m_writeCount.fetch_add(1, std::memory_order_relaxed);
     } else if (!err.isEmpty()) {
         // Never log cookie names or values — only the filesystem error string.
         std::cerr << "ravel-shell: failed to save session cookies (" << err.toStdString() << ")\n";
@@ -577,12 +696,11 @@ void SessionCookiesStore::workerRun()
             m_inFlight = true;
         }
 
-        QByteArray const bytes = encodeSnapshot(job.records);
-        job.records.clear();
         {
             std::lock_guard writeLock(m_writeMutex);
-            writeLocked(job.path, bytes, job.seq, /*skipIfSame=*/true);
+            writeLocked(job.path, job.records, job.seq, /*skipIfSame=*/true, SessionStore::DirSync::No);
         }
+        job.records.clear();
 
         {
             std::lock_guard lock(m_mutex);
@@ -604,6 +722,7 @@ void SessionCookiesStore::shutdown()
 {
     m_shutdown = true;
     m_debounceTimer.stop();
+    m_refreshTimer.stop();
     disconnectAll();
     {
         std::lock_guard lock(m_mutex);

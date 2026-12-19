@@ -2838,6 +2838,7 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
 endforeach()
 add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
 add_test(NAME ravel-tabmodel-fuzz COMMAND ravel-known-bugs-tests --fuzz 3000 --steps 200)
+set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
 
 add_executable(ravel-session-cookies-tests tests/test_session_cookies.cpp ${_ravel_known_bugs_sources})
 set_target_properties(ravel-session-cookies-tests PROPERTIES AUTOMOC ON)
@@ -2849,7 +2850,6 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
 endforeach()
 add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
-set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
 
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).

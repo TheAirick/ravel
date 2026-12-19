@@ -198,11 +198,12 @@ RavelWebApplication::~RavelWebApplication() = default;
 
 Core::EventLoop& RavelWebApplication::create_platform_event_loop()
 {
-    if (!should_coordinate_browser_process())
+    if (!should_coordinate_browser_process()) {
         enforce_zero_telemetry_defaults();
-    // RAV-81: runs after Settings::create() and before launch_services() opens CookieJar, so
-    // Ladybird chooses PreviousSessionCookies::Restore only when Ravel will restore tabs.
-    settings().set_restore_previous_session(m_restore_session_cookies == RestoreSessionCookies::Yes);
+        // RAV-81: runs after Settings::create() and before launch_services() opens CookieJar, so
+        // Ladybird chooses PreviousSessionCookies::Restore only when Ravel will restore tabs.
+        settings().set_restore_previous_session(m_restore_session_cookies == RestoreSessionCookies::Yes);
+    }
 
     if (m_event_loop_mode == EventLoopMode::QtGui) {
         Core::EventLoopManager::install(*new EventLoopManagerQt);

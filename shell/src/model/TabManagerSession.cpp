@@ -525,11 +525,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         QString const parsedInternal = internalPageForUrl(sanitizedUrl);
         // RAV-67 session migration: drop legacy empty / "Ravel — Start" / blank / about:srcdoc tabs
         // so starting on a Space with no real tabs calmly opens the Start Page.
+        // Shared with SessionCookiesStore::sessionJsonHasRestorableTabs via SessionStore::isLegacyBlankSessionTab.
         bool const isLegacyStartTab = parsedInternal.isEmpty()
             && (sanitizedUrl.isEmpty()
-                || rawTitle == QStringLiteral("Ravel — Start")
-                || rawUrl.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
-                || rawUrl.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0);
+                || SessionStore::isLegacyBlankSessionTab(rawUrl, rawTitle));
         if (isLegacyStartTab)
             continue;
 
