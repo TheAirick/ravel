@@ -2046,7 +2046,6 @@ void MediaController::markPlayStarted(TabMediaState& st)
         st.dismissed = false;
         st.dismissedWhilePlaying = false;
     }
-    st.superseded = false;
     st.leftPaused = false;
 }
 
@@ -2122,75 +2121,6 @@ void MediaController::notePlayStart(TabMediaState& st, bool wasPlaying)
         st.lastActiveStamp = ++m_monotonicStamp;
 }
 
-bool MediaController::canTriggerRule3(TabMediaState const& st, qint64 /*now*/, QString& targetSpaceOut) const
-{
-    if (st.resumedByControl || st.supersedeFiredForSession)
-        return false;
-    if (!isValidMediaState(st) || !isAudiblePlaying(st))
-        return false;
-    if (m_pipActive && m_pipTabId == st.tabId)
-        return false;
-
-    QString const current = currentWorkspaceId();
-    bool const onScreen = m_tabManager && m_tabManager->activeTabId() == st.tabId;
-    if (onScreen) {
-        // Sounds shorter than 5 s never count (Chromium IsControllable floor).
-        if (!st.isLiveStream && st.durationSec > 0.0 && st.durationSec < kMinOnScreenDurationSec)
-            return false;
-        // Wait for element metadata (probe or test state) or 5 s of audible playback for Web Audio.
-        if (!st.hasMediaElement && !st.injectedForTesting && st.playedMs < kMinOnScreenMs)
-            return false;
-        targetSpaceOut = current;
-        return true;
-    }
-
-    // Out of sight: only once it counts as played (10 s).
-    if (!st.qualified)
-        return false;
-
-    auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
-    bool const here = !tab || tab->isEssential || tab->workspaceId == current;
-    auto* cfg = effectiveConfig();
-    bool const visibleInCurrent = here
-        || (!isPrivateMediaTab(st.tabId) && (!cfg || cfg->mediaPlayingElsewhere() != QStringLiteral("stay")));
-    targetSpaceOut = visibleInCurrent ? current : (tab ? tab->workspaceId : current);
-    return true;
-}
-
-void MediaController::supersedePausedCards(int triggerTabId, QString const& targetSpace, qint64 /*now*/)
-{
-    auto* cfg = effectiveConfig();
-    bool const pausedFollows = cfg && cfg->mediaPausedElsewhere() == QStringLiteral("follow");
-    for (auto it = m_tabStates.begin(); it != m_tabStates.end(); ++it) {
-        TabMediaState& p = it.value();
-        if (p.tabId == triggerTabId)
-            continue;
-        // Never put away playing/waking media (E3) or PiP (Rule 6 / E6).
-        if (p.isPlaying || p.isAudible || p.wakePending)
-            continue;
-        if (m_pipActive && m_pipTabId == p.tabId)
-            continue;
-
-        auto const* tab = m_tabManager ? m_tabManager->tabById(p.tabId) : nullptr;
-        bool const here = !tab || tab->isEssential || tab->workspaceId == targetSpace;
-        bool const pausedHere = !p.pausedHereSpaceId.isEmpty() && p.pausedHereSpaceId == targetSpace;
-        bool couldShowHere = false;
-        if (here) {
-            couldShowHere = true;
-        } else if (!isPrivateMediaTab(p.tabId)) {
-            couldShowHere = pausedHere || pausedFollows;
-        }
-        if (!couldShowHere)
-            continue;
-
-        p.superseded = true;
-        p.pausedHereSpaceId.clear();
-        p.pausedAtMs = -1;
-        if (m_broughtForwardTabId == p.tabId)
-            m_broughtForwardTabId = -1;
-    }
-}
-
 void MediaController::trackPlayEdges(qint64 now)
 {
     bool playingSetChanged = false;
@@ -2218,10 +2148,8 @@ void MediaController::trackPlayEdges(qint64 now)
             st.ended = false;
             st.endedAtMs = -1;
             st.pausedBySpaceSwitch = false;
-            if (!st.lastSeenPlaying) {
-                st.superseded = false;
+            if (!st.lastSeenPlaying)
                 st.leftPaused = false;
-            }
             playingIds.insert(it.key());
         } else if (st.lastSeenPlaying) {
             st.lastPlayedMs = now;
@@ -2232,25 +2160,7 @@ void MediaController::trackPlayEdges(qint64 now)
             st.lastPlayedMs = now; // first seen paused: Keep paused media counts from here
         if (!playing && st.pausedOrderStamp == 0)
             st.pausedOrderStamp = ++m_monotonicStamp;
-        if (!playing && !holdActive(st, now) && !endGraceActive(st, now)) {
-            st.supersedeFiredForSession = false;
-            st.resumedByControl = false;
-        }
         st.lastSeenPlaying = playing;
-    }
-
-    // Rule 3 pass: something new starting puts away paused cards that could show in its Space.
-    QVector<QPair<int, QString>> rule3Triggers;
-    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
-        QString targetSpace;
-        if (canTriggerRule3(it.value(), now, targetSpace))
-            rule3Triggers.append({ it.key(), targetSpace });
-    }
-    for (auto const& trig : rule3Triggers) {
-        if (auto it = m_tabStates.find(trig.first); it != m_tabStates.end()) {
-            it->supersedeFiredForSession = true;
-            supersedePausedCards(trig.first, trig.second, now);
-        }
     }
 
     if (playingIds != m_playingTabIds) {
@@ -2278,10 +2188,6 @@ bool MediaController::shownInCurrentSpace(TabMediaState const& st, qint64 now, b
         && m_tabManager->activeTabId() == st.tabId) {
         return false;
     }
-
-    // Rule 3: put away when something new started playing (comes back only if it plays again).
-    if (!ignoreHideAndDismiss && !inPip && !reallyPlaying && st.superseded)
-        return false;
 
     // Rule 7: ended media goes away after kEndedGraceMs (2.5 s) unless something next starts.
     if (!ignoreHideAndDismiss && !inPip && !reallyPlaying && endedExpired(st, now))
@@ -2435,7 +2341,7 @@ int MediaController::computeMprisTabId(qint64 now, int frontTabId) const
         if (!st.qualified && !audibleNow && !inPip)
             continue;
         bool const reallyPlaying = st.isPlaying || st.isAudible || st.wakePending;
-        if ((st.dismissed || st.superseded || endedExpired(st, now)) && !reallyPlaying)
+        if ((st.dismissed || endedExpired(st, now)) && !reallyPlaying)
             continue;
         // Held like the front card once qualified, so a seek or a track change never flips the pick.
         bool const playing = st.qualified ? playingHeld(st, now) : audibleNow;
@@ -2510,12 +2416,6 @@ void MediaController::scheduleHoldTimer(qint64 now)
         TabMediaState const& st = it.value();
         if (!st.qualified && st.playingSinceMs >= 0) {
             qint64 const at = now + std::max<qint64>(1, kMinPlayedMs - st.playedMs);
-            next = next < 0 ? at : std::min(next, at);
-        }
-        if (!st.hasMediaElement && !st.injectedForTesting && !st.supersedeFiredForSession
-            && !st.resumedByControl && st.playingSinceMs >= 0
-            && m_tabManager && m_tabManager->activeTabId() == st.tabId && st.playedMs < kMinOnScreenMs) {
-            qint64 const at = now + std::max<qint64>(1, kMinOnScreenMs - st.playedMs);
             next = next < 0 ? at : std::min(next, at);
         }
         if (st.isPlaying || st.isAudible || st.wakePending)
@@ -2838,8 +2738,6 @@ void MediaController::playOnTab(int tabId)
         // RAV-30: wake it where it is (no tab or Space switch) and play from where it was.
         if (auto const* tab = m_tabManager->tabById(tabId); tab && (tab->agentOpened || tab->agentActive))
             return;
-        it->resumedByControl = true;
-        it->superseded = false;
         it->leftPaused = false;
         it->pausedBySpaceSwitch = false;
         it->pendingLeftPausedCheck = false;
@@ -2858,8 +2756,6 @@ void MediaController::playOnTab(int tabId)
     }
     auto& st = it.value();
     st.isPlaying = true;
-    st.resumedByControl = true;
-    st.superseded = false;
     st.leftPaused = false;
     st.pausedBySpaceSwitch = false;
     st.pendingLeftPausedCheck = false;
@@ -3040,8 +2936,6 @@ void MediaController::startWake(int tabId, TabSleep sleep)
         st.wakeLoadedMs = 0;
         st.playSeq = seq;
         st.isPlaying = true;
-        st.resumedByControl = true;
-        st.superseded = false;
         st.leftPaused = false;
         st.pendingLeftPausedCheck = false;
         st.leftCheckMinProbeSeq = 0;
@@ -3750,7 +3644,6 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
     pipSt.hasVideo = true;
     pipSt.dismissed = false;
     pipSt.dismissedWhilePlaying = false;
-    pipSt.superseded = false;
     pipSt.leftPaused = false;
     pipSt.pendingLeftPausedCheck = false;
     pipSt.leftCheckMinProbeSeq = 0;
@@ -3808,7 +3701,6 @@ void MediaController::exitPip(bool focusSourceTab)
             bool const onActiveTab = m_tabManager && m_tabManager->activeTabId() == prevTabId;
             if (it->qualified && !isPlayingNow && !onActiveTab) {
                 it->leftPaused = false;
-                it->superseded = false;
                 if (!isPrivateMediaTab(prevTabId))
                     it->pausedHereSpaceId = currentWorkspaceId();
             }
@@ -4064,7 +3956,6 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
     if (playingNow) {
         st.dismissed = false;
         st.dismissedWhilePlaying = false;
-        st.superseded = false;
         st.leftPaused = false;
         st.pendingLeftPausedCheck = false;
         st.leftCheckMinProbeSeq = 0;

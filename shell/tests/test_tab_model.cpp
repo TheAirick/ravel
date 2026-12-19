@@ -3205,8 +3205,6 @@ void test_media_controller_mpris_and_pip_geometry()
         check(!media.pipActive(), "RAV-30: closing PiP tab exits PiP cleanly");
 
         // Paused mini player stays visible until dismissed, then reappears on resume.
-        // RAV-62: splitVid played earlier and put tabAudio away (Rule 3), so play tabAudio
-        // again before pausing it here.
         media.setMediaStateForTesting(tabAudio, {
             { QStringLiteral("title"), QStringLiteral("Paused Track") },
             { QStringLiteral("isPlaying"), true },
@@ -8208,13 +8206,15 @@ void test_media_controller_rav62_played_only_and_pip()
                 .toUtf8().constData());
     }
 
-    // (d) While the playing tab is on screen, no other paused video shows.
-    // (e) Music really playing elsewhere does show (and paused media stays hidden).
+    // (d) While the playing tab is on screen (hide_when_watching=true), it is tucked away while
+    //     older paused video stays in the sidebar stack under left_paused="show" (Zen-style).
+    // (e) Music really playing elsewhere takes the front ahead of older paused media.
     {
         Rav62Fixture f;
         int const tabA = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=watchingA01"));
         int const tabB = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=pausedB0002"));
         int const tabC = f.tabIn(f.test, QStringLiteral("https://music.example/real-track"));
+        f.tabs.activateTab(tabB);
         f.pauseInPage(tabB, QStringLiteral("Old Paused Video"));
         f.media.setMediaStateForTesting(tabB, {
             { QStringLiteral("title"), QStringLiteral("Old Paused Video") },
@@ -8239,12 +8239,14 @@ void test_media_controller_rav62_played_only_and_pip()
             { QStringLiteral("positionSec"), 2.0 },
             { QStringLiteral("durationSec"), 600.0 },
         });
-        bool const hiddenAt2s = !f.media.visibleInTray() && f.media.itemCount() == 0 && !f.shows(tabB);
+        bool const keptAt2s = f.media.visibleInTray()
+            && f.media.visibleTabIds() == (QVector<int> { tabB }) && !f.shows(tabA);
         f.media.advanceClockForTesting(12'000);
         f.media.runHoldTickForTesting();
-        bool const hiddenAt12s = !f.media.visibleInTray() && f.media.itemCount() == 0 && !f.shows(tabB);
+        bool const keptAt12s = f.media.visibleInTray()
+            && f.media.visibleTabIds() == (QVector<int> { tabB }) && !f.shows(tabA);
 
-        // Music really playing elsewhere (>= 10 s) DOES show, while paused Tab B stays hidden!
+        // Music really playing elsewhere (>= 10 s) takes the front ahead of paused Tab B.
         f.media.setMediaStateForTesting(tabC, {
             { QStringLiteral("title"), QStringLiteral("Real Music") },
             { QStringLiteral("artist"), QStringLiteral("Band") },
@@ -8255,11 +8257,12 @@ void test_media_controller_rav62_played_only_and_pip()
             { QStringLiteral("durationSec"), 240.0 },
             { QStringLiteral("playedMs"), 12'000 },
         });
-        bool const onlyMusicShows = f.media.visibleInTray()
-            && f.media.visibleTabIds() == (QVector<int> { tabC })
-            && !f.shows(tabB) && !f.shows(tabA);
+        bool const musicInFrontOfB = f.media.visibleInTray()
+            && f.media.visibleTabIds() == (QVector<int> { tabC, tabB })
+            && !f.shows(tabA);
 
-        // Once Tab A pauses (past hold) and music stops, Tab B stays away (Rule 3 & Rule 5).
+        // Dismissing music and pausing Tab A keeps Tab B (Tab A stays tucked while active);
+        // switching to home shows newest-paused Tab A in front of Tab B; "Hide them" hides both.
         f.media.dismissItem(tabC);
         f.media.setMediaStateForTesting(tabA, {
             { QStringLiteral("title"), QStringLiteral("Watching Now") },
@@ -8270,11 +8273,17 @@ void test_media_controller_rav62_played_only_and_pip()
             { QStringLiteral("durationSec"), 600.0 },
         });
         f.afterHold();
-        bool const pausedBStaysAway = !f.media.visibleInTray() && !f.shows(tabB);
+        bool const pausedBKeptAfterPauseA = f.media.visibleTabIds() == (QVector<int> { tabB }) && !f.shows(tabA);
+        f.tabs.activateTab(f.home);
+        bool const aInFrontOfBOnHome = f.media.visibleTabIds() == (QVector<int> { tabA, tabB });
+        f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+        bool const hiddenUnderHideThem = f.media.visibleTabIds().isEmpty();
 
-        check(pausedBShownOnHome && hiddenAt2s && hiddenAt12s && onlyMusicShows && pausedBStaysAway,
-            QStringLiteral("RAV-62 (d,e): playing tab on screen puts away paused media (%1,%2,%3), playing music elsewhere shows (%4), pausing A keeps B away (%5)")
-                .arg(pausedBShownOnHome).arg(hiddenAt2s).arg(hiddenAt12s).arg(onlyMusicShows).arg(pausedBStaysAway)
+        check(pausedBShownOnHome && keptAt2s && keptAt12s && musicInFrontOfB
+                && pausedBKeptAfterPauseA && aInFrontOfBOnHome && hiddenUnderHideThem,
+            QStringLiteral("RAV-62 (d,e): playing tab keeps older paused media stacked (%1,%2,%3), music leads (%4), pausing A keeps B (%5), home stacks A,B (%6), hide hides (%7)")
+                .arg(pausedBShownOnHome).arg(keptAt2s).arg(keptAt12s).arg(musicInFrontOfB)
+                .arg(pausedBKeptAfterPauseA).arg(aInFrontOfBOnHome).arg(hiddenUnderHideThem)
                 .toUtf8().constData());
     }
 
@@ -8417,7 +8426,7 @@ void test_media_controller_rav62_player_rules()
         return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     };
 
-    // S1: Erik's bug — play A 15 s, pause A; open B, play B 15 s, pause B (and repeat 3x); switch to plain tab.
+    // S1: Zen-style stack — play A 15 s, pause A; open B, play B 15 s, pause B (and repeat 3x); switch to plain tab.
     {
         Rav62Fixture f;
         int const tabA = f.tabIn(f.personal, QStringLiteral("https://video.example/a"));
@@ -8433,27 +8442,40 @@ void test_media_controller_rav62_player_rules()
         f.play(tabB, QStringLiteral("Video B"));
         f.media.advanceClockForTesting(15'000);
         f.media.runHoldTickForTesting();
+        // With hide_when_watching=false, B is in front and paused A stays behind it.
+        f.cfg.setMediaHideWhenWatching(false);
+        bool const bInFrontOfAWhileWatching = f.media.visibleTabIds() == (QVector<int> { tabB, tabA });
+
+        // With hide_when_watching=true, B is tucked away on its own tab while paused A stays across 3x play/pause.
+        f.cfg.setMediaHideWhenWatching(true);
         f.pauseInPage(tabB, QStringLiteral("Video B"));
         f.afterHold();
         f.media.advanceClockForTesting(5'000);
         f.media.runHoldTickForTesting();
-        bool noneAfterPause = !f.media.visibleInTray() && f.media.visibleTabIds().isEmpty();
+        bool aKeptOnBTabs = f.media.visibleTabIds() == (QVector<int> { tabA });
 
         for (int i = 0; i < 3; ++i) {
             f.play(tabB, QStringLiteral("Video B"));
             f.pauseInPage(tabB, QStringLiteral("Video B"));
             f.afterHold();
-            noneAfterPause = noneAfterPause && !f.media.visibleInTray() && f.media.visibleTabIds().isEmpty();
+            aKeptOnBTabs = aKeptOnBTabs && f.media.visibleTabIds() == (QVector<int> { tabA });
         }
         f.tabs.activateTab(f.home);
-        bool const onlyBOnHome = f.media.visibleTabIds() == (QVector<int> { tabB }) && !f.shows(tabA);
-        check(noneAfterPause && onlyBOnHome,
-            "RAV-62 S1: pausing B never brings paused A back (including 3x play/pause); leaving B shows only B");
+        bool const bThenAOnHome = f.media.visibleTabIds() == (QVector<int> { tabB, tabA });
+
+        // Under "Hide them", paused-and-left A is hidden after switching to B; pausing B and leaving hides both.
+        f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+        bool const bothHidden = f.media.visibleTabIds().isEmpty();
+        check(bInFrontOfAWhileWatching && aKeptOnBTabs && bThenAOnHome && bothHidden,
+            QStringLiteral("RAV-62 S1: Zen stack keeps paused A behind B (watch=%1 keep=%2 home=%3 hide=%4)")
+                .arg(bInFrontOfAWhileWatching).arg(aKeptOnBTabs).arg(bThenAOnHome).arg(bothHidden)
+                .toUtf8().constData());
     }
 
     // S2: B's first seconds (0.5 s, 3 s, 12 s) + pause at 3 s + 2 s ding keeps A (both test state and probe transport).
     {
         Rav62Fixture f;
+        f.cfg.setMediaHideWhenWatching(false);
         int const tabA = f.tabIn(f.personal, QStringLiteral("https://video.example/s2-a"));
         int const tabB = f.tabIn(f.personal, QStringLiteral("https://video.example/s2-b"));
         f.pauseInPage(tabA, QStringLiteral("A"));
@@ -8467,15 +8489,15 @@ void test_media_controller_rav62_player_rules()
         });
         f.media.advanceClockForTesting(500);
         f.media.runHoldTickForTesting();
-        bool const hid05 = !f.shows(tabA) && f.media.visibleTabIds().isEmpty();
+        bool const onlyAAt05 = f.media.visibleTabIds() == (QVector<int> { tabA });
         f.media.advanceClockForTesting(2500);
         f.media.runHoldTickForTesting();
-        bool const hid3 = !f.shows(tabA) && f.media.visibleTabIds().isEmpty();
+        bool const onlyAAt3 = f.media.visibleTabIds() == (QVector<int> { tabA });
         f.media.advanceClockForTesting(9000);
         f.media.runHoldTickForTesting();
-        bool const hid12 = !f.shows(tabA) && f.media.visibleTabIds().isEmpty();
+        bool const bInFrontAt12 = f.media.visibleTabIds() == (QVector<int> { tabB, tabA });
 
-        // Pause B at 3 s: A stays away; B shows on leaving because user paused it.
+        // Pause B at 3 s with hide_when_watching=true: A stays; B qualifies on user pause and joins in front on leaving.
         Rav62Fixture f2;
         int const a2 = f2.tabIn(f2.personal, QStringLiteral("https://video.example/s2-a2"));
         int const b2 = f2.tabIn(f2.personal, QStringLiteral("https://video.example/s2-b2"));
@@ -8498,12 +8520,13 @@ void test_media_controller_rav62_player_rules()
             { QStringLiteral("userPaused"), true },
         });
         f2.afterHold();
-        bool const noCardOnPauseAt3s = f2.media.visibleTabIds().isEmpty();
+        bool const onlyA2OnPauseAt3s = f2.media.visibleTabIds() == (QVector<int> { a2 });
         f2.tabs.activateTab(f2.home);
-        bool const onlyB2AfterLeave = f2.media.visibleTabIds() == (QVector<int> { b2 });
+        bool const b2ThenA2AfterLeave = f2.media.visibleTabIds() == (QVector<int> { b2, a2 });
 
-        // 2 s sound on screen doesn't count.
+        // Real probe transport: 2 s sound doesn't qualify; 600 s realB stacks in front of a3 after 10 s.
         Rav62Fixture f3;
+        f3.cfg.setMediaHideWhenWatching(false);
         f3.media.setPollTreatsTabsAsLiveForTesting(true);
         QVector<ProbeReq> probes;
         f3.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
@@ -8518,23 +8541,30 @@ void test_media_controller_rav62_player_rules()
             auto p = probes.takeFirst();
             p.cb(makeProbeJson(p.seq, true, false, 1.0, 0.2, 2.0, QStringLiteral("Ding")));
         }
-        bool const dingKeepsA = f3.shows(a3);
-        // Real probe for a 600 s video puts A away as soon as metadata arrives.
+        bool const dingKeepsA = f3.media.visibleTabIds() == (QVector<int> { a3 });
+        f3.media.simulateAudioPlayStateForTesting(ding, false);
         int const realB = f3.tabIn(f3.personal, QStringLiteral("https://video.example/s2-realb"));
         f3.tabs.activateTab(realB);
         f3.media.simulateAudioPlayStateForTesting(realB, true);
-        bool const waitsForProbe = f3.shows(a3);
+        bool const waitsForProbe = f3.media.visibleTabIds() == (QVector<int> { a3 });
         while (!probes.isEmpty()) {
             auto p = probes.takeFirst();
-            p.cb(makeProbeJson(p.seq, true, false, 1.0, 0.5, 600.0, QStringLiteral("Real B")));
+            if (p.tabId == ding)
+                p.cb(makeProbeJson(p.seq, false, false, 1.0, 2.0, 2.0, QStringLiteral("Ding"), false, true));
+            else
+                p.cb(makeProbeJson(p.seq, true, false, 1.0, 0.5, 600.0, QStringLiteral("Real B")));
         }
-        bool const realBPutsAwayA = !f3.shows(a3) && f3.media.isSupersededForTesting(a3);
+        bool const waitsFor10s = f3.media.visibleTabIds() == (QVector<int> { a3 });
+        f3.media.advanceClockForTesting(10'500);
+        f3.media.runHoldTickForTesting();
+        bool const realBStacksInFront = f3.media.visibleTabIds() == (QVector<int> { realB, a3 });
 
-        check(hid05 && hid3 && hid12 && noCardOnPauseAt3s && onlyB2AfterLeave && dingKeepsA && waitsForProbe && realBPutsAwayA,
-            QStringLiteral("RAV-62 S2: B puts away A from 0.5/3/12s, pause at 3s shows nothing, 2s ding keeps A "
-                           "(05=%1 3=%2 12=%3 p3=%4 leave=%5 ding=%6 wait=%7 probe=%8)")
-                .arg(hid05).arg(hid3).arg(hid12).arg(noCardOnPauseAt3s).arg(onlyB2AfterLeave)
-                .arg(dingKeepsA).arg(waitsForProbe).arg(realBPutsAwayA).toUtf8().constData());
+        check(onlyAAt05 && onlyAAt3 && bInFrontAt12 && onlyA2OnPauseAt3s && b2ThenA2AfterLeave
+                && dingKeepsA && waitsForProbe && waitsFor10s && realBStacksInFront,
+            QStringLiteral("RAV-62 S2: B qualifies at 10s (or user pause) and stacks in front of A; 2s ding keeps A "
+                           "(05=%1 3=%2 12=%3 p3=%4 leave=%5 ding=%6 wait=%7 w10=%8 probe=%9)")
+                .arg(onlyAAt05).arg(onlyAAt3).arg(bInFrontAt12).arg(onlyA2OnPauseAt3s).arg(b2ThenA2AfterLeave)
+                .arg(dingKeepsA).arg(waitsForProbe).arg(waitsFor10s).arg(realBStacksInFront).toUtf8().constData());
     }
 
     // S3: Leave paused, nothing new — both media.left_paused = "show" (default) and "hide" (Q1).
@@ -8582,25 +8612,38 @@ void test_media_controller_rav62_player_rules()
                 .arg(cardPauseKeepsUnderHide).arg(revisitLeaveHides).toUtf8().constData());
     }
 
-    // S4: Play from card doesn't put other paused cards away; starting a 3rd video in its page puts both away.
+    // S4: Play from card doesn't put other paused cards away; starting a 3rd video in its page stacks it in front.
     {
         Rav62Fixture f;
         int const a = f.tabIn(f.personal, QStringLiteral("https://video.example/s4-a"));
         int const c = f.tabIn(f.personal, QStringLiteral("https://video.example/s4-c"));
         int const d = f.tabIn(f.personal, QStringLiteral("https://video.example/s4-d"));
+        f.tabs.activateTab(a);
         f.pauseInPage(a, QStringLiteral("A"));
+        f.tabs.activateTab(c);
         f.pauseInPage(c, QStringLiteral("C"));
+        f.tabs.activateTab(f.home);
         f.media.togglePlayPauseItem(a);
         bool const cStaysAFront = f.media.visibleTabIds() == (QVector<int> { a, c });
         f.media.togglePlayPauseItem(a);
         f.afterHold();
+        f.cfg.setMediaHideWhenWatching(false);
         f.tabs.activateTab(d);
         f.play(d, QStringLiteral("D"));
+        bool const dStacksInFront = f.media.visibleTabIds() == (QVector<int> { d, a, c });
         f.pauseInPage(d, QStringLiteral("D"));
         f.afterHold();
-        bool const dPutsBothAway = f.media.visibleTabIds().isEmpty() && !f.shows(a) && !f.shows(c);
-        check(cStaysAFront && dPutsBothAway,
-            "RAV-62 S4: playing A from its card keeps C and moves A in front; starting D in page puts both away");
+        f.tabs.activateTab(f.home);
+        bool const allThreeKept = f.media.visibleTabIds() == (QVector<int> { d, a, c });
+        f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+        // Card-paused a stays while left-paused c and d hide; revisiting and leaving a hides it too.
+        bool const cardKeptOthersHidden = f.media.visibleTabIds() == (QVector<int> { a });
+        f.tabs.activateTab(a);
+        f.tabs.activateTab(f.home);
+        bool const leftHidden = cardKeptOthersHidden && f.media.visibleTabIds().isEmpty();
+        check(cStaysAFront && dStacksInFront && allThreeKept && leftHidden,
+            QStringLiteral("RAV-62 S4: playing A from card keeps C; starting D stacks D,A,C; Hide them hides left paused (%1,%2,%3,%4)")
+                .arg(cStaysAFront).arg(dStacksInFront).arg(allThreeKept).arg(leftHidden).toUtf8().constData());
     }
 
     // S5: Media keys / MPRIS play doesn't put other paused cards away.
@@ -8766,9 +8809,10 @@ void test_media_controller_rav62_player_rules()
             "RAV-62 S10: with paused_elsewhere=stay, starting B in Space 1 leaves C paused in Space 2");
     }
 
-    // S11: Other Space, "Paused media: follows me" (Q2) — starting B in Space 1 puts C in Space 2 away; Sandboxed untouched.
+    // S11: Other Space, "Paused media: follows me" (Q2) — starting B in Space 1 keeps C in Space 2 behind it; Sandboxed never leaks.
     {
         Rav62Fixture f;
+        f.cfg.setMediaHideWhenWatching(false);
         f.cfg.setMediaPausedElsewhere(QStringLiteral("follow"));
         int const c = f.tabIn(f.test, QStringLiteral("https://video.example/s11-c"));
         int const sand = f.tabIn(f.sandboxed, QStringLiteral("https://video.example/s11-sand"));
@@ -8780,13 +8824,15 @@ void test_media_controller_rav62_player_rules()
         f.play(b, QStringLiteral("B"));
         f.media.advanceClockForTesting(15'000);
         f.media.runHoldTickForTesting();
-        bool const goneInSpace1 = !f.shows(c) && !f.shows(sand);
+        bool const stackedInSpace1 = f.media.visibleTabIds() == (QVector<int> { b, c })
+            && !f.shows(sand) && f.media.mprisTabId() != sand;
         f.goTo(f.test);
-        bool const goneInSpace2 = !f.shows(c) && f.media.isSupersededForTesting(c);
+        bool const stackedInSpace2 = f.media.visibleTabIds() == (QVector<int> { b, c });
         f.goTo(f.sandboxed);
-        bool const sandUntouched = f.shows(sand) && !f.media.isSupersededForTesting(sand);
-        check(goneInSpace1 && goneInSpace2 && sandUntouched,
-            "RAV-62 S11: with paused_elsewhere=follow, starting B in Space 1 puts away C in Space 2 but never Sandboxed");
+        bool const sandOnlyInOwnSpace = f.shows(sand) && f.media.mprisTabId() != sand;
+        check(stackedInSpace1 && stackedInSpace2 && sandOnlyInOwnSpace,
+            QStringLiteral("RAV-62 S11: with paused_elsewhere=follow, B keeps C stacked behind it and Sandboxed never leaks (%1,%2,%3)")
+                .arg(stackedInSpace1).arg(stackedInSpace2).arg(sandOnlyInOwnSpace).toUtf8().constData());
     }
 
     // S12: Playing elsewhere, all 3 settings — Space 1 play/pause never changes V.
@@ -8824,12 +8870,13 @@ void test_media_controller_rav62_player_rules()
             QStringLiteral("RAV-62 S12: playing_elsewhere=%1 unaffected by play/pause on Space 1 screen").arg(mode).toUtf8().constData());
     }
 
-    // S13: Sleep — paused card survives freeze/unload and wakes on Play; put-away tab frozen/unloaded never shows.
+    // S13: Sleep — paused card survives freeze/unload and wakes on Play; dismissed tab frozen/unloaded never shows.
     {
         Rav62Fixture f;
         int const a = f.tabIn(f.personal, QStringLiteral("https://video.example/s13-a"));
-        int const putAway = f.tabIn(f.personal, QStringLiteral("https://video.example/s13-d"));
-        f.pauseInPage(putAway, QStringLiteral("Put Away"));
+        int const dismissedTab = f.tabIn(f.personal, QStringLiteral("https://video.example/s13-d"));
+        f.pauseInPage(dismissedTab, QStringLiteral("Dismissed"));
+        f.media.dismissItem(dismissedTab);
         f.play(a, QStringLiteral("A"));
         f.pauseInPage(a, QStringLiteral("A"));
         f.afterHold();
@@ -8848,16 +8895,16 @@ void test_media_controller_rav62_player_rules()
         f.media.togglePlayPauseItem(a);
         bool const wokeA = f.media.isTabPlaying(a);
 
-        f.tabs.setTabLifecycleState(putAway, Ravel::LifecycleState::Frozen);
-        bool const putAwayStillHiddenFrozen = !f.shows(putAway);
+        f.tabs.setTabLifecycleState(dismissedTab, Ravel::LifecycleState::Frozen);
+        bool const dismissedStillHiddenFrozen = !f.shows(dismissedTab);
         Ravel::DiscardSnapshot snapD;
         snapD.url = QStringLiteral("https://video.example/s13-d");
         snapD.valid = true;
         snapD.media.append(cm);
-        f.tabs.discardTabWithSnapshot(putAway, snapD);
-        bool const putAwayStillHiddenUnloaded = !f.shows(putAway);
-        check(frozenShown && unloadedShown && wokeA && putAwayStillHiddenFrozen && putAwayStillHiddenUnloaded,
-            "RAV-62 S13: sleep keeps paused card and Play wakes it; put-away tab never returns on freeze/unload");
+        f.tabs.discardTabWithSnapshot(dismissedTab, snapD);
+        bool const dismissedStillHiddenUnloaded = !f.shows(dismissedTab);
+        check(frozenShown && unloadedShown && wokeA && dismissedStillHiddenFrozen && dismissedStillHiddenUnloaded,
+            "RAV-62 S13: sleep keeps paused card and Play wakes it; dismissed tab never returns on freeze/unload");
     }
 
     // S14: Close front card tab -> gone at once, next card moves to front.
@@ -9298,8 +9345,10 @@ void test_media_controller_rav62_player_rules()
             f.play(b, QStringLiteral("B"));
             bool const pipAndPlaying = entered && f.media.itemCount() == 2;
             f.media.exitPip(false);
-            // Sequential A -> pause -> B -> pause -> 1 (Rule 3 puts A away).
+            // Sequential A -> pause -> B -> play B stacks B in front of A under "show", only B under "hide";
+            // pausing B and switching to home keeps both under "show" and hides both under "hide".
             Rav62Fixture fSeq;
+            fSeq.cfg.setMediaHideWhenWatching(false);
             fSeq.cfg.setMediaLeftPaused(QStringLiteral("show"));
             fSeq.cfg.setMediaKeepPaused(QStringLiteral("dismissed"));
             int const sa = fSeq.tabIn(fSeq.personal, QStringLiteral("https://video.example/seq-a"));
@@ -9310,15 +9359,23 @@ void test_media_controller_rav62_player_rules()
             fSeq.afterHold();
             fSeq.tabs.activateTab(sb);
             fSeq.play(sb, QStringLiteral("SB"));
+            bool const seqPlayShow = fSeq.media.visibleTabIds() == (QVector<int> { sb, sa });
+            fSeq.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            bool const seqPlayHide = fSeq.media.visibleTabIds() == (QVector<int> { sb });
+            fSeq.cfg.setMediaLeftPaused(QStringLiteral("show"));
             fSeq.pauseInPage(sb, QStringLiteral("SB"));
             fSeq.afterHold();
             fSeq.tabs.activateTab(fSeq.home);
-            bool const seqOnlyOne = fSeq.media.itemCount() == 1 && fSeq.shows(sb) && !fSeq.shows(sa);
+            bool const seqPausedShow = fSeq.media.itemCount() == 2
+                && fSeq.media.visibleTabIds() == (QVector<int> { sb, sa });
+            fSeq.cfg.setMediaLeftPaused(QStringLiteral("hide"));
+            bool const seqPausedHide = fSeq.media.itemCount() == 0 && fSeq.media.visibleTabIds().isEmpty();
+            bool const seqStacks = seqPlayShow && seqPlayHide && seqPausedShow && seqPausedHide;
             check(twoPlaying && onePlayOnePausedShow && onePlayOnePausedHide && twoPausedShow && twoPausedHide
-                    && pipAndPlaying && seqOnlyOne,
+                    && pipAndPlaying && seqStacks,
                 QStringLiteral("RAV-62 S20f: stack eligibility matrix (2p=%1 1p1ps=%2 1p1ph=%3 2ps=%4 2ph=%5 pip=%6 seq=%7)")
                     .arg(twoPlaying).arg(onePlayOnePausedShow).arg(onePlayOnePausedHide)
-                    .arg(twoPausedShow).arg(twoPausedHide).arg(pipAndPlaying).arg(seqOnlyOne)
+                    .arg(twoPausedShow).arg(twoPausedHide).arg(pipAndPlaying).arg(seqStacks)
                     .toUtf8().constData());
         }
     }

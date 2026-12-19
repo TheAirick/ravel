@@ -596,8 +596,7 @@ int run_fuzz(int sessions, int steps, int firstSeed)
 
 // RAV-62 Scenario 20: fuzz guard for sidebar player rules (play, pause, switch tab/Space, PiP,
 // sleep, close). After every step:
-//   - a paused card put away by Rule 3 is never in visibleTabIds() until its own tab plays again
-//     (or enters PiP);
+//   - every visible item is qualified (or currently in PiP);
 //   - pausing the tab on screen never adds any tab to visibleTabIds();
 //   - Sandboxed Space media never leaks to another Space or MPRIS.
 int run_media_fuzz(int sessions, int steps, int firstSeed)
@@ -641,7 +640,6 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
         tabs.createTabInWorkspace(ws2, QStringLiteral("https://home2.example/"), false);
         tabs.createTabInWorkspace(wsSand, QStringLiteral("https://homesand.example/"), false);
 
-        QSet<int> putAwayByRule3;
         QSet<int> pausedHereByCard;
         QStringList log;
         int urlSeq = 1;
@@ -655,9 +653,9 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
         auto checkCommon = [&](int step) -> bool {
             QVector<int> const vis = media.visibleTabIds();
             for (int id : vis) {
-                if (putAwayByRule3.contains(id)) {
-                    record(QStringLiteral("rule3-revived"), seed, step,
-                        QStringLiteral("put-away tab %1 reappeared in visibleTabIds()").arg(id), log);
+                if (!media.isQualifiedForTesting(id) && !(media.pipActive() && media.pipTabId() == id)) {
+                    record(QStringLiteral("unqualified-shown"), seed, step,
+                        QStringLiteral("unqualified tab %1 shown in visibleTabIds()").arg(id), log);
                     return false;
                 }
             }
@@ -677,12 +675,6 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
             }
             return true;
         };
-        auto syncPutAway = [&]() {
-            for (auto const& t : tabs.tabs()) {
-                if (media.isSupersededForTesting(t.id))
-                    putAwayByRule3.insert(t.id);
-            }
-        };
 
         for (int i = 0; i < steps; ++i) {
             int const op = rng.bounded(14);
@@ -698,7 +690,6 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                     break;
                 int const id = pickTab();
                 tabs.closeTab(id);
-                putAwayByRule3.remove(id);
                 pausedHereByCard.remove(id);
                 log << QStringLiteral("close(%1)").arg(id);
                 break;
@@ -732,7 +723,6 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 double const dur = (kind == 1) ? 2.0 : 600.0;
                 bool const muted = (kind == 2);
                 qint64 const played = (kind == 3) ? 15'000 : 0;
-                putAwayByRule3.remove(id);
                 pausedHereByCard.remove(id);
                 media.setMediaStateForTesting(id, {
                     { QStringLiteral("title"), QStringLiteral("T%1").arg(id) },
@@ -798,7 +788,6 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                     // or because it was paused here from its card).
                     bool const otherSpaceHoldExpired = id != active
                         && !wasPlaying.contains(id) && !media.isTabPlaying(id)
-                        && !media.isSupersededForTesting(id)
                         && !media.isPrivateMediaTab(id)
                         && tt && !tt->isEssential && tt->workspaceId != tabs.currentWorkspaceId()
                         && cfg.mediaPlayingElsewhere() == QStringLiteral("stay")
@@ -807,14 +796,14 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                     if (otherSpaceHoldExpired)
                         continue;
                     record(QStringLiteral("pause-added-card-after-hold"), seed, i,
-                        QStringLiteral("pausing active tab %1 added %2 after hold (wasPlaying=%3 wasQual=%4 nowPlaying=%5 nowQual=%6 pip=%7 activeNow=%8 pe=%9 pf=%10 kp=%11 lp=%12 tabWs=%13 curWs=%14 sup=%15 end=%16)")
+                        QStringLiteral("pausing active tab %1 added %2 after hold (wasPlaying=%3 wasQual=%4 nowPlaying=%5 nowQual=%6 pip=%7 activeNow=%8 pe=%9 pf=%10 kp=%11 lp=%12 tabWs=%13 curWs=%14 end=%15)")
                             .arg(active).arg(id)
                             .arg(wasPlaying.contains(id)).arg(wasQualified.contains(id))
                             .arg(media.isTabPlaying(id)).arg(media.isQualifiedForTesting(id))
                             .arg(media.pipTabId()).arg(tabs.activeTabId())
                             .arg(cfg.mediaPlayingElsewhere(), cfg.mediaPausedElsewhere(), cfg.mediaKeepPaused(), cfg.mediaLeftPaused(),
                                 tt ? tt->workspaceId : QStringLiteral("none"), tabs.currentWorkspaceId())
-                            .arg(media.isSupersededForTesting(id)).arg(media.isEndedForTesting(id)),
+                            .arg(media.isEndedForTesting(id)),
                         log);
                     i = steps;
                     break;
@@ -827,12 +816,10 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 if (vis.isEmpty())
                     break;
                 int const id = vis.at(rng.bounded(vis.size()));
-                if (!media.isTabPlaying(id)) {
-                    putAwayByRule3.remove(id);
+                if (!media.isTabPlaying(id))
                     pausedHereByCard.remove(id);
-                } else {
+                else
                     pausedHereByCard.insert(id);
-                }
                 media.togglePlayPauseItem(id);
                 log << QStringLiteral("cardToggle(%1)").arg(id);
                 break;
@@ -841,7 +828,6 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 if (rng.bounded(2) == 0) {
                     int const id = pickTab();
                     if (id >= 0) {
-                        putAwayByRule3.remove(id);
                         media.enterPip(id);
                         log << QStringLiteral("enterPip(%1)").arg(id);
                     }
@@ -914,7 +900,6 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
             }
             if (i >= steps)
                 break;
-            syncPutAway();
             if (!checkCommon(i))
                 break;
         }
