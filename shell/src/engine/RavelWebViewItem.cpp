@@ -3078,8 +3078,10 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         return;
 
     bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
-    if (is_blocked_about_webui_url(trimmed, hasCertWarning))
+    if (is_blocked_about_webui_url(trimmed, hasCertWarning)) {
+        setStartupNavigationHeld(false);
         return;
+    }
 
     if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
         m_pendingUrl = trimmed;
