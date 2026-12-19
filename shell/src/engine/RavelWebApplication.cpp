@@ -366,6 +366,12 @@ void RavelWebApplication::open_navigation_in_new_tab(
     Web::HTML::ActivateTab activate_tab,
     WebView::ViewImplementation const* source_view) const
 {
+    if (is_blocked_about_webui_url(qstring_from_ak_string(navigation.url.serialize())))
+        return;
+    if (m_on_open_navigation_in_new_tab) {
+        m_on_open_navigation_in_new_tab(navigation, activate_tab, source_view);
+        return;
+    }
     open_url_in_new_tab(navigation.url, activate_tab, source_view);
 }
 

@@ -32,19 +32,23 @@
 #include <LibGfx/VulkanImage.h>
 #include <LibWebCommon/CSS/PreferredColorScheme.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
+#include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
 #include <LibWebCommon/HTML/FileFilter.h>
 #include <LibWebCommon/HTML/SelectItem.h>
 #include <LibWebCommon/HTML/SelectedFile.h>
+#include <LibWebCommon/HTML/UserNavigationInvolvement.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/Page/ViewportIsFullscreen.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
 #include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWebCommon/HTML/POSTResource.h>
+#include <LibWebView/CanonicalNavigation.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/NavigationLoader.h>
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/Utilities.h>
@@ -857,6 +861,7 @@ void enqueueDetachedCleanClose(OwnPtr<RavelPageView> view, int timeoutMs)
 WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
 Function<String(int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
+RavelWebViewItem::CrossSiteLinkInterceptCallback s_crossSiteLinkInterceptCallback;
 
 // A select's option text as one line of at most kSelectRowTextLimit UTF-16 units. The answer is the
 // option's id, so nothing needs the full text, and a page can't make the shell measure or draw a
@@ -984,6 +989,92 @@ void RavelWebViewItem::setPendingParentTraversable(
 void RavelWebViewItem::setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback)
 {
     s_newWebViewCallback = move(callback);
+}
+
+void RavelWebViewItem::setCrossSiteLinkInterceptCallback(CrossSiteLinkInterceptCallback callback)
+{
+    s_crossSiteLinkInterceptCallback = std::move(callback);
+}
+
+bool RavelWebViewItem::recentClickHadCtrlOrMiddleModifier() const
+{
+    if (!m_lastMouseEventTimer.isValid() || m_lastMouseEventTimer.elapsed() > 1500)
+        return false;
+    return (m_lastMouseModifiers & Qt::ControlModifier) || m_lastMouseButton == Qt::MiddleButton;
+}
+
+bool RavelWebViewItem::maybeInterceptUncommittedNavigationForPeek()
+{
+    if (!m_pageView || !m_pageView->has_traversable() || m_tabId < 0
+        || !s_crossSiteLinkInterceptCallback || m_interceptingNavigationForPeek) {
+        return false;
+    }
+    auto nav = m_pageView->traversable().uncommitted_navigation();
+    if (!nav || nav->started_in_browser_ui == WebView::StartedInBrowserUI::Yes)
+        return false;
+
+    bool inspectable = false;
+    auto userInvolvement = Web::HTML::UserNavigationInvolvement::None;
+    auto cspNavType = Web::ContentSecurityPolicy::Directives::NavigationType::Other;
+    bool hasDocumentResource = false;
+
+    nav->state.visit(
+        [&](WebView::CanonicalNavigation::CheckingIfUnloadingIsCanceled const& s) {
+            inspectable = true;
+            userInvolvement = s.start_request.user_involvement;
+            cspNavType = s.start_request.csp_navigation_type;
+            hasDocumentResource = !s.start_request.document_resource.has<Empty>();
+        },
+        [&](WebView::CanonicalNavigation::WaitingForWorker const& s) {
+            inspectable = true;
+            userInvolvement = s.start_request.user_involvement;
+            cspNavType = s.start_request.csp_navigation_type;
+            hasDocumentResource = !s.start_request.document_resource.has<Empty>();
+        },
+        [&](WebView::CanonicalNavigation::Populating const& s) {
+            inspectable = true;
+            auto const& req = s.loader->request();
+            userInvolvement = req.user_involvement;
+            cspNavType = req.csp_navigation_type;
+            hasDocumentResource = !req.history_entry.document_state.resource.has<Empty>();
+        },
+        [&](WebView::CanonicalNavigation::EvaluatingJavaScriptURL const&) {},
+        [&](WebView::CanonicalNavigation::Finalizing const&) {});
+
+    if (!inspectable)
+        return false;
+    if (userInvolvement != Web::HTML::UserNavigationInvolvement::Activation)
+        return false;
+    if (cspNavType == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission)
+        return false;
+    if (hasDocumentResource)
+        return false;
+    if (recentClickHadCtrlOrMiddleModifier())
+        return false;
+
+    QString const targetUrl = qstring_from_ak_string(nav->url.serialize());
+    if (RavelConfig::registrableDomainForUrl(targetUrl).isEmpty())
+        return false;
+
+    if (!s_crossSiteLinkInterceptCallback(m_tabId, targetUrl))
+        return false;
+
+    auto const navigationId = nav->navigation_id;
+    struct Guard {
+        bool& flag;
+        explicit Guard(bool& f)
+            : flag(f)
+        {
+            flag = true;
+        }
+        ~Guard() { flag = false; }
+    } guard(m_interceptingNavigationForPeek);
+    m_pageView->traversable().did_cancel_navigation(navigationId);
+    if (m_isLoading) {
+        m_isLoading = false;
+        emit isLoadingChanged();
+    }
+    return true;
 }
 
 WebView::ViewImplementation const* RavelWebViewItem::pageViewPtr() const
@@ -2302,12 +2393,14 @@ void RavelWebViewItem::ensurePageView()
     QPointer<RavelWebViewItem> safeNavThis(this);
     m_navigationListenerId = m_pageView->add_navigation_listener({
         .on_load_start = [safeNavThis](URL::URL const& starting_url) {
-            if (!safeNavThis)
+            if (!safeNavThis || safeNavThis->m_interceptingNavigationForPeek)
+                return;
+            if (safeNavThis->maybeInterceptUncommittedNavigationForPeek())
                 return;
             safeNavThis->blockIfDisallowedAboutWebUi(qstring_from_ak_string(starting_url.serialize()));
         },
         .on_load_finish = [safeNavThis](URL::URL const& finished_url) {
-            if (!safeNavThis)
+            if (!safeNavThis || safeNavThis->m_interceptingNavigationForPeek)
                 return;
             safeNavThis->blockIfDisallowedAboutWebUi(qstring_from_ak_string(finished_url.serialize()));
         },
@@ -2349,6 +2442,10 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_start = [this]() {
+        if (m_interceptingNavigationForPeek)
+            return;
+        if (maybeInterceptUncommittedNavigationForPeek())
+            return;
         // A new document: files chosen on the previous one are gone (or were just submitted).
         m_filesSelected = false;
         // An open select list belongs to the page being left. Answer it (the engine sends the
@@ -2385,6 +2482,10 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_loading_state_change = [this](bool loading) {
+        if (m_interceptingNavigationForPeek)
+            return;
+        if (loading && maybeInterceptUncommittedNavigationForPeek())
+            return;
         bool const wasLoading = isLoading();
         m_isLoading = loading;
         m_startupNavigationHeld = false;
@@ -2397,6 +2498,8 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
+        if (m_interceptingNavigationForPeek)
+            return;
         setStartupNavigationHeld(false);
         if (!m_hangHeardSinceRendererStart && m_hangPingsOutstanding >= 4) {
             // A slow first load finally committed a document: probe it once now.
@@ -5463,6 +5566,9 @@ void RavelWebViewItem::sendSyntheticClickForTesting(
 {
     if (!m_pageView)
         return;
+    m_lastMouseModifiers = modifiers;
+    m_lastMouseButton = button;
+    m_lastMouseEventTimer.start();
     auto const webButton = to_web_mouse_button(button);
     auto const webModifiers = to_web_modifiers(modifiers);
     m_pageView->set_has_system_focus(true);
@@ -6619,6 +6725,9 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     m_lastClickTimestamp = event->timestamp();
     m_lastClickPosition = event->position();
     m_lastClickButton = event->button();
+    m_lastMouseModifiers = event->modifiers();
+    m_lastMouseButton = event->button();
+    m_lastMouseEventTimer.start();
     m_mouseButtonsPressed = event->buttons() | event->button();
     setKeepMouseGrab(true);
 
@@ -6659,6 +6768,9 @@ void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
     m_mouseButtonsPressed = event->buttons();
+    m_lastMouseModifiers = event->modifiers();
+    m_lastMouseButton = event->button();
+    m_lastMouseEventTimer.start();
     if (m_mouseButtonsPressed == Qt::NoButton)
         setKeepMouseGrab(false);
     if (!m_pageView) {

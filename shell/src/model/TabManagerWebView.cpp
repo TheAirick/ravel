@@ -10,6 +10,10 @@
 #include "model/DownloadGuard.h"
 #include "model/UrlDisplayParts.h"
 
+#include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
+#include <LibWebCommon/HTML/POSTResource.h>
+#include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
+#include <LibWebCommon/HTML/UserNavigationInvolvement.h>
 #include <LibWebView/Application.h>
 
 #include <QDateTime>
@@ -447,16 +451,56 @@ void TabManager::bindToWebApplication()
     RavelWebViewItem::setNewWebViewCallback(
         [this](int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
             std::optional<bool> parentIsPrivate;
-            if (auto const* sourceTab = tabById(sourceTabId); sourceTab && sourceTab->webView)
-                parentIsPrivate = sourceTab->webView->isPageViewPrivate();
+            QString sourceUrl;
+            bool sourceIsPinnedOrEssential = false;
+            QString sourceSpaceId;
+            bool sourceHadCtrlOrMiddle = false;
+            if (auto const* sourceTab = tabById(sourceTabId)) {
+                sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
+                    ? sourceTab->webView->url()
+                    : sourceTab->url;
+                sourceIsPinnedOrEssential = sourceTab->isEssential || sourceTab->isPinned;
+                sourceSpaceId = sourceTab->isEssential ? m_currentWorkspaceId : sourceTab->workspaceId;
+                if (sourceTab->webView) {
+                    parentIsPrivate = sourceTab->webView->isPageViewPrivate();
+                    sourceHadCtrlOrMiddle = sourceTab->webView->recentClickHadCtrlOrMiddleModifier();
+                } else {
+                    parentIsPrivate = !sourceTab->isEssential && isWorkspaceSandboxed(sourceTab->workspaceId);
+                }
+            }
             RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate);
             int const newTabId = openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
             RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt);
+            if (newTabId >= 0 && sourceTabId >= 0 && !sourceUrl.isEmpty()) {
+                qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+                for (auto it = m_pendingNewWebViewOrigins.begin(); it != m_pendingNewWebViewOrigins.end();) {
+                    qint64 const ageMs = nowMs - it.value().createdMs;
+                    if (ageMs < 0 || ageMs > 5000)
+                        it = m_pendingNewWebViewOrigins.erase(it);
+                    else
+                        ++it;
+                }
+                m_pendingNewWebViewOrigins.insert(newTabId, PendingNewWebViewOrigin {
+                    .sourceTabId = sourceTabId,
+                    .sourceUrl = sourceUrl,
+                    .isPinnedOrEssential = sourceIsPinnedOrEssential,
+                    .spaceId = sourceSpaceId,
+                    .isPrivate = parentIsPrivate.value_or(false),
+                    .hadCtrlOrMiddle = sourceHadCtrlOrMiddle,
+                    .activate = activate,
+                    .createdMs = nowMs,
+                });
+            }
             auto const* entry = tabById(newTabId);
             if (entry && entry->webView)
                 return entry->webView->pageViewHandle();
             return {};
         });
+
+    QPointer<TabManager> selfForPeek(this);
+    RavelWebViewItem::setCrossSiteLinkInterceptCallback([selfForPeek](int sourceTabId, QString const& targetUrl) -> bool {
+        return selfForPeek && selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceTabId, targetUrl);
+    });
 
     if (!WebView::Application::is_initialized())
         return;
@@ -472,6 +516,38 @@ void TabManager::bindToWebApplication()
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
                     openUrlFromSource(serialized, activate, sourceId, /*skipStartPage=*/false);
+                },
+                Qt::QueuedConnection);
+        });
+
+    RavelWebApplication::the().set_open_navigation_in_new_tab_handler(
+        [selfForPeek](
+            Web::HTML::PreparedNavigationDescriptor const& navigation,
+            Web::HTML::ActivateTab activate_tab,
+            WebView::ViewImplementation const* source_view) {
+            if (!selfForPeek)
+                return;
+            QString const serialized = qstring_from_ak_string(navigation.url.serialize());
+            bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
+            int const sourceId = selfForPeek->tabIdForPageView(source_view);
+            bool const isUserActivation = (navigation.user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
+            bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
+            bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
+            auto const* sourceViewItem = selfForPeek->webViewForTab(sourceId);
+            bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
+            QMetaObject::invokeMethod(
+                selfForPeek.data(),
+                [selfForPeek, serialized, activate, sourceId, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle]() {
+                    if (!selfForPeek)
+                        return;
+                    if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
+                        return;
+                    if (sourceId >= 0 && activate && !hadCtrlOrMiddle
+                        && isUserActivation && !isFormSubmission && !hasDocumentResource
+                        && selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceId, serialized)) {
+                        return;
+                    }
+                    selfForPeek->openUrlFromSource(serialized, activate, sourceId, /*skipStartPage=*/false);
                 },
                 Qt::QueuedConnection);
         });

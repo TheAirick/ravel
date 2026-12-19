@@ -61,6 +61,11 @@ public:
     {
         m_on_open_url_in_new_tab = move(handler);
     }
+    void set_open_navigation_in_new_tab_handler(
+        Function<void(Web::HTML::PreparedNavigationDescriptor const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> handler)
+    {
+        m_on_open_navigation_in_new_tab = move(handler);
+    }
     void set_download_path_resolver(Function<ByteString(ByteString const&)> resolver)
     {
         m_download_path_resolver = move(resolver);
@@ -137,6 +142,7 @@ private:
     WebView::ViewImplementation* m_active_view { nullptr };
     Function<void(URL::URL const&)> m_on_open_url;
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;
+    Function<void(Web::HTML::PreparedNavigationDescriptor const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_navigation_in_new_tab;
     Function<ByteString(ByteString const&)> m_download_path_resolver;
     Function<bool(ByteString const&)> m_auth_read_download_guard;
     Function<bool(WebView::Application::DownloadRequest const&)> m_download_gate;

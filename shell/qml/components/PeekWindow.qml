@@ -16,6 +16,9 @@ Window {
     property var mainWindow: null
     property bool mainWindowClosing: false
     property bool standaloneMode: false
+    property bool supportsPrivateSession: true
+    property string sourceWorkspaceId: ""
+    property bool peekPrivateSession: false
 
     property bool peekActive: false
     property string internalPage: "" // "" | "settings"
@@ -106,11 +109,27 @@ Window {
     }
     readonly property string searchPlaceholder: qsTr("Search with %1 or enter URL").arg(RavelConfig.searchEngineDisplayName)
     readonly property bool isInsecure: !isSettingsMode && currentUrl.toLowerCase().startsWith("http://")
-    readonly property string activeSpaceName: tabManager && tabManager.activeWorkspaceName.length > 0
-        ? tabManager.activeWorkspaceName
-        : qsTr("Default")
-    readonly property string activeSpaceId: tabManager ? tabManager.activeWorkspaceId : "default"
-    readonly property color activeSpaceAccent: tabManager ? tabManager.activeWorkspaceAccent : Theme.workspaceAccent
+    readonly property string resolvedSpaceId: sourceWorkspaceId.length > 0
+        ? sourceWorkspaceId
+        : (tabManager ? tabManager.activeWorkspaceId : "default")
+    readonly property string activeSpaceName: {
+        if (!tabManager)
+            return qsTr("Default")
+        if (sourceWorkspaceId.length > 0 && tabManager.workspaceNameForId) {
+            var name = tabManager.workspaceNameForId(sourceWorkspaceId)
+            if (name && name.length > 0)
+                return name
+        }
+        return tabManager.activeWorkspaceName.length > 0 ? tabManager.activeWorkspaceName : qsTr("Default")
+    }
+    readonly property string activeSpaceId: resolvedSpaceId
+    readonly property color activeSpaceAccent: {
+        if (!tabManager)
+            return Theme.workspaceAccent
+        if (sourceWorkspaceId.length > 0 && tabManager.workspaceAccentForId)
+            return tabManager.workspaceAccentForId(sourceWorkspaceId)
+        return tabManager.activeWorkspaceAccent
+    }
 
     signal promotedToSpace(string workspaceId, string url, int createdTabId)
     signal dismissed()
@@ -287,7 +306,13 @@ Window {
     }
 
     function openPeek(url, focusUrl) {
+        peekWin.openPeekForSpace(url, focusUrl, "", false)
+    }
+
+    function openPeekForSpace(url, focusUrl, sourceWorkspaceId, isPrivate) {
         var nextUrl = url ? url.trim() : ""
+        var nextSpaceId = sourceWorkspaceId ? String(sourceWorkspaceId).trim() : ""
+        var nextPrivate = Boolean(isPrivate)
         var isInternal = isInternalSettingsUrl(nextUrl)
         var wantFocusUrl = isInternal ? Boolean(focusUrl) : (Boolean(focusUrl) || nextUrl.length === 0)
         peekWin.spacePickerOpen = false
@@ -299,11 +324,15 @@ Window {
             return
         }
 
-        peekWin.internalPage = ""
-        peekWin.internalSection = ""
+        var wasSettings = peekWin.isSettingsMode
+        var contextChanged = wasSettings
+            || peekWin.sourceWorkspaceId !== nextSpaceId
+            || peekWin.peekPrivateSession !== nextPrivate
 
-        if (peekWin.peekActive && peekWin.visible) {
+        if (peekWin.peekActive && peekWin.visible && !contextChanged) {
             // Reuse the single clean Peek WebView cleanly without leaking any WebContent process.
+            peekWin.internalPage = ""
+            peekWin.internalSection = ""
             if (nextUrl.length > 0) {
                 peekWin.targetUrl = nextUrl
                 peekWin._launchInitialUrl = nextUrl
@@ -322,6 +351,13 @@ Window {
             return
         }
 
+        if (peekWin.peekActive && contextChanged)
+            teardownWebView()
+
+        peekWin.internalPage = ""
+        peekWin.internalSection = ""
+        peekWin.sourceWorkspaceId = nextSpaceId
+        peekWin.peekPrivateSession = nextPrivate
         peekWin._geometryInitialized = false
         peekWin.targetUrl = nextUrl
         peekWin._launchInitialUrl = nextUrl
@@ -405,6 +441,8 @@ Window {
         peekWin.internalPage = ""
         peekWin.internalSection = ""
         peekWin._launchInitialUrl = ""
+        peekWin.sourceWorkspaceId = ""
+        peekWin.peekPrivateSession = false
     }
 
     function completeDismissPeek(detachClean) {
@@ -437,7 +475,7 @@ Window {
             return -1
         var targetSpace = (workspaceId && workspaceId.length > 0)
             ? workspaceId
-            : peekWin.tabManager.activeWorkspaceId
+            : peekWin.activeSpaceId
         var promoteUrl = peekWin.currentUrl
         var createdTabId = peekWin.isSettingsMode
             ? peekWin.tabManager.openSettings(peekWin.internalSection, targetSpace)
@@ -1444,8 +1482,9 @@ Window {
                     edgeFillColor: Theme.canvasBackdrop
                     cornerRadius: Theme.canvasRadius
                     workspaceProfileKey: peekWin.tabManager
-                        ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
+                        ? peekWin.tabManager.profileKeyForWorkspace(peekWin.resolvedSpaceId)
                         : "space-default"
+                    privateSession: peekWin.peekPrivateSession
                     overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)

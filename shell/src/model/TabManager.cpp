@@ -7,6 +7,7 @@
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/SessionStore.h"
+#include "model/UrlDisplayParts.h"
 
 #include <LibWebView/Application.h>
 
@@ -171,8 +172,11 @@ TabManager::~TabManager()
     if (m_boundToWebApp) {
         CredentialManager::instance()->setIsTabSandboxedCallback({});
         RavelWebViewItem::setNewWebViewCallback({});
-        if (WebView::Application::is_initialized())
+        RavelWebViewItem::setCrossSiteLinkInterceptCallback({});
+        if (WebView::Application::is_initialized()) {
             RavelWebApplication::the().set_open_url_in_new_tab_handler({});
+            RavelWebApplication::the().set_open_navigation_in_new_tab_handler({});
+        }
     }
     for (auto& tab : m_tabs)
         disconnectTabConnections(tab);
@@ -969,6 +973,104 @@ bool TabManager::copyTextToClipboard(QString const& text) const
 void TabManager::requestOpenInPeek(QString const& url, bool focusUrl)
 {
     emit openInPeekRequested(url, focusUrl);
+}
+
+void TabManager::requestOpenInPeekForSpace(
+    QString const& url,
+    bool focusUrl,
+    QString const& workspaceId,
+    bool isPrivate)
+{
+    emit openInPeekForSpaceRequested(url, focusUrl, workspaceId, isPrivate);
+}
+
+void TabManager::setPeekSupportsPrivate(bool supported)
+{
+    if (m_peekSupportsPrivate == supported)
+        return;
+    m_peekSupportsPrivate = supported;
+    emit peekSupportsPrivateChanged();
+}
+
+bool TabManager::isTabPinned(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && !tab->isEssential && tab->isPinned;
+}
+
+bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& targetUrl)
+{
+    if (sourceTabId < 0 || isInternalUrl(targetUrl) || is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
+        return false;
+    auto const* cfg = effectiveConfig();
+    if (!cfg || !cfg->peekEnabled()) {
+        m_pendingNewWebViewOrigins.remove(sourceTabId);
+        return false;
+    }
+
+    // Handle a freshly created target="_blank" tab whose first navigation came from a user click.
+    if (auto it = m_pendingNewWebViewOrigins.find(sourceTabId); it != m_pendingNewWebViewOrigins.end()) {
+        PendingNewWebViewOrigin const origin = it.value();
+        m_pendingNewWebViewOrigins.erase(it);
+        qint64 const ageMs = QDateTime::currentMSecsSinceEpoch() - origin.createdMs;
+        if (ageMs < 0 || ageMs > 5000 || !origin.activate || origin.hadCtrlOrMiddle)
+            return false;
+        if (!RavelConfig::isCrossSiteWebNavigation(origin.sourceUrl, targetUrl))
+            return false;
+        if (cfg->effectiveCrossSiteLinkBehavior(origin.sourceUrl, origin.isPinnedOrEssential) != QStringLiteral("peek"))
+            return false;
+        if (origin.isPrivate && !m_peekSupportsPrivate)
+            return false;
+
+        int const tempTabId = sourceTabId;
+        int const origTabId = origin.sourceTabId;
+        QString const spaceId = origin.spaceId;
+        bool const isPrivate = origin.isPrivate;
+        QPointer<TabManager> self(this);
+        QMetaObject::invokeMethod(
+            this,
+            [self, targetUrl, spaceId, isPrivate, tempTabId, origTabId]() {
+                if (!self)
+                    return;
+                self->requestOpenInPeekForSpace(targetUrl, false, spaceId, isPrivate);
+                if (origTabId >= 0 && self->tabById(origTabId))
+                    self->activateTab(origTabId);
+                if (self->tabById(tempTabId))
+                    self->closeTab(tempTabId);
+            },
+            Qt::QueuedConnection);
+        return true;
+    }
+
+    auto const* sourceTab = tabById(sourceTabId);
+    if (!sourceTab)
+        return false;
+    QString const sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
+        ? sourceTab->webView->url()
+        : sourceTab->url;
+    if (!RavelConfig::isCrossSiteWebNavigation(sourceUrl, targetUrl))
+        return false;
+    bool const isPinnedOrEssential = sourceTab->isEssential || sourceTab->isPinned;
+    if (cfg->effectiveCrossSiteLinkBehavior(sourceUrl, isPinnedOrEssential) != QStringLiteral("peek"))
+        return false;
+
+    QString const spaceId = sourceTab->isEssential ? m_currentWorkspaceId : sourceTab->workspaceId;
+    bool const isPrivate = sourceTab->webView
+        ? sourceTab->webView->isPageViewPrivate()
+        : (!sourceTab->isEssential && isWorkspaceSandboxed(sourceTab->workspaceId));
+    if (isPrivate && !m_peekSupportsPrivate)
+        return false;
+
+    QPointer<TabManager> self(this);
+    QMetaObject::invokeMethod(
+        this,
+        [self, targetUrl, spaceId, isPrivate]() {
+            if (!self)
+                return;
+            self->requestOpenInPeekForSpace(targetUrl, false, spaceId, isPrivate);
+        },
+        Qt::QueuedConnection);
+    return true;
 }
 
 int TabManager::computeSpawnInsertIndex(
