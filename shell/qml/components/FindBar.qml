@@ -16,6 +16,7 @@ Item {
 
     readonly property bool hasQuery: query.length > 0
     readonly property bool noMatches: hasQuery && matchCount === 0
+    readonly property alias glassBackground: findGlassBg
     readonly property string matchCounterText: {
         if (!hasQuery)
             return ""
@@ -102,56 +103,42 @@ Item {
     height: 38
     visible: open || fadeAnim.running
     opacity: open ? 1.0 : 0.0
-    scale: open ? 1.0 : 0.97
+    scale: (open || Motion.reducedMotion) ? 1.0 : Motion.glassFromScale
     transformOrigin: Item.TopRight
     z: 65
 
     Behavior on opacity {
+        enabled: Motion.fadesAllowed
         NumberAnimation {
             id: fadeAnim
-            duration: findBar.open ? Motion.quick : Motion.fast
+            duration: findBar.open
+                ? (Motion.reducedMotion ? Motion.fade(Motion.reducedFade) : Motion.glassIn)
+                : (Motion.reducedMotion ? Motion.fade(90) : Motion.glassOut)
             easing.type: Easing.BezierSpline
-            easing.bezierCurve: findBar.open ? Motion.easeOutCurve : Motion.easeInCurve
+            easing.bezierCurve: findBar.open ? Motion.glassInCurve : Motion.glassOutCurve
         }
     }
 
     Behavior on scale {
         enabled: !Motion.reducedMotion
         NumberAnimation {
-            duration: findBar.open ? Motion.quick : Motion.fast
+            duration: findBar.open ? Motion.glassIn : Motion.glassOut
             easing.type: Easing.BezierSpline
-            easing.bezierCurve: findBar.open ? Motion.easeOutCurve : Motion.easeInCurve
+            easing.bezierCurve: findBar.open ? Motion.glassInCurve : Motion.glassOutCurve
         }
     }
 
-    SoftShadow {
-        objectName: "findBarSoftShadow"
+    GlassBackground {
+        id: findGlassBg
+        objectName: "findBarGlassBackground"
         anchors.fill: parent
-        radius: Theme.radiusControl + 2
-        blurSigma: 12.0
-        spread: 26.0
-        offsetY: 6.0
-        active: findBar.visible && findBar.opacity > 0.01
-    }
-
-    FrostedBackdrop {
-        id: findBackdrop
-        objectName: "findBarFrostedBackdrop"
-        anchors.fill: parent
+        size: "card"
+        autoBackdropSource: false
         sourceItem: findBar.backdropSourceItem
         active: findBar.visible && findBar.opacity > 0.01
         sourceOffsetX: findBar.x
         sourceOffsetY: findBar.y
-        radius: Theme.radiusControl + 2
-        borderWidth: Theme.borderWidth
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        radius: Theme.radiusControl + 2
-        color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.82 : 0.90)
-        border.width: Theme.borderWidth
-        border.color: findInput.activeFocus ? Theme.focusRing : Theme.popoverStroke
+        rimColor: findInput.activeFocus ? Theme.focusRing : Theme.glassRim
     }
 
     RowLayout {
