@@ -719,6 +719,28 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/agent-click-poc")) {
+                QByteArray const longAria(200, 'A');
+                QByteArray bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Click Redaction PoC</title>"
+                    "<style>input,button,div{display:block;margin:6px 0;padding:6px;min-width:80px;min-height:24px;}</style></head>"
+                    "<body><main>"
+                    "<input id=\"p\" type=\"password\" value=\"hunter2-SECRET\">"
+                    "<input id=\"cc\" autocomplete=\"cc-number\" value=\"4111111111111111\">"
+                    "<input id=\"otp\" autocomplete=\"one-time-code\" value=\"123456\">"
+                    "<input id=\"cc-custom\" autocomplete=\"cc-csc\" value=\"987\">"
+                    "<input id=\"plain-val\" type=\"text\" value=\"PlainAttrValue999\">"
+                    "<div id=\"leak-div\">INNER_TEXT_COOKIE_LEAK=1</div>"
+                    "<label for=\"labeled-input\">Account Nickname</label>"
+                    "<input id=\"labeled-input\" type=\"text\" value=\"DoNotReturnValue\">"
+                    "<button id=\"aria-btn\" type=\"button\" aria-label=\"Save changes\">Ignored innerText</button>"
+                    "<button id=\"long-aria-btn\" type=\"button\" aria-label=\"")
+                    + longAria
+                    + QByteArrayLiteral("\">x</button></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/agent-sensitive")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Sensitive Form Probe</title></head>"

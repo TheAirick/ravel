@@ -1935,6 +1935,84 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(anyPending ? "true" : "false"));
                 }
 
+                // Check 14 (RAV-98 S1): click must never leak sensitive input values, getAttribute('value'),
+                // or element innerText; name is omitted for sensitive fields and limited to the accessible label with a cap.
+                {
+                    QString const clickPocUrl = baseUrl + QStringLiteral("/agent-click-poc");
+                    tabMgr->switchWorkspace(fullSpaceId);
+                    int const clickPocTabId = tabMgr->createTabInWorkspace(fullSpaceId, clickPocUrl, true);
+                    bool const pocLoaded = waitTabReady(clickPocTabId, QStringLiteral("/agent-click-poc"));
+                    waitUntil([]() { return false; }, 100);
+
+                    auto clickSel = [&](QString const& sel) {
+                        return sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("click") },
+                            { QStringLiteral("tab_id"), clickPocTabId },
+                            { QStringLiteral("selector"), sel },
+                        });
+                    };
+
+                    QJsonObject const clickPw = clickSel(QStringLiteral("#p"));
+                    QJsonObject const clickCc = clickSel(QStringLiteral("#cc"));
+                    QJsonObject const clickOtp = clickSel(QStringLiteral("#otp"));
+                    QJsonObject const clickCsc = clickSel(QStringLiteral("#cc-custom"));
+                    QJsonObject const clickPlainVal = clickSel(QStringLiteral("#plain-val"));
+                    QJsonObject const clickLeakDiv = clickSel(QStringLiteral("#leak-div"));
+                    QJsonObject const clickLabeled = clickSel(QStringLiteral("#labeled-input"));
+                    QJsonObject const clickAria = clickSel(QStringLiteral("#aria-btn"));
+                    QJsonObject const clickLongAria = clickSel(QStringLiteral("#long-aria-btn"));
+
+                    QByteArray const sensitiveJoined = QJsonDocument(clickPw).toJson(QJsonDocument::Compact)
+                        + QJsonDocument(clickCc).toJson(QJsonDocument::Compact)
+                        + QJsonDocument(clickOtp).toJson(QJsonDocument::Compact)
+                        + QJsonDocument(clickCsc).toJson(QJsonDocument::Compact);
+                    bool const sensitiveNoName = clickPw.value(QStringLiteral("ok")).toBool(false)
+                        && clickCc.value(QStringLiteral("ok")).toBool(false)
+                        && clickOtp.value(QStringLiteral("ok")).toBool(false)
+                        && clickCsc.value(QStringLiteral("ok")).toBool(false)
+                        && !clickPw.contains(QStringLiteral("name"))
+                        && !clickCc.contains(QStringLiteral("name"))
+                        && !clickOtp.contains(QStringLiteral("name"))
+                        && !clickCsc.contains(QStringLiteral("name"))
+                        && !sensitiveJoined.contains("hunter2-SECRET")
+                        && !sensitiveJoined.contains("4111111111111111")
+                        && !sensitiveJoined.contains("123456")
+                        && !sensitiveJoined.contains("987");
+
+                    QByteArray const plainRaw = QJsonDocument(clickPlainVal).toJson(QJsonDocument::Compact);
+                    QByteArray const divRaw = QJsonDocument(clickLeakDiv).toJson(QJsonDocument::Compact);
+                    bool const noValueOrInnerText = clickPlainVal.value(QStringLiteral("ok")).toBool(false)
+                        && !plainRaw.contains("PlainAttrValue999")
+                        && clickLeakDiv.value(QStringLiteral("ok")).toBool(false)
+                        && !divRaw.contains("INNER_TEXT_COOKIE_LEAK=1");
+
+                    bool const labelOk = clickLabeled.value(QStringLiteral("ok")).toBool(false)
+                        && clickLabeled.value(QStringLiteral("name")).toString() == QStringLiteral("Account Nickname")
+                        && !QJsonDocument(clickLabeled).toJson(QJsonDocument::Compact).contains("DoNotReturnValue")
+                        && clickAria.value(QStringLiteral("ok")).toBool(false)
+                        && clickAria.value(QStringLiteral("name")).toString() == QStringLiteral("Save changes")
+                        && !QJsonDocument(clickAria).toJson(QJsonDocument::Compact).contains("Ignored innerText")
+                        && clickLongAria.value(QStringLiteral("ok")).toBool(false)
+                        && clickLongAria.value(QStringLiteral("name")).toString().size() <= 120
+                        && clickLongAria.value(QStringLiteral("name")).toString().size() > 0;
+
+                    tabMgr->closeTab(clickPocTabId);
+
+                    bool const step14Ok = pocLoaded && sensitiveNoName && noValueOrInnerText && labelOk;
+                    reportStep(
+                        QStringLiteral("14.rav98-click-sensitive-redaction"),
+                        step14Ok,
+                        QStringLiteral("loaded=%1 sensNoName=%2 noValOrText=%3 labelOk=%4 pwName='%5' divName='%6' ariaName='%7' longLen=%8")
+                            .arg(pocLoaded ? "true" : "false")
+                            .arg(sensitiveNoName ? "true" : "false")
+                            .arg(noValueOrInnerText ? "true" : "false")
+                            .arg(labelOk ? "true" : "false")
+                            .arg(clickPw.value(QStringLiteral("name")).toString())
+                            .arg(clickLeakDiv.value(QStringLiteral("name")).toString())
+                            .arg(clickAria.value(QStringLiteral("name")).toString())
+                            .arg(clickLongAria.value(QStringLiteral("name")).toString().size()));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();

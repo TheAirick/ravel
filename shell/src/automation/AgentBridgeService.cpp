@@ -165,7 +165,7 @@ QString sharedCaptchaAndHostCheckJs()
                 'cc-name', 'cc-given-name', 'cc-additional-name', 'cc-family-name', 'cc-type'
             ];
             for (const t of tokens) {
-                if (sensitiveAc.indexOf(t) !== -1) {
+                if (sensitiveAc.indexOf(t) !== -1 || t.indexOf('cc-') === 0) {
                     if (seenSensitive && typeof seenSensitive.add === 'function')
                         seenSensitive.add(el);
                     return true;
@@ -219,6 +219,77 @@ QString sharedCaptchaAndHostCheckJs()
             return true;
         }
         return false;
+    }
+    function ravelCleanText(str, maxLen) {
+        const s = ravelStripInvisible(str, false);
+        return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+    }
+    function ravelLabelAccessibleText(lbl, excludeEl, maxLen) {
+        if (!lbl || lbl.nodeType !== 1) return '';
+        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
+        function walk(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return node.nodeValue || '';
+            if (node.nodeType !== 1) return '';
+            if (excludeEl && (node === excludeEl || node.contains(excludeEl))) return '';
+            const tag = (node.tagName || '').toUpperCase();
+            if (SKIP.has(tag)) return '';
+            if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
+            if (node.inert || (node.hasAttribute && node.hasAttribute('inert'))) return '';
+            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return '';
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const st = getComputedStyle(node);
+                    if (st) {
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return '';
+                        const op = parseFloat(st.opacity);
+                        if (!Number.isNaN(op) && op <= 0.05) return '';
+                        const fs = parseFloat(st.fontSize);
+                        if (!Number.isNaN(fs) && fs < 2) return '';
+                        if (ravelColorAlpha(st.color) < 0.05) return '';
+                    }
+                } catch (_) {}
+            }
+            let out = '';
+            for (const ch of Array.from(node.childNodes || [])) {
+                const piece = walk(ch);
+                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
+            }
+            return out;
+        }
+        return ravelCleanText(walk(lbl), maxLen || 160);
+    }
+    function ravelSafeActionLabel(el, maxLen) {
+        const cap = maxLen || 120;
+        if (!el || el.nodeType !== 1 || isSensitiveInput(el))
+            return null;
+        const aria = ravelCleanText(el.getAttribute('aria-label') || '', cap);
+        if (aria) return aria;
+        const labelledBy = ravelCleanText(el.getAttribute('aria-labelledby') || '', 120);
+        if (labelledBy) {
+            const parts = labelledBy.split(/\s+/).map(id => {
+                const refEl = document.getElementById(id);
+                return refEl ? ravelLabelAccessibleText(refEl, el, cap) : '';
+            }).filter(Boolean);
+            if (parts.length > 0) return parts.join(' ').slice(0, cap);
+        }
+        if (el.id) {
+            try {
+                const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                if (lbl) {
+                    const lt = ravelLabelAccessibleText(lbl, el, cap);
+                    if (lt) return lt;
+                }
+            } catch (_) {}
+        }
+        if (typeof el.closest === 'function') {
+            const wrapLbl = el.closest('label');
+            if (wrapLbl && wrapLbl !== el) {
+                const lt = ravelLabelAccessibleText(wrapLbl, el, cap);
+                if (lt) return lt;
+            }
+        }
+        return '';
     }
     )RAVEL_JS");
 }
@@ -539,14 +610,19 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         return JSON.stringify({ ok: false, error: 'click_failed', message: '' + (err || 'Click failed'), href, title });
     }
 
-    const name = ('' + (el.getAttribute('aria-label') || el.innerText || el.textContent || el.getAttribute('value') || '')).replace(/\s+/g, ' ').trim().slice(0, 120);
-    return JSON.stringify({
+    const sensitive = isSensitiveInput(el);
+    const result = {
         ok: true,
         href: '' + (location.href || ''),
         title: ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim(),
-        tag,
-        name
-    });
+        tag
+    };
+    if (!sensitive) {
+        const label = ravelSafeActionLabel(el, 120);
+        if (label)
+            result.name = label;
+    }
+    return JSON.stringify(result);
 })()
 )RAVEL_JS")
         .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
@@ -3175,8 +3251,6 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
             QString const safeTitle = AuthReadPolicy::truncateChars(
                 AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
-            QString const safeName = AuthReadPolicy::truncateChars(
-                AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("name")).toString(), false), 160);
             QJsonObject res;
             res.insert(QStringLiteral("ok"), true);
             res.insert(QStringLiteral("status"), QStringLiteral("ok"));
@@ -3185,7 +3259,12 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             res.insert(QStringLiteral("url"), pubUrl);
             res.insert(QStringLiteral("title"), safeTitle);
             res.insert(QStringLiteral("tag"), obj.value(QStringLiteral("tag")).toString());
-            res.insert(QStringLiteral("name"), safeName);
+            if (obj.contains(QStringLiteral("name")) && obj.value(QStringLiteral("name")).isString()) {
+                QString const safeName = AuthReadPolicy::truncateChars(
+                    AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("name")).toString(), false), 120);
+                if (!safeName.isEmpty())
+                    res.insert(QStringLiteral("name"), safeName);
+            }
             res.insert(
                 QStringLiteral("untrusted"),
                 AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
