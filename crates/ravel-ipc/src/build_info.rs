@@ -5,6 +5,7 @@ use std::env;
 /// 1980-01-02T00:00:00Z: rejects 0, 1970, and Nix synthetic SOURCE_DATE_EPOCH (1980-01-01, 315532800/315532801).
 const MIN_VALID_BUILD_EPOCH: i64 = 315_619_200;
 
+const COMPILED_BUILD_VERSION: Option<&str> = option_env!("RAVEL_BUILD_VERSION_COMPILED");
 const COMPILED_BUILD_TIMESTAMP: Option<&str> = option_env!("RAVEL_BUILD_TIMESTAMP_COMPILED");
 const COMPILED_BUILD_REV: Option<&str> = option_env!("RAVEL_BUILD_REV_COMPILED");
 
@@ -33,6 +34,80 @@ pub fn epoch_seconds_to_utc_date(secs: i64) -> String {
     let m = mp + if mp < 10 { 3 } else { -9 };
     let year = y + if m <= 2 { 1 } else { 0 };
     format!("{year:04}-{m:02}-{d:02}")
+}
+
+/// Validates and trims a SemVer version string (with optional prerelease and `+build` metadata).
+pub fn sanitize_version(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 64 {
+        return None;
+    }
+    let (core_and_pre, build) = match s.split_once('+') {
+        Some((left, right)) => {
+            if right.contains('+') || !is_valid_dot_ident(right) {
+                return None;
+            }
+            (left, Some(right))
+        }
+        None => (s, None),
+    };
+    let _ = build;
+    let (core, pre) = match core_and_pre.split_once('-') {
+        Some((left, right)) => {
+            if !is_valid_dot_ident(right) {
+                return None;
+            }
+            (left, Some(right))
+        }
+        None => (core_and_pre, None),
+    };
+    let _ = pre;
+    let mut parts = core.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    let patch = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !is_valid_semver_uint(major) || !is_valid_semver_uint(minor) || !is_valid_semver_uint(patch)
+    {
+        return None;
+    }
+    Some(s.to_owned())
+}
+
+fn is_valid_semver_uint(part: &str) -> bool {
+    !part.is_empty()
+        && part.bytes().all(|b| b.is_ascii_digit())
+        && (part.len() == 1 || !part.starts_with('0'))
+}
+
+fn is_valid_dot_ident(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|seg| {
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// Resolves display version from runtime env override, else compiled stamp, else base package version.
+/// An explicit non-empty invalid runtime override falls back to `base` without leaking `compiled`.
+pub fn resolve_version(runtime_env: Option<&str>, compiled: Option<&str>, base: &str) -> String {
+    if let Some(raw) = runtime_env.map(str::trim).filter(|s| !s.is_empty()) {
+        return sanitize_version(raw).unwrap_or_else(|| base.to_owned());
+    }
+    compiled
+        .and_then(sanitize_version)
+        .unwrap_or_else(|| base.to_owned())
+}
+
+/// Display version string (e.g. `0.1.0-nightly.6` or `0.1.0-nightly.5+dev`).
+pub fn build_version() -> String {
+    let env_val = env::var("RAVEL_BUILD_VERSION").ok();
+    resolve_version(
+        env_val.as_deref(),
+        COMPILED_BUILD_VERSION,
+        env!("CARGO_PKG_VERSION"),
+    )
 }
 
 /// Validates and trims a short build revision token (alphanumeric plus `.`, `_`, `-`).
@@ -81,11 +156,12 @@ pub fn build_rev() -> Option<String> {
     resolve_rev(env_val.as_deref(), COMPILED_BUILD_REV)
 }
 
-/// Version string printed by `--version` (e.g. `0.1.0 (85e5f7e, 2026-12-18)`).
+/// Version string printed by `--version` (e.g. `0.1.0-nightly.6 (85e5f7e, 2026-12-18)`).
 pub fn cli_version() -> String {
+    let version = build_version();
     let rev = build_rev();
     let date = build_date();
-    format_cli_version(env!("CARGO_PKG_VERSION"), rev.as_deref(), date.as_deref())
+    format_cli_version(&version, rev.as_deref(), date.as_deref())
 }
 
 /// Formats `<version> (<rev>, <date>)`, omitting missing pieces cleanly.
@@ -217,5 +293,90 @@ mod tests {
             assert!(!date.starts_with("1980"), "unexpected 1980 date: {date}");
             assert!(!date.starts_with("1970"), "unexpected 1970 date: {date}");
         }
+    }
+
+    #[test]
+    fn sanitize_version_validates_semver_with_prerelease_and_build_metadata() {
+        for good in [
+            "0.1.0",
+            "0.1.0-nightly.6",
+            "0.1.0-nightly.12+dev",
+            "1.2.3-rc.1+build.4",
+            "  0.1.0-nightly.5+dev \n",
+        ] {
+            assert_eq!(
+                sanitize_version(good).as_deref(),
+                Some(good.trim()),
+                "expected valid version: {good:?}"
+            );
+        }
+        for bad in [
+            "",
+            "not-a-version",
+            "0.1",
+            "0.1.0-",
+            "0.1.0+",
+            "0.1.0-nightly..6",
+            "0.1.0\nbad",
+            "0.1.0;rm",
+            "0.1.0-nightly.12+dev..1",
+            "01.1.0",
+        ] {
+            assert_eq!(
+                sanitize_version(bad),
+                None,
+                "expected invalid version: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_version_prefers_runtime_env_and_falls_back_cleanly() {
+        assert_eq!(
+            resolve_version(
+                Some("0.1.0-nightly.12"),
+                Some("0.1.0-nightly.5+dev"),
+                "0.1.0"
+            ),
+            "0.1.0-nightly.12"
+        );
+        assert_eq!(
+            resolve_version(
+                Some("0.1.0-nightly.12+dev"),
+                Some("0.1.0-nightly.5+dev"),
+                "0.1.0"
+            ),
+            "0.1.0-nightly.12+dev"
+        );
+        assert_eq!(
+            resolve_version(Some("bad\nver"), Some("0.1.0-nightly.5+dev"), "0.1.0"),
+            "0.1.0"
+        );
+        assert_eq!(
+            resolve_version(Some("   "), Some("0.1.0-nightly.5+dev"), "0.1.0"),
+            "0.1.0-nightly.5+dev"
+        );
+        assert_eq!(resolve_version(None, None, "0.1.0"), "0.1.0");
+    }
+
+    #[test]
+    fn format_helpers_accept_nightly_and_dev_versions() {
+        assert_eq!(
+            format_cli_version("0.1.0-nightly.12", Some("85e5f7e"), Some("2026-12-18")),
+            "0.1.0-nightly.12 (85e5f7e, 2026-12-18)"
+        );
+        assert_eq!(
+            format_cli_version("0.1.0-nightly.12+dev", Some("85e5f7e"), Some("2026-12-18")),
+            "0.1.0-nightly.12+dev (85e5f7e, 2026-12-18)"
+        );
+        assert_eq!(
+            format_status_header(
+                "0.1.0-nightly.12+dev",
+                Some("85e5f7e"),
+                Some("2026-12-18"),
+                1
+            ),
+            "ravel 0.1.0-nightly.12+dev (85e5f7e, 2026-12-18; IPC v1)"
+        );
     }
 }

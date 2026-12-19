@@ -1,3 +1,6 @@
+#[path = "build_nightly.rs"]
+mod build_nightly;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +17,19 @@ fn main() {
     }
     if let Some(rev) = run_git(manifest_path, &["rev-parse", "--short", "HEAD"]) {
         println!("cargo:rustc-env=RAVEL_BUILD_REV_COMPILED={rev}");
+    }
+
+    // Only stamp nightly version when building from a checkout that includes changes/nightly.json.
+    // Nix's ravelRust derivation excludes changes/ so bumping N never rebuilds Rust crates.
+    if let Some(repo_root) = manifest_path.parent().and_then(Path::parent) {
+        let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_owned());
+        let res = build_nightly::resolve_nightly_version(repo_root, &pkg_version);
+        for path in res.watch_paths {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+        if let Some(ver) = res.version {
+            println!("cargo:rustc-env=RAVEL_BUILD_VERSION_COMPILED={ver}");
+        }
     }
 }
 

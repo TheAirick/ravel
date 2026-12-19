@@ -318,11 +318,25 @@ It used to start a second copy on the same profile, which could overwrite your s
   In the build they render first, as `### Engine: Ladybird of <date>` with the line "Highlights from
   the Ladybird team's work on the engine:" above the bullets. A release refuses engine notes whose
   date doesn't match `pins/ladybird.json` (or `--engine-date`).
-- `python3 scripts/changelog.py --check` validates the fragments and `CHANGELOG.md` (a §4 gate).
-- Cutting a build: `python3 scripts/changelog.py --release nightly` (or `--release <version>`) folds
-  the fragments into a new dated section at the top of `CHANGELOG.md` and deletes them. `nightly`
-  means `<Cargo workspace version>-nightly.<YYYYMMDD>`, with `.2`, `.3`, ... added for another build
-  the same day; the engine date comes from `pins/ladybird.json`. It writes nothing if the result
-  wouldn't pass `--check` (for example, a `--date` older than the newest build), and deletes fragments
-  only after `CHANGELOG.md` is written. Add `--dry-run` to preview, `--date` / `--engine-date` to
+- `python3 scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and
+  `CHANGELOG.md` (a §4 gate).
+- Cutting a release (once per install): Bird runs `scripts/cut-nightly.sh` on local `main` right
+  before handing the commit to Rune to install. It checks that `main` is clean, runs
+  `python3 scripts/changelog.py --release nightly` (which folds the fragments into a new dated
+  section at the top of `CHANGELOG.md`, bumps the sequential counter in `changes/nightly.json`,
+  and deletes the fragments), commits `"Release <version>-nightly.<N>"` (only those files), and
+  verifies with `python3 scripts/changelog.py --check-release`. The nightly Ladybird bump job
+  (RAV-59) does **not** cut because it does not install anything. `nightly` means
+  `<Cargo workspace version>-nightly.<N>`, starting after the 5 historical builds (`0.1.0-nightly.6`
+  is next); the engine date comes from `pins/ladybird.json` and `--date` defaults to UTC today.
+- Clean-release rule (identical across Nix, CMake, Cargo, and `changelog.py --check-release`):
+  a tree is a clean `<version>-nightly.<N>` iff `changes/nightly.json` has `N > 0`, there are no
+  unreleased fragments, the top `CHANGELOG.md` header matches `N`, and the git working tree is
+  clean. Because the rule is tree-based (not commit ancestry), a `--no-ff` merge of a cut and later
+  no-fragment commits still count as `nightly.<N>`; adding any fragment or dirtying the tree
+  appends `+dev`. Settings → About shows `+dev` as `(test build)` in plain words while `--version`,
+  `status`, MCP, and Copy version info keep the exact `+dev` string for tooling.
+  `changelog.py --release` writes nothing if the result wouldn't pass `--check` (for example, a
+  `--date` older than the newest build), and deletes fragments only after `CHANGELOG.md` and
+  `changes/nightly.json` are written. Add `--dry-run` to preview, `--date` / `--engine-date` to
   override.

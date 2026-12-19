@@ -706,10 +706,11 @@ fn cli_version_and_status_include_build_metadata() {
         .expect("run ravel status");
     assert!(text_out.status.success());
     let text_stdout = String::from_utf8_lossy(&text_out.stdout);
+    let expected_version = ravel_ipc::build_version();
     let expected_rev = ravel_ipc::build_rev();
     let expected_date = ravel_ipc::build_date();
     let expected_header = ravel_ipc::format_status_header(
-        env!("CARGO_PKG_VERSION"),
+        &expected_version,
         expected_rev.as_deref(),
         expected_date.as_deref(),
         ravel_ipc::PROTOCOL_VERSION,
@@ -747,6 +748,7 @@ fn cli_version_and_status_respect_runtime_env_override_in_utc() {
 
     let version_out = ProcessCommand::new(ravel_bin())
         .arg("--version")
+        .env("RAVEL_BUILD_VERSION", "0.1.0-nightly.12")
         .env("RAVEL_BUILD_TIMESTAMP", "1797636600")
         .env("RAVEL_BUILD_REV", "deadbee")
         .env("TZ", "Pacific/Kiritimati")
@@ -755,7 +757,7 @@ fn cli_version_and_status_respect_runtime_env_override_in_utc() {
     assert!(version_out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&version_out.stdout).trim(),
-        "ravel 0.1.0 (deadbee, 2026-12-18)"
+        "ravel 0.1.0-nightly.12 (deadbee, 2026-12-18)"
     );
 
     let json_out = ProcessCommand::new(ravel_bin())
@@ -765,6 +767,7 @@ fn cli_version_and_status_respect_runtime_env_override_in_utc() {
         .arg(&socket_path)
         .arg("--json")
         .arg("status")
+        .env("RAVEL_BUILD_VERSION", "0.1.0-nightly.12")
         .env("RAVEL_BUILD_TIMESTAMP", "1797636600")
         .env("RAVEL_BUILD_REV", "deadbee")
         .env("TZ", "Pacific/Kiritimati")
@@ -772,8 +775,43 @@ fn cli_version_and_status_respect_runtime_env_override_in_utc() {
         .expect("run ravel status --json with env");
     assert!(json_out.status.success());
     let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("json");
+    assert_eq!(parsed["cli_version"].as_str(), Some("0.1.0-nightly.12"));
     assert_eq!(parsed["build_rev"].as_str(), Some("deadbee"));
     assert_eq!(parsed["build_date"].as_str(), Some("2026-12-18"));
+
+    let dev_version_out = ProcessCommand::new(ravel_bin())
+        .arg("--version")
+        .env("RAVEL_BUILD_VERSION", "0.1.0-nightly.12+dev")
+        .env("RAVEL_BUILD_TIMESTAMP", "1797636600")
+        .env("RAVEL_BUILD_REV", "deadbee")
+        .env("TZ", "Pacific/Kiritimati")
+        .output()
+        .expect("run ravel --version with +dev env");
+    assert!(dev_version_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&dev_version_out.stdout).trim(),
+        "ravel 0.1.0-nightly.12+dev (deadbee, 2026-12-18)"
+    );
+
+    let dev_json_out = ProcessCommand::new(ravel_bin())
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("--json")
+        .arg("status")
+        .env("RAVEL_BUILD_VERSION", "0.1.0-nightly.12+dev")
+        .env("RAVEL_BUILD_TIMESTAMP", "1797636600")
+        .env("RAVEL_BUILD_REV", "deadbee")
+        .env("TZ", "Pacific/Kiritimati")
+        .output()
+        .expect("run ravel status --json with +dev env");
+    assert!(dev_json_out.status.success());
+    let dev_parsed: serde_json::Value = serde_json::from_slice(&dev_json_out.stdout).expect("json");
+    assert_eq!(
+        dev_parsed["cli_version"].as_str(),
+        Some("0.1.0-nightly.12+dev")
+    );
 }
 
 #[test]
@@ -784,6 +822,7 @@ fn cli_version_and_status_reject_invalid_runtime_stamp_without_fallback() {
 
     let version_out = ProcessCommand::new(ravel_bin())
         .arg("--version")
+        .env("RAVEL_BUILD_VERSION", "bad\nver")
         .env("RAVEL_BUILD_TIMESTAMP", "315532800")
         .env("RAVEL_BUILD_REV", "bad rev\n")
         .output()
@@ -801,12 +840,14 @@ fn cli_version_and_status_reject_invalid_runtime_stamp_without_fallback() {
         .arg(&socket_path)
         .arg("--json")
         .arg("status")
+        .env("RAVEL_BUILD_VERSION", "bad\nver")
         .env("RAVEL_BUILD_TIMESTAMP", "315532800")
         .env("RAVEL_BUILD_REV", "bad rev\n")
         .output()
         .expect("run ravel status --json with invalid env");
     assert!(json_out.status.success());
     let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("json");
+    assert_eq!(parsed["cli_version"].as_str(), Some("0.1.0"));
     assert!(parsed.get("build_rev").is_none());
     assert!(parsed.get("build_date").is_none());
 }

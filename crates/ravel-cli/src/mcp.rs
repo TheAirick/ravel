@@ -259,7 +259,7 @@ fn handle_jsonrpc_object(
                 },
                 "serverInfo": {
                     "name": "ravel",
-                    "version": env!("CARGO_PKG_VERSION")
+                    "version": ravel_ipc::build_version()
                 }
             }),
         ),

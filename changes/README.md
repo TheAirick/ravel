@@ -25,6 +25,12 @@ kind: engine
 - Pages with large tables scroll more smoothly.
 ```
 
-`scripts/changelog.py --check` validates the fragments. When a build is cut,
-`scripts/changelog.py --release nightly` folds them into a new section of `CHANGELOG.md` and
-deletes them. The full rules are in AGENTS.md §6.
+`scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and `CHANGELOG.md`.
+Once per install to Erik's PC, Bird runs `scripts/cut-nightly.sh` on local `main` to fold the
+fragments into a new `<version>-nightly.<N>` section of `CHANGELOG.md`, bump `changes/nightly.json`,
+delete the fragments, and commit `"Release <version>-nightly.<N>"`. The nightly Ladybird bump job
+does not cut because it installs nothing.
+Everywhere (Nix, CMake, Cargo, and `scripts/changelog.py --check-release`), a tree is a clean
+nightly release iff `changes/nightly.json` gives `N > 0`, there are no unreleased fragments, the
+top `CHANGELOG.md` header matches `N`, and the git tree is clean; otherwise builds carry `+dev`
+(shown as `(test build)` in Settings → About). The full rules are in AGENTS.md §6.
