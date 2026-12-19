@@ -6,7 +6,7 @@ import "SleepMenu.js" as SleepMenu
 // S3 Stack Picker Popover (§3.4 & §3.5).
 // In-window Popup.Item styled as PopoverCard, full sidebar content width, anchored 6px below
 // the tile row or Pinned stack row (flipping above if fewer than 2 rows fit below).
-Popup {
+GlassPopup {
     id: stackPopover
 
     property var tabManager: null
@@ -21,8 +21,6 @@ Popup {
     property int sidebarContentWidth: 292
     property Item sidebarContentRef: null
     property Item lastAnchorItem: null
-    property Item backdropSourceItem: null
-    property Item _resolvedBackdropSource: null
 
     readonly property bool pointerHovered: cardHover.hovered || headerMenu.visible || rowContextMenu.visible
     readonly property bool hasSubmenuOpen: headerMenu.visible || rowContextMenu.visible
@@ -33,14 +31,21 @@ Popup {
     signal memberDragOutEnded(real globalX, real globalY)
     signal moveSpaceRequested(string kind, string id, string workspaceId, Item anchorItem, var options)
 
-    popupType: Popup.Item
-    modal: false
     focus: true
     padding: 0
     margins: 6
-    clip: false
-    z: 110
+    z: zPopover
     closePolicy: (dragOutActive || hasSubmenuOpen) ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+    glassActive: !dragOutActive
+    glassBackgroundOpacity: dragOutActive ? 0.0 : 1.0
+
+    Behavior on glassBackgroundOpacity {
+        NumberAnimation {
+            duration: Motion.ms(120)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeInCurve
+        }
+    }
 
     readonly property int headerH: 31
     readonly property int rowPitch: 37
@@ -50,6 +55,14 @@ Popup {
 
     width: Math.max(200, sidebarContentWidth)
     height: Math.max(headerH + rowPitch + 5, desiredHeight)
+
+    function syncListCurrentIndex() {
+        var n = members ? members.length : 0
+        memberList.currentIndex = (highlightedIndex >= 0 && highlightedIndex < n) ? highlightedIndex : -1
+    }
+
+    onHighlightedIndexChanged: syncListCurrentIndex()
+    onMembersChanged: syncListCurrentIndex()
 
     function memberRowAt(idx) {
         return memberList.itemAtIndex(idx)
@@ -120,10 +133,7 @@ Popup {
             }
         }
 
-        var anchorWin = anchorItem.Window ? anchorItem.Window.window : null
-        stackPopover._resolvedBackdropSource = stackPopover.backdropSourceItem
-            ? stackPopover.backdropSourceItem
-            : (anchorWin && anchorWin.popoverBackdropSource ? anchorWin.popoverBackdropSource : null)
+        stackPopover.resolveBackdropFrom(anchorItem)
 
         var targetParent = Overlay.overlay
         if (!targetParent) {
@@ -167,6 +177,12 @@ Popup {
         var maxY = Math.max(margin, targetParent.height - cardH - margin)
         stackPopover.x = Math.round(Math.max(margin, Math.min(xRef, maxX)))
         stackPopover.y = Math.round(Math.max(margin, Math.min(finalY, maxY)))
+        var anchorX = anchorTopLeft.x + anchorItem.width * 0.5
+        var anchorY = (finalY < anchorTopLeft.y) ? anchorTopLeft.y : (anchorTopLeft.y + anchorItem.height)
+        stackPopover.updateAnchorOrigin(anchorX, anchorY, stackPopover.x, stackPopover.y)
+        stackPopover.syncListCurrentIndex()
+        if (memberList.highlightItem && memberList.highlightItem.resetGlide)
+            memberList.highlightItem.resetGlide()
         stackPopover.open()
 
         if (startInRename)
@@ -219,79 +235,6 @@ Popup {
         function onStructureChanged() {
             if (stackPopover.visible && stackPopover.stackId.length > 0)
                 stackPopover.refreshMembers()
-        }
-    }
-
-    enter: Transition {
-        ParallelAnimation {
-            OpacityAnimator {
-                from: 0.0
-                to: 1.0
-                duration: Motion.ms(180)
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-            ScaleAnimator {
-                from: 0.96
-                to: 1.0
-                duration: Motion.ms(180)
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
-    }
-
-    exit: Transition {
-        ParallelAnimation {
-            OpacityAnimator {
-                from: 1.0
-                to: 0.0
-                duration: Motion.ms(120)
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
-            }
-            ScaleAnimator {
-                from: 1.0
-                to: 0.98
-                duration: Motion.ms(120)
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
-            }
-        }
-    }
-
-    background: Item {
-        opacity: stackPopover.dragOutActive ? 0.0 : 1.0
-        Behavior on opacity {
-            OpacityAnimator {
-                duration: Motion.ms(120)
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
-            }
-        }
-        SoftShadow {
-            objectName: "stackPopoverSoftShadow"
-            anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 12.0
-            spread: 28.0
-            offsetY: 6.0
-            active: stackPopover.visible && !stackPopover.dragOutActive && stackPopover.opacity > 0.01
-        }
-        FrostedBackdrop {
-            id: stackFrostedBackdrop
-            objectName: "stackPopoverFrostedBackdrop"
-            anchors.fill: parent
-            sourceItem: stackPopover.backdropSourceItem
-                ? stackPopover.backdropSourceItem
-                : (stackPopover._resolvedBackdropSource
-                    ? stackPopover._resolvedBackdropSource
-                    : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
-            active: stackPopover.visible && !stackPopover.dragOutActive && stackPopover.opacity > 0.01
-            sourceOffsetX: stackPopover.x
-            sourceOffsetY: stackPopover.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
         }
     }
 
@@ -466,15 +409,26 @@ Popup {
             id: memberList
             objectName: "stackMemberList"
             anchors.top: headerBar.bottom
+            anchors.topMargin: 1
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.leftMargin: 4
             anchors.rightMargin: 4
-            anchors.bottomMargin: 5
+            anchors.bottomMargin: 4
+            spacing: 3
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: stackPopover.members
+            highlightFollowsCurrentItem: false
+            onCountChanged: stackPopover.syncListCurrentIndex()
+            highlight: GlassHighlight {
+                objectName: "stackPopoverHighlight"
+                size: "card"
+                highlighted: stackPopover.highlightedIndex >= 0
+                    && stackPopover.highlightedIndex < (stackPopover.members ? stackPopover.members.length : 0)
+                current: highlighted && Boolean(stackPopover.members[stackPopover.highlightedIndex].isActive)
+            }
 
             delegate: Item {
                 id: memberRow
@@ -489,16 +443,12 @@ Popup {
                 readonly property bool rowHovered: rowHoverHandler.hovered || rowCloseMouse.containsMouse
 
                 width: memberList.width
-                height: stackPopover.rowPitch
+                height: stackPopover.rowPitch - 3
 
                 Rectangle {
                     anchors.fill: parent
-                    anchors.topMargin: 1
-                    anchors.bottomMargin: 2
-                    radius: Theme.radiusRow
-                    color: memberRow.rowActive
-                        ? Theme.inkA(0.10)
-                        : ((memberRow.rowHovered || memberRow.rowHighlighted) ? Theme.inkA(0.06) : "transparent")
+                    radius: Theme.glassRowRadius
+                    color: (memberRow.rowActive && !memberRow.rowHighlighted) ? Theme.glassCurrent : "transparent"
                 }
 
                 HoverHandler {
