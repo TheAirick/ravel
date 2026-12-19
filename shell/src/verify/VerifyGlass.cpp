@@ -210,6 +210,7 @@ struct SurfaceReport {
     bool found { false };
     int glassBgCount { 0 };
     bool compliant { false };
+    QObject* glassBg { nullptr };
     QString detail;
 };
 
@@ -294,6 +295,7 @@ SurfaceReport inspectSurface(QObject* surface, SurfaceSpec const& spec, QObject*
 
     if (r.glassBgCount == 1) {
         QObject* bg = glassBgs.first();
+        r.glassBg = bg;
         double const gotR = bg->property("radius").toDouble();
         QColor const gotTint = readObjColor(bg, "tintColor");
         QColor const gotRim = readObjColor(bg, "rimColor");
@@ -310,6 +312,12 @@ SurfaceReport inspectSurface(QObject* surface, SurfaceSpec const& spec, QObject*
             issues << QStringLiteral("solid=%1 (want %2)").arg(gotSolid ? "true" : "false").arg(spec.expectSolid ? "true" : "false");
         if (gotShadowTier != QString::fromLatin1(spec.tier))
             issues << QStringLiteral("shadowTier=%1 (want %2)").arg(gotShadowTier, QString::fromLatin1(spec.tier));
+        if (!spec.expectSolid && !spec.expectMedia && theme->property("glassGuardEnabled").toBool()) {
+            double const gotGuardA = bg->property("guardAlpha").toDouble();
+            double const expGuardA = theme->property("glassGuardAlpha").toDouble();
+            if (!near(gotGuardA, expGuardA, 0.01))
+                issues << QStringLiteral("guardAlpha=%1 (want %2)").arg(gotGuardA, 0, 'f', 2).arg(expGuardA, 0, 'f', 2);
+        }
 
         r.compliant = issues.isEmpty();
         r.detail = QStringLiteral("GlassBackground=1 radius=%1 shadow=%2 solid=%3 highlight=%4%5")
@@ -488,8 +496,10 @@ bool runVerifyGlass(VerifyContext& ctx)
         // 1. Token verification
         {
             double const tintA = theme->property("glassTintAlpha").toDouble();
-            bool const guardOff = !theme->property("glassGuardEnabled").toBool();
+            bool const guardOn = theme->property("glassGuardEnabled").toBool();
             double const guardA = theme->property("glassGuardAlpha").toDouble();
+            double const guardLo = theme->property("glassGuardLo").toDouble();
+            double const guardHi = theme->property("glassGuardHi").toDouble();
             int const rCard = theme->property("glassRadius").toInt();
             int const rPopout = theme->property("popoutRadius").toInt();
             int const rPanel = theme->property("glassRadiusPanel").toInt();
@@ -519,15 +529,17 @@ bool runVerifyGlass(VerifyContext& ctx)
 
             bool const ok = colorNear(theme->property("glassTint").value<QColor>(), config->glassColor())
                 && tintA >= 0.76 && tintA <= 0.86
-                && guardOff && near(guardA, 0.92)
+                && guardOn && near(guardA, 0.92) && near(guardLo, 0.15) && near(guardHi, 0.70)
                 && rCard == rPopout && rPanel == rCard + 4 && rTip == 8
                 && sCardOk && sPanelOk && sTipOk
                 && motionOk && darkWashOk && lightWashOk;
             reportStep(QStringLiteral("tokens"), ok,
-                QStringLiteral("tintA=%1 guardEnabled=%2 guardA=%3 radii=%4/%5/%6 shadows=%7/%8/%9 motion=%10 wash=0.14/0.10(%11/%12)")
+                QStringLiteral("tintA=%1 guardEnabled=%2 guardA=%3 guardLo=%4 guardHi=%5 radii=%6/%7/%8 shadows=%9/%10/%11 motion=%12 wash=0.14/0.10(%13/%14)")
                     .arg(tintA, 0, 'f', 2)
-                    .arg(guardOff ? "false" : "true")
+                    .arg(guardOn ? "true" : "false")
                     .arg(guardA, 0, 'f', 2)
+                    .arg(guardLo, 0, 'f', 2)
+                    .arg(guardHi, 0, 'f', 2)
                     .arg(rCard).arg(rPanel).arg(rTip)
                     .arg(sCardOk ? "ok" : "bad").arg(sPanelOk ? "ok" : "bad").arg(sTipOk ? "ok" : "bad")
                     .arg(motionOk ? "ok" : "bad")
@@ -598,6 +610,16 @@ Item {
         hostPopupItem: hostPopup.contentItem
         x: 20; y: 12; width: 120; height: 60
     }
+    GlassPopup {
+        id: cancelPop
+        objectName: "probeCancelPopup"
+        wantsFocus: true
+        property int showHits: 0
+        property int openHits: 0
+        onPopupAboutToShow: showHits += 1
+        onPopupOpened: openHits += 1
+        width: 140; height: 80
+    }
 
     function setHlRow(idx) {
         hlItem.targetItem = (idx === 0) ? r0 : r1
@@ -623,13 +645,27 @@ Item {
                 auto* hlIdx = probeItem->findChild<QObject*>(QStringLiteral("probeHlIdx"));
                 auto* hostPop = probe->findChild<QObject*>(QStringLiteral("probeHostPopup"));
                 auto* subPop = probe->findChild<QObject*>(QStringLiteral("probeSubPopup"));
+                auto* cancelPop = probe->findChild<QObject*>(QStringLiteral("probeCancelPopup"));
 
                 auto* winSrc = rootWindow->property("popoverBackdropSource").value<QObject*>();
+                bool spaceTintActiveOk = bgCard
+                    && colorNear(bgCard->property("spaceTint").value<QColor>(), theme->property("glassSpaceTint").value<QColor>());
+                bool spaceTintInactiveOk = false;
+                if (bgCard && spaceTintActiveOk) {
+                    bgCard->setProperty("active", false);
+                    pumpMs(20);
+                    spaceTintInactiveOk = bgCard->property("spaceTint").value<QColor>().alphaF() < 0.001;
+                    bgCard->setProperty("active", true);
+                    pumpMs(20);
+                    spaceTintInactiveOk = spaceTintInactiveOk
+                        && colorNear(bgCard->property("spaceTint").value<QColor>(), theme->property("glassSpaceTint").value<QColor>());
+                }
                 bool const bgCardOk = bgCard
                     && bgCard->property("isGlassBackground").toBool()
                     && !bgCard->property("solid").toBool()
-                    && near(bgCard->property("guardAlpha").toDouble(), bgCard->property("tintColor").value<QColor>().alphaF())
-                    && bgCard->property("resolvedSourceItem").value<QObject*>() == winSrc;
+                    && near(bgCard->property("guardAlpha").toDouble(), theme->property("glassGuardAlpha").toDouble())
+                    && bgCard->property("resolvedSourceItem").value<QObject*>() == winSrc
+                    && spaceTintActiveOk && spaceTintInactiveOk;
                 bool const bgPanelOk = bgPanel
                     && near(bgPanel->property("radius").toDouble(), theme->property("glassRadiusPanel").toDouble())
                     && near(bgPanel->property("shadowSigma").toDouble(), 18.0);
@@ -645,7 +681,8 @@ Item {
                     && findItemByName(bgSolid, QStringLiteral("glassBackgroundSolid"))->isVisible();
                 bool const bgMediaOk = bgMedia
                     && bgMedia->property("isMedia").toBool()
-                    && colorNear(bgMedia->property("tintColor").value<QColor>(), theme->property("glassMediaTint").value<QColor>());
+                    && colorNear(bgMedia->property("tintColor").value<QColor>(), theme->property("glassMediaTint").value<QColor>())
+                    && near(bgMedia->property("guardAlpha").toDouble(), bgMedia->property("tintColor").value<QColor>().alphaF());
                 bool const hlOk = hlItem && hlIdx
                     && hlItem->property("isGlassHighlight").toBool()
                     && near(hlItem->property("radius").toDouble(), theme->property("glassRowRadius").toDouble())
@@ -675,6 +712,21 @@ Item {
                     pumpMs(40);
                 }
 
+                bool cancelGuardOk = false;
+                if (cancelPop) {
+                    QMetaObject::invokeMethod(cancelPop, "open");
+                    pumpUntil([&]() {
+                        return cancelPop->property("visible").toBool()
+                            && cancelPop->property("openHits").toInt() == 1;
+                    }, 1000);
+                    QMetaObject::invokeMethod(cancelPop, "close");
+                    QMetaObject::invokeMethod(cancelPop, "closeImmediately");
+                    cancelGuardOk = !cancelPop->property("visible").toBool()
+                        && cancelPop->property("showHits").toInt() == 1
+                        && cancelPop->property("openHits").toInt() == 1
+                        && cancelPop->property("focus").toBool();
+                }
+
                 // Reduced & Off mode checks on GlassPopup
                 config->setMotionMode(QStringLiteral("reduced"));
                 pumpMs(30);
@@ -693,11 +745,11 @@ Item {
                 pumpMs(40);
 
                 bool const ok = bgCardOk && bgPanelOk && bgTipFrostedOk && bgSolidOk
-                    && bgMediaOk && hlOk && popupOk && reducedOk && offOk;
+                    && bgMediaOk && hlOk && popupOk && cancelGuardOk && reducedOk && offOk;
                 reportStep(QStringLiteral("components"), ok,
-                    QStringLiteral("card=%1 panel=%2 tipFrosted=%3 solid=%4 media=%5 highlight=%6 popup=%7 reduced=%8 off=%9")
-                        .arg(bgCardOk).arg(bgPanelOk).arg(bgTipFrostedOk).arg(bgSolidOk)
-                        .arg(bgMediaOk).arg(hlOk).arg(popupOk).arg(reducedOk).arg(offOk));
+                    QStringLiteral("card=%1 tintGate=%2 panel=%3 tipFrosted=%4 solid=%5 media=%6 highlight=%7 popup=%8 cancelGuard=%9 reduced=%10 off=%11")
+                        .arg(bgCardOk).arg(spaceTintInactiveOk).arg(bgPanelOk).arg(bgTipFrostedOk).arg(bgSolidOk)
+                        .arg(bgMediaOk).arg(hlOk).arg(popupOk).arg(cancelGuardOk).arg(reducedOk).arg(offOk));
             }
         }
 
@@ -715,9 +767,10 @@ Item {
             };
             Rgb const white { 1.0, 1.0, 1.0 };
             Rgb const black { 0.0, 0.0, 0.0 };
-            double const guardA = 0.92;
-            double const guardLo = 0.15;
-            double const guardHi = 0.70;
+            double const guardA = theme->property("glassGuardAlpha").toDouble();
+            double const guardLo = theme->property("glassGuardLo").toDouble();
+            double const guardHi = theme->property("glassGuardHi").toDouble();
+            bool const guardEnabled = theme->property("glassGuardEnabled").toBool();
 
             ContrastCase const cases[] = {
                 { "dark/white", white, rgbFromQColor(QColor(QStringLiteral("#1E1D22"))), 0.80,
@@ -730,17 +783,21 @@ Item {
                     rgbFromQColor(QColor(QStringLiteral("#3D6FE0"))), 0.08, black, 0.60 },
             };
 
-            bool allOk = true;
+            bool allOk = guardEnabled;
             QStringList parts;
             for (ContrastCase const& c : cases) {
                 Rgb const offBg = compositeGlass(c.backdrop, c.tint, c.tintA, c.space, c.spaceA, false, guardA, guardLo, guardHi);
-                Rgb const onBg = compositeGlass(c.backdrop, c.tint, c.tintA, c.space, c.spaceA, true, guardA, guardLo, guardHi);
+                Rgb const onBg = compositeGlass(c.backdrop, c.tint, c.tintA, c.space, c.spaceA, guardEnabled, guardA, guardLo, guardHi);
                 Rgb const offText = mixRgb(offBg, c.ink, c.textSecondaryA);
                 Rgb const onText = mixRgb(onBg, c.ink, c.textSecondaryA);
                 double const offCr = wcagContrast(offBg, offText);
                 double const onCr = wcagContrast(onBg, onText);
                 if (onCr < 4.5)
                     allOk = false;
+                if ((std::strcmp(c.name, "dark/black") == 0 || std::strcmp(c.name, "light/white") == 0)
+                    && (!near(offBg.r, onBg.r, 0.002) || !near(offBg.g, onBg.g, 0.002) || !near(offBg.b, onBg.b, 0.002))) {
+                    allOk = false;
+                }
                 parts << QStringLiteral("%1: off=%2(%3:1) on=%4(%5:1)")
                     .arg(QString::fromLatin1(c.name))
                     .arg(toHex(offBg)).arg(offCr, 0, 'f', 2)
@@ -1109,6 +1166,7 @@ Item {
             int compliantCount = 0;
             int pendingCount = 0;
             int missingCount = 0;
+            QList<QPair<QString, QObject*>> compliantGlassBgs;
 
             std::cout << "ravel-shell: verify-glass — 31-surface audit (reporting-only mode)\n";
             for (SurfaceSpec const& spec : kSurfaces) {
@@ -1126,9 +1184,11 @@ Item {
                 SurfaceReport const rep = inspectSurface(obj, spec, theme);
                 if (!rep.found)
                     ++missingCount;
-                else if (rep.compliant)
+                else if (rep.compliant) {
                     ++compliantCount;
-                else
+                    if (rep.glassBg)
+                        compliantGlassBgs.append({ QString::fromLatin1(spec.objectName), rep.glassBg });
+                } else
                     ++pendingCount;
 
                 QString const tag = !rep.found ? QStringLiteral("MISSING")
@@ -1151,6 +1211,77 @@ Item {
                       << "/31 pending=" << pendingCount
                       << "/31 missing=" << missingCount
                       << "/31 (reporting-only mode, 0 failures)\n" << std::flush;
+
+            // Hard contrast gate for every compliant surface over white and black pages in dark and light mode.
+            {
+                bool const guardOn = theme->property("glassGuardEnabled").toBool();
+                bool contrastOk = guardOn && compliantGlassBgs.size() >= 12;
+                double minDarkWhite = 99.0;
+                double minDarkBlack = 99.0;
+                double minLightWhite = 99.0;
+                double minLightBlack = 99.0;
+                int checksRun = 0;
+                QStringList contrastFails;
+                Rgb const white { 1.0, 1.0, 1.0 };
+                Rgb const black { 0.0, 0.0, 0.0 };
+
+                for (char const* modeName : { "dark", "light" }) {
+                    config->setThemeMode(QString::fromLatin1(modeName));
+                    pumpMs(80);
+                    QColor const secColor = theme->property("textSecondary").value<QColor>();
+                    Rgb const secInk = rgbFromQColor(secColor);
+                    double const secA = secColor.alphaF();
+                    QColor const spaceCol = theme->property("workspaceAccent").value<QColor>();
+                    Rgb const spaceRgb = rgbFromQColor(spaceCol);
+                    double const spaceA = config->workspaceTintAlpha();
+                    bool const isDark = (std::strcmp(modeName, "dark") == 0);
+
+                    for (auto const& pair : compliantGlassBgs) {
+                        QObject* bg = pair.second;
+                        QColor const tintCol = readObjColor(bg, "tintColor");
+                        Rgb const tintRgb = rgbFromQColor(tintCol);
+                        double const tintA = tintCol.alphaF();
+                        double const guardA = bg->property("guardAlpha").toDouble();
+                        double const guardLo = bg->property("guardLo").toDouble();
+                        double const guardHi = bg->property("guardHi").toDouble();
+
+                        for (bool isWhiteBg : { true, false }) {
+                            Rgb const backdrop = isWhiteBg ? white : black;
+                            Rgb const comp = compositeGlass(backdrop, tintRgb, tintA, spaceRgb, spaceA, guardOn, guardA, guardLo, guardHi);
+                            Rgb const textRgb = mixRgb(comp, secInk, secA);
+                            double const cr = wcagContrast(comp, textRgb);
+                            ++checksRun;
+                            if (isDark && isWhiteBg)
+                                minDarkWhite = std::min(minDarkWhite, cr);
+                            else if (isDark && !isWhiteBg)
+                                minDarkBlack = std::min(minDarkBlack, cr);
+                            else if (!isDark && isWhiteBg)
+                                minLightWhite = std::min(minLightWhite, cr);
+                            else
+                                minLightBlack = std::min(minLightBlack, cr);
+                            if (cr < 4.5) {
+                                contrastOk = false;
+                                contrastFails << QStringLiteral("%1/%2/%3=%4:1")
+                                    .arg(pair.first, QString::fromLatin1(modeName), isWhiteBg ? "white" : "black")
+                                    .arg(cr, 0, 'f', 2);
+                            }
+                        }
+                    }
+                }
+                config->setThemeMode(QStringLiteral("dark"));
+                pumpMs(60);
+
+                QString detail = QStringLiteral("surfaces=%1 checks=%2 min(dark:w/b=%3/%4 light:w/b=%5/%6)")
+                    .arg(compliantGlassBgs.size())
+                    .arg(checksRun)
+                    .arg(minDarkWhite, 0, 'f', 2)
+                    .arg(minDarkBlack, 0, 'f', 2)
+                    .arg(minLightWhite, 0, 'f', 2)
+                    .arg(minLightBlack, 0, 'f', 2);
+                if (!contrastFails.isEmpty())
+                    detail += QStringLiteral(" fails=") + contrastFails.join(QStringLiteral(","));
+                reportStep(QStringLiteral("contrast-surfaces"), contrastOk, detail);
+            }
 
             if (tipProbe) {
                 if (auto* ti = qobject_cast<QQuickItem*>(tipProbe))
