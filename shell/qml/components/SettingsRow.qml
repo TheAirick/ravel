@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Ravel.Shell
+import "SettingsIndex.js" as SettingsIndex
 
 // Single setting row inside SettingsCard (§2.3, §2.4).
 // Adapts between horizontal (wide/medium) and stacked (narrow < 600) with zero overflow down to 280 px.
@@ -38,37 +39,20 @@ Item {
     signal captionActionClicked()
 
     // RAV-51 §5.4: "you landed here" highlight after a search jump or #setting deep link.
-    property real hitOpacity: 0.0
-    readonly property bool highlighted: hitOpacity > 0.01
-    property bool _hitHolding: false
+    readonly property alias hitOpacity: hitOverlay.hitOpacity
+    readonly property bool highlighted: hitOverlay.highlighted
 
     function flashHighlight() {
-        hitInAnim.stop()
-        hitOutAnim.stop()
-        hitHoldTimer.stop()
-        if (Motion.scale <= 0) {
-            // Reduced motion: static for 1.5 s, then gone.
-            rowRoot.hitOpacity = 1.0
-            rowRoot._hitHolding = true
-            hitHoldTimer.interval = 1500
-            hitHoldTimer.start()
-            return
-        }
-        hitHoldTimer.interval = Motion.settingsHitHold
-        hitInAnim.start()
+        hitOverlay.flash()
     }
 
     function fadeHighlight() {
-        rowRoot._hitHolding = false
-        if (Motion.scale <= 0)
-            rowRoot.hitOpacity = 0.0
-        else
-            hitOutAnim.start()
+        hitOverlay.fade()
     }
 
-    // Focus the row's control (Space then flips a toggle right away); link/page rows take focus themselves.
+    // Focus the row's control (Space then flips a toggle right away); link/page/info/disabled rows take focus themselves.
     function focusControl() {
-        var target = rowRoot.firstFocusable(controlSlot)
+        var target = SettingsIndex.firstFocusable(controlSlot)
         if (target) {
             target.forceActiveFocus()
             return true
@@ -77,70 +61,11 @@ Item {
             rowRoot.forceActiveFocus()
             return true
         }
+        if (rowRoot.visible) {
+            rowRoot.forceActiveFocus()
+            return true
+        }
         return false
-    }
-
-    function firstFocusable(item) {
-        if (!item)
-            return null
-        var kids = item.children
-        for (var i = 0; i < kids.length; ++i) {
-            var k = kids[i]
-            if (!k || !k.visible)
-                continue
-            if (k.activeFocusOnTab && k.enabled)
-                return k
-            var deeper = rowRoot.firstFocusable(k)
-            if (deeper)
-                return deeper
-        }
-        return null
-    }
-
-    NumberAnimation {
-        id: hitInAnim
-        target: rowRoot
-        property: "hitOpacity"
-        to: 1.0
-        duration: Motion.settingsHitIn
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: Motion.emilEaseOut
-        onFinished: {
-            rowRoot._hitHolding = true
-            hitHoldTimer.start()
-        }
-    }
-
-    Timer {
-        id: hitHoldTimer
-        repeat: false
-        onTriggered: {
-            // Hovering the row keeps the highlight until the pointer leaves.
-            if (!hitHover.hovered)
-                rowRoot.fadeHighlight()
-        }
-    }
-
-    NumberAnimation {
-        id: hitOutAnim
-        target: rowRoot
-        property: "hitOpacity"
-        to: 0.0
-        duration: Motion.settingsHitOut
-        easing.type: Easing.OutCubic
-    }
-
-    HoverHandler {
-        id: hitHover
-        onHoveredChanged: {
-            if (!hovered && rowRoot._hitHolding && !hitHoldTimer.running)
-                rowRoot.fadeHighlight()
-            else if (hovered && hitOutAnim.running) {
-                hitOutAnim.stop()
-                rowRoot.hitOpacity = 1.0
-                rowRoot._hitHolding = true
-            }
-        }
     }
 
     readonly property real availableControlWidth: effectiveStacked
@@ -240,15 +165,11 @@ Item {
     }
 
     // Jump highlight (settingsHitFill + 1 px settingsHitRim, radius 10, over the dividers).
-    Rectangle {
+    SettingsHitHighlight {
+        id: hitOverlay
         objectName: "settingsRowHitHighlight"
         anchors.fill: parent
-        radius: 10
-        visible: rowRoot.hitOpacity > 0.001
-        opacity: rowRoot.hitOpacity
-        color: Theme.settingsHitFill
-        border.width: 1
-        border.color: Theme.settingsHitRim
+        cornerRadius: 10
     }
 
     MouseArea {
@@ -260,14 +181,16 @@ Item {
         onClicked: rowRoot.rowClicked()
     }
 
+    readonly property bool rowHandlesActivation: rowRoot.kind.length > 0
+        || (rowRoot.clickableRow && rowRoot.rowEnabled && !SettingsIndex.firstFocusable(controlSlot))
     activeFocusOnTab: rowRoot.kind.length > 0 && rowRoot.rowEnabled
-    Keys.onReturnPressed: if (rowRoot.kind.length > 0) rowRoot.rowClicked()
-    Keys.onSpacePressed: if (rowRoot.kind.length > 0) rowRoot.rowClicked()
+    Keys.onReturnPressed: if (rowRoot.rowHandlesActivation) rowRoot.rowClicked()
+    Keys.onSpacePressed: if (rowRoot.rowHandlesActivation) rowRoot.rowClicked()
 
     Rectangle {
         anchors.fill: parent
         anchors.margins: 1
-        visible: rowRoot.activeFocus && rowRoot.kind.length > 0
+        visible: rowRoot.activeFocus
         color: "transparent"
         radius: (rowRoot.firstInCard || rowRoot.lastInCard) ? Math.max(0, Theme.settingsCardRadius - 2) : 0
         border.width: 2

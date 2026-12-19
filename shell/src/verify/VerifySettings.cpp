@@ -28,6 +28,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
+#include <QHoverEvent>
 #include <QImage>
 #include <QIODevice>
 #include <QJSValue>
@@ -2454,6 +2455,629 @@ bool runVerifySettings(VerifyContext& ctx)
                             fail19(QStringLiteral("reduced-motion jump not instant"));
                         config->setMotionMode(QStringLiteral("full"));
                         config->flushPendingWrites();
+
+                        // (d2) RAV-84: single-row hover, plain labels (no dot-separated internal keys),
+                        // click/Enter jump across pages, cards, dropdowns, inputs, conditional rows,
+                        // and same-page repeat jumps.
+                        {
+                            QString const origNewTabPage = config->newTabPage();
+                            QString const origStartPageLayout = config->startPageLayout();
+                            QString const origFreezeAfter = config->lifecycleFreezeAfter();
+                            config->setNewTabPage(QStringLiteral("start-page"));
+                            config->setStartPageLayout(QStringLiteral("full"));
+                            config->setLifecycleFreezeAfter(QStringLiteral("5m"));
+                            config->flushPendingWrites();
+                            pumpMs(40);
+
+                            auto findSearchRowBg = [&](QQuickItem* r) -> QQuickItem* {
+                                if (!r)
+                                    return nullptr;
+                                if (auto* named = findQuickItem(r, QStringLiteral("settingsSearchResultBg")))
+                                    return named;
+                                for (QQuickItem* ch : r->childItems()) {
+                                    if (!ch || ch->metaObject()->indexOfProperty("border") < 0)
+                                        continue;
+                                    if (ch->height() >= r->height() - 4.0 && ch->width() >= r->width() - 4.0)
+                                        return ch;
+                                }
+                                return nullptr;
+                            };
+                            auto bgBorderWidth = [&](QQuickItem* r) -> qreal {
+                                auto* bg = findSearchRowBg(r);
+                                if (!bg)
+                                    return -1.0;
+                                auto* border = bg->property("border").value<QObject*>();
+                                return border ? border->property("width").toReal() : -1.0;
+                            };
+                            auto bgColorAlpha = [&](QQuickItem* r) -> int {
+                                auto* bg = findSearchRowBg(r);
+                                return bg ? bg->property("color").value<QColor>().alpha() : -1;
+                            };
+                            auto rowVisuallyHighlighted = [&](QQuickItem* r) -> bool {
+                                return r && (r->property("keyboardHighlighted").toBool()
+                                             || bgBorderWidth(r) > 0.0
+                                             || bgColorAlpha(r) > 0);
+                            };
+                            QPointF lastHoverPt(4.0, 4.0);
+                            auto hoverItem = [&](QQuickItem* item) {
+                                if (!item)
+                                    return;
+                                QPointF const pt = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+                                QHoverEvent hv(QEvent::HoverMove, pt, pt, lastHoverPt, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &hv);
+                                lastHoverPt = pt;
+                                pumpMs(40);
+                            };
+                            auto clickSearchRow = [&](QQuickItem* item) {
+                                if (!item)
+                                    return;
+                                auto* flickEl = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
+                                auto* hdrEl = findQuickItem(page, QStringLiteral("settingsHeader"));
+                                qreal const hdrH = hdrEl ? hdrEl->height() : 52.0;
+                                if (flickEl) {
+                                    QPointF const tl = item->mapToItem(flickEl, QPointF(0, 0));
+                                    qreal const cy = flickEl->property("contentY").toReal();
+                                    if (tl.y() < hdrH + 4.0 || tl.y() + item->height() > flickEl->height() - 4.0) {
+                                        qreal const nextY = std::max<qreal>(0.0, cy + tl.y() - hdrH - 24.0);
+                                        flickEl->setProperty("contentY", nextY);
+                                        pumpMs(30);
+                                    }
+                                }
+                                QPointF const pt = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+                                QMouseEvent press(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QMouseEvent release(QEvent::MouseButtonRelease, pt, pt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &press);
+                                QCoreApplication::sendEvent(rootWindow, &release);
+                                pumpMs(40);
+                            };
+                            auto collectVisibleTexts = [](QQuickItem* root) -> QStringList {
+                                QStringList out;
+                                if (!root || !root->isVisible())
+                                    return out;
+                                QVector<QQuickItem*> stack;
+                                stack.append(root);
+                                while (!stack.isEmpty()) {
+                                    QQuickItem* cur = stack.takeLast();
+                                    if (!cur || !cur->isVisible())
+                                        continue;
+                                    if (cur->metaObject()->indexOfProperty("text") >= 0) {
+                                        QVariant const tv = cur->property("text");
+                                        if (tv.typeId() == QMetaType::QString) {
+                                            QString const s = tv.toString().trimmed();
+                                            if (!s.isEmpty())
+                                                out.append(s);
+                                        }
+                                    }
+                                    for (QQuickItem* ch : cur->childItems()) {
+                                        if (ch && ch->isVisible())
+                                            stack.append(ch);
+                                    }
+                                }
+                                return out;
+                            };
+                            auto findTargetItem = [&](QQuickItem* cat, QString const& targetId) -> QQuickItem* {
+                                if (!cat)
+                                    return nullptr;
+                                for (QString const& pref : { QStringLiteral("settingsRow_"),
+                                                             QStringLiteral("settingsControl_"),
+                                                             QStringLiteral("settingsCard_") }) {
+                                    if (auto* it = findQuickItem(cat, pref + targetId))
+                                        return it;
+                                }
+                                return nullptr;
+                            };
+                            auto hasEnclosingHighlight = [&](QQuickItem* it) -> bool {
+                                for (QQuickItem* p = it; p; p = p->parentItem()) {
+                                    if (p->property("highlighted").isValid() && p->property("highlighted").toBool())
+                                        return true;
+                                }
+                                return false;
+                            };
+                            auto verifyLanded = [&](QString const& label,
+                                                    QString const& expectedRoute,
+                                                    QString const& expectedTargetId,
+                                                    QString const& expectedFocusObj,
+                                                    bool checkHighlighted = true) -> bool {
+                                bool const arrived = pumpUntil([&]() {
+                                    return page->property("currentPath").toString() == expectedRoute
+                                        && !page->property("searching").toBool();
+                                }, 1200);
+                                pumpMs(220);
+                                QQuickItem* cat = findQuickItem(page, QStringLiteral("settingsCategory_") + expectedRoute.section(QLatin1Char('/'), -1));
+                                QQuickItem* target = findTargetItem(cat, expectedTargetId);
+                                QQuickItem* focusObj = cat ? findQuickItem(cat, expectedFocusObj) : nullptr;
+                                QQuickItem* flickEl = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
+                                QQuickItem* hdrEl = findQuickItem(page, QStringLiteral("settingsHeader"));
+                                qreal const hdrH = hdrEl ? hdrEl->height() : 52.0;
+                                bool inView = false;
+                                if (target && flickEl && target->isVisible()) {
+                                    QPointF const tl = target->mapToItem(flickEl, QPointF(0, 0));
+                                    inView = tl.y() >= hdrH - 1.0 && tl.y() + target->height() <= flickEl->height() + 1.0;
+                                }
+                                bool const lit = !checkHighlighted || (target && hasEnclosingHighlight(target));
+                                QQuickItem* activeFocus = rootWindow->activeFocusItem();
+                                QQuickItem* searchFieldEl = findQuickItem(page, QStringLiteral("settingsSearchField"));
+                                bool focused = false;
+                                if (activeFocus && activeFocus != searchFieldEl && focusObj) {
+                                    for (QQuickItem* f = activeFocus; f; f = f->parentItem()) {
+                                        if (f == focusObj) {
+                                            focused = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!(arrived && target && inView && lit && focused)) {
+                                    fail19(QStringLiteral("RAV-84 land %1: arrived=%2 target=%3 inView=%4 lit=%5 focused=%6(active='%7' want='%8') path='%9'")
+                                               .arg(label)
+                                               .arg(arrived)
+                                               .arg(target != nullptr)
+                                               .arg(inView)
+                                               .arg(lit)
+                                               .arg(focused)
+                                               .arg(activeFocus ? activeFocus->objectName() : QStringLiteral("null"))
+                                               .arg(expectedFocusObj)
+                                               .arg(page->property("currentPath").toString()));
+                                    return false;
+                                }
+                                return true;
+                            };
+
+                            QString const shotDir84 = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                            if (!shotDir84.isEmpty())
+                                QDir().mkpath(shotDir84);
+
+                            auto openSearch = [&](QString const& q) -> QStringList {
+                                QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, q));
+                                pumpMs(120);
+                                return callPage("searchResultIds").toStringList();
+                            };
+
+                            // Reset hover away from results first.
+                            QHoverEvent awayHv(QEvent::HoverMove, QPointF(4.0, 4.0), QPointF(4.0, 4.0), lastHoverPt, Qt::NoModifier);
+                            QCoreApplication::sendEvent(rootWindow, &awayHv);
+                            lastHoverPt = QPointF(4.0, 4.0);
+
+                            // 1. Search "start" -> 6 results across Tabs and Performance.
+                            QStringList const startIds = openSearch(QStringLiteral("start"));
+                            QStringList const expectStartIds {
+                                QStringLiteral("tabs_start_page_layout"),
+                                QStringLiteral("tabs_new_tab_page"),
+                                QStringLiteral("tabs_new_tab_url"),
+                                QStringLiteral("tabs_start_page_shortcut_labels"),
+                                QStringLiteral("tabs_start_page_shortcuts"),
+                                QStringLiteral("lifecycle_freeze_after"),
+                            };
+                            if (startIds != expectStartIds)
+                                fail19(QStringLiteral("RAV-84 start ids -> %1").arg(startIds.join(QLatin1Char(','))));
+
+                            QVector<QQuickItem*> startRows;
+                            for (QString const& id : expectStartIds)
+                                startRows.append(findQuickItem(page, QStringLiteral("settingsSearchResult_") + id));
+
+                            // 2. Bug 1: hovering row 0 highlights ONLY row 0; rows 1..5 unhighlighted.
+                            if (startRows.size() == 6 && startRows[0]) {
+                                hoverItem(startRows[0]);
+                                if (!shotDir84.isEmpty()) {
+                                    pumpMs(120);
+                                    rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-start-hover.png")));
+                                }
+                                QStringList hoverBad0;
+                                for (int i = 0; i < startRows.size(); ++i) {
+                                    QQuickItem* r = startRows[i];
+                                    int const fi = r ? r->property("flatIndex").toInt() : -99;
+                                    bool const kh = r && r->property("keyboardHighlighted").toBool();
+                                    qreal const bw = bgBorderWidth(r);
+                                    int const alpha = bgColorAlpha(r);
+                                    if (fi != i)
+                                        hoverBad0.append(QStringLiteral("r%1.fi=%2").arg(i).arg(fi));
+                                    if (i == 0) {
+                                        if (!(kh && bw > 0.0))
+                                            hoverBad0.append(QStringLiteral("r0 not lit(kh=%1 bw=%2)").arg(kh).arg(bw));
+                                    } else {
+                                        if (kh || bw != 0.0 || alpha != 0)
+                                            hoverBad0.append(QStringLiteral("r%1 lit(kh=%2 bw=%3 a=%4)").arg(i).arg(kh).arg(bw).arg(alpha));
+                                    }
+                                }
+                                if (!hoverBad0.isEmpty())
+                                    fail19(QStringLiteral("RAV-84 hover row0: %1").arg(hoverBad0.join(QStringLiteral(", "))));
+
+                                // Hover row 5 -> ONLY row 5 lit; rows 0..4 unlit.
+                                hoverItem(startRows[5]);
+                                QStringList hoverBad5;
+                                for (int i = 0; i < startRows.size(); ++i) {
+                                    bool const lit = rowVisuallyHighlighted(startRows[i]);
+                                    if ((i == 5) != lit)
+                                        hoverBad5.append(QStringLiteral("r%1 lit=%2").arg(i).arg(lit));
+                                }
+                                if (!hoverBad5.isEmpty())
+                                    fail19(QStringLiteral("RAV-84 hover row5: %1").arg(hoverBad5.join(QStringLiteral(", "))));
+
+                                // Arrow Up from search field -> ONLY row 4 lit, row 5 under stationary pointer unlit.
+                                if (auto* sf = findQuickItem(page, QStringLiteral("settingsSearchField"))) {
+                                    sf->forceActiveFocus();
+                                    pumpMs(20);
+                                    QKeyEvent upPress(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+                                    QKeyEvent upRel(QEvent::KeyRelease, Qt::Key_Up, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &upPress);
+                                    QCoreApplication::sendEvent(rootWindow, &upRel);
+                                    pumpMs(40);
+                                    QStringList arrowBad;
+                                    for (int i = 0; i < startRows.size(); ++i) {
+                                        bool const kh = startRows[i] && startRows[i]->property("keyboardHighlighted").toBool();
+                                        int const alpha = bgColorAlpha(startRows[i]);
+                                        if (i == 4) {
+                                            if (!kh)
+                                                arrowBad.append(QStringLiteral("r4 not kh"));
+                                        } else if (kh || alpha != 0) {
+                                            arrowBad.append(QStringLiteral("r%1(kh=%2 a=%3)").arg(i).arg(kh).arg(alpha));
+                                        }
+                                    }
+                                    if (!arrowBad.isEmpty())
+                                        fail19(QStringLiteral("RAV-84 arrow-up after hover: %1").arg(arrowBad.join(QStringLiteral(", "))));
+                                }
+                            } else {
+                                fail19(QStringLiteral("RAV-84 missing start search result rows"));
+                            }
+
+                            // 3. Bug 3: no dot-separated internal key in any visible result text across
+                            // "start", "close", and "window.glass"; plain section names & values shown.
+                            QRegularExpression const internalKeyRe(QStringLiteral("\\b[a-z][a-z0-9_]*\\.[a-z][a-z0-9_.]*\\b"));
+                            for (QString const& q : { QStringLiteral("start"), QStringLiteral("close"), QStringLiteral("window.glass") }) {
+                                QStringList const qIds = openSearch(q);
+                                for (QString const& id : qIds) {
+                                    auto* r = findQuickItem(page, QStringLiteral("settingsSearchResult_") + id);
+                                    if (!r)
+                                        continue;
+                                    for (QString const& txt : collectVisibleTexts(r)) {
+                                        if (internalKeyRe.match(txt).hasMatch())
+                                            fail19(QStringLiteral("RAV-84 key leak query='%1' id=%2 text='%3'").arg(q, id, txt));
+                                    }
+                                }
+                            }
+                            openSearch(QStringLiteral("start"));
+                            if (auto* r0 = findQuickItem(page, QStringLiteral("settingsSearchResult_tabs_start_page_layout"))) {
+                                QString const joined = collectVisibleTexts(r0).join(QStringLiteral(" | "));
+                                if (!joined.contains(QStringLiteral("Start page"))
+                                    || !joined.contains(QStringLiteral("Search, shortcuts and recently closed"))) {
+                                    fail19(QStringLiteral("RAV-84 row0 plain text='%1'").arg(joined));
+                                }
+                            }
+                            if (auto* r5 = findQuickItem(page, QStringLiteral("settingsSearchResult_lifecycle_freeze_after"))) {
+                                QString const joined = collectVisibleTexts(r5).join(QStringLiteral(" | "));
+                                if (!joined.contains(QStringLiteral("Defaults"))
+                                    || !joined.contains(QStringLiteral("5 minutes"))
+                                    || joined.contains(QStringLiteral("5m"))
+                                    || joined.contains(QStringLiteral("lifecycle.freeze_after"))) {
+                                    fail19(QStringLiteral("RAV-84 row5 plain text='%1'").arg(joined));
+                                }
+                            }
+
+                            // 4. Bug 2: click row 0 (Tabs dropdown) and row 5 (Performance dropdown),
+                            // same-page repeat, arrow+Enter, hidden conditional child row, and multi-page matrix.
+                            clickSearchRow(findQuickItem(page, QStringLiteral("settingsSearchResult_tabs_start_page_layout")));
+                            if (verifyLanded(QStringLiteral("start-row0-tabs"), QStringLiteral("tabs"),
+                                             QStringLiteral("tabs_start_page_layout"), QStringLiteral("settingsControl_tabs_start_page_layout"))
+                                && !shotDir84.isEmpty()) {
+                                pumpMs(120);
+                                rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-start-landed-tabs.png")));
+                            }
+
+                            openSearch(QStringLiteral("start"));
+                            clickSearchRow(findQuickItem(page, QStringLiteral("settingsSearchResult_lifecycle_freeze_after")));
+                            if (verifyLanded(QStringLiteral("start-row5-perf"), QStringLiteral("performance"),
+                                             QStringLiteral("lifecycle_freeze_after"), QStringLiteral("settingsControl_lifecycle_freeze_after"))
+                                && !shotDir84.isEmpty()) {
+                                pumpMs(120);
+                                rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-start-landed-perf.png")));
+                            }
+
+                            // Same-page repeat click on performance#lifecycle-freeze-after.
+                            openSearch(QStringLiteral("start"));
+                            clickSearchRow(findQuickItem(page, QStringLiteral("settingsSearchResult_lifecycle_freeze_after")));
+                            verifyLanded(QStringLiteral("start-row5-repeat"), QStringLiteral("performance"),
+                                         QStringLiteral("lifecycle_freeze_after"), QStringLiteral("settingsControl_lifecycle_freeze_after"));
+
+                            // Arrow Down x5 + Enter in search field.
+                            // Move pointer off the results so opening search starts cleanly at row 0.
+                            {
+                                QHoverEvent awayArrow(QEvent::HoverMove, QPointF(4.0, 4.0), QPointF(4.0, 4.0), lastHoverPt, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &awayArrow);
+                                lastHoverPt = QPointF(4.0, 4.0);
+                            }
+                            openSearch(QStringLiteral("start"));
+                            if (auto* sf = findQuickItem(page, QStringLiteral("settingsSearchField"))) {
+                                sf->forceActiveFocus();
+                                pumpMs(20);
+                                for (int k = 0; k < 5; ++k) {
+                                    QKeyEvent downPress(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+                                    QKeyEvent downRel(QEvent::KeyRelease, Qt::Key_Down, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &downPress);
+                                    QCoreApplication::sendEvent(rootWindow, &downRel);
+                                }
+                                pumpMs(30);
+                                QKeyEvent retPress(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                                QKeyEvent retRel(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &retPress);
+                                QCoreApplication::sendEvent(rootWindow, &retRel);
+                            }
+                            verifyLanded(QStringLiteral("start-arrow-enter-perf"), QStringLiteral("performance"),
+                                         QStringLiteral("lifecycle_freeze_after"), QStringLiteral("settingsControl_lifecycle_freeze_after"));
+
+                            // Hidden conditional child row: tabs_new_tab_url while newTabPage == "start-page".
+                            openSearch(QStringLiteral("start"));
+                            clickSearchRow(findQuickItem(page, QStringLiteral("settingsSearchResult_tabs_new_tab_url")));
+                            verifyLanded(QStringLiteral("start-hidden-child"), QStringLiteral("tabs"),
+                                         QStringLiteral("tabs_new_tab_page"), QStringLiteral("settingsControl_tabs_new_tab_page"));
+                            if (config->newTabPage() != QStringLiteral("start-page"))
+                                fail19(QStringLiteral("RAV-84 hidden child changed newTabPage to '%1'").arg(config->newTabPage()));
+
+                            // Multi-page click matrix covering every page, card, dropdown, slider, block, chips, input, sub-page.
+                            struct JumpCase {
+                                char const* query;
+                                char const* resultId;
+                                char const* route;
+                                char const* targetId;
+                                char const* focusObj;
+                            };
+                            JumpCase const matrix[] = {
+                                { "search engine", "search_engine", "general", "search_engine", "settingsControl_search_engine" },
+                                { "glass opacity", "theme_glass_opacity", "appearance", "theme_glass_opacity", "settingsControl_theme_glass_opacity" },
+                                { "app icon", "appearance_app_icon", "appearance", "appearance_app_icon", "settingsControl_appearance_app_icon" },
+                                { "password manager", "credentials_provider", "passwords", "credentials_provider", "settingsControl_credentials_provider" },
+                                { "allowed sites", "privacy_allowed_sites", "privacy", "privacy_allowed_sites", "settingsControl_privacy_allowed_sites" },
+                                { "enable site boosts", "boosts_enabled", "boosts", "boosts_enabled", "settingsControl_boosts_enabled" },
+                                { "playing media", "media_playing_elsewhere", "media", "media_playing_elsewhere", "settingsControl_media_playing_elsewhere" },
+                                { "fallback browser", "fallback_browser", "fallback", "fallback_browser", "settingsControl_fallback_browser" },
+                                { "enable right-click actions", "actions_enabled", "shortcuts", "actions_enabled", "settingsControl_actions_enabled" },
+                                { "allow local scripts", "automation_enabled", "automation", "automation_enabled", "settingsControl_automation_enabled" },
+                                { "test a link", "rules_test", "rules", "rules_test", "settingsRulesTestInput" },
+                                { "open-source licenses", "about_licenses", "about", "about_licenses", "settingsRow_about_licenses" },
+                                { "ladybird", "license_ladybird", "about/licenses", "license_ladybird", "settingsRow_license_ladybird" },
+                            };
+                            for (auto const& mc : matrix) {
+                                openSearch(QString::fromLatin1(mc.query));
+                                auto* resItem = findQuickItem(page, QStringLiteral("settingsSearchResult_") + QString::fromLatin1(mc.resultId));
+                                if (!resItem) {
+                                    fail19(QStringLiteral("RAV-84 matrix missing result '%1' for '%2'")
+                                               .arg(QString::fromLatin1(mc.resultId), QString::fromLatin1(mc.query)));
+                                    continue;
+                                }
+                                clickSearchRow(resItem);
+                                verifyLanded(QString::fromLatin1(mc.resultId),
+                                             QString::fromLatin1(mc.route),
+                                             QString::fromLatin1(mc.targetId),
+                                             QString::fromLatin1(mc.focusObj));
+                            }
+
+                            // 5. RAV-84 round-2 review checks:
+                            //    (a) Hidden child hint on Website address when Start page is selected.
+                            openSearch(QStringLiteral("start"));
+                            if (auto* urlRow = findQuickItem(page, QStringLiteral("settingsSearchResult_tabs_new_tab_url"))) {
+                                QString const joined = collectVisibleTexts(urlRow).join(QStringLiteral(" | "));
+                                if (!joined.contains(QStringLiteral("Shown when New tabs open is A website")))
+                                    fail19(QStringLiteral("RAV-84 missing hidden-child hint on tabs_new_tab_url: '%1'").arg(joined));
+                            }
+
+                            //    (b) Fallback browser value never shows a .desktop file name (Must-Fix #2).
+                            {
+                                QString const origFb = config->fallbackBrowser();
+                                config->setFallbackBrowser(QStringLiteral("org.mozilla.firefox.desktop"));
+                                config->flushPendingWrites();
+                                openSearch(QStringLiteral("fallback"));
+                                if (auto* fbRow = findQuickItem(page, QStringLiteral("settingsSearchResult_fallback_browser"))) {
+                                    QString const joined = collectVisibleTexts(fbRow).join(QStringLiteral(" | "));
+                                    if (joined.contains(QStringLiteral(".desktop"), Qt::CaseInsensitive))
+                                        fail19(QStringLiteral("RAV-84 fallback_browser leaked .desktop: '%1'").arg(joined));
+                                }
+                                config->setFallbackBrowser(origFb);
+                                config->flushPendingWrites();
+                            }
+
+                            //    (c) Sleep level values show plain durations, never raw "2h" (Must-Fix #3).
+                            {
+                                QRegularExpression const rawDurRe(QStringLiteral("(^|\\s)\\d+[smhd]$"));
+                                openSearch(QStringLiteral("sleep"));
+                                for (QString const& id : callPage("searchResultIds").toStringList()) {
+                                    auto* sr = findQuickItem(page, QStringLiteral("settingsSearchResult_") + id);
+                                    if (!sr)
+                                        continue;
+                                    if (auto* valItem = findQuickItem(sr, QStringLiteral("settingsSearchResultValue"))) {
+                                        QString const v = valItem->property("text").toString().trimmed();
+                                        if (rawDurRe.match(v).hasMatch())
+                                            fail19(QStringLiteral("RAV-84 raw duration in sleep result %1: '%2'").arg(id, v));
+                                    }
+                                }
+                            }
+
+                            //    (d) Scroll under stationary pointer does not steal keyboard highlight (Nit #1).
+                            {
+                                QStringList const tabIds = openSearch(QStringLiteral("tab"));
+                                auto* flickScroll = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
+                                if (tabIds.size() >= 10 && flickScroll) {
+                                    if (auto* firstRow = findQuickItem(page, QStringLiteral("settingsSearchResult_") + tabIds.first()))
+                                        hoverItem(firstRow);
+                                    if (auto* sf = findQuickItem(page, QStringLiteral("settingsSearchField"))) {
+                                        sf->forceActiveFocus();
+                                        pumpMs(20);
+                                        bool scrolled = false;
+                                        int expectedIdx = 0;
+                                        QStringList stealBad;
+                                        int const limit = std::min<int>(int(tabIds.size()) - 1, 35);
+                                        for (int k = 1; k <= limit; ++k) {
+                                            QKeyEvent downPress(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+                                            QKeyEvent downRel(QEvent::KeyRelease, Qt::Key_Down, Qt::NoModifier);
+                                            QCoreApplication::sendEvent(rootWindow, &downPress);
+                                            QCoreApplication::sendEvent(rootWindow, &downRel);
+                                            pumpMs(30);
+                                            expectedIdx = k;
+                                            int const actual = page->property("searchHighlight").toInt();
+                                            if (actual != expectedIdx)
+                                                stealBad.append(QStringLiteral("step%1 got=%2").arg(k).arg(actual));
+                                            if (flickScroll->property("contentY").toReal() > 20.0) {
+                                                scrolled = true;
+                                                break;
+                                            }
+                                        }
+                                        if (!scrolled || !stealBad.isEmpty())
+                                            fail19(QStringLiteral("RAV-84 scroll-hover scrolled=%1 bad=[%2]")
+                                                       .arg(scrolled).arg(stealBad.join(QStringLiteral(", "))));
+                                    }
+                                }
+                            }
+
+                            //    (e) Automation OFF Space access jumps cleanly to the master switch (Must-Fix #1).
+                            {
+                                config->setAutomationEnabled(false);
+                                config->flushPendingWrites();
+                                pumpMs(60);
+                                QStringList const accIds = openSearch(QStringLiteral("access"));
+                                QString spaceTrustId;
+                                for (QString const& id : accIds) {
+                                    if (id.startsWith(QStringLiteral("space_trust_"))) {
+                                        spaceTrustId = id;
+                                        break;
+                                    }
+                                }
+                                if (spaceTrustId.isEmpty()) {
+                                    fail19(QStringLiteral("RAV-84 missing space_trust_* result for 'access' (got %1)")
+                                               .arg(accIds.join(QLatin1Char(','))));
+                                } else {
+                                    auto* stRow = findQuickItem(page, QStringLiteral("settingsSearchResult_") + spaceTrustId);
+                                    QString const joined = stRow ? collectVisibleTexts(stRow).join(QStringLiteral(" | ")) : QString();
+                                    if (!joined.contains(QStringLiteral("Shown when Allow local scripts & assistants is on")))
+                                        fail19(QStringLiteral("RAV-84 space_trust hint missing: '%1'").arg(joined));
+                                    QHoverEvent awaySp(QEvent::HoverMove, QPointF(4.0, 4.0), QPointF(4.0, 4.0), lastHoverPt, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &awaySp);
+                                    lastHoverPt = QPointF(4.0, 4.0);
+                                    clickSearchRow(stRow);
+                                    verifyLanded(QStringLiteral("space-trust-automation-off"),
+                                                 QStringLiteral("automation"),
+                                                 QStringLiteral("automation_enabled"),
+                                                 QStringLiteral("settingsControl_automation_enabled"));
+                                    auto* landed = qobject_cast<QQuickItem*>(page->property("lastLandedRow").value<QObject*>());
+                                    if (!landed || landed->objectName() != QStringLiteral("settingsRow_automation_enabled"))
+                                        fail19(QStringLiteral("RAV-84 space_trust landed on '%1', want settingsRow_automation_enabled")
+                                                   .arg(landed ? landed->objectName() : QStringLiteral("null")));
+                                }
+                            }
+
+                            //    (f) Every-entry sweep (Must-Fix #4a): walk every static entry (except kind:where)
+                            //        plus live expandTemplates() with Automation OFF, then repeat Space entries with ON.
+                            {
+                                config->setMotionMode(QStringLiteral("reduced"));
+                                config->setAutomationEnabled(false);
+                                config->flushPendingWrites();
+                                pumpMs(60);
+
+                                auto runSweepEntry = [&](QVariantMap const& entry, bool automationOn) -> QString {
+                                    QString const id = entry.value(QStringLiteral("id")).toString();
+                                    QString const pg = entry.value(QStringLiteral("page")).toString();
+                                    QString const sub = entry.value(QStringLiteral("sub")).toString();
+                                    QString const expectedPath = sub.isEmpty() ? pg : (pg + QLatin1Char('/') + sub);
+                                    if (auto* sf = findQuickItem(page, QStringLiteral("settingsSearchField")))
+                                        sf->forceActiveFocus();
+                                    QVariant okVar;
+                                    QMetaObject::invokeMethod(page, "jumpToSearchEntry",
+                                                              Q_RETURN_ARG(QVariant, okVar),
+                                                              Q_ARG(QVariant, QVariant(entry)));
+                                    bool const arrived = pumpUntil([&]() {
+                                        return page->property("currentPath").toString() == expectedPath
+                                            && !page->property("searching").toBool()
+                                            && page->property("_pendingJump").isNull();
+                                    }, 1200);
+                                    pumpMs(30);
+                                    auto* landed = qobject_cast<QQuickItem*>(page->property("lastLandedRow").value<QObject*>());
+                                    bool const vis = landed && landed->isVisible() && landed->height() > 0.0;
+                                    bool const lit = landed && hasEnclosingHighlight(landed);
+                                    QQuickItem* af = rootWindow->activeFocusItem();
+                                    QQuickItem* sf = findQuickItem(page, QStringLiteral("settingsSearchField"));
+                                    bool const focused = af && af != sf;
+                                    if (!(okVar.toBool() && arrived && vis && lit && focused)) {
+                                        return QStringLiteral("%1(ok=%2 arr=%3 vis=%4 lit=%5 foc=%6 path=%7)")
+                                            .arg(id)
+                                            .arg(okVar.toBool())
+                                            .arg(arrived)
+                                            .arg(vis)
+                                            .arg(lit)
+                                            .arg(focused)
+                                            .arg(page->property("currentPath").toString());
+                                    }
+                                    if (!automationOn && (id.startsWith(QStringLiteral("space_trust_"))
+                                                          || id.startsWith(QStringLiteral("space_public_web_")))) {
+                                        if (landed->objectName() != QStringLiteral("settingsRow_automation_enabled"))
+                                            return QStringLiteral("%1(autoOff landed=%2)").arg(id, landed->objectName());
+                                    }
+                                    if (automationOn && id.startsWith(QStringLiteral("space_trust_"))) {
+                                        if (landed->objectName() != QStringLiteral("settingsRow_") + id)
+                                            return QStringLiteral("%1(autoOn landed=%2)").arg(id, landed->objectName());
+                                    }
+                                    if (automationOn && id.startsWith(QStringLiteral("space_public_web_"))) {
+                                        if (!landed->objectName().startsWith(QStringLiteral("settingsRow_space_")))
+                                            return QStringLiteral("%1(autoOn landed=%2)").arg(id, landed->objectName());
+                                    }
+                                    return QString();
+                                };
+
+                                QVariantList const allEntries = callPage("allSearchableEntries").toList();
+                                QStringList sweepBad;
+                                int spaceCount = 0;
+                                for (QVariant const& v : allEntries) {
+                                    QVariantMap const e = v.toMap();
+                                    if (e.value(QStringLiteral("id")).toString().startsWith(QStringLiteral("space_")))
+                                        ++spaceCount;
+                                    QString const err = runSweepEntry(e, false);
+                                    if (!err.isEmpty())
+                                        sweepBad.append(err);
+                                }
+                                if (spaceCount == 0)
+                                    sweepBad.append(QStringLiteral("no live space_* entries in sweep"));
+
+                                config->setAutomationEnabled(true);
+                                config->flushPendingWrites();
+                                pumpMs(60);
+                                for (QVariant const& v : allEntries) {
+                                    QVariantMap const e = v.toMap();
+                                    if (!e.value(QStringLiteral("id")).toString().startsWith(QStringLiteral("space_")))
+                                        continue;
+                                    QString const err = runSweepEntry(e, true);
+                                    if (!err.isEmpty())
+                                        sweepBad.append(err);
+                                }
+                                std::cout << "  step19: RAV-84 sweep checked " << allEntries.size() << " entries (space=" << spaceCount << " off+on)\n";
+                                if (!sweepBad.isEmpty())
+                                    fail19(QStringLiteral("RAV-84 sweep failed: %1").arg(sweepBad.mid(0, 12).join(QStringLiteral(", "))));
+                                config->setMotionMode(QStringLiteral("full"));
+                                config->flushPendingWrites();
+                            }
+
+                            //    (g) Light-mode review screenshots (Nit #7).
+                            if (!shotDir84.isEmpty()) {
+                                config->setThemeMode(QStringLiteral("light"));
+                                config->flushPendingWrites();
+                                pumpMs(120);
+                                QHoverEvent awayLt(QEvent::HoverMove, QPointF(4.0, 4.0), QPointF(4.0, 4.0), lastHoverPt, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &awayLt);
+                                lastHoverPt = QPointF(4.0, 4.0);
+                                openSearch(QStringLiteral("start"));
+                                if (auto* r0 = findQuickItem(page, QStringLiteral("settingsSearchResult_tabs_start_page_layout")))
+                                    hoverItem(r0);
+                                pumpMs(120);
+                                rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-start-hover-light.png")));
+                                clickSearchRow(findQuickItem(page, QStringLiteral("settingsSearchResult_lifecycle_freeze_after")));
+                                pumpMs(320);
+                                rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-start-landed-perf-light.png")));
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(80);
+                            }
+
+                            config->setNewTabPage(origNewTabPage);
+                            config->setStartPageLayout(origStartPageLayout);
+                            config->setLifecycleFreezeAfter(origFreezeAfter);
+                            config->flushPendingWrites();
+                            QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));
+                            settleOn(QStringLiteral("general"));
+                        }
 
                         // (i) Review screenshots for the search states.
                         QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");

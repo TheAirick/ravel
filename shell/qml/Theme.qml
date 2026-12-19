@@ -148,6 +148,8 @@ QtObject {
     readonly property color settingsTileRim: inkA(0.07)
     readonly property color settingsTileGlyph: inkA(0.74)
     readonly property color settingsSearchFill: inkA(0.07)
+    readonly property int settingsSearchValueMinW: 60
+    readonly property real settingsSearchValueMaxRatio: 0.42
     readonly property color settingsEdge: inkA(0.08)
     readonly property color settingsHitFill: withA(workspaceAccent, 0.16)
     readonly property color settingsHitRim: withA(workspaceAccent, 0.50)

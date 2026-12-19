@@ -319,6 +319,7 @@ foreach(_comp
     SettingsFallback.qml
     SettingsGeneral.qml
     SettingsHeader.qml
+    SettingsHitHighlight.qml
     SettingsImport.qml
     SettingsKeyCaps.qml
     SettingsLicenses.qml
@@ -755,6 +756,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsFallback.qml
         qml/components/SettingsGeneral.qml
         qml/components/SettingsHeader.qml
+        qml/components/SettingsHitHighlight.qml
         qml/components/SettingsImport.qml
         qml/components/SettingsKeyCaps.qml
         qml/components/SettingsLicenses.qml
@@ -2910,6 +2912,27 @@ target_link_libraries(ravel-media-probe-tests PRIVATE
 )
 
 add_test(NAME ravel-media-probe-tests COMMAND ravel-media-probe-tests)
+
+# RAV-84: SettingsIndex search flat indices, plain value labels, and no internal keys in details.
+add_executable(ravel-settings-search-tests
+    tests/test_settings_search.cpp
+)
+
+target_compile_definitions(ravel-settings-search-tests PRIVATE
+    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+
+target_compile_options(ravel-settings-search-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-settings-search-tests PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+
+add_test(NAME ravel-settings-search-tests COMMAND ravel-settings-search-tests)
 
 # RAV-69: per-screen display metadata (refresh rate, display_id, scale, PiP/Peek, sleeping tab safety).
 get_target_property(_ravel_display_metadata_sources ravel-presentation-tests SOURCES)

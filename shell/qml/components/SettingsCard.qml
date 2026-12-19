@@ -1,5 +1,6 @@
 import QtQuick
 import Ravel.Shell
+import "SettingsIndex.js" as SettingsIndex
 
 // Grouped card container with sentence-case section label above a rounded card (§2.4).
 Column {
@@ -7,6 +8,28 @@ Column {
 
     property string groupTitle: ""
     default property alias contentData: cardColumn.data
+
+    // RAV-51 / RAV-84: "you landed here" highlight when a search jump targets a card or block inside it.
+    readonly property alias hitOpacity: hitOverlay.hitOpacity
+    readonly property bool highlighted: hitOverlay.highlighted
+
+    function flashHighlight() {
+        hitOverlay.flash()
+    }
+
+    function fadeHighlight() {
+        hitOverlay.fade()
+    }
+
+    function focusControl() {
+        var target = SettingsIndex.firstFocusable(cardColumn)
+        if (target) {
+            target.forceActiveFocus()
+            return true
+        }
+        cardRoot.forceActiveFocus()
+        return true
+    }
 
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupLabelGap
@@ -40,6 +63,14 @@ Column {
         border.color: Theme.settingsCardStroke
         // No clip (keeps scene-graph batching); first/last rows round their own fills (§4.1).
         clip: false
+
+        SettingsHitHighlight {
+            id: hitOverlay
+            objectName: "settingsCardHitHighlight"
+            anchors.fill: parent
+            z: 1
+            cornerRadius: cardSurface.radius
+        }
 
         Column {
             id: cardColumn

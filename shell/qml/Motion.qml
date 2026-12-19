@@ -93,6 +93,7 @@ QtObject {
     readonly property int settingsJumpScroll: slow       // 260
     readonly property int settingsHitIn: quick           // 140
     readonly property int settingsHitHold: 700           // NOT scaled
+    readonly property int settingsHitReducedHold: 1500   // NOT scaled: reduced-motion static hold
     readonly property int settingsHitOut: ms(800)
     readonly property int settingsGlyphTint: quick       // selected rail glyph colour cross-fade (Q1)
 
