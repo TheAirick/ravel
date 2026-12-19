@@ -5502,6 +5502,69 @@ void checkSandboxedSpaceEssentialsStill(Ctx& ctx)
         QStringLiteral("sandboxed=%1 maxDrift=(%2, %3) px").arg(isSandboxed).arg(maxDriftX, 0, 'f', 2).arg(maxDriftY, 0, 'f', 2));
 }
 
+// RAV-87: after reordering Spaces, SpaceStrip syncs its index and slides in the new direction.
+void checkReorderedSpaceSlideDirection(Ctx& ctx)
+{
+    ensureBatch3SpaceFixture(ctx);
+    QString const ws0 = ctx.pagerSpaces.value(0);
+    QString const ws1 = ctx.pagerSpaces.value(1);
+    QString const ws2 = ctx.pagerSpaces.value(2);
+    QQuickItem* strip = ctx.spaceStrip();
+    if (!strip || ws0.isEmpty() || ws1.isEmpty() || ws2.isEmpty()) {
+        ctx.report(QStringLiteral("pager reordered Space slide direction follows new order"), false,
+            QStringLiteral("spaceStrip or pagerSpaces missing"));
+        return;
+    }
+
+    resetBatch3SpaceFixture(ctx, 0);
+    bool const moved = ctx.tabs->moveWorkspace(ws2, 0); // [ws2 (0), ws0 (1), ws1 (2)], ws0 still active
+    settleFrames(ctx, 10);
+    int const syncedIdx = strip->property("activeIndex").toInt();
+    double const syncedPos = strip->property("position").toDouble();
+    bool const syncedStill = !strip->property("moving").toBool();
+
+    auto sampleSlide = [&](QString const& targetWs, double& outMinPos, double& outMaxPos, double& outFirstDelta) {
+        double const startPos = strip->property("position").toDouble();
+        outMinPos = startPos;
+        outMaxPos = startPos;
+        outFirstDelta = 0.0;
+        ctx.tabs->switchWorkspace(targetWs);
+        for (int i = 0; i < 45; ++i) {
+            pump();
+            ctx.driver->step();
+            double const pos = strip->property("position").toDouble();
+            if (std::abs(outFirstDelta) < 1e-6 && std::abs(pos - startPos) > 1e-4)
+                outFirstDelta = pos - startPos;
+            outMinPos = std::min(outMinPos, pos);
+            outMaxPos = std::max(outMaxPos, pos);
+        }
+    };
+
+    // ws0 (1) -> ws2 (0): position must decrease (slide left-to-right).
+    double minA = 0.0, maxA = 0.0, dFirstA = 0.0;
+    sampleSlide(ws2, minA, maxA, dFirstA);
+    int const endIdxA = strip->property("activeIndex").toInt();
+
+    // ws2 (0) -> ws1 (2): position must increase (slide right-to-left).
+    double minB = 0.0, maxB = 0.0, dFirstB = 0.0;
+    sampleSlide(ws1, minB, maxB, dFirstB);
+    int const endIdxB = strip->property("activeIndex").toInt();
+
+    // Restore original order [ws0, ws1, ws2] and active ws0.
+    ctx.tabs->moveWorkspace(ws2, 2);
+    resetBatch3SpaceFixture(ctx, 0);
+
+    bool const ok = moved
+        && syncedIdx == 1 && std::abs(syncedPos - 1.0) < 0.001 && syncedStill
+        && dFirstA < 0.0 && minA < 0.5 && endIdxA == 0
+        && dFirstB > 0.0 && maxB > 1.5 && endIdxB == 2;
+    ctx.report(QStringLiteral("pager reordered Space slide direction follows new order"), ok,
+        QStringLiteral("moved=%1 sync=(idx=%2,pos=%3,still=%4) ws0->ws2=(d=%5,min=%6,end=%7) ws2->ws1=(d=%8,max=%9,end=%10)")
+            .arg(moved).arg(syncedIdx).arg(syncedPos, 0, 'f', 2).arg(syncedStill)
+            .arg(dFirstA, 0, 'f', 3).arg(minA, 0, 'f', 2).arg(endIdxA)
+            .arg(dFirstB, 0, 'f', 3).arg(maxB, 0, 'f', 2).arg(endIdxB));
+}
+
 // RAV-76 / item 4 budget: 200-tab Space switch keeps p95 <= 2 ms after the first frame;
 // the first (delegate-creation) frame is reported separately and must stay under 8 ms.
 // Measures switching INTO the 200-tab Space, OUT OF the 200-tab Space, and a 5-Space jump.
@@ -5782,8 +5845,10 @@ int verifyMotion(QQuickWindow* window)
         }
         if (only.contains(QStringLiteral("menu-open")) || only.contains(QStringLiteral("batch3")))
             checkMenuAndDownloadsDetails(ctx);
-        if (only.contains(QStringLiteral("space-pick")) || only.contains(QStringLiteral("batch3")))
+        if (only.contains(QStringLiteral("space-pick")) || only.contains(QStringLiteral("batch3"))) {
             checkSandboxedSpaceEssentialsStill(ctx);
+            checkReorderedSpaceSlideDirection(ctx);
+        }
         if (only.contains(QStringLiteral("batch3-reduced")) || only.contains(QStringLiteral("batch3"))) {
             for (QString const& m : { QStringLiteral("reduced"), QStringLiteral("off") }) {
                 ctx.config->setMotionMode(m);
@@ -5991,6 +6056,7 @@ int verifyMotion(QQuickWindow* window)
     }
     checkMenuAndDownloadsDetails(ctx);
     checkSandboxedSpaceEssentialsStill(ctx);
+    checkReorderedSpaceSlideDirection(ctx);
 
     // 4. The 2 ms budget on the real clock: default session, then a 200-tab Space. The press
     // springs run on their real ScaleAnimators here. The list scenarios (batch 2 and Erik's

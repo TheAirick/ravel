@@ -388,7 +388,14 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
     QString const queryLower = trimmedQuery.toLower();
     bool const emptyQuery = queryLower.isEmpty();
 
-    QVector<PaletteItemResult> results;
+    struct SortEntry {
+        PaletteItemResult item;
+        int spaceOrder { -1 };
+    };
+    QVector<SortEntry> entries;
+    auto pushResult = [&](PaletteItemResult&& item, int spaceOrder = -1) {
+        entries.append(SortEntry { std::move(item), spaceOrder });
+    };
     RavelConfig const* cfg = effectiveConfig();
 
     auto scoreItem = [&](QString const& title, QString const& subtitle, QString const& workspace, int baseEmptyScore, int mruBoost) -> int {
@@ -468,7 +475,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             if (score <= 0)
                 continue;
 
-            results.append(PaletteItemResult {
+            pushResult(PaletteItemResult {
                 .id = QStringLiteral("tab:%1").arg(tab.id),
                 .kind = QStringLiteral("tab"),
                 .title = title,
@@ -526,7 +533,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 ? entry.faviconSource
                 : history->faviconForUrl(entry.url);
 
-            results.append(PaletteItemResult {
+            pushResult(PaletteItemResult {
                 .id = QStringLiteral("history:%1").arg(stableId),
                 .kind = QStringLiteral("history"),
                 .title = title,
@@ -545,6 +552,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
     if (m_tabManager && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("space"))) {
         QString const activeWsId = m_tabManager->activeWorkspaceId();
         bool const autoSpaceVisible = m_tabManager->isAutomationSpaceEffectivelyEnabled();
+        int spaceOrder = 0;
         for (WorkspaceEntry const& ws : m_tabManager->workspaces()) {
             if (m_tabManager->isAutomationWorkspace(ws.id) && !autoSpaceVisible)
                 continue;
@@ -558,12 +566,14 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             if (ws.id == activeWsId)
                 badges.append(QStringLiteral("Active"));
 
-            int const mruBoost = (ws.id == activeWsId) ? 18 : 6;
+            // Keep a uniform boost across Spaces so the palette preserves the user's Space order.
+            int const mruBoost = 6;
             int const score = scoreItem(ws.name, subtitle, QStringLiteral("Space"), 560, mruBoost);
+            int const order = spaceOrder++;
             if (score <= 0)
                 continue;
 
-            results.append(PaletteItemResult {
+            pushResult(PaletteItemResult {
                 .id = QStringLiteral("space:%1").arg(ws.id),
                 .kind = QStringLiteral("space"),
                 .title = ws.name,
@@ -574,7 +584,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 .shortcut = QString(),
                 .badges = badges,
                 .score = score,
-            });
+            }, order);
         }
     }
 
@@ -605,7 +615,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             if (score <= 0)
                 continue;
 
-            results.append(PaletteItemResult {
+            pushResult(PaletteItemResult {
                 .id = QStringLiteral("archive:%1").arg(archiveId),
                 .kind = QStringLiteral("archive"),
                 .title = title,
@@ -636,7 +646,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             if (score <= 0)
                 continue;
 
-            results.append(PaletteItemResult {
+            pushResult(PaletteItemResult {
                 .id = QStringLiteral("action:%1").arg(slug),
                 .kind = QStringLiteral("action"),
                 .title = title,
@@ -651,14 +661,23 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         }
     }
 
-    std::stable_sort(results.begin(), results.end(), [](PaletteItemResult const& a, PaletteItemResult const& b) {
-        if (a.score != b.score)
-            return a.score > b.score;
-        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
+    std::stable_sort(entries.begin(), entries.end(), [](SortEntry const& a, SortEntry const& b) {
+        if (a.item.score != b.item.score)
+            return a.item.score > b.item.score;
+        bool const aIsSpace = a.spaceOrder >= 0;
+        bool const bIsSpace = b.spaceOrder >= 0;
+        if (aIsSpace != bIsSpace)
+            return !aIsSpace;
+        if (aIsSpace)
+            return a.spaceOrder < b.spaceOrder;
+        return a.item.title.compare(b.item.title, Qt::CaseInsensitive) < 0;
     });
 
-    if (results.size() > clampedLimit)
-        results.resize(clampedLimit);
+    int const outCount = std::min<int>(static_cast<int>(entries.size()), clampedLimit);
+    QVector<PaletteItemResult> results;
+    results.reserve(outCount);
+    for (int i = 0; i < outCount; ++i)
+        results.append(std::move(entries[i].item));
 
     return results;
 }

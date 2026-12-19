@@ -1901,7 +1901,7 @@ bool TabManager::switchWorkspace(QString const& id)
     return true;
 }
 
-bool TabManager::switchWorkspaceByIndex(int index)
+QStringList TabManager::visibleWorkspaceIds() const
 {
     bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
     QStringList visibleIds;
@@ -1911,6 +1911,59 @@ bool TabManager::switchWorkspaceByIndex(int index)
             continue;
         visibleIds.append(ws.id);
     }
+    return visibleIds;
+}
+
+int TabManager::workspaceVisibleIndex(QString const& workspaceId) const
+{
+    if (workspaceId.isEmpty())
+        return -1;
+    QStringList const visibleIds = visibleWorkspaceIds();
+    return static_cast<int>(visibleIds.indexOf(workspaceId));
+}
+
+bool TabManager::moveWorkspace(QString const& workspaceId, int targetVisibleIndex)
+{
+    QStringList const visibleIds = visibleWorkspaceIds();
+    int const fromVis = static_cast<int>(visibleIds.indexOf(workspaceId));
+    if (fromVis < 0 || targetVisibleIndex < 0 || targetVisibleIndex >= visibleIds.size() || fromVis == targetVisibleIndex)
+        return false;
+
+    QString const anchorId = visibleIds.at(targetVisibleIndex);
+    int const fromRaw = findWorkspaceIndexById(workspaceId);
+    if (fromRaw < 0)
+        return false;
+
+    WorkspaceEntry moved = m_workspaces.takeAt(fromRaw);
+    int const anchorRaw = findWorkspaceIndexById(anchorId);
+    if (anchorRaw < 0) {
+        m_workspaces.insert(std::min(fromRaw, static_cast<int>(m_workspaces.size())), std::move(moved));
+        return false;
+    }
+
+    int const insertRaw = (targetVisibleIndex < fromVis) ? anchorRaw : (anchorRaw + 1);
+    m_workspaces.insert(insertRaw, std::move(moved));
+
+    // Emit workspacesChanged() only so reordering never fakes a Space switch
+    // (keeps active Space, active tab, media state, and open popovers intact)
+    // while still triggering scheduleSessionSave() and model updates.
+    emit workspacesChanged();
+    return true;
+}
+
+bool TabManager::moveWorkspaceByDelta(QString const& workspaceId, int delta)
+{
+    if (delta == 0)
+        return false;
+    int const cur = workspaceVisibleIndex(workspaceId);
+    if (cur < 0)
+        return false;
+    return moveWorkspace(workspaceId, cur + delta);
+}
+
+bool TabManager::switchWorkspaceByIndex(int index)
+{
+    QStringList const visibleIds = visibleWorkspaceIds();
     if (index < 0 || index >= visibleIds.size())
         return false;
     return switchWorkspace(visibleIds.at(index));
@@ -1918,14 +1971,7 @@ bool TabManager::switchWorkspaceByIndex(int index)
 
 void TabManager::nextWorkspace()
 {
-    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
-    QStringList visibleIds;
-    visibleIds.reserve(m_workspaces.size());
-    for (WorkspaceEntry const& ws : m_workspaces) {
-        if (isAutomationWorkspace(ws.id) && !autoSpaceVisible)
-            continue;
-        visibleIds.append(ws.id);
-    }
+    QStringList const visibleIds = visibleWorkspaceIds();
     if (visibleIds.size() <= 1)
         return;
     int const idx = static_cast<int>(visibleIds.indexOf(m_currentWorkspaceId));
@@ -1938,14 +1984,7 @@ void TabManager::nextWorkspace()
 
 void TabManager::previousWorkspace()
 {
-    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
-    QStringList visibleIds;
-    visibleIds.reserve(m_workspaces.size());
-    for (WorkspaceEntry const& ws : m_workspaces) {
-        if (isAutomationWorkspace(ws.id) && !autoSpaceVisible)
-            continue;
-        visibleIds.append(ws.id);
-    }
+    QStringList const visibleIds = visibleWorkspaceIds();
     if (visibleIds.size() <= 1)
         return;
     int const idx = static_cast<int>(visibleIds.indexOf(m_currentWorkspaceId));

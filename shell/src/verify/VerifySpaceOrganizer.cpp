@@ -10,10 +10,13 @@
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
+#include <QGuiApplication>
 #include <QImage>
+#include <QKeyEvent>
 #include <QList>
 #include <QMessageLogContext>
 #include <QMetaObject>
@@ -26,6 +29,7 @@
 #include <QQuickWindow>
 #include <QString>
 #include <QStringLiteral>
+#include <QStyleHints>
 #include <QThread>
 #include <QTimer>
 #include <QVariant>
@@ -896,6 +900,192 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     waitMs(80);
                 }
 
+                // Check V (RAV-87): Drag last Space dot (researchWs) to first position (personalWs).
+                auto sendSceneMouse = [&](QEvent::Type type, QPointF const& scenePt, Qt::MouseButton btn, Qt::MouseButtons btns) {
+                    QMouseEvent ev(type, scenePt, quickWin->mapToGlobal(scenePt), btn, btns, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &ev);
+                };
+                auto sendKey = [&](QObject* target, int key) {
+                    QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+                    QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+                    QCoreApplication::sendEvent(target, &press);
+                    QCoreApplication::sendEvent(target, &release);
+                };
+                auto dotItemById = [&](QString const& wsId) -> QQuickItem* {
+                    QVariant itemVar;
+                    QMetaObject::invokeMethod(spaceSwitcher, "dotItemFor", Q_RETURN_ARG(QVariant, itemVar), Q_ARG(QVariant, wsId));
+                    return qobject_cast<QQuickItem*>(itemVar.value<QObject*>());
+                };
+                auto dotSceneCenter = [&](QQuickItem* it) -> QPointF {
+                    return it ? it->mapToScene(QPointF(it->width() * 0.5, it->height() * 0.5)) : QPointF(-100, -100);
+                };
+                auto visibleOrder = [&]() -> QStringList {
+                    QStringList out;
+                    int const n = tabMgr->visibleWorkspaceCount();
+                    out.reserve(n);
+                    for (int i = 0; i < n; ++i) {
+                        for (auto const& ws : tabMgr->workspaces()) {
+                            if (tabMgr->workspaceVisibleIndex(ws.id) == i) {
+                                out.append(ws.id);
+                                break;
+                            }
+                        }
+                    }
+                    return out;
+                };
+
+                waitMs(80);
+                QQuickItem* dot0U = dotItemById(personalWs);
+                QQuickItem* dot1U = dotItemById(workWs);
+                QQuickItem* dot2U = dotItemById(researchWs);
+                double const initX0 = dot0U ? dot0U->x() : -1.0;
+                double const initX1 = dot1U ? dot1U->x() : -1.0;
+                QPointF const startPtU = dotSceneCenter(dot2U);
+                QPointF const endPtU = dot0U ? dot0U->mapToScene(QPointF(2.0, dot0U->height() * 0.5)) : QPointF(-100, -100);
+                bool midReorderingU = false;
+                int midSlotU = -1;
+                bool midDropSlotVisU = false;
+                bool midProxyVisU = false;
+                double midX0 = -1.0;
+                double midX1 = -1.0;
+                if (dot0U && dot1U && dot2U) {
+                    sendSceneMouse(QEvent::MouseButtonPress, startPtU, Qt::LeftButton, Qt::LeftButton);
+                    int const steps = 10;
+                    for (int s = 1; s <= steps; ++s) {
+                        double const t = static_cast<double>(s) / static_cast<double>(steps);
+                        QPointF const p(startPtU.x() + (endPtU.x() - startPtU.x()) * t, startPtU.y());
+                        sendSceneMouse(QEvent::MouseMove, p, Qt::NoButton, Qt::LeftButton);
+                        waitMs(16);
+                    }
+                    waitMs(220);
+                    midReorderingU = spaceSwitcher->property("reordering").toBool();
+                    midSlotU = spaceSwitcher->property("dropSlotIndex").toInt();
+                    auto* dropSlotU = spaceSwitcher->findChild<QQuickItem*>(QStringLiteral("spaceDropSlot"));
+                    auto* dragProxyU = spaceSwitcher->findChild<QQuickItem*>(QStringLiteral("spaceDragProxy"));
+                    midDropSlotVisU = dropSlotU && dropSlotU->isVisible() && dropSlotU->opacity() > 0.5;
+                    midProxyVisU = dragProxyU && dragProxyU->isVisible() && dragProxyU->opacity() > 0.5;
+                    midX0 = dot0U->x();
+                    midX1 = dot1U->x();
+
+                    QString const shotDir = qEnvironmentVariable("RAVEL_SPACE_REORDER_SHOT_DIR");
+                    if (!shotDir.isEmpty()) {
+                        QDir().mkpath(shotDir);
+                        quickWin->grabWindow().save(shotDir + QStringLiteral("/space-dot-drag-mid-move.png"));
+                    }
+
+                    sendSceneMouse(QEvent::MouseButtonRelease, endPtU, Qt::LeftButton, Qt::NoButton);
+                }
+                bool const settledDragU = waitUntil([&]() {
+                    return !spaceSwitcher->property("reordering").toBool()
+                        && !spaceSwitcher->property("landing").toBool();
+                }, 1200);
+                waitMs(60);
+                auto* dropSlotAfterU = spaceSwitcher->findChild<QQuickItem*>(QStringLiteral("spaceDropSlot"));
+                auto* dragProxyAfterU = spaceSwitcher->findChild<QQuickItem*>(QStringLiteral("spaceDragProxy"));
+                QStringList const orderAfterU = visibleOrder();
+                bool const shiftedU = (midX0 > initX0 + 10.0) && (midX1 > initX1 + 10.0);
+                bool const hiddenAfterU = (!dropSlotAfterU || dropSlotAfterU->opacity() < 0.05)
+                    && (!dragProxyAfterU || !dragProxyAfterU->isVisible());
+                bool const checkU = midReorderingU && midSlotU == 0 && midDropSlotVisU && midProxyVisU
+                    && shiftedU && settledDragU && hiddenAfterU
+                    && orderAfterU == QStringList({ researchWs, personalWs, workWs })
+                    && tabMgr->activeWorkspaceId() == personalWs;
+                reportStep(QStringLiteral("V.drag-space-dot-last-to-first"), checkU,
+                    QStringLiteral("reord=%1 slot=%2 dropVis=%3 proxyVis=%4 x0=%5->%6 x1=%7->%8 settled=%9 hidden=%10 active='%11' order=[%12]")
+                        .arg(midReorderingU).arg(midSlotU).arg(midDropSlotVisU).arg(midProxyVisU)
+                        .arg(initX0, 0, 'f', 1).arg(midX0, 0, 'f', 1)
+                        .arg(initX1, 0, 'f', 1).arg(midX1, 0, 'f', 1)
+                        .arg(settledDragU).arg(hiddenAfterU)
+                        .arg(tabMgr->activeWorkspaceId())
+                        .arg(orderAfterU.join(QLatin1Char(','))));
+
+                // Check W (RAV-87): Click + tiny jitter under startDragDistance switches Space without reordering.
+                int const dragDist = QGuiApplication::styleHints() ? QGuiApplication::styleHints()->startDragDistance() : 10;
+                double const jitterDx = std::min(2.0, std::max(0.5, static_cast<double>(dragDist) - 2.0));
+                QQuickItem* dotResearchV = dotItemById(researchWs);
+                QPointF const clickPtV = dotSceneCenter(dotResearchV);
+                bool sawReorderV = false;
+                if (dotResearchV) {
+                    sendSceneMouse(QEvent::MouseButtonPress, clickPtV, Qt::LeftButton, Qt::LeftButton);
+                    sendSceneMouse(QEvent::MouseMove, clickPtV + QPointF(jitterDx, 0.0), Qt::NoButton, Qt::LeftButton);
+                    QCoreApplication::processEvents();
+                    sawReorderV = spaceSwitcher->property("reordering").toBool();
+                    sendSceneMouse(QEvent::MouseButtonRelease, clickPtV + QPointF(jitterDx, 0.0), Qt::LeftButton, Qt::NoButton);
+                }
+                waitMs(260);
+                QStringList const orderAfterV = visibleOrder();
+                bool const checkV = !sawReorderV
+                    && orderAfterV == QStringList({ researchWs, personalWs, workWs })
+                    && tabMgr->activeWorkspaceId() == researchWs;
+                reportStep(QStringLiteral("W.click-under-threshold-switches-space"), checkV,
+                    QStringLiteral("sawReorder=%1 active='%2' order=[%3] jitter=%4/%5")
+                        .arg(sawReorderV).arg(tabMgr->activeWorkspaceId()).arg(orderAfterV.join(QLatin1Char(',')))
+                        .arg(jitterDx, 0, 'f', 1).arg(dragDist));
+
+                // Check X (RAV-87): Right-click Edit Space Move left / Move right buttons (disabled at ends, keyboard).
+                QQuickItem* dotResearchW = dotItemById(researchWs);
+                QPointF const rightClickPtW = dotSceneCenter(dotResearchW);
+                auto* wsEditorW = rootWindow->findChild<QObject*>(QStringLiteral("workspaceEditorPopover"));
+                bool editorOpenedW = false;
+                bool startStateOkW = false;
+                bool tabFocusedRight = false;
+                bool midStateOkW = false;
+                bool endStateOkW = false;
+                bool closedByEscW = false;
+                if (dotResearchW && wsEditorW) {
+                    sendSceneMouse(QEvent::MouseButtonPress, rightClickPtW, Qt::RightButton, Qt::RightButton);
+                    sendSceneMouse(QEvent::MouseButtonRelease, rightClickPtW, Qt::RightButton, Qt::NoButton);
+                    editorOpenedW = waitUntil([&]() { return wsEditorW->property("visible").toBool(); }, 800);
+                    waitMs(60);
+                    auto* moveLeftW = wsEditorW->findChild<QQuickItem*>(QStringLiteral("workspaceMoveLeftButton"));
+                    if (!moveLeftW)
+                        moveLeftW = rootWindow->findChild<QQuickItem*>(QStringLiteral("workspaceMoveLeftButton"));
+                    auto* moveRightW = wsEditorW->findChild<QQuickItem*>(QStringLiteral("workspaceMoveRightButton"));
+                    if (!moveRightW)
+                        moveRightW = rootWindow->findChild<QQuickItem*>(QStringLiteral("workspaceMoveRightButton"));
+
+                    if (moveLeftW && moveRightW) {
+                        QString const shotDir = qEnvironmentVariable("RAVEL_SPACE_REORDER_SHOT_DIR");
+                        if (!shotDir.isEmpty()) {
+                            QDir().mkpath(shotDir);
+                            quickWin->grabWindow().save(shotDir + QStringLiteral("/space-editor-move-buttons.png"));
+                        }
+                        startStateOkW = !moveLeftW->isEnabled()
+                            && moveRightW->isEnabled()
+                            && moveRightW->property("activeFocusOnTab").toBool();
+
+                        sendKey(quickWin, Qt::Key_Tab);
+                        QCoreApplication::processEvents();
+                        tabFocusedRight = moveRightW->hasActiveFocus();
+                        sendKey(moveRightW, Qt::Key_Return);
+                        waitMs(80);
+                        midStateOkW = tabFocusedRight
+                            && wsEditorW->property("visible").toBool()
+                            && visibleOrder() == QStringList({ personalWs, researchWs, workWs })
+                            && moveLeftW->isEnabled()
+                            && moveRightW->isEnabled();
+
+                        sendKey(moveRightW, Qt::Key_Space);
+                        waitMs(80);
+                        endStateOkW = wsEditorW->property("visible").toBool()
+                            && visibleOrder() == QStringList({ personalWs, workWs, researchWs })
+                            && moveLeftW->isEnabled()
+                            && !moveRightW->isEnabled();
+                    }
+                    QKeyEvent escP(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QKeyEvent escR(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &escP);
+                    QCoreApplication::sendEvent(quickWin, &escR);
+                    closedByEscW = waitUntil([&]() { return !wsEditorW->property("visible").toBool(); }, 800);
+                }
+                tabMgr->switchWorkspace(personalWs);
+                waitMs(60);
+                bool const checkX = editorOpenedW && startStateOkW && midStateOkW && endStateOkW && closedByEscW;
+                reportStep(QStringLiteral("X.edit-space-move-left-right-keyboard"), checkX,
+                    QStringLiteral("opened=%1 start=%2 tab=%3 mid=%4 end=%5 escClosed=%6 order=[%7]")
+                        .arg(editorOpenedW).arg(startStateOkW).arg(tabFocusedRight).arg(midStateOkW).arg(endStateOkW).arg(closedByEscW)
+                        .arg(visibleOrder().join(QLatin1Char(','))));
+
                 // Check T: Reduced motion open/close are instant (present/absent on next processEvents) and 0 warnings/binding loops.
                 config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
                 QCoreApplication::processEvents();
@@ -924,7 +1114,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                               << ", bindingLoops=" << soBindingLoops << ")\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-space-organizer OK (21/21 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-space-organizer OK (24/24 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

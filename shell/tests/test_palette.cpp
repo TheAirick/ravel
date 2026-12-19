@@ -910,6 +910,44 @@ void testOrganizeSpacesAndMoveTabActions()
         QStringLiteral("move-tab-to-space emits moveActiveTabToSpaceRequested and returns ok:true"));
 }
 
+void testSpaceOrderInPaletteMatchesTabManager()
+{
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const zeta = QStringLiteral("default");
+    mgr.updateWorkspace(zeta, QStringLiteral("Zeta"), QString(), QColor(QStringLiteral("#7AA2F7")));
+    QString const alpha = mgr.createWorkspace(QStringLiteral("Alpha"), QString(), QColor(QStringLiteral("#9ECE6A")));
+    QString const beta = mgr.createWorkspace(QStringLiteral("Beta"), QString(), QColor(QStringLiteral("#E0AF68")));
+
+    // Make a non-first Space active so the test also confirms the Active badge does not float it above order.
+    mgr.switchWorkspace(alpha);
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    auto spaceIds = [&]() {
+        QStringList out;
+        for (PaletteItemResult const& item : provider.searchItems(QString(), QStringLiteral("spaces"), 40))
+            out.append(item.id);
+        return out;
+    };
+
+    expect(spaceIds() == QStringList({ QStringLiteral("space:%1").arg(zeta),
+               QStringLiteral("space:%1").arg(alpha), QStringLiteral("space:%1").arg(beta) }),
+        QStringLiteral("RAV-87: palette Space list preserves non-alphabetical order even when middle Space is active"));
+
+    expect(mgr.moveWorkspace(beta, 0), QStringLiteral("RAV-87: move Beta to first"));
+    expect(spaceIds() == QStringList({ QStringLiteral("space:%1").arg(beta),
+               QStringLiteral("space:%1").arg(zeta), QStringLiteral("space:%1").arg(alpha) }),
+        QStringLiteral("RAV-87: palette Space list updates immediately after reorder"));
+
+    auto const spacesAfter = provider.searchItems(QString(), QStringLiteral("spaces"), 40);
+    expect(spacesAfter.size() == 3 && spacesAfter.at(2).badges.contains(QStringLiteral("Active")),
+        QStringLiteral("RAV-87: active Space keeps its Active badge at its reordered position"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -924,6 +962,7 @@ int main(int argc, char** argv)
     testPaletteServerSecurityPermissionsAndSub10msLatency();
     testOrganizeSpacesAndMoveTabActions();
     testPaletteSocketTrustAndTitles();
+    testSpaceOrderInPaletteMatchesTabManager();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

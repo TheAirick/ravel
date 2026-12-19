@@ -1,10 +1,11 @@
 import QtQuick
 import QtQuick.Controls
 import Ravel.Shell
+import "TileReflow.js" as TileReflow
 
 // Centered Workspace / Space switcher strip (§4.3).
 // Renders icon Spaces (14px glyph in 24x24 button) and dot Spaces (6px dot morphing to 16x6 active pill
-// in workspaceAccent over Motion.quick), with horizontal overflow scrolling.
+// in workspaceAccent over Motion.quick), with horizontal overflow scrolling and drag-to-reorder.
 Item {
     id: switcher
 
@@ -20,17 +21,56 @@ Item {
     property string mediaLitWorkspaceId: ""
     property string funnelWorkspaceId: ""
 
+    // RAV-87: Space dot drag-to-reorder state (reuses TileReflow.js, DropSlot, and Motion gap/lift/release tokens).
+    property bool reordering: false
+    property bool landing: false
+    property string dragWorkspaceId: ""
+    property string landingWorkspaceId: ""
+    property int dropSlotIndex: -1
+    property string dragName: ""
+    property string dragIcon: ""
+    property color dragAccent: Theme.workspaceAccent
+    property bool dragHasIcon: false
+    property bool dragIsActive: false
+    property real dragWidth: 14
+    property real dragPointerX: 0
+    property real dragGrabOffsetX: 0
+    property real liftK: 1.0
+    property int _modelRev: 0
+    property int _widthRev: 0
+    property int _pressHeldCount: 0
+    readonly property bool pressHeld: _pressHeldCount > 0
+    readonly property int dotGap: 4
+    property bool _settling: false
+    property bool _glideActive: false
+
     readonly property int count: workspacesModel.count
+    readonly property int dragSourceIndex: {
+        void switcher._modelRev
+        if (!switcher.reordering || switcher.dragWorkspaceId.length === 0)
+            return -1
+        for (var i = 0; i < workspacesModel.count; ++i) {
+            var mi = workspacesModel.index(i, 0)
+            if (String(workspacesModel.data(mi, WorkspacesModel.WorkspaceIdRole) || "") === switcher.dragWorkspaceId)
+                return i
+        }
+        return -1
+    }
 
     // The funnel's dot, live: bound to the dot's own geometry and the strip's scroll, so the tip
     // follows the dot while the pager or the active pill moves. In this item's coordinates.
     readonly property Item funnelDotItem: {
+        void switcher._modelRev
         void spaceRepeater.count
         return dotItemFor(funnelWorkspaceId)
     }
-    readonly property real funnelDotX: funnelDotItem
-        ? rowLayout.x + funnelDotItem.x + funnelDotItem.width * 0.5 - scrollHost.contentX
-        : NaN
+    readonly property real funnelDotX: {
+        if (switcher.reordering && switcher.funnelWorkspaceId.length > 0 && switcher.dragWorkspaceId === switcher.funnelWorkspaceId)
+            return dragDotProxy.x + dragDotProxy.width * 0.5
+        return funnelDotItem
+            ? rowLayout.x + funnelDotItem.x + funnelDotItem.width * 0.5 - scrollHost.contentX
+            : NaN
+    }
     readonly property real funnelDotY: funnelDotItem
         ? rowLayout.y + funnelDotItem.y + funnelDotItem.height * 0.5 - scrollHost.contentY
         : NaN
@@ -40,6 +80,8 @@ Item {
         && funnelDotX >= 0 && funnelDotX <= width
 
     function dotCenterX(workspaceId) {
+        if (switcher.reordering && workspaceId.length > 0 && switcher.dragWorkspaceId === workspaceId)
+            return dragDotProxy.x + dragDotProxy.width * 0.5
         var item = dotItemFor(workspaceId)
         if (!item)
             return NaN
@@ -49,6 +91,196 @@ Item {
     readonly property bool dragTargeting: dropTargetWorkspaceId.length > 0
 
     signal editWorkspaceRequested(string workspaceId, string name, string icon, color accent, Item anchorItem)
+
+    function _restWidthAt(i) {
+        if (i < 0 || i >= workspacesModel.count)
+            return 14
+        var mi = workspacesModel.index(i, 0)
+        var iconStr = String(workspacesModel.data(mi, WorkspacesModel.IconRole) || "")
+        if (iconStr.length > 0)
+            return 24
+        return Boolean(workspacesModel.data(mi, WorkspacesModel.IsActiveRole)) ? 22 : 14
+    }
+
+    function _liveWidthAt(i) {
+        var it = spaceRepeater.itemAt(i)
+        if (it && it.width > 0)
+            return it.width
+        return _restWidthAt(i)
+    }
+
+    readonly property var _slotLayout: {
+        void switcher._modelRev
+        void switcher._widthRev
+        var n = spaceRepeater.count
+        var xs = []
+        if (n <= 0)
+            return { total: 0, xs: xs }
+        var src = switcher.dragSourceIndex
+        var slot = switcher.dropSlotIndex
+        var xPos = 0
+        for (var c = 0; c < n; ++c) {
+            xs.push(xPos)
+            var w = 14
+            if (slot >= 0) {
+                var shown = TileReflow.shownAt(c, n, src, slot)
+                if (shown.kind === "slot")
+                    w = switcher.dragWidth
+                else if (shown.kind === "tile")
+                    w = switcher._liveWidthAt(shown.index)
+            } else {
+                w = switcher._liveWidthAt(c)
+            }
+            xPos += w + (c + 1 < n ? switcher.dotGap : 0)
+        }
+        return { total: xPos, xs: xs }
+    }
+
+    function slotXForCell(targetCell) {
+        var xs = switcher._slotLayout.xs
+        if (targetCell >= 0 && targetCell < xs.length)
+            return xs[targetCell]
+        return 0
+    }
+
+    function _slotIndexForRowX(rowX) {
+        var n = workspacesModel.count
+        var src = switcher.dragSourceIndex
+        if (n <= 1 || src < 0)
+            return Math.max(0, src)
+        var restWidths = []
+        for (var i = 0; i < n; ++i) {
+            if (i !== src)
+                restWidths.push(_liveWidthAt(i))
+        }
+        var m = restWidths.length
+        var prefix = 0
+        var bestSlot = 0
+        var bestDist = 1e18
+        for (var k = 0; k <= m; ++k) {
+            var center = prefix + switcher.dragWidth * 0.5
+            var dist = Math.abs(rowX - center)
+            if (dist < bestDist) {
+                bestDist = dist
+                bestSlot = k
+            }
+            if (k < m)
+                prefix += restWidths[k] + switcher.dotGap
+        }
+        return bestSlot
+    }
+
+    function _beginSettle() {
+        switcher._settling = true
+        settleTimer.restart()
+    }
+
+    function _finishLanding() {
+        landAnim.stop()
+        liftAnim.stop()
+        switcher.landing = false
+        switcher.landingWorkspaceId = ""
+        switcher.dragWorkspaceId = ""
+        switcher.liftK = 1.0
+    }
+
+    function _beginReorder(wsId, idx, name, icon, accent, hasIcon, isActive, itemW, grabOffsetX, switcherX) {
+        if (!switcher.tabManager || workspacesModel.count < 2)
+            return
+        if (switcher.landing)
+            _finishLanding()
+        glideOffTimer.stop()
+        switcher._glideActive = true
+        switcher.dragWorkspaceId = wsId
+        switcher.dragName = name
+        switcher.dragIcon = icon
+        switcher.dragAccent = accent
+        switcher.dragHasIcon = hasIcon
+        switcher.dragIsActive = isActive
+        switcher.dragWidth = itemW > 0 ? itemW : (hasIcon ? 24 : (isActive ? 22 : 14))
+        switcher.dragGrabOffsetX = grabOffsetX
+        switcher.dragPointerX = switcherX
+        switcher.dropSlotIndex = idx
+        switcher.reordering = true
+        if (Motion.reducedMotion || Motion.scale === 0.0) {
+            liftAnim.stop()
+            switcher.liftK = 1.0
+        } else {
+            switcher.liftK = 0.0
+            liftAnim.restart()
+        }
+    }
+
+    function _updateReorder(switcherX) {
+        if (!switcher.reordering)
+            return
+        switcher.dragPointerX = switcherX
+        var maxScroll = Math.max(0, scrollHost.contentWidth - scrollHost.width)
+        if (maxScroll > 0) {
+            if (switcherX < 20 && scrollHost.contentX > 0)
+                scrollHost.contentX = Math.max(0, scrollHost.contentX - 6)
+            else if (switcherX > switcher.width - 20 && scrollHost.contentX < maxScroll)
+                scrollHost.contentX = Math.min(maxScroll, scrollHost.contentX + 6)
+        }
+        var rowCenterX = switcherX - dragGrabOffsetX - rowLayout.x + scrollHost.contentX
+        var nextSlot = _slotIndexForRowX(rowCenterX)
+        if (nextSlot !== switcher.dropSlotIndex)
+            switcher.dropSlotIndex = nextSlot
+    }
+
+    function _startProxyLanding(targetX, wsId) {
+        if (Motion.reducedMotion || Motion.scale === 0.0) {
+            switcher.reordering = false
+            switcher.dropSlotIndex = -1
+            switcher.landing = false
+            switcher.landingWorkspaceId = ""
+            switcher.dragWorkspaceId = ""
+            return
+        }
+        var startX = dragDotProxy.x
+        var startScale = dragDotProxy.scale
+        switcher.landingWorkspaceId = wsId
+        switcher.landing = true
+        switcher.reordering = false
+        switcher.dropSlotIndex = -1
+        dragDotProxy.x = startX
+        dragDotProxy.scale = startScale
+        landXAnim.from = startX
+        landXAnim.to = targetX
+        landScaleAnim.from = startScale
+        landScaleAnim.to = 1.0
+        landAnim.restart()
+    }
+
+    function _finishReorder(switcherX) {
+        if (!switcher.reordering)
+            return
+        _updateReorder(switcherX)
+        var movedId = switcher.dragWorkspaceId
+        var srcIdx = switcher.dragSourceIndex
+        var finalSlot = switcher.dropSlotIndex >= 0 ? switcher.dropSlotIndex : srcIdx
+        var targetX = rowLayout.x + slotXForCell(finalSlot) + switcher.dragWidth * 0.5 - scrollHost.contentX - dragDotProxy.width * 0.5
+
+        if (switcher.tabManager && movedId.length > 0 && srcIdx >= 0 && finalSlot >= 0 && finalSlot !== srcIdx) {
+            _beginSettle()
+            switcher.tabManager.moveWorkspace(movedId, finalSlot)
+        }
+        switcher._glideActive = false
+        _startProxyLanding(targetX, movedId)
+    }
+
+    function cancelReorder() {
+        if (!switcher.reordering)
+            return
+        var movedId = switcher.dragWorkspaceId
+        var srcIdx = switcher.dragSourceIndex
+        var restX = 0
+        for (var i = 0; i < srcIdx; ++i)
+            restX += _liveWidthAt(i) + switcher.dotGap
+        var targetX = rowLayout.x + restX + switcher.dragWidth * 0.5 - scrollHost.contentX - dragDotProxy.width * 0.5
+        glideOffTimer.restart()
+        _startProxyLanding(targetX, movedId)
+    }
 
     function hitTestDot(globalX, globalY) {
         var empty = { workspaceId: "", index: -1, isActive: false, name: "", accent: Theme.workspaceAccent, isSandboxed: false, isAutomation: false }
@@ -126,6 +358,68 @@ Item {
         id: workspacesModel
         objectName: "workspacesModel"
         tabManager: switcher.tabManager
+        onModelReset: {
+            switcher._modelRev++
+            if (switcher.reordering)
+                switcher.cancelReorder()
+        }
+        onRowsAboutToBeMoved: {
+            if (!switcher._settling && !switcher.reordering && !Motion.reducedMotion) {
+                switcher._glideActive = true
+                glideOffTimer.restart()
+            }
+        }
+        onRowsMoved: switcher._modelRev++
+    }
+
+    Timer {
+        id: settleTimer
+        interval: 100
+        onTriggered: switcher._settling = false
+    }
+
+    Timer {
+        id: glideOffTimer
+        interval: Math.max(1, Motion.gapSlide + 60)
+        onTriggered: {
+            if (!switcher.reordering)
+                switcher._glideActive = false
+        }
+    }
+
+    NumberAnimation {
+        id: liftAnim
+        target: switcher
+        property: "liftK"
+        from: 0.0
+        to: 1.0
+        duration: Motion.dragLift
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.emilEaseOut
+    }
+
+    ParallelAnimation {
+        id: landAnim
+        NumberAnimation {
+            id: landXAnim
+            target: dragDotProxy
+            property: "x"
+            duration: Motion.springRelease
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.springReleaseCurve
+        }
+        NumberAnimation {
+            id: landScaleAnim
+            target: dragDotProxy
+            property: "scale"
+            duration: Motion.springRelease
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.springReleaseCurve
+        }
+        onStopped: {
+            if (switcher.landing)
+                switcher._finishLanding()
+        }
     }
 
     Flickable {
@@ -137,11 +431,27 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         clip: true
 
-        Row {
+        Item {
             id: rowLayout
             height: parent.height
-            x: Math.max(0, Math.round((scrollHost.width - implicitWidth) * 0.5))
-            spacing: 4
+            implicitWidth: switcher._slotLayout.total
+            width: implicitWidth
+            x: Math.max(0, Math.round((scrollHost.width - width) * 0.5))
+
+            DropSlot {
+                id: spaceDropSlot
+                objectName: "spaceDropSlot"
+                z: -1
+                shown: switcher.reordering && switcher.dropSlotIndex >= 0
+                accent: switcher.dragAccent
+                width: switcher.dragHasIcon ? 24 : (switcher.dragIsActive ? 20 : 12)
+                height: switcher.dragHasIcon ? 24 : 12
+                radius: 6
+                slotX: switcher.dropSlotIndex >= 0
+                    ? Math.round(switcher.slotXForCell(switcher.dropSlotIndex) + (switcher.dragWidth - width) * 0.5)
+                    : 0
+                slotY: Math.round((rowLayout.height - height) * 0.5)
+            }
 
             Repeater {
                 id: spaceRepeater
@@ -164,6 +474,9 @@ Item {
                     required property bool isAutomation
 
                     readonly property bool hasIcon: icon.length > 0
+                    readonly property bool isBeingDragged: switcher.reordering && switcher.dragWorkspaceId === workspaceId
+                    readonly property bool isLandingHidden: switcher.landing && switcher.landingWorkspaceId === workspaceId
+                    readonly property int visualCell: TileReflow.cellOf(index, switcher.dragSourceIndex, switcher.dropSlotIndex)
                     readonly property bool isDropTarget: !isActive
                         && switcher.dropTargetWorkspaceId.length > 0
                         && switcher.dropTargetWorkspaceId === workspaceId
@@ -205,6 +518,7 @@ Item {
                     ToolTip.visible: spaceBtn.visible
                         && spaceMouse.containsMouse
                         && !switcher.dragActive
+                        && !switcher.reordering
                         && !switcher.suppressTooltips
                         && spaceBtn.tooltipText.length > 0
                     ToolTip.delay: 300
@@ -221,9 +535,28 @@ Item {
                         + (spaceBtn.agentBusy ? qsTr(", assistant working") : "")
                         + (spaceBtn.needsAttention ? qsTr(", needs you") : "")
 
+                    opacity: (spaceBtn.isBeingDragged || spaceBtn.isLandingHidden) ? 0.0 : 1.0
                     width: hasIcon ? 24 : (isActive ? 22 : 14)
                     height: 24
+                    x: switcher.slotXForCell(spaceBtn.visualCell)
                     anchors.verticalCenter: parent.verticalCenter
+                    onWidthChanged: switcher._widthRev++
+
+                    PressSpring {
+                        id: spacePressSpring
+                        target: spaceBtn
+                        pressed: spaceMouse.pressVisual
+                        pressedScale: Motion.pressScaleIcon
+                    }
+
+                    Behavior on x {
+                        enabled: Motion.scale > 0.0 && !switcher._settling && (switcher.reordering || switcher._glideActive)
+                        NumberAnimation {
+                            duration: Motion.gapSlide
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.outCubicCurve
+                        }
+                    }
 
                     Behavior on width {
                         enabled: Motion.scale > 0.0
@@ -467,9 +800,64 @@ Item {
                         id: spaceMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        preventStealing: switcher.count >= 2
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: function(mouse) {
+                        cursorShape: spaceMouse.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+
+                        property real pressSwitcherX: 0
+                        property real pressSwitcherY: 0
+                        property real pressGrabOffsetX: 0
+                        property bool dragging: false
+                        readonly property bool pressVisual: pressed && (pressedButtons & Qt.LeftButton) && !dragging
+
+                        onPressVisualChanged: {
+                            switcher._pressHeldCount = Math.max(0, switcher._pressHeldCount + (pressVisual ? 1 : -1))
+                        }
+                        Component.onDestruction: {
+                            if (pressVisual)
+                                switcher._pressHeldCount = Math.max(0, switcher._pressHeldCount - 1)
+                        }
+
+                        onPressed: function(mouse) {
+                            dragging = false
+                            if (mouse.button !== Qt.LeftButton)
+                                return
+                            var pt = spaceBtn.mapToItem(switcher, mouse.x, mouse.y)
+                            pressSwitcherX = pt.x
+                            pressSwitcherY = pt.y
+                            pressGrabOffsetX = mouse.x - spaceBtn.width * 0.5
+                        }
+
+                        onPositionChanged: function(mouse) {
+                            if (!(mouse.buttons & Qt.LeftButton) || switcher.count < 2)
+                                return
+                            var pt = spaceBtn.mapToItem(switcher, mouse.x, mouse.y)
+                            var dist = Math.hypot(pt.x - pressSwitcherX, pt.y - pressSwitcherY)
+                            if (!dragging && dist >= Qt.styleHints.startDragDistance) {
+                                dragging = true
+                                switcher._beginReorder(
+                                    spaceBtn.workspaceId,
+                                    spaceBtn.index,
+                                    spaceBtn.name,
+                                    spaceBtn.icon,
+                                    spaceBtn.accent,
+                                    spaceBtn.hasIcon,
+                                    spaceBtn.isActive,
+                                    spaceBtn.width,
+                                    pressGrabOffsetX,
+                                    pt.x)
+                            } else if (dragging) {
+                                switcher._updateReorder(pt.x)
+                            }
+                        }
+
+                        onReleased: function(mouse) {
+                            if (dragging) {
+                                dragging = false
+                                var pt = spaceBtn.mapToItem(switcher, mouse.x, mouse.y)
+                                switcher._finishReorder(pt.x)
+                                return
+                            }
                             if (mouse.button === Qt.RightButton) {
                                 switcher.editWorkspaceRequested(
                                     spaceBtn.workspaceId,
@@ -477,12 +865,90 @@ Item {
                                     spaceBtn.icon,
                                     spaceBtn.accent,
                                     spaceBtn)
-                            } else if (switcher.tabManager) {
+                            } else if (mouse.button === Qt.LeftButton
+                                && mouse.x >= 0 && mouse.x <= width
+                                && mouse.y >= 0 && mouse.y <= height
+                                && switcher.tabManager) {
                                 switcher.tabManager.switchWorkspace(spaceBtn.workspaceId)
+                            }
+                        }
+
+                        onCanceled: {
+                            if (dragging) {
+                                dragging = false
+                                switcher.cancelReorder()
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Lifted floating proxy following the pointer while reordering a Space dot (RAV-87).
+    Item {
+        id: dragDotProxy
+        objectName: "spaceDragProxy"
+        z: 30
+        enabled: false
+        visible: switcher.reordering || switcher.landing
+        width: switcher.dragHasIcon ? 24 : (switcher.dragIsActive ? 22 : 16)
+        height: switcher.dragHasIcon ? 24 : 16
+        y: Math.round((switcher.height - height) * 0.5)
+
+        Binding {
+            target: dragDotProxy
+            property: "scale"
+            value: 1.0 + (Motion.dragLiftScale - 1.0) * switcher.liftK
+            when: switcher.reordering
+        }
+        Binding {
+            target: dragDotProxy
+            property: "x"
+            value: {
+                var minX = rowLayout.x - scrollHost.contentX
+                var maxX = Math.max(minX, rowLayout.x + rowLayout.width - scrollHost.contentX - dragDotProxy.width)
+                var rawX = switcher.dragPointerX - switcher.dragGrabOffsetX - dragDotProxy.width * 0.5
+                return Math.round(Math.max(minX, Math.min(rawX, maxX)))
+            }
+            when: switcher.reordering
+        }
+
+        SoftShadow {
+            anchors.fill: parent
+            radius: switcher.dragHasIcon ? 6 : Math.round(dragDotProxy.height * 0.5)
+            blurSigma: 8.0
+            spread: 14.0
+            offsetY: 3.0
+            opacity: switcher.reordering ? switcher.liftK : 0.0
+            active: dragDotProxy.visible && opacity > 0.01
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: switcher.dragHasIcon ? 6 : Math.round(height * 0.5)
+            color: Theme.withA(switcher.dragAccent, Theme.dark ? 0.22 : 0.16)
+            border.width: 1
+            border.color: Theme.withA(switcher.dragAccent, 0.55)
+
+            Text {
+                visible: switcher.dragHasIcon
+                anchors.centerIn: parent
+                text: switcher.dragIcon
+                textFormat: Text.PlainText
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: 14
+                font.hintingPreference: Font.PreferNoHinting
+            }
+
+            Rectangle {
+                visible: !switcher.dragHasIcon
+                anchors.centerIn: parent
+                width: switcher.dragIsActive ? 16 : Theme.mediaDotLit
+                height: switcher.dragIsActive ? 6 : Theme.mediaDotLit
+                radius: height * 0.5
+                color: switcher.dragAccent
             }
         }
     }

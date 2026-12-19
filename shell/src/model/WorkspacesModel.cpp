@@ -209,6 +209,42 @@ void WorkspacesModel::rebuildRows()
             }
             return;
         }
+        if (oldCount >= 2) {
+            int lo = 0;
+            while (lo < oldCount && m_rows.at(lo).workspaceId == next.at(lo).workspaceId)
+                ++lo;
+            int hi = oldCount - 1;
+            while (hi > lo && m_rows.at(hi).workspaceId == next.at(hi).workspaceId)
+                --hi;
+
+            bool moveRight = (m_rows.at(lo).workspaceId == next.at(hi).workspaceId);
+            for (int k = lo; moveRight && k < hi; ++k) {
+                if (m_rows.at(k + 1).workspaceId != next.at(k).workspaceId)
+                    moveRight = false;
+            }
+            bool moveLeft = !moveRight && (m_rows.at(hi).workspaceId == next.at(lo).workspaceId);
+            for (int k = lo + 1; moveLeft && k <= hi; ++k) {
+                if (m_rows.at(k - 1).workspaceId != next.at(k).workspaceId)
+                    moveLeft = false;
+            }
+
+            if (moveRight || moveLeft) {
+                int const from = moveRight ? lo : hi;
+                int const to = moveRight ? hi : lo;
+                int const destRow = (from < to) ? (to + 1) : to;
+                beginMoveRows(QModelIndex(), from, from, QModelIndex(), destRow);
+                m_rows.move(from, to);
+                endMoveRows();
+                for (int i = 0; i < newCount; ++i) {
+                    if (m_rows.at(i) == next.at(i))
+                        continue;
+                    m_rows[i] = next.at(i);
+                    QModelIndex const idx = index(i, 0);
+                    emit dataChanged(idx, idx);
+                }
+                return;
+            }
+        }
     }
 
     beginResetModel();

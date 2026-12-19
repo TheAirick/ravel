@@ -24,6 +24,8 @@ Item {
     property string mediaLitWorkspaceId: ""
     property string funnelWorkspaceId: ""
     readonly property Item spaceSwitcherItem: spaceSwitcher
+    readonly property bool reordering: spaceSwitcher.reordering
+    readonly property bool pressHeld: spaceSwitcher.pressHeld
 
     signal toggleOrganizerRequested()
 
@@ -59,6 +61,10 @@ Item {
 
     function pulseSpaceDotAbsorb(workspaceId) {
         spaceSwitcher.pulseAbsorb(workspaceId)
+    }
+
+    function cancelSpaceReorder() {
+        spaceSwitcher.cancelReorder()
     }
 
     function positionUpwardPopup(popupObj, anchorItem, desiredW, desiredH) {
@@ -180,7 +186,7 @@ Item {
         wsNameInput.text = wsName
         wsIconInput.text = wsIcon
         workspaceEditorPopup.selectedAccent = wsAccent ? String(wsAccent) : bottomStrip.accentSwatches[0]
-        openUpwardPopup(workspaceEditorPopup, anchorItem || newWorkspaceSlot, 236, 212)
+        openUpwardPopup(workspaceEditorPopup, anchorItem || newWorkspaceSlot, 236, 228)
         wsNameInput.forceActiveFocus()
         wsNameInput.selectAll()
     }
@@ -966,8 +972,29 @@ Item {
         objectName: "workspaceEditorPopover"
         property string editingWorkspaceId: ""
         property color selectedAccent: "#7AA2F7"
+        property int _orderRev: 0
 
         readonly property bool isEditing: editingWorkspaceId.length > 0
+        readonly property int editingVisibleIndex: {
+            void workspaceEditorPopup._orderRev
+            return (isEditing && bottomStrip.tabManager)
+                ? bottomStrip.tabManager.workspaceVisibleIndex(editingWorkspaceId)
+                : -1
+        }
+        readonly property int visibleSpaceCount: {
+            void workspaceEditorPopup._orderRev
+            return bottomStrip.tabManager ? bottomStrip.tabManager.visibleWorkspaceCount() : 0
+        }
+        readonly property bool canMoveLeft: isEditing && editingVisibleIndex > 0
+        readonly property bool canMoveRight: isEditing && editingVisibleIndex >= 0 && editingVisibleIndex < visibleSpaceCount - 1
+
+        Connections {
+            target: bottomStrip.tabManager
+            ignoreUnknownSignals: true
+            function onWorkspacesChanged() {
+                workspaceEditorPopup._orderRev++
+            }
+        }
 
         popupType: Popup.Item
         modal: false
@@ -1127,6 +1154,147 @@ Item {
                 }
             }
 
+            // Reorder Space buttons (editing only, keyboard reachable, disabled at ends)
+            RowLayout {
+                visible: workspaceEditorPopup.isEditing
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                    id: moveLeftBtn
+                    objectName: "workspaceMoveLeftButton"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    radius: Theme.radiusRow - 1
+                    enabled: workspaceEditorPopup.canMoveLeft
+                    activeFocusOnTab: enabled
+                    color: !enabled
+                        ? Theme.fillMuted
+                        : (moveLeftMouse.pressed
+                            ? Theme.fillPressed
+                            : (moveLeftMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted))
+                    border.width: activeFocus ? 2 : 1
+                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Move left")
+
+                    function triggerMove() {
+                        if (!enabled || !bottomStrip.tabManager)
+                            return
+                        var hadFocus = activeFocus
+                        bottomStrip.tabManager.moveWorkspaceByDelta(workspaceEditorPopup.editingWorkspaceId, -1)
+                        if (hadFocus && !enabled) {
+                            if (moveRightBtn.enabled)
+                                moveRightBtn.forceActiveFocus()
+                            else
+                                wsNameInput.forceActiveFocus()
+                        }
+                    }
+
+                    Keys.onReturnPressed: triggerMove()
+                    Keys.onEnterPressed: triggerMove()
+                    Keys.onSpacePressed: triggerMove()
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 4
+
+                        WonderIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "chevron-left"
+                            opticalSize: 14
+                            color: moveLeftBtn.enabled ? Theme.iconPrimary : Theme.iconDisabled
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Move left")
+                            color: moveLeftBtn.enabled ? Theme.textPrimary : Theme.textDisabled
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+                    }
+
+                    MouseArea {
+                        id: moveLeftMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: moveLeftBtn.enabled
+                        cursorShape: moveLeftBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: moveLeftBtn.triggerMove()
+                    }
+                }
+
+                Rectangle {
+                    id: moveRightBtn
+                    objectName: "workspaceMoveRightButton"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    radius: Theme.radiusRow - 1
+                    enabled: workspaceEditorPopup.canMoveRight
+                    activeFocusOnTab: enabled
+                    color: !enabled
+                        ? Theme.fillMuted
+                        : (moveRightMouse.pressed
+                            ? Theme.fillPressed
+                            : (moveRightMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted))
+                    border.width: activeFocus ? 2 : 1
+                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Move right")
+
+                    function triggerMove() {
+                        if (!enabled || !bottomStrip.tabManager)
+                            return
+                        var hadFocus = activeFocus
+                        bottomStrip.tabManager.moveWorkspaceByDelta(workspaceEditorPopup.editingWorkspaceId, 1)
+                        if (hadFocus && !enabled) {
+                            if (moveLeftBtn.enabled)
+                                moveLeftBtn.forceActiveFocus()
+                            else
+                                wsNameInput.forceActiveFocus()
+                        }
+                    }
+
+                    Keys.onReturnPressed: triggerMove()
+                    Keys.onEnterPressed: triggerMove()
+                    Keys.onSpacePressed: triggerMove()
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 4
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Move right")
+                            color: moveRightBtn.enabled ? Theme.textPrimary : Theme.textDisabled
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        WonderIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "chevron-right"
+                            opticalSize: 14
+                            color: moveRightBtn.enabled ? Theme.iconPrimary : Theme.iconDisabled
+                        }
+                    }
+
+                    MouseArea {
+                        id: moveRightMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: moveRightBtn.enabled
+                        cursorShape: moveRightBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: moveRightBtn.triggerMove()
+                    }
+                }
+            }
+
             // Save / Cancel buttons
             RowLayout {
                 Layout.fillWidth: true
@@ -1135,10 +1303,17 @@ Item {
                 Item { Layout.fillWidth: true }
 
                 Rectangle {
+                    id: cancelWsBtn
                     Layout.preferredWidth: 64
                     Layout.preferredHeight: 26
                     radius: Theme.radiusClose + 1
+                    activeFocusOnTab: true
                     color: cancelWsMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
+                    border.width: activeFocus ? 2 : 0
+                    border.color: Theme.focusRing
+                    Keys.onReturnPressed: workspaceEditorPopup.close()
+                    Keys.onEnterPressed: workspaceEditorPopup.close()
+                    Keys.onSpacePressed: workspaceEditorPopup.close()
 
                     Text {
                         anchors.centerIn: parent
@@ -1160,11 +1335,18 @@ Item {
                 }
 
                 Rectangle {
+                    id: saveWsBtn
                     objectName: "workspaceSaveButton"
                     Layout.preferredWidth: 64
                     Layout.preferredHeight: 26
                     radius: Theme.radiusClose + 1
+                    activeFocusOnTab: true
                     color: workspaceEditorPopup.selectedAccent
+                    border.width: activeFocus ? 2 : 0
+                    border.color: Theme.focusRing
+                    Keys.onReturnPressed: workspaceEditorPopup.saveWorkspace()
+                    Keys.onEnterPressed: workspaceEditorPopup.saveWorkspace()
+                    Keys.onSpacePressed: workspaceEditorPopup.saveWorkspace()
 
                     Text {
                         anchors.centerIn: parent
@@ -1186,16 +1368,30 @@ Item {
 
             // Delete Workspace row (editing only, disabled when only 1 workspace remains)
             Rectangle {
+                id: delWsBtn
                 visible: workspaceEditorPopup.isEditing
                 Layout.fillWidth: true
                 Layout.preferredHeight: 26
                 radius: Theme.radiusClose + 1
+                activeFocusOnTab: visible && canDelete
                 color: (delWsMouse.containsMouse && canDelete) ? Theme.withA(Theme.danger, 0.16) : "transparent"
+                border.width: activeFocus ? 2 : 0
+                border.color: Theme.focusRing
                 readonly property bool canDelete: spaceSwitcher.count > 1
                     && bottomStrip.tabManager !== null
                     && !(workspaceEditorPopup.editingWorkspaceId.length > 0
                         && !bottomStrip.tabManager.isAutomationWorkspace(workspaceEditorPopup.editingWorkspaceId)
                         && bottomStrip.tabManager.nonAutomationWorkspaceCount() <= 1)
+                function triggerDelete() {
+                    if (!canDelete)
+                        return
+                    if (bottomStrip.tabManager)
+                        bottomStrip.tabManager.requestDeleteWorkspace(workspaceEditorPopup.editingWorkspaceId)
+                    workspaceEditorPopup.close()
+                }
+                Keys.onReturnPressed: triggerDelete()
+                Keys.onEnterPressed: triggerDelete()
+                Keys.onSpacePressed: triggerDelete()
 
                 Text {
                     anchors.centerIn: parent
@@ -1213,11 +1409,7 @@ Item {
                     hoverEnabled: true
                     enabled: parent.canDelete
                     cursorShape: parent.canDelete ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: {
-                        if (bottomStrip.tabManager)
-                            bottomStrip.tabManager.requestDeleteWorkspace(workspaceEditorPopup.editingWorkspaceId)
-                        workspaceEditorPopup.close()
-                    }
+                    onClicked: delWsBtn.triggerDelete()
                 }
             }
         }
