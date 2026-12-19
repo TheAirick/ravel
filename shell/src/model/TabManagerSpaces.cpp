@@ -164,12 +164,31 @@ bool TabManager::isAutomationWorkspace(QString const& workspaceId) const
     return !target.isEmpty() && target.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0;
 }
 
+bool TabManager::isTabSandboxedSession(TabEntry const& tab) const
+{
+    if (tab.isEssential)
+        return false;
+    if (isWorkspaceSandboxed(tab.workspaceId))
+        return true;
+    // RAV-49 S2: When signed-in reads are off in the Automation Space, agent-opened tabs
+    // always run in the logged-out, sandboxed session even if logins = "shared".
+    if (tab.agentOpened && isAutomationWorkspace(tab.workspaceId)) {
+        auto* cfg = effectiveConfig();
+        QString wsName;
+        if (auto const* ws = workspaceById(tab.workspaceId))
+            wsName = ws->name;
+        if (!cfg || !cfg->spaceAutomationAllowAuth(tab.workspaceId, wsName))
+            return true;
+    }
+    return false;
+}
+
 bool TabManager::isTabInSandboxedSpace(int tabId) const
 {
     auto const* tab = tabById(tabId);
-    if (!tab || tab->isEssential)
+    if (!tab)
         return false;
-    return isWorkspaceSandboxed(tab->workspaceId);
+    return isTabSandboxedSession(*tab);
 }
 
 bool TabManager::hasAnySandboxedSpace() const
@@ -193,7 +212,7 @@ void TabManager::clearSandbox()
     for (auto const& tab : m_tabs) {
         if (tab.isEssential || !tab.internalPage.isEmpty())
             continue;
-        if (!isWorkspaceSandboxed(tab.workspaceId))
+        if (!isTabSandboxedSession(tab))
             continue;
         if (tab.webView && tab.webView->hasLivePageView())
             tab.webView->recreatePageView();
@@ -214,7 +233,7 @@ TabManager::SessionJar TabManager::jarFor(QString const& workspaceId, bool essen
 
 TabManager::SessionJar TabManager::jarForTab(TabEntry const& t) const
 {
-    return jarFor(t.workspaceId, t.isEssential);
+    return isTabSandboxedSession(t) ? SessionJar::Sandbox : SessionJar::Shared;
 }
 
 bool TabManager::sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const

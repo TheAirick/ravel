@@ -21,13 +21,11 @@ int TabManager::createAgentTab(QString const& workspaceId, QString const& url)
     opts.activate = false;
     opts.skipStartPage = true;
     opts.recentlySpawned = false;
+    opts.agentOpened = true;
+    // RAV-42 §1.2: Agent-opened tabs start muted so background tasks never produce surprise audio.
+    opts.isMuted = true;
     opts.workspaceId = targetWorkspaceId;
     int const tabId = createTabInternal(opts);
-    if (tabId < 0)
-        return -1;
-    setTabAgentOpened(tabId, true);
-    // RAV-42 §1.2: Agent-opened tabs start muted so background tasks never produce surprise audio.
-    setTabMuted(tabId, true);
     return tabId;
 }
 
@@ -89,8 +87,16 @@ void TabManager::setTabAgentOpened(int tabId, bool opened)
     int const row = findIndexById(tabId);
     if (row < 0 || m_tabs[row].agentOpened == opened)
         return;
+    bool const wasSandboxed = isTabSandboxedSession(m_tabs[row]);
     m_tabs[row].agentOpened = opened;
-    emitRowDataChanged(row, { AgentOpenedRole });
+    bool const nowSandboxed = isTabSandboxedSession(m_tabs[row]);
+    QList<int> roles { AgentOpenedRole };
+    if (wasSandboxed != nowSandboxed) {
+        if (m_tabs[row].webView && m_tabs[row].webView->privateSession() != nowSandboxed)
+            m_tabs[row].webView->setPrivateSession(nowSandboxed);
+        roles.append(WorkspaceSandboxedRole);
+    }
+    emitRowDataChanged(row, roles);
     emit structureChanged();
 }
 
@@ -160,12 +166,14 @@ void TabManager::takeOverAgentTab(int tabId)
     bool const wasPaused = m_tabs[row].agentPaused;
     bool const wasOpened = m_tabs[row].agentOpened;
     bool const wasLive = m_tabs[row].agentLive;
+    bool const wasSandboxed = isTabSandboxedSession(m_tabs[row]);
     m_tabs[row].agentActive = false;
     m_tabs[row].agentPaused = false;
     m_tabs[row].agentTakenOver = true;
     m_tabs[row].agentOpened = false;
     m_tabs[row].agentLive = false;
     m_tabs[row].agentBusy = false;
+    bool const nowSandboxed = isTabSandboxedSession(m_tabs[row]);
     QList<int> changedRoles;
     if (wasActive)
         changedRoles.append(AgentActiveRole);
@@ -175,6 +183,11 @@ void TabManager::takeOverAgentTab(int tabId)
         changedRoles.append(AgentOpenedRole);
     if (wasLive)
         changedRoles.append(AgentLiveRole);
+    if (wasSandboxed != nowSandboxed) {
+        if (m_tabs[row].webView && m_tabs[row].webView->privateSession() != nowSandboxed)
+            m_tabs[row].webView->setPrivateSession(nowSandboxed);
+        changedRoles.append(WorkspaceSandboxedRole);
+    }
     if (!changedRoles.isEmpty())
         emitRowDataChanged(row, changedRoles);
     if (wasOpened)
@@ -210,12 +223,14 @@ void TabManager::clearAllAgentStates()
         if (!wasActive && !wasPaused && !m_tabs[i].agentTakenOver && !wasOpened && !wasLive && !wasBusy)
             continue;
         int const tid = m_tabs[i].id;
+        bool const wasSandboxed = isTabSandboxedSession(m_tabs[i]);
         m_tabs[i].agentActive = false;
         m_tabs[i].agentPaused = false;
         m_tabs[i].agentTakenOver = false;
         m_tabs[i].agentOpened = false;
         m_tabs[i].agentLive = false;
         m_tabs[i].agentBusy = false;
+        bool const nowSandboxed = isTabSandboxedSession(m_tabs[i]);
         QList<int> roles;
         if (wasActive)
             roles.append(AgentActiveRole);
@@ -232,6 +247,11 @@ void TabManager::clearAllAgentStates()
         }
         if (wasLive)
             roles.append(AgentLiveRole);
+        if (wasSandboxed != nowSandboxed) {
+            if (m_tabs[i].webView && m_tabs[i].webView->privateSession() != nowSandboxed)
+                m_tabs[i].webView->setPrivateSession(nowSandboxed);
+            roles.append(WorkspaceSandboxedRole);
+        }
         if (!roles.isEmpty())
             emitRowDataChanged(i, roles);
         if (wasActive)

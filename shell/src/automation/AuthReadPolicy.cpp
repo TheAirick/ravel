@@ -703,7 +703,12 @@ bool public_live_host(RavelConfig const* config, QString const& spaceId, QString
 {
     if (!config->spacePublicWebEffective(spaceId, spaceName))
         return false;
-    if (config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed"))
+    // RAV-49 S2: Live agent tabs in the Automation Space run in a logged-out, sandboxed
+    // session whenever signed-in reads are off, even if logins = "shared".
+    bool const loggedOutAgentSession = config->spaceLoginsMode(spaceId, spaceName) == QStringLiteral("sandboxed")
+        || (AuthReadPolicy::isAutomationSpaceIdentifier(spaceId, spaceName)
+            && !config->spaceAutomationAllowAuth(spaceId, spaceName));
+    if (!loggedOutAgentSession)
         return false;
     QString norm;
     QString msg;
@@ -969,7 +974,8 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
                 dec.reason = QStringLiteral("address_check_pending");
                 dec.message = QStringLiteral("Ravel is still checking where this website's address points. Try again in a moment.");
             } else if (config->spacePublicWebEffective(spaceId, spaceName)
-                && config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed")) {
+                && config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed")
+                && !(isAutomationSpaceIdentifier(spaceId, spaceName) && !config->spaceAutomationAllowAuth(spaceId, spaceName))) {
                 dec.message = QStringLiteral("This Space shares your saved logins, so live tabs only open its allowed websites. Public sites can still be read with ravel_read (fresh, signed-out session), or set this Space's logins to Sandboxed.");
             } else if (config->spacePublicWebEffective(spaceId, spaceName)) {
                 dec.message = QStringLiteral("Public sites are allowed in this Space, but local, private and internal addresses are always blocked.");

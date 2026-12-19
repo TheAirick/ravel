@@ -388,6 +388,7 @@ public:
     Q_INVOKABLE bool isWorkspaceSandboxed(QString const& workspaceId) const;
     Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
+    bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();
 
@@ -644,7 +645,7 @@ public:
 
     // Multi-Pane Split View (RAV-29)
     Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false, bool activate = true);
-    Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString(), bool activate = true);
+    Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString(), bool activate = true, bool agentOpened = false);
     Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios, bool commitSession = true);
     Q_INVOKABLE bool setVisibleSplitPaneRatios(
         QString const& splitGroupId,
@@ -907,6 +908,8 @@ private:
         bool isPinned { false };
         bool isEssential { false };
         bool isDraftTab { false };
+        bool agentOpened { false };
+        bool isMuted { false };
         QString groupId;
         QString workspaceId { QStringLiteral("default") };
         int spawnedFromTabId { -1 };
@@ -1223,6 +1226,7 @@ private:
     bool m_sessionWriteProtected { false };
     QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
+    bool m_lastAutomationAllowAuth { false };
     bool m_lastAutomationSpaceConfigEnabled { true };
     bool m_lastAutomationSpaceEffective { false };
     QHash<QString, QString> m_spaceAttention;
