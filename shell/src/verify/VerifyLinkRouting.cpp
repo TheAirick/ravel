@@ -2,9 +2,11 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "media/MediaController.h"
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
 
+#include <QAbstractItemModel>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -17,6 +19,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSet>
 #include <QString>
 #include <QStringLiteral>
 #include <QTimer>
@@ -203,6 +206,51 @@ private:
                 "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#3b0764;color:#fff}"
                 "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
                 "</head><body><a href=\"" + hostLocal + "/read-cookie\">Check Cookie</a></body></html>");
+        } else if (path == "/window-open") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Window Open Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0f766e;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Popup</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.__w = window.open(\"" + hostLocal + "/dest\", \"rav113win\", \"width=600,height=400\");"
+                "  document.title = (window.__w && !window.__w.closed) ? 'OPENED:ok' : 'OPENED:closed';"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/same-blank") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Same Blank Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#14532d;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/same-dest\" target=\"_blank\">Open Same Blank</a></body></html>");
+        } else if (path == "/cross-focus") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cross Focus Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#312e81;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a id=\"lnk\" href=\"" + hostLocal + "/dest\" autofocus>Focused Cross Link</a>"
+                "<script>document.getElementById('lnk').focus();</script></body></html>");
+        } else if (path == "/script-noopener-popup") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Script Noopener Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#334155;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Noopener Popup</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.open(\"" + hostIp + "/cross\", \"_blank\", \"noopener\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/script-popup-delayed") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Script Delayed Popup Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#475569;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Delayed Popup</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  var w = window.open(\"\", \"rav113pop\");"
+                "  setTimeout(function(){ w.location.href = \"" + hostIp + "/cross\"; }, 50);"
+                "});"
+                "</script></body></html>");
         } else {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Idle</title></head><body>OK</body></html>");
@@ -750,6 +798,238 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             check(false, QStringLiteral("17.sandboxed-load-ready"));
         }
         QObject::disconnect(promoteConn);
+
+        auto currentTabIds = [&]() {
+            QSet<int> ids;
+            for (int r = 0; r < tabMgr->rowCount(); ++r)
+                ids.insert(tabMgr->index(r, 0).data(TabManager::TabIdRole).toInt());
+            return ids;
+        };
+        auto findNewTabId = [&](QSet<int> const& before) {
+            for (int r = 0; r < tabMgr->rowCount(); ++r) {
+                int const id = tabMgr->index(r, 0).data(TabManager::TabIdRole).toInt();
+                if (!before.contains(id))
+                    return id;
+            }
+            return -1;
+        };
+
+        // Switch back to the default workspace for review-fix regression checks 19-24.
+        tabMgr->switchWorkspace(QStringLiteral("default"));
+        config->setPeekEnabled(true);
+        config->setPeekPinnedLinks(QStringLiteral("peek"));
+        config->setPeekTabLinks(QStringLiteral("normal"));
+        pumpMs(150);
+
+        // 19. Intercepted cross-site click emits no navigationStarted or isLoadingChanged and keeps media state.
+        if (auto* v = loadAndReady(pinTab, ipBase + QStringLiteral("/cross"))) {
+            auto* media = rootObj->findChild<MediaController*>(QStringLiteral("mediaController"));
+            bool mediaArmed = false;
+            if (media) {
+                media->setMediaStateForTesting(pinTab, QVariantMap {
+                    { QStringLiteral("isPlaying"), true },
+                    { QStringLiteral("isAudible"), true },
+                    { QStringLiteral("playedMs"), MediaController::kMinPlayedMs },
+                    { QStringLiteral("qualified"), true },
+                    { QStringLiteral("title"), QStringLiteral("RAV-113 Track") },
+                });
+                mediaArmed = waitUntil([&]() { return media->isPlaying(); }, 1500);
+            }
+            int navStartedCount = 0;
+            int loadingChangedCount = 0;
+            auto const navConn = QObject::connect(v, &RavelWebViewItem::navigationStarted, v, [&]() { ++navStartedCount; });
+            auto const loadConn = QObject::connect(v, &RavelWebViewItem::isLoadingChanged, v, [&]() { ++loadingChangedCount; });
+            clickViewport(v);
+            bool const opened = waitUntil([&]() { return peekActive() && peekUrl().startsWith(localBase + QStringLiteral("/dest")); }, 5000);
+            pumpMs(250);
+            QObject::disconnect(navConn);
+            QObject::disconnect(loadConn);
+            bool const mediaStillPlaying = media && media->isPlaying();
+            if (media)
+                media->clearMediaStateForTesting();
+            check(opened && mediaArmed && navStartedCount == 0 && loadingChangedCount == 0 && mediaStillPlaying,
+                QStringLiteral("19.no-navigation-started-preserves-media"),
+                QStringLiteral("opened=%1 mediaArmed=%2 navStarted=%3 loadingChanged=%4 mediaPlaying=%5")
+                    .arg(opened).arg(mediaArmed).arg(navStartedCount).arg(loadingChangedCount).arg(mediaStillPlaying));
+            dismissPeek();
+        } else {
+            check(false, QStringLiteral("19.no-navigation-started-load-ready"));
+        }
+
+        // 20. Click-handler window.open() keeps its opener and is never routed into Mini Ravel or closed.
+        if (auto* v = loadAndReady(pinTab, ipBase + QStringLiteral("/window-open"))) {
+            QSet<int> const idsBefore = currentTabIds();
+            clickViewport(v);
+            int popupTabId = -1;
+            bool const popupOpened = waitUntil([&]() {
+                popupTabId = findNewTabId(idsBefore);
+                auto* pv = popupTabId >= 0 ? tabMgr->webViewForTab(popupTabId) : nullptr;
+                return pv && pv->url().startsWith(localBase + QStringLiteral("/dest"));
+            }, 6000);
+            pumpMs(250);
+            bool openerAlive = false;
+            bool jsDone = false;
+            QString jsResult;
+            v->evaluateJavaScript(
+                QStringLiteral("(function(){ return (window.__w && !window.__w.closed) ? 'alive' : 'closed'; })()"),
+                [&](QString const& res) {
+                    jsResult = res;
+                    openerAlive = res.contains(QStringLiteral("alive"));
+                    jsDone = true;
+                });
+            waitUntil([&]() { return jsDone; }, 3000);
+            auto const* popupTab = popupTabId >= 0 ? tabMgr->tabById(popupTabId) : nullptr;
+            check(popupOpened && !peekActive() && popupTab != nullptr
+                    && v->title() == QStringLiteral("OPENED:ok") && openerAlive,
+                QStringLiteral("20.window-open-opener-not-routed"),
+                QStringLiteral("popupOpened=%1 peek=%2 tabAlive=%3 title=%4 openerAlive=%5 js=%6")
+                    .arg(popupOpened).arg(peekActive()).arg(popupTab != nullptr).arg(v->title()).arg(openerAlive).arg(jsResult));
+            if (popupTabId >= 0)
+                tabMgr->closeTab(popupTabId);
+            dismissPeek();
+        } else {
+            check(false, QStringLiteral("20.window-open-load-ready"));
+        }
+
+        // 21. target="_blank" routed to Mini Ravel creates zero temporary rows and emits zero activeTabChanged.
+        config->setPeekTabLinks(QStringLiteral("peek"));
+        if (auto* v = loadAndReady(ordTab, ipBase + QStringLiteral("/cross-blank"))) {
+            int const rowsBefore = tabMgr->rowCount();
+            int maxRows = rowsBefore;
+            int rowsInsertedCount = 0;
+            int activeChangedCount = 0;
+            auto const rowConn = QObject::connect(tabMgr, &QAbstractItemModel::rowsInserted, tabMgr, [&](QModelIndex const&, int, int) {
+                ++rowsInsertedCount;
+                maxRows = std::max(maxRows, tabMgr->rowCount());
+            });
+            auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                ++activeChangedCount;
+            });
+            clickViewport(v);
+            bool const opened = waitUntil([&]() { return peekActive() && peekUrl().startsWith(localBase + QStringLiteral("/dest")); }, 5000);
+            pumpMs(200);
+            QObject::disconnect(rowConn);
+            QObject::disconnect(activeConn);
+            check(opened && activeChangedCount == 0 && rowsInsertedCount == 0 && maxRows == rowsBefore,
+                QStringLiteral("21.target-blank-zero-flash"),
+                QStringLiteral("opened=%1 activeChanged=%2 rowsInserted=%3 rowsBefore=%4 maxRows=%5")
+                    .arg(opened).arg(activeChangedCount).arg(rowsInsertedCount).arg(rowsBefore).arg(maxRows));
+            dismissPeek();
+        } else {
+            check(false, QStringLiteral("21.target-blank-zero-flash-load-ready"));
+        }
+
+        // 22. Same-site target="_blank" promotes cleanly from staging into a live tab when tab_links = peek.
+        config->setPeekTabLinks(QStringLiteral("peek"));
+        if (auto* v = loadAndReady(ordTab, ipBase + QStringLiteral("/same-blank"))) {
+            QSet<int> const idsBefore = currentTabIds();
+            clickViewport(v);
+            int promotedTabId = -1;
+            QString promotedUrl;
+            bool const promoted = waitUntil([&]() {
+                promotedTabId = findNewTabId(idsBefore);
+                auto* pv = promotedTabId >= 0 ? tabMgr->webViewForTab(promotedTabId) : nullptr;
+                if (pv)
+                    promotedUrl = pv->url();
+                return pv && promotedUrl.startsWith(ipBase + QStringLiteral("/same-dest")) && !pv->isLoading();
+            }, 6000);
+            pumpMs(200);
+            check(promoted && !peekActive() && promotedTabId >= 0 && promotedTabId != ordTab
+                    && tabMgr->activeTabId() == promotedTabId,
+                QStringLiteral("22.target-blank-same-site-promotes"),
+                QStringLiteral("promoted=%1 peek=%2 newId=%3 active=%4 url=%5")
+                    .arg(promoted).arg(peekActive()).arg(promotedTabId).arg(tabMgr->activeTabId()).arg(promotedUrl));
+            if (promotedTabId >= 0)
+                tabMgr->closeTab(promotedTabId);
+            tabMgr->activateTab(ordTab);
+        } else {
+            check(false, QStringLiteral("22.target-blank-same-site-load-ready"));
+        }
+
+        // 23. Noopener and delayed-script popups: clicking a cross-site link inside them immediately never closes them.
+        config->setPeekPinnedLinks(QStringLiteral("peek"));
+        config->setPeekTabLinks(QStringLiteral("normal"));
+        {
+            auto runPopupClickCheck = [&](QString const& routePath, QString const& label, QString& detailOut) -> bool {
+                QSet<int> const idsBefore = currentTabIds();
+                auto* src = loadAndReady(pinTab, ipBase + routePath);
+                if (!src) {
+                    detailOut = label + QStringLiteral(":srcNotReady");
+                    return false;
+                }
+                clickViewport(src);
+                int popupTabId = -1;
+                RavelWebViewItem* popupView = nullptr;
+                bool const popupReady = waitUntil([&]() {
+                    popupTabId = findNewTabId(idsBefore);
+                    popupView = popupTabId >= 0 ? tabMgr->webViewForTab(popupTabId) : nullptr;
+                    return popupView && popupView->url().startsWith(ipBase + QStringLiteral("/cross"))
+                        && !popupView->isLoading() && popupView->width() > 200 && popupView->height() > 200;
+                }, 7000);
+                bool navigated = false;
+                QString popupUrl;
+                if (popupReady && popupView) {
+                    tabMgr->activateTab(popupTabId);
+                    pumpMs(100);
+                    clickViewport(popupView);
+                    navigated = waitUntil([&]() {
+                        auto* cur = tabMgr->webViewForTab(popupTabId);
+                        if (cur)
+                            popupUrl = cur->url();
+                        return cur && popupUrl.startsWith(localBase + QStringLiteral("/dest"));
+                    }, 5000);
+                    pumpMs(200);
+                }
+                bool const popupAlive = popupTabId >= 0 && tabMgr->tabById(popupTabId) != nullptr;
+                bool const ok = popupReady && navigated && popupAlive && !peekActive();
+                detailOut = QStringLiteral("%1(ready=%2 nav=%3 alive=%4 peek=%5 url=%6)")
+                                .arg(label).arg(popupReady).arg(navigated).arg(popupAlive).arg(peekActive()).arg(popupUrl);
+                if (popupTabId >= 0)
+                    tabMgr->closeTab(popupTabId);
+                dismissPeek();
+                return ok;
+            };
+            QString noopenerDetail;
+            QString delayedDetail;
+            bool const noopenerOk = runPopupClickCheck(
+                QStringLiteral("/script-noopener-popup"), QStringLiteral("noopener"), noopenerDetail);
+            bool const delayedOk = runPopupClickCheck(
+                QStringLiteral("/script-popup-delayed"), QStringLiteral("delayed"), delayedDetail);
+            check(noopenerOk && delayedOk,
+                QStringLiteral("23.script-noopener-popup-subsequent-click-safe"),
+                noopenerDetail + QStringLiteral(" ") + delayedDetail);
+        }
+
+        // 24. Agent Enter press and agent-active tabs never route to Mini Ravel.
+        config->setPeekPinnedLinks(QStringLiteral("peek"));
+        config->setPeekTabLinks(QStringLiteral("normal"));
+        if (auto* v = loadAndReady(pinTab, ipBase + QStringLiteral("/cross-focus"))) {
+            v->forceActiveFocus();
+            pumpMs(200);
+            bool const sent = v->dispatchAutomationKey(QStringLiteral("Enter"));
+            bool const enterStayed = waitUntil([&]() { return v->url().startsWith(localBase + QStringLiteral("/dest")); }, 5000);
+            pumpMs(200);
+            bool const enterOk = sent && enterStayed && !peekActive();
+            dismissPeek();
+
+            bool agentTabOk = false;
+            bool agentTabStayed = false;
+            if (auto* v2 = loadAndReady(pinTab, ipBase + QStringLiteral("/cross"))) {
+                tabMgr->setTabAgentActive(pinTab, true);
+                clickViewport(v2);
+                agentTabStayed = waitUntil([&]() { return v2->url().startsWith(localBase + QStringLiteral("/dest")); }, 5000);
+                pumpMs(200);
+                agentTabOk = agentTabStayed && !peekActive();
+                tabMgr->setTabAgentActive(pinTab, false);
+            }
+            check(enterOk && agentTabOk,
+                QStringLiteral("24.agent-enter-and-agent-tab-never-route"),
+                QStringLiteral("sent=%1 enterStayed=%2 enterOk=%3 agentTabStayed=%4 agentTabOk=%5 peek=%6")
+                    .arg(sent).arg(enterStayed).arg(enterOk).arg(agentTabStayed).arg(agentTabOk).arg(peekActive()));
+            dismissPeek();
+        } else {
+            check(false, QStringLiteral("24.agent-enter-load-ready"));
+        }
 
         server.stop();
         if (failures > 0) {
