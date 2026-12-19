@@ -178,11 +178,13 @@ Item {
         var tid = sidebarList.tabManager.activeTabId
         if (tid < 0) {
             if (sidebarList.tabManager.startPageState === "draft") {
+                sidebarList._flushScrollReset()
                 listView.forceLayout()
                 return rowItemForKey("draft")
             }
             return null
         }
+        sidebarList._flushScrollReset()
         listView.forceLayout()
         var item = rowItemForTab(tid)
         return rowHoldsTab(item, tid) ? item : null
@@ -754,6 +756,7 @@ Item {
     //   a row the TravelGhost carries (item 8) shows neither: it hides and the ghost flies.
     // A Space switch or reset is "bulk": no list motion at all (and rows are reused, step 0).
     property bool _bulk: false
+    property bool _resetScrollOnBulk: false
     property bool _burstOpen: false
     property var _burstExpanded: ({})      // gid -> true/false, folders toggled in this burst
     property var _burstRemoved: []         // [{ key, ancestors }] removed in this burst
@@ -768,12 +771,20 @@ Item {
     readonly property int travelHiddenTabId: travelGhost ? travelGhost.hiddenTabId : -1
     readonly property real travelReveal: travelGhost ? travelGhost.revealOpacity : 1.0
 
+    function _flushScrollReset() {
+        if (!sidebarList._resetScrollOnBulk)
+            return
+        sidebarList._resetScrollOnBulk = false
+        revealScroll.stop()
+        listView.contentY = 0
+    }
     function _beginBulk() {
         sidebarList._bulk = true
         sidebarList._footerArmed = false
         Qt.callLater(sidebarList._endBulk)
     }
     function _endBulk() {
+        sidebarList._flushScrollReset()
         listView.forceLayout()
         sidebarList._bulk = false
     }
@@ -1736,6 +1747,7 @@ Item {
         // The list now shows another Space: its active row is a fresh start, not a glide, and its
         // rows arrive without list motion (RAV-53 batch 2).
         function onWorkspaceIdChanged() {
+            sidebarList._resetScrollOnBulk = true
             sidebarList._beginBulk()
             activePill.reset()
         }

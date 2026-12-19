@@ -5667,6 +5667,268 @@ void test_hover_overlay_and_qml_policy()
                                             closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
                                         }
 
+                                        // 3a2b. RAV-88: Switching from a scrolled imported Ardia-like Space back to a shorter
+                                        // Personal Space after moving folders and tabs must draw every row (never leave a blank
+                                        // ListView with "+ New Tab" at y=0 and null itemAtIndex(0)).
+                                        {
+                                            auto r88WaitMs = [](int ms) {
+                                                QElapsedTimer t;
+                                                t.start();
+                                                while (t.elapsed() < ms) {
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
+                                                    QThread::msleep(6);
+                                                }
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
+                                            };
+                                            auto r88Url = [](QString const& slug) {
+                                                return QStringLiteral("https://%1.rav88.example.test/").arg(slug);
+                                            };
+                                            auto r88DataUrl = [](QString const& title) {
+                                                return QStringLiteral("data:text/html,<html><head><title>%1</title></head><body>%1</body></html>").arg(title);
+                                            };
+                                            auto r88ParkPointer = [&]() {
+                                                QPointF const pt(rootWindow->width() - 4.0, rootWindow->height() - 4.0);
+                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &mv);
+                                                QCoreApplication::processEvents();
+                                            };
+
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n[sidebar]\ncollapsed = false\nnew_tab_position = \"bottom\"\n"));
+                                            QCoreApplication::processEvents();
+
+                                            QString const r88PrevWs = tabMgr->activeWorkspaceId();
+                                            auto* r88Model = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                                            auto* r88BottomStrip = curSidebar->findChild<QObject*>(QStringLiteral("bottomStrip"));
+
+                                            QString const r88Personal = tabMgr->createWorkspace(
+                                                QStringLiteral("RAV88 Personal"), QStringLiteral("P"), QColor(QStringLiteral("#7AA2F7")));
+                                            QString const r88Imported = tabMgr->createWorkspace(
+                                                QStringLiteral("RAV88 Imported"), QStringLiteral("A"), QColor(QStringLiteral("#BB9AF7")));
+
+                                            // Populate Imported Space via applyImportPlan (Ardia import path):
+                                            // 1 folder to move to Personal (5 tabs = 6 rows when expanded)
+                                            // + 8 folders x 3 tabs = 32 pinned rows (so divider is well down the list)
+                                            // + 15 Today rows.
+                                            QVector<Ravel::ImportPlanFolder> impFolders;
+                                            Ravel::ImportPlanFolder moveF;
+                                            moveF.key = QStringLiteral("r88_move");
+                                            moveF.name = QStringLiteral("Projects");
+                                            moveF.forcePinned = true;
+                                            impFolders.append(moveF);
+                                            for (int f = 0; f < 8; ++f) {
+                                                Ravel::ImportPlanFolder pf;
+                                                pf.key = QStringLiteral("r88_f%1").arg(f);
+                                                pf.name = QStringLiteral("Imported %1").arg(f + 1);
+                                                pf.forcePinned = true;
+                                                impFolders.append(pf);
+                                            }
+                                            QVector<Ravel::ImportPlanItem> impItems;
+                                            for (int i = 0; i < 5; ++i) {
+                                                Ravel::ImportPlanItem it;
+                                                it.url = r88Url(QStringLiteral("proj-%1").arg(i + 1));
+                                                it.title = QStringLiteral("Project %1").arg(i + 1);
+                                                it.folderKey = QStringLiteral("r88_move");
+                                                it.forcePinned = true;
+                                                impItems.append(it);
+                                            }
+                                            for (int f = 0; f < 8; ++f) {
+                                                for (int i = 0; i < 3; ++i) {
+                                                    Ravel::ImportPlanItem it;
+                                                    it.url = r88Url(QStringLiteral("imp-%1-%2").arg(f).arg(i));
+                                                    it.title = QStringLiteral("Imported %1-%2").arg(f + 1).arg(i + 1);
+                                                    it.folderKey = QStringLiteral("r88_f%1").arg(f);
+                                                    it.forcePinned = true;
+                                                    impItems.append(it);
+                                                }
+                                            }
+                                            for (int i = 0; i < 15; ++i) {
+                                                Ravel::ImportPlanItem it;
+                                                it.url = r88Url(QStringLiteral("imp-today-%1").arg(i + 1));
+                                                it.title = QStringLiteral("Imported Today %1").arg(i + 1);
+                                                it.forceToday = true;
+                                                impItems.append(it);
+                                            }
+                                            tabMgr->applyImportPlan(r88Imported, true, impFolders, impItems);
+
+                                            // Move the Projects folder and 1 Today tab from Imported -> Personal.
+                                            QString movedGrpId;
+                                            int movedTabId = -1;
+                                            for (auto const& g : tabMgr->groups()) {
+                                                if (g.workspaceId == r88Imported && g.name == QStringLiteral("Projects")) {
+                                                    movedGrpId = g.id;
+                                                    break;
+                                                }
+                                            }
+                                            for (auto const& t : tabMgr->tabs()) {
+                                                if (t.workspaceId == r88Imported && !t.isPinned && !t.isEssential) {
+                                                    movedTabId = t.id;
+                                                    break;
+                                                }
+                                            }
+                                            tabMgr->moveGroupToWorkspace(movedGrpId, r88Personal);
+                                            tabMgr->moveTabToWorkspace(movedTabId, r88Personal);
+                                            tabMgr->setGroupExpanded(movedGrpId, true);
+
+                                            // Give Personal 2 more Today tabs (one active), so Personal has 6 pinned + divider + 3 Today = 10 rows.
+                                            tabMgr->switchWorkspace(r88Personal);
+                                            int const pActive = tabMgr->createTab(r88DataUrl(QStringLiteral("Personal Active")), true);
+                                            int const pToday2 = tabMgr->createTab(r88DataUrl(QStringLiteral("Personal Today 2")), false);
+                                            tabMgr->activateTab(pActive);
+                                            {
+                                                QElapsedTimer loadT;
+                                                loadT.start();
+                                                while (loadT.elapsed() < 5000) {
+                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
+                                                    auto const* t1 = tabMgr->tabById(pActive);
+                                                    auto const* t2 = tabMgr->tabById(pToday2);
+                                                    if (t1 && !t1->isLoading && t2 && !t2->isLoading)
+                                                        break;
+                                                    QThread::msleep(8);
+                                                }
+                                            }
+                                            r88ParkPointer();
+                                            r88WaitMs(300);
+
+                                            auto grabR88List = [&]() -> QImage {
+                                                QImage const winImg = rootWindow->grabWindow();
+                                                if (winImg.isNull() || !curTabList)
+                                                    return {};
+                                                qreal const dpr = winImg.devicePixelRatio();
+                                                QPointF const tl = curTabList->mapToScene(QPointF(0.0, 0.0));
+                                                QRect const r(
+                                                    qRound(tl.x() * dpr),
+                                                    qRound(tl.y() * dpr),
+                                                    qRound(curTabList->width() * dpr),
+                                                    qRound(curTabList->height() * dpr));
+                                                return winImg.copy(r.intersected(winImg.rect()));
+                                            };
+                                            QImage const r88Baseline = grabR88List();
+
+                                            // Switch to Imported Space, expand all its folders so divider is deep in the list.
+                                            tabMgr->switchWorkspace(r88Imported);
+                                            for (auto const& g : tabMgr->groups()) {
+                                                if (g.workspaceId == r88Imported)
+                                                    tabMgr->setGroupExpanded(g.id, true);
+                                            }
+                                            r88WaitMs(250);
+
+                                            auto clickR88Dot = [&](QString const& targetWsId) -> bool {
+                                                if (!r88BottomStrip)
+                                                    return false;
+                                                QVariant dotVar;
+                                                QMetaObject::invokeMethod(r88BottomStrip, "spaceDotItemFor",
+                                                    Q_RETURN_ARG(QVariant, dotVar), Q_ARG(QVariant, targetWsId));
+                                                auto* dotItem = qobject_cast<QQuickItem*>(dotVar.value<QObject*>());
+                                                if (!dotItem || dotItem->width() <= 0.0 || dotItem->height() <= 0.0)
+                                                    return false;
+                                                QPointF const pt = dotItem->mapToScene(QPointF(dotItem->width() * 0.5, dotItem->height() * 0.5));
+                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QMouseEvent lp(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent lr(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &mv);
+                                                QCoreApplication::sendEvent(rootWindow, &lp);
+                                                QCoreApplication::sendEvent(rootWindow, &lr);
+                                                QCoreApplication::processEvents();
+                                                return tabMgr->activeWorkspaceId() == targetWsId;
+                                            };
+
+                                            // Scroll Imported Space so divider is on screen while top pinned rows are scrolled above viewport.
+                                            double const impOrigY = curTabList ? curTabList->property("originY").toDouble() : 0.0;
+                                            double const impContentH = curTabList ? curTabList->property("contentHeight").toDouble() : 0.0;
+                                            double const listH = curTabList ? curTabList->height() : 0.0;
+                                            double const maxScroll = std::max(0.0, impContentH - listH);
+                                            double const scrollOffset = std::min(maxScroll, std::max(100.0, maxScroll * 0.65));
+                                            if (curTabList && maxScroll > 50.0)
+                                                curTabList->setProperty("contentY", impOrigY + scrollOffset);
+                                            r88WaitMs(120);
+
+                                            // Switch back to Personal by clicking Personal's Space dot (DO NOT call forceLayout before auditing!).
+                                            bool const dotSwitched = clickR88Dot(r88Personal);
+                                            r88ParkPointer();
+                                            r88WaitMs(350);
+
+                                            int const rowCount = r88Model ? r88Model->rowCount() : 0;
+                                            double const afterOrigY = curTabList ? curTabList->property("originY").toDouble() : -999.0;
+                                            double const afterContentY = curTabList ? curTabList->property("contentY").toDouble() : -999.0;
+                                            auto* footerItem = curTabList ? curTabList->property("footerItem").value<QQuickItem*>() : nullptr;
+                                            double const footerY = footerItem ? footerItem->y() : -999.0;
+
+                                            int visibleRows = 0;
+                                            double lastVisibleBottom = -1.0;
+                                            bool allVisibleHealthy = (rowCount >= 10);
+                                            for (int i = 0; i < rowCount; ++i) {
+                                                QQuickItem* rowItem = nullptr;
+                                                if (curTabList) {
+                                                    QMetaObject::invokeMethod(curTabList, "itemAtIndex",
+                                                        Q_RETURN_ARG(QQuickItem*, rowItem), Q_ARG(int, i));
+                                                }
+                                                if (!rowItem) {
+                                                    allVisibleHealthy = false;
+                                                    break;
+                                                }
+                                                double const screenY = rowItem->y() - afterContentY;
+                                                bool const healthy = rowItem->isVisible()
+                                                    && !rowItem->property("pooled").toBool()
+                                                    && rowItem->opacity() > 0.99
+                                                    && rowItem->height() > 0.0
+                                                    && screenY >= -1.0
+                                                    && screenY < listH;
+                                                if (!healthy) {
+                                                    allVisibleHealthy = false;
+                                                    break;
+                                                }
+                                                ++visibleRows;
+                                                lastVisibleBottom = std::max(lastVisibleBottom, rowItem->y() + rowItem->height());
+                                            }
+                                            bool const footerBelowRows = footerItem && (footerY >= lastVisibleBottom - 1.0);
+                                            QImage const r88After = grabR88List();
+                                            qint64 r88DiffPixels = -1;
+                                            if (!r88Baseline.isNull() && r88Baseline.size() == r88After.size()) {
+                                                r88DiffPixels = 0;
+                                                for (int py = 0; py < r88Baseline.height(); ++py) {
+                                                    for (int px = 0; px < r88Baseline.width(); ++px) {
+                                                        if (r88Baseline.pixel(px, py) != r88After.pixel(px, py))
+                                                            ++r88DiffPixels;
+                                                    }
+                                                }
+                                            }
+                                            bool const r88Ok = dotSwitched
+                                                && std::abs(afterOrigY) < 0.5
+                                                && std::abs(afterContentY) < 0.5
+                                                && allVisibleHealthy
+                                                && visibleRows == rowCount
+                                                && footerBelowRows
+                                                && r88DiffPixels == 0;
+                                            check(r88Ok,
+                                                "RAV-88: switching from scrolled imported Space back to Personal draws every sidebar row with footer below rows");
+                                            if (!r88Ok) {
+                                                std::cerr << "  RAV-88 repro: dot=" << dotSwitched
+                                                          << " rows=" << visibleRows << "/" << rowCount
+                                                          << " originY=" << afterOrigY << " contentY=" << afterContentY
+                                                          << " footerY=" << footerY << " lastBottom=" << lastVisibleBottom
+                                                          << " diffPixels=" << r88DiffPixels << "\n";
+                                            }
+
+                                            // Clean up temporary Spaces and restore prior config & workspace.
+                                            tabMgr->switchWorkspace(r88PrevWs);
+                                            tabMgr->deleteWorkspace(r88Personal);
+                                            tabMgr->deleteWorkspace(r88Imported);
+                                            QCoreApplication::processEvents();
+                                            r88WaitMs(80);
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                            QCoreApplication::processEvents();
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                Q_RETURN_ARG(QVariant, outsideItemVar), Q_ARG(QVariant, outsideTab));
+                                            outsideRow = qobject_cast<QQuickItem*>(outsideItemVar.value<QObject*>());
+                                            closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
+                                        }
+
                                         // 3a3. RAV-4: a tab left visible under a collapsed folder stays visible after switching away
                                         // until that folder is collapsed again (and accumulates newly activated tabs in the folder).
                                         {

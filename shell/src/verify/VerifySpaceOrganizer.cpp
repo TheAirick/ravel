@@ -13,9 +13,11 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
+#include <QImage>
 #include <QList>
 #include <QMessageLogContext>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QObject>
 #include <QPointF>
 #include <QQmlApplicationEngine>
@@ -694,6 +696,206 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                         .arg(settledCloseS).arg(afterCloseListModelCount).arg(baselineListModelCount)
                         .arg(closeCanvasX - baseCanvasX).arg(closeCanvasW - baseCanvasW));
 
+                // Check U (RAV-88): Switching from a scrolled Ardia-imported Space back to Personal
+                // after moving folders & tabs must render every row (never blank with "+ New Tab" at y=0).
+                {
+                    QString const impWs = tabMgr->createWorkspace(
+                        QStringLiteral("Imported Ardia"), QStringLiteral("A"), QColor(QStringLiteral("#BB9AF7")));
+                    QString const homeWs = tabMgr->createWorkspace(
+                        QStringLiteral("Personal Check"), QStringLiteral("P"), QColor(QStringLiteral("#7AA2F7")));
+                    QVector<Ravel::ImportPlanFolder> impFolders;
+                    Ravel::ImportPlanFolder moveF;
+                    moveF.key = QStringLiteral("u_move");
+                    moveF.name = QStringLiteral("Moved Folder");
+                    moveF.forcePinned = true;
+                    impFolders.append(moveF);
+                    for (int f = 0; f < 8; ++f) {
+                        Ravel::ImportPlanFolder pf;
+                        pf.key = QStringLiteral("u_f%1").arg(f);
+                        pf.name = QStringLiteral("Ardia Folder %1").arg(f + 1);
+                        pf.forcePinned = true;
+                        impFolders.append(pf);
+                    }
+                    QVector<Ravel::ImportPlanItem> impItems;
+                    for (int i = 0; i < 5; ++i) {
+                        Ravel::ImportPlanItem it;
+                        it.url = QStringLiteral("https://moved-%1.example.test/").arg(i);
+                        it.title = QStringLiteral("Moved %1").arg(i + 1);
+                        it.folderKey = QStringLiteral("u_move");
+                        it.forcePinned = true;
+                        impItems.append(it);
+                    }
+                    for (int f = 0; f < 8; ++f) {
+                        for (int i = 0; i < 3; ++i) {
+                            Ravel::ImportPlanItem it;
+                            it.url = QStringLiteral("https://ardia-%1-%2.example.test/").arg(f).arg(i);
+                            it.title = QStringLiteral("Ardia %1-%2").arg(f + 1).arg(i + 1);
+                            it.folderKey = QStringLiteral("u_f%1").arg(f);
+                            it.forcePinned = true;
+                            impItems.append(it);
+                        }
+                    }
+                    for (int i = 0; i < 15; ++i) {
+                        Ravel::ImportPlanItem it;
+                        it.url = QStringLiteral("https://ardia-today-%1.example.test/").arg(i);
+                        it.title = QStringLiteral("Ardia Today %1").arg(i + 1);
+                        it.forceToday = true;
+                        impItems.append(it);
+                    }
+                    tabMgr->applyImportPlan(impWs, true, impFolders, impItems);
+
+                    QString movedGid;
+                    int movedTid = -1;
+                    for (auto const& g : tabMgr->groups()) {
+                        if (g.workspaceId == impWs && g.name == QStringLiteral("Moved Folder")) {
+                            movedGid = g.id;
+                            break;
+                        }
+                    }
+                    for (auto const& t : tabMgr->tabs()) {
+                        if (t.workspaceId == impWs && !t.isPinned && !t.isEssential) {
+                            movedTid = t.id;
+                            break;
+                        }
+                    }
+                    tabMgr->moveGroupToWorkspace(movedGid, homeWs);
+                    tabMgr->moveTabToWorkspace(movedTid, homeWs);
+                    tabMgr->setGroupExpanded(movedGid, true);
+
+                    tabMgr->switchWorkspace(homeWs);
+                    int const homeActive = tabMgr->createTab(
+                        QStringLiteral("data:text/html,<title>Home Active</title><body>Home</body>"), true);
+                    int const homeToday2 = tabMgr->createTab(
+                        QStringLiteral("data:text/html,<title>Home Today 2</title><body>Today</body>"), false);
+                    tabMgr->activateTab(homeActive);
+                    auto parkPtrU = [&]() {
+                        QPointF const p(quickWin->width() - 4.0, quickWin->height() - 4.0);
+                        QMouseEvent mv(QEvent::MouseMove, p, quickWin->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &mv);
+                        QCoreApplication::processEvents();
+                    };
+                    // Wait for both live data: tabs to finish loading so their spinner/title settle
+                    // before capturing the baseline image (avoids timing flake under CPU load).
+                    waitUntil([&]() {
+                        auto const* t1 = tabMgr->tabById(homeActive);
+                        auto const* t2 = tabMgr->tabById(homeToday2);
+                        return t1 && !t1->isLoading && t2 && !t2->isLoading;
+                    }, 5000);
+                    parkPtrU();
+                    waitMs(350);
+
+                    auto* tabList = sidebarList->findChild<QQuickItem*>(QStringLiteral("tabList"));
+                    auto* listModel = static_cast<Ravel::SidebarListModel*>(
+                        sidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                    auto grabListArea = [&]() -> QImage {
+                        QImage const w = quickWin->grabWindow();
+                        if (w.isNull() || !tabList)
+                            return {};
+                        qreal const dpr = w.devicePixelRatio();
+                        QPointF const tl = tabList->mapToScene(QPointF(0.0, 0.0));
+                        QRect const rect(
+                            qRound(tl.x() * dpr),
+                            qRound(tl.y() * dpr),
+                            qRound(tabList->width() * dpr),
+                            qRound(tabList->height() * dpr));
+                        return w.copy(rect.intersected(w.rect()));
+                    };
+                    QImage const homeBaseline = grabListArea();
+
+                    tabMgr->switchWorkspace(impWs);
+                    for (auto const& g : tabMgr->groups()) {
+                        if (g.workspaceId == impWs)
+                            tabMgr->setGroupExpanded(g.id, true);
+                    }
+                    waitMs(250);
+
+                    // Scroll the imported Space down so its divider is on screen while top pinned rows are above viewport.
+                    double const origBefore = tabList ? tabList->property("originY").toDouble() : 0.0;
+                    double const contentHBefore = tabList ? tabList->property("contentHeight").toDouble() : 0.0;
+                    double const listH = tabList ? tabList->height() : 0.0;
+                    double const maxScroll = std::max(0.0, contentHBefore - listH);
+                    if (tabList && maxScroll > 50.0)
+                        tabList->setProperty("contentY", origBefore + std::min(maxScroll, std::max(100.0, maxScroll * 0.65)));
+                    waitMs(120);
+
+                    // Click the home Space dot in SpaceSwitcher (works on both main and RAV-76 SpaceStrip pager).
+                    QVariant dotVar;
+                    QMetaObject::invokeMethod(spaceSwitcher, "dotItemFor", Q_RETURN_ARG(QVariant, dotVar), Q_ARG(QVariant, homeWs));
+                    auto* homeDot = qobject_cast<QQuickItem*>(dotVar.value<QObject*>());
+                    bool dotClicked = false;
+                    if (homeDot && homeDot->width() > 0.0 && homeDot->height() > 0.0) {
+                        QPointF const pt = homeDot->mapToScene(QPointF(homeDot->width() * 0.5, homeDot->height() * 0.5));
+                        QMouseEvent mv(QEvent::MouseMove, pt, quickWin->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                        QMouseEvent lp(QEvent::MouseButtonPress, pt, quickWin->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent lr(QEvent::MouseButtonRelease, pt, quickWin->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &mv);
+                        QCoreApplication::sendEvent(quickWin, &lp);
+                        QCoreApplication::sendEvent(quickWin, &lr);
+                        dotClicked = waitUntil([&]() { return tabMgr->activeWorkspaceId() == homeWs; }, 1000);
+                    }
+                    parkPtrU();
+                    // Let any Space-switch transition / pager settle naturally (NO forceLayout before checking!).
+                    waitMs(450);
+
+                    int const rowCount = listModel ? listModel->rowCount() : 0;
+                    double const afterOrigY = tabList ? tabList->property("originY").toDouble() : -999.0;
+                    double const afterContentY = tabList ? tabList->property("contentY").toDouble() : -999.0;
+                    auto* footerItem = tabList ? tabList->property("footerItem").value<QQuickItem*>() : nullptr;
+                    double const footerY = footerItem ? footerItem->y() : -999.0;
+
+                    int visibleRows = 0;
+                    double lastBottom = -1.0;
+                    bool rowsOk = (rowCount >= 10);
+                    for (int i = 0; i < rowCount; ++i) {
+                        QQuickItem* rowItem = nullptr;
+                        if (tabList) {
+                            QMetaObject::invokeMethod(tabList, "itemAtIndex",
+                                Q_RETURN_ARG(QQuickItem*, rowItem), Q_ARG(int, i));
+                        }
+                        if (!rowItem) {
+                            rowsOk = false;
+                            break;
+                        }
+                        double const sy = rowItem->y() - afterContentY;
+                        if (!rowItem->isVisible() || rowItem->property("pooled").toBool()
+                            || rowItem->opacity() <= 0.99 || rowItem->height() <= 0.0
+                            || sy < -1.0 || sy >= listH) {
+                            rowsOk = false;
+                            break;
+                        }
+                        ++visibleRows;
+                        lastBottom = std::max(lastBottom, rowItem->y() + rowItem->height());
+                    }
+                    bool const footerOk = footerItem && (footerY >= lastBottom - 1.0);
+                    QImage const homeAfter = grabListArea();
+                    qint64 diffPx = -1;
+                    if (!homeBaseline.isNull() && homeBaseline.size() == homeAfter.size()) {
+                        diffPx = 0;
+                        for (int py = 0; py < homeBaseline.height(); ++py) {
+                            for (int px = 0; px < homeBaseline.width(); ++px) {
+                                if (homeBaseline.pixel(px, py) != homeAfter.pixel(px, py))
+                                    ++diffPx;
+                            }
+                        }
+                    }
+                    bool const checkU = dotClicked
+                        && std::abs(afterOrigY) < 0.5
+                        && std::abs(afterContentY) < 0.5
+                        && rowsOk
+                        && visibleRows == rowCount
+                        && footerOk
+                        && diffPx == 0;
+                    reportStep(QStringLiteral("U.imported-space-switch-draws-rows"), checkU,
+                        QStringLiteral("dot=%1 rows=%2/%3 origY=%4 contentY=%5 footerY=%6 lastBottom=%7 diffPx=%8")
+                            .arg(dotClicked).arg(visibleRows).arg(rowCount)
+                            .arg(afterOrigY).arg(afterContentY).arg(footerY).arg(lastBottom).arg(diffPx));
+
+                    tabMgr->switchWorkspace(personalWs);
+                    tabMgr->deleteWorkspace(homeWs);
+                    tabMgr->deleteWorkspace(impWs);
+                    waitMs(80);
+                }
+
                 // Check T: Reduced motion open/close are instant (present/absent on next processEvents) and 0 warnings/binding loops.
                 config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
                 QCoreApplication::processEvents();
@@ -722,7 +924,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                               << ", bindingLoops=" << soBindingLoops << ")\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-space-organizer OK (20/20 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-space-organizer OK (21/21 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

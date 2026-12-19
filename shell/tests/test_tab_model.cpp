@@ -11406,6 +11406,160 @@ void test_rav76_workspace_last_active_tab_id()
         "RAV-76: empty Space has zero pinned and today counts");
 }
 
+void test_rav88_space_switch_replaces_rows_cleanly()
+{
+    Ravel::TabManager mgr;
+    QString const personalWs = mgr.currentWorkspaceId();
+    QString const importedWs = mgr.createWorkspace(QStringLiteral("Ardia Imported"), QStringLiteral("A"), QColor(QStringLiteral("#BB9AF7")));
+
+    // Build an Ardia-like imported Space with pinned folders, loose pinned tabs, and Today tabs.
+    QVector<Ravel::ImportPlanFolder> folders;
+    Ravel::ImportPlanFolder movedFolder;
+    movedFolder.key = QStringLiteral("f_move");
+    movedFolder.name = QStringLiteral("Projects");
+    movedFolder.forcePinned = true;
+    folders.append(movedFolder);
+
+    for (int f = 0; f < 6; ++f) {
+        Ravel::ImportPlanFolder extra;
+        extra.key = QStringLiteral("f_%1").arg(f);
+        extra.name = QStringLiteral("Imported Folder %1").arg(f + 1);
+        extra.forcePinned = true;
+        folders.append(extra);
+    }
+
+    QVector<Ravel::ImportPlanItem> items;
+    for (int i = 0; i < 5; ++i) {
+        Ravel::ImportPlanItem it;
+        it.url = QStringLiteral("https://proj%1.example.test/").arg(i);
+        it.title = QStringLiteral("Project %1").arg(i + 1);
+        it.folderKey = QStringLiteral("f_move");
+        it.forcePinned = true;
+        items.append(it);
+    }
+    for (int f = 0; f < 6; ++f) {
+        for (int i = 0; i < 3; ++i) {
+            Ravel::ImportPlanItem it;
+            it.url = QStringLiteral("https://imp%1-%2.example.test/").arg(f).arg(i);
+            it.title = QStringLiteral("Imported %1-%2").arg(f).arg(i);
+            it.folderKey = QStringLiteral("f_%1").arg(f);
+            it.forcePinned = true;
+            items.append(it);
+        }
+    }
+    for (int i = 0; i < 12; ++i) {
+        Ravel::ImportPlanItem it;
+        it.url = QStringLiteral("https://today%1.example.test/").arg(i);
+        it.title = QStringLiteral("Imported Today %1").arg(i + 1);
+        it.forceToday = true;
+        items.append(it);
+    }
+    auto const applied = mgr.applyImportPlan(importedWs, true, folders, items);
+    check(applied.addedFolders == 7 && applied.addedTabs == 35,
+        "RAV-88: Ardia-like import fixture creates folders, pinned tabs, and Today tabs");
+
+    // Move the "Projects" folder and one Today tab from the imported Space into Personal.
+    QString movedGroupId;
+    int movedTabId = -1;
+    for (auto const& g : mgr.groups()) {
+        if (g.workspaceId == importedWs && g.name == QStringLiteral("Projects")) {
+            movedGroupId = g.id;
+            break;
+        }
+    }
+    for (auto const& t : mgr.tabs()) {
+        if (t.workspaceId == importedWs && !t.isPinned && !t.isEssential) {
+            movedTabId = t.id;
+            break;
+        }
+    }
+    QVariantMap const moveGrpRes = mgr.moveGroupToWorkspace(movedGroupId, personalWs);
+    QVariantMap const moveTabRes = mgr.moveTabToWorkspace(movedTabId, personalWs);
+    check(moveGrpRes.value(QStringLiteral("ok")).toBool() && moveTabRes.value(QStringLiteral("ok")).toBool(),
+        "RAV-88: moving imported folder and tab into Personal succeeds");
+    mgr.setGroupExpanded(movedGroupId, true);
+
+    // Ensure Personal also has an active Today tab (like Erik's namelix.com/app).
+    mgr.switchWorkspace(personalWs);
+    int const activePersonalTab = mgr.createTab(QStringLiteral("https://namelix.example.test/app"), true);
+    mgr.createTab(QStringLiteral("https://today-b.example.test/"), false);
+
+    // Switch to the imported Space and expand its folders so it has many rows above & below divider.
+    mgr.switchWorkspace(importedWs);
+    for (auto const& g : mgr.groups()) {
+        if (g.workspaceId == importedWs)
+            mgr.setGroupExpanded(g.id, true);
+    }
+
+    Ravel::SidebarListModel model;
+    model.setTabManager(&mgr);
+    int const importedRowCount = model.rowCount();
+    check(importedRowCount >= 35, "RAV-88: imported Space has full pinned + divider + Today row set");
+
+    QVector<QPair<int, int>> removedRanges;
+    QVector<QPair<int, int>> insertedRanges;
+    int modelResets = 0;
+    QObject::connect(&model, &QAbstractItemModel::rowsRemoved, &model,
+        [&](QModelIndex const&, int first, int last) { removedRanges.append({ first, last }); });
+    QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model,
+        [&](QModelIndex const&, int first, int last) { insertedRanges.append({ first, last }); });
+    QObject::connect(&model, &QAbstractItemModel::modelReset, &model, [&]() { ++modelResets; });
+
+    // Switch from Imported Space -> Personal.
+    // SidebarListModel must NOT keep "divider" anchored across Spaces (which triggers Qt QQuickListView's
+    // empty visibleItems / blank list bug when the outgoing Space was scrolled). Instead it replaces
+    // the entire row range in one remove-all + one insert-all with zero modelReset so ListView reuseItems
+    // pools and reuses delegates cleanly and resets originY/contentY to 0.
+    mgr.switchWorkspace(personalWs);
+    int const personalRowCount = model.rowCount();
+    bool const singleFullRemove = (removedRanges.size() == 1
+        && removedRanges.first().first == 0
+        && removedRanges.first().second == importedRowCount - 1);
+    bool const singleFullInsert = (insertedRanges.size() == 1
+        && insertedRanges.first().first == 0
+        && insertedRanges.first().second == personalRowCount - 1);
+    check(modelResets == 0 && singleFullRemove && singleFullInsert,
+        "RAV-88: switching Spaces replaces all rows in one remove-all + one insert-all without anchoring divider or resetting model");
+    check(model.rowIndexForGroup(movedGroupId) == 0
+            && model.rowAt(0) && model.rowAt(0)->isExpanded
+            && model.rowIndexForTab(activePersonalTab) >= 0
+            && model.rowIndexForTab(movedTabId) >= 0,
+        "RAV-88: Personal Space shows moved expanded folder and tabs after switch");
+
+    // Same-Space operations must still diff incrementally without replacing the whole list.
+    removedRanges.clear();
+    insertedRanges.clear();
+    modelResets = 0;
+    mgr.setGroupExpanded(movedGroupId, false);
+    bool const incrementalCollapse = (modelResets == 0
+        && removedRanges.size() == 1
+        && removedRanges.first().first > 0
+        && removedRanges.first().second < personalRowCount - 1
+        && insertedRanges.isEmpty());
+    check(incrementalCollapse,
+        "RAV-88: same-Space folder collapse still uses incremental diff without replacing divider");
+
+    // Explicit workspaceId mode (Space Organizer / RAV-76 SpacePagerPage) must also replace cleanly.
+    Ravel::SidebarListModel explicitModel;
+    explicitModel.setTabManager(&mgr);
+    explicitModel.setWorkspaceId(importedWs);
+    int const expOldCount = explicitModel.rowCount();
+    QVector<QPair<int, int>> expRemoved;
+    QVector<QPair<int, int>> expInserted;
+    int expResets = 0;
+    QObject::connect(&explicitModel, &QAbstractItemModel::rowsRemoved, &explicitModel,
+        [&](QModelIndex const&, int first, int last) { expRemoved.append({ first, last }); });
+    QObject::connect(&explicitModel, &QAbstractItemModel::rowsInserted, &explicitModel,
+        [&](QModelIndex const&, int first, int last) { expInserted.append({ first, last }); });
+    QObject::connect(&explicitModel, &QAbstractItemModel::modelReset, &explicitModel, [&]() { ++expResets; });
+    explicitModel.setWorkspaceId(personalWs);
+    int const expNewCount = explicitModel.rowCount();
+    check(expResets == 0
+            && expRemoved.size() == 1 && expRemoved.first().first == 0 && expRemoved.first().second == expOldCount - 1
+            && expInserted.size() == 1 && expInserted.first().first == 0 && expInserted.first().second == expNewCount - 1,
+        "RAV-88: explicit workspaceId switch also replaces all rows cleanly with zero modelReset");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -11473,6 +11627,7 @@ int main(int argc, char* argv[])
     test_rav74_auto_pip_just_paused_video();
     test_rav74_cross_site_favicon_clearing();
     test_rav76_workspace_last_active_tab_id();
+    test_rav88_space_switch_replaces_rows_cleanly();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";
