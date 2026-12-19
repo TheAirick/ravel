@@ -216,6 +216,8 @@ struct TabEntry {
     // RAV-51: the live Settings page says Back stays on the page (clears its search, or returns
     // to the narrow page list). Runtime only; never saved.
     bool settingsLocalBack { false };
+    // RAV-116: live per-tab zoom synced from engine/SitePrefsStore (not serialized to session.json).
+    double zoomLevel { 1.0 };
 };
 
 // Multi-tab model and controller exposed to QML.
@@ -333,6 +335,7 @@ public:
         ReaderStateRole,
         ReaderOnRole,
         IsDraftRole,
+        ZoomLevelRole,
     };
     Q_ENUM(Roles)
 
@@ -517,9 +520,14 @@ public:
     void setTabUrlForTesting(int tabId, QString const& url);
     void setTabPresentationForTesting(int tabId, QString const& title, QString const& faviconSource);
     void bumpTabNavigationGenerationForTesting(int tabId);
-    Q_INVOKABLE double zoomInActive();
-    Q_INVOKABLE double zoomOutActive();
-    Q_INVOKABLE double resetZoomActive();
+    Q_INVOKABLE double tabZoomLevel(int tabId) const;
+    Q_INVOKABLE double zoomInTab(int tabId, QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double zoomOutTab(int tabId, QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double resetZoomForTab(int tabId, QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double zoomInActive(QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double zoomOutActive(QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double resetZoomActive(QString const& source = QStringLiteral("shortcut"));
+    void syncTabZoomLevel(int tabId, double zoomLevel);
     Q_INVOKABLE void findInActivePage(QString const& query, bool caseSensitive = false);
     Q_INVOKABLE void findNextInActivePage();
     Q_INVOKABLE void findPreviousInActivePage();
@@ -855,6 +863,9 @@ signals:
     void activeTabChanged();
     void activeTabStateChanged();
     void activeHtmlFullscreenChanged();
+    void tabZoomChanged(int tabId, double zoomLevel);
+    void tabZoomActionCompleted(int tabId, double zoomLevel, QString const& source);
+    void tabZoomResetRequested(int tabId, QString const& url, bool isPrivate);
     void activeSplitPanesChanged();
     void activeSplitPaneIdsChanged();
     void splitRatiosChanged();

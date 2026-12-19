@@ -4,6 +4,10 @@
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
 
+#include <AK/ScopeGuard.h>
+#include <LibWebView/Application.h>
+#include <LibWebView/Settings.h>
+
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -289,6 +293,15 @@ void SitePrefsStore::connectTabManagerSignals()
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, &SitePrefsStore::handleTabClosed));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::activeTabChanged, this, &SitePrefsStore::handleActiveTabChanged));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::activeTabStateChanged, this, &SitePrefsStore::updatePollTimer));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::privateSessionReset, this, &SitePrefsStore::handlePrivateSessionReset));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabZoomResetRequested, this, [this](int tabId, QString const& url, bool isPrivate) {
+        Q_UNUSED(tabId);
+        QString const hostKey = canonicalSiteKey(url);
+        if (hostKey.isEmpty())
+            return;
+        setZoomForUrlInSession(url, RavelWebViewItem::kDefaultZoomLevel, isPrivate);
+        propagateZoomToMatchingTabs(hostKey, isPrivate, RavelWebViewItem::kDefaultZoomLevel, nullptr);
+    }));
 }
 
 void SitePrefsStore::attachToWebView(int tabId, RavelWebViewItem* view)
@@ -325,15 +338,25 @@ void SitePrefsStore::attachToWebView(int tabId, RavelWebViewItem* view)
         }
     }));
 
-    conns.append(connect(view, &RavelWebViewItem::zoomChangedByUser, this, [this, tabId, safeView](double zoom) {
+    conns.append(connect(view, &RavelWebViewItem::privateSessionChanged, this, [this, tabId, safeView]() {
         if (!safeView)
+            return;
+        QString const u = safeView->url();
+        if (!u.isEmpty())
+            applyHostZoomToView(tabId, safeView, u, /*force=*/true);
+    }));
+
+    conns.append(connect(view, &RavelWebViewItem::zoomChangedByUser, this, [this, tabId, safeView](double zoom) {
+        if (!safeView || m_propagatingZoom)
             return;
         QString const u = safeView->url();
         QString const hostKey = canonicalSiteKey(u);
         if (hostKey.isEmpty())
             return;
+        bool const isPrivate = safeView->privateSession();
         m_lastAppliedZoomHost.insert(tabId, hostKey);
-        setZoomForUrl(u, zoom);
+        setZoomForUrlInSession(u, zoom, isPrivate);
+        propagateZoomToMatchingTabs(hostKey, isPrivate, zoom, safeView);
     }));
 
     conns.append(connect(view, &RavelWebViewItem::destroyed, this, [this, tabId]() {
@@ -400,9 +423,49 @@ void SitePrefsStore::applyHostZoomToView(int tabId, RavelWebViewItem* view, QStr
     if (!force && previousHost == hostKey)
         return;
     m_lastAppliedZoomHost.insert(tabId, hostKey);
-    double const desired = zoomForUrl(url);
+    double const desired = zoomForUrlInSession(url, view->privateSession());
     if (std::abs(view->zoomLevel() - desired) >= 0.005)
         view->applySavedZoomLevel(desired);
+}
+
+void SitePrefsStore::propagateZoomToMatchingTabs(
+    QString const& hostKey,
+    bool isPrivate,
+    double zoom,
+    RavelWebViewItem* sourceView)
+{
+    if (!m_tabManager || hostKey.isEmpty() || m_propagatingZoom)
+        return;
+    double const clamped = std::clamp(zoom, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel);
+    double const rounded = std::round(clamped * 100.0) / 100.0;
+
+    m_propagatingZoom = true;
+    ScopeGuard clearGuard = [this] { m_propagatingZoom = false; };
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (!tab.internalPage.isEmpty())
+            continue;
+        QString const tabUrl = (tab.webView && !tab.webView->url().isEmpty()) ? tab.webView->url() : tab.url;
+        if (canonicalSiteKey(tabUrl) != hostKey)
+            continue;
+        bool const tabPrivate = tab.webView
+            ? tab.webView->privateSession()
+            : (!tab.isEssential && m_tabManager->isWorkspaceSandboxed(tab.workspaceId));
+        if (tabPrivate != isPrivate)
+            continue;
+        if (tab.webView && tab.webView != sourceView) {
+            m_lastAppliedZoomHost.insert(tab.id, hostKey);
+            if (std::abs(tab.webView->zoomLevel() - rounded) >= 0.005)
+                tab.webView->applySavedZoomLevel(rounded);
+        }
+        m_tabManager->syncTabZoomLevel(tab.id, rounded);
+    }
+}
+
+void SitePrefsStore::handlePrivateSessionReset()
+{
+    m_privateZoom.clear();
+    if (WebView::Application::is_initialized())
+        WebView::Application::the().settings().forget_private_host_settings();
 }
 
 void SitePrefsStore::applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, QString const& url)
@@ -584,6 +647,44 @@ void SitePrefsStore::setZoomForUrl(QString const& rawUrl, double zoomLevel)
     setSitePref(hostKey, QStringLiteral("zoom"), rounded);
 }
 
+double SitePrefsStore::zoomForUrlInSession(QString const& rawUrl, bool isPrivate) const
+{
+    if (isPrivate) {
+        QString const hostKey = canonicalSiteKey(rawUrl);
+        if (hostKey.isEmpty())
+            return RavelWebViewItem::kDefaultZoomLevel;
+        auto it = m_privateZoom.constFind(hostKey);
+        if (it != m_privateZoom.constEnd())
+            return std::round(std::clamp(it.value(), RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel) * 100.0) / 100.0;
+    }
+    return zoomForUrl(rawUrl);
+}
+
+void SitePrefsStore::setZoomForUrlInSession(QString const& rawUrl, double zoomLevel, bool isPrivate)
+{
+    if (!isPrivate) {
+        setZoomForUrl(rawUrl, zoomLevel);
+        return;
+    }
+    QString const hostKey = canonicalSiteKey(rawUrl);
+    if (hostKey.isEmpty() || !std::isfinite(zoomLevel))
+        return;
+    double const clamped = std::clamp(zoomLevel, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel);
+    double const rounded = std::round(clamped * 100.0) / 100.0;
+    double const normalZoom = zoomForUrl(rawUrl);
+    if (std::abs(rounded - normalZoom) < 0.005 && std::abs(rounded - RavelWebViewItem::kDefaultZoomLevel) < 0.005) {
+        if (m_privateZoom.remove(hostKey) > 0)
+            emit prefsChanged();
+        return;
+    }
+    auto it = m_privateZoom.constFind(hostKey);
+    if (it != m_privateZoom.constEnd() && std::abs(it.value() - rounded) < 0.001)
+        return;
+    m_privateZoom.insert(hostKey, rounded);
+    // Private zoom stays strictly in memory: never mark dirty or persist to site-prefs.json.
+    emit prefsChanged();
+}
+
 bool SitePrefsStore::load()
 {
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
@@ -606,6 +707,12 @@ bool SitePrefsStore::load()
 
     m_sitePrefs = std::move(nextPrefs);
     m_dirty = false;
+    if (m_tabManager) {
+        for (auto const& tab : m_tabManager->tabs()) {
+            if (tab.webView && !tab.webView->url().isEmpty())
+                applyHostZoomToView(tab.id, tab.webView, tab.webView->url(), /*force=*/true);
+        }
+    }
     emit prefsChanged();
     return true;
 }

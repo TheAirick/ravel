@@ -170,9 +170,11 @@ Item {
         }
     }
 
-    // Per-Site Page Zoom (RAV-35)
+    // Per-Site Page Zoom (RAV-35, RAV-116)
     Shortcut {
         sequences: ["Ctrl+=", "Ctrl++"]
+        context: Qt.WindowShortcut
+        enabled: !shortcutsRoot.targetRoot.mainWindowClosing
         onActivated: {
             if (shortcutsRoot.tabManager.activeTabId >= 0)
                 shortcutsRoot.targetRoot.zoomInActiveTab()
@@ -180,6 +182,8 @@ Item {
     }
     Shortcut {
         sequence: "Ctrl+-"
+        context: Qt.WindowShortcut
+        enabled: !shortcutsRoot.targetRoot.mainWindowClosing
         onActivated: {
             if (shortcutsRoot.tabManager.activeTabId >= 0)
                 shortcutsRoot.targetRoot.zoomOutActiveTab()
@@ -187,6 +191,8 @@ Item {
     }
     Shortcut {
         sequence: "Ctrl+0"
+        context: Qt.WindowShortcut
+        enabled: !shortcutsRoot.targetRoot.mainWindowClosing
         onActivated: {
             if (shortcutsRoot.tabManager.activeTabId >= 0)
                 shortcutsRoot.targetRoot.resetZoomActiveTab()

@@ -310,6 +310,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.readerState == QStringLiteral("on");
     case IsDraftRole:
         return tab.isDraftTab;
+    case ZoomLevelRole:
+        return tab.zoomLevel;
     default:
         return {};
     }
@@ -354,6 +356,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { ReaderStateRole, QByteArrayLiteral("readerState") },
         { ReaderOnRole, QByteArrayLiteral("readerOn") },
         { IsDraftRole, QByteArrayLiteral("isDraft") },
+        { ZoomLevelRole, QByteArrayLiteral("zoomLevel") },
     };
 }
 
@@ -619,8 +622,29 @@ bool TabManager::activeHtmlFullscreen() const
 
 double TabManager::activeZoomLevel() const
 {
-    auto* view = activeWebView();
-    return view ? view->zoomLevel() : RavelWebViewItem::kDefaultZoomLevel;
+    return tabZoomLevel(m_activeTabId);
+}
+
+double TabManager::tabZoomLevel(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || !tab->internalPage.isEmpty())
+        return RavelWebViewItem::kDefaultZoomLevel;
+    return tab->webView ? tab->webView->zoomLevel() : tab->zoomLevel;
+}
+
+void TabManager::syncTabZoomLevel(int tabId, double zoomLevel)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    if (std::abs(m_tabs[row].zoomLevel - zoomLevel) < 0.001)
+        return;
+    m_tabs[row].zoomLevel = zoomLevel;
+    emitRowDataChanged(row, { ZoomLevelRole });
+    emit tabZoomChanged(tabId, zoomLevel);
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
 }
 
 int TabManager::activeFindMatchIndex() const
@@ -2184,25 +2208,48 @@ void TabManager::exitActiveHtmlFullscreen()
         exitTabHtmlFullscreen(m_activeTabId);
 }
 
-double TabManager::zoomInActive()
+double TabManager::zoomInTab(int tabId, QString const& source)
 {
-    if (auto* view = activeWebView())
-        return view->zoomIn();
+    auto const* tab = tabById(tabId);
+    if (!tab || !tab->internalPage.isEmpty() || !tab->webView)
+        return RavelWebViewItem::kDefaultZoomLevel;
+    return tab->webView->zoomIn(source);
+}
+
+double TabManager::zoomOutTab(int tabId, QString const& source)
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || !tab->internalPage.isEmpty() || !tab->webView)
+        return RavelWebViewItem::kDefaultZoomLevel;
+    return tab->webView->zoomOut(source);
+}
+
+double TabManager::resetZoomForTab(int tabId, QString const& source)
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || !tab->internalPage.isEmpty())
+        return RavelWebViewItem::kDefaultZoomLevel;
+    if (tab->webView)
+        return tab->webView->resetZoom(source);
+    syncTabZoomLevel(tabId, RavelWebViewItem::kDefaultZoomLevel);
+    emit tabZoomResetRequested(tabId, tab->url, !tab->isEssential && isWorkspaceSandboxed(tab->workspaceId));
+    emit tabZoomActionCompleted(tabId, RavelWebViewItem::kDefaultZoomLevel, source);
     return RavelWebViewItem::kDefaultZoomLevel;
 }
 
-double TabManager::zoomOutActive()
+double TabManager::zoomInActive(QString const& source)
 {
-    if (auto* view = activeWebView())
-        return view->zoomOut();
-    return RavelWebViewItem::kDefaultZoomLevel;
+    return zoomInTab(m_activeTabId, source);
 }
 
-double TabManager::resetZoomActive()
+double TabManager::zoomOutActive(QString const& source)
 {
-    if (auto* view = activeWebView())
-        return view->resetZoom();
-    return RavelWebViewItem::kDefaultZoomLevel;
+    return zoomOutTab(m_activeTabId, source);
+}
+
+double TabManager::resetZoomActive(QString const& source)
+{
+    return resetZoomForTab(m_activeTabId, source);
 }
 
 void TabManager::findInActivePage(QString const& query, bool caseSensitive)

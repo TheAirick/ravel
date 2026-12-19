@@ -62,6 +62,15 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     view->setPrivateSession(isTabSandboxedSession(*entry));
     if (entry->isMuted)
         view->setMuted(true);
+    {
+        double const liveZoom = view->zoomLevel();
+        if (std::abs(entry->zoomLevel - liveZoom) >= 0.001) {
+            entry->zoomLevel = liveZoom;
+            int const attachedRow = findIndexById(tabId);
+            if (attachedRow >= 0)
+                emitRowDataChanged(attachedRow, { ZoomLevelRole });
+        }
+    }
 
     auto connectProp = [&](auto signal, auto handler) {
         entry->connections.append(QObject::connect(view, signal, this, handler));
@@ -225,9 +234,12 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         }
     });
 
-    connectProp(&RavelWebViewItem::zoomLevelChanged, [this, tabId]() {
-        if (m_activeTabId == tabId)
-            emit activeTabStateChanged();
+    connectProp(&RavelWebViewItem::zoomLevelChanged, [this, tabId, view]() {
+        syncTabZoomLevel(tabId, view->zoomLevel());
+    });
+
+    connectProp(&RavelWebViewItem::zoomActionCompleted, [this, tabId](double zoomLevel, QString const& source) {
+        emit tabZoomActionCompleted(tabId, zoomLevel, source);
     });
 
     connectProp(&RavelWebViewItem::findInPageChanged, [this, tabId]() {
