@@ -444,7 +444,9 @@ bool TabManager::requestCloseTab(int tabId)
 
     auto* timer = new QTimer(this);
     timer->setSingleShot(true);
-    m_pendingTabCloses.insert(tabId, PendingTabClose { timer, false, false });
+    PendingTabClose pending;
+    pending.timer = timer;
+    m_pendingTabCloses.insert(tabId, std::move(pending));
     connect(timer, &QTimer::timeout, this, [this, tabId]() {
         if (!m_pendingTabCloses.contains(tabId))
             return;
@@ -488,7 +490,10 @@ bool TabManager::requestUnloadTab(int tabId)
 
     auto* timer = new QTimer(this);
     timer->setSingleShot(true);
-    m_pendingTabCloses.insert(tabId, PendingTabClose { timer, false, /*unloadOnly=*/true });
+    PendingTabClose pending;
+    pending.timer = timer;
+    pending.unloadOnly = true;
+    m_pendingTabCloses.insert(tabId, std::move(pending));
     connect(timer, &QTimer::timeout, this, [this, tabId]() {
         if (!m_pendingTabCloses.contains(tabId))
             return;
