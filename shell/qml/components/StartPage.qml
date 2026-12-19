@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Shapes
 import Ravel.Shell
 import "StartSuggestions.js" as StartSuggestions
 
@@ -18,6 +17,7 @@ Item {
     property var historyStore: HistoryStore
     property bool compact: false
     property bool searchBoxOnlyMode: false
+    property bool searchBoxPopupOpen: false
     property real cornerRadius: 0
     property bool isPrivate: Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
     // Parked ricing hook: future background-image support with 55% dark/light readability veil.
@@ -49,6 +49,11 @@ Item {
         && (shortcutTiles.length > 0 || showsCustomShortcuts)
     readonly property bool showsCustomShortcuts: shortcutsMode === "custom" || shortcutsMode === "both"
     readonly property bool showsRecentlyClosed: !compact && !searchBoxHintOnly && !isPrivate && layoutMode === "full" && recentClosed.length > 0
+    readonly property real _searchColWidth: Math.min(startPage.compact ? 440 : 560, Math.max(260, startPage.width - 48))
+    readonly property real _searchColX: Math.round((startPage.width - _searchColWidth) * 0.5)
+    readonly property real _centerFrameY: Math.max(startPage.compact ? 24 : 48, Math.round(startPage.height * 0.23))
+    readonly property real searchSlotOffsetY: startPage.compact ? 4 : (spaceLabelRow.implicitHeight > 0 ? spaceLabelRow.implicitHeight + 14 : 30)
+    readonly property rect searchFieldRect: Qt.rect(_searchColX, _centerFrameY + searchSlotOffsetY, _searchColWidth, startPage.compact ? 44 : 48)
 
     signal urlSubmitted(string rawUrl)
     signal escapePressed()
@@ -283,102 +288,63 @@ Item {
         }
     }
 
-    // ---- Background wash (SpaceWash) ----
-    Rectangle {
-        anchors.fill: parent
-        radius: startPage.cornerRadius
-        color: startPage.backdropColor
-    }
-
-    Shape {
-        id: washShape
-        anchors.fill: parent
-        visible: startPage.visible && width > 0 && height > 0
-
-        readonly property real topAlpha: Theme.dark ? 0.22 : 0.12
-        readonly property real bottomAlpha: Theme.dark ? 0.13 : 0.07
-
-        ShapePath {
-            strokeColor: "transparent"
-            strokeWidth: -1
-            startX: 0
-            startY: 0
-            fillGradient: RadialGradient {
-                centerX: washShape.width * 0.24
-                centerY: washShape.height * 0.14
-                focalX: washShape.width * 0.24
-                focalY: washShape.height * 0.14
-                centerRadius: Math.max(washShape.width, washShape.height) * 0.72
-                GradientStop { position: 0.0; color: Theme.withA(startPage.accentColor, washShape.topAlpha) }
-                GradientStop { position: 0.55; color: Theme.withA(startPage.accentColor, washShape.topAlpha * 0.28) }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
-            PathLine { x: Math.max(1, washShape.width); y: 0 }
-            PathLine { x: Math.max(1, washShape.width); y: Math.max(1, washShape.height) }
-            PathLine { x: 0; y: Math.max(1, washShape.height) }
-            PathLine { x: 0; y: 0 }
-        }
-
-        ShapePath {
-            strokeColor: "transparent"
-            strokeWidth: -1
-            startX: 0
-            startY: 0
-            fillGradient: RadialGradient {
-                centerX: washShape.width * 0.80
-                centerY: washShape.height * 0.86
-                focalX: washShape.width * 0.80
-                focalY: washShape.height * 0.86
-                centerRadius: Math.max(washShape.width, washShape.height) * 0.60
-                GradientStop { position: 0.0; color: Theme.withA(startPage.accentColor, washShape.bottomAlpha) }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
-            PathLine { x: Math.max(1, washShape.width); y: 0 }
-            PathLine { x: Math.max(1, washShape.width); y: Math.max(1, washShape.height) }
-            PathLine { x: 0; y: Math.max(1, washShape.height) }
-            PathLine { x: 0; y: 0 }
-        }
-    }
-
-    // Parked background image & 55% veil layer
-    Image {
-        anchors.fill: parent
-        visible: startPage.backgroundImageSource.length > 0
-        source: startPage.backgroundImageSource
-        fillMode: Image.PreserveAspectCrop
-        smooth: true
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        visible: startPage.backgroundImageSource.length > 0
-        color: Theme.withA(startPage.backdropColor, 0.55)
-    }
-
-    MouseArea {
+    // ---- Background + non-overlay content (sampled by FrostedBackdrop with zero recursion) ----
+    Item {
+        id: startPageSceneLayer
+        objectName: "startPageSceneLayer"
         anchors.fill: parent
         z: 0
-        onClicked: {
-            if (addShortcutPopup.visible)
-                addShortcutPopup.close()
-            else
-                startPage.focusSearch(false)
+
+        // ---- Background wash (smooth dithered SpaceWash, RAV-83) ----
+        StartPageWash {
+            id: startPageWash
+            objectName: "startPageWash"
+            anchors.fill: parent
+            active: startPage.visible && width > 0 && height > 0
+            backdropColor: startPage.backdropColor
+            accentColor: startPage.accentColor
+            topAlpha: Theme.dark ? 0.22 : 0.12
+            bottomAlpha: Theme.dark ? 0.13 : 0.07
+            cornerRadius: startPage.cornerRadius
         }
-    }
 
-    // Calm hint when Search Box mode's pop-up was dismissed with Esc
-    Item {
-        objectName: "startPageSearchBoxHint"
-        visible: startPage.searchBoxHintOnly
-        anchors.fill: parent
-        z: 3
+        // Parked background image & 55% veil layer
+        Image {
+            anchors.fill: parent
+            visible: startPage.backgroundImageSource.length > 0
+            source: startPage.backgroundImageSource
+            fillMode: Image.PreserveAspectCrop
+            smooth: true
+        }
 
-        Column {
-            anchors.centerIn: parent
-            spacing: 10
+        Rectangle {
+            anchors.fill: parent
+            visible: startPage.backgroundImageSource.length > 0
+            radius: startPage.cornerRadius
+            color: Theme.withA(startPage.backdropColor, 0.55)
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            z: 0
+            onClicked: {
+                if (addShortcutPopup.visible)
+                    addShortcutPopup.close()
+                else
+                    startPage.focusSearch(false)
+            }
+        }
+
+        // Calm hint when Search Box mode's pop-up was dismissed with Esc
+        Item {
+            objectName: "startPageSearchBoxHint"
+            visible: startPage.searchBoxHintOnly
+            anchors.fill: parent
+            z: 3
 
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
+                y: startPage._centerFrameY
                 spacing: 7
 
                 Rectangle {
@@ -411,7 +377,9 @@ Item {
             }
 
             Text {
+                visible: !startPage.searchBoxPopupOpen
                 anchors.horizontalCenter: parent.horizontalCenter
+                y: startPage._centerFrameY + startPage.searchSlotOffsetY + 14
                 text: qsTr("Type to search, or press Ctrl+T")
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily
@@ -419,272 +387,75 @@ Item {
                 font.hintingPreference: Font.PreferNoHinting
                 textFormat: Text.PlainText
             }
-        }
 
-        Keys.onPressed: function(event) {
-            if (event.text && event.text.trim().length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
-                startPage.searchBoxRequested()
-                event.accepted = true
-            }
-        }
-    }
-
-    // ---- Centered content stack ----
-    Item {
-        id: centerFrame
-        visible: !startPage.searchBoxHintOnly
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(startPage.compact ? 440 : 560, Math.max(260, startPage.width - 48))
-        height: mainCol.implicitHeight
-        y: Math.max(startPage.compact ? 24 : 56, Math.round((startPage.height - mainCol.implicitHeight) * 0.34))
-        z: 2
-
-        Column {
-            id: mainCol
-            width: parent.width
-            spacing: 0
-
-            // 1. Calm Space identity
-            Row {
-                objectName: "startPageSpaceLabel"
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 7
-                visible: !startPage.compact
-
-                Rectangle {
-                    visible: !startPage.isPrivate
-                    width: 8
-                    height: 8
-                    radius: 4
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: startPage.accentColor
-                }
-
-                WonderIcon {
-                    visible: startPage.isPrivate
-                    name: "shield-check"
-                    opticalSize: 15
-                    color: Theme.textSecondary
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Text {
-                    text: startPage.isPrivate ? qsTr("Private") : startPage.workspaceName
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    font.weight: Theme.fontWeightMedium
-                    font.hintingPreference: Font.PreferNoHinting
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
+            Keys.onPressed: function(event) {
+                if (event.text && event.text.trim().length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                    startPage.searchBoxRequested()
+                    event.accepted = true
                 }
             }
+        }
 
-            Item { width: 1; height: startPage.compact ? 4 : 14 }
+        // ---- Centered content stack ----
+        Item {
+            id: centerFrame
+            visible: !startPage.searchBoxHintOnly
+            x: startPage._searchColX
+            width: startPage._searchColWidth
+            height: mainCol.implicitHeight
+            y: startPage._centerFrameY
+            z: 2
 
-            // 2. StartSearchField + floating Suggestions card
-            Item {
-                id: searchAnchor
+            Column {
+                id: mainCol
                 width: parent.width
-                height: searchField.height
-                z: 20
+                spacing: 0
 
-                Rectangle {
-                    id: searchField
-                    objectName: "startPageSearchField"
-                    width: parent.width
-                    height: startPage.compact ? 44 : 48
-                    radius: 14
-                    color: searchInput.activeFocus ? Theme.fillMuted : Theme.inkA(0.06)
-                    border.width: 1
-                    border.color: searchInput.activeFocus ? Theme.focusRing : Theme.inkA(0.10)
-
-                    Behavior on border.color {
-                        enabled: Motion.fadesAllowed
-                        ColorAnimation { duration: Motion.fast }
-                    }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 15
-                        anchors.rightMargin: 12
-                        spacing: 10
-
-                        WonderIcon {
-                            name: "search"
-                            opticalSize: 18
-                            color: searchInput.activeFocus ? Theme.textPrimary : Theme.textSecondary
-                            Layout.alignment: Qt.AlignVCenter
-                        }
-
-                        Item {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                visible: searchInput.text.length === 0
-                                text: qsTr("Search the web or enter an address\u2026")
-                                color: Theme.textTertiary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontBody + 1
-                                font.weight: Theme.fontWeightRegular
-                                font.hintingPreference: Font.PreferNoHinting
-                                elide: Text.ElideRight
-                                textFormat: Text.PlainText
-                            }
-
-                            TextInput {
-                                id: searchInput
-                                objectName: "startPageSearchInput"
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                color: Theme.textActive
-                                selectionColor: startPage.accentColor
-                                selectedTextColor: Theme.accentText
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontBody + 1
-                                font.weight: Theme.fontWeightRegular
-                                font.hintingPreference: Font.PreferNoHinting
-                                clip: true
-
-                                onTextChanged: {
-                                    startPage.searchQuery = text
-                                    if (text.length > 0 && !startPage.compact
-                                        && startPage.effectiveStartPageState === "resting") {
-                                        if (startPage.startPageController)
-                                            startPage.startPageController.promoteRestingToDraft()
-                                        else if (startPage.tabManager)
-                                            startPage.tabManager.promoteRestingToDraft()
-                                    }
-                                    startPage.refreshSuggestions()
-                                }
-
-                                Keys.onDownPressed: function(event) {
-                                    if (startPage.suggestions.length > 0) {
-                                        startPage.selectedSuggestion = (startPage.selectedSuggestion + 1) % startPage.suggestions.length
-                                        suggestionList.positionViewAtIndex(startPage.selectedSuggestion, ListView.Contain)
-                                        event.accepted = true
-                                    }
-                                }
-
-                                Keys.onUpPressed: function(event) {
-                                    if (startPage.suggestions.length > 0) {
-                                        var n = startPage.suggestions.length
-                                        startPage.selectedSuggestion = (startPage.selectedSuggestion - 1 + n) % n
-                                        suggestionList.positionViewAtIndex(startPage.selectedSuggestion, ListView.Contain)
-                                        event.accepted = true
-                                    }
-                                }
-
-                                Keys.onReturnPressed: function(event) {
-                                    if (startPage.suggestions.length > 0 && startPage.selectedSuggestion >= 0)
-                                        startPage.triggerSuggestionAt(startPage.selectedSuggestion)
-                                    else
-                                        startPage.submitQuery(text)
-                                    event.accepted = true
-                                }
-
-                                Keys.onEnterPressed: function(event) {
-                                    if (startPage.suggestions.length > 0 && startPage.selectedSuggestion >= 0)
-                                        startPage.triggerSuggestionAt(startPage.selectedSuggestion)
-                                    else
-                                        startPage.submitQuery(text)
-                                    event.accepted = true
-                                }
-
-                                Keys.onEscapePressed: function(event) {
-                                    if (text.length > 0) {
-                                        startPage.clearSearch()
-                                    } else {
-                                        if (!startPage.compact) {
-                                            if (startPage.startPageController)
-                                                startPage.startPageController.cancelDraft()
-                                            else if (startPage.tabManager)
-                                                startPage.tabManager.cancelDraft()
-                                        }
-                                        startPage.escapePressed()
-                                    }
-                                    event.accepted = true
-                                }
-                            }
-                        }
-
-                        // Subtle Enter affordance button when text is typed
-                        Rectangle {
-                            visible: searchInput.text.trim().length > 0
-                            Layout.preferredWidth: 28
-                            Layout.preferredHeight: 28
-                            Layout.alignment: Qt.AlignVCenter
-                            radius: 8
-                            color: enterBtnMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
-
-                            WonderIcon {
-                                anchors.centerIn: parent
-                                name: "corner-down-left"
-                                opticalSize: 15
-                                color: Theme.textSecondary
-                            }
-
-                            MouseArea {
-                                id: enterBtnMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: startPage.submitQuery(searchInput.text)
-                            }
-                        }
-                    }
-                }
-
-                // Hanging suggestions panel (does not shift shortcuts/recent list below)
-                Item {
-                    id: suggestionsBox
-                    objectName: "startPageSuggestions"
-                    visible: startPage.searchQuery.trim().length > 0 && startPage.suggestions.length > 0
-                    anchors.top: searchField.bottom
-                    anchors.topMargin: 6
-                    width: parent.width
-                    height: Math.min(startPage.suggestions.length, 6) * 44 + 12
-                    z: 40
-
-                    SoftShadow {
-                        anchors.fill: parent
-                        radius: 12
-                        blurSigma: 16.0
-                        spread: 28.0
-                        offsetY: 10.0
-                        active: suggestionsBox.visible
-                    }
+                // 1. Calm Space identity
+                Row {
+                    id: spaceLabelRow
+                    objectName: "startPageSpaceLabel"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 7
+                    visible: !startPage.compact
 
                     Rectangle {
-                        anchors.fill: parent
-                        radius: 12
-                        color: Theme.withA(Theme.popover, Theme.dark ? 0.96 : 0.98)
-                        border.width: 1
-                        border.color: Theme.popoverStroke
+                        visible: !startPage.isPrivate
+                        width: 8
+                        height: 8
+                        radius: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: startPage.accentColor
+                    }
 
-                        ListView {
-                            id: suggestionList
-                            anchors.fill: parent
-                            anchors.margins: 6
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: startPage.suggestions
+                    WonderIcon {
+                        visible: startPage.isPrivate
+                        name: "shield-check"
+                        opticalSize: 15
+                        color: Theme.textSecondary
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
 
-                            delegate: PaletteResultRow {
-                                width: suggestionList.width
-                                isSelected: index === startPage.selectedSuggestion
-                                onHovered: function(rowIdx) { startPage.selectedSuggestion = rowIdx }
-                                onTriggered: function(rowIdx) { startPage.triggerSuggestionAt(rowIdx) }
-                            }
-                        }
+                    Text {
+                        text: startPage.isPrivate ? qsTr("Private") : startPage.workspaceName
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
                     }
                 }
-            }
+
+                Item { width: 1; height: startPage.compact ? 4 : 14 }
+
+                // 2. Placeholder slot for the frosted search field (drawn in sibling startPageOverlayLayer)
+                Item {
+                    id: searchSlot
+                    width: parent.width
+                    height: startPage.compact ? 44 : 48
+                }
 
             // 3. Shortcuts row / grid (Essentials, Custom, or Both)
             Item {
@@ -734,6 +505,9 @@ Item {
                                 height: 20
                                 visible: String(shortcutTile.modelData.favicon || "").length > 0 && status === Image.Ready
                                 source: String(shortcutTile.modelData.favicon || "")
+                                fillMode: Image.PreserveAspectFit
+                                horizontalAlignment: Image.AlignHCenter
+                                verticalAlignment: Image.AlignVCenter
                                 smooth: true
                                 mipmap: true
                             }
@@ -932,6 +706,9 @@ Item {
                                             anchors.fill: parent
                                             visible: String(recentRow.modelData.faviconSource || "").length > 0 && status === Image.Ready
                                             source: String(recentRow.modelData.faviconSource || "")
+                                            fillMode: Image.PreserveAspectFit
+                                            horizontalAlignment: Image.AlignHCenter
+                                            verticalAlignment: Image.AlignVCenter
                                             smooth: true
                                             mipmap: true
                                         }
@@ -1019,10 +796,265 @@ Item {
             }
         }
     }
+    }
+
+    // ---- Shared frosted-glass search field and suggestions (sibling of startPageSceneLayer) ----
+    Item {
+        id: startPageOverlayLayer
+        objectName: "startPageOverlayLayer"
+        anchors.fill: parent
+        z: 20
+
+        Item {
+            id: searchAnchor
+            visible: !startPage.searchBoxHintOnly
+            x: centerFrame.x
+            y: centerFrame.y + startPage.searchSlotOffsetY
+            width: centerFrame.width
+            height: searchSlot.height
+            z: 20
+
+            Item {
+                id: searchField
+                objectName: "startPageSearchField"
+                readonly property int cardRadius: Theme.popoutRadius
+                readonly property int radius: cardRadius
+                width: parent.width
+                height: parent.height
+
+                SoftShadow {
+                    objectName: "startPageSearchSoftShadow"
+                    anchors.fill: parent
+                    radius: searchField.cardRadius
+                    blurSigma: 12.0
+                    spread: 28.0
+                    offsetY: 6.0
+                    active: startPage.visible && !startPage.searchBoxHintOnly && startPage.opacity > 0.01
+                }
+
+                FrostedBackdrop {
+                    id: searchFrostedBackdrop
+                    objectName: "startPageSearchFrostedBackdrop"
+                    anchors.fill: parent
+                    sourceItem: startPageSceneLayer
+                    active: startPage.visible && !startPage.searchBoxHintOnly && startPage.opacity > 0.01
+                    sourceOffsetX: searchAnchor.x
+                    sourceOffsetY: searchAnchor.y
+                    radius: searchField.cardRadius
+                    borderWidth: Theme.borderWidth
+                    borderColor: searchInput.activeFocus ? Theme.focusRing : Theme.popoverStroke
+
+                    Behavior on borderColor {
+                        enabled: Motion.fadesAllowed
+                        ColorAnimation { duration: Motion.fast }
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.IBeamCursor
+                    onClicked: startPage.focusSearch(false)
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 15
+                    anchors.rightMargin: 12
+                    spacing: 10
+
+                    WonderIcon {
+                        name: "search"
+                        opticalSize: 18
+                        color: searchInput.activeFocus ? Theme.textPrimary : Theme.textSecondary
+                        Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            visible: searchInput.text.length === 0
+                            text: qsTr("Search the web or enter an address\u2026")
+                            color: Theme.textTertiary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody + 1
+                            font.weight: Theme.fontWeightRegular
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                        }
+
+                        TextInput {
+                            id: searchInput
+                            objectName: "startPageSearchInput"
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            color: Theme.textActive
+                            selectionColor: startPage.accentColor
+                            selectedTextColor: Theme.accentText
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody + 1
+                            font.weight: Theme.fontWeightRegular
+                            font.hintingPreference: Font.PreferNoHinting
+                            clip: true
+
+                            onTextChanged: {
+                                startPage.searchQuery = text
+                                if (text.length > 0 && !startPage.compact
+                                    && startPage.effectiveStartPageState === "resting") {
+                                    if (startPage.startPageController)
+                                        startPage.startPageController.promoteRestingToDraft()
+                                    else if (startPage.tabManager)
+                                        startPage.tabManager.promoteRestingToDraft()
+                                }
+                                startPage.refreshSuggestions()
+                            }
+
+                            Keys.onDownPressed: function(event) {
+                                if (startPage.suggestions.length > 0) {
+                                    startPage.selectedSuggestion = (startPage.selectedSuggestion + 1) % startPage.suggestions.length
+                                    suggestionList.positionViewAtIndex(startPage.selectedSuggestion, ListView.Contain)
+                                    event.accepted = true
+                                }
+                            }
+
+                            Keys.onUpPressed: function(event) {
+                                if (startPage.suggestions.length > 0) {
+                                    var n = startPage.suggestions.length
+                                    startPage.selectedSuggestion = (startPage.selectedSuggestion - 1 + n) % n
+                                    suggestionList.positionViewAtIndex(startPage.selectedSuggestion, ListView.Contain)
+                                    event.accepted = true
+                                }
+                            }
+
+                            Keys.onReturnPressed: function(event) {
+                                if (startPage.suggestions.length > 0 && startPage.selectedSuggestion >= 0)
+                                    startPage.triggerSuggestionAt(startPage.selectedSuggestion)
+                                else
+                                    startPage.submitQuery(text)
+                                event.accepted = true
+                            }
+
+                            Keys.onEnterPressed: function(event) {
+                                if (startPage.suggestions.length > 0 && startPage.selectedSuggestion >= 0)
+                                    startPage.triggerSuggestionAt(startPage.selectedSuggestion)
+                                else
+                                    startPage.submitQuery(text)
+                                event.accepted = true
+                            }
+
+                            Keys.onEscapePressed: function(event) {
+                                if (text.length > 0) {
+                                    startPage.clearSearch()
+                                } else {
+                                    if (!startPage.compact) {
+                                        if (startPage.startPageController)
+                                            startPage.startPageController.cancelDraft()
+                                        else if (startPage.tabManager)
+                                            startPage.tabManager.cancelDraft()
+                                    }
+                                    startPage.escapePressed()
+                                }
+                                event.accepted = true
+                            }
+                        }
+                    }
+
+                    // Subtle Enter affordance button when text is typed
+                    Rectangle {
+                        visible: searchInput.text.trim().length > 0
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: 8
+                        color: enterBtnMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
+
+                        WonderIcon {
+                            anchors.centerIn: parent
+                            name: "corner-down-left"
+                            opticalSize: 15
+                            color: Theme.textSecondary
+                        }
+
+                        MouseArea {
+                            id: enterBtnMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: startPage.submitQuery(searchInput.text)
+                        }
+                    }
+                }
+            }
+
+            // Hanging suggestions panel (shared FrostedBackdrop, does not shift shortcuts/recent list below)
+            Item {
+                id: suggestionsBox
+                objectName: "startPageSuggestions"
+                readonly property int cardRadius: Theme.popoutRadius
+                readonly property int radius: cardRadius
+                visible: startPage.searchQuery.trim().length > 0 && startPage.suggestions.length > 0
+                anchors.top: searchField.bottom
+                anchors.topMargin: 6
+                width: parent.width
+                height: Math.min(startPage.suggestions.length, 6) * 44 + 12
+                z: 40
+
+                SoftShadow {
+                    objectName: "startPageSuggestionsSoftShadow"
+                    anchors.fill: parent
+                    radius: suggestionsBox.cardRadius
+                    blurSigma: 12.0
+                    spread: 28.0
+                    offsetY: 6.0
+                    active: startPage.visible && suggestionsBox.visible && startPage.opacity > 0.01
+                }
+
+                FrostedBackdrop {
+                    id: suggestionsFrostedBackdrop
+                    objectName: "startPageSuggestionsFrostedBackdrop"
+                    anchors.fill: parent
+                    sourceItem: startPageSceneLayer
+                    active: startPage.visible && suggestionsBox.visible && startPage.opacity > 0.01
+                    sourceOffsetX: searchAnchor.x
+                    sourceOffsetY: searchAnchor.y + suggestionsBox.y
+                    radius: suggestionsBox.cardRadius
+                    borderWidth: Theme.borderWidth
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                }
+
+                ListView {
+                    id: suggestionList
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: startPage.suggestions
+
+                    delegate: PaletteResultRow {
+                        width: suggestionList.width
+                        isSelected: index === startPage.selectedSuggestion
+                        onHovered: function(rowIdx) { startPage.selectedSuggestion = rowIdx }
+                        onTriggered: function(rowIdx) { startPage.triggerSuggestionAt(rowIdx) }
+                    }
+                }
+            }
+        }
+    }
 
     // Context menu for removing a custom start page shortcut
     PopoverCard {
         id: shortcutContextMenu
+        objectName: "startPageShortcutContextMenu"
         onMenuItemTriggered: function(actionId) {
             if (actionId === "remove" && startPage.tabManager && startPage.contextMenuShortcutUrl.length > 0) {
                 startPage.tabManager.removeStartPageShortcut(startPage.contextMenuShortcutUrl)
@@ -1045,11 +1077,27 @@ Item {
         z: 120
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-        background: Rectangle {
-            radius: 12
-            color: Theme.popover
-            border.width: 1
-            border.color: Theme.popoverStroke
+        background: Item {
+            SoftShadow {
+                objectName: "startPageAddShortcutSoftShadow"
+                anchors.fill: parent
+                radius: Theme.popoutRadius
+                blurSigma: 12.0
+                spread: 28.0
+                offsetY: 6.0
+                active: startPage.visible && addShortcutPopup.visible && addShortcutPopup.opacity > 0.01
+            }
+
+            FrostedBackdrop {
+                objectName: "startPageAddShortcutFrostedBackdrop"
+                anchors.fill: parent
+                sourceItem: startPageSceneLayer
+                active: startPage.visible && addShortcutPopup.visible && addShortcutPopup.opacity > 0.01
+                sourceOffsetX: addShortcutPopup.x
+                sourceOffsetY: addShortcutPopup.y
+                radius: Theme.popoutRadius
+                borderWidth: Theme.borderWidth
+            }
         }
 
         contentItem: ColumnLayout {

@@ -213,6 +213,7 @@ qt6_add_shaders(ravel-shaders "ravel_effect_shaders"
         shaders/frosted_blur_pass.frag
         shaders/soft_shadow.frag
         shaders/spaceviewport.frag
+        shaders/start_page_wash.frag
         shaders/tile.frag
 )
 target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
@@ -358,6 +359,7 @@ foreach(_comp
     SplitTabRow.qml
     StackPopover.qml
     StartPage.qml
+    StartPageWash.qml
     StartSuggestions.js
     TabGroupSection.qml
     TabHoverPopover.qml
@@ -661,6 +663,8 @@ qt_add_qml_module(ravel-shell
         src/model/StartPageController.cpp
         src/model/StartPageVerify.h
         src/model/StartPageVerify.cpp
+        src/engine/StartPageWashItem.h
+        src/engine/StartPageWashItem.cpp
         src/model/TabManager.h
         ${RAVEL_TABMANAGER_SOURCES}
         src/model/WorkspacesModel.h
@@ -798,6 +802,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml
         qml/components/StartPage.qml
+        qml/components/StartPageWash.qml
         qml/components/TabGroupSection.qml
         qml/components/TabHoverPopover.qml
         qml/components/TabRow.qml
@@ -1210,6 +1215,8 @@ add_executable(ravel-presentation-tests
     src/model/SitePrefsStore.cpp
     src/model/StartPageController.h
     src/model/StartPageController.cpp
+    src/engine/StartPageWashItem.h
+    src/engine/StartPageWashItem.cpp
     src/model/TabManager.h
     ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h
@@ -1459,6 +1466,8 @@ add_executable(ravel-tabmodel-tests
     src/model/SitePrefsStore.cpp
     src/model/StartPageController.h
     src/model/StartPageController.cpp
+    src/engine/StartPageWashItem.h
+    src/engine/StartPageWashItem.cpp
     src/model/TabManager.h
     ${RAVEL_TABMANAGER_SOURCES}
     src/model/WorkspacesModel.h

@@ -1720,6 +1720,14 @@ Item {
         }
     }
 
+    function computeStartPageSearchRect() {
+        var w = Math.min(560, Math.max(260, canvasFrame.width - 48))
+        var sx = Math.round((canvasFrame.width - w) * 0.5)
+        var headerOffset = mainStartPage ? mainStartPage.searchSlotOffsetY : 32
+        var sy = Math.max(48, Math.round(canvasFrame.height * 0.23)) + headerOffset
+        return Qt.rect(sx, sy, w, 48)
+    }
+
     // Calm Ravel-drawn Start Page overlay (RAV-67): zero WebContent process until user commits.
     // Width/height short-circuit to 0 while hidden so QML unsubscribes from parent geometry
     // during canvas resize animations (e.g. sidebar-dock).
@@ -1734,6 +1742,7 @@ Item {
         tabManager: canvasFrame.tabManager
         startPageController: canvasFrame.startPageController
         searchBoxOnlyMode: RavelConfig.newTabPage === "search-box"
+        searchBoxPopupOpen: canvasFrame.externalOverlayOpen
         cornerRadius: canvasFrame.cornerRadius
 
         readonly property string _spState: canvasFrame.startPageController
