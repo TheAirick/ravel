@@ -5804,6 +5804,107 @@ void checkMenuHighlightSweepAndKeyboard(Ctx& ctx, Scenario const& s, RunResult c
     invoke(list, "closeContextMenus");
     settleFrames(ctx, 20);
     ctx.report(QStringLiteral("menu keyboard navigation, mouse handoff, and exit fade-in-place"), kbOk, kbDetail);
+
+    // M1 & Nit 4: opening a submenu from the keyboard while the mouse rests on row 0 keeps the
+    // parent highlight on the submenu row, and Right enters a hover-opened submenu.
+    QMetaObject::invokeMethod(list, "openTabContextMenu",
+        Q_ARG(QVariant, ctx.rowTabs.value(0)), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+        Q_ARG(QVariant, 24.0), Q_ARG(QVariant, 16.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
+    settleFrames(ctx, 35);
+    QList<QQuickItem*> const subTestRows = collectMenuActionRows(menu);
+    QQuickItem* subTestHl = menu->findChild<QQuickItem*>(QStringLiteral("popoverMenuHighlight"));
+    int subRowIdx = -1;
+    for (int i = 1; i < subTestRows.size(); ++i) {
+        if (!subTestRows[i]->property("hasSubmenu").toBool())
+            continue;
+        QString const rowId = subTestRows[i]->property("modelData").toMap().value(QStringLiteral("id")).toString();
+        if (rowId == QStringLiteral("sleep")) {
+            subRowIdx = i;
+            break;
+        }
+        if (subRowIdx < 0)
+            subRowIdx = i;
+    }
+    bool kbSubOk = false;
+    QString kbSubDetail;
+    if (subRowIdx > 0 && subTestHl) {
+        QQuickItem* targetSubRow = subTestRows[subRowIdx];
+        double const wantSubY = targetSubRow->y();
+        QPointF const r0Pt = centerOf(subTestRows[0]);
+        sendMouse(ctx.window, QEvent::MouseMove, r0Pt, Qt::NoButton, Qt::NoButton);
+        sendMouse(ctx.window, QEvent::MouseMove, r0Pt + QPointF(2.0, 0.0), Qt::NoButton, Qt::NoButton);
+        settleFrames(ctx, 20);
+        bool const hoverRow0Ok = std::abs(subTestHl->property("targetY").toDouble() - subTestRows[0]->y()) <= 0.5;
+
+        for (int i = 0; i < subRowIdx; ++i)
+            sendKey(ctx.window, Qt::Key_Down);
+        settleFrames(ctx, 25);
+        double const beforeRightTargetY = subTestHl->property("targetY").toDouble();
+        double const beforeRightY = subTestHl->y();
+        bool const beforeRightOk = std::abs(beforeRightTargetY - wantSubY) <= 0.5
+            && std::abs(beforeRightY - wantSubY) <= 0.5;
+
+        sendKey(ctx.window, Qt::Key_Right);
+        settleFrames(ctx, 25);
+        double const afterRightTargetY = subTestHl->property("targetY").toDouble();
+        double const afterRightY = subTestHl->y();
+        bool const rightOk = menu->property("hasOpenSubmenu").toBool()
+            && std::abs(afterRightTargetY - wantSubY) <= 0.5
+            && std::abs(afterRightY - wantSubY) <= 0.5
+            && menu->property("_effectiveHighlightRow").value<QObject*>() == targetSubRow
+            && menu->property("_effectiveSubmenuHighlightRow").value<QObject*>() != nullptr;
+
+        sendKey(ctx.window, Qt::Key_Left);
+        settleFrames(ctx, 25);
+        bool const leftAfterRightOk = !menu->property("hasOpenSubmenu").toBool()
+            && std::abs(subTestHl->property("targetY").toDouble() - wantSubY) <= 0.5;
+
+        sendKey(ctx.window, Qt::Key_Return);
+        settleFrames(ctx, 25);
+        double const afterReturnTargetY = subTestHl->property("targetY").toDouble();
+        double const afterReturnY = subTestHl->y();
+        bool const returnOk = menu->property("hasOpenSubmenu").toBool()
+            && std::abs(afterReturnTargetY - wantSubY) <= 0.5
+            && std::abs(afterReturnY - wantSubY) <= 0.5
+            && menu->property("_effectiveHighlightRow").value<QObject*>() == targetSubRow
+            && menu->property("_effectiveSubmenuHighlightRow").value<QObject*>() != nullptr;
+
+        sendKey(ctx.window, Qt::Key_Left);
+        settleFrames(ctx, 25);
+
+        // Nit 4: Right enters an already hover-opened submenu.
+        QPointF const subPt = centerOf(targetSubRow);
+        sendMouse(ctx.window, QEvent::MouseMove, subPt, Qt::NoButton, Qt::NoButton);
+        sendMouse(ctx.window, QEvent::MouseMove, subPt + QPointF(4.0, 0.0), Qt::NoButton, Qt::NoButton);
+        settleFrames(ctx, 20);
+        QVariant rowData = targetSubRow->property("modelData");
+        QQuickItem* anchorRow = targetSubRow->property("anchorRow").value<QQuickItem*>();
+        if (anchorRow)
+            QMetaObject::invokeMethod(menu, "openSubmenuForRow", Q_ARG(QVariant, rowData), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(anchorRow))));
+        settleFrames(ctx, 15);
+        bool const hoverSubOpened = menu->property("hasOpenSubmenu").toBool()
+            && !menu->property("_keyboardActive").toBool();
+        sendKey(ctx.window, Qt::Key_Right);
+        settleFrames(ctx, 15);
+        bool const rightEntersHoverSub = menu->property("_keyboardActive").toBool()
+            && menu->property("_effectiveSubmenuHighlightRow").value<QObject*>() != nullptr
+            && menu->property("_effectiveHighlightRow").value<QObject*>() == targetSubRow;
+
+        kbSubOk = hoverRow0Ok && beforeRightOk && rightOk && leftAfterRightOk && returnOk && hoverSubOpened && rightEntersHoverSub;
+        kbSubDetail = QStringLiteral("subIdx=%1 wantY=%2 hover0=%3 beforeR=%4/%5 afterR=%6/%7 rightOk=%8 leftOk=%9 afterRet=%10/%11 retOk=%12 hoverSub=%13 enterSub=%14")
+            .arg(subRowIdx).arg(wantSubY, 0, 'f', 1)
+            .arg(hoverRow0Ok).arg(beforeRightTargetY, 0, 'f', 1).arg(beforeRightY, 0, 'f', 1)
+            .arg(afterRightTargetY, 0, 'f', 1).arg(afterRightY, 0, 'f', 1)
+            .arg(rightOk).arg(leftAfterRightOk)
+            .arg(afterReturnTargetY, 0, 'f', 1).arg(afterReturnY, 0, 'f', 1)
+            .arg(returnOk).arg(hoverSubOpened).arg(rightEntersHoverSub);
+    } else {
+        kbSubDetail = QStringLiteral("missing submenu row (rows=%1 subRowIdx=%2)").arg(subTestRows.size()).arg(subRowIdx);
+    }
+    invoke(list, "closeContextMenus");
+    parkPointer(ctx.window);
+    settleFrames(ctx, 20);
+    ctx.report(QStringLiteral("menu keyboard submenu open with resting mouse keeps parent highlight"), kbSubOk, kbSubDetail);
 }
 
 void checkMenuAndDownloadsDetails(Ctx& ctx)
@@ -5819,7 +5920,7 @@ void checkMenuAndDownloadsDetails(Ctx& ctx)
 
     // All 4 corner origins follow the click/anchor point, including when flipped to fit on screen.
     QQuickItem* rootItem = ctx.window->contentItem();
-    auto checkCorner = [&](double ax, double ay, int wantOrigin) {
+    auto checkCorner = [&](double ax, double ay, int wantOrigin, bool expectFlipX, bool expectFlipY) {
         QMetaObject::invokeMethod(menu, "openAt",
             Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(rootItem))),
             Q_ARG(QVariant, ax), Q_ARG(QVariant, ay));
@@ -5830,12 +5931,14 @@ void checkMenuAndDownloadsDetails(Ctx& ctx)
         double const mw = menu->property("width").toDouble();
         double const mh = menu->property("height").toDouble();
         bool const inBounds = mx >= 5.5 && my >= 5.5 && (mx + mw) <= (kWindowW - 5.5) && (my + mh) <= (kWindowH - 5.5);
-        return std::pair<bool, int> { orig == wantOrigin && inBounds, orig };
+        bool const posXOk = expectFlipX ? ((mx + mw) <= ax + 1.0 && mx < ax - 20.0) : (std::abs(mx - ax) <= 1.0);
+        bool const posYOk = expectFlipY ? ((my + mh) <= ay + 1.0 && my < ay - 20.0) : (std::abs(my - ay) <= 1.0);
+        return std::pair<bool, int> { orig == wantOrigin && inBounds && posXOk && posYOk, orig };
     };
-    auto const tl = checkCorner(40.0, 40.0, QQuickItem::TopLeft);
-    auto const tr = checkCorner(kWindowW - 10.0, 40.0, QQuickItem::TopRight);
-    auto const bl = checkCorner(40.0, kWindowH - 10.0, QQuickItem::BottomLeft);
-    auto const br = checkCorner(kWindowW - 10.0, kWindowH - 10.0, QQuickItem::BottomRight);
+    auto const tl = checkCorner(40.0, 40.0, QQuickItem::TopLeft, false, false);
+    auto const tr = checkCorner(kWindowW - 40.0, 40.0, QQuickItem::TopRight, true, false);
+    auto const bl = checkCorner(40.0, kWindowH - 40.0, QQuickItem::BottomLeft, false, true);
+    auto const br = checkCorner(kWindowW - 40.0, kWindowH - 40.0, QQuickItem::BottomRight, true, true);
     bool const originsOk = tl.first && tr.first && bl.first && br.first;
     ctx.report(QStringLiteral("menu PopoverCard.transformOrigin follows click corner including flips"), originsOk,
         QStringLiteral("TL=%1 TR=%2 BL=%3 BR=%4 (want %5/%6/%7/%8)")
@@ -5885,6 +5988,68 @@ void checkMenuAndDownloadsDetails(Ctx& ctx)
     ctx.report(QStringLiteral("menu submenu slides from x +/-4 and grows from menuFromScale"), subOk,
         QStringLiteral("opensRight slideFromX=%1, opensLeft slideFromX=%2, minScale=%3 (want ~%4)")
             .arg(slideRight).arg(slideLeft).arg(subMinScale, 0, 'f', 3).arg(wantFromScale, 0, 'f', 2));
+
+    // Nit 1: button-anchored menus stay under (or above) their button near window edges.
+    {
+        QQuickItem fakeBtn(rootItem);
+        fakeBtn.setWidth(28.0);
+        fakeBtn.setHeight(28.0);
+
+        double const trX = kWindowW - 40.0;
+        double const trY = 10.0;
+        fakeBtn.setPosition(QPointF(trX, trY));
+        double const trRight = trX + fakeBtn.width();
+        QMetaObject::invokeMethod(menu, "openBelow",
+            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(&fakeBtn))),
+            Q_ARG(QVariant, 4.0));
+        settleFrames(ctx, 20);
+        double const belowX = menu->property("x").toDouble();
+        double const belowY = menu->property("y").toDouble();
+        double const belowW = menu->property("width").toDouble();
+        int const belowOrig = menu->property("transformOrigin").toInt();
+        bool const belowOk = std::abs((belowX + belowW) - trRight) <= 1.5
+            && belowX < trX
+            && std::abs(belowY - (trY + fakeBtn.height() + 4.0)) <= 1.5
+            && belowOrig == QQuickItem::TopRight;
+
+        QMetaObject::invokeMethod(menu, "openAt",
+            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(&fakeBtn))),
+            Q_ARG(QVariant, 0.0), Q_ARG(QVariant, fakeBtn.height() + 4.0));
+        settleFrames(ctx, 20);
+        double const autoX = menu->property("x").toDouble();
+        double const autoY = menu->property("y").toDouble();
+        double const autoW = menu->property("width").toDouble();
+        int const autoOrig = menu->property("transformOrigin").toInt();
+        bool const autoOk = std::abs((autoX + autoW) - trRight) <= 1.5
+            && autoX < trX
+            && std::abs(autoY - (trY + fakeBtn.height() + 4.0)) <= 1.5
+            && autoOrig == QQuickItem::TopRight;
+
+        double const brY = kWindowH - 40.0;
+        fakeBtn.setPosition(QPointF(trX, brY));
+        QMetaObject::invokeMethod(menu, "openBelow",
+            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(&fakeBtn))),
+            Q_ARG(QVariant, 4.0));
+        settleFrames(ctx, 20);
+        double const aboveX = menu->property("x").toDouble();
+        double const aboveY = menu->property("y").toDouble();
+        double const aboveW = menu->property("width").toDouble();
+        double const aboveH = menu->property("height").toDouble();
+        int const aboveOrig = menu->property("transformOrigin").toInt();
+        bool const aboveOk = std::abs((aboveX + aboveW) - trRight) <= 1.5
+            && std::abs((aboveY + aboveH) - (brY - 4.0)) <= 1.5
+            && aboveOrig == QQuickItem::BottomRight;
+
+        invoke(menu, "closeInternally");
+        settleFrames(ctx, 10);
+
+        ctx.report(QStringLiteral("menu button-anchored popup stays under or above button near edges"),
+            belowOk && autoOk && aboveOk,
+            QStringLiteral("below=%1 (r=%2/%3 y=%4 orig=%5) auto=%6 (r=%7/%3 orig=%8) above=%9 (r=%10/%3 b=%11/%12 orig=%13)")
+                .arg(belowOk).arg(belowX + belowW, 0, 'f', 1).arg(trRight, 0, 'f', 1).arg(belowY, 0, 'f', 1).arg(belowOrig)
+                .arg(autoOk).arg(autoX + autoW, 0, 'f', 1).arg(autoOrig)
+                .arg(aboveOk).arg(aboveX + aboveW, 0, 'f', 1).arg(aboveY + aboveH, 0, 'f', 1).arg(brY - 4.0, 0, 'f', 1).arg(aboveOrig));
+    }
 
     // Downloads list bottom-first 25 ms stagger and 5 px rise (item 16).
     QQuickItem* strip = ctx.item(QStringLiteral("bottomStrip"));
