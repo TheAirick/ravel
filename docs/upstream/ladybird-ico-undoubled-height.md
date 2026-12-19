@@ -1,6 +1,6 @@
 # Upstream draft: BMP-in-ICO with undoubled `biHeight` decodes only the bottom half (RAV-46)
 
-**Status:** Draft ready to file on `LadybirdBrowser/ladybird`. Ravel does **not** carry a temporary
+**Status:** Filed upstream as https://github.com/LadybirdBrowser/ladybird/issues/19196 (2026-12-18). Ravel does **not** carry a temporary
 patch in `pins/ladybird-patches/` for this bug because it affects icon rendering rather than causing
 a crash, security issue, or broken page.
 
