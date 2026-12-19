@@ -1150,10 +1150,11 @@ void RavelWebViewItem::unloadPageView()
         m_hoveredUrl.clear();
         emit hoveredUrlChanged();
     }
-    if (m_isLoading) {
-        m_isLoading = false;
+    bool const wasLoading = isLoading();
+    m_isLoading = false;
+    m_startupNavigationHeld = false;
+    if (wasLoading)
         emit isLoadingChanged();
-    }
     setLoadProgress(0.0);
     if (m_isAudible) {
         m_isAudible = false;
@@ -2391,10 +2392,11 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_loading_state_change = [this](bool loading) {
-        if (m_isLoading != loading) {
-            m_isLoading = loading;
+        bool const wasLoading = isLoading();
+        m_isLoading = loading;
+        m_startupNavigationHeld = false;
+        if (isLoading() != wasLoading)
             emit isLoadingChanged();
-        }
         // New cross-site iframe processes appear while a page loads.
         refreshHostingPids();
         setLoadProgress(loading ? 0.0 : 1.0);
@@ -2402,6 +2404,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
+        setStartupNavigationHeld(false);
         if (!m_hangHeardSinceRendererStart && m_hangPingsOutstanding >= 4) {
             // A slow first load finally committed a document: probe it once now.
             m_hangPingsOutstanding = 0;
@@ -2707,6 +2710,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
         if (!safeThis)
             return;
+        safeThis->setStartupNavigationHeld(false);
         if (safeThis->m_pageView)
             safeThis->m_pageView->has_committed_document = false;
         safeThis->m_closeBeforeUnloadInFlight = false;
@@ -2944,16 +2948,30 @@ void RavelWebViewItem::ensurePageView()
     if (ContentBlockerBridge::isStartupPolicyPending()) {
         // RAV-103: hold the first navigation until the deferred startup content-blocker policy
         // has been installed after the first window frame, while keeping the address bar URL
-        // populated for frame 1.
+        // populated and reporting isLoading=true so callers wait for the actual page load.
         QString const previewUrl = !m_pendingUrl.isEmpty() ? m_pendingUrl : m_initialUrl.trimmed();
         if (!previewUrl.isEmpty() && m_url.isEmpty()) {
             m_url = previewUrl;
             emit urlChanged();
         }
+        if (!m_pendingHtml.isEmpty() || !m_pendingUrl.isEmpty() || m_pendingRestore
+            || !m_initialUrl.isEmpty() || !m_url.isEmpty()) {
+            setStartupNavigationHeld(true);
+        }
         return;
     }
 
     dispatchInitialOrPendingNavigation();
+}
+
+void RavelWebViewItem::setStartupNavigationHeld(bool held)
+{
+    if (m_startupNavigationHeld == held)
+        return;
+    bool const wasLoading = isLoading();
+    m_startupNavigationHeld = held;
+    if (isLoading() != wasLoading)
+        emit isLoadingChanged();
 }
 
 void RavelWebViewItem::dispatchInitialOrPendingNavigation()
@@ -2995,6 +3013,8 @@ void RavelWebViewItem::dispatchInitialOrPendingNavigation()
         loadUrl(m_initialUrl);
     } else if (!m_url.isEmpty()) {
         loadUrl(m_url);
+    } else {
+        setStartupNavigationHeld(false);
     }
 }
 
@@ -3011,6 +3031,8 @@ void RavelWebViewItem::flushPendingStartupNavigation()
     if (!m_pendingHtml.isEmpty() || !m_pendingUrl.isEmpty() || m_pendingRestore
         || (!m_hasDispatchedInitialNavigation && (!m_initialUrl.isEmpty() || !m_url.isEmpty()))) {
         dispatchInitialOrPendingNavigation();
+    } else {
+        setStartupNavigationHeld(false);
     }
 }
 
@@ -3072,6 +3094,8 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
         m_pendingUrlFromAgent = fromAgent;
+        if (m_pageView && ContentBlockerBridge::isStartupPolicyPending())
+            setStartupNavigationHeld(true);
         QString const prevUrl = m_url;
         if (m_url != trimmed) {
             m_url = trimmed;
@@ -3085,6 +3109,7 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
 
     auto parsed = parse_user_url(trimmed);
     if (!parsed.has_value()) {
+        setStartupNavigationHeld(false);
         std::cerr << "ravel-shell: could not parse URL: " << trimmed.toStdString() << '\n';
         return;
     }
@@ -3131,6 +3156,8 @@ void RavelWebViewItem::loadHtml(QString const& html)
         m_pendingHtml = html;
         m_pendingUrl.clear();
         m_pendingUrlFromAgent = false;
+        if (m_pageView && ContentBlockerBridge::isStartupPolicyPending())
+            setStartupNavigationHeld(true);
         return;
     }
 
@@ -3176,6 +3203,7 @@ void RavelWebViewItem::reload()
         return;
     if (ContentBlockerBridge::isStartupPolicyPending()) {
         m_pendingStartupReload = true;
+        setStartupNavigationHeld(true);
         return;
     }
     emit aboutToNavigate();

@@ -147,7 +147,7 @@ public:
     QString title() const { return m_title; }
     QString hoveredUrl() const { return m_hoveredUrl; }
     void setHoveredUrl(QString const& url);
-    bool isLoading() const { return m_isLoading; }
+    bool isLoading() const { return m_isLoading || m_startupNavigationHeld; }
     qreal loadProgress() const { return m_loadProgress; }
     bool canGoBack() const { return m_canGoBack; }
     bool canGoForward() const { return m_canGoForward; }
@@ -533,6 +533,7 @@ private:
 
     void ensurePageView();
     void dispatchInitialOrPendingNavigation();
+    void setStartupNavigationHeld(bool held);
     void initWaylandPageSurface();
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
@@ -690,6 +691,7 @@ private:
     bool m_pendingUrlFromAgent { false };
     bool m_pendingStartupReload { false };
     bool m_hasDispatchedInitialNavigation { false };
+    bool m_startupNavigationHeld { false };
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };
     QString m_workspaceProfileKey { QStringLiteral("space-default") };
