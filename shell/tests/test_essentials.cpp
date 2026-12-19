@@ -872,6 +872,60 @@ void test_site_prefs_zoom()
         tm.detachWebView(t2, &v2);
         tm.detachWebView(t3, &v3);
     }
+
+    // RAV-116 (S3): Unloaded tabs created or restored on a zoomed site immediately expose saved zoom in TabManager.
+    {
+        Ravel::TabManager tm;
+        Ravel::SitePrefsStore zoomPrefs;
+        zoomPrefs.setZoomForUrl(QStringLiteral("https://unloaded.example/"), 1.35);
+        zoomPrefs.setTabManager(&tm);
+
+        int const createdId = tm.createTab(QStringLiteral("https://unloaded.example/article"), false);
+        double createdRoleZoom = 0.0;
+        for (int r = 0; r < tm.rowCount(); ++r) {
+            QModelIndex const idx = tm.index(r, 0);
+            if (tm.data(idx, Ravel::TabManager::TabIdRole).toInt() == createdId) {
+                createdRoleZoom = tm.data(idx, Ravel::TabManager::ZoomLevelRole).toDouble();
+                break;
+            }
+        }
+        check(std::abs(tm.tabZoomLevel(createdId) - 1.35) < 0.01
+                && std::abs(createdRoleZoom - 1.35) < 0.01,
+            "RAV-116 (S3): newly created unloaded tab gets saved site zoom immediately");
+
+        QJsonObject ws;
+        ws.insert(QStringLiteral("id"), QStringLiteral("ws-zoom-restore"));
+        ws.insert(QStringLiteral("name"), QStringLiteral("Main"));
+        QJsonArray workspaces;
+        workspaces.append(ws);
+        QJsonObject tabObj;
+        tabObj.insert(QStringLiteral("id"), 42);
+        tabObj.insert(QStringLiteral("url"), QStringLiteral("https://www.unloaded.example/restored"));
+        tabObj.insert(QStringLiteral("title"), QStringLiteral("Restored Zoomed"));
+        tabObj.insert(QStringLiteral("workspaceId"), QStringLiteral("ws-zoom-restore"));
+        QJsonArray tabsArr;
+        tabsArr.append(tabObj);
+        QJsonObject root;
+        root.insert(QStringLiteral("version"), 1);
+        root.insert(QStringLiteral("activeWorkspaceId"), QStringLiteral("ws-zoom-restore"));
+        root.insert(QStringLiteral("activeTabId"), 42);
+        root.insert(QStringLiteral("workspaces"), workspaces);
+        root.insert(QStringLiteral("tabs"), tabsArr);
+
+        check(tm.restoreSessionFromJson(root, /*deferAllTabs=*/true),
+            "RAV-116 (S3): restoreSessionFromJson succeeds for unloaded zoomed tab");
+        double restoredRoleZoom = 0.0;
+        for (int r = 0; r < tm.rowCount(); ++r) {
+            QModelIndex const idx = tm.index(r, 0);
+            if (tm.data(idx, Ravel::TabManager::TabIdRole).toInt() == 42) {
+                restoredRoleZoom = tm.data(idx, Ravel::TabManager::ZoomLevelRole).toDouble();
+                break;
+            }
+        }
+        check(std::abs(tm.tabZoomLevel(42) - 1.35) < 0.01
+                && std::abs(restoredRoleZoom - 1.35) < 0.01,
+            "RAV-116 (S3): restored unloaded tab immediately exposes saved site zoom");
+    }
 }
 
 void test_file_picker_filters()

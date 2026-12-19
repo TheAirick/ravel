@@ -7,6 +7,10 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 
+#include <LibWebView/Application.h>
+#include <LibWebView/Settings.h>
+#include <LibWebView/ViewImplementation.h>
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -287,6 +291,13 @@ void runVerifyZoomPhase(QQmlApplicationEngine& engine, QString const& phase, QSt
             QStringLiteral("priv=%1 view=%2 normalStored=%3 privMem=%4")
                 .arg(isPriv).arg(privView ? privView->zoomLevel() : 0.0).arg(storedBNormal).arg(storedBPriv));
 
+        // After zooming normTab (siteA) to 1.20 and privTab (siteB) to 1.30, switch back to Personal
+        // and open an active tab on siteB so normTab (siteA) is inactive and unloaded on restart (S3).
+        tabs->switchWorkspace(personalId);
+        int const normActiveB = tabs->createTabInWorkspace(personalId, siteB + QStringLiteral("/context-actions?active=1"), true);
+        waitForLoadedTab(tabs, normActiveB, QStringLiteral("/context-actions?active=1"));
+        waitMs(80);
+
         bool const savedPrefs = sitePrefs->saveNow();
         bool const savedSession = tabs->saveSessionNow();
         check(QStringLiteral("save-now"), savedPrefs && savedSession);
@@ -298,6 +309,73 @@ void runVerifyZoomPhase(QQmlApplicationEngine& engine, QString const& phase, QSt
 
     if (phase == QStringLiteral("load")) {
         QString const personalId = tabs->activeWorkspaceId();
+        auto* sidebarList = rootObj->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+        auto* tabHoverCard = rootObj->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
+
+        // ---- S3: Restored unloaded tab on siteA already shows saved 120% zoom in model and hover pop-out ----
+        {
+            int restoredTabA = -1;
+            bool restoredUnloaded = false;
+            for (auto const& tab : tabs->tabs()) {
+                if (tab.workspaceId == personalId && tab.url.contains(siteA) && tab.internalPage.isEmpty()) {
+                    restoredTabA = tab.id;
+                    restoredUnloaded = !tab.isLoaded;
+                    break;
+                }
+            }
+            double const modelZoomBeforeWake = restoredTabA >= 0 ? tabs->tabZoomLevel(restoredTabA) : 0.0;
+            double roleZoomBeforeWake = 0.0;
+            if (restoredTabA >= 0) {
+                for (int r = 0; r < tabs->rowCount(); ++r) {
+                    QModelIndex const idx = tabs->index(r, 0);
+                    if (tabs->data(idx, TabManager::TabIdRole).toInt() == restoredTabA) {
+                        roleZoomBeforeWake = tabs->data(idx, TabManager::ZoomLevelRole).toDouble();
+                        break;
+                    }
+                }
+            }
+            bool hoverOpened = false;
+            bool hoverZoomOk = false;
+            bool hoverUnloadedOk = false;
+            QString hoverPct;
+            QString hoverMeterLeft;
+            if (restoredTabA >= 0 && sidebarList && tabHoverCard) {
+                QQuickItem* rowItem = nullptr;
+                waitUntil([&]() {
+                    QVariant res;
+                    QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, res), Q_ARG(QVariant, restoredTabA));
+                    rowItem = qobject_cast<QQuickItem*>(res.value<QObject*>());
+                    return rowItem != nullptr;
+                }, 4000);
+                if (rowItem) {
+                    QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(rowItem)));
+                    hoverOpened = waitUntil([&]() { return tabHoverCard->property("visible").toBool(); }, 1500);
+                    waitMs(120);
+                    QQuickItem* hcRoot = popupItem(tabHoverCard);
+                    auto* hcZoomRow = findVisual(hcRoot, QStringLiteral("tabHoverZoomRow"));
+                    auto* hcZoomPct = findVisual(hcRoot, QStringLiteral("tabHoverZoomPercent"));
+                    auto* hcZoomReset = findVisual(hcRoot, QStringLiteral("tabHoverZoomReset"));
+                    auto* hcMeterLeft = findVisual(hcRoot, QStringLiteral("tabHoverMeterLeft"));
+                    hoverPct = hcZoomPct ? hcZoomPct->property("text").toString() : QString();
+                    hoverMeterLeft = hcMeterLeft ? hcMeterLeft->property("text").toString() : QString();
+                    hoverZoomOk = hoverOpened && hcZoomRow && hcZoomRow->isVisible()
+                        && hoverPct == QStringLiteral("120%")
+                        && hcZoomReset && hcZoomReset->isVisible();
+                    hoverUnloadedOk = hoverMeterLeft.contains(QStringLiteral("Unloaded"));
+                    QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+                    waitMs(60);
+                }
+            }
+            check(QStringLiteral("unloaded-restored-tab-hover-zoom-120"),
+                restoredTabA >= 0 && restoredUnloaded
+                    && zoomNearly(modelZoomBeforeWake, 1.20)
+                    && zoomNearly(roleZoomBeforeWake, 1.20)
+                    && hoverZoomOk && hoverUnloadedOk,
+                QStringLiteral("tid=%1 unloaded=%2 tabZoom=%3 roleZoom=%4 hoverOpen=%5 pct='%6' meter='%7'")
+                    .arg(restoredTabA).arg(restoredUnloaded).arg(modelZoomBeforeWake).arg(roleZoomBeforeWake)
+                    .arg(hoverOpened).arg(hoverPct).arg(hoverMeterLeft));
+        }
+
         int const normTabA = tabs->createTabInWorkspace(personalId, siteA + QStringLiteral("/context-actions"), true);
         bool const loadedA = waitForLoadedTab(tabs, normTabA, QStringLiteral("/context-actions"));
         auto* viewA = tabs->webViewForTab(normTabA);
@@ -371,6 +449,7 @@ bool runVerifyZoom(VerifyContext& ctx)
 
         auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
         auto* tabMgr = rootWindow->findChild<TabManager*>(QStringLiteral("tabManager"));
+        auto* sitePrefs = rootWindow->findChild<SitePrefsStore*>(QStringLiteral("sitePrefsStore"));
         auto* webCanvas = rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
         auto* chromeHost = rootWindow->findChild<QQuickItem*>(QStringLiteral("chromeHost"));
         auto* sidebar = rootWindow->findChild<QQuickItem*>(QStringLiteral("sidebar"));
@@ -381,7 +460,7 @@ bool runVerifyZoom(VerifyContext& ctx)
         auto* zoomIndicator = rootWindow->findChild<QObject*>(QStringLiteral("zoomIndicator"));
         auto* theme = engine.singletonInstance<QObject*>("Ravel.Shell", "Theme");
 
-        if (!quickWin || !tabMgr || !webCanvas || !chromeHost || !sidebar || !sidebarList || !urlPill
+        if (!quickWin || !tabMgr || !sitePrefs || !webCanvas || !chromeHost || !sidebar || !sidebarList || !urlPill
             || !siteControls || !tabHoverCard || !zoomIndicator || !theme) {
             reportStep(QStringLiteral("0.components"), false, QStringLiteral("missing core shell components"));
             QCoreApplication::exit(1);
@@ -450,18 +529,8 @@ bool runVerifyZoom(VerifyContext& ctx)
         auto* view1 = tabMgr->webViewForTab(tab1);
         waitMs(200);
 
-        // ---- Step 1: Ctrl+wheel updates live zoom, SiteControlPopover, and TabHoverPopover ----
+        // ---- Step 1: Ctrl+wheel updates open SiteControlPopover, model role, tabZoomChanged, and TabHoverPopover (S1 + S2) ----
         {
-            if (view1) {
-                view1->forceActiveFocus();
-                sendCtrlWheel(view1, 120);
-                waitUntil([&]() { return zoomNearly(view1->zoomLevel(), 1.10); }, 3000);
-                sendCtrlWheel(view1, 120);
-                waitUntil([&]() { return zoomNearly(view1->zoomLevel(), 1.20); }, 3000);
-            }
-            double const vZoom = view1 ? view1->zoomLevel() : 0.0;
-            double const aZoom = tabMgr->activeZoomLevel();
-
             bool const scOpened = openSiteControls();
             QQuickItem* scRoot = popupItem(siteControls);
             auto* zoomTile = findVisual(scRoot, QStringLiteral("siteControlsTile_zoom"));
@@ -470,9 +539,45 @@ bool runVerifyZoom(VerifyContext& ctx)
             if (zoomTile)
                 QMetaObject::invokeMethod(zoomTile, "clicked");
             waitUntil([&]() { return zoomStepper && zoomStepper->height() > 20.0; }, 1000);
+            int const scPctBefore = siteControls->property("zoomPercent").toInt();
+
+            int zoomSignalCount = 0;
+            double lastSignalZoom = 0.0;
+            auto zoomSpy = QObject::connect(tabMgr, &TabManager::tabZoomChanged, tabMgr,
+                [&](int tid, double lvl) {
+                    if (tid == tab1) {
+                        ++zoomSignalCount;
+                        lastSignalZoom = lvl;
+                    }
+                });
+
+            // Keep SiteControlPopover open while Ctrl+wheeling so only live engine->model->UI sync can update it.
+            if (view1) {
+                view1->forceActiveFocus();
+                sendCtrlWheel(view1, 120);
+                waitUntil([&]() { return zoomNearly(view1->zoomLevel(), 1.10); }, 3000);
+                sendCtrlWheel(view1, 120);
+                waitUntil([&]() {
+                    return zoomNearly(view1->zoomLevel(), 1.20)
+                        && siteControls->property("zoomPercent").toInt() == 120;
+                }, 3000);
+            }
+            waitMs(80);
+            bool const scStillOpen = siteControls->property("visible").toBool();
+            double const vZoom = view1 ? view1->zoomLevel() : 0.0;
+            double const aZoom = tabMgr->activeZoomLevel();
+            double modelZoom = 0.0;
+            for (int r = 0; r < tabMgr->rowCount(); ++r) {
+                QModelIndex const idx = tabMgr->index(r, 0);
+                if (tabMgr->data(idx, TabManager::TabIdRole).toInt() == tab1) {
+                    modelZoom = tabMgr->data(idx, TabManager::ZoomLevelRole).toDouble();
+                    break;
+                }
+            }
             QString const tileText = zoomTile ? zoomTile->property("valueText").toString() : QString();
             int const scPct = siteControls->property("zoomPercent").toInt();
             bool const stepperOpen = zoomStepper && zoomStepper->height() > 20.0 && zoomResetLabelParent != nullptr;
+            QObject::disconnect(zoomSpy);
             closeSiteControls();
 
             bool const hoverShown = openHoverForTab(tab1);
@@ -480,17 +585,30 @@ bool runVerifyZoom(VerifyContext& ctx)
             auto* hcZoomRow = findVisual(hcRoot, QStringLiteral("tabHoverZoomRow"));
             auto* hcZoomPct = findVisual(hcRoot, QStringLiteral("tabHoverZoomPercent"));
             auto* hcZoomReset = findVisual(hcRoot, QStringLiteral("tabHoverZoomReset"));
+            auto* hcMeter = findVisual(hcRoot, QStringLiteral("tabHoverMeter"));
+            auto* hcMeterRight = findVisual(hcRoot, QStringLiteral("tabHoverMeterRight"));
+            QString const rightText = hcMeterRight ? hcMeterRight->property("text").toString() : QString();
+            bool const meterRightVisible = hcMeterRight && hcMeterRight->isVisible() && !rightText.isEmpty();
+            bool const rowsNonOverlapping = hcMeter && hcZoomRow
+                && (hcMeter->mapToScene(QPointF(0, hcMeter->height())).y()
+                    <= hcZoomRow->mapToScene(QPointF(0, 0)).y() + 0.5);
             bool const hoverZoomOk = hoverShown && hcZoomRow && hcZoomRow->isVisible()
                 && hcZoomPct && hcZoomPct->property("text").toString() == QStringLiteral("120%")
-                && hcZoomReset && hcZoomReset->isVisible();
+                && hcZoomReset && hcZoomReset->isVisible()
+                && meterRightVisible && rowsNonOverlapping;
             QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
             waitMs(80);
 
-            bool const ok = tab1Ready && scOpened && zoomNearly(vZoom, 1.20) && zoomNearly(aZoom, 1.20)
+            bool const ok = tab1Ready && scOpened && scStillOpen && scPctBefore == 100
+                && zoomSignalCount >= 2 && zoomNearly(lastSignalZoom, 1.20)
+                && zoomNearly(vZoom, 1.20) && zoomNearly(aZoom, 1.20) && zoomNearly(modelZoom, 1.20)
                 && tileText == QStringLiteral("120%") && scPct == 120 && stepperOpen && hoverZoomOk;
             reportStep(QStringLiteral("1.ctrl-wheel-syncs-panel-and-hover"), ok,
-                QStringLiteral("ready=%1 scOpen=%2 view=%3 active=%4 tile='%5' scPct=%6 stepper=%7 hover=%8")
-                    .arg(tab1Ready).arg(scOpened).arg(vZoom).arg(aZoom).arg(tileText).arg(scPct).arg(stepperOpen).arg(hoverZoomOk));
+                QStringLiteral("ready=%1 scOpen=%2 stillOpen=%3 before=%4 sigs=%5/%6 view=%7 active=%8 model=%9 tile='%10' scPct=%11 stepper=%12 hover=%13 rightVis=%14('%15') noOverlap=%16")
+                    .arg(tab1Ready).arg(scOpened).arg(scStillOpen).arg(scPctBefore)
+                    .arg(zoomSignalCount).arg(lastSignalZoom).arg(vZoom).arg(aZoom).arg(modelZoom)
+                    .arg(tileText).arg(scPct).arg(stepperOpen).arg(hoverZoomOk)
+                    .arg(meterRightVisible).arg(rightText).arg(rowsNonOverlapping));
         }
 
         // ---- Step 2: Site controls panel steps from real level and does not open ZoomIndicator ----
@@ -584,59 +702,209 @@ bool runVerifyZoom(VerifyContext& ctx)
                     .arg(scOpened).arg(resetOk).arg(scPct).arg(resetIcon).arg(hiddenAt100).arg(catalogOk).arg(bResetOk));
         }
 
-        // ---- Step 4: Two tabs of one site stay in sync; another site is unaffected ----
+        // ---- Step 4 (S2): Two tabs of one canonical site (localhost + www.localhost) stay in sync; another site is unaffected ----
         {
-            int const tab2 = tabMgr->createTab(urlA2, true);
-            bool const t2Ready = waitForLoadedTab(tabMgr, tab2, QStringLiteral("/context-actions?page=2"));
-            auto* view2 = tabMgr->webViewForTab(tab2);
+            QString const urlLocalBare = QStringLiteral("http://localhost:%1/context-actions?page=1").arg(serverA.port());
+            QString const urlLocalWww = QStringLiteral("http://www.localhost:%1/context-actions?page=2").arg(serverA.port());
+            int const tabL1 = tabMgr->createTab(urlLocalBare, true);
+            bool const l1Ready = waitForLoadedTab(tabMgr, tabL1, QStringLiteral("localhost:"));
+            auto* viewL1 = tabMgr->webViewForTab(tabL1);
+            int const tabL2 = tabMgr->createTab(urlLocalWww, true);
+            bool const l2Ready = waitForLoadedTab(tabMgr, tabL2, QStringLiteral("www.localhost:"));
+            auto* viewL2 = tabMgr->webViewForTab(tabL2);
             int const tab3 = tabMgr->createTab(urlB1, true);
             bool const t3Ready = waitForLoadedTab(tabMgr, tab3, QStringLiteral("127.0.0.2"));
             auto* view3 = tabMgr->webViewForTab(tab3);
 
-            tabMgr->activateTab(tab1);
+            // Only Ravel's update_zoom() -> SitePrefsStore propagation syncs localhost <-> www.localhost.
+            tabMgr->activateTab(tabL1);
             waitMs(120);
-            sendCtrlWheel(view1, 120);
-            waitUntil([&]() { return view1 && zoomNearly(view1->zoomLevel(), 1.10); }, 3000);
-            sendCtrlWheel(view1, 120);
+            if (viewL1)
+                viewL1->forceActiveFocus();
+            sendCtrlWheel(viewL1, 120);
+            waitUntil([&]() { return viewL1 && zoomNearly(viewL1->zoomLevel(), 1.10); }, 3000);
+            sendCtrlWheel(viewL1, 120);
             bool const stepA = waitUntil([&]() {
-                return view1 && view2 && view3
-                    && zoomNearly(view1->zoomLevel(), 1.20)
-                    && zoomNearly(view2->zoomLevel(), 1.20)
+                return viewL1 && viewL2 && view3
+                    && zoomNearly(viewL1->zoomLevel(), 1.20)
+                    && zoomNearly(viewL2->zoomLevel(), 1.20)
                     && zoomNearly(view3->zoomLevel(), 1.00);
             }, 3000);
 
-            tabMgr->activateTab(tab2);
+            tabMgr->activateTab(tabL2);
             waitMs(100);
-            if (view2)
-                view2->zoomIn(QStringLiteral("shortcut"));
+            if (viewL2)
+                viewL2->zoomIn(QStringLiteral("shortcut"));
             bool const stepB = waitUntil([&]() {
-                return view1 && view2 && view3
-                    && zoomNearly(view1->zoomLevel(), 1.30)
-                    && zoomNearly(view2->zoomLevel(), 1.30)
+                return viewL1 && viewL2 && view3
+                    && zoomNearly(viewL1->zoomLevel(), 1.30)
+                    && zoomNearly(viewL2->zoomLevel(), 1.30)
                     && zoomNearly(view3->zoomLevel(), 1.00);
             }, 2000);
 
-            tabMgr->activateTab(tab1);
+            tabMgr->activateTab(tabL1);
             waitMs(80);
-            if (view1)
-                view1->forceActiveFocus();
+            if (viewL1)
+                viewL1->forceActiveFocus();
             sendWindowCtrlKey(quickWin, Qt::Key_0, QStringLiteral("0"));
             bool const stepC = waitUntil([&]() {
-                return view1 && view2 && view3
-                    && zoomNearly(view1->zoomLevel(), 1.00)
-                    && zoomNearly(view2->zoomLevel(), 1.00)
+                return viewL1 && viewL2 && view3
+                    && zoomNearly(viewL1->zoomLevel(), 1.00)
+                    && zoomNearly(viewL2->zoomLevel(), 1.00)
                     && zoomNearly(view3->zoomLevel(), 1.00);
             }, 2000);
 
-            tabMgr->closeTab(tab2);
+            tabMgr->closeTab(tabL1);
+            tabMgr->closeTab(tabL2);
             tabMgr->closeTab(tab3);
             tabMgr->activateTab(tab1);
             waitMs(80);
 
-            bool const ok = t2Ready && t3Ready && stepA && stepB && stepC;
+            bool const ok = l1Ready && l2Ready && t3Ready && stepA && stepB && stepC;
             reportStep(QStringLiteral("4.same-site-tabs-sync-other-site-isolated"), ok,
-                QStringLiteral("t2=%1 t3=%2 stepA=%3 stepB=%4 stepC=%5")
-                    .arg(t2Ready).arg(t3Ready).arg(stepA).arg(stepB).arg(stepC));
+                QStringLiteral("l1=%1 l2=%2 t3=%3 stepA=%4 stepB=%5 stepC=%6")
+                    .arg(l1Ready).arg(l2Ready).arg(t3Ready).arg(stepA).arg(stepB).arg(stepC));
+        }
+
+        // ---- Step 4c (M1): Navigating a zoomed tab away keeps sibling tab, engine host setting, and saved zoom intact ----
+        {
+            int const tabX = tabMgr->createTab(urlA1, true);
+            bool const xReady = waitForLoadedTab(tabMgr, tabX, QStringLiteral("/context-actions?page=1"));
+            auto* viewX = tabMgr->webViewForTab(tabX);
+            int const tabY = tabMgr->createTab(urlA2, true);
+            bool const yReady = waitForLoadedTab(tabMgr, tabY, QStringLiteral("/context-actions?page=2"));
+            auto* viewY = tabMgr->webViewForTab(tabY);
+
+            tabMgr->activateTab(tabX);
+            waitMs(80);
+            if (viewX) {
+                viewX->forceActiveFocus();
+                viewX->setZoomLevel(1.40, QStringLiteral("shortcut"));
+                waitUntil([&]() { return viewX && viewY && zoomNearly(viewX->zoomLevel(), 1.40) && zoomNearly(viewY->zoomLevel(), 1.40); }, 2000);
+                sendCtrlWheel(viewX, 120);
+            }
+            bool const both150 = waitUntil([&]() {
+                return viewX && viewY
+                    && zoomNearly(viewX->zoomLevel(), 1.50)
+                    && zoomNearly(viewY->zoomLevel(), 1.50)
+                    && zoomNearly(sitePrefs->zoomForUrl(siteABase), 1.50);
+            }, 3000);
+
+            // Immediately (no 1.5 s settle wait) type a new address in tabX while tabY stays on Site A.
+            double minY = viewY ? viewY->zoomLevel() : 0.0;
+            if (viewX)
+                viewX->loadUrl(urlB1);
+            bool const xNavDone = waitUntil([&]() {
+                if (viewY)
+                    minY = std::min(minY, viewY->zoomLevel());
+                return viewX && viewX->hasLivePageView()
+                    && viewX->url().contains(QStringLiteral("127.0.0.2"))
+                    && !viewX->isLoading();
+            }, 15000);
+            waitMs(150);
+            if (viewY)
+                minY = std::min(minY, viewY->zoomLevel());
+
+            double const finalY = viewY ? viewY->zoomLevel() : 0.0;
+            double const finalX = viewX ? viewX->zoomLevel() : 0.0;
+            double const savedA = sitePrefs->zoomForUrl(siteABase);
+            double engineA = 0.0;
+            if (viewY && viewY->pageViewPtr() && WebView::Application::is_initialized()) {
+                auto const hostA = viewY->pageViewPtr()->current_host_for_settings();
+                engineA = WebView::Application::the().settings().zoom_for_host(hostA, WebView::IsPrivate::No);
+            }
+
+            // Open a fresh tab on Site A and confirm it stays at 1.50 from commit through load finish.
+            int const tabZ = tabMgr->createTab(urlA1, true);
+            double minZAfterCommit = 99.0;
+            bool const zReady = waitUntil([&]() {
+                auto* vz = tabMgr->webViewForTab(tabZ);
+                if (vz && vz->hasLivePageView() && vz->pageViewPtr()) {
+                    auto const hz = vz->pageViewPtr()->current_host_for_settings();
+                    if (!hz.is_empty())
+                        minZAfterCommit = std::min(minZAfterCommit, vz->zoomLevel());
+                }
+                return vz && vz->hasLivePageView()
+                    && vz->url().contains(QStringLiteral("127.0.0.1"))
+                    && !vz->isLoading();
+            }, 15000);
+            auto* viewZ = tabMgr->webViewForTab(tabZ);
+            waitMs(100);
+            double const finalZ = viewZ ? viewZ->zoomLevel() : 0.0;
+            if (minZAfterCommit > 10.0)
+                minZAfterCommit = finalZ;
+
+            bool const ok = xReady && yReady && both150 && xNavDone && zReady
+                && zoomNearly(minY, 1.50) && zoomNearly(finalY, 1.50)
+                && zoomNearly(finalX, 1.00) && zoomNearly(savedA, 1.50)
+                && zoomNearly(engineA, 1.50) && zoomNearly(finalZ, 1.50)
+                && zoomNearly(minZAfterCommit, 1.50);
+            reportStep(QStringLiteral("4c.navigating-away-keeps-sibling-and-saved-zoom"), ok,
+                QStringLiteral("xR=%1 yR=%2 both150=%3 xNav=%4 zR=%5 minY=%6 y=%7 x=%8 savedA=%9 engineA=%10 z=%11 minZ=%12")
+                    .arg(xReady).arg(yReady).arg(both150).arg(xNavDone).arg(zReady)
+                    .arg(minY).arg(finalY).arg(finalX).arg(savedA).arg(engineA).arg(finalZ).arg(minZAfterCommit));
+
+            tabMgr->closeTab(tabX);
+            tabMgr->closeTab(tabY);
+            tabMgr->closeTab(tabZ);
+            tabMgr->activateTab(tab1);
+            if (view1)
+                view1->setZoomLevel(1.00, QStringLiteral("panel"));
+            QMetaObject::invokeMethod(zoomIndicator, "dismissNow");
+            waitMs(120);
+        }
+
+        // ---- Step 4d (M2): Engine broadcast within 1.5 s wheel window is never misread as user wheel zoom ----
+        {
+            tabMgr->activateTab(tab1);
+            waitMs(80);
+            if (view1) {
+                view1->forceActiveFocus();
+                sendCtrlWheel(view1, 120);
+                waitUntil([&]() { return view1 && zoomNearly(view1->zoomLevel(), 1.10); }, 3000);
+                sendCtrlWheel(view1, 120);
+            }
+            bool const wheeled120 = waitUntil([&]() {
+                return view1 && zoomNearly(view1->zoomLevel(), 1.20)
+                    && zoomNearly(sitePrefs->zoomForUrl(siteABase), 1.20);
+            }, 3000);
+            QMetaObject::invokeMethod(zoomIndicator, "dismissNow");
+            waitMs(30);
+
+            int wheelActionCount = 0;
+            auto wheelSpy = QObject::connect(tabMgr, &TabManager::tabZoomActionCompleted, tabMgr,
+                [&](int tid, double, QString const& src) {
+                    if (tid == tab1 && src == QStringLiteral("wheel"))
+                        ++wheelActionCount;
+                });
+
+            bool broadcastSent = false;
+            if (view1 && view1->pageViewPtr() && WebView::Application::is_initialized()) {
+                auto const hostA = view1->pageViewPtr()->current_host_for_settings();
+                if (!hostA.is_empty()) {
+                    broadcastSent = true;
+                    WebView::Application::the().settings().set_zoom_for_host(hostA, 1.40, WebView::IsPrivate::No);
+                }
+            }
+            bool const broadcastApplied = waitUntil([&]() {
+                return view1 && zoomNearly(view1->zoomLevel(), 1.40);
+            }, 3000);
+            waitMs(80);
+            QObject::disconnect(wheelSpy);
+
+            double const savedAfter = sitePrefs->zoomForUrl(siteABase);
+            bool const indHidden = !zoomIndicator->property("visible").toBool();
+            bool const ok = wheeled120 && broadcastSent && broadcastApplied
+                && zoomNearly(savedAfter, 1.20) && wheelActionCount == 0 && indHidden;
+            reportStep(QStringLiteral("4d.engine-broadcast-within-wheel-window-ignored"), ok,
+                QStringLiteral("w120=%1 sent=%2 applied=%3 savedAfter=%4 wheelActions=%5 indHidden=%6")
+                    .arg(wheeled120).arg(broadcastSent).arg(broadcastApplied)
+                    .arg(savedAfter).arg(wheelActionCount).arg(indHidden));
+
+            if (view1)
+                view1->setZoomLevel(1.00, QStringLiteral("panel"));
+            QMetaObject::invokeMethod(zoomIndicator, "dismissNow");
+            waitMs(120);
         }
 
         // ---- Optional screenshots at 125% (light & dark) captured before Step 5 reloads Sidebar via Zero-Chrome ----
@@ -696,6 +964,12 @@ bool runVerifyZoom(VerifyContext& ctx)
             waitUntil([&]() {
                 return tabHoverCard->property("visible").toBool()
                     && tabHoverCard->property("opacity").toDouble() > 0.9;
+            }, 1500);
+            // Allow memory sample + sleep countdown text to populate before capturing hover shots.
+            waitUntil([&]() {
+                QString const left = tabHoverCard->property("meterLeftText").toString();
+                QString const right = tabHoverCard->property("meterRightText").toString();
+                return !right.isEmpty() && (left.contains(QStringLiteral("MB")) || left.contains(QStringLiteral("GB")));
             }, 1500);
             std::cout << "ravel-shell: verify-zoom shot tab-hover-125 prep"
                       << " rowReady=" << rowReady
