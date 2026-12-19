@@ -739,10 +739,62 @@ function escapeHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }
 
-// Detail line: plain section name (`Card`), or `Card` plus the matched description phrase in quotes.
+function isFocusableControl(k) {
+    return Boolean(k && k.visible && k.enabled
+        && (k.activeFocusOnTab || (k.cursorVisible !== undefined && k.readOnly === false)))
+}
+
+function firstFocusable(item) {
+    if (!item)
+        return null
+    var kids = item.children
+    if (!kids)
+        return null
+    for (var i = 0; i < kids.length; ++i) {
+        var k = kids[i]
+        if (!k || !k.visible)
+            continue
+        if (isFocusableControl(k))
+            return k
+        var deeper = firstFocusable(k)
+        if (deeper)
+            return deeper
+    }
+    return null
+}
+
+function hiddenHint(entry, cfg) {
+    if (!entry || !cfg)
+        return ""
+    var id = String(entry.id || "")
+    if (id === "tabs_new_tab_url" && cfg.newTabPage !== undefined && String(cfg.newTabPage) !== "website")
+        return "Shown when New tabs open is A website"
+    if ((id === "tabs_start_page_shortcut_labels" || id === "tabs_start_page_shortcuts")
+            && cfg.startPageLayout !== undefined && String(cfg.startPageLayout) === "search-only")
+        return "Shown when Start page layout includes shortcuts"
+    if (id === "search_custom_url" && cfg.searchEngine !== undefined && String(cfg.searchEngine) !== "custom")
+        return "Shown when Search engine is Custom"
+    if (id === "fallback_custom_command" && cfg.fallbackBrowser !== undefined) {
+        var fb = String(cfg.fallbackBrowser || "")
+        if (fb === "auto" || /\.desktop$/i.test(fb))
+            return "Shown when Fallback browser is Custom command"
+    }
+    if (id.indexOf("space_trust_") === 0 || id.indexOf("space_public_web_") === 0) {
+        if (cfg.automationEnabled === false)
+            return "Shown when Allow local scripts & assistants is on"
+        if (id.indexOf("space_public_web_") === 0 && cfg.spaceAutomationTrust
+                && String(cfg.spaceAutomationTrust(id.slice(17)) || "off") === "off")
+            return "Shown when Space access is on"
+    }
+    return ""
+}
+
+// Detail line: plain section name (`Card`), plus either the matched description phrase in quotes
+// or a short hint when the row is currently hidden behind another setting.
 // Internal TOML keys remain searchable via `entry.key` in scoreEntry(), but are never shown here.
-function detailFor(entry, query) {
+function detailFor(entry, query, cfg) {
     var card = String(entry.card || "")
+    var hint = hiddenHint(entry, cfg)
     var qWords = words(query)
     var titleW = words(entry.title)
     var inTitle = true
@@ -751,22 +803,112 @@ function detailFor(entry, query) {
             inTitle = false
     }
     if (!inTitle && String(entry.desc || "").length > 0 && anyWordStartsWith(words(entry.desc), qWords[0] || ""))
-        return { card: card, quote: "“" + String(entry.desc).replace(/\.$/, "") + "”", key: "" }
-    return { card: card, quote: "", key: "" }
+        return { card: card, quote: "“" + String(entry.desc).replace(/\.$/, "") + "”", hint: hint, key: "" }
+    return { card: card, quote: "", hint: hint, key: "" }
 }
 
 // ---- Current values for result rows (§5.1) ----
 
 function onOff(v) { return v ? "On" : "Off" }
 
-// "Freeze", "Unload after 2h", or "Default" when [lifecycle.<kind>] has no level.
+function durationLabel(raw) {
+    var s = String(raw || "").trim()
+    var m = /^(\d+)\s*(s|m|h|d)$/i.exec(s)
+    if (!m)
+        return s
+    var n = parseInt(m[1], 10)
+    var unit = m[2].toLowerCase()
+    var word = unit === "s" ? (n === 1 ? "second" : "seconds")
+        : unit === "m" ? (n === 1 ? "minute" : "minutes")
+        : unit === "h" ? (n === 1 ? "hour" : "hours")
+        : (n === 1 ? "day" : "days")
+    return n + " " + word
+}
+
+var swatchNames = {
+    "#7AA2F7": "Blue",
+    "#9ECE6A": "Green",
+    "#E0AF68": "Amber",
+    "#F7768E": "Rose",
+    "#BB9AF7": "Purple",
+    "#7DCFFF": "Cyan",
+    "#161B26": "Slate",
+    "#211A26": "Plum",
+    "#17201C": "Forest",
+    "#232323": "Charcoal",
+    "#14202A": "Ocean",
+    "#EEF2F7": "Mist",
+    "#F6EEF0": "Blush",
+    "#EEF3EE": "Sage",
+    "#F5F1EA": "Sand",
+    "#EAF2F8": "Sky"
+}
+
+function colorLabel(raw, isAccent) {
+    var s = String(raw || "").trim()
+    if (isAccent && s === "system")
+        return "System"
+    if (s.length === 0)
+        return "None"
+    var upper = s.toUpperCase()
+    if (swatchNames[upper])
+        return swatchNames[upper]
+    if (/^#[0-9A-F]{3,8}$/.test(upper))
+        return "Custom"
+    return s
+}
+
+function colorSwatch(entry, cfg) {
+    if (!entry || !cfg)
+        return ""
+    if (entry.id === "theme_accent") {
+        var accent = String(cfg.themeAccent || "").trim()
+        return /^#[0-9a-f]{3,8}$/i.test(accent) ? accent : ""
+    }
+    if (entry.id === "theme_glass_tint") {
+        if (!cfg.themeGlassTintExplicit)
+            return ""
+        var tint = String(cfg.themeGlassTint || "").trim()
+        return /^#[0-9a-f]{3,8}$/i.test(tint) ? tint : ""
+    }
+    return ""
+}
+
+function fallbackBrowserLabel(cfg, launcher) {
+    var raw = String(cfg.fallbackBrowser || "").trim()
+    if (raw.length === 0 || raw === "auto") {
+        var autoName = ""
+        if (launcher && launcher.autoBrowserName)
+            autoName = String(launcher.autoBrowserName)
+        else if (launcher && launcher.resolvedBrowserName)
+            autoName = String(launcher.resolvedBrowserName() || "")
+        else if (cfg.fallbackAutoBrowserName)
+            autoName = String(cfg.fallbackAutoBrowserName)
+        return autoName.length > 0 ? "Auto (" + autoName + ")" : "Auto"
+    }
+    if (launcher && launcher.describeBrowserValue) {
+        var desc = launcher.describeBrowserValue(raw)
+        if (desc && desc.found && String(desc.name || "").length > 0)
+            return String(desc.name)
+        return "Not found"
+    }
+    if (cfg.fallbackBrowserName !== undefined) {
+        var named = String(cfg.fallbackBrowserName || "").trim()
+        return named.length > 0 ? named : "Not found"
+    }
+    if (/\.desktop$/i.test(raw))
+        return "Not found"
+    return raw
+}
+
+// "Freeze", "Unload after 2 hours", or "Default" when [lifecycle.<kind>] has no level.
 function sleepLabel(cfg, kind) {
     var level = cfg && cfg.lifecycleKindSleep ? String(cfg.lifecycleKindSleep(kind) || "") : ""
     if (level.length === 0)
         return "Default"
     if (level === "unload") {
         var after = String(cfg.lifecycleKindUnloadAfter(kind) || "")
-        return after.length > 0 ? "Unload after " + after : "Unload after"
+        return after.length > 0 ? "Unload after " + durationLabel(after) : "Unload after"
     }
     return labelFor(level, ["always-awake", "Always awake", "doze", "Doze", "freeze", "Freeze"])
 }
@@ -780,7 +922,7 @@ function labelFor(value, pairs) {
     return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : ""
 }
 
-function valueText(entry, cfg) {
+function valueText(entry, cfg, launcher) {
     if (!entry || !cfg)
         return ""
     switch (entry.id) {
@@ -791,12 +933,12 @@ function valueText(entry, cfg) {
     case "peek_enabled": return onOff(cfg.peekEnabled)
     case "peek_open_external_links_in_peek": return onOff(cfg.peekOpenExternalLinks)
     case "theme_mode": return labelFor(cfg.themeMode, [])
-    case "theme_accent": return cfg.themeAccent === "system" ? "System" : String(cfg.themeAccent || "")
+    case "theme_accent": return colorLabel(cfg.themeAccent, true)
     case "appearance_app_icon": return labelFor(cfg.appIcon, [])
     case "appearance_app_icon_desktop": return onOff(cfg.appIconDesktop)
     case "window_glass": return labelFor(cfg.glassMode, [])
     case "theme_glass_opacity": return Math.round(Number(cfg.glassOpacity || 0) * 100) + " %"
-    case "theme_glass_tint": return (cfg.themeGlassTintExplicit && String(cfg.themeGlassTint || "").length > 0) ? String(cfg.themeGlassTint) : "None"
+    case "theme_glass_tint": return cfg.themeGlassTintExplicit ? colorLabel(cfg.themeGlassTint, false) : "None"
     case "chrome_mode": return labelFor(cfg.chromeMode, ["sidebar", "Sidebar", "none", "Zero-Chrome"])
     case "sidebar_side": return labelFor(cfg.sidebarSide, [])
     case "sidebar_density": return labelFor(cfg.density, [])
@@ -817,7 +959,7 @@ function valueText(entry, cfg) {
     case "tabs_close_button_behavior": return labelFor(cfg.closeButtonBehavior, ["unload-then-close", "Unload first", "close", "Close tab"])
     case "tabs_show_close_on_active": return onOff(cfg.showCloseOnActive)
     case "tabs_hover_cards": return onOff(cfg.tabHoverCards)
-    case "tabs_archive_after": return labelFor(cfg.archiveAfter, ["12h", "12 hours", "24h", "24 hours", "7d", "7 days", "30d", "30 days", "never", "Never"])
+    case "tabs_archive_after": return String(cfg.archiveAfter || "") === "never" ? "Never" : durationLabel(cfg.archiveAfter)
     case "sidebar_stack_popover_trigger": return labelFor(cfg.stackPopoverTrigger, [])
     case "tabs_collapsed_group_shows": return labelFor(cfg.collapsedGroupShows, ["active", "Active tab", "active-and-loaded", "Active & loaded", "none", "Hide all"])
     case "lifecycle_enabled": return onOff(cfg.lifecycleEnabled)
@@ -825,7 +967,7 @@ function valueText(entry, cfg) {
     case "lifecycle_pinned": return sleepLabel(cfg, "pinned")
     case "lifecycle_today": return sleepLabel(cfg, "today")
     case "lifecycle_notifications_doze": return onOff(cfg.lifecycleNotificationsDoze)
-    case "lifecycle_freeze_after": return labelFor(cfg.lifecycleFreezeAfter, ["30s", "30 seconds", "1m", "1 minute", "2m", "2 minutes", "5m", "5 minutes", "10m", "10 minutes", "30m", "30 minutes"])
+    case "lifecycle_freeze_after": return durationLabel(cfg.lifecycleFreezeAfter)
     case "lifecycle_memory_budget": {
         var b = String(cfg.lifecycleMemoryBudget || "")
         if (b === "auto")
@@ -852,7 +994,7 @@ function valueText(entry, cfg) {
     case "media_playing_elsewhere": return labelFor(cfg.mediaPlayingElsewhere, ["follow", "Follows Me", "stay", "Stays in Its Space", "pause", "Pauses"])
     case "media_paused_elsewhere": return labelFor(cfg.mediaPausedElsewhere, ["stay", "Stays in Its Space", "follow", "Follows Me"])
     case "media_keep_paused": return labelFor(cfg.mediaKeepPaused, ["dismissed", "Until Dismissed", "1h", "For 1 Hour", "1d", "For 1 Day", "off", "Don't Keep"])
-    case "fallback_browser": return labelFor(cfg.fallbackBrowser, ["auto", "Auto"])
+    case "fallback_browser": return fallbackBrowserLabel(cfg, launcher)
     case "fallback_auto_redirect": return onOff(cfg.fallbackAutoRedirect)
     case "vim_enabled": return onOff(cfg.vimEnabled)
     case "vim_hint_chars": return String(cfg.vimHintChars || "")

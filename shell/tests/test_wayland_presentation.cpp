@@ -1078,6 +1078,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsFallback",
                  "SettingsGeneral",
                  "SettingsHeader",
+                 "SettingsHitHighlight",
                  "SettingsImport",
                  "SettingsKeyCaps",
                  "SettingsLicenses",

@@ -214,7 +214,8 @@ void test_plain_value_labels()
             privacyHideCookiePopups: true,
             privacyUpdateListsDaily: false,
             themeGlassTintExplicit: false,
-            themeGlassTint: "#161B26"
+            themeGlassTint: "#161B26",
+            themeAccent: "#7AA2F7"
         };
         const noLimitCfg = Object.assign({}, baseCfg, { lifecycleMemoryBudget: "off" });
         const customTintCfg = Object.assign({}, baseCfg, { themeGlassTintExplicit: true, themeGlassTint: "#161B26" });
@@ -231,7 +232,8 @@ void test_plain_value_labels()
             privacyCookies: val("privacy_hide_cookie_popups", baseCfg),
             privacyDaily: val("privacy_update_lists_daily", baseCfg),
             glassTintDefault: val("theme_glass_tint", baseCfg),
-            glassTintCustom: val("theme_glass_tint", customTintCfg)
+            glassTintCustom: val("theme_glass_tint", customTintCfg),
+            accentBlue: val("theme_accent", baseCfg)
         };
     )JS"));
     if (res.isError()) {
@@ -255,7 +257,8 @@ void test_plain_value_labels()
         { "privacyCookies", "On" },
         { "privacyDaily", "Off" },
         { "glassTintDefault", "None" },
-        { "glassTintCustom", "#161B26" },
+        { "glassTintCustom", "Slate" },
+        { "accentBlue", "Blue" },
     };
     QStringList diffs;
     for (auto const& c : cases) {
@@ -267,6 +270,294 @@ void test_plain_value_labels()
     check(diffs.isEmpty(), "plain-value-labels", diffs.join(QStringLiteral("; ")));
 }
 
+void test_duration_and_sleep_labels()
+{
+    QJSEngine engine;
+    QJSValue const res = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        const makeSleepCfg = (after) => ({
+            lifecycleKindSleep: () => "unload",
+            lifecycleKindUnloadAfter: () => after
+        });
+        return {
+            d1s: durationLabel("1s"),
+            d30s: durationLabel("30s"),
+            d1m: durationLabel("1m"),
+            d45m: durationLabel("45m"),
+            d1h: durationLabel("1h"),
+            d2h: durationLabel("2h"),
+            d1d: durationLabel("1d"),
+            d7d: durationLabel("7d"),
+            sleep2h: valueText(entryById("lifecycle_today"), makeSleepCfg("2h")),
+            sleep45m: valueText(entryById("lifecycle_essentials"), makeSleepCfg("45m")),
+            archive24h: valueText(entryById("tabs_archive_after"), { archiveAfter: "24h" }),
+            archiveNever: valueText(entryById("tabs_archive_after"), { archiveAfter: "never" })
+        };
+    )JS"));
+    if (res.isError()) {
+        check(false, "duration-and-sleep-labels", res.toString());
+        return;
+    }
+    struct Expect { char const* prop; char const* want; };
+    Expect const cases[] = {
+        { "d1s", "1 second" },
+        { "d30s", "30 seconds" },
+        { "d1m", "1 minute" },
+        { "d45m", "45 minutes" },
+        { "d1h", "1 hour" },
+        { "d2h", "2 hours" },
+        { "d1d", "1 day" },
+        { "d7d", "7 days" },
+        { "sleep2h", "Unload after 2 hours" },
+        { "sleep45m", "Unload after 45 minutes" },
+        { "archive24h", "24 hours" },
+        { "archiveNever", "Never" },
+    };
+    QStringList diffs;
+    for (auto const& c : cases) {
+        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
+        QString const want = QString::fromLatin1(c.want);
+        if (got != want)
+            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
+    }
+    check(diffs.isEmpty(), "duration-and-sleep-labels", diffs.join(QStringLiteral("; ")));
+}
+
+void test_fallback_browser_plain_name()
+{
+    QJSEngine engine;
+    QJSValue const res = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        const launcher = {
+            autoBrowserName: "Firefox",
+            describeBrowserValue(v) {
+                if (v === "org.mozilla.firefox.desktop") return { found: true, name: "Firefox" };
+                if (v === "ardia-nightly.desktop") return { found: true, name: "Ardia Nightly" };
+                return { found: false, name: "" };
+            }
+        };
+        const fb = entryById("fallback_browser");
+        return {
+            autoVal: valueText(fb, { fallbackBrowser: "auto" }, launcher),
+            firefox: valueText(fb, { fallbackBrowser: "org.mozilla.firefox.desktop" }, launcher),
+            ardia: valueText(fb, { fallbackBrowser: "ardia-nightly.desktop" }, launcher),
+            missing: valueText(fb, { fallbackBrowser: "missing.browser.desktop" }, launcher),
+            noLauncherDesktop: valueText(fb, { fallbackBrowser: "org.mozilla.firefox.desktop" }, null),
+            customCmd: valueText(fb, { fallbackBrowser: "/usr/bin/mybrowser" }, null)
+        };
+    )JS"));
+    if (res.isError()) {
+        check(false, "fallback-browser-plain-name", res.toString());
+        return;
+    }
+    struct Expect { char const* prop; char const* want; };
+    Expect const cases[] = {
+        { "autoVal", "Auto (Firefox)" },
+        { "firefox", "Firefox" },
+        { "ardia", "Ardia Nightly" },
+        { "missing", "Not found" },
+        { "noLauncherDesktop", "Not found" },
+        { "customCmd", "/usr/bin/mybrowser" },
+    };
+    QStringList diffs;
+    for (auto const& c : cases) {
+        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
+        QString const want = QString::fromLatin1(c.want);
+        if (got != want)
+            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
+    }
+    check(diffs.isEmpty(), "fallback-browser-plain-name", diffs.join(QStringLiteral("; ")));
+}
+
+void test_color_names_and_swatches()
+{
+    QJSEngine engine;
+    QJSValue const res = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        const accent = entryById("theme_accent");
+        const tint = entryById("theme_glass_tint");
+        return {
+            blueText: valueText(accent, { themeAccent: "#7AA2F7" }),
+            blueSwatch: colorSwatch(accent, { themeAccent: "#7AA2F7" }),
+            sysText: valueText(accent, { themeAccent: "system" }),
+            sysSwatch: colorSwatch(accent, { themeAccent: "system" }),
+            customText: valueText(accent, { themeAccent: "#123456" }),
+            customSwatch: colorSwatch(accent, { themeAccent: "#123456" }),
+            slateText: valueText(tint, { themeGlassTintExplicit: true, themeGlassTint: "#161B26" }),
+            slateSwatch: colorSwatch(tint, { themeGlassTintExplicit: true, themeGlassTint: "#161B26" }),
+            noneText: valueText(tint, { themeGlassTintExplicit: false, themeGlassTint: "#161B26" }),
+            noneSwatch: colorSwatch(tint, { themeGlassTintExplicit: false, themeGlassTint: "#161B26" })
+        };
+    )JS"));
+    if (res.isError()) {
+        check(false, "color-names-and-swatches", res.toString());
+        return;
+    }
+    struct Expect { char const* prop; char const* want; };
+    Expect const cases[] = {
+        { "blueText", "Blue" },
+        { "blueSwatch", "#7AA2F7" },
+        { "sysText", "System" },
+        { "sysSwatch", "" },
+        { "customText", "Custom" },
+        { "customSwatch", "#123456" },
+        { "slateText", "Slate" },
+        { "slateSwatch", "#161B26" },
+        { "noneText", "None" },
+        { "noneSwatch", "" },
+    };
+    QStringList diffs;
+    for (auto const& c : cases) {
+        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
+        QString const want = QString::fromLatin1(c.want);
+        if (got != want)
+            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
+    }
+    check(diffs.isEmpty(), "color-names-and-swatches", diffs.join(QStringLiteral("; ")));
+}
+
+void test_hidden_child_hints()
+{
+    QJSEngine engine;
+    QJSValue const res = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        const spaceTrust = { id: "space_trust_ws1", page: "automation", card: "Personal", title: "Access for Personal", desc: "", key: "automation.spaces.ws1.trust" };
+        return {
+            urlHidden: detailFor(entryById("tabs_new_tab_url"), "start", { newTabPage: "start-page" }).hint,
+            urlShown: detailFor(entryById("tabs_new_tab_url"), "start", { newTabPage: "website" }).hint,
+            spaceHidden: detailFor(spaceTrust, "access", { automationEnabled: false }).hint,
+            spaceShown: detailFor(spaceTrust, "access", { automationEnabled: true }).hint
+        };
+    )JS"));
+    if (res.isError()) {
+        check(false, "hidden-child-hints", res.toString());
+        return;
+    }
+    bool const ok = res.property(QStringLiteral("urlHidden")).toString() == QStringLiteral("Shown when New tabs open is A website")
+        && res.property(QStringLiteral("urlShown")).toString().isEmpty()
+        && res.property(QStringLiteral("spaceHidden")).toString() == QStringLiteral("Shown when Allow local scripts & assistants is on")
+        && res.property(QStringLiteral("spaceShown")).toString().isEmpty();
+    check(ok, "hidden-child-hints",
+          QStringLiteral("urlHidden='%1' spaceHidden='%2'")
+              .arg(res.property(QStringLiteral("urlHidden")).toString(),
+                   res.property(QStringLiteral("spaceHidden")).toString()));
+}
+
+void test_every_entry_value_plain()
+{
+    QJSEngine engine;
+    QJSValue const res = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        const cfg = {
+            searchEngine: "duckduckgo",
+            paletteProvider: "auto",
+            paletteEnabled: true,
+            paletteDisableBuiltinWhenExternal: false,
+            peekEnabled: true,
+            peekOpenExternalLinks: false,
+            themeMode: "dark",
+            themeAccent: "#7AA2F7",
+            appIcon: "carbon",
+            appIconDesktop: true,
+            glassMode: "auto",
+            glassOpacity: 0.78,
+            themeGlassTintExplicit: true,
+            themeGlassTint: "#161B26",
+            chromeMode: "sidebar",
+            sidebarSide: "left",
+            density: "default",
+            windowInset: 8,
+            windowRadius: 12,
+            windowControls: "auto",
+            motionMode: "full",
+            motionBounce: "subtle",
+            essentialGlow: "favicon",
+            newTabPage: "website",
+            newTabUrl: "https://kagi.com",
+            startPageLayout: "full",
+            startPageShortcutLabels: true,
+            startPageShortcuts: "both",
+            linkOpenPosition: "below-active",
+            inheritFolder: true,
+            newTabPosition: "bottom",
+            closeButtonBehavior: "unload-then-close",
+            showCloseOnActive: false,
+            tabHoverCards: true,
+            archiveAfter: "24h",
+            stackPopoverTrigger: "click",
+            collapsedGroupShows: "active",
+            lifecycleEnabled: true,
+            lifecycleKindSleep: () => "unload",
+            lifecycleKindUnloadAfter: () => "2h",
+            lifecycleNotificationsDoze: true,
+            lifecycleFreezeAfter: "5m",
+            lifecycleMemoryBudget: "auto",
+            lifecycleAutoMemoryBudgetLabel: "4 GB",
+            lifecyclePsiDiscard: true,
+            lifecycleExemptAudio: true,
+            credentialsEnabled: true,
+            credentialsProvider: "1password",
+            credentialsInlinePopup: true,
+            credentialsFillTotp: true,
+            privacyBlockAdsAndTrackers: true,
+            privacyHideCookiePopups: true,
+            privacyUpdateListsDaily: false,
+            boostsEnabled: true,
+            boostsAllowJs: false,
+            mediaAutoPip: true,
+            mediaMiniPlayer: true,
+            mediaMpris: true,
+            mediaHideWhenWatching: true,
+            mediaPlayingElsewhere: "follow",
+            mediaPausedElsewhere: "stay",
+            mediaKeepPaused: "1h",
+            fallbackBrowser: "org.mozilla.firefox.desktop",
+            fallbackAutoRedirect: false,
+            vimEnabled: true,
+            vimHintChars: "asdf",
+            actionsEnabled: true,
+            automationEnabled: false,
+            automationSpaceEnabled: false
+        };
+        const launcher = {
+            autoBrowserName: "Firefox",
+            describeBrowserValue(v) {
+                return v === "org.mozilla.firefox.desktop"
+                    ? { found: true, name: "Firefox" }
+                    : { found: false, name: "" };
+            }
+        };
+        const sampleCtx = {
+            boostDomains: [{ domain: "example.com" }],
+            builtinActions: [{ id: "copy", label: "Copy link" }],
+            customActions: [{ id: "open", label: "Open externally" }],
+            spaces: [{ id: "ws-1", name: "Personal" }],
+            shortcutGroups: []
+        };
+        const all = entries.concat(expandTemplates(sampleCtx));
+        const bad = [];
+        for (const e of all) {
+            const v = String(valueText(e, cfg, launcher) || "");
+            if (!v) continue;
+            const allowDots = (e.id === "tabs_new_tab_url" || String(e.id).indexOf("boost_") === 0);
+            if (!allowDots && /[a-z0-9]\.[a-z]/i.test(v))
+                bad.push(e.id + " dotted='" + v + "'");
+            if (/(^|\s)\d+[smhd]$/i.test(v))
+                bad.push(e.id + " raw-duration='" + v + "'");
+            if (/^#[0-9a-f]{3,8}$/i.test(v))
+                bad.push(e.id + " hex='" + v + "'");
+        }
+        return { checked: all.length, bad: bad };
+    )JS"));
+    if (res.isError()) {
+        check(false, "every-entry-value-plain", res.toString());
+        return;
+    }
+    QJSValue const bad = res.property(QStringLiteral("bad"));
+    int const count = bad.property(QStringLiteral("length")).toInt();
+    QStringList sample;
+    for (int i = 0; i < count && i < 8; ++i)
+        sample.append(bad.property(i).toString());
+    check(count == 0, "every-entry-value-plain",
+          count > 0 ? QStringLiteral("%1 bad: %2").arg(count).arg(sample.join(QStringLiteral(", ")))
+                    : QStringLiteral("%1 entries checked").arg(res.property(QStringLiteral("checked")).toInt()));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -276,6 +567,11 @@ int main(int argc, char** argv)
     test_detail_no_internal_keys();
     test_internal_key_still_searchable();
     test_plain_value_labels();
+    test_duration_and_sleep_labels();
+    test_fallback_browser_plain_name();
+    test_color_names_and_swatches();
+    test_hidden_child_hints();
+    test_every_entry_value_plain();
     if (g_failed > 0) {
         std::cerr << "ravel-settings-search-tests: FAILED (" << g_failed << ")\n";
         return 1;

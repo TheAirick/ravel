@@ -319,6 +319,7 @@ foreach(_comp
     SettingsFallback.qml
     SettingsGeneral.qml
     SettingsHeader.qml
+    SettingsHitHighlight.qml
     SettingsImport.qml
     SettingsKeyCaps.qml
     SettingsLicenses.qml
@@ -755,6 +756,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsFallback.qml
         qml/components/SettingsGeneral.qml
         qml/components/SettingsHeader.qml
+        qml/components/SettingsHitHighlight.qml
         qml/components/SettingsImport.qml
         qml/components/SettingsKeyCaps.qml
         qml/components/SettingsLicenses.qml

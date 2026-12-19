@@ -1,5 +1,6 @@
 import QtQuick
 import Ravel.Shell
+import "SettingsIndex.js" as SettingsIndex
 
 // Grouped card container with sentence-case section label above a rounded card (§2.4).
 Column {
@@ -9,95 +10,25 @@ Column {
     default property alias contentData: cardColumn.data
 
     // RAV-51 / RAV-84: "you landed here" highlight when a search jump targets a card or block inside it.
-    property real hitOpacity: 0.0
-    readonly property bool highlighted: hitOpacity > 0.01
-    property bool _hitHolding: false
+    readonly property alias hitOpacity: hitOverlay.hitOpacity
+    readonly property bool highlighted: hitOverlay.highlighted
 
     function flashHighlight() {
-        hitInAnim.stop()
-        hitOutAnim.stop()
-        hitHoldTimer.stop()
-        if (Motion.scale <= 0) {
-            cardRoot.hitOpacity = 1.0
-            cardRoot._hitHolding = true
-            hitHoldTimer.interval = 1500
-            hitHoldTimer.start()
-            return
-        }
-        hitHoldTimer.interval = Motion.settingsHitHold
-        hitInAnim.start()
+        hitOverlay.flash()
     }
 
     function fadeHighlight() {
-        cardRoot._hitHolding = false
-        if (Motion.scale <= 0)
-            cardRoot.hitOpacity = 0.0
-        else
-            hitOutAnim.start()
-    }
-
-    function isFocusableControl(k) {
-        return Boolean(k && k.visible && k.enabled
-            && (k.activeFocusOnTab || (k.cursorVisible !== undefined && k.readOnly === false)))
-    }
-
-    function firstFocusable(item) {
-        if (!item)
-            return null
-        var kids = item.children
-        for (var i = 0; i < kids.length; ++i) {
-            var k = kids[i]
-            if (!k || !k.visible)
-                continue
-            if (cardRoot.isFocusableControl(k))
-                return k
-            var deeper = cardRoot.firstFocusable(k)
-            if (deeper)
-                return deeper
-        }
-        return null
+        hitOverlay.fade()
     }
 
     function focusControl() {
-        var target = cardRoot.firstFocusable(cardColumn)
+        var target = SettingsIndex.firstFocusable(cardColumn)
         if (target) {
             target.forceActiveFocus()
             return true
         }
         cardRoot.forceActiveFocus()
         return true
-    }
-
-    NumberAnimation {
-        id: hitInAnim
-        target: cardRoot
-        property: "hitOpacity"
-        to: 1.0
-        duration: Motion.settingsHitIn
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: Motion.emilEaseOut
-        onFinished: {
-            cardRoot._hitHolding = true
-            hitHoldTimer.start()
-        }
-    }
-
-    Timer {
-        id: hitHoldTimer
-        repeat: false
-        onTriggered: {
-            if (!hitHover.hovered)
-                cardRoot.fadeHighlight()
-        }
-    }
-
-    NumberAnimation {
-        id: hitOutAnim
-        target: cardRoot
-        property: "hitOpacity"
-        to: 0.0
-        duration: Motion.settingsHitOut
-        easing.type: Easing.OutCubic
     }
 
     width: parent ? parent.width : 0
@@ -133,29 +64,12 @@ Column {
         // No clip (keeps scene-graph batching); first/last rows round their own fills (§4.1).
         clip: false
 
-        HoverHandler {
-            id: hitHover
-            onHoveredChanged: {
-                if (!hovered && cardRoot._hitHolding && !hitHoldTimer.running)
-                    cardRoot.fadeHighlight()
-                else if (hovered && hitOutAnim.running) {
-                    hitOutAnim.stop()
-                    cardRoot.hitOpacity = 1.0
-                    cardRoot._hitHolding = true
-                }
-            }
-        }
-
-        Rectangle {
+        SettingsHitHighlight {
+            id: hitOverlay
             objectName: "settingsCardHitHighlight"
             anchors.fill: parent
             z: 1
-            radius: cardSurface.radius
-            visible: cardRoot.hitOpacity > 0.001
-            opacity: cardRoot.hitOpacity
-            color: Theme.settingsHitFill
-            border.width: 1
-            border.color: Theme.settingsHitRim
+            cornerRadius: cardSurface.radius
         }
 
         Column {

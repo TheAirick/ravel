@@ -247,8 +247,11 @@ Rectangle {
         settingsPage.searchQuery = String(text || "")
         settingsPage.showingResults = settingsPage.searchQuery.trim().length > 0
         settingsPage.searchHighlight = 0
-        if (settingsPage.showingResults)
+        if (settingsPage.showingResults) {
             contentFlick.contentY = 0
+            if (FallbackLauncher.ensureDiscovered !== undefined)
+                FallbackLauncher.ensureDiscovered()
+        }
     }
 
     // Esc: clear the search and show the page underneath, without touching history.
@@ -311,15 +314,21 @@ Rectangle {
 
     // §5.4: jump to a result. Pushes the destination; the query stays on the entry we leave.
     property var _pendingJump: null
+    property Item lastLandedRow: null
     function activateResult(index) {
         if (index < 0)
             return false
         var entry = (settingsPage.searchResult.flat || [])[index]
+        return settingsPage.jumpToSearchEntry(entry)
+    }
+
+    function jumpToSearchEntry(entry) {
         if (!entry || !entry.page || entry.page.length === 0)
             return false
         var anchor = entry.kind === "shortcut" ? "" : SettingsIndex.anchorForId(entry.id)
         var entryPath = SettingsIndex.entryPath(entry)
         var route = entryPath + (anchor.length > 0 ? "#" + anchor : "")
+        settingsPage.lastLandedRow = null
         settingsPage._pendingJump = entry
         // The entry we leave keeps the query, so Back shows these results again.
         settingsPage._jumpQuery = settingsPage.searchQuery
@@ -332,26 +341,25 @@ Rectangle {
         return true
     }
 
-    function firstFocusableIn(item) {
-        if (!item)
-            return null
-        var kids = item.children
-        for (var i = 0; i < kids.length; ++i) {
-            var k = kids[i]
-            if (!k || !k.visible)
-                continue
-            if (k.enabled && (k.activeFocusOnTab || (k.cursorVisible !== undefined && k.readOnly === false)))
-                return k
-            var deeper = settingsPage.firstFocusableIn(k)
-            if (deeper)
-                return deeper
+    function allSearchableEntries() {
+        var out = []
+        for (var i = 0; i < SettingsIndex.entries.length; ++i) {
+            var e = SettingsIndex.entries[i]
+            if (e.kind !== "where" && String(e.page || "").length > 0)
+                out.push(e)
         }
-        return null
+        var live = SettingsIndex.expandTemplates(settingsPage.searchContext())
+        for (var j = 0; j < live.length; ++j) {
+            if (String(live[j].page || "").length > 0)
+                out.push(live[j])
+        }
+        return out
     }
 
     function landOnRow(row) {
         if (!row)
             return false
+        settingsPage.lastLandedRow = row
         settingsPage.scrollToRow(row, true)
         if (row.flashHighlight !== undefined) {
             row.flashHighlight()
@@ -363,16 +371,16 @@ Rectangle {
                 }
             }
         }
-        if (row.focusControl !== undefined) {
-            row.focusControl()
-        } else if (row.activeFocusOnTab && row.enabled) {
-            row.forceActiveFocus()
-        } else {
-            var inner = settingsPage.firstFocusableIn(row)
-            if (inner)
-                inner.forceActiveFocus()
-            else
+        if (!(row.focusControl !== undefined && row.focusControl())) {
+            if (row.activeFocusOnTab && row.enabled) {
                 row.forceActiveFocus()
+            } else {
+                var inner = SettingsIndex.firstFocusable(row)
+                if (inner)
+                    inner.forceActiveFocus()
+                else
+                    row.forceActiveFocus()
+            }
         }
         return true
     }
@@ -625,33 +633,78 @@ Rectangle {
         return name.indexOf("settingsRow_") === 0 || name.indexOf("settingsControl_") === 0 || name.indexOf("settingsCard_") === 0
     }
 
-    function nearestVisibleFallback(item) {
-        if (!item)
+    function isInteractiveTarget(item) {
+        return Boolean(item && item.enabled !== false && item.rowEnabled !== false)
+    }
+
+    function lastVisibleSettingsTarget(node, requireEnabled) {
+        if (!node || !node.visible || node.height <= 0)
             return null
-        var p = item.parent
-        if (p && p.children) {
-            var kids = p.children
+        var name = node.objectName ? String(node.objectName) : ""
+        // Never descend inside a SettingsRow into its inner settingsControl_*.
+        if (name.indexOf("settingsRow_") === 0)
+            return (!requireEnabled || settingsPage.isInteractiveTarget(node)) ? node : null
+        var kids = node.children
+        if (kids) {
+            for (var i = kids.length - 1; i >= 0; --i) {
+                var found = settingsPage.lastVisibleSettingsTarget(kids[i], requireEnabled)
+                if (found)
+                    return found
+            }
+        }
+        if (settingsPage.isSettingsTargetItem(node) && (!requireEnabled || settingsPage.isInteractiveTarget(node)))
+            return node
+        return null
+    }
+
+    function findFallbackPass(item, root, requireEnabled) {
+        for (var cur = item; cur && cur !== root; cur = cur.parent) {
+            if (cur !== item && cur.visible && cur.height > 0 && settingsPage.isSettingsTargetItem(cur)
+                    && (!requireEnabled || settingsPage.isInteractiveTarget(cur))) {
+                return cur
+            }
+            var p = cur.parent
+            if (p && p.children) {
+                var kids = p.children
+                var curIdx = -1
+                for (var i = 0; i < kids.length; ++i) {
+                    if (kids[i] === cur) {
+                        curIdx = i
+                        break
+                    }
+                }
+                for (var b = curIdx - 1; b >= 0; --b) {
+                    var found = settingsPage.lastVisibleSettingsTarget(kids[b], requireEnabled)
+                    if (found)
+                        return found
+                }
+            }
+        }
+        var sp = item.parent
+        if (sp && sp.children) {
+            var skids = sp.children
             var selfIdx = -1
-            for (var i = 0; i < kids.length; ++i) {
-                if (kids[i] === item) {
-                    selfIdx = i
+            for (var s = 0; s < skids.length; ++s) {
+                if (skids[s] === item) {
+                    selfIdx = s
                     break
                 }
             }
-            for (var b = selfIdx - 1; b >= 0; --b) {
-                if (kids[b] && kids[b].visible && settingsPage.isSettingsTargetItem(kids[b]))
-                    return kids[b]
+            for (var f = selfIdx + 1; f < skids.length; ++f) {
+                var fwd = settingsPage.lastVisibleSettingsTarget(skids[f], requireEnabled)
+                if (fwd)
+                    return fwd
             }
-            for (var f = selfIdx + 1; f < kids.length; ++f) {
-                if (kids[f] && kids[f].visible && settingsPage.isSettingsTargetItem(kids[f]))
-                    return kids[f]
-            }
-        }
-        for (var anc = item.parent; anc; anc = anc.parent) {
-            if (anc.visible && settingsPage.isSettingsTargetItem(anc))
-                return anc
         }
         return null
+    }
+
+    function nearestVisibleFallback(item) {
+        if (!item)
+            return null
+        var root = settingsPage.activePageItem()
+        return settingsPage.findFallbackPass(item, root, true)
+            || settingsPage.findFallbackPass(item, root, false)
     }
 
     // Row for a search-index id ("theme_glass_opacity") on the active page, or null.
@@ -662,12 +715,12 @@ Rectangle {
         var names = ["settingsRow_" + rowId, "settingsControl_" + rowId, "settingsCard_" + rowId]
         for (var n = 0; n < names.length; ++n) {
             for (var i = 0; i < rows.length; ++i) {
-                if (rows[i].objectName === names[n] && rows[i].visible)
+                if (rows[i].objectName === names[n] && rows[i].visible && rows[i].height > 0)
                     return rows[i]
             }
         }
-        // Conditional hidden child rows (e.g. Website address when Start page is selected):
-        // land on the nearest visible controlling row or enclosing card.
+        // Conditional hidden child rows (e.g. Website address when Start page is selected,
+        // or Space access when Automation is off): land on the nearest visible controlling row.
         for (var n2 = 0; n2 < names.length; ++n2) {
             for (var i2 = 0; i2 < rows.length; ++i2) {
                 if (rows[i2].objectName === names[n2]) {
@@ -688,7 +741,7 @@ Rectangle {
         for (var p = 0; p < prefixes.length; ++p) {
             for (var i = 0; i < rows.length; ++i) {
                 var name = String(rows[i].objectName)
-                if (name.indexOf(prefixes[p]) === 0 && rows[i].visible
+                if (name.indexOf(prefixes[p]) === 0 && rows[i].visible && rows[i].height > 0
                         && SettingsIndex.anchorForId(name.slice(prefixes[p].length)) === anchor)
                     return rows[i]
             }
