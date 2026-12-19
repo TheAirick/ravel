@@ -27,6 +27,11 @@ public:
         Isolated,
     };
 
+    enum class RestoreSessionCookies : u8 {
+        No,
+        Yes,
+    };
+
     static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
     static bool platform_reports_scroll_momentum_for_qt_platform(QStringView platform_name);
     static QColor resolve_selection_accent(QColor const& preferredAccent);
@@ -69,7 +74,11 @@ public:
     }
 
 private:
-    RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
+    RavelWebApplication(
+        ByteString ladybird_libexec_dir,
+        EventLoopMode loop_mode,
+        ProcessCoordination coordination,
+        RestoreSessionCookies restore_session_cookies = RestoreSessionCookies::No);
 
     Core::EventLoop& create_platform_event_loop() override;
     void create_platform_actions() override;
@@ -108,6 +117,7 @@ private:
 
     EventLoopMode m_event_loop_mode { EventLoopMode::QtGui };
     ProcessCoordination m_process_coordination { ProcessCoordination::Isolated };
+    RestoreSessionCookies m_restore_session_cookies { RestoreSessionCookies::No };
     Web::CSS::PreferredColorScheme m_preferred_color_scheme { Web::CSS::PreferredColorScheme::Dark };
     WebView::ViewImplementation* m_active_view { nullptr };
     Function<void(URL::URL const&)> m_on_open_url;

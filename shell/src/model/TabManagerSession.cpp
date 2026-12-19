@@ -525,11 +525,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         QString const parsedInternal = internalPageForUrl(sanitizedUrl);
         // RAV-67 session migration: drop legacy empty / "Ravel — Start" / blank / about:srcdoc tabs
         // so starting on a Space with no real tabs calmly opens the Start Page.
+        // Shared with SessionCookiesStore::sessionJsonHasRestorableTabs via SessionStore::isLegacyBlankSessionTab.
         bool const isLegacyStartTab = parsedInternal.isEmpty()
             && (sanitizedUrl.isEmpty()
-                || rawTitle == QStringLiteral("Ravel — Start")
-                || rawUrl.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
-                || rawUrl.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0);
+                || SessionStore::isLegacyBlankSessionTab(rawUrl, rawTitle));
         if (isLegacyStartTab)
             continue;
 
@@ -993,7 +992,9 @@ bool TabManager::saveSessionNow()
     bool const meaningful = SessionStore::isMeaningfulSession(root);
     QString err;
     bool const ok = m_sessionWriter->writeNow(path, SessionStore::encodeSession(root), &err, meaningful);
-    if (!ok && !err.isEmpty())
+    if (ok)
+        emit sessionSavedSync();
+    else if (!err.isEmpty())
         std::cerr << "ravel-shell: failed to save session (" << err.toStdString() << ")\n";
     return ok;
 }
@@ -1025,6 +1026,7 @@ void TabManager::saveSessionInBackground()
         QJsonObject const root = sessionSnapshotToJson(*snap);
         return { SessionStore::encodeSession(root), SessionStore::isMeaningfulSession(root) };
     });
+    emit sessionSavedBackground();
 }
 
 bool TabManager::waitForSessionWrites(int timeoutMs)

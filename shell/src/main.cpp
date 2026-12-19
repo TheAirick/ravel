@@ -39,6 +39,7 @@
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
+#include "model/SessionCookiesStore.h"
 #include "model/SessionStore.h"
 #include "model/OpenFileLimit.h"
 #include "engine/HelperLauncherDir.h"
@@ -54,6 +55,8 @@
 #include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CookieJar.h>
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
 
@@ -438,6 +441,17 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyPrivateSessionOption(
         QStringLiteral("verify-private-session"),
         QStringLiteral("Verify RAV-54 Step A: a Sandboxed login survives unloading every Sandboxed tab (read --auth still sends the cookie), and no private session is held without a Sandboxed Space."));
+    const QCommandLineOption verifySessionCookiesOption(
+        QStringLiteral("verify-session-cookies"),
+        QStringLiteral("Verify RAV-81 session-only cookies survive restart when restoring tabs, stay isolated from Sandboxed Spaces, drop on --reset-session, and survive SIGKILL after a session save."));
+    const QCommandLineOption verifySessionCookiesPhaseOption(
+        QStringLiteral("verify-session-cookies-phase"),
+        QStringLiteral("Internal: one child shell (save|load|reset-load|crash-save|crash-load) of --verify-session-cookies. Refuses to run outside RAVEL_VERIFY_SESSION_COOKIES_SANDBOX."),
+        QStringLiteral("phase"));
+    const QCommandLineOption verifySessionCookiesFixtureOption(
+        QStringLiteral("verify-session-cookies-fixture"),
+        QStringLiteral("Internal: the fixture site base URL for --verify-session-cookies-phase."),
+        QStringLiteral("url"));
     const QCommandLineOption verifyAgentBridgeOption(
         QStringLiteral("verify-agent-bridge"),
         QStringLiteral("Verify RAV-11b interactive live-shell agent bridge: kill switch, read-only vs full-control policy, password redaction, click/fill/type/key/wait/screenshot, colored rim + Pause/Take Over UI, split/switch-space/sleep-tab, and strict isolation."));
@@ -551,6 +565,9 @@ int main(int argc, char* argv[])
     parser.addOption(verifyEssentialsOption);
     parser.addOption(verifyAuthReadOption);
     parser.addOption(verifyPrivateSessionOption);
+    parser.addOption(verifySessionCookiesOption);
+    parser.addOption(verifySessionCookiesPhaseOption);
+    parser.addOption(verifySessionCookiesFixtureOption);
     parser.addOption(verifyAgentBridgeOption);
     parser.addOption(verifyClipboardOption);
     parser.addOption(verifyRicingOnboardingOption);
@@ -635,6 +652,25 @@ int main(int argc, char* argv[])
     const bool verifyEssentials = parser.isSet(verifyEssentialsOption);
     const bool verifyAuthRead = parser.isSet(verifyAuthReadOption);
     const bool verifyPrivateSession = parser.isSet(verifyPrivateSessionOption);
+    const bool verifySessionCookies = parser.isSet(verifySessionCookiesOption);
+    const QString verifySessionCookiesPhase = parser.value(verifySessionCookiesPhaseOption).trimmed();
+    const QString verifySessionCookiesFixture = parser.value(verifySessionCookiesFixtureOption).trimmed();
+    if (!verifySessionCookiesPhase.isEmpty()) {
+        QString why;
+        if ((verifySessionCookiesPhase != QStringLiteral("save")
+                && verifySessionCookiesPhase != QStringLiteral("load")
+                && verifySessionCookiesPhase != QStringLiteral("reset-load")
+                && verifySessionCookiesPhase != QStringLiteral("crash-save")
+                && verifySessionCookiesPhase != QStringLiteral("crash-load"))
+            || verifySessionCookiesFixture.isEmpty()) {
+            std::cerr << "ravel-shell: --verify-session-cookies-phase needs save|load|reset-load|crash-save|crash-load and --verify-session-cookies-fixture\n";
+            return 2;
+        }
+        if (!Ravel::sessionCookiesRestartSandboxOk(&why)) {
+            std::cerr << "ravel-shell: refusing --verify-session-cookies-phase: " << why.toStdString() << "\n";
+            return 2;
+        }
+    }
     const bool verifyAgentBridge = parser.isSet(verifyAgentBridgeOption);
     const bool verifyClipboard = parser.isSet(verifyClipboardOption);
     const bool verifyRicingOnboarding = parser.isSet(verifyRicingOnboardingOption);
@@ -670,7 +706,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload
         || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -715,7 +751,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -757,7 +793,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -913,7 +949,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifySessionCookies && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -1001,6 +1037,7 @@ int main(int argc, char* argv[])
     };
 
     OwnPtr<Ravel::RavelWebApplication> webApp;
+    QString sessionCookiesSnapshotPath;
     int sigtermHandlerId = 0;
     int sigintHandlerId = 0;
     if (!smokeTest) {
@@ -1047,6 +1084,9 @@ int main(int argc, char* argv[])
             .strings = arg_views.span(),
         };
 
+        bool const restoreSessionCookies = Ravel::SessionCookiesStore::shouldRestoreForSession(
+            sessionPersistenceEnabled, resetSession, Ravel::SessionStore::defaultSessionPath());
+
         auto web_app_or_error = Ravel::RavelWebApplication::create(
             engine_args,
             // RAV-48: renderers, media and video helpers start as ravel-helper-launcher, which waits
@@ -1056,7 +1096,10 @@ int main(int argc, char* argv[])
                            .toUtf8()
                            .constData()),
             Ravel::RavelWebApplication::EventLoopMode::QtGui,
-            Ravel::RavelWebApplication::ProcessCoordination::Isolated);
+            Ravel::RavelWebApplication::ProcessCoordination::Isolated,
+            restoreSessionCookies
+                ? Ravel::RavelWebApplication::RestoreSessionCookies::Yes
+                : Ravel::RavelWebApplication::RestoreSessionCookies::No);
         if (web_app_or_error.is_error()) {
             std::cerr << "ravel-shell: failed to initialize Ladybird WebView application: "
                       << web_app_or_error.error().string_literal().characters_without_null_termination()
@@ -1064,6 +1107,17 @@ int main(int argc, char* argv[])
             return 1;
         }
         webApp = web_app_or_error.release_value();
+        // RAV-81: merge crash-safe session-only cookies into the shared jar BEFORE QML loads or
+        // restores any tabs (never touches private/sandboxed jars; removed on --reset-session).
+        if (sessionPersistenceEnabled) {
+            sessionCookiesSnapshotPath = Ravel::SessionCookiesStore::defaultSnapshotPath();
+            if (restoreSessionCookies) {
+                if (auto* jar = WebView::Application::default_session().cookie_jar.ptr())
+                    Ravel::SessionCookiesStore::restoreFileIntoJar(*jar, sessionCookiesSnapshotPath);
+            } else {
+                Ravel::SessionCookiesStore::removeSnapshot(sessionCookiesSnapshotPath);
+            }
+        }
         auto lastAppliedPrivacy = config->privacySettings();
         Ravel::ContentBlockerBridge::applyPolicy(*webApp, lastAppliedPrivacy);
         QObject::connect(config, &Ravel::RavelConfig::configChanged, &app, [config, &webApp, lastAppliedPrivacy]() mutable {
@@ -1523,12 +1577,24 @@ int main(int argc, char* argv[])
         // so unloading every Sandboxed tab never signs the assistant (or the user) out.
         Ravel::PrivateSessionKeeper privateSessionKeeper;
         privateSessionKeeper.setConfig(config);
+        Ravel::SessionCookiesStore sessionCookiesStore;
         if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
             authReadService.setTabManager(tabMgr);
             agentBridgeService.setTabManager(tabMgr);
             privateSessionKeeper.setTabManager(tabMgr);
+            if (sessionPersistenceEnabled && !sessionCookiesSnapshotPath.isEmpty()) {
+                sessionCookiesStore.setSnapshotPath(sessionCookiesSnapshotPath);
+                sessionCookiesStore.setPersistenceEnabled(true);
+                sessionCookiesStore.bindTabManager(tabMgr);
+            }
         }
         QObject::connect(&app, &QCoreApplication::aboutToQuit, &privateSessionKeeper, &Ravel::PrivateSessionKeeper::shutdown);
+        if (sessionPersistenceEnabled && !sessionCookiesSnapshotPath.isEmpty()) {
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, &sessionCookiesStore, [&sessionCookiesStore]() {
+                sessionCookiesStore.saveNow();
+                sessionCookiesStore.shutdown();
+            });
+        }
 
         Ravel::AutomationServer automationServer;
         automationServer.setConfig(config);
@@ -1706,6 +1772,13 @@ int main(int argc, char* argv[])
             { verifyEssentials, true, Ravel::runVerifyEssentials },
             { verifyAuthRead, true, Ravel::runVerifyAuthRead },
             { verifyPrivateSession, true, Ravel::runVerifyPrivateSession },
+            { verifySessionCookies, false, Ravel::runVerifySessionCookies },
+            { !verifySessionCookies && !verifySessionCookiesPhase.isEmpty(), false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(100, &app, [&]() {
+                    Ravel::runVerifySessionCookiesPhase(engine, verifySessionCookiesPhase, verifySessionCookiesFixture);
+                });
+                return true;
+            } },
             { verifyAgentBridge, true, Ravel::runVerifyAgentBridge },
             { verifyClipboard, true, Ravel::runVerifyClipboard },
             { verifyRicingOnboarding, true, Ravel::runVerifyRicingOnboarding },
@@ -1811,7 +1884,7 @@ int main(int argc, char* argv[])
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

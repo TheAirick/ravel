@@ -450,6 +450,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyReader.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifyRicingOnboarding.cpp
+    src/verify/VerifySessionCookies.cpp
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp
     src/verify/VerifySpaceOrganizer.cpp
@@ -643,6 +644,8 @@ qt_add_qml_module(ravel-shell
         src/model/HistoryStore.cpp
         src/model/PeekGeometryStore.h
         src/model/PeekGeometryStore.cpp
+        src/model/SessionCookiesStore.h
+        src/model/SessionCookiesStore.cpp
         src/model/SessionStore.h
         src/model/SessionStore.cpp
         src/model/OpenFileLimit.h
@@ -1187,6 +1190,8 @@ add_executable(ravel-presentation-tests
     src/model/HistoryStore.cpp
     src/model/PeekGeometryStore.h
     src/model/PeekGeometryStore.cpp
+    src/model/SessionCookiesStore.h
+    src/model/SessionCookiesStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
     src/model/OpenFileLimit.h
@@ -1434,6 +1439,8 @@ add_executable(ravel-tabmodel-tests
     src/model/HistoryStore.cpp
     src/model/PeekGeometryStore.h
     src/model/PeekGeometryStore.cpp
+    src/model/SessionCookiesStore.h
+    src/model/SessionCookiesStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
     src/model/OpenFileLimit.h
@@ -2834,6 +2841,17 @@ endforeach()
 add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
 add_test(NAME ravel-tabmodel-fuzz COMMAND ravel-known-bugs-tests --fuzz 3000 --steps 200)
 set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
+
+add_executable(ravel-session-cookies-tests tests/test_session_cookies.cpp ${_ravel_known_bugs_sources})
+set_target_properties(ravel-session-cookies-tests PROPERTIES AUTOMOC ON)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-session-cookies-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
+add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
 
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).

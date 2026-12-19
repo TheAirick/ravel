@@ -2,11 +2,15 @@
 
 #include <QString>
 
+class QQmlApplicationEngine;
+
 namespace Ravel {
 
 struct VerifyContext;
 
 QString defaultRenderCheckUrl(QString const& initialUrl, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris);
+bool sessionCookiesRestartSandboxOk(QString* why = nullptr);
+void runVerifySessionCookiesPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
 
 // Return false to abort main() with exit code 1 before app.exec().
 bool runVerifySmoke(VerifyContext& ctx);
@@ -30,5 +34,6 @@ bool runVerifyTileFolders(VerifyContext& ctx);
 bool runVerifyImport(VerifyContext& ctx);
 bool runVerifyReader(VerifyContext& ctx);
 bool runVerifySpaceOrganizer(VerifyContext& ctx);
+bool runVerifySessionCookies(VerifyContext& ctx);
 
 } // namespace Ravel

@@ -61,6 +61,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 # RAV-54 merge gate: Sandboxed logins survive unloading every Sandboxed tab. Nothing that unloads more
 # Sandboxed tabs (RAV-54 Steps B and C: Sleep Space now, the Automation fast path) merges unless it passes.
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-private-session
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-session-cookies
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-agent-bridge
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ricing-onboarding
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-popouts
