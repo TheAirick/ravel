@@ -33,9 +33,9 @@ Usage:
         and the headers of CHANGELOG.md. Exits non-zero on any problem.
 
     scripts/changelog.py --check-release
-        Same as --check, and also confirm this commit is a clean nightly cut
+        Same as --check, and also confirm this tree is a clean nightly release
         (no unreleased fragments, top CHANGELOG.md header matches
-        <version>-nightly.<N>, clean git tree, and no commits after the cut).
+        <version>-nightly.<N>, and clean git working tree when in a git repo).
 
     scripts/changelog.py --release VERSION [--date YYYY-MM-DD]
                          [--engine-date YYYY-MM-DD] [--dry-run]
@@ -723,17 +723,6 @@ def run_check_release(root: Path) -> int:
             errors.append("could not inspect git status")
         elif status:
             errors.append("working tree has uncommitted changes")
-        head = _git_output(root, "rev-parse", "HEAD")
-        counter_commit = _git_output(
-            root, "log", "-1", "--format=%H", "--", NIGHTLY_COUNTER_REL.as_posix()
-        )
-        if not head or not counter_commit:
-            errors.append("could not compare HEAD with the last changes/nightly.json update")
-        elif counter_commit != head:
-            errors.append(
-                f"changes were made after the last nightly cut ({NIGHTLY_COUNTER_REL.as_posix()} "
-                "was not updated in HEAD)"
-            )
 
     if errors:
         print("Not a clean nightly release:\n" + "\n".join(errors), file=sys.stderr)

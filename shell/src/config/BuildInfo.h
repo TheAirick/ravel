@@ -60,6 +60,7 @@ public:
 
     static qint64 parseBuildTimestamp(QString const& raw);
     static QString formatBuildDate(qint64 epochSeconds, QLocale const& locale = QLocale());
+    static QString formatDisplayVersion(QString const& version);
     static QString formatVersionLine(QString const& version, qint64 epochSeconds, QLocale const& locale = QLocale());
     static QString formatVersionInfoHeader(QString const& version, QString const& channel, qint64 epochSeconds, QString const& buildRev);
     static QString formatCliVersion(QString const& version, qint64 epochSeconds, QString const& buildRev);

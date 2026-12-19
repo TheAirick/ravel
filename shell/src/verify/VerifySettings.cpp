@@ -2037,7 +2037,8 @@ bool runVerifySettings(VerifyContext& ctx)
                                                        .queryItemValue(QStringLiteral("body"), QUrl::FullyDecoded);
                         bool const versionOk = p
                             && versionText == expectedVersionLine
-                            && versionText.startsWith(QStringLiteral("Version ") + Ravel::BuildInfo::version())
+                            && versionText.startsWith(QStringLiteral("Version ") + Ravel::BuildInfo::formatDisplayVersion(Ravel::BuildInfo::version()))
+                            && !versionText.contains(QStringLiteral("+dev"))
                             && !versionText.contains(QStringLiteral("1980"))
                             && !versionText.contains(QStringLiteral("1970"))
                             && (buildRev.isEmpty() || !versionText.contains(buildRev))

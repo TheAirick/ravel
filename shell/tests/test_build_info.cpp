@@ -175,6 +175,16 @@ int main(int argc, char* argv[])
             "sanitizeBuildVersion: rejects invalid version");
     }
 
+    check(Ravel::BuildInfo::formatDisplayVersion(QStringLiteral("0.1.0-nightly.6"))
+            == QStringLiteral("0.1.0-nightly.6"),
+        "formatDisplayVersion: clean nightly unchanged");
+    check(Ravel::BuildInfo::formatDisplayVersion(QStringLiteral("0.1.0-nightly.5+dev"))
+            == QStringLiteral("0.1.0-nightly.5 (test build)"),
+        "formatDisplayVersion: maps +dev to (test build)");
+    check(Ravel::BuildInfo::formatDisplayVersion(QStringLiteral("0.1.0+dev"))
+            == QStringLiteral("0.1.0 (test build)"),
+        "formatDisplayVersion: maps base +dev to (test build)");
+
     // -------------------------------------------------------------------------
     // 5. Runtime wrapper env override + immediate unset (for Nix symlinkJoin)
     // -------------------------------------------------------------------------
@@ -210,14 +220,21 @@ int main(int argc, char* argv[])
                 && Ravel::BuildInfo::cliVersion() == QStringLiteral("0.1.0-nightly.12 (abc1234, 2026-12-18)"),
             "initFromEnvironment: copy text, report body, and cliVersion reflect runtime stamp");
 
-        // +dev runtime version propagates consistently across About, copy info, report body, and CLI.
+        // +dev shows as "(test build)" in About only, while tooling/copy/report/CLI keep exact "+dev".
         qputenv("RAVEL_BUILD_VERSION", "0.1.0-nightly.12+dev");
         qputenv("RAVEL_BUILD_TIMESTAMP", "1797636600");
         qputenv("RAVEL_BUILD_REV", "abc1234");
         Ravel::BuildInfo::initFromEnvironment();
-        check(Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0-nightly.12+dev · built Dec 18, 2026")
+        QString const devCopiedInfo = Ravel::BuildInfo::versionInfoText();
+        QString const devReportBody = QUrlQuery(QUrl(Ravel::BuildInfo::reportProblemUrl()))
+                                          .queryItemValue(QStringLiteral("body"), QUrl::FullyDecoded);
+        check(Ravel::BuildInfo::version() == QStringLiteral("0.1.0-nightly.12+dev")
+                && Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0-nightly.12 (test build) · built Dec 18, 2026")
+                && !Ravel::BuildInfo::versionLine().contains(QStringLiteral("+dev"))
+                && devCopiedInfo.startsWith(QStringLiteral("Ravel 0.1.0-nightly.12+dev ("))
+                && devReportBody.contains(QStringLiteral("Ravel 0.1.0-nightly.12+dev"))
                 && Ravel::BuildInfo::cliVersion().startsWith(QStringLiteral("0.1.0-nightly.12+dev")),
-            "initFromEnvironment: +dev version propagates to versionLine and cliVersion");
+            "initFromEnvironment: About shows (test build) while copy/report/CLI keep +dev");
 
         // Explicit invalid runtime values must fall back to plain version rather than leaking compiled-in stamp.
         qputenv("RAVEL_BUILD_VERSION", "bad\nver");
@@ -251,8 +268,11 @@ int main(int argc, char* argv[])
                 && !Ravel::BuildInfo::buildDateText().contains(QStringLiteral("1980")),
             "compiled BuildInfo::buildDateText is non-empty and not 1980");
         check(Ravel::BuildInfo::versionLine().startsWith(
-                  QStringLiteral("Version ") + Ravel::BuildInfo::version() + QStringLiteral(" · built ")),
-            "compiled BuildInfo::versionLine includes built date");
+                  QStringLiteral("Version ")
+                  + Ravel::BuildInfo::formatDisplayVersion(Ravel::BuildInfo::version())
+                  + QStringLiteral(" · built "))
+                && !Ravel::BuildInfo::versionLine().contains(QStringLiteral("+dev")),
+            "compiled BuildInfo::versionLine uses display version without +dev and includes built date");
         check(Ravel::BuildInfo::versionInfoText().contains(Ravel::BuildInfo::buildDateIso()),
             "compiled versionInfoText contains ISO build date");
     }

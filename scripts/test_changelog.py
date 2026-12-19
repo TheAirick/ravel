@@ -621,17 +621,13 @@ class NightlyCounterTests(RepoCase):
 
     def test_check_release_git_states_mocked(self):
         self.write_legacy_five()
-        state = {"status": "", "head": "aaa111", "counter": "aaa111"}
+        state = {"status": ""}
 
         def fake_git(_root, *args):
             if args == ("rev-parse", "--is-inside-work-tree"):
                 return "true"
             if args == ("status", "--porcelain"):
                 return state["status"]
-            if args == ("rev-parse", "HEAD"):
-                return state["head"]
-            if args == ("log", "-1", "--format=%H", "--", "changes/nightly.json"):
-                return state["counter"]
             raise AssertionError(f"unexpected git args: {args}")
 
         with mock.patch.object(changelog, "_git_output", side_effect=fake_git):
@@ -640,12 +636,10 @@ class NightlyCounterTests(RepoCase):
             self.assertEqual(code, 1)
             self.assertIn("0.1.0-nightly.5", err)
 
-            # Release nightly 6 at a clean matching commit -> passes --check-release.
+            # Release nightly 6 at a clean tree -> passes --check-release (no ancestry check).
             self.add("RAV-82-num.md", fragment_text())
             code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-18")
             self.assertEqual(code, 0, err)
-            state["head"] = "bbb222"
-            state["counter"] = "bbb222"
             code, out, err = self.run_main("--check-release")
             self.assertEqual(code, 0, err)
             self.assertIn("0.1.0-nightly.6", out)
@@ -657,67 +651,174 @@ class NightlyCounterTests(RepoCase):
             self.assertIn("uncommitted changes", err)
             state["status"] = ""
 
-            # Post-cut zero-fragment commit fails --check-release.
-            state["head"] = "ccc333"
-            code, _, err = self.run_main("--check-release")
-            self.assertEqual(code, 1)
-            self.assertIn("after the last nightly cut", err)
-
             # Unreleased fragment fails --check-release.
             self.add("RAV-83-next.md", fragment_text())
             code, _, err = self.run_main("--check-release")
             self.assertEqual(code, 1)
             self.assertIn("unreleased fragment", err)
 
-    @unittest.skipUnless(shutil.which("git"), "git binary not installed")
-    def test_check_release_in_git_repo(self):
-        self.write_legacy_five()
+    def _run_cut_script(self, *args, check=True):
+        script = Path(__file__).resolve().parent / "cut-nightly.sh"
+        return subprocess.run(
+            ["bash", str(script), "--repo", str(self.root), *args],
+            check=check,
+            capture_output=True,
+            text=True,
+        )
 
+    def _init_git_repo(self):
         def git(*args):
-            subprocess.run(["git", "-C", str(self.root), *args], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return subprocess.run(
+                ["git", "-C", str(self.root), *args],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
 
-        git("init")
+        git("init", "-b", "main")
         git("config", "user.email", "test@example.com")
         git("config", "user.name", "Test")
         git("add", ".")
         git("commit", "-m", "initial")
+        return git
 
-        # Legacy top header fails --check-release.
+    @unittest.skipUnless(shutil.which("git"), "git binary not installed")
+    def test_check_release_in_git_repo(self):
+        self.write_legacy_five()
+        self.add("RAV-82-num.md", fragment_text())
+        git = self._init_git_repo()
+
+        # Legacy top header + pending fragment fail --check-release.
         code, _, err = self.run_main("--check-release")
         self.assertEqual(code, 1)
         self.assertIn("0.1.0-nightly.5", err)
 
-        # Release nightly 6, commit -> passes --check-release.
-        self.add("RAV-82-num.md", fragment_text())
-        code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-18")
-        self.assertEqual(code, 0, err)
-        git("add", "-A")
-        git("commit", "-m", "release nightly 6")
+        # --dry-run previews without modifying files or committing.
+        head_before = git("rev-parse", "HEAD").stdout.strip()
+        res = self._run_cut_script("--date", "2026-12-18", "--dry-run")
+        self.assertIn("## 0.1.0-nightly.6 · ", res.stdout)
+        self.assertEqual(git("rev-parse", "HEAD").stdout.strip(), head_before)
+        self.assertTrue((self.unreleased / "RAV-82-num.md").exists())
+
+        # Refuses dirty tree.
+        (self.root / "dirty.txt").write_text("dirty\n")
+        res = self._run_cut_script("--date", "2026-12-18", check=False)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("uncommitted changes", res.stderr)
+        (self.root / "dirty.txt").unlink()
+
+        # Refuses non-main branch without --allow-branch.
+        git("checkout", "-b", "side")
+        res = self._run_cut_script("--date", "2026-12-18", check=False)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("must be on branch 'main'", res.stderr)
+        git("checkout", "main")
+
+        # 1. Cut commit on main -> "Release 0.1.0-nightly.6", passes --check-release.
+        res = self._run_cut_script("--date", "2026-12-18")
+        self.assertIn("Release 0.1.0-nightly.6", res.stdout)
+        self.assertEqual(git("log", "-1", "--format=%s").stdout.strip(), "Release 0.1.0-nightly.6")
+        self.assertEqual(json.loads(self.counter.read_text()), {"number": 6, "date": "2026-12-18"})
         code, out, err = self.run_main("--check-release")
         self.assertEqual(code, 0, err)
         self.assertIn("0.1.0-nightly.6", out)
 
-        # Dirty tree fails --check-release.
+        # 2. --no-ff merge of a cut commit -> still passes --check-release with 0.1.0-nightly.7.
+        git("checkout", "-b", "cut-7")
+        self.add("RAV-83-cut7.md", fragment_text("fixed", "Cut seven fix.", "Better now."))
+        git("add", ".")
+        git("commit", "-m", "add cut 7 fragment")
+        self._run_cut_script("--date", "2026-12-19", "--allow-branch")
+        self.assertEqual(git("log", "-1", "--format=%s").stdout.strip(), "Release 0.1.0-nightly.7")
+        git("checkout", "main")
+        git("merge", "--no-ff", "cut-7", "-m", "Merge cut 7")
+        code, out, err = self.run_main("--check-release")
+        self.assertEqual(code, 0, err)
+        self.assertIn("0.1.0-nightly.7", out)
+
+        # 3. Later commit with no fragment -> still passes --check-release with 0.1.0-nightly.7.
+        (self.root / "README.md").write_text("docs only\n")
+        git("add", "README.md")
+        git("commit", "-m", "docs only after cut")
+        code, out, err = self.run_main("--check-release")
+        self.assertEqual(code, 0, err)
+        self.assertIn("0.1.0-nightly.7", out)
+
+        # 4. Dirty tree -> fails --check-release.
         (self.root / "notes.txt").write_text("dirty\n")
         code, _, err = self.run_main("--check-release")
         self.assertEqual(code, 1)
         self.assertIn("uncommitted changes", err)
         (self.root / "notes.txt").unlink()
 
-        # Zero-fragment commit after release cut fails --check-release.
-        (self.root / "README.md").write_text("change after cut\n")
-        git("add", "README.md")
-        git("commit", "-m", "post-cut change")
-        code, _, err = self.run_main("--check-release")
-        self.assertEqual(code, 1)
-        self.assertIn("after the last nightly cut", err)
-
-        # Unreleased fragment fails --check-release.
-        self.add("RAV-83-next.md", fragment_text())
+        # 5. Later commit with a fragment -> fails --check-release.
+        self.add("RAV-84-next.md", fragment_text())
+        git("add", ".")
+        git("commit", "-m", "add fragment after cut")
         code, _, err = self.run_main("--check-release")
         self.assertEqual(code, 1)
         self.assertIn("unreleased fragment", err)
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("cmake"), "git or cmake not installed")
+    def test_cmake_build_stamp_parity(self):
+        self.write_legacy_five()
+        (self.root / "shell").mkdir()
+        self.add("RAV-82-num.md", fragment_text())
+        git = self._init_git_repo()
+        stamp_script = Path(__file__).resolve().parent.parent / "shell" / "cmake" / "GenerateBuildStamp.cmake"
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        stamp_out = Path(out_dir.name) / "RavelBuildStamp.h"
+
+        def read_stamp_version():
+            subprocess.run(
+                [
+                    "cmake",
+                    f"-DOUTPUT={stamp_out}",
+                    f"-DSOURCE_DIR={self.root / 'shell'}",
+                    "-DBASE_VERSION=0.1.0",
+                    "-P",
+                    str(stamp_script),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for line in stamp_out.read_text().splitlines():
+                if line.startswith('#define RAVEL_BUILD_VERSION "'):
+                    return line.split('"')[1]
+            self.fail("RAVEL_BUILD_VERSION missing from generated header")
+
+        # 1. Cut commit -> clean 0.1.0-nightly.6 (even without CHANNEL=Nightly).
+        self._run_cut_script("--date", "2026-12-18")
+        self.assertEqual(read_stamp_version(), "0.1.0-nightly.6")
+
+        # 2. --no-ff merge of a cut -> clean 0.1.0-nightly.7.
+        git("checkout", "-b", "cut-7")
+        self.add("RAV-83-cut7.md", fragment_text("fixed", "Cut seven fix.", "Better now."))
+        git("add", ".")
+        git("commit", "-m", "add cut 7 fragment")
+        self._run_cut_script("--date", "2026-12-19", "--allow-branch")
+        git("checkout", "main")
+        git("merge", "--no-ff", "cut-7", "-m", "Merge cut 7")
+        self.assertEqual(read_stamp_version(), "0.1.0-nightly.7")
+
+        # 3. Later commit with no fragment -> clean 0.1.0-nightly.7.
+        (self.root / "README.md").write_text("docs only\n")
+        git("add", "README.md")
+        git("commit", "-m", "docs only after cut")
+        self.assertEqual(read_stamp_version(), "0.1.0-nightly.7")
+
+        # 4. Dirty tree -> 0.1.0-nightly.7+dev.
+        (self.root / "dirty.txt").write_text("dirty\n")
+        self.assertEqual(read_stamp_version(), "0.1.0-nightly.7+dev")
+        (self.root / "dirty.txt").unlink()
+
+        # 5. Later commit with a fragment -> 0.1.0-nightly.7+dev.
+        self.add("RAV-84-next.md", fragment_text())
+        git("add", ".")
+        git("commit", "-m", "add fragment after cut")
+        self.assertEqual(read_stamp_version(), "0.1.0-nightly.7+dev")
 
 
 class RealRepoTests(unittest.TestCase):

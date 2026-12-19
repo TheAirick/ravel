@@ -905,7 +905,6 @@ add_custom_command(
         "-DOUTPUT=${_ravel_build_stamp_header}"
         "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
         "-DBASE_VERSION=${PROJECT_VERSION}"
-        "-DCHANNEL=${RAVEL_CHANNEL}"
         "-DOVERRIDE_VERSION=${RAVEL_BUILD_VERSION}"
         "-DOVERRIDE_TIMESTAMP=${RAVEL_BUILD_TIMESTAMP}"
         "-DOVERRIDE_REV=${RAVEL_BUILD_REV}"

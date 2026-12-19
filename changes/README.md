@@ -26,8 +26,11 @@ kind: engine
 ```
 
 `scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and `CHANGELOG.md`.
-When a build is cut, `scripts/changelog.py --release nightly` folds the fragments into a new
-`<version>-nightly.<N>` section of `CHANGELOG.md`, bumps `changes/nightly.json`, and deletes the
-fragments. Uncut, dev, or dirty builds automatically show `+dev` after the last nightly number.
-Use `scripts/changelog.py --check-release` before publishing a nightly build.
-The full rules are in AGENTS.md §6.
+Once per install to Erik's PC, Bird runs `scripts/cut-nightly.sh` on local `main` to fold the
+fragments into a new `<version>-nightly.<N>` section of `CHANGELOG.md`, bump `changes/nightly.json`,
+delete the fragments, and commit `"Release <version>-nightly.<N>"`. The nightly Ladybird bump job
+does not cut because it installs nothing.
+Everywhere (Nix, CMake, Cargo, and `scripts/changelog.py --check-release`), a tree is a clean
+nightly release iff `changes/nightly.json` gives `N > 0`, there are no unreleased fragments, the
+top `CHANGELOG.md` header matches `N`, and the git tree is clean; otherwise builds carry `+dev`
+(shown as `(test build)` in Settings → About). The full rules are in AGENTS.md §6.

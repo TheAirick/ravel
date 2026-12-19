@@ -18,11 +18,6 @@ if(DEFINED BASE_VERSION)
     string(STRIP "${BASE_VERSION}" _base_ver)
 endif()
 
-set(_channel "")
-if(DEFINED CHANNEL)
-    string(STRIP "${CHANNEL}" _channel)
-endif()
-
 set(_ts "")
 if(DEFINED OVERRIDE_TIMESTAMP)
     string(STRIP "${OVERRIDE_TIMESTAMP}" _ts)
@@ -33,7 +28,15 @@ if(DEFINED OVERRIDE_REV)
     string(STRIP "${OVERRIDE_REV}" _rev)
 endif()
 
-find_program(GIT_EXECUTABLE git)
+set(_repo_root "${SOURCE_DIR}/..")
+set(_counter_file "${_repo_root}/changes/nightly.json")
+set(_need_git FALSE)
+if(_ts STREQUAL "" OR _rev STREQUAL "" OR (_ver STREQUAL "" AND NOT _base_ver STREQUAL "" AND EXISTS "${_counter_file}"))
+    set(_need_git TRUE)
+endif()
+if(_need_git)
+    find_program(GIT_EXECUTABLE git)
+endif()
 if(_ts STREQUAL "" OR _rev STREQUAL "")
     if(GIT_EXECUTABLE)
         if(_ts STREQUAL "")
@@ -66,15 +69,13 @@ if(_ts STREQUAL "" OR _rev STREQUAL "")
 endif()
 
 if(_ver STREQUAL "" AND NOT _base_ver STREQUAL "")
-    set(_repo_root "${SOURCE_DIR}/..")
-    set(_counter_file "${_repo_root}/changes/nightly.json")
     if(EXISTS "${_counter_file}")
         file(READ "${_counter_file}" _counter_json)
         string(JSON _nightly_num ERROR_VARIABLE _nightly_err GET "${_counter_json}" number)
         if(NOT _nightly_err AND _nightly_num MATCHES "^[1-9][0-9]*$")
             set(_nightly_base "${_base_ver}-nightly.${_nightly_num}")
             set(_is_clean_nightly FALSE)
-            if(_channel STREQUAL "Nightly" AND GIT_EXECUTABLE)
+            if(GIT_EXECUTABLE)
                 execute_process(
                     COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
                     WORKING_DIRECTORY "${_repo_root}"
@@ -90,14 +91,6 @@ if(_ver STREQUAL "" AND NOT _base_ver STREQUAL "")
                     ERROR_QUIET
                     OUTPUT_STRIP_TRAILING_WHITESPACE
                     RESULT_VARIABLE _git_status_rc
-                )
-                execute_process(
-                    COMMAND "${GIT_EXECUTABLE}" log -1 --format=%H -- changes/nightly.json
-                    WORKING_DIRECTORY "${_repo_root}"
-                    OUTPUT_VARIABLE _counter_commit
-                    ERROR_QUIET
-                    OUTPUT_STRIP_TRAILING_WHITESPACE
-                    RESULT_VARIABLE _counter_commit_rc
                 )
                 set(_unreleased_dir "${_repo_root}/changes/unreleased")
                 set(_has_unreleased FALSE)
@@ -116,7 +109,7 @@ if(_ver STREQUAL "" AND NOT _base_ver STREQUAL "")
                 set(_changelog_file "${_repo_root}/CHANGELOG.md")
                 set(_header_matches FALSE)
                 if(EXISTS "${_changelog_file}")
-                    file(STRINGS "${_changelog_file}" _header_lines REGEX "^## ")
+                    file(STRINGS "${_changelog_file}" _header_lines REGEX "^## " ENCODING UTF-8)
                     if(_header_lines)
                         list(GET _header_lines 0 _first_header)
                         string(FIND "${_first_header}" "## ${_nightly_base} · " _hdr_pos)
@@ -127,7 +120,6 @@ if(_ver STREQUAL "" AND NOT _base_ver STREQUAL "")
                 endif()
                 if(_git_head_rc EQUAL 0 AND NOT _git_head STREQUAL ""
                    AND _git_status_rc EQUAL 0 AND _git_status STREQUAL ""
-                   AND _counter_commit_rc EQUAL 0 AND _counter_commit STREQUAL _git_head
                    AND NOT _has_unreleased
                    AND _header_matches)
                     set(_is_clean_nightly TRUE)

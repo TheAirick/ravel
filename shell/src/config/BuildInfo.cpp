@@ -263,12 +263,22 @@ QString BuildInfo::formatBuildDate(qint64 epochSeconds, QLocale const& locale)
     return formatted;
 }
 
+QString BuildInfo::formatDisplayVersion(QString const& version)
+{
+    QString const trimmed = version.trimmed();
+    static QString const kDevSuffix = QStringLiteral("+dev");
+    if (trimmed.size() > kDevSuffix.size() && trimmed.endsWith(kDevSuffix))
+        return tr("%1 (test build)").arg(trimmed.chopped(kDevSuffix.size()));
+    return trimmed;
+}
+
 QString BuildInfo::formatVersionLine(QString const& version, qint64 epochSeconds, QLocale const& locale)
 {
+    QString const shownVersion = formatDisplayVersion(version);
     QString const dateText = formatBuildDate(epochSeconds, locale);
     if (dateText.isEmpty())
-        return tr("Version %1").arg(version);
-    return tr("Version %1 · built %2").arg(version, dateText);
+        return tr("Version %1").arg(shownVersion);
+    return tr("Version %1 · built %2").arg(shownVersion, dateText);
 }
 
 QString BuildInfo::formatVersionInfoHeader(
