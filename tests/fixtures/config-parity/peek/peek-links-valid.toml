@@ -1,0 +1,9 @@
+[peek]
+pinned_links = "normal"
+tab_links = "peek"
+
+[peek.sites]
+"example.com" = "normal"
+"sub.example.org" = "peek"
+"localhost" = "peek"
+"127.0.0.1" = "normal"

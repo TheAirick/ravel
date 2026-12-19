@@ -328,3 +328,38 @@ fn config_parity_media_left_paused() {
 
     assert!(load("media-left-paused-invalid-type.toml").is_err());
 }
+
+#[test]
+fn config_parity_peek_links() {
+    use ravel_ipc::config::PeekLinkTarget;
+    let load = |name: &str| {
+        let bytes = fs::read(fixtures_dir().join("peek").join(name)).expect("fixture readable");
+        RavelConfig::from_toml_bytes_compat(&bytes)
+    };
+    let (cfg, warn) = load("peek-links-valid.toml").expect("valid peek links parses");
+    assert!(warn.is_empty());
+    assert_eq!(cfg.peek.pinned_links, PeekLinkTarget::Normal);
+    assert_eq!(cfg.peek.tab_links, PeekLinkTarget::Peek);
+    assert_eq!(
+        cfg.peek.sites.get("example.com"),
+        Some(&PeekLinkTarget::Normal)
+    );
+    assert_eq!(
+        cfg.peek.sites.get("sub.example.org"),
+        Some(&PeekLinkTarget::Peek)
+    );
+    assert_eq!(cfg.peek.sites.get("localhost"), Some(&PeekLinkTarget::Peek));
+    assert_eq!(
+        cfg.peek.sites.get("127.0.0.1"),
+        Some(&PeekLinkTarget::Normal)
+    );
+
+    for bad in [
+        "peek-links-invalid-value.toml",
+        "peek-links-invalid-type.toml",
+        "peek-links-invalid-site.toml",
+        "peek-links-uppercase-site.toml",
+    ] {
+        assert!(load(bad).is_err(), "{bad} must be rejected");
+    }
+}

@@ -108,12 +108,23 @@ Window {
     readonly property bool peekWindowFocused: peekWindow.visible && tabManager.focusWindow === peekWindow
 
     function openPeekWindow(url, focusUrl) {
-        if (!RavelConfig.peekEnabled) {
-            if (url && url.length > 0)
-                openExternalUrlInMainWindow(url)
+        root.openPeekWindowForSpace(url, focusUrl, "", false)
+    }
+
+    function openPeekWindowForSpace(url, focusUrl, sourceWorkspaceId, isPrivate) {
+        var wantPrivate = Boolean(isPrivate)
+        var spaceId = sourceWorkspaceId ? String(sourceWorkspaceId).trim() : ""
+        var canPrivate = peekWindow.supportsPrivateSession && (!tabManager || tabManager.peekSupportsPrivate)
+        if (!RavelConfig.peekEnabled || (wantPrivate && !canPrivate)) {
+            if (url && url.length > 0) {
+                if (spaceId.length > 0 && tabManager)
+                    tabManager.createTabInWorkspace(spaceId, url.trim(), true)
+                else
+                    openExternalUrlInMainWindow(url)
+            }
             return
         }
-        peekWindow.openPeek(url || "", Boolean(focusUrl))
+        peekWindow.openPeekForSpace(url || "", Boolean(focusUrl), spaceId, wantPrivate)
     }
 
     function dismissPeekWindow() {
@@ -436,7 +447,10 @@ Window {
         peekWindow.standaloneMode = false
         if (!root.visible)
             root.visible = true
-        var createdId = tabManager.openUrlFromSource(url.trim(), false, tabManager.activeTabId, false)
+        var targetSpace = peekWindow.activeSpaceId
+        var createdId = (targetSpace && targetSpace.length > 0 && targetSpace !== tabManager.activeWorkspaceId)
+            ? tabManager.createTabInWorkspace(targetSpace, url.trim(), false)
+            : tabManager.openUrlFromSource(url.trim(), false, tabManager.activeTabId, false)
         root.raise()
         root.requestActivate()
         return createdId
@@ -855,6 +869,9 @@ Window {
         objectName: "tabManager"
         onOpenInPeekRequested: function(url, focusUrl) {
             root.openPeekWindow(url, focusUrl)
+        }
+        onOpenInPeekForSpaceRequested: function(url, focusUrl, workspaceId, isPrivate) {
+            root.openPeekWindowForSpace(url, focusUrl, workspaceId, isPrivate)
         }
         onInternalPageFocusRequested: function(tabId) {
             Qt.callLater(function() { webCanvas.focusInternalPage(tabId) })

@@ -287,6 +287,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(bool sessionWriteProtected READ sessionWriteProtected NOTIFY sessionWriteProtectedChanged)
     // RAV-92: actual QGuiApplication::focusWindow() (unlike Window.active, does not propagate across transientParent).
     Q_PROPERTY(QObject* focusWindow READ focusWindow NOTIFY focusWindowChanged)
+    Q_PROPERTY(bool peekSupportsPrivate READ peekSupportsPrivate WRITE setPeekSupportsPrivate NOTIFY peekSupportsPrivateChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -425,6 +426,15 @@ public:
         QString const& url = QString());
     Q_INVOKABLE bool copyTextToClipboard(QString const& text) const;
     Q_INVOKABLE void requestOpenInPeek(QString const& url = QString(), bool focusUrl = false);
+    Q_INVOKABLE void requestOpenInPeekForSpace(
+        QString const& url,
+        bool focusUrl,
+        QString const& workspaceId,
+        bool isPrivate);
+    bool peekSupportsPrivate() const { return m_peekSupportsPrivate; }
+    Q_INVOKABLE void setPeekSupportsPrivate(bool supported);
+    bool isTabAgentDriven(int tabId) const;
+    bool maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& targetUrl);
     Q_INVOKABLE int openUrlFromSource(
         QString const& url,
         bool activate,
@@ -557,6 +567,7 @@ public:
     void setBeforeTabWakeCallback(std::function<void(int tabId)> callback);
     Q_INVOKABLE bool isTabInActiveSplit(int tabId) const;
     Q_INVOKABLE bool isTabEssential(int tabId) const;
+    Q_INVOKABLE bool isTabPinned(int tabId) const;
     Q_INVOKABLE bool isTabStacked(int tabId) const;
     Q_INVOKABLE bool toggleTabMuted(int tabId);
     Q_INVOKABLE bool setTabMuted(int tabId, bool muted);
@@ -878,6 +889,8 @@ signals:
     void tabSpawnedInBackground(int tabId);
     void tabsImported(QString batchId, int count);
     void openInPeekRequested(QString const& url, bool focusUrl);
+    void openInPeekForSpaceRequested(QString const& url, bool focusUrl, QString const& workspaceId, bool isPrivate);
+    void peekSupportsPrivateChanged();
     void internalPageFocusRequested(int tabId);
     void internalPageErrorToast(QString const& message);
     // Emitted right before a Settings tab's history moves so the page can save its scroll/search.
@@ -1204,6 +1217,7 @@ private:
     QString m_currentWorkspaceId { QStringLiteral("default") };
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
+    bool m_peekSupportsPrivate { true };
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configChangedConn;
     QMetaObject::Connection m_configSidebarWidthConn;

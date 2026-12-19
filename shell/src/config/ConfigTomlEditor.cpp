@@ -426,11 +426,12 @@ EditResult applyOne(QStringList& lines, Value const& root, QStringList const& se
     return EditResult::NeedsNewSection;
 }
 
-// After a removal: drop an [automation.spaces.*] / [lifecycle.*] header left with no keys and no
+// After a removal: drop an [automation.spaces.*] / [lifecycle.*] / [peek.sites] header left with no keys and no
 // comments, so deleted Spaces and kinds set back to "Use default" leave no residue.
 void removeEmptyHeader(QStringList& lines, QString const& section)
 {
-    if (!section.startsWith(QStringLiteral("automation.spaces.")) && !section.startsWith(QStringLiteral("lifecycle.")))
+    if (!section.startsWith(QStringLiteral("automation.spaces.")) && !section.startsWith(QStringLiteral("lifecycle."))
+        && section != QStringLiteral("peek.sites"))
         return;
     Toml::ParseResult const parsed = Toml::parse(lines.join(QLatin1Char('\n')));
     if (!parsed.ok)
@@ -503,6 +504,8 @@ int ConfigTomlEditor::canonicalSectionRank(QString const& section)
     // RAV-48: [lifecycle.essentials|pinned|today] sit with [lifecycle] (then sorted by name).
     if (section.startsWith(QStringLiteral("lifecycle.")))
         return static_cast<int>(kOrder.indexOf(QStringLiteral("lifecycle")));
+    if (section == QStringLiteral("peek.sites"))
+        return static_cast<int>(kOrder.indexOf(QStringLiteral("peek")));
     if (section.startsWith(QStringLiteral("automation.spaces.")))
         return static_cast<int>(kOrder.size());
     return static_cast<int>(kOrder.size()) + 1;

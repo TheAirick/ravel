@@ -486,6 +486,12 @@ pub fn normalize_privacy_site(raw: &str) -> Result<String, ConfigError> {
     normalize_host_domain_entry(raw, "privacy.allowed_sites", true)
 }
 
+/// Validates and lowercases a `[peek.sites]` hostname (`"example.com"`, `"sub.example.com"`,
+/// `"localhost"`, or dotted-quad IPv4 such as `"127.0.0.1"`).
+pub fn normalize_peek_site(raw: &str) -> Result<String, ConfigError> {
+    normalize_host_domain_entry(raw, "peek.sites", true)
+}
+
 /// Default Vim link hint alphabet (`[vim] hint_chars`).
 pub const DEFAULT_VIM_HINT_CHARS: &str = "asdfghjkl";
 
@@ -719,7 +725,16 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
             "keep_paused",
         ],
     ),
-    ("peek", &["enabled", "open_external_links_in_peek"]),
+    (
+        "peek",
+        &[
+            "enabled",
+            "open_external_links_in_peek",
+            "pinned_links",
+            "tab_links",
+            "sites",
+        ],
+    ),
     ("fallback", &["browser", "domains", "auto_redirect"]),
     (
         "keys",
@@ -1305,6 +1320,14 @@ impl RavelConfig {
         }
         for site in &self.privacy.allowed_sites {
             let _ = normalize_privacy_site(site)?;
+        }
+        for site in self.peek.sites.keys() {
+            let normalized = normalize_peek_site(site)?;
+            if normalized != *site {
+                return Err(ConfigError::Validation(format!(
+                    "peek.sites key '{site}' must be lowercase without surrounding whitespace"
+                )));
+            }
         }
         for (space_key, policy) in &self.automation.spaces {
             let normalized_key = normalize_space_automation_key(space_key)?;
@@ -2164,12 +2187,34 @@ impl Default for RulesConfig {
     }
 }
 
-/// Little Arc floating Wayland Peek window configuration (`[peek]`).
+/// Where user-clicked links to another site open (`[peek]` `pinned_links`, `tab_links`, `sites`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeekLinkTarget {
+    #[default]
+    Peek,
+    Normal,
+}
+
+impl PeekLinkTarget {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Peek => "peek",
+            Self::Normal => "normal",
+        }
+    }
+}
+
+/// Little Arc floating Wayland Peek (Mini Ravel) window configuration (`[peek]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PeekConfig {
     pub enabled: bool,
     pub open_external_links_in_peek: bool,
+    pub pinned_links: PeekLinkTarget,
+    pub tab_links: PeekLinkTarget,
+    pub sites: BTreeMap<String, PeekLinkTarget>,
 }
 
 impl Default for PeekConfig {
@@ -2177,6 +2222,9 @@ impl Default for PeekConfig {
         Self {
             enabled: true,
             open_external_links_in_peek: true,
+            pinned_links: PeekLinkTarget::Peek,
+            tab_links: PeekLinkTarget::Normal,
+            sites: BTreeMap::new(),
         }
     }
 }
@@ -2977,6 +3025,72 @@ mod tests {
         .expect("parse [peek] config");
         assert!(!peek_cfg.peek.enabled);
         assert!(!peek_cfg.peek.open_external_links_in_peek);
+        assert_eq!(peek_cfg.peek.pinned_links, PeekLinkTarget::Peek);
+        assert_eq!(peek_cfg.peek.tab_links, PeekLinkTarget::Normal);
+        assert!(peek_cfg.peek.sites.is_empty());
+
+        let peek_links_cfg = RavelConfig::from_toml_str(
+            r#"
+            [peek]
+            pinned_links = "normal"
+            tab_links = "peek"
+
+            [peek.sites]
+            "example.com" = "normal"
+            "sub.example.org" = "peek"
+            "localhost" = "peek"
+            "127.0.0.1" = "normal"
+            "#,
+        )
+        .expect("parse [peek] link routing config");
+        assert_eq!(peek_links_cfg.peek.pinned_links, PeekLinkTarget::Normal);
+        assert_eq!(peek_links_cfg.peek.tab_links, PeekLinkTarget::Peek);
+        assert_eq!(
+            peek_links_cfg.peek.sites.get("example.com"),
+            Some(&PeekLinkTarget::Normal)
+        );
+        assert_eq!(
+            peek_links_cfg.peek.sites.get("sub.example.org"),
+            Some(&PeekLinkTarget::Peek)
+        );
+        assert_eq!(
+            peek_links_cfg.peek.sites.get("localhost"),
+            Some(&PeekLinkTarget::Peek)
+        );
+        assert_eq!(
+            peek_links_cfg.peek.sites.get("127.0.0.1"),
+            Some(&PeekLinkTarget::Normal)
+        );
+
+        for (label, bad_toml) in [
+            ("invalid pinned_links", "[peek]\npinned_links = \"bogus\"\n"),
+            ("invalid tab_links type", "[peek]\ntab_links = 123\n"),
+            (
+                "invalid peek.sites value",
+                "[peek.sites]\n\"example.com\" = \"tab\"\n",
+            ),
+            (
+                "wildcard peek.sites key",
+                "[peek.sites]\n\"*.example.com\" = \"normal\"\n",
+            ),
+            (
+                "bare tld peek.sites key",
+                "[peek.sites]\n\"com\" = \"normal\"\n",
+            ),
+            (
+                "uppercase peek.sites key",
+                "[peek.sites]\n\"Example.COM\" = \"normal\"\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(bad_toml).is_err(),
+                "must reject {label}"
+            );
+            assert!(
+                RavelConfig::from_toml_str_compat(bad_toml).is_err(),
+                "must reject {label} in compat mode"
+            );
+        }
     }
 
     #[test]

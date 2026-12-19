@@ -502,6 +502,46 @@ Column {
                 onActivated: function(v) { RavelConfig.setPeekOpenExternalLinks(Boolean(v)) }
             }
         }
+
+        SettingsRow {
+            objectName: "settingsRow_peek_pinned_links"
+            title: qsTr("Links to other sites from Essentials and Pinned tabs")
+            infoTip: qsTr("Open links to another website in Mini Ravel instead of leaving your Essential or pinned tab.")
+            stacked: generalRoot.stacked
+            rowEnabled: generalRoot.controlsEnabled && RavelConfig.peekEnabled
+
+            SettingsDropdown {
+                objectName: "settingsControl_peek_pinned_links"
+                clampContainer: generalRoot.clampContainer
+                enabled: generalRoot.controlsEnabled && RavelConfig.peekEnabled
+                currentValue: RavelConfig.peekPinnedLinks
+                model: [
+                    { value: "peek", label: qsTr("Open in Mini Ravel") },
+                    { value: "normal", label: qsTr("Open normally") }
+                ]
+                onActivated: function(v) { RavelConfig.setPeekPinnedLinks(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_peek_tab_links"
+            title: qsTr("Links to other sites from other tabs")
+            infoTip: qsTr("Choose whether links to another website from ordinary tabs open normally or in Mini Ravel.")
+            stacked: generalRoot.stacked
+            rowEnabled: generalRoot.controlsEnabled && RavelConfig.peekEnabled
+
+            SettingsDropdown {
+                objectName: "settingsControl_peek_tab_links"
+                clampContainer: generalRoot.clampContainer
+                enabled: generalRoot.controlsEnabled && RavelConfig.peekEnabled
+                currentValue: RavelConfig.peekTabLinks
+                model: [
+                    { value: "normal", label: qsTr("Open normally") },
+                    { value: "peek", label: qsTr("Open in Mini Ravel") }
+                ]
+                onActivated: function(v) { RavelConfig.setPeekTabLinks(String(v)) }
+            }
+        }
     }
 
     // ---- Your Data ----

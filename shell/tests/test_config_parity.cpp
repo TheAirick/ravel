@@ -314,6 +314,43 @@ void testMediaLeftPausedParity(QTemporaryDir const& dir)
         QStringLiteral("media-left-paused-invalid-type.toml is rejected"));
 }
 
+void testPeekLinksParity(QTemporaryDir const& dir)
+{
+    auto load = [&](QString const& name, RavelConfig& cfg) {
+        QString const path = dir.filePath(QStringLiteral("peek-links.toml"));
+        QByteArray const bytes = readBytes(QDir(fixtureDir()).filePath(QStringLiteral("peek/") + name));
+        expect(!bytes.isEmpty(), QStringLiteral("fixture %1 exists").arg(name));
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
+            expect(false, QStringLiteral("write temp peek-links config"));
+            return;
+        }
+        f.close();
+        cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
+    };
+    RavelConfig validCfg(false);
+    load(QStringLiteral("peek-links-valid.toml"), validCfg);
+    expect(validCfg.lastConfigValid()
+            && validCfg.peekPinnedLinks() == QStringLiteral("normal")
+            && validCfg.peekTabLinks() == QStringLiteral("peek")
+            && validCfg.peekSiteOverrideForUrl(QStringLiteral("https://example.com/page")) == QStringLiteral("normal")
+            && validCfg.peekSiteOverrideForUrl(QStringLiteral("https://sub.example.org/x")) == QStringLiteral("peek")
+            && validCfg.peekSiteOverrideForUrl(QStringLiteral("http://localhost:8080/")) == QStringLiteral("peek")
+            && validCfg.peekSiteOverrideForUrl(QStringLiteral("http://127.0.0.1:8080/")) == QStringLiteral("normal"),
+        QStringLiteral("peek-links-valid.toml parses pinned_links, tab_links, and [peek.sites]"));
+
+    for (QString const& bad : {
+             QStringLiteral("peek-links-invalid-value.toml"),
+             QStringLiteral("peek-links-invalid-type.toml"),
+             QStringLiteral("peek-links-invalid-site.toml"),
+             QStringLiteral("peek-links-uppercase-site.toml"),
+         }) {
+        RavelConfig badCfg(false);
+        load(bad, badCfg);
+        expect(!badCfg.lastConfigValid(), QStringLiteral("%1 is rejected").arg(bad));
+    }
+}
+
 }
 
 int main(int argc, char** argv)
@@ -328,6 +365,7 @@ int main(int argc, char** argv)
     testWriterEditsKeysInPlace();
     testWriterKeepsFixturesValid();
     testMediaLeftPausedParity(dir);
+    testPeekLinksParity(dir);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " of " << g_checks << " checks failed\n";

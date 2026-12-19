@@ -558,6 +558,39 @@ void test_every_entry_value_plain()
                     : QStringLiteral("%1 entries checked").arg(res.property(QStringLiteral("checked")).toInt()));
 }
 
+void test_peek_link_routing_search()
+{
+    QJSEngine engine;
+    QJSValue const res = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        const byPinned = search("Essentials and Pinned", emptyCtx).flat.map(e => e.id);
+        const byOther = search("other tabs", emptyCtx).flat.map(e => e.id);
+        const byMiniRavel = search("Mini Ravel", emptyCtx).flat.map(e => e.id);
+        const byKeyPinned = search("peek.pinned_links", emptyCtx).flat.map(e => e.id);
+        const byKeyTab = search("peek.tab_links", emptyCtx).flat.map(e => e.id);
+        return {
+            byPinned: byPinned.includes("peek_pinned_links"),
+            byOther: byOther.includes("peek_tab_links"),
+            byMiniRavel: byMiniRavel.includes("peek_pinned_links") && byMiniRavel.includes("peek_tab_links"),
+            byKeyPinned: byKeyPinned.includes("peek_pinned_links"),
+            byKeyTab: byKeyTab.includes("peek_tab_links"),
+            pinnedVal: valueText(entries.find(e => e.id === "peek_pinned_links"), { peekPinnedLinks: "peek" }),
+            tabVal: valueText(entries.find(e => e.id === "peek_tab_links"), { peekTabLinks: "normal" })
+        };
+    )JS"));
+    if (res.isError()) {
+        check(false, "peek-link-routing-search", res.toString());
+        return;
+    }
+    bool const ok = res.property(QStringLiteral("byPinned")).toBool()
+        && res.property(QStringLiteral("byOther")).toBool()
+        && res.property(QStringLiteral("byMiniRavel")).toBool()
+        && res.property(QStringLiteral("byKeyPinned")).toBool()
+        && res.property(QStringLiteral("byKeyTab")).toBool()
+        && res.property(QStringLiteral("pinnedVal")).toString() == QStringLiteral("Open in Mini Ravel")
+        && res.property(QStringLiteral("tabVal")).toString() == QStringLiteral("Open normally");
+    check(ok, "peek-link-routing-search", res.toVariant().toString());
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -572,6 +605,7 @@ int main(int argc, char** argv)
     test_color_names_and_swatches();
     test_hidden_child_hints();
     test_every_entry_value_plain();
+    test_peek_link_routing_search();
     if (g_failed > 0) {
         std::cerr << "ravel-settings-search-tests: FAILED (" << g_failed << ")\n";
         return 1;

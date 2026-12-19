@@ -7,6 +7,7 @@
 #include "config/TomlReader.h"
 #include "engine/GlassBridge.h"
 
+#include <AK/String.h>
 #include <AK/StringView.h>
 #include <LibURL/PublicSuffixData.h>
 
@@ -961,6 +962,54 @@ QString RavelConfig::siteHostForPrivacyUrl(QString const& urlStr)
     bool ok = false;
     QString const normalized = normalizePrivacySitePattern(host, &ok);
     return ok ? normalized : QString();
+}
+
+bool RavelConfig::isValidPeekLinkTarget(QString const& value)
+{
+    return value == QStringLiteral("peek") || value == QStringLiteral("normal");
+}
+
+QString RavelConfig::normalizePeekSiteKey(QString const& raw, bool* ok)
+{
+    return normalizeHostDomainPattern(raw, true, ok);
+}
+
+QString RavelConfig::registrableDomainForUrl(QString const& urlStr)
+{
+    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return {};
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    if (host.isEmpty())
+        return {};
+    if (host == QStringLiteral("localhost") || isValidIpv4Literal(host) || host.contains(QLatin1Char(':')))
+        return host;
+
+    QByteArray const utf8 = host.toUtf8();
+    auto const registrable = URL::PublicSuffixData::find_matching_registrable_domain(
+        AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())),
+        URL::PublicSuffixData::IncludeStarRule::Yes);
+    if (registrable.has_value()) {
+        auto const view = registrable->bytes_as_string_view();
+        QString const domain = QString::fromUtf8(view.characters_without_null_termination(), static_cast<qsizetype>(view.length())).toLower();
+        if (!domain.isEmpty())
+            return domain;
+    }
+    return host;
+}
+
+bool RavelConfig::isCrossSiteWebNavigation(QString const& sourceUrl, QString const& targetUrl)
+{
+    QString const sourceSite = registrableDomainForUrl(sourceUrl);
+    QString const targetSite = registrableDomainForUrl(targetUrl);
+    if (sourceSite.isEmpty() || targetSite.isEmpty())
+        return false;
+    return sourceSite != targetSite;
 }
 
 QString RavelConfig::normalizeVimHintChars(QString const& raw, bool* ok)
@@ -3256,6 +3305,126 @@ void RavelConfig::setPeekOpenExternalLinks(bool enabled)
         [enabled](ConfigState& s) { s.peekOpenExternalLinks = enabled; });
 }
 
+void RavelConfig::setPeekPinnedLinks(QString const& target)
+{
+    QString const clean = target.trimmed().toLower();
+    if (!isValidPeekLinkTarget(clean) || m_state.peekPinnedLinks == clean)
+        return;
+    commitSetting(
+        QStringLiteral("peek"),
+        QStringLiteral("pinned_links"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(clean)),
+        [clean](ConfigState& s) { s.peekPinnedLinks = clean; });
+}
+
+void RavelConfig::setPeekTabLinks(QString const& target)
+{
+    QString const clean = target.trimmed().toLower();
+    if (!isValidPeekLinkTarget(clean) || m_state.peekTabLinks == clean)
+        return;
+    commitSetting(
+        QStringLiteral("peek"),
+        QStringLiteral("tab_links"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(clean)),
+        [clean](ConfigState& s) { s.peekTabLinks = clean; });
+}
+
+QVariantMap RavelConfig::peekSiteOverridesVariant() const
+{
+    QVariantMap map;
+    for (auto it = m_state.peekSiteOverrides.constBegin(); it != m_state.peekSiteOverrides.constEnd(); ++it)
+        map.insert(it.key(), it.value());
+    return map;
+}
+
+QString RavelConfig::peekSiteKeyForUrl(QString const& urlStr) const
+{
+    QString const site = registrableDomainForUrl(urlStr);
+    if (site.isEmpty())
+        return {};
+    bool ok = false;
+    QString const normalized = normalizePeekSiteKey(site, &ok);
+    return ok ? normalized : QString();
+}
+
+QString RavelConfig::peekSiteOverrideForUrl(QString const& urlStr) const
+{
+    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return {};
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    if (!host.isEmpty() && m_state.peekSiteOverrides.contains(host))
+        return m_state.peekSiteOverrides.value(host);
+    QString const key = peekSiteKeyForUrl(urlStr);
+    if (!key.isEmpty() && m_state.peekSiteOverrides.contains(key))
+        return m_state.peekSiteOverrides.value(key);
+    return {};
+}
+
+bool RavelConfig::setPeekSiteOverrideForUrl(QString const& urlStr, QString const& target)
+{
+    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return false;
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return false;
+    QString exactHost = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    while (exactHost.endsWith(QLatin1Char('.')))
+        exactHost.chop(1);
+    QString const key = peekSiteKeyForUrl(urlStr);
+    if (key.isEmpty())
+        return false;
+    QString const clean = target.trimmed().toLower();
+    if (clean.isEmpty() || clean == QStringLiteral("default")) {
+        bool const hasExact = !exactHost.isEmpty() && exactHost != key && m_state.peekSiteOverrides.contains(exactHost);
+        bool const hasKey = m_state.peekSiteOverrides.contains(key);
+        if (!hasExact && !hasKey)
+            return true;
+        if (hasExact) {
+            commitSetting(
+                QStringLiteral("peek.sites"),
+                exactHost,
+                ConfigTomlValue::remove(),
+                [exactHost](ConfigState& s) { s.peekSiteOverrides.remove(exactHost); });
+        }
+        if (hasKey) {
+            commitSetting(
+                QStringLiteral("peek.sites"),
+                key,
+                ConfigTomlValue::remove(),
+                [key](ConfigState& s) { s.peekSiteOverrides.remove(key); });
+        }
+        return true;
+    }
+    if (!isValidPeekLinkTarget(clean))
+        return false;
+    QString const writeKey = (!exactHost.isEmpty() && m_state.peekSiteOverrides.contains(exactHost)) ? exactHost : key;
+    if (m_state.peekSiteOverrides.value(writeKey) == clean)
+        return true;
+    commitSetting(
+        QStringLiteral("peek.sites"),
+        writeKey,
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(clean)),
+        [writeKey, clean](ConfigState& s) { s.peekSiteOverrides.insert(writeKey, clean); });
+    return true;
+}
+
+QString RavelConfig::effectiveCrossSiteLinkBehavior(QString const& sourceUrl, bool isPinnedOrEssential) const
+{
+    if (!m_state.peekEnabled)
+        return QStringLiteral("normal");
+    QString const siteOverride = peekSiteOverrideForUrl(sourceUrl);
+    if (isValidPeekLinkTarget(siteOverride))
+        return siteOverride;
+    return isPinnedOrEssential ? m_state.peekPinnedLinks : m_state.peekTabLinks;
+}
+
 bool RavelConfig::isValidSearchEngine(QString const& engine)
 {
     return engine == QStringLiteral("duckduckgo")
@@ -4533,6 +4702,14 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.peekOpenExternalLinks = true;
             return true;
         }
+        if (key == QStringLiteral("pinned_links")) {
+            s.peekPinnedLinks = QStringLiteral("peek");
+            return true;
+        }
+        if (key == QStringLiteral("tab_links")) {
+            s.peekTabLinks = QStringLiteral("normal");
+            return true;
+        }
         return false;
     }
     if (section == QStringLiteral("fallback")) {
@@ -4763,6 +4940,8 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("media"), QStringLiteral("keep_paused") },
             { QStringLiteral("peek"), QStringLiteral("enabled") },
             { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+            { QStringLiteral("peek"), QStringLiteral("pinned_links") },
+            { QStringLiteral("peek"), QStringLiteral("tab_links") },
         };
     } else if (category == QStringLiteral("fallback")) {
         keys = {
@@ -4792,6 +4971,8 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
             { QStringLiteral("peek"), QStringLiteral("enabled") },
             { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+            { QStringLiteral("peek"), QStringLiteral("pinned_links") },
+            { QStringLiteral("peek"), QStringLiteral("tab_links") },
         };
     } else if (category == QStringLiteral("scrolling")) {
         keys = {
@@ -4962,6 +5143,8 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
         if (path.size() == 2) {
             if (path.at(0) == QStringLiteral("lifecycle"))
                 return kLifecycleKindTables.contains(path.at(1));
+            if (path.at(0) == QStringLiteral("peek"))
+                return path.at(1) == QStringLiteral("sites");
             return path.at(0) == QStringLiteral("automation") && path.at(1) == QStringLiteral("spaces");
         }
         if (path.size() == 3) {
@@ -5627,9 +5810,41 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("peek.open_external_links_in_peek must be a boolean"));
                     else
                         target.peekOpenExternalLinks = openExternal;
+                } else if (key == QStringLiteral("pinned_links")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidPeekLinkTarget(v))
+                        fail(QStringLiteral("invalid peek.pinned_links '%1' (expected \"peek\" or \"normal\")").arg(unquote_toml_string(rawValue)));
+                    else
+                        target.peekPinnedLinks = v;
+                } else if (key == QStringLiteral("tab_links")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidPeekLinkTarget(v))
+                        fail(QStringLiteral("invalid peek.tab_links '%1' (expected \"peek\" or \"normal\")").arg(unquote_toml_string(rawValue)));
+                    else
+                        target.peekTabLinks = v;
+                } else if (key == QStringLiteral("sites")) {
+                    if (!rawValue.isTable())
+                        fail(QStringLiteral("peek.sites must be a table"));
                 } else {
                     unknown(QStringLiteral("peek.") + key);
                 }
+                return;
+            }
+
+            if (section == QStringLiteral("peek.sites")) {
+                bool ok = false;
+                QString const normalizedKey = normalizePeekSiteKey(key, &ok);
+                if (!ok || normalizedKey != key) {
+                    fail(QStringLiteral("invalid peek.sites key '%1' (expected lowercase domain, 'localhost', or IPv4)").arg(key));
+                    return;
+                }
+                QString v;
+                if (!parse_quoted_toml_string(rawValue, v) || !isValidPeekLinkTarget(v)) {
+                    fail(QStringLiteral("invalid peek.sites.\"%1\" value '%2' (expected \"peek\" or \"normal\")")
+                             .arg(key, unquote_toml_string(rawValue)));
+                    return;
+                }
+                target.peekSiteOverrides.insert(normalizedKey, v);
                 return;
             }
 

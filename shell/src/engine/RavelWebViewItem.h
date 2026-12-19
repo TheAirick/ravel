@@ -268,10 +268,21 @@ public:
     WebView::ViewImplementation const* pageViewPtr() const;
     qlonglong engineViewId() const;
     String pageViewHandle() const;
+    bool recentClickHadCtrlOrMiddleModifier() const;
+    bool recentAutomationInput() const;
     static void setPendingParentTraversable(
         WebView::CanonicalTraversable* traversable,
         std::optional<bool> parentIsPrivate = std::nullopt);
     static void setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
+    static String createStagingPageViewForNewTab(
+        WebView::CanonicalTraversable& traversable,
+        QString const& sourceUrl,
+        bool isPrivate,
+        std::function<void(QString const& targetUrl)> onRouteToPeek,
+        std::function<void()> onPromoteToTab);
+    static void clearStagingNewTabViews();
+    using CrossSiteLinkInterceptCallback = std::function<bool(int tabId, QString const& targetUrl)>;
+    static void setCrossSiteLinkInterceptCallback(CrossSiteLinkInterceptCallback callback);
     QImage const& lastFrameImage() const { return m_frameImage; }
     // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
     // --render-check calls this once at the end to verify pixel variance on wayland-dmabuf frames).
@@ -751,8 +762,19 @@ private:
     void syncHangProbeTimer();
     void setUnresponsive(bool unresponsive);
     bool blockIfDisallowedAboutWebUi(QString const& serializedUrl);
+    enum class PeekInterceptSource {
+        LoadingState,
+        ViewLoadStart,
+        ListenerLoadStart,
+    };
+    bool maybeInterceptUncommittedNavigationForPeek(PeekInterceptSource source);
+    void clearPeekLoadStartSwallow();
     u64 m_navigationListenerId { 0 };
     bool m_blockingAboutWebUi { false };
+    bool m_interceptingNavigationForPeek { false };
+    bool m_swallowViewLoadStartAfterPeekIntercept { false };
+    bool m_swallowListenerLoadStartAfterPeekIntercept { false };
+    quint64 m_peekInterceptSwallowGen { 0 };
     bool m_crashed { false };
     bool m_crashedForMemory { false };
     QString m_crashedUrl;
@@ -787,6 +809,10 @@ private:
     QPointF m_lastClickPosition;
     Qt::MouseButton m_lastClickButton { Qt::NoButton };
     Qt::MouseButtons m_mouseButtonsPressed { Qt::NoButton };
+    Qt::KeyboardModifiers m_lastMouseModifiers { Qt::NoModifier };
+    Qt::MouseButton m_lastMouseButton { Qt::NoButton };
+    QElapsedTimer m_lastMouseEventTimer;
+    QElapsedTimer m_lastAutomationKeyTimer;
     int m_clickCount { 0 };
     bool m_pointerHovered { false };
     bool m_hasLastHoverPosition { false };
