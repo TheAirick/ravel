@@ -9,6 +9,7 @@
 #include <QJsonParseError>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include <algorithm>
 #include <atomic>
@@ -442,6 +443,40 @@ bool SessionStore::isMeaningfulSessionBytes(QByteArray const& bytes)
     if (err.error != QJsonParseError::NoError || !doc.isObject())
         return false;
     return isMeaningfulSession(doc.object());
+}
+
+QString SessionStore::sanitizeSessionUrl(QString const& rawUrl)
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    for (QChar const ch : trimmed) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || u == 0x7f)
+            return {};
+    }
+    QUrl const parsed(trimmed, QUrl::TolerantMode);
+    if (!parsed.isValid())
+        return {};
+    QString const scheme = parsed.scheme().toLower();
+    if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) {
+        if (parsed.host().trimmed().isEmpty())
+            return {};
+        return trimmed;
+    }
+    if (scheme == QLatin1String("ravel"))
+        return trimmed;
+    if (scheme == QLatin1String("about")) {
+        QString const path = parsed.path().trimmed();
+        if (trimmed.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0
+            || trimmed.startsWith(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive)
+            || path.compare(QStringLiteral("blank"), Qt::CaseInsensitive) == 0
+            || path.compare(QStringLiteral("srcdoc"), Qt::CaseInsensitive) == 0) {
+            return {};
+        }
+        return trimmed;
+    }
+    return {};
 }
 
 bool SessionStore::isLegacyBlankSessionTab(QString const& rawUrl, QString const& rawTitle)

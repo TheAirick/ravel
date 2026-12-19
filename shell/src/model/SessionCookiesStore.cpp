@@ -137,7 +137,8 @@ bool SessionCookiesStore::sessionJsonHasRestorableTabs(QJsonObject const& root)
         QJsonObject const obj = v.toObject();
         QString const rawUrl = obj.value(QStringLiteral("url")).toString();
         QString const rawTitle = obj.value(QStringLiteral("title")).toString();
-        if (SessionStore::isLegacyBlankSessionTab(rawUrl, rawTitle))
+        if (SessionStore::sanitizeSessionUrl(rawUrl).isEmpty()
+            || SessionStore::isLegacyBlankSessionTab(rawUrl, rawTitle))
             continue;
         return true;
     }

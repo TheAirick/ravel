@@ -143,6 +143,15 @@ int main(int argc, char* argv[])
             QStringLiteral("policy: corrupt primary session.json"));
         expect(SessionCookiesStore::shouldRestoreForSession(true, false, sessionPath),
             QStringLiteral("policy: damaged session.json falls back to valid .last-good backup"));
+
+        // RAV-99: Only unsafe/local-scheme tabs -> no restorable tabs -> do not restore session cookies
+        QJsonArray unsafeTabs;
+        unsafeTabs.append(QJsonObject { { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") }, { QStringLiteral("title"), QStringLiteral("JS") } });
+        unsafeTabs.append(QJsonObject { { QStringLiteral("url"), QStringLiteral("file:///etc/passwd") }, { QStringLiteral("title"), QStringLiteral("File") } });
+        expect(SessionStore::saveJsonToFile(sessionPath, make_session_json(unsafeTabs)),
+            QStringLiteral("policy: write unsafe-only session.json"));
+        expect(!SessionCookiesStore::shouldRestoreForSession(true, false, sessionPath),
+            QStringLiteral("policy: unsafe-only tabs do not restore session cookies"));
     }
 
     // 2. Capture, deterministic encoding, 0600/0700 file permissions, and full CookieJar round-trip

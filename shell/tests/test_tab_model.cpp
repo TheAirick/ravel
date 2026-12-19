@@ -2087,6 +2087,85 @@ void test_session_persistence_and_lazy_restore()
                 && withLink.tabById(linkTab)->url == QStringLiteral("https://link.example/"),
             "Session restore with zero saved tabs plus a startup link opens only the link tab (RAV-56)");
     }
+
+    // 7. RAV-99: Session URL allow-list drops unsafe/local schemes on restore and save.
+    {
+        QStringList const allowed {
+            QStringLiteral("http://example.com"),
+            QStringLiteral("https://example.com/p?q=1"),
+            QStringLiteral("ravel://settings/general"),
+            QStringLiteral("about:settings"),
+            QStringLiteral("about:preferences"),
+        };
+        bool allowedOk = true;
+        for (QString const& u : allowed) {
+            if (Ravel::SessionStore::sanitizeSessionUrl(u) != u)
+                allowedOk = false;
+        }
+        check(allowedOk, "RAV-99: sanitizeSessionUrl allows http, https, ravel, and non-blank about URLs");
+
+        QStringList const rejected {
+            QStringLiteral("javascript:alert(1)"),
+            QStringLiteral("  JaVaScRiPt:alert(1)"),
+            QStringLiteral("java\nscript:alert(1)"),
+            QStringLiteral("file:///etc/passwd"),
+            QStringLiteral("data:text/html,hi"),
+            QStringLiteral("blob:https://example.com/id"),
+            QStringLiteral("view-source:https://example.com"),
+            QStringLiteral("ftp://example.com/a"),
+            QStringLiteral("about:blank"),
+            QStringLiteral("about:blank#x"),
+            QStringLiteral("about:srcdoc"),
+            QStringLiteral("http:nohost"),
+            QStringLiteral("https://"),
+            QStringLiteral("not-a-url"),
+        };
+        bool rejectedOk = true;
+        for (QString const& u : rejected) {
+            if (!Ravel::SessionStore::sanitizeSessionUrl(u).isEmpty())
+                rejectedOk = false;
+        }
+        check(rejectedOk, "RAV-99: sanitizeSessionUrl rejects unsafe, local, blank, and malformed URLs");
+
+        QJsonObject badRoot;
+        badRoot.insert(QStringLiteral("version"), Ravel::SessionStore::kSchemaVersion);
+        badRoot.insert(QStringLiteral("tabs"), QJsonArray {
+            QJsonObject { { QStringLiteral("id"), -5 }, { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") }, { QStringLiteral("title"), QJsonValue::Null } },
+            QJsonObject { { QStringLiteral("id"), 1 }, { QStringLiteral("url"), 42 }, { QStringLiteral("title"), QStringLiteral("bad") } },
+            QJsonObject { { QStringLiteral("id"), 1 }, { QStringLiteral("url"), QStringLiteral("file:///etc/passwd") }, { QStringLiteral("title"), QStringLiteral("dup") } },
+            QJsonObject { { QStringLiteral("id"), 2 }, { QStringLiteral("url"), QStringLiteral("data:text/html,x") }, { QStringLiteral("title"), QStringLiteral("data") } },
+        });
+        Ravel::TabManager badDst;
+        badDst.setAutoSaveEnabled(false);
+        check(badDst.restoreSessionFromJson(badRoot)
+                && badDst.rowCount() == 0
+                && badDst.startPageState() == QStringLiteral("resting"),
+            "RAV-99: damaged session with only unsafe tabs falls back to resting start page");
+
+        QJsonObject mixedRoot;
+        mixedRoot.insert(QStringLiteral("version"), Ravel::SessionStore::kSchemaVersion);
+        mixedRoot.insert(QStringLiteral("tabs"), QJsonArray {
+            QJsonObject { { QStringLiteral("id"), 1 }, { QStringLiteral("url"), QStringLiteral("https://ok.example.com") }, { QStringLiteral("title"), QStringLiteral("OK") } },
+            QJsonObject { { QStringLiteral("id"), 2 }, { QStringLiteral("url"), QStringLiteral("ravel://settings/general") }, { QStringLiteral("title"), QStringLiteral("Settings") } },
+            QJsonObject { { QStringLiteral("id"), 3 }, { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") }, { QStringLiteral("title"), QStringLiteral("JS") } },
+            QJsonObject { { QStringLiteral("id"), 4 }, { QStringLiteral("url"), QStringLiteral("file:///etc/hostname") }, { QStringLiteral("title"), QStringLiteral("File") } },
+        });
+        mixedRoot.insert(QStringLiteral("archivedTabs"), QJsonArray {
+            QJsonObject { { QStringLiteral("archiveId"), QStringLiteral("a-1") }, { QStringLiteral("url"), QStringLiteral("file:///etc/passwd") }, { QStringLiteral("title"), QStringLiteral("Bad") } },
+            QJsonObject { { QStringLiteral("archiveId"), QStringLiteral("a-2") }, { QStringLiteral("url"), QStringLiteral("https://arch.example.com") }, { QStringLiteral("title"), QStringLiteral("Arch") } },
+        });
+        Ravel::TabManager mixedDst;
+        mixedDst.setAutoSaveEnabled(false);
+        check(mixedDst.restoreSessionFromJson(mixedRoot)
+                && mixedDst.rowCount() == 2
+                && mixedDst.tabById(1) != nullptr
+                && mixedDst.tabById(2) != nullptr
+                && mixedDst.tabById(3) == nullptr
+                && mixedDst.tabById(4) == nullptr
+                && mixedDst.archivedCount() == 1
+                && mixedDst.archivedTabs().first().toMap().value(QStringLiteral("url")).toString() == QStringLiteral("https://arch.example.com"),
+            "RAV-99: mixed session keeps safe tabs and archive entries while dropping unsafe schemes");
+    }
 }
 
 // RAV-56 bugs 9 and 10 (found by the ravel-known-bugs-tests structure fuzzer).
