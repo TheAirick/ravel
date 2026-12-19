@@ -1692,6 +1692,109 @@ void testHostProgramsGetTheOriginalFileLimit()
     ::setrlimit(RLIMIT_NOFILE, &original);
 }
 
+// RAV-98 (S5): Ravel disables core dumps for itself and engine helpers; host programs get the
+// user's original soft RLIMIT_CORE back, and RAVEL_ALLOW_CORE_DUMPS=1 keeps dumps enabled.
+void testHostProgramsGetTheOriginalCoreLimit()
+{
+    struct rlimit original {};
+    if (::getrlimit(RLIMIT_CORE, &original) != 0 || (original.rlim_max != RLIM_INFINITY && original.rlim_max < 65536)) {
+        expect(true, QStringLiteral("core limit test skipped: hard RLIMIT_CORE too low"));
+        return;
+    }
+
+    QByteArray const oldAllow = qgetenv("RAVEL_ALLOW_CORE_DUMPS");
+    bool const hadAllow = qEnvironmentVariableIsSet("RAVEL_ALLOW_CORE_DUMPS");
+
+    // 1. RAVEL_ALLOW_CORE_DUMPS=1 keeps core dumps enabled.
+    struct rlimit userLimit = original;
+    userLimit.rlim_cur = (original.rlim_max == RLIM_INFINITY || original.rlim_max >= 65536) ? 65536 : original.rlim_max;
+    ::setrlimit(RLIMIT_CORE, &userLimit);
+    qputenv("RAVEL_ALLOW_CORE_DUMPS", "1");
+    HostEnvironment::clearOriginalCoreLimit();
+    bool const disabledWhenAllowed = HostEnvironment::disableCoreDumpsForRavel();
+    struct rlimit afterAllow {};
+    ::getrlimit(RLIMIT_CORE, &afterAllow);
+    expect(!disabledWhenAllowed && afterAllow.rlim_cur == userLimit.rlim_cur && !HostEnvironment::originalCoreLimit().changed,
+        QStringLiteral("RAVEL_ALLOW_CORE_DUMPS=1 leaves RLIMIT_CORE unchanged (got %1)")
+            .arg(static_cast<qulonglong>(afterAllow.rlim_cur)));
+
+    // 2. Default (unset) disables core dumps (soft=0) and remembers the user's limit.
+    qunsetenv("RAVEL_ALLOW_CORE_DUMPS");
+    bool const disabledOk = HostEnvironment::disableCoreDumpsForRavel();
+    struct rlimit afterDisable {};
+    ::getrlimit(RLIMIT_CORE, &afterDisable);
+    expect(disabledOk && afterDisable.rlim_cur == 0 && afterDisable.rlim_max == original.rlim_max
+            && HostEnvironment::originalCoreLimit().changed && HostEnvironment::originalCoreLimit().soft == userLimit.rlim_cur,
+        QStringLiteral("disableCoreDumpsForRavel sets soft RLIMIT_CORE=0 while keeping hard limit (got soft=%1)")
+            .arg(static_cast<qulonglong>(afterDisable.rlim_cur)));
+
+    // 3. Host programs started via startDetached, posix_spawn + restoreHostLimitsOf, and openUrl get it back.
+    QString const sh = QStandardPaths::findExecutable(QStringLiteral("sh"));
+    QTemporaryDir dir;
+    auto readBack = [](QString const& path) {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 5000) {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly)) {
+                QByteArray const v = f.readAll().trimmed();
+                if (!v.isEmpty())
+                    return v;
+            }
+            QThread::msleep(20);
+        }
+        return QByteArray();
+    };
+    QByteArray const expectedBlocks = QByteArray::number(static_cast<qulonglong>(userLimit.rlim_cur / 512));
+
+    QString const detachedOut = dir.filePath(QStringLiteral("core-detached"));
+    expect(!sh.isEmpty() && HostEnvironment::startDetached(sh, { QStringLiteral("-c"), QStringLiteral("ulimit -c > '%1.tmp' && mv '%1.tmp' '%1'").arg(detachedOut) }),
+        QStringLiteral("startDetached runs sh for core limit test"));
+    QByteArray const detached = readBack(detachedOut);
+    expect(detached == expectedBlocks,
+        QStringLiteral("startDetached restores user RLIMIT_CORE (expected %1 blocks, got '%2')")
+            .arg(QString::fromLatin1(expectedBlocks), QString::fromLatin1(detached)));
+
+    QString const spawnedOut = dir.filePath(QStringLiteral("core-spawned"));
+    QByteArray const script = QStringLiteral("sleep 0.3; ulimit -c > '%1.tmp' && mv '%1.tmp' '%1'").arg(spawnedOut).toLocal8Bit();
+    QByteArray const shPath = sh.toLocal8Bit();
+    char* argv[] = { const_cast<char*>(shPath.constData()), const_cast<char*>("-c"), const_cast<char*>(script.constData()), nullptr };
+    HostEnvironment::Envp hostEnvp;
+    pid_t pid = 0;
+    int const err = ::posix_spawn(&pid, argv[0], nullptr, nullptr, argv, hostEnvp.get());
+    if (err == 0)
+        HostEnvironment::restoreHostLimitsOf(pid);
+    QByteArray const spawned = readBack(spawnedOut);
+    if (err == 0)
+        ::waitpid(pid, nullptr, 0);
+    expect(err == 0 && spawned == expectedBlocks,
+        QStringLiteral("posix_spawn + restoreHostLimitsOf restores user RLIMIT_CORE (expected %1 blocks, got '%2')")
+            .arg(QString::fromLatin1(expectedBlocks), QString::fromLatin1(spawned)));
+
+    QString const binDir = dir.filePath(QStringLiteral("bin"));
+    QDir().mkpath(binDir);
+    QString const openedOut = dir.filePath(QStringLiteral("core-opened"));
+    writeTextFile(binDir + QStringLiteral("/xdg-open"),
+        QStringLiteral("#!%1\nulimit -c > '%2.tmp' && mv '%2.tmp' '%2'\n").arg(sh, openedOut).toLocal8Bit(), true);
+    QByteArray const oldPath = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(binDir) + ":" + oldPath);
+    HostEnvironment::qtLauncherCallsForTesting() = 0;
+    bool const openedOk = HostEnvironment::openUrl(QUrl(QStringLiteral("https://example.com/core-limit")));
+    QByteArray const opened = readBack(openedOut);
+    qputenv("PATH", oldPath);
+    expect(openedOk && opened == expectedBlocks && HostEnvironment::qtLauncherCallsForTesting() == 0,
+        QStringLiteral("openUrl with disabled core dumps uses xdg-open with restored RLIMIT_CORE (expected %1, got '%2', qtCalls=%3)")
+            .arg(QString::fromLatin1(expectedBlocks), QString::fromLatin1(opened))
+            .arg(HostEnvironment::qtLauncherCallsForTesting()));
+
+    HostEnvironment::clearOriginalCoreLimit();
+    ::setrlimit(RLIMIT_CORE, &original);
+    if (hadAllow)
+        qputenv("RAVEL_ALLOW_CORE_DUMPS", oldAllow);
+    else
+        qunsetenv("RAVEL_ALLOW_CORE_DUMPS");
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1715,6 +1818,7 @@ int main(int argc, char** argv)
     testOpenUrlFallsBackWithoutQtsLauncher();
     testEverySpawnPathUsesHostEnvironment();
     testHostProgramsGetTheOriginalFileLimit();
+    testHostProgramsGetTheOriginalCoreLimit();
 
     if (g_failures > 0) {
         std::cerr << "ravel-actions-tests: FAILED (" << g_failures << " failure(s))\n";

@@ -30,6 +30,8 @@
 #    include <fcntl.h>
 #endif
 
+#include <cstdlib>
+#include <cstring>
 #include <sys/resource.h>
 #include <unistd.h>
 #include <vector>
@@ -159,6 +161,94 @@ inline void restoreFileLimitOf(pid_t pid)
     ::prlimit(pid, RLIMIT_NOFILE, &lim, nullptr);
 }
 
+// RAV-98 (S5): Ravel disables core dumps for itself and every Ladybird helper it starts so a
+// crashed Sandboxed renderer never leaves session cookies or page text in systemd-coredump.
+// We lower RLIMIT_CORE's soft limit to 0 while keeping rlim_max so host programs Ravel launches
+// can get the user's original soft limit back. Set RAVEL_ALLOW_CORE_DUMPS=1 to keep dumps on.
+struct SavedCoreLimit {
+    bool changed { false };
+    rlim_t soft { 0 };
+};
+
+inline SavedCoreLimit& originalCoreLimit()
+{
+    static SavedCoreLimit saved;
+    return saved;
+}
+
+inline void rememberOriginalCoreLimit(rlim_t soft)
+{
+    originalCoreLimit() = { true, soft };
+}
+
+inline void clearOriginalCoreLimit()
+{
+    originalCoreLimit() = { false, 0 };
+}
+
+inline bool disableCoreDumpsForRavel()
+{
+    char const* allow = std::getenv("RAVEL_ALLOW_CORE_DUMPS");
+    if (allow && std::strcmp(allow, "1") == 0)
+        return false;
+    struct rlimit lim {};
+    if (::getrlimit(RLIMIT_CORE, &lim) != 0) {
+        struct rlimit const zero { 0, 0 };
+        return ::setrlimit(RLIMIT_CORE, &zero) == 0;
+    }
+    if (lim.rlim_cur == 0)
+        return true;
+    rlim_t const prevSoft = lim.rlim_cur;
+    lim.rlim_cur = 0;
+    if (::setrlimit(RLIMIT_CORE, &lim) != 0)
+        return false;
+    rememberOriginalCoreLimit(prevSoft);
+    return true;
+}
+
+// In a child between fork and exec (QProcess's child process modifier): async-signal-safe syscalls only.
+inline void restoreCoreLimitInChild() noexcept
+{
+    SavedCoreLimit const saved = originalCoreLimit();
+    struct rlimit lim {};
+    if (!saved.changed || ::getrlimit(RLIMIT_CORE, &lim) != 0)
+        return;
+    rlim_t const target = (saved.soft == RLIM_INFINITY || saved.soft > lim.rlim_max)
+        ? lim.rlim_max
+        : saved.soft;
+    if (lim.rlim_cur == target)
+        return;
+    lim.rlim_cur = target;
+    ::setrlimit(RLIMIT_CORE, &lim);
+}
+
+inline void restoreCoreLimitOf(pid_t pid)
+{
+    SavedCoreLimit const saved = originalCoreLimit();
+    struct rlimit lim {};
+    if (!saved.changed || pid <= 1 || ::prlimit(pid, RLIMIT_CORE, nullptr, &lim) != 0)
+        return;
+    rlim_t const target = (saved.soft == RLIM_INFINITY || saved.soft > lim.rlim_max)
+        ? lim.rlim_max
+        : saved.soft;
+    if (lim.rlim_cur == target)
+        return;
+    lim.rlim_cur = target;
+    ::prlimit(pid, RLIMIT_CORE, &lim, nullptr);
+}
+
+inline void restoreHostLimitsInChild() noexcept
+{
+    restoreFileLimitInChild();
+    restoreCoreLimitInChild();
+}
+
+inline void restoreHostLimitsOf(pid_t pid)
+{
+    restoreFileLimitOf(pid);
+    restoreCoreLimitOf(pid);
+}
+
 // Tests only: put this process's own variables back and forget them.
 inline void resetForTesting()
 {
@@ -172,7 +262,7 @@ inline void resetForTesting()
 }
 
 // QProcess::startDetached(program, args, workDir) with the host environment.
-// The child gets the user's open-file limit back (restoreFileLimitInChild).
+// The child gets the user's open-file and core-dump limits back (restoreHostLimitsInChild).
 inline bool startDetached(QString const& program, QStringList const& args, QString const& workDir = QString())
 {
     QProcess proc;
@@ -182,7 +272,7 @@ inline bool startDetached(QString const& program, QStringList const& args, QStri
         proc.setWorkingDirectory(workDir);
     if (changed())
         proc.setProcessEnvironment(forHostPrograms());
-    proc.setChildProcessModifier(restoreFileLimitInChild);
+    proc.setChildProcessModifier(restoreHostLimitsInChild);
     return proc.startDetached();
 }
 
@@ -243,7 +333,7 @@ inline bool openUrlThroughPortal(QUrl const& url, int timeoutMs = 3000)
 // couldn't open it). Never Qt's launcher.
 inline bool openUrl(QUrl const& url)
 {
-    if (!changed() && originalFileLimit() == 0)
+    if (!changed() && originalFileLimit() == 0 && !originalCoreLimit().changed)
         return openUrlUnchanged(url);
     QString const target = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
     QString const xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));

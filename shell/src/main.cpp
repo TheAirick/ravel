@@ -278,6 +278,10 @@ int main(int argc, char* argv[])
 {
     // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
     ::signal(SIGPIPE, SIG_IGN);
+    // RAV-98 (S5): disable core dumps for Ravel and every Ladybird helper it spawns so crashed
+    // Sandboxed renderers never leave cookies or page text in systemd-coredump. Restored for
+    // host programs by HostEnvironment. Set RAVEL_ALLOW_CORE_DUMPS=1 to keep dumps on.
+    Ravel::HostEnvironment::disableCoreDumpsForRavel();
     // RAV-56: raise the soft open-file limit to the hard limit before anything opens files or
     // starts helpers (they inherit it): under systemd the soft limit is 1024, which ran out at
     // about 25 tabs. Then hold back a few descriptors for saving the session.
