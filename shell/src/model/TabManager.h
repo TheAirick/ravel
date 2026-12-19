@@ -440,6 +440,7 @@ public:
     Q_INVOKABLE bool closeTabFromAgent(int tabId);
     Q_INVOKABLE bool requestCloseTab(int tabId);
     Q_INVOKABLE bool requestUnloadTab(int tabId);
+    bool requestSleepDiscardCheck(int tabId, std::function<void()> onApproved);
     Q_INVOKABLE bool answerBeforeUnload(int tabId, bool leave);
     Q_INVOKABLE bool prepareWindowClose();
     bool prepareQuitForCallback(std::function<void()> onApproved, std::function<void()> onCancelled = nullptr);
@@ -940,6 +941,7 @@ private:
     void handleTabBeforeUnloadDismissed(int tabId);
     void handleTabWebContentCrashed(int tabId);
     void cancelPendingTabCloseTimer(int tabId);
+    void finishSmartDiscardCheck(int tabId, bool approved);
     void cancelSingleTabPendingCloses(QSet<int> const* filterIds = nullptr);
     void advanceQuitPreflight();
     void handleQuitPreflightResult(int tabId, quint64 generation, bool approved);
@@ -1247,6 +1249,9 @@ private:
         QPointer<QTimer> timer;
         bool promptShowing { false };
         bool unloadOnly { false };
+        std::function<void()> smartDiscardAction;
+        QString returnWorkspaceId;
+        int returnTabId { -1 };
     };
     QHash<int, PendingTabClose> m_pendingTabCloses;
     QPointer<QObject> m_peekRestartWindow;

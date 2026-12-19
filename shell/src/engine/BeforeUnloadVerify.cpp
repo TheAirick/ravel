@@ -1768,23 +1768,36 @@ void runBeforeUnloadVerify(
         }
     }
 
-    // 11p. RAV-99: Unload-level "Sleep now" asks the page before unloading typed text;
-    // Freeze-level "Sleep now" leaves the page loaded and typed text intact without prompting.
+    // 11p. RAV-99: Unload-level "Sleep now" asks the page before unloading typed text, returns
+    // focus and keeps smart-resume state on Leave; Freeze-level "Sleep now" leaves the page loaded
+    // and typed text intact without prompting.
     {
         auto* lifecycle = TabLifecycleManager::instance();
         int const sn1 = openAndActivate(
-            base + QStringLiteral("/shadow-composer?id=sn1&mode=prevent-and-empty"),
-            QStringLiteral("shadow-sn1"),
+            base + QStringLiteral("/clean?id=sn1start"),
+            QStringLiteral("clean-sn1start"),
             false);
         auto* sn1View = sn1 >= 0 ? tabs->webViewForTab(sn1) : nullptr;
+        bool sn1Navigated = false;
         if (sn1View) {
-            sn1View->forceActiveFocus();
-            VerifyHarness::pumpMs(50);
-            clickWebViewCenter(window, sn1View);
-            VerifyHarness::pumpMs(80);
-            sendRealText(window, QStringLiteral("sleep now draft"));
+            sn1View->loadUrl(base + QStringLiteral("/shadow-composer?id=sn1&mode=prevent-and-empty"));
+            sn1Navigated = waitForTabProbe(sn1, QStringLiteral("shadow-sn1"))
+                && VerifyHarness::pumpUntil([&]() {
+                    return VerifyHarness::evalJs(sn1View, QStringLiteral("String(history.length)"), 800).toInt() >= 2;
+                }, 4000);
+            if (sn1Navigated) {
+                sn1View->runJavaScript(QStringLiteral("sessionStorage.setItem('sn1_mark', 'kept');"));
+                (void)VerifyHarness::pumpUntil([&]() {
+                    return VerifyHarness::evalJs(sn1View, QStringLiteral("sessionStorage.getItem('sn1_mark') || ''"), 800) == QStringLiteral("kept");
+                }, 2000);
+                sn1View->forceActiveFocus();
+                VerifyHarness::pumpMs(50);
+                clickWebViewCenter(window, sn1View);
+                VerifyHarness::pumpMs(80);
+                sendRealText(window, QStringLiteral("sleep now draft"));
+            }
         }
-        bool const sn1Armed = sn1View && VerifyHarness::pumpUntil([&]() {
+        bool const sn1Armed = sn1Navigated && sn1View && VerifyHarness::pumpUntil([&]() {
             return sn1View->needsBeforeUnloadCheck();
         }, 4000);
         int const snAnchor = openAndActivate(
@@ -1806,6 +1819,9 @@ void runBeforeUnloadVerify(
             && VerifyHarness::evalJs(sn1View, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("sleep now draft"));
 
         bool snLeaveUnloaded = false;
+        bool snFocusReturned = false;
+        bool snKeptSnapshot = false;
+        bool snWakeRestored = false;
         if (snStayKept && snAnchor >= 0) {
             tabs->activateTab(snAnchor);
             VerifyHarness::pumpMs(100);
@@ -1816,11 +1832,23 @@ void runBeforeUnloadVerify(
             bool const becameUnloaded = snPrompt2 && VerifyHarness::pumpUntil([&]() {
                 auto const* e = tabs->tabById(sn1);
                 return e != nullptr && !e->isLoaded;
-            }, 5000);
+            }, 8000);
+            snFocusReturned = tabs->activeTabId() == snAnchor;
+            auto const* unloadedEntry = tabs->tabById(sn1);
+            snKeptSnapshot = unloadedEntry && unloadedEntry->discardSnapshot.has_value()
+                && unloadedEntry->discardSnapshot->kept != nullptr;
             bool const snBeacon = VerifyHarness::pumpUntil([&]() {
                 return server.hasBeacon(QStringLiteral("sn1"));
             }, 5000);
-            snLeaveUnloaded = becameUnloaded && snBeacon && tabs->tabById(sn1) != nullptr;
+            snLeaveUnloaded = becameUnloaded && snBeacon && unloadedEntry != nullptr;
+            if (snLeaveUnloaded && snKeptSnapshot) {
+                tabs->activateTab(sn1);
+                bool const woke = waitForTabProbe(sn1, QStringLiteral("shadow-sn1"));
+                snWakeRestored = woke && VerifyHarness::pumpUntil([&]() {
+                    return VerifyHarness::evalJs(sn1View, QStringLiteral("sessionStorage.getItem('sn1_mark') || ''"), 800) == QStringLiteral("kept")
+                        && VerifyHarness::evalJs(sn1View, QStringLiteral("String(history.length)"), 800).toInt() >= 2;
+                }, 4000);
+            }
         }
 
         int const sn2 = openAndActivate(
@@ -1860,9 +1888,10 @@ void runBeforeUnloadVerify(
         }
 
         h.step(QStringLiteral("11p.sleep-now-unload-prompts-and-freeze-preserves"),
-            sn1Armed && snPrompt1 && snStayKept && snLeaveUnloaded && freezePreserved,
-            QStringLiteral("armed=%1 p1=%2 stay=%3 leaveUnloaded=%4 freezeOk=%5 freezePrompt=%6")
+            sn1Armed && snPrompt1 && snStayKept && snLeaveUnloaded && snFocusReturned && snKeptSnapshot && snWakeRestored && freezePreserved,
+            QStringLiteral("armed=%1 p1=%2 stay=%3 leaveUnloaded=%4 focusBack=%5 keptSnap=%6 wakeRestored=%7 freezeOk=%8 freezePrompt=%9")
                 .arg(sn1Armed).arg(snPrompt1).arg(snStayKept).arg(snLeaveUnloaded)
+                .arg(snFocusReturned).arg(snKeptSnapshot).arg(snWakeRestored)
                 .arg(freezePreserved).arg(sawFreezePrompt));
         if (tabs->tabById(sn1))
             tabs->closeTab(sn1);

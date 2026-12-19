@@ -3507,33 +3507,51 @@ void testMenuInfoAndKindDefaults()
     expect(fx.mgr.sleepKindNow(QStringLiteral("today")) == 1 && (fx.mgr.isDiscardInFlight(today) || tabs.isTabUnloaded(today)),
         QStringLiteral("once nothing would be lost, Sleep Today tabs now unloads it"));
 
-    // RAV-99: Unload-level "Sleep now" routes through TabManager::requestUnloadTab so dirty pages
-    // are asked before unloading while clean pages unload immediately. Bulk sleep still skips UserEdits.
+    // RAV-99: Single-tab Unload-level "Sleep now" runs the beforeunload preflight check while keeping
+    // smart-resume discardTabAsync; bulk sleep skips UserEdits and never triggers preflight prompts.
     int const dirtyUnload = tabs.createTab(QStringLiteral("https://dirty-unload.example"), false);
+    int const beforeUnloadNoEdits = tabs.createTab(QStringLiteral("https://beforeunload-clean.example"), false);
     int const cleanUnload = tabs.createTab(QStringLiteral("https://clean-unload.example"), false);
     expect(tabs.setTabSleepLevel(dirtyUnload, QStringLiteral("unload"), QStringLiteral("15m")),
         QStringLiteral("dirtyUnload set to unload"));
+    expect(tabs.setTabSleepLevel(beforeUnloadNoEdits, QStringLiteral("unload"), QStringLiteral("15m")),
+        QStringLiteral("beforeUnloadNoEdits set to unload"));
     expect(tabs.setTabSleepLevel(cleanUnload, QStringLiteral("unload"), QStringLiteral("15m")),
         QStringLiteral("cleanUnload set to unload"));
     tabs.activateTab(active);
     blockers = { { dirtyUnload, DiscardBlocker::UserEdits } };
-    expect(fx.mgr.sleepKindNow(QStringLiteral("today")) == 1 && tabs.isTabUnloaded(cleanUnload) && !tabs.isTabUnloaded(dirtyUnload),
-        QStringLiteral("bulk sleep skips UserEdits while unloading clean unload-level tab"));
+    QVector<int> preflightIds;
+    TabManager::CloseHooksForTesting closeHooks;
+    closeHooks.isLiveWebTab = [](int) { return true; };
+    closeHooks.needsBeforeUnloadCheck = [&](int tabId) { return tabId == dirtyUnload || tabId == beforeUnloadNoEdits; };
+    closeHooks.requestClosePreflight = [&](int tabId) { preflightIds.append(tabId); };
+    tabs.setCloseHooksForTesting(closeHooks);
+    expect(fx.mgr.sleepKindNow(QStringLiteral("today")) == 2
+            && preflightIds.isEmpty()
+            && tabs.isTabUnloaded(beforeUnloadNoEdits)
+            && tabs.isTabUnloaded(cleanUnload)
+            && !tabs.isTabUnloaded(dirtyUnload),
+        QStringLiteral("RAV-99: bulk sleep skips UserEdits and unloads clean/beforeunload-only tabs without prompting"));
+    tabs.closeTab(beforeUnloadNoEdits);
     tabs.closeTab(cleanUnload);
 
     int const cleanUnload2 = tabs.createTab(QStringLiteral("https://clean-unload-2.example"), false);
     expect(tabs.setTabSleepLevel(cleanUnload2, QStringLiteral("unload"), QStringLiteral("15m")),
         QStringLiteral("cleanUnload2 set to unload"));
     tabs.activateTab(active);
-    QVector<int> requestedIds;
-    TabManager::CloseHooksForTesting closeHooks;
-    closeHooks.isLiveWebTab = [](int) { return true; };
-    closeHooks.needsBeforeUnloadCheck = [&](int tabId) { return tabId == dirtyUnload; };
-    closeHooks.requestClose = [&](int tabId) { requestedIds.append(tabId); };
-    tabs.setCloseHooksForTesting(closeHooks);
-    expect(fx.mgr.sleepTabNow(dirtyUnload) && requestedIds.contains(dirtyUnload) && !tabs.isTabUnloaded(dirtyUnload),
-        QStringLiteral("RAV-99: Sleep now asks before unloading a dirty unload-level tab"));
-    expect(fx.mgr.sleepTabNow(cleanUnload2) && !requestedIds.contains(cleanUnload2) && tabs.isTabUnloaded(cleanUnload2),
+    expect(fx.mgr.sleepTabNow(dirtyUnload) && preflightIds == QVector<int> { dirtyUnload } && !tabs.isTabUnloaded(dirtyUnload),
+        QStringLiteral("RAV-99: Sleep now runs preflight before unloading a dirty unload-level tab"));
+    tabs.notifyPreflightCompletedForTesting(dirtyUnload, false);
+    QCoreApplication::processEvents();
+    expect(!tabs.isTabUnloaded(dirtyUnload),
+        QStringLiteral("RAV-99: Stay on Sleep now preflight keeps the tab loaded"));
+    expect(fx.mgr.sleepTabNow(dirtyUnload) && preflightIds == (QVector<int> { dirtyUnload, dirtyUnload }) && !tabs.isTabUnloaded(dirtyUnload),
+        QStringLiteral("RAV-99: second Sleep now runs preflight again"));
+    tabs.notifyPreflightCompletedForTesting(dirtyUnload, true);
+    QCoreApplication::processEvents();
+    expect(tabs.isTabUnloaded(dirtyUnload),
+        QStringLiteral("RAV-99: Leave on Sleep now preflight unloads via smart-resume discard path"));
+    expect(fx.mgr.sleepTabNow(cleanUnload2) && preflightIds == (QVector<int> { dirtyUnload, dirtyUnload }) && tabs.isTabUnloaded(cleanUnload2),
         QStringLiteral("RAV-99: Sleep now unloads a clean unload-level tab immediately"));
     tabs.setCloseHooksForTesting({});
     tabs.closeTab(dirtyUnload);
