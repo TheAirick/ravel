@@ -254,7 +254,11 @@ void SidebarListModel::updateWorkspaceConnections()
             m_tabManager,
             &TabManager::workspacesChanged,
             this,
-            &SidebarListModel::markDirtyOrRebuild);
+            [this]() {
+                bool const nextMissing = !m_tabManager || m_tabManager->workspaceById(m_workspaceId) == nullptr;
+                if (nextMissing != m_workspaceMissing)
+                    markDirtyOrRebuild();
+            });
     }
 }
 
@@ -297,6 +301,8 @@ void SidebarListModel::syncIfDirty()
 void SidebarListModel::markDirtyOrRebuild()
 {
     if (!m_active) {
+        if (!m_workspaceId.isEmpty() && m_tabManager && m_tabManager->isStructureChangeActiveTabOnly())
+            return;
         m_dirty = true;
         return;
     }

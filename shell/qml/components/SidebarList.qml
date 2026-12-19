@@ -14,6 +14,7 @@ Item {
     property bool organizerMode: false
     property bool deferWorkspaceChanges: false
     property bool arrivingProxyActive: false
+    property int _deferredArrivalSwapCount: 0
     property string modelObjectName: "sidebarListModel"
     property string newTabPosition: RavelConfig.newTabPosition
     property string renamingGroupId: ""
@@ -141,6 +142,7 @@ Item {
         if (!sidebarList.arrivingProxyActive)
             return
         var shouldLayout = (doLayout === undefined) ? true : Boolean(doLayout)
+        sidebarList._deferredArrivalSwapCount += 1
         sidebarList._resetScrollOnBulk = true
         sidebarList._beginBulk()
         sidebarList.arrivingProxyActive = false
@@ -208,8 +210,11 @@ Item {
             var idx0 = listModel.rowIndexForTab(tabId)
             var raw0 = idx0 >= 0 ? listView.itemAtIndex(idx0) : null
             sidebarList.finishDeferredSpaceArrival(raw0 === null)
-            if (raw0 !== null)
+            if (raw0 !== null) {
+                if (typeof raw0.tileItemForTab === "function")
+                    return raw0.tileItemForTab(tabId)
                 return raw0
+            }
         }
         var idx = listModel.rowIndexForTab(tabId)
         if (idx < 0)
@@ -1846,6 +1851,8 @@ Item {
                 Qt.callLater(sidebarList.revealActiveRow)
         }
         function onTabSpawnedInBackground(spawnedId) {
+            if (sidebarList.arrivingProxyActive)
+                return
             var row = sidebarList.rowItemForTab(spawnedId)
             if (row && !row.pooled && row.triggerLandingGlow)
                 row.triggerLandingGlow()
