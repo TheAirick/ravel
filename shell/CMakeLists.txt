@@ -448,6 +448,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyContextActions.cpp
     src/verify/VerifyEssentials.cpp
     src/verify/VerifyGates.h
+    src/verify/VerifyGlass.cpp
     src/verify/VerifyIcons.cpp
     src/verify/VerifyImport.cpp
     src/verify/VerifyLifecycle.cpp
@@ -985,6 +986,8 @@ if(Qt6DBus_FOUND)
     target_link_libraries(ravel-shell PRIVATE Qt6::DBus)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_DBUS=1)
 endif()
+
+target_compile_definitions(ravel-shell PRIVATE RAVEL_SHELL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_WAYLAND=1)
