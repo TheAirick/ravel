@@ -4716,6 +4716,66 @@ void test_rav42_background_agent_tabs_and_guards()
     check(tm.data(tm.index(agentRow, 0), TabManager::WorkspaceSandboxedRole).toBool() && roleChangedCount >= 1,
         "RAV-42: WorkspaceSandboxedRole updates and emits dataChanged on logins mode switch");
 
+    // 5b. RAV-49 S2: Automation Space agent-opened tabs use a logged-out sandboxed session when
+    // allow_agent_auth is false (even with logins = "shared"), and react to live flips of allow_agent_auth.
+    {
+        RavelConfig s2Cfg(false);
+        s2Cfg.setAutomationEnabled(true);
+        TabManager s2Tm;
+        s2Tm.setConfigForTesting(&s2Cfg);
+        QString const s2Personal = s2Tm.activeWorkspaceId();
+        int const s2PersonalTab = s2Tm.createTab(QStringLiteral("https://personal.example.com"), true);
+        QString const s2Auto = s2Tm.ensureAutomationSpace();
+        s2Cfg.setSpaceLoginsMode(s2Auto, QStringLiteral("shared"));
+        s2Cfg.setSpaceAutomationAllowAuth(s2Auto, false);
+
+        int const s2UserAutoTab = s2Tm.createTabInWorkspace(s2Auto, QStringLiteral("https://user-auto.example.com"), false);
+        int const s2AgentTab = s2Tm.createAgentTab(s2Auto, QStringLiteral("https://agent-off.example.com"));
+        int const s2AgentRow = s2Tm.indexOfTab(s2AgentTab);
+        int const s2UserAutoRow = s2Tm.indexOfTab(s2UserAutoTab);
+        int const s2PersonalRow = s2Tm.indexOfTab(s2PersonalTab);
+
+        check(s2AgentRow >= 0
+                && s2Tm.data(s2Tm.index(s2AgentRow, 0), TabManager::WorkspaceSandboxedRole).toBool()
+                && s2Tm.isTabInSandboxedSpace(s2AgentTab),
+            "RAV-49 S2: agent tab created in Automation Space with allow_agent_auth=false starts sandboxed immediately");
+        check(s2UserAutoRow >= 0
+                && !s2Tm.data(s2Tm.index(s2UserAutoRow, 0), TabManager::WorkspaceSandboxedRole).toBool()
+                && !s2Tm.isTabInSandboxedSpace(s2UserAutoTab),
+            "RAV-49 S2: user tab in shared Automation Space stays non-sandboxed when allow_agent_auth=false");
+        check(s2PersonalRow >= 0
+                && !s2Tm.data(s2Tm.index(s2PersonalRow, 0), TabManager::WorkspaceSandboxedRole).toBool(),
+            "RAV-49 S2: Personal Space tab stays non-sandboxed");
+
+        RavelWebViewItem fakeAgentView;
+        fakeAgentView.setDeferredLoad(true);
+        fakeAgentView.setTabId(s2AgentTab);
+        s2Tm.attachWebView(s2AgentTab, &fakeAgentView);
+        check(fakeAgentView.privateSession(),
+            "RAV-49 S2: attachWebView syncs privateSession=true for logged-out Automation agent tab");
+
+        int s2RoleChanges = 0;
+        QObject::connect(&s2Tm, &QAbstractItemModel::dataChanged, &s2Tm, [&](QModelIndex const& tl, QModelIndex const& br, QList<int> const& roles) {
+            if (roles.contains(TabManager::WorkspaceSandboxedRole) && s2AgentRow >= tl.row() && s2AgentRow <= br.row())
+                ++s2RoleChanges;
+        });
+
+        s2Cfg.setSpaceAutomationAllowAuth(s2Auto, true);
+        check(!s2Tm.data(s2Tm.index(s2AgentRow, 0), TabManager::WorkspaceSandboxedRole).toBool()
+                && !fakeAgentView.privateSession()
+                && s2RoleChanges >= 1,
+            "RAV-49 S2: flipping allow_agent_auth false->true switches Automation agent tab back to shared");
+
+        int const changesBeforeOff = s2RoleChanges;
+        s2Cfg.setSpaceAutomationAllowAuth(s2Auto, false);
+        check(s2Tm.data(s2Tm.index(s2AgentRow, 0), TabManager::WorkspaceSandboxedRole).toBool()
+                && fakeAgentView.privateSession()
+                && s2RoleChanges > changesBeforeOff,
+            "RAV-49 S2: flipping allow_agent_auth true->false switches Automation agent tab back to sandboxed");
+
+        s2Tm.detachWebView(s2AgentTab, &fakeAgentView);
+    }
+
     // 6. Take Over clears agentOpened and unmutes the tab so it becomes a normal user tab.
     tm.setTabAgentActive(agentTab, true);
     tm.takeOverAgentTab(agentTab);

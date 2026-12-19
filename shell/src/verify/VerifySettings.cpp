@@ -1394,8 +1394,14 @@ bool runVerifySettings(VerifyContext& ctx)
                         QMetaObject::invokeMethod(defaultTrustSeg, "activate", Q_ARG(QVariant, QStringLiteral("read-only")));
                         pumpMs(40);
                         // Changing Access MUST NOT silently escalate allow_agent_auth or falsely show "Share saved logins"
+                        // RAV-49 S2: Off wording clearly explains what off means + includes a plain-English InfoTip.
+                        QString const offSub = defaultLoginsRow->property("subtitle").toString();
+                        QString const loginsTip = defaultLoginsRow->property("infoTip").toString();
+                        bool const offCopyOk = offSub.contains(QStringLiteral("never see pages where you're signed in"))
+                            && !loginsTip.isEmpty();
                         bool const noSilentEscalation = !config->spaceAutomationAllowAuth(QStringLiteral("default"))
-                            && defaultLoginsSeg->property("currentValue").toString().isEmpty();
+                            && defaultLoginsSeg->property("currentValue").toString().isEmpty()
+                            && offCopyOk;
                         QMetaObject::invokeMethod(defaultLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
                         pumpMs(40);
                         bool const explicitShareWorks = config->spaceAutomationAllowAuth(QStringLiteral("default"))

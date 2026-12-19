@@ -211,8 +211,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 QString const roSpaceId = tabMgr->createWorkspace(QStringLiteral("ReadOnlySpace"));
                 QString const fullSpaceId = tabMgr->createWorkspace(QStringLiteral("FullControlSpace"));
                 config->setSpaceAutomationTrust(roSpaceId, QStringLiteral("read-only"));
+                config->setSpaceAutomationAllowAuth(roSpaceId, true);
                 config->addSpaceAutomationDomain(roSpaceId, QStringLiteral("127.0.0.1"));
                 config->setSpaceAutomationTrust(fullSpaceId, QStringLiteral("full-control"));
+                config->setSpaceAutomationAllowAuth(fullSpaceId, true);
                 config->addSpaceAutomationDomain(fullSpaceId, QStringLiteral("127.0.0.1"));
                 config->setAutomationEnabled(true);
                 config->flushPendingWrites();
@@ -2022,6 +2024,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 {
                     QString const essSpaceId = tabMgr->createWorkspace(QStringLiteral("EssentialGuardSpace"));
                     config->setSpaceAutomationTrust(essSpaceId, QStringLiteral("full-control"));
+                    config->setSpaceAutomationAllowAuth(essSpaceId, true);
                     config->addSpaceAutomationDomain(essSpaceId, QStringLiteral("127.0.0.1"));
                     config->flushPendingWrites();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
@@ -2100,6 +2103,432 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg((essAfter && essAfter->isLoaded) ? "true" : "false"));
                 }
 
+                // Check 16 (RAV-49 S2 / bugs 01a28d8d & 01a28da9): "Let agents read signed-in pages" off
+                // keeps agents out of your logins everywhere while still allowing open-web browsing in
+                // the Automation Space (logged-out sandboxed session), including live switch flips.
+                {
+                    QString const inboxUrl = baseUrl + QStringLiteral("/signed-in-inbox");
+                    auto isAuthDenied = [](QJsonObject const& r) -> bool {
+                        return !r.value(QStringLiteral("ok")).toBool(true)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+                    };
+                    auto noSecretLeak = [](QJsonObject const& r) -> bool {
+                        QByteArray const raw = QJsonDocument(r).toJson(QJsonDocument::Compact);
+                        return !raw.contains("ravel42=shared")
+                            && !raw.contains("Inbox of erik")
+                            && !raw.contains("INBOX_SECRET_LOG")
+                            && !r.contains(QStringLiteral("png_base64"));
+                    };
+
+                    // Ensure shared Personal jar holds ravel42=shared and open Erik's signed-in inbox tab.
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->activateTab(personalTabId);
+                    tabMgr->navigateActive(setSharedUrl);
+                    waitTabReady(personalTabId, QStringLiteral("/set-cookie"));
+                    tabMgr->navigateActive(inboxUrl);
+                    bool const inboxLoaded = waitTabReady(personalTabId, QStringLiteral("/signed-in-inbox"));
+                    waitUntil([&]() {
+                        auto* v = tabMgr->webViewForTab(personalTabId);
+                        return v && (!v->captureDisplayedFrameImage().isNull() || v->hasFrame());
+                    }, 3000);
+                    bool const personalInboxHasCookie = readCookiesViaJs(personalTabId).contains(QStringLiteral("ravel42=shared"));
+
+                    // 16a. Bug 01a28da9: Read-only Personal Space with allow_agent_auth = false refuses
+                    // every content command (read, snapshot, screenshot, console) and hides the tab in tabs.
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("read-only"));
+                    config->setSpaceLoginsMode(personalId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->addSpaceAutomationDomain(personalId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const roPTabs = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("tabs") },
+                        { QStringLiteral("space"), personalId },
+                    });
+                    QJsonObject const roPRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const roPSnap = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const roPShot = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("screenshot") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const roPConsole = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("console") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const roPClick = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#c") },
+                    });
+                    QJsonObject const roPWait = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("text"), QStringLiteral("ravel42=shared") },
+                        { QStringLiteral("timeout_ms"), 500 },
+                    });
+                    bool const roPersonalBlocked = roPTabs.value(QStringLiteral("ok")).toBool(false)
+                        && roPTabs.value(QStringLiteral("tabs")).toArray().isEmpty()
+                        && noSecretLeak(roPTabs)
+                        && isAuthDenied(roPRead) && noSecretLeak(roPRead)
+                        && isAuthDenied(roPSnap) && noSecretLeak(roPSnap)
+                        && isAuthDenied(roPShot) && noSecretLeak(roPShot)
+                        && isAuthDenied(roPConsole) && noSecretLeak(roPConsole)
+                        && roPClick.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")
+                        && roPWait.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation");
+
+                    // 16b. Full-control shared-login Space with allow_agent_auth = false (P2 shared tab):
+                    // EVERY content/interactive command + open_tab/split/navigate is refused with auth_not_allowed.
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("full-control"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const fcTabs = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("tabs") },
+                        { QStringLiteral("space"), personalId },
+                    });
+                    QJsonObject const fcRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const fcSnap = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const fcShot = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("screenshot") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const fcConsole = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("console") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const fcClick = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#c") },
+                    });
+                    QJsonObject const fcFill = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("fill") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#note") },
+                        { QStringLiteral("value"), QStringLiteral("blocked") },
+                    });
+                    QJsonObject const fcType = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("type") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("text"), QStringLiteral("x") },
+                    });
+                    QJsonObject const fcKey = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("key") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("key"), QStringLiteral("Enter") },
+                    });
+                    QJsonObject const fcWaitText = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("text"), QStringLiteral("ravel42=shared") },
+                        { QStringLiteral("timeout_ms"), 500 },
+                    });
+                    QJsonObject const fcWaitSel = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#c") },
+                        { QStringLiteral("timeout_ms"), 500 },
+                    });
+                    QJsonObject const fcWaitMs = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("ms"), 20 },
+                    });
+                    QJsonObject const fcNav = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("url"), echoCookieUrl },
+                    });
+                    int const personalTabCountBefore = tabMgr->workspaceTabCount(personalId);
+                    QJsonObject const fcOpen = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), inboxUrl },
+                    });
+                    QJsonObject const fcSplit = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("split") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("tab_id"), personalTabId },
+                        { QStringLiteral("url"), inboxUrl },
+                    });
+                    bool const fcSharedAllRefused = fcTabs.value(QStringLiteral("ok")).toBool(false)
+                        && fcTabs.value(QStringLiteral("tabs")).toArray().isEmpty()
+                        && noSecretLeak(fcTabs)
+                        && isAuthDenied(fcRead) && noSecretLeak(fcRead)
+                        && isAuthDenied(fcSnap) && noSecretLeak(fcSnap)
+                        && isAuthDenied(fcShot) && noSecretLeak(fcShot)
+                        && isAuthDenied(fcConsole) && noSecretLeak(fcConsole)
+                        && isAuthDenied(fcClick) && noSecretLeak(fcClick)
+                        && isAuthDenied(fcFill) && noSecretLeak(fcFill)
+                        && isAuthDenied(fcType) && noSecretLeak(fcType)
+                        && isAuthDenied(fcKey) && noSecretLeak(fcKey)
+                        && isAuthDenied(fcWaitText) && noSecretLeak(fcWaitText)
+                        && isAuthDenied(fcWaitSel) && noSecretLeak(fcWaitSel)
+                        && isAuthDenied(fcWaitMs) && noSecretLeak(fcWaitMs)
+                        && isAuthDenied(fcNav) && noSecretLeak(fcNav)
+                        && isAuthDenied(fcOpen)
+                        && isAuthDenied(fcSplit)
+                        && tabMgr->workspaceTabCount(personalId) == personalTabCountBefore;
+
+                    // Restore Personal Space back to trust=off.
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+
+                    // 16c. Automation Space with logins=shared, allow_agent_auth=false, web=public:
+                    // - User-opened shared tab in Automation Space is refused with auth_not_allowed.
+                    // - Agent-opened tab opens directly in a logged-out sandboxed session (no shared cookies),
+                    //   and full browsing (open_tab, read, snapshot, screenshot, console, fill, type, click,
+                    //   key, wait, split, public host) works cleanly!
+                    tabMgr->clearSandbox();
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->setSpaceWebMode(autoId, QStringLiteral("public"));
+                    config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    int const userAutoTab = tabMgr->createTabInWorkspace(autoId, inboxUrl, false);
+                    waitTabReady(userAutoTab, QStringLiteral("/signed-in-inbox"));
+                    QJsonObject const userAutoRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), userAutoTab },
+                    });
+                    QJsonObject const userAutoSnap = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), userAutoTab },
+                    });
+                    QJsonObject const userAutoShot = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("screenshot") },
+                        { QStringLiteral("tab_id"), userAutoTab },
+                    });
+                    QJsonObject const userAutoClick = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), userAutoTab },
+                        { QStringLiteral("selector"), QStringLiteral("#c") },
+                    });
+                    bool const userAutoTabRefused = isAuthDenied(userAutoRead) && noSecretLeak(userAutoRead)
+                        && isAuthDenied(userAutoSnap) && noSecretLeak(userAutoSnap)
+                        && isAuthDenied(userAutoShot) && noSecretLeak(userAutoShot)
+                        && isAuthDenied(userAutoClick) && noSecretLeak(userAutoClick);
+
+                    QJsonObject const autoOffOpen = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), inboxUrl },
+                    });
+                    int const autoOffTab = autoOffOpen.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const autoOffLoaded = autoOffTab >= 0 && waitTabReady(autoOffTab, QStringLiteral("/signed-in-inbox"));
+                    waitUntil([]() { return false; }, 100);
+                    auto* autoOffView = tabMgr->webViewForTab(autoOffTab);
+                    bool const autoOffIsPrivate = autoOffOpen.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffOpen.value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed")
+                        && autoOffView && autoOffView->privateSession() && autoOffView->isPageViewPrivate()
+                        && !readCookiesViaJs(autoOffTab).contains(QStringLiteral("ravel42=shared"));
+
+                    QJsonObject const autoOffTabs = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("tabs") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                    });
+                    bool autoOffListedOnlyAgent = false;
+                    if (autoOffTabs.value(QStringLiteral("ok")).toBool(false)) {
+                        QJsonArray const arr = autoOffTabs.value(QStringLiteral("tabs")).toArray();
+                        bool sawAgent = false;
+                        bool sawUser = false;
+                        for (QJsonValue const& v : arr) {
+                            QJsonObject const it = v.toObject();
+                            int const tid = it.value(QStringLiteral("tab_id")).toInt(-1);
+                            if (tid == autoOffTab && it.value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed"))
+                                sawAgent = true;
+                            if (tid == userAutoTab)
+                                sawUser = true;
+                        }
+                        autoOffListedOnlyAgent = sawAgent && !sawUser;
+                    }
+
+                    QJsonObject const autoOffRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                    });
+                    QJsonObject const autoOffSnap = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                    });
+                    QJsonObject const autoOffShot = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("screenshot") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                    });
+                    QJsonObject const autoOffConsole = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("console") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                    });
+                    QJsonObject const autoOffFill = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("fill") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                        { QStringLiteral("selector"), QStringLiteral("#note") },
+                        { QStringLiteral("value"), QStringLiteral("public-ok") },
+                    });
+                    QJsonObject const autoOffType = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("type") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                        { QStringLiteral("text"), QStringLiteral("!") },
+                    });
+                    QJsonObject const autoOffClick = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                        { QStringLiteral("selector"), QStringLiteral("#c") },
+                    });
+                    QJsonObject const autoOffWait = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                        { QStringLiteral("text"), QStringLiteral("clicked:public-ok!") },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    });
+                    QJsonObject const autoOffKey = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("key") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                        { QStringLiteral("key"), QStringLiteral("Enter") },
+                    });
+                    QByteArray const autoOffJoined = QJsonDocument(autoOffRead).toJson(QJsonDocument::Compact)
+                        + QJsonDocument(autoOffSnap).toJson(QJsonDocument::Compact)
+                        + QJsonDocument(autoOffConsole).toJson(QJsonDocument::Compact)
+                        + QJsonDocument(autoOffClick).toJson(QJsonDocument::Compact);
+                    bool const autoOffPublicWorks = autoOffRead.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffRead.value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed")
+                        && autoOffSnap.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffShot.value(QStringLiteral("ok")).toBool(false)
+                        && !autoOffShot.value(QStringLiteral("png_base64")).toString().isEmpty()
+                        && autoOffConsole.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffFill.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffType.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffClick.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffClick.value(QStringLiteral("name")).toString() == QStringLiteral("logged-out-public")
+                        && autoOffWait.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffKey.value(QStringLiteral("ok")).toBool(false)
+                        && !autoOffJoined.contains("ravel42=shared");
+
+                    // Split in Automation Space with allow_agent_auth=false also opens logged-out private pane.
+                    QJsonObject const autoOffSplit = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("split") },
+                        { QStringLiteral("tab_id"), autoOffTab },
+                        { QStringLiteral("url"), echoCookieUrl },
+                    });
+                    int const autoOffSplitTab = autoOffSplit.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const autoOffSplitOk = autoOffSplit.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffSplitTab >= 0
+                        && waitTabReady(autoOffSplitTab, QStringLiteral("/echo-cookie"))
+                        && tabMgr->webViewForTab(autoOffSplitTab)
+                        && tabMgr->webViewForTab(autoOffSplitTab)->isPageViewPrivate()
+                        && !readCookiesViaJs(autoOffSplitTab).contains(QStringLiteral("ravel42=shared"));
+
+                    // Public host with web=public works in Automation Space even with logins=shared, allow_agent_auth=false.
+                    Ravel::AuthReadPolicy::setHostResolverForTesting([](QString const&) -> std::optional<std::vector<Ravel::AuthReadPolicy::ResolvedAddress>> {
+                        Ravel::AuthReadPolicy::ResolvedAddress a;
+                        a.v4 = 0x5db8d822u;
+                        return std::vector<Ravel::AuthReadPolicy::ResolvedAddress> { a };
+                    });
+                    QJsonObject const autoOffPublicHostOpen = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), QStringLiteral("https://public-off-test.example/") },
+                    }, 3000);
+                    int const pubHostTab = autoOffPublicHostOpen.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const autoOffPublicHostOk = autoOffPublicHostOpen.value(QStringLiteral("ok")).toBool(false)
+                        && autoOffPublicHostOpen.value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed")
+                        && pubHostTab >= 0
+                        && tabMgr->isTabInSandboxedSpace(pubHostTab);
+                    if (pubHostTab >= 0)
+                        tabMgr->closeTab(pubHostTab);
+                    Ravel::AuthReadPolicy::setHostResolverForTesting({});
+
+                    // 16d. Live switch flip true -> false -> true while an agent tab is open in Automation Space:
+                    // - Turning allow_agent_auth ON reloads the agent tab into shared session (sees ravel42=shared).
+                    // - Turning allow_agent_auth OFF cancels any in-flight op with auth_not_allowed and reloads
+                    //   the tab into the logged-out private session (ravel42=shared is gone).
+                    quint64 const navGenBeforeOn = autoOffView ? autoOffView->navigationGeneration() : 0;
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    bool const flippedToShared = waitUntil([&]() {
+                        auto* v = tabMgr->webViewForTab(autoOffTab);
+                        return v && !v->privateSession() && !v->isPageViewPrivate()
+                            && v->navigationGeneration() > navGenBeforeOn && !v->isLoading();
+                    }, 5000) && readCookiesViaJs(autoOffTab).contains(QStringLiteral("ravel42=shared"));
+
+                    QJsonObject flipWaitCancelled;
+                    bool flipWaitDone = false;
+                    agentBridgeService.handleCommand(
+                        QStringLiteral("wait"),
+                        QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("wait") },
+                            { QStringLiteral("tab_id"), autoOffTab },
+                            { QStringLiteral("selector"), QStringLiteral("#never-appears-flip") },
+                            { QStringLiteral("timeout_ms"), 5000 },
+                        },
+                        [&](QJsonObject const& r) {
+                            flipWaitCancelled = r;
+                            flipWaitDone = true;
+                        });
+                    waitUntil([]() { return false; }, 60);
+                    auto* viewBeforeOff = tabMgr->webViewForTab(autoOffTab);
+                    quint64 const navGenBeforeOff = viewBeforeOff ? viewBeforeOff->navigationGeneration() : 0;
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    waitUntil([&]() { return flipWaitDone; }, 1500);
+                    bool const flippedBackToPrivate = flipWaitDone
+                        && isAuthDenied(flipWaitCancelled)
+                        && waitUntil([&]() {
+                            auto* v = tabMgr->webViewForTab(autoOffTab);
+                            return v && v->privateSession() && v->isPageViewPrivate()
+                                && v->navigationGeneration() > navGenBeforeOff && !v->isLoading();
+                        }, 5000)
+                        && !readCookiesViaJs(autoOffTab).contains(QStringLiteral("ravel42=shared"));
+
+                    if (autoOffSplitTab >= 0)
+                        tabMgr->closeTab(autoOffSplitTab);
+                    if (autoOffTab >= 0)
+                        tabMgr->closeTab(autoOffTab);
+                    if (userAutoTab >= 0)
+                        tabMgr->closeTab(userAutoTab);
+                    config->setSpaceWebMode(autoId, QStringLiteral("allowed-only"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+
+                    bool const step16Ok = inboxLoaded && personalInboxHasCookie
+                        && roPersonalBlocked && fcSharedAllRefused
+                        && userAutoTabRefused && autoOffLoaded && autoOffIsPrivate
+                        && autoOffListedOnlyAgent && autoOffPublicWorks && autoOffSplitOk
+                        && autoOffPublicHostOk && flippedToShared && flippedBackToPrivate;
+                    reportStep(
+                        QStringLiteral("16.rav49-signed-in-off-automation-and-p2"),
+                        step16Ok,
+                        QStringLiteral("inbox=%1/%2 roPersonal=%3 fcShared=%4 userAuto=%5 autoOffPriv=%6 list=%7 pubWork=%8 split=%9 pubHost=%10 flipOn=%11 flipOff=%12")
+                            .arg(inboxLoaded ? "true" : "false")
+                            .arg(personalInboxHasCookie ? "true" : "false")
+                            .arg(roPersonalBlocked ? "true" : "false")
+                            .arg(fcSharedAllRefused ? "true" : "false")
+                            .arg(userAutoTabRefused ? "true" : "false")
+                            .arg(autoOffIsPrivate ? "true" : "false")
+                            .arg(autoOffListedOnlyAgent ? "true" : "false")
+                            .arg(autoOffPublicWorks ? "true" : "false")
+                            .arg(autoOffSplitOk ? "true" : "false")
+                            .arg(autoOffPublicHostOk ? "true" : "false")
+                            .arg(flippedToShared ? "true" : "false")
+                            .arg(flippedBackToPrivate ? "true" : "false"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -2139,7 +2568,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (15/15 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (16/16 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

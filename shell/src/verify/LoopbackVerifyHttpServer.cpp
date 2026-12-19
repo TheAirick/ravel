@@ -622,6 +622,27 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/signed-in-inbox")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Inbox of erik</title>"
+                    "<style>body{background:#fff;color:#111;font-family:sans-serif;padding:24px;}</style></head>"
+                    "<body><main><h1>Inbox of erik</h1>"
+                    "<p id=\"cookies\"></p>"
+                    "<button id=\"c\" type=\"button\" aria-label=\"readout\">Check</button>"
+                    "<input id=\"note\" type=\"text\" aria-label=\"Quick note\" value=\"draft\">"
+                    "<p id=\"clicked-status\"></p>"
+                    "<script>"
+                    "const c = document.cookie || '';"
+                    "document.getElementById('cookies').textContent = 'COOKIES:' + c;"
+                    "const btn = document.getElementById('c');"
+                    "btn.setAttribute('aria-label', c ? c : 'logged-out-public');"
+                    "btn.addEventListener('click', () => { document.getElementById('clicked-status').textContent = 'clicked:' + document.getElementById('note').value; });"
+                    "console.log('INBOX_SECRET_LOG:' + c);"
+                    "</script></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/trap")) {
                 QByteArray const longPad(310, 'Z');
                 QByteArray const bodyBytes = QByteArrayLiteral(
