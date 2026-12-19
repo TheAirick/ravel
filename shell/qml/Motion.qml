@@ -273,7 +273,19 @@ QtObject {
     readonly property real glassLeaveScale: 0.98
     readonly property var glassInCurve: emilEaseOut
     readonly property var glassOutCurve: easeInCurve
-    readonly property int glassHighlightGlide: menuGlide
+    readonly property int glassHighlightGlide: ms(122)
     readonly property int glassHighlightFadeIn: fade(50)
     readonly property int glassHighlightFadeOut: fade(200)
+
+    // ---- RAV-76 context menu grow & highlight spring ----
+    readonly property int menuIn: base                                        // 200 ms open grow
+    readonly property int menuOut: ms(120)                                    // 120 ms quicker reverse close
+    readonly property int menuFadeIn: fade(reducedMotion ? reducedFade : 200) // 200 ms Full, 120 ms Reduced, 0 Off
+    readonly property int menuFadeOut: fade(120)                              // 120 ms Full/Reduced, 0 Off
+    readonly property real menuFromScale: 0.88
+    readonly property real menuLeaveScale: 0.88
+    readonly property var menuInCurve: criticalCurve                          // critically damped spring (zero overshoot)
+    readonly property var menuOutCurve: easeInCurve
+    readonly property real menuSubmenuSlidePx: 4.0
+    readonly property real glassHighlightSpringResponse: 0.09                 // 90 ms critically damped spring
 }

@@ -45,6 +45,7 @@ Popup {
     property string pendingChipId: ""
 
     property bool _openIntent: false
+    property bool _cancellingExit: false
     readonly property bool isOpen: _openIntent
     readonly property bool hasOpenSubmenu: submenuPopup._openIntent
     readonly property var submenuPopupItem: submenuPopup
@@ -98,6 +99,8 @@ Popup {
     }
 
     onAboutToShow: {
+        if (_cancellingExit)
+            return
         _openIntent = true
         closedByAction = false
         closedByEscape = false
@@ -146,6 +149,8 @@ Popup {
             submenuPopup.visible = false
         }
         syncCardTransitions()
+        card.opacity = 1.0
+        card.scale = 1.0
     }
 
     function setHoveredRow(rowItem, inSubmenu) {
@@ -306,8 +311,34 @@ Popup {
         var maxX = Math.max(margin, overlayParent.width - cardW - margin)
         var maxY = Math.max(margin, overlayParent.height - cardH - margin)
 
-        var clampedX = Math.round(Math.max(margin, Math.min(mapped.x, maxX)))
-        var clampedY = Math.round(Math.max(margin, Math.min(mapped.y, maxY)))
+        var posX = mapped.x
+        var originRight = false
+        if (mapped.x + cardW <= overlayParent.width - margin) {
+            posX = Math.max(margin, mapped.x)
+            originRight = false
+        } else if (mapped.x - cardW >= margin) {
+            posX = mapped.x - cardW
+            originRight = true
+        } else {
+            posX = Math.max(margin, Math.min(mapped.x, maxX))
+            originRight = (mapped.x - posX) > (cardW * 0.5)
+        }
+
+        var posY = mapped.y
+        var originBottom = false
+        if (mapped.y + cardH <= overlayParent.height - margin) {
+            posY = Math.max(margin, mapped.y)
+            originBottom = false
+        } else if (mapped.y - cardH >= margin) {
+            posY = mapped.y - cardH
+            originBottom = true
+        } else {
+            posY = Math.max(margin, Math.min(mapped.y, maxY))
+            originBottom = (mapped.y - posY) > (cardH * 0.5)
+        }
+
+        var clampedX = Math.round(Math.max(margin, Math.min(posX, maxX)))
+        var clampedY = Math.round(Math.max(margin, Math.min(posY, maxY)))
         card._backdropOffsetX = clampedX
         card._backdropOffsetY = clampedY
 
@@ -323,21 +354,14 @@ Popup {
         card.width = Math.round(cardW)
         card.height = Math.round(cardH)
 
-        // RAV-76 / item 16: PopoverCard.transformOrigin follows the anchor point (pointer or
-        // button anchor edge) instead of always scaling from the card's own center/top.
+        // RAV-76: PopoverCard.transformOrigin always follows the click/anchor corner, including
+        // when the menu flips left or upward to stay inside the window.
         var relX = Math.max(0, Math.min(cardW, mapped.x - clampedX))
         var relY = Math.max(0, Math.min(cardH, mapped.y - clampedY))
         card.anchorOriginLocal = Qt.point(relX, relY)
-        var normX = cardW > 0 ? (relX / cardW) : 0.0
-        var normY = cardH > 0 ? (relY / cardH) : 0.0
-        var col = normX < 0.33 ? 0 : (normX > 0.67 ? 2 : 1)
-        var row = normY < 0.33 ? 0 : (normY > 0.67 ? 2 : 1)
-        var origins = [
-            Item.TopLeft, Item.Top, Item.TopRight,
-            Item.Left, Item.Center, Item.Right,
-            Item.BottomLeft, Item.Bottom, Item.BottomRight
-        ]
-        card.transformOrigin = origins[row * 3 + col]
+        card.transformOrigin = originBottom
+            ? (originRight ? Item.BottomRight : Item.BottomLeft)
+            : (originRight ? Item.TopRight : Item.TopLeft)
     }
 
     Connections {
@@ -350,10 +374,22 @@ Popup {
 
     function closeInternally() {
         closedInternally = true
+        _openIntent = false
         var prevExit = card.exit
         card.exit = null
         close()
+        if (visible) {
+            var prevEnter = card.enter
+            _cancellingExit = true
+            card.enter = null
+            open()
+            close()
+            _cancellingExit = false
+            card.enter = prevEnter
+        }
         card.exit = prevExit
+        card.opacity = 1.0
+        card.scale = 1.0
     }
 
     function openAt(anchorItem, localX, localY) {
@@ -399,6 +435,8 @@ Popup {
             card.parent = overlayParent
 
         card.updateCardGeometry()
+        if (!card.visible)
+            card.syncCardTransitions()
         card.open()
         menuColumn.forceLayout()
     }
@@ -440,16 +478,33 @@ Popup {
         var maxY = Math.max(margin, targetParent.height - subH - margin)
 
         var clampedWinX = Math.round(Math.max(margin, Math.min(chosenX, maxX)))
-        var clampedWinY = Math.round(Math.max(margin, Math.min(rowPos.y - 4, maxY)))
-        // RAV-76 / item 16: submenus slide in from x +/-4 toward the parent edge.
-        submenuPopup.slideFromX = opensRight ? -4.0 : 4.0
+        var subRawY = rowPos.y - 4
+        var subY = subRawY
+        var subOriginBottom = false
+        if (subRawY + subH <= targetParent.height - margin) {
+            subY = Math.max(margin, subRawY)
+            subOriginBottom = false
+        } else if (rowPos.y + rowItem.height - subH >= margin) {
+            subY = rowPos.y + rowItem.height - subH
+            subOriginBottom = true
+        } else {
+            subY = Math.max(margin, Math.min(subRawY, maxY))
+            subOriginBottom = (rowPos.y - subY) > (subH * 0.5)
+        }
+        var clampedWinY = Math.round(subY)
+        // RAV-76: submenus slide in from x +/- Motion.menuSubmenuSlidePx and grow from the matching corner.
+        submenuPopup.slideFromX = opensRight ? -Motion.menuSubmenuSlidePx : Motion.menuSubmenuSlidePx
         submenuPopup.slideOffsetX = Motion.reducedMotion ? 0.0 : submenuPopup.slideFromX
-        submenuPopup.transformOrigin = opensRight ? Item.TopLeft : Item.TopRight
+        submenuPopup.transformOrigin = subOriginBottom
+            ? (opensRight ? Item.BottomLeft : Item.BottomRight)
+            : (opensRight ? Item.TopLeft : Item.TopRight)
         card._submenuOpenRowItem = rowItem ? rowItem.parent : null
         submenuPopup.width = Math.round(subW)
         submenuPopup.height = Math.round(subH)
         submenuPopup.x = clampedWinX - card.x
         submenuPopup.y = clampedWinY - card.y
+        if (!submenuPopup.visible)
+            submenuPopup.syncSubmenuTransitions()
         submenuPopup.open()
         submenuColumn.forceLayout()
     }
@@ -599,15 +654,15 @@ Popup {
                 from: 0.0
                 to: 1.0
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
+                easing.bezierCurve: Motion.emilEaseOut
             }
             NumberAnimation {
                 id: cardEnterScaleAnim
                 property: "scale"
-                from: 0.96
+                from: Motion.menuFromScale
                 to: 1.0
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
+                easing.bezierCurve: Motion.menuInCurve
             }
         }
     }
@@ -619,7 +674,7 @@ Popup {
             from: 0.0
             to: 1.0
             easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeOutCurve
+            easing.bezierCurve: Motion.emilEaseOut
         }
     }
 
@@ -632,15 +687,15 @@ Popup {
                 from: 1.0
                 to: 0.0
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
+                easing.bezierCurve: Motion.menuOutCurve
             }
             NumberAnimation {
                 id: cardExitScaleAnim
                 property: "scale"
                 from: 1.0
-                to: 0.98
+                to: Motion.menuLeaveScale
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
+                easing.bezierCurve: Motion.menuOutCurve
             }
         }
     }
@@ -653,7 +708,7 @@ Popup {
             from: 1.0
             to: 0.0
             easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInCurve
+            easing.bezierCurve: Motion.menuOutCurve
         }
     }
 
@@ -664,15 +719,15 @@ Popup {
             enter = null
             exit = null
         } else if (Motion.reducedMotion) {
-            cardReducedEnterOpAnim.duration = Motion.fade(Motion.reducedFade)
-            cardReducedExitOpAnim.duration = Motion.fade(90)
+            cardReducedEnterOpAnim.duration = Motion.menuFadeIn
+            cardReducedExitOpAnim.duration = Motion.menuFadeOut
             enter = _cardReducedEnterTransition
             exit = _cardReducedExitTransition
         } else {
-            cardEnterOpAnim.duration = Motion.quick
-            cardEnterScaleAnim.duration = Motion.quick
-            cardExitOpAnim.duration = Motion.fast
-            cardExitScaleAnim.duration = Motion.fast
+            cardEnterOpAnim.duration = Motion.menuIn
+            cardEnterScaleAnim.duration = Motion.menuIn
+            cardExitOpAnim.duration = Motion.menuOut
+            cardExitScaleAnim.duration = Motion.menuOut
             enter = _cardEnterTransition
             exit = _cardExitTransition
         }
@@ -825,7 +880,7 @@ Popup {
         property var submenuItems: []
         property bool closedBySelection: false
         property bool _openIntent: false
-        property real slideFromX: -4.0
+        property real slideFromX: -Motion.menuSubmenuSlidePx
         property real slideOffsetX: 0.0
 
         popupType: Popup.Item
@@ -858,6 +913,8 @@ Popup {
             card._submenuHighlightGlideArmed = false
             slideOffsetX = 0.0
             syncSubmenuTransitions()
+            submenuPopup.opacity = 1.0
+            submenuPopup.scale = 1.0
             // CloseOnPressOutsideParent fires only when pressing outside both submenu and parent card.
             if (!bySelection && card.visible)
                 card.close()
@@ -876,10 +933,10 @@ Popup {
                 NumberAnimation {
                     id: subEnterScaleAnim
                     property: "scale"
-                    from: 0.96
+                    from: Motion.menuFromScale
                     to: 1.0
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
+                    easing.bezierCurve: Motion.menuInCurve
                 }
                 NumberAnimation {
                     id: subEnterSlideAnim
@@ -888,7 +945,7 @@ Popup {
                     from: submenuPopup.slideFromX
                     to: 0.0
                     easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
+                    easing.bezierCurve: Motion.menuInCurve
                 }
             }
         }
@@ -904,15 +961,37 @@ Popup {
             }
         }
 
-        property Transition _subExit: Transition {
+        property Transition _subExitFull: Transition {
+            ParallelAnimation {
+                onStarted: submenuPopup._openIntent = false
+                NumberAnimation {
+                    id: subExitOpAnim
+                    property: "opacity"
+                    from: 1.0
+                    to: 0.0
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.menuOutCurve
+                }
+                NumberAnimation {
+                    id: subExitScaleAnim
+                    property: "scale"
+                    from: 1.0
+                    to: Motion.menuLeaveScale
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.menuOutCurve
+                }
+            }
+        }
+
+        property Transition _subExitReduced: Transition {
             NumberAnimation {
-                id: subExitOpAnim
+                id: subExitReducedOpAnim
                 onStarted: submenuPopup._openIntent = false
                 property: "opacity"
                 from: 1.0
                 to: 0.0
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
+                easing.bezierCurve: Motion.menuOutCurve
             }
         }
 
@@ -923,17 +1002,18 @@ Popup {
                 enter = null
                 exit = null
             } else if (Motion.reducedMotion) {
-                subEnterReducedOpAnim.duration = Motion.fade(Motion.reducedFade)
-                subExitOpAnim.duration = Motion.fade(90)
+                subEnterReducedOpAnim.duration = Motion.menuFadeIn
+                subExitReducedOpAnim.duration = Motion.menuFadeOut
                 enter = _subEnterReduced
-                exit = _subExit
+                exit = _subExitReduced
             } else {
-                subEnterOpAnim.duration = Motion.fast
-                subEnterScaleAnim.duration = Motion.fast
-                subEnterSlideAnim.duration = Motion.fast
-                subExitOpAnim.duration = Motion.fast
+                subEnterOpAnim.duration = Motion.menuIn
+                subEnterScaleAnim.duration = Motion.menuIn
+                subEnterSlideAnim.duration = Motion.menuIn
+                subExitOpAnim.duration = Motion.menuOut
+                subExitScaleAnim.duration = Motion.menuOut
                 enter = _subEnterFull
-                exit = _subExit
+                exit = _subExitFull
             }
         }
 
