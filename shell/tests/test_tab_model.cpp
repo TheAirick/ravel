@@ -3913,6 +3913,80 @@ void test_peek_promote_to_workspace_and_signal()
         "RAV-31: TabManager::requestOpenInPeek emits openInPeekRequested with URL and focus flag");
 }
 
+void test_rav113_cross_site_link_routing()
+{
+    using Ravel::RavelConfig;
+    check(RavelConfig::registrableDomainForUrl(QStringLiteral("https://www.example.com/path")) == QStringLiteral("example.com"),
+        "RAV-113: registrable domain strips www subdomain");
+    check(RavelConfig::registrableDomainForUrl(QStringLiteral("https://a.b.co.uk/test")) == QStringLiteral("b.co.uk"),
+        "RAV-113: registrable domain respects multi-label public suffix co.uk");
+    check(RavelConfig::registrableDomainForUrl(QStringLiteral("https://app.github.io/docs")) == QStringLiteral("app.github.io"),
+        "RAV-113: registrable domain respects private suffix github.io");
+    check(RavelConfig::registrableDomainForUrl(QStringLiteral("http://127.0.0.1:8080/a")) == QStringLiteral("127.0.0.1"),
+        "RAV-113: registrable domain keeps IPv4 literal");
+    check(RavelConfig::registrableDomainForUrl(QStringLiteral("http://localhost:8080/a")) == QStringLiteral("localhost"),
+        "RAV-113: registrable domain keeps localhost");
+    check(RavelConfig::registrableDomainForUrl(QStringLiteral("about:blank")).isEmpty(),
+        "RAV-113: non-web URL has empty registrable domain");
+
+    check(!RavelConfig::isCrossSiteWebNavigation(
+              QStringLiteral("https://www.example.com/a"),
+              QStringLiteral("https://news.example.com/b")),
+        "RAV-113: subdomains of same registrable domain are same-site");
+    check(RavelConfig::isCrossSiteWebNavigation(
+              QStringLiteral("http://127.0.0.1:8080/a"),
+              QStringLiteral("http://localhost:8080/b")),
+        "RAV-113: 127.0.0.1 and localhost are cross-site");
+    check(!RavelConfig::isCrossSiteWebNavigation(
+              QStringLiteral("http://127.0.0.1:8080/a"),
+              QStringLiteral("http://127.0.0.1:9090/b")),
+        "RAV-113: same host different port is same-site");
+    check(!RavelConfig::isCrossSiteWebNavigation(
+              QStringLiteral("ravel://settings"),
+              QStringLiteral("https://example.com/")),
+        "RAV-113: internal source URL is not cross-site");
+
+    RavelConfig cfg(false);
+    check(cfg.peekPinnedLinks() == QStringLiteral("peek") && cfg.peekTabLinks() == QStringLiteral("normal"),
+        "RAV-113: default link routing is peek for pinned/essentials and normal for other tabs");
+    check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/a"), true) == QStringLiteral("peek")
+            && cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/a"), false) == QStringLiteral("normal"),
+        "RAV-113: effective behavior follows defaults");
+
+    cfg.setPeekPinnedLinks(QStringLiteral("normal"));
+    cfg.setPeekTabLinks(QStringLiteral("peek"));
+    check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/a"), true) == QStringLiteral("normal")
+            && cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/a"), false) == QStringLiteral("peek"),
+        "RAV-113: effective behavior reflects both settings");
+
+    cfg.setPeekSiteOverrideForUrl(QStringLiteral("https://sub.example.com/x"), QStringLiteral("peek"));
+    check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://www.example.com/y"), true) == QStringLiteral("peek"),
+        "RAV-113: site override beats pinned_links setting across subdomains");
+
+    cfg.setPeekSiteOverrideForUrl(QStringLiteral("https://example.com/"), QStringLiteral("normal"));
+    check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/y"), false) == QStringLiteral("normal"),
+        "RAV-113: site override beats tab_links setting");
+
+    cfg.setPeekEnabled(false);
+    check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/y"), true) == QStringLiteral("normal")
+            && cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/y"), false) == QStringLiteral("normal"),
+        "RAV-113: peek disabled forces normal even with site override");
+
+    cfg.setPeekEnabled(true);
+    cfg.setPeekSiteOverrideForUrl(QStringLiteral("https://example.com/"), QStringLiteral("default"));
+    check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/y"), false) == QStringLiteral("peek"),
+        "RAV-113: clearing site override falls back to tab_links setting");
+
+    // Hand-written subdomain override is honored and cleanly cleared by Site Controls.
+    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\npinned_links = \"normal\"\n[peek.sites]\n\"www.example.com\" = \"peek\"\n")),
+        "RAV-113: load hand-edited subdomain override");
+    check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://www.example.com/a"), true) == QStringLiteral("peek"),
+        "RAV-113: hand-edited subdomain override wins");
+    check(cfg.setPeekSiteOverrideForUrl(QStringLiteral("https://www.example.com/a"), QStringLiteral("default"))
+            && cfg.peekSiteOverrideForUrl(QStringLiteral("https://www.example.com/a")).isEmpty(),
+        "RAV-113: clearing via Site Controls removes hand-edited subdomain override");
+}
+
 void test_rav6_config_hot_reload_theme_bridge_and_fallback()
 {
     // 1. Strict [theme], [tabs], [fallback] schema parity + invalid rejections.
@@ -11880,6 +11954,7 @@ int main(int argc, char* argv[])
     test_tab_unloading_and_session_persistence();
     test_split_sleeping_pane_collapse_and_site_prefs();
     test_peek_promote_to_workspace_and_signal();
+    test_rav113_cross_site_link_routing();
     test_rav6_config_hot_reload_theme_bridge_and_fallback();
     test_rav33_internal_settings_tab_plumbing();
     test_rav42_background_agent_tabs_and_guards();

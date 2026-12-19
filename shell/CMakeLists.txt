@@ -452,6 +452,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyIcons.cpp
     src/verify/VerifyImport.cpp
     src/verify/VerifyLifecycle.cpp
+    src/verify/VerifyLinkRouting.cpp
     src/verify/VerifyPalette.cpp
     src/verify/VerifyPeek.cpp
     src/verify/VerifyPopouts.cpp
