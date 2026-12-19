@@ -1067,6 +1067,26 @@ int main(int argc, char* argv[])
     };
 
     OwnPtr<Ravel::RavelWebApplication> webApp;
+    struct StartupContentBlockerState {
+        bool applied { false };
+        Ravel::RavelConfig::PrivacySettings lastAppliedPrivacy;
+        QMetaObject::Connection mainFrameConn;
+        QMetaObject::Connection peekFrameConn;
+    };
+    auto blockerState = std::make_shared<StartupContentBlockerState>();
+    Ravel::ContentBlockerBridge::resetStartupPolicyState();
+    ScopeGuard resetStartupContentBlocker { [blockerState] {
+        if (blockerState->mainFrameConn) {
+            QObject::disconnect(blockerState->mainFrameConn);
+            blockerState->mainFrameConn = {};
+        }
+        if (blockerState->peekFrameConn) {
+            QObject::disconnect(blockerState->peekFrameConn);
+            blockerState->peekFrameConn = {};
+        }
+        blockerState->applied = true;
+        Ravel::ContentBlockerBridge::setStartupPolicyPending(false);
+    } };
     QString sessionCookiesSnapshotPath;
     int sigtermHandlerId = 0;
     int sigintHandlerId = 0;
@@ -1148,16 +1168,21 @@ int main(int argc, char* argv[])
                 Ravel::SessionCookiesStore::removeSnapshot(sessionCookiesSnapshotPath);
             }
         }
-        auto lastAppliedPrivacy = config->privacySettings();
-        webApp->set_filter_list_updates_allowed(lastAppliedPrivacy.updateListsDaily);
-        Ravel::ContentBlockerBridge::applyPolicy(*webApp, lastAppliedPrivacy);
-        QObject::connect(config, &Ravel::RavelConfig::configChanged, &app, [config, &webApp, lastAppliedPrivacy]() mutable {
-            if (!webApp || !WebView::Application::is_initialized())
+        blockerState->lastAppliedPrivacy = config->privacySettings();
+        webApp->set_filter_list_updates_allowed(blockerState->lastAppliedPrivacy.updateListsDaily);
+        if (!printGraphicsInfo) {
+            // RAV-103: defer the ~117 ms UI-process ad-block list compile until right after the
+            // first window frame. RavelWebViewItem holds initial navigations until this completes
+            // so the very first page load is still filtered.
+            Ravel::ContentBlockerBridge::setStartupPolicyPending(true);
+        }
+        QObject::connect(config, &Ravel::RavelConfig::configChanged, &app, [config, &webApp, blockerState]() {
+            if (!blockerState->applied || !webApp || !WebView::Application::is_initialized())
                 return;
             auto const nextPrivacy = config->privacySettings();
-            if (nextPrivacy == lastAppliedPrivacy)
+            if (nextPrivacy == blockerState->lastAppliedPrivacy)
                 return;
-            lastAppliedPrivacy = nextPrivacy;
+            blockerState->lastAppliedPrivacy = nextPrivacy;
             webApp->set_filter_list_updates_allowed(nextPrivacy.updateListsDaily);
             Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy);
         }, Qt::DirectConnection);
@@ -1478,7 +1503,8 @@ int main(int argc, char* argv[])
 
         // RAV-58 bug 1: if the window still can't get a renderer, Qt would abort (qFatal). Say why
         // and how to start anyway, and exit normally instead.
-        if (auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+        auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        if (mainWindow) {
             QObject::connect(mainWindow, &QQuickWindow::sceneGraphError, &app,
                 [](QQuickWindow::SceneGraphError, QString const& message) {
                     std::cerr << "ravel-shell: the window could not start its renderer: "
@@ -1487,6 +1513,57 @@ int main(int argc, char* argv[])
                               << "). Starting Ravel with QT_QUICK_BACKEND=software draws without the GPU.\n";
                     QCoreApplication::exit(1);
                 });
+        }
+
+        if (webApp && Ravel::ContentBlockerBridge::isStartupPolicyPending()) {
+            auto applyStartupBlockerPolicy = [config, &webApp, blockerState](bool afterFirstFrame) {
+                if (blockerState->applied)
+                    return;
+                blockerState->applied = true;
+                if (blockerState->mainFrameConn) {
+                    QObject::disconnect(blockerState->mainFrameConn);
+                    blockerState->mainFrameConn = {};
+                }
+                if (blockerState->peekFrameConn) {
+                    QObject::disconnect(blockerState->peekFrameConn);
+                    blockerState->peekFrameConn = {};
+                }
+                if (webApp && WebView::Application::is_initialized()) {
+                    blockerState->lastAppliedPrivacy = config->privacySettings();
+                    webApp->set_filter_list_updates_allowed(blockerState->lastAppliedPrivacy.updateListsDaily);
+                    Ravel::ContentBlockerBridge::applyPolicy(*webApp, blockerState->lastAppliedPrivacy);
+                    if (afterFirstFrame)
+                        Ravel::ContentBlockerBridge::markStartupPolicyAppliedAfterFirstFrame();
+                }
+                Ravel::ContentBlockerBridge::setStartupPolicyPending(false);
+                QList<QPointer<Ravel::RavelWebViewItem>> views;
+                for (auto* v : Ravel::RavelWebViewRegistry::instance()->views())
+                    views.append(v);
+                for (auto const& v : views) {
+                    if (v)
+                        v->flushPendingStartupNavigation();
+                }
+            };
+            if (mainWindow) {
+                blockerState->mainFrameConn = QObject::connect(
+                    mainWindow,
+                    &QQuickWindow::frameSwapped,
+                    &app,
+                    [applyStartupBlockerPolicy]() { applyStartupBlockerPolicy(/*afterFirstFrame=*/true); },
+                    Qt::QueuedConnection);
+                if (auto* peekWin = mainWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
+                    blockerState->peekFrameConn = QObject::connect(
+                        peekWin,
+                        &QQuickWindow::frameSwapped,
+                        &app,
+                        [applyStartupBlockerPolicy]() { applyStartupBlockerPolicy(/*afterFirstFrame=*/true); },
+                        Qt::QueuedConnection);
+                }
+            }
+            // Fallback in case no window swaps a frame (e.g. started hidden).
+            QTimer::singleShot(mainWindow ? 250 : 0, &app, [applyStartupBlockerPolicy]() {
+                applyStartupBlockerPolicy(/*afterFirstFrame=*/false);
+            });
         }
 
         // RAV-48: tabs left frozen by a Ravel shell that crashed can never be woken again. Thaw

@@ -285,6 +285,7 @@ public:
 
     Q_INVOKABLE void loadUrl(QString const& url);
     void loadUrlFromAgent(QString const& url);
+    void flushPendingStartupNavigation();
     Q_INVOKABLE void loadHtml(QString const& html);
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
@@ -531,6 +532,7 @@ private:
     friend class RavelWebViewRootNode;
 
     void ensurePageView();
+    void dispatchInitialOrPendingNavigation();
     void initWaylandPageSurface();
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
@@ -685,6 +687,9 @@ private:
     QString m_initialUrl;
     QString m_pendingUrl;
     QString m_pendingHtml;
+    bool m_pendingUrlFromAgent { false };
+    bool m_pendingStartupReload { false };
+    bool m_hasDispatchedInitialNavigation { false };
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };
     QString m_workspaceProfileKey { QStringLiteral("space-default") };

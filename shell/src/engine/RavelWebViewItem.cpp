@@ -1131,6 +1131,8 @@ void RavelWebViewItem::unloadPageView()
     m_appliedRefreshRate = DisplayMetadataRegistry::kDefaultRefreshRate;
     m_appliedHdrHeadroom = {};
     m_screenRectsDirty = false;
+    m_hasDispatchedInitialNavigation = false;
+    m_pendingStartupReload = false;
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
     resetHiddenCursor();
@@ -2939,6 +2941,28 @@ void RavelWebViewItem::ensurePageView()
     setCanGoBack(m_pageView->can_navigate_back());
     setCanGoForward(m_pageView->can_navigate_forward());
 
+    if (ContentBlockerBridge::isStartupPolicyPending()) {
+        // RAV-103: hold the first navigation until the deferred startup content-blocker policy
+        // has been installed after the first window frame, while keeping the address bar URL
+        // populated for frame 1.
+        QString const previewUrl = !m_pendingUrl.isEmpty() ? m_pendingUrl : m_initialUrl.trimmed();
+        if (!previewUrl.isEmpty() && m_url.isEmpty()) {
+            m_url = previewUrl;
+            emit urlChanged();
+        }
+        return;
+    }
+
+    dispatchInitialOrPendingNavigation();
+}
+
+void RavelWebViewItem::dispatchInitialOrPendingNavigation()
+{
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending())
+        return;
+
+    m_hasDispatchedInitialNavigation = true;
+
     // RAV-48 smart resume: a tab Ravel unloaded comes back from what upstream kept for it (its
     // sessionStorage, mute state and back/forward history, with where the user was in each
     // entry), unless it is being sent somewhere else.
@@ -2953,11 +2977,13 @@ void RavelWebViewItem::ensurePageView()
     if (!m_pendingHtml.isEmpty()) {
         auto html = m_pendingHtml;
         m_pendingHtml.clear();
+        m_pendingUrlFromAgent = false;
         loadHtml(html);
     } else if (!m_pendingUrl.isEmpty()) {
         auto url = m_pendingUrl;
+        bool const fromAgent = std::exchange(m_pendingUrlFromAgent, false);
         m_pendingUrl.clear();
-        loadUrl(url);
+        loadUrlInternal(url, fromAgent);
     } else if (restoreStillWanted && m_pageView->discard_bridge().restore(*pendingRestore, restoreResumeUrl)) {
         m_pageView->has_committed_document = true;
         m_lastLoadRestoredKeptState = true;
@@ -2969,6 +2995,22 @@ void RavelWebViewItem::ensurePageView()
         loadUrl(m_initialUrl);
     } else if (!m_url.isEmpty()) {
         loadUrl(m_url);
+    }
+}
+
+void RavelWebViewItem::flushPendingStartupNavigation()
+{
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending())
+        return;
+    if (std::exchange(m_pendingStartupReload, false)) {
+        if (m_pendingHtml.isEmpty() && m_pendingUrl.isEmpty() && !m_pendingRestore) {
+            reload();
+            return;
+        }
+    }
+    if (!m_pendingHtml.isEmpty() || !m_pendingUrl.isEmpty() || m_pendingRestore
+        || (!m_hasDispatchedInitialNavigation && (!m_initialUrl.isEmpty() || !m_url.isEmpty()))) {
+        dispatchInitialOrPendingNavigation();
     }
 }
 
@@ -3026,9 +3068,10 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     if (is_blocked_about_webui_url(trimmed, hasCertWarning))
         return;
 
-    if (!m_pageView) {
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
+        m_pendingUrlFromAgent = fromAgent;
         QString const prevUrl = m_url;
         if (m_url != trimmed) {
             m_url = trimmed;
@@ -3084,9 +3127,10 @@ void RavelWebViewItem::loadHtml(QString const& html)
         emit faviconSourceChanged();
     }
 
-    if (!m_pageView) {
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
         m_pendingHtml = html;
         m_pendingUrl.clear();
+        m_pendingUrlFromAgent = false;
         return;
     }
 
@@ -3130,6 +3174,10 @@ void RavelWebViewItem::reload()
 {
     if (!m_pageView)
         return;
+    if (ContentBlockerBridge::isStartupPolicyPending()) {
+        m_pendingStartupReload = true;
+        return;
+    }
     emit aboutToNavigate();
     if (m_pageView) {
         m_autoAcceptAgentNavigationBeforeUnload = false;

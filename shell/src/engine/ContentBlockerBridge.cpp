@@ -22,6 +22,7 @@
 #include <QStringList>
 
 #include <array>
+#include <atomic>
 #include <ctime>
 #include <fcntl.h>
 #include <iostream>
@@ -30,6 +31,9 @@
 namespace Ravel {
 
 namespace {
+
+std::atomic<bool> g_startupPolicyPending { false };
+std::atomic<bool> g_startupPolicyAppliedAfterFirstFrame { false };
 
 constexpr std::array<char const*, 3> kBundledListFiles = {
     "easyList.txt",
@@ -324,6 +328,32 @@ void ContentBlockerBridge::applyPolicy(
     }
 
     app.settings().replace_with_json(JsonValue { move(root) }, WebView::Settings::PersistChange::No);
+}
+
+bool ContentBlockerBridge::isStartupPolicyPending()
+{
+    return g_startupPolicyPending.load(std::memory_order_acquire);
+}
+
+void ContentBlockerBridge::setStartupPolicyPending(bool pending)
+{
+    g_startupPolicyPending.store(pending, std::memory_order_release);
+}
+
+bool ContentBlockerBridge::startupPolicyAppliedAfterFirstFrame()
+{
+    return g_startupPolicyAppliedAfterFirstFrame.load(std::memory_order_acquire);
+}
+
+void ContentBlockerBridge::markStartupPolicyAppliedAfterFirstFrame()
+{
+    g_startupPolicyAppliedAfterFirstFrame.store(true, std::memory_order_release);
+}
+
+void ContentBlockerBridge::resetStartupPolicyState()
+{
+    g_startupPolicyPending.store(false, std::memory_order_release);
+    g_startupPolicyAppliedAfterFirstFrame.store(false, std::memory_order_release);
 }
 
 }
