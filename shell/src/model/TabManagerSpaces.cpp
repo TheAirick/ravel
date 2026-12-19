@@ -119,11 +119,6 @@ bool TabManager::spaceNeedsAttention(QString const& workspaceId) const
     return !m_spaceAttention.value(workspaceId).isEmpty();
 }
 
-QString TabManager::spaceAttentionReason(QString const& workspaceId) const
-{
-    return m_spaceAttention.value(workspaceId);
-}
-
 void TabManager::setSpaceAttention(QString const& workspaceId, QString const& reason)
 {
     if (workspaceId.isEmpty() || findWorkspaceIndexById(workspaceId) < 0)

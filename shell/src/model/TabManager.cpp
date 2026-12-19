@@ -1370,13 +1370,6 @@ bool TabManager::activateTab(int tabId)
     return true;
 }
 
-bool TabManager::activateTabAt(int index)
-{
-    if (index < 0 || index >= m_tabs.size())
-        return false;
-    return activateTab(m_tabs.at(index).id);
-}
-
 bool TabManager::isTabAwake(TabEntry const& tab) const
 {
     if (!tab.isLoaded)
@@ -2098,13 +2091,6 @@ double TabManager::resetZoomActive()
 {
     if (auto* view = activeWebView())
         return view->resetZoom();
-    return RavelWebViewItem::kDefaultZoomLevel;
-}
-
-double TabManager::setZoomActive(double zoom)
-{
-    if (auto* view = activeWebView())
-        return view->setZoomLevel(zoom);
     return RavelWebViewItem::kDefaultZoomLevel;
 }
 

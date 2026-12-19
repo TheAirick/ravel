@@ -435,7 +435,6 @@ public:
         bool activate = true);
     Q_INVOKABLE int duplicateTab(int tabId);
     Q_INVOKABLE bool activateTab(int tabId);
-    Q_INVOKABLE bool activateTabAt(int index);
     Q_INVOKABLE bool closeTab(int tabId);
     Q_INVOKABLE bool closeTabFromAgent(int tabId);
     Q_INVOKABLE bool requestCloseTab(int tabId);
@@ -509,7 +508,6 @@ public:
     Q_INVOKABLE double zoomInActive();
     Q_INVOKABLE double zoomOutActive();
     Q_INVOKABLE double resetZoomActive();
-    Q_INVOKABLE double setZoomActive(double zoom);
     Q_INVOKABLE void findInActivePage(QString const& query, bool caseSensitive = false);
     Q_INVOKABLE void findNextInActivePage();
     Q_INVOKABLE void findPreviousInActivePage();
@@ -537,7 +535,6 @@ public:
     Q_INVOKABLE void setTabAgentLive(int tabId, bool live);
     Q_INVOKABLE bool isTabAgentLive(int tabId) const;
     Q_INVOKABLE void setTabAgentBusy(int tabId, bool busy);
-    Q_INVOKABLE bool isTabAgentBusy(int tabId) const;
     Q_INVOKABLE void pauseAgentOnTab(int tabId);
     Q_INVOKABLE void resumeAgentOnTab(int tabId);
     Q_INVOKABLE void takeOverAgentTab(int tabId);
@@ -551,7 +548,6 @@ public:
     Q_INVOKABLE QString tabSleepUnloadAfter(int tabId) const;
     Q_INVOKABLE bool setGroupSleepLevel(QString const& groupId, QString const& level, QString const& unloadAfter = QString());
     Q_INVOKABLE QString groupSleepLevel(QString const& groupId) const;
-    Q_INVOKABLE QString groupSleepUnloadAfter(QString const& groupId) const;
     // Everything SleepPolicy needs to know about a tab, except the notification flag and rules.
     SleepFacts sleepFactsForTab(int tabId) const;
     void setTabLifecycleState(int tabId, LifecycleState state);
@@ -684,7 +680,6 @@ public:
     Q_INVOKABLE void previousWorkspace();
     Q_INVOKABLE QString profileKeyForWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool spaceNeedsAttention(QString const& workspaceId) const;
-    Q_INVOKABLE QString spaceAttentionReason(QString const& workspaceId) const;
     void setSpaceAttention(QString const& workspaceId, QString const& reason);
     void clearSpaceAttention(QString const& workspaceId);
     void setWorkspaceLastActiveTab(QString const& workspaceId, int tabId);

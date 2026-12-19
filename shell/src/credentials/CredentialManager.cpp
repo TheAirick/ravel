@@ -81,12 +81,6 @@ bool CredentialManager::isOriginEligible(QString const& url)
     return CredentialMatcher::isOriginEligible(url);
 }
 
-QString CredentialManager::eligibleOriginForUrl(QString const& url)
-{
-    ParsedAutofillOrigin const parsed = CredentialMatcher::parseEligibleOrigin(url);
-    return parsed.eligible ? parsed.origin : QString();
-}
-
 QString CredentialManager::displayHostForUrl(QString const& url)
 {
     return CredentialMatcher::displayHostForUrl(url);

@@ -311,8 +311,6 @@ public:
     Q_INVOKABLE void toggleMute();
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE void setVolume(double vol);
-    Q_INVOKABLE void previousTrack();
-    Q_INVOKABLE void nextTrack();
     Q_INVOKABLE void focusMediaTab();
     // × on the front card: dismissItem(front card).
     Q_INVOKABLE void dismissMiniPlayer();
@@ -324,7 +322,6 @@ public:
     // is picked, it is dismissed or its tab closes.
     Q_INVOKABLE void bringForward(int tabId);
     Q_INVOKABLE void togglePlayPauseItem(int tabId);
-    Q_INVOKABLE void focusItem(int tabId);
 
     // Transport for one tab, whichever card it is (MPRIS uses these for mprisTabId).
     Q_INVOKABLE void playTab(int tabId) { playOnTab(tabId); }

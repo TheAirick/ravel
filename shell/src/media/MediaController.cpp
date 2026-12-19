@@ -3397,11 +3397,6 @@ void MediaController::setVolumeTab(int tabId, double vol)
     updatePollTimer();
 }
 
-void MediaController::previousTrack()
-{
-    previousTrackTab(m_mediaTabId);
-}
-
 void MediaController::previousTrackTab(int tabId)
 {
     if (tabId < 0)
@@ -3419,11 +3414,6 @@ void MediaController::previousTrackTab(int tabId)
         )RAVEL_JS"));
     keepPolling(tabId);
     updatePollTimer();
-}
-
-void MediaController::nextTrack()
-{
-    nextTrackTab(m_mediaTabId);
 }
 
 void MediaController::nextTrackTab(int tabId)
@@ -3460,11 +3450,6 @@ void MediaController::focusTab(int tabId)
     // RAV-30: the media may play in another Space; go there, like any other "open this tab".
     m_tabManager->openTabInSpace(tabId);
     emit raiseWindowRequested();
-}
-
-void MediaController::focusItem(int tabId)
-{
-    focusTab(tabId);
 }
 
 void MediaController::dismissMiniPlayer()

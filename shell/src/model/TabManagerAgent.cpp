@@ -125,12 +125,6 @@ void TabManager::setTabAgentBusy(int tabId, bool busy)
     m_tabs[row].agentBusy = busy;
 }
 
-bool TabManager::isTabAgentBusy(int tabId) const
-{
-    auto const* tab = tabById(tabId);
-    return tab ? tab->agentBusy : false;
-}
-
 void TabManager::pauseAgentOnTab(int tabId)
 {
     int const row = findIndexById(tabId);
