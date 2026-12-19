@@ -4,6 +4,7 @@
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
 #include "engine/RavelWebViewItem.h"
+#include "lifecycle/TabLifecycleManager.h"
 #include "model/TabManager.h"
 
 #include <QCoreApplication>
@@ -1765,6 +1766,110 @@ void runBeforeUnloadVerify(
                 QStringLiteral("armed=%1 stayCancelled=%2 leaveApproved=%3")
                     .arg(restartArmed).arg(stayCancelledRestart).arg(leaveApprovedRestart));
         }
+    }
+
+    // 11p. RAV-99: Unload-level "Sleep now" asks the page before unloading typed text;
+    // Freeze-level "Sleep now" leaves the page loaded and typed text intact without prompting.
+    {
+        auto* lifecycle = TabLifecycleManager::instance();
+        int const sn1 = openAndActivate(
+            base + QStringLiteral("/shadow-composer?id=sn1&mode=prevent-and-empty"),
+            QStringLiteral("shadow-sn1"),
+            false);
+        auto* sn1View = sn1 >= 0 ? tabs->webViewForTab(sn1) : nullptr;
+        if (sn1View) {
+            sn1View->forceActiveFocus();
+            VerifyHarness::pumpMs(50);
+            clickWebViewCenter(window, sn1View);
+            VerifyHarness::pumpMs(80);
+            sendRealText(window, QStringLiteral("sleep now draft"));
+        }
+        bool const sn1Armed = sn1View && VerifyHarness::pumpUntil([&]() {
+            return sn1View->needsBeforeUnloadCheck();
+        }, 4000);
+        int const snAnchor = openAndActivate(
+            base + QStringLiteral("/clean?id=snanchor"),
+            QStringLiteral("clean-snanchor"),
+            false);
+        VerifyHarness::pumpMs(100);
+        tabs->setTabSleepLevel(sn1, QStringLiteral("unload"), QStringLiteral("15m"));
+        bool const snReq1 = sn1Armed && lifecycle && lifecycle->sleepTabNow(sn1);
+        bool const snPrompt1 = snReq1 && VerifyHarness::pumpUntil([&]() {
+            return bar() != nullptr && tabs->activeTabId() == sn1;
+        }, 5000);
+        if (auto* b = bar())
+            QMetaObject::invokeMethod(b, "denyClicked");
+        bool const snBarGone = snPrompt1 && VerifyHarness::pumpUntil([&]() { return bar() == nullptr; }, 4000);
+        VerifyHarness::pumpMs(300);
+        auto const* sn1StayEntry = tabs->tabById(sn1);
+        bool const snStayKept = snBarGone && sn1StayEntry && sn1StayEntry->isLoaded
+            && VerifyHarness::evalJs(sn1View, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("sleep now draft"));
+
+        bool snLeaveUnloaded = false;
+        if (snStayKept && snAnchor >= 0) {
+            tabs->activateTab(snAnchor);
+            VerifyHarness::pumpMs(100);
+            bool const snReq2 = lifecycle && lifecycle->sleepTabNow(sn1);
+            bool const snPrompt2 = snReq2 && VerifyHarness::pumpUntil([&]() { return bar() != nullptr; }, 5000);
+            if (auto* b = bar())
+                QMetaObject::invokeMethod(b, "allowClicked");
+            bool const becameUnloaded = snPrompt2 && VerifyHarness::pumpUntil([&]() {
+                auto const* e = tabs->tabById(sn1);
+                return e != nullptr && !e->isLoaded;
+            }, 5000);
+            bool const snBeacon = VerifyHarness::pumpUntil([&]() {
+                return server.hasBeacon(QStringLiteral("sn1"));
+            }, 5000);
+            snLeaveUnloaded = becameUnloaded && snBeacon && tabs->tabById(sn1) != nullptr;
+        }
+
+        int const sn2 = openAndActivate(
+            base + QStringLiteral("/shadow-composer?id=sn2&mode=prevent-and-empty"),
+            QStringLiteral("shadow-sn2"),
+            false);
+        auto* sn2View = sn2 >= 0 ? tabs->webViewForTab(sn2) : nullptr;
+        if (sn2View) {
+            sn2View->forceActiveFocus();
+            VerifyHarness::pumpMs(50);
+            clickWebViewCenter(window, sn2View);
+            VerifyHarness::pumpMs(80);
+            sendRealText(window, QStringLiteral("freeze draft"));
+        }
+        bool const sn2Armed = sn2View && VerifyHarness::pumpUntil([&]() {
+            return sn2View->needsBeforeUnloadCheck();
+        }, 4000);
+        if (snAnchor >= 0)
+            tabs->activateTab(snAnchor);
+        VerifyHarness::pumpMs(100);
+        tabs->setTabSleepLevel(sn2, QStringLiteral("freeze"));
+        bool sawFreezePrompt = false;
+        QMetaObject::Connection freezeConn = QObject::connect(tabs, &TabManager::beforeUnloadPromptShown, tabs, [&](int tid) {
+            if (tid == sn2)
+                sawFreezePrompt = true;
+        });
+        if (sn2Armed && lifecycle)
+            (void)lifecycle->sleepTabNow(sn2);
+        VerifyHarness::pumpMs(350);
+        QObject::disconnect(freezeConn);
+        auto const* sn2Entry = tabs->tabById(sn2);
+        bool freezePreserved = sn2Armed && !sawFreezePrompt && bar() == nullptr && sn2Entry && sn2Entry->isLoaded;
+        if (freezePreserved) {
+            tabs->activateTab(sn2);
+            VerifyHarness::pumpMs(100);
+            freezePreserved = VerifyHarness::evalJs(sn2View, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("freeze draft"));
+        }
+
+        h.step(QStringLiteral("11p.sleep-now-unload-prompts-and-freeze-preserves"),
+            sn1Armed && snPrompt1 && snStayKept && snLeaveUnloaded && freezePreserved,
+            QStringLiteral("armed=%1 p1=%2 stay=%3 leaveUnloaded=%4 freezeOk=%5 freezePrompt=%6")
+                .arg(sn1Armed).arg(snPrompt1).arg(snStayKept).arg(snLeaveUnloaded)
+                .arg(freezePreserved).arg(sawFreezePrompt));
+        if (tabs->tabById(sn1))
+            tabs->closeTab(sn1);
+        if (tabs->tabById(sn2))
+            tabs->closeTab(sn2);
+        if (tabs->tabById(snAnchor))
+            tabs->closeTab(snAnchor);
     }
 
     // 7. Multi-tab window close: Leave+Stay cancels, then Leave+Leave drains all & approves.

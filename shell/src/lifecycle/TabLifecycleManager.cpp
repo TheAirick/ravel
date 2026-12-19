@@ -1633,8 +1633,7 @@ bool TabLifecycleManager::sleepTabNow(int tabId)
         recomputeStats();
         return true;
     case SleepLevel::Unload:
-        discardTabAsync(tabId, DiscardReason::UserRequest);
-        return true;
+        return m_tabManager->requestUnloadTab(tabId);
     }
     return false;
 }
