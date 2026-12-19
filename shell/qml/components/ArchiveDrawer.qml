@@ -18,13 +18,23 @@ Item {
     signal tabRestored(int tabId)
 
     visible: open || drawerYAnim.running
-    clip: true
+    clip: !open || drawerYAnim.running
     z: 60
+
+    function syncListCurrentIndex() {
+        var n = displayRows ? displayRows.length : 0
+        archiveListView.currentIndex = (highlightedRowIndex >= 0 && highlightedRowIndex < n) ? highlightedRowIndex : -1
+    }
+
+    onHighlightedRowIndexChanged: syncListCurrentIndex()
+    onDisplayRowsChanged: syncListCurrentIndex()
 
     function openDrawer() {
         searchQuery = ""
         searchInput.text = ""
         refreshRows()
+        if (archiveListView.highlightItem && archiveListView.highlightItem.resetGlide)
+            archiveListView.highlightItem.resetGlide()
         open = true
         searchInput.forceActiveFocus()
     }
@@ -137,16 +147,16 @@ Item {
         }
 
         // Frosted dark glass surface matching sidebar & popovers (§2.11 & §4.4)
-        FrostedBackdrop {
-            id: archiveFrostedBackdrop
-            objectName: "archiveDrawerFrostedBackdrop"
+        GlassBackground {
+            id: archiveGlassBg
+            objectName: "archiveDrawerGlassBackground"
             anchors.fill: parent
+            size: "card"
+            autoBackdropSource: false
             sourceItem: drawer.backdropSourceItem
             active: drawer.visible && cardContainer.opacity > 0.01
             sourceOffsetX: cardContainer.x
             sourceOffsetY: cardContainer.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
         }
 
         FocusScope {
@@ -311,6 +321,16 @@ Item {
                 spacing: 2
                 boundsBehavior: Flickable.StopAtBounds
                 model: drawer.displayRows
+                highlightFollowsCurrentItem: false
+                onCountChanged: drawer.syncListCurrentIndex()
+                highlight: GlassHighlight {
+                    objectName: "archiveDrawerHighlight"
+                    size: "card"
+                    highlighted: drawer.highlightedRowIndex >= 0
+                        && drawer.highlightedRowIndex < drawer.displayRows.length
+                        && !Boolean(drawer.displayRows[drawer.highlightedRowIndex].isHeader)
+                    current: false
+                }
 
                 delegate: Item {
                     id: rowItem
@@ -339,8 +359,8 @@ Item {
                     Rectangle {
                         visible: !rowItem.isHeader
                         anchors.fill: parent
-                        radius: Theme.radiusRow
-                        color: (rowItem.isHighlighted || archRowMouse.containsMouse) ? Theme.inkA(0.07) : "transparent"
+                        radius: Theme.glassRowRadius
+                        color: "transparent"
 
                         MouseArea {
                             id: archRowMouse
