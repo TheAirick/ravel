@@ -25,7 +25,7 @@ GlassPopup {
 
     glassSize: "card"
     useGlassTransitions: true
-    focus: false
+    wantsFocus: false
     modal: false
     closePolicy: Popup.NoAutoClose
     padding: 0
