@@ -1494,7 +1494,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
                 if (cfg->accent() != m_lastAppliedAccent || cfg->darkMode() != m_lastAppliedDarkMode)
                     applyColorScheme(cfg->darkMode());
                 if (WebView::Application::is_initialized())
-                    RavelWebApplication::the().sync_preferred_motion(cfg->effectiveMotionMode() != QStringLiteral("full"));
+                    RavelWebApplication::the().sync_preferred_motion(cfg->reducesMotion());
             }
         });
 }
@@ -2177,8 +2177,8 @@ void RavelWebViewItem::ensurePageView()
         ? Web::CSS::PreferredColorScheme::Dark
         : Web::CSS::PreferredColorScheme::Light;
     RavelWebApplication::the().set_preferred_color_scheme(scheme);
-    RavelWebApplication::the().sync_preferred_motion(
-        RavelConfig::instance()->effectiveMotionMode() != QStringLiteral("full"));
+    if (auto* cfg = RavelConfig::instance())
+        RavelWebApplication::the().sync_preferred_motion(cfg->reducesMotion());
 
     auto theme_or_error = RavelWebApplication::load_system_theme(darkMode, accentColor);
     if (theme_or_error.is_error()) {
@@ -4631,7 +4631,7 @@ void RavelWebViewItem::applyColorScheme(bool dark)
     if (WebView::Application::is_initialized()) {
         RavelWebApplication::the().set_preferred_color_scheme(scheme);
         if (auto* cfg = RavelConfig::instance())
-            RavelWebApplication::the().sync_preferred_motion(cfg->effectiveMotionMode() != QStringLiteral("full"));
+            RavelWebApplication::the().sync_preferred_motion(cfg->reducesMotion());
     }
 
     if (m_hasAppliedColorScheme && m_lastAppliedDarkMode == dark && m_lastAppliedAccent == accentColor)
@@ -6582,10 +6582,10 @@ void RavelWebViewItem::wheelEvent(QWheelEvent* event)
         static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
     };
 
-    bool const smoothScrolling = RavelConfig::instance()
-        ? RavelConfig::instance()->effectiveSmoothScrolling()
-        : true;
-    auto const input = compute_wheel_input(*event, smoothScrolling);
+    auto* const cfg = RavelConfig::instance();
+    bool const smoothScrolling = cfg ? cfg->effectiveSmoothScrolling() : true;
+    bool const engineWheelStepsJump = cfg ? cfg->reducesMotion() : false;
+    auto const input = compute_wheel_input(*event, smoothScrolling, engineWheelStepsJump);
     if (!input.dispatch) {
         event->accept();
         return;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config/ConfigTomlEditor.h"
+#include "config/ScrollingPolicy.h"
 
 #include <QByteArray>
 #include <QColor>
@@ -478,6 +479,7 @@ public:
     QString motionMode() const { return m_state.motionMode; }
     Q_INVOKABLE void setMotionMode(QString const& mode);
     QString effectiveMotionMode() const { return m_state.effectiveMotionMode; }
+    bool reducesMotion() const { return motion_mode_reduces_motion(m_state.effectiveMotionMode); }
     bool desktopReducesMotion() const { return m_osAnimationsEnabled.has_value() && !*m_osAnimationsEnabled; }
     QString motionBounce() const { return m_state.motionBounce; }
     Q_INVOKABLE void setMotionBounce(QString const& bounce);

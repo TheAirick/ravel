@@ -177,12 +177,11 @@ Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
     return Web::ScrollGesturePhase::None;
 }
 
-bool effective_smooth_scrolling(bool smooth_setting, QStringView effective_motion_mode)
-{
-    return smooth_setting && effective_motion_mode == u"full";
-}
-
-ComputedWheelInput compute_wheel_input(QWheelEvent const& wheel_event, bool is_wayland, bool smooth_scrolling)
+ComputedWheelInput compute_wheel_input(
+    QWheelEvent const& wheel_event,
+    bool is_wayland,
+    bool smooth_scrolling,
+    bool engine_wheel_steps_jump)
 {
     auto const computed = compute_wheel_delta(wheel_event, is_wayland);
     auto const raw_phase = to_scroll_gesture_phase(wheel_event);
@@ -197,7 +196,7 @@ ComputedWheelInput compute_wheel_input(QWheelEvent const& wheel_event, bool is_w
     }
 
     auto precision = computed.precision;
-    if (precision == Web::WheelDeltaPrecision::Discrete) {
+    if (precision == Web::WheelDeltaPrecision::Discrete && !engine_wheel_steps_jump) {
 #if defined(AK_OS_MACOS)
         bool const platform_ctrl_held = wheel_event.modifiers().testFlag(Qt::MetaModifier);
 #else
@@ -205,6 +204,9 @@ ComputedWheelInput compute_wheel_input(QWheelEvent const& wheel_event, bool is_w
 #endif
         // Keep Ctrl+wheel Discrete so Web::wheel_step_zooms_the_browser still zooms; otherwise
         // mark wheel steps Precise so Ladybird's compositor jumps straight to the target offset.
+        // Under Reduced/Off motion, engine_wheel_steps_jump is true: Ladybird already jumps
+        // Discrete wheel steps via PreferredMotion::Reduce -> user_scrolls_jump, so keeping
+        // them Discrete preserves CSS scroll-snap direction snapping.
         if (!platform_ctrl_held)
             precision = Web::WheelDeltaPrecision::Precise;
     }
@@ -238,9 +240,12 @@ ComputedWheelInput compute_wheel_input(QWheelEvent const& wheel_event, bool is_w
     };
 }
 
-ComputedWheelInput compute_wheel_input(QWheelEvent const& wheel_event, bool smooth_scrolling)
+ComputedWheelInput compute_wheel_input(
+    QWheelEvent const& wheel_event,
+    bool smooth_scrolling,
+    bool engine_wheel_steps_jump)
 {
-    return compute_wheel_input(wheel_event, is_running_on_wayland(), smooth_scrolling);
+    return compute_wheel_input(wheel_event, is_running_on_wayland(), smooth_scrolling, engine_wheel_steps_jump);
 }
 
 }

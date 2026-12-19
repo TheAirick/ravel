@@ -6168,8 +6168,7 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
     else
         target.effectiveMotionMode = target.motionMode;
 
-    target.effectiveSmoothScrolling = target.scrollingSmooth
-        && target.effectiveMotionMode == QStringLiteral("full");
+    target.effectiveSmoothScrolling = effective_smooth_scrolling(target.scrollingSmooth, target.effectiveMotionMode);
 
     QString effectiveMode = target.themeMode;
     if (!target.themeModeExplicitInConfig && target.hasThemeFileMode)

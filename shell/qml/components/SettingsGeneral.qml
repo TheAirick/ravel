@@ -242,9 +242,9 @@ Column {
             objectName: "settingsRow_scrolling_smooth"
             title: qsTr("Smooth scrolling")
             subtitle: RavelConfig.effectiveMotionMode !== "full"
-                ? qsTr("Off while motion is reduced.")
+                ? qsTr("Turned off while motion is reduced. Your choice comes back with full motion.")
                 : qsTr("Mouse wheel scrolling glides instead of jumping.")
-            infoTip: qsTr("Turning this off makes mouse wheel clicks jump straight to the spot and stops touchpad flicks from coasting. Two-finger touchpad scrolling stays direct either way. Also turns off when Motion is reduced.")
+            infoTip: qsTr("Turning this off makes mouse wheel clicks jump straight to the spot and stops touchpad flicks from coasting. Two-finger touchpad scrolling stays direct either way. Keyboard scrolling follows your Motion setting, not this switch.")
             stacked: generalRoot.stacked
             showDivider: false
             clickableRow: true
@@ -253,7 +253,7 @@ Column {
 
             SettingsToggle {
                 objectName: "settingsControl_scrolling_smooth"
-                currentValue: RavelConfig.scrollingSmooth
+                currentValue: RavelConfig.effectiveSmoothScrolling
                 onActivated: function(v) { RavelConfig.setScrollingSmooth(Boolean(v)) }
             }
         }

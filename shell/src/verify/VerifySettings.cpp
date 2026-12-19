@@ -727,11 +727,22 @@ bool runVerifySettings(VerifyContext& ctx)
 
                             if (!shotDir.isEmpty()) {
                                 QDir().mkpath(shotDir);
+                                if (auto* toast = findQuickItem(rootWindow->contentItem(), QStringLiteral("chromeToastBanner")))
+                                    QMetaObject::invokeMethod(toast, "dismiss");
+                                if (auto* tray = findQuickItem(rootWindow->contentItem(), QStringLiteral("sidebarTray")))
+                                    QMetaObject::invokeMethod(tray, "dismissChromeError");
                                 config->setChromeMode(QStringLiteral("sidebar"));
                                 config->setThemeMode(QStringLiteral("dark"));
                                 config->flushPendingWrites();
-                                pumpMs(140);
-                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling.png")));
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-dark.png")));
+                                config->setThemeMode(QStringLiteral("light"));
+                                config->flushPendingWrites();
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-light.png")));
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(120);
                             }
 
                             QMetaObject::invokeMethod(smoothCtrl, "activate", Q_ARG(QVariant, false));
@@ -761,19 +772,37 @@ bool runVerifySettings(VerifyContext& ctx)
                                 failS(QStringLiteral("InfoTip toggle failed (before=%1 opened=%2 after=%3)")
                                           .arg(closedBefore).arg(opened).arg(closedAfter));
 
-                            // Reduced motion disables the row and effective state while preserving the saved preference.
+                            // Reduced motion disables the row and shows effective state (off) while preserving the saved preference.
                             config->setMotionMode(QStringLiteral("reduced"));
-                            pumpUntil([&]() { return !smoothRow->property("rowEnabled").toBool(); }, 400);
+                            pumpUntil([&]() { return !smoothRow->property("rowEnabled").toBool() && !smoothCtrl->property("currentValue").toBool(); }, 400);
                             if (smoothRow->property("rowEnabled").toBool()
-                                || smoothRow->property("subtitle").toString() != QStringLiteral("Off while motion is reduced.")
-                                || !smoothCtrl->property("currentValue").toBool()
+                                || smoothRow->property("subtitle").toString()
+                                    != QStringLiteral("Turned off while motion is reduced. Your choice comes back with full motion.")
+                                || smoothCtrl->property("currentValue").toBool()
+                                || !config->scrollingSmooth()
                                 || config->effectiveSmoothScrolling()) {
-                                failS(QStringLiteral("row not properly disabled under Reduced motion (sub='%1')")
+                                failS(QStringLiteral("row not properly disabled under Reduced motion (enabled=%1 ctrl=%2 saved=%3 sub='%4')")
+                                          .arg(smoothRow->property("rowEnabled").toBool())
+                                          .arg(smoothCtrl->property("currentValue").toBool())
+                                          .arg(config->scrollingSmooth())
                                           .arg(smoothRow->property("subtitle").toString()));
                             }
                             if (!shotDir.isEmpty()) {
-                                pumpMs(140);
-                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-reduced.png")));
+                                if (auto* toast = findQuickItem(rootWindow->contentItem(), QStringLiteral("chromeToastBanner")))
+                                    QMetaObject::invokeMethod(toast, "dismiss");
+                                if (auto* tray = findQuickItem(rootWindow->contentItem(), QStringLiteral("sidebarTray")))
+                                    QMetaObject::invokeMethod(tray, "dismissChromeError");
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-reduced-dark.png")));
+                                config->setThemeMode(QStringLiteral("light"));
+                                config->flushPendingWrites();
+                                pumpMs(220);
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-reduced-light.png")));
+                                config->setThemeMode(QStringLiteral("dark"));
+                                config->flushPendingWrites();
+                                pumpMs(120);
                             }
 
                             config->setMotionMode(QStringLiteral("off"));
@@ -789,9 +818,12 @@ bool runVerifySettings(VerifyContext& ctx)
                                 failS(QStringLiteral("row not disabled under system reduced motion"));
                             config->setOsAnimationsEnabled(desktopBefore);
                             config->setMotionMode(QStringLiteral("full"));
-                            pumpUntil([&]() { return smoothRow->property("rowEnabled").toBool(); }, 400);
-                            if (!smoothRow->property("rowEnabled").toBool() || !config->effectiveSmoothScrolling())
-                                failS(QStringLiteral("row did not re-enable when motion returned to full"));
+                            pumpUntil([&]() { return smoothRow->property("rowEnabled").toBool() && smoothCtrl->property("currentValue").toBool(); }, 400);
+                            if (!smoothRow->property("rowEnabled").toBool()
+                                || !smoothCtrl->property("currentValue").toBool()
+                                || !config->effectiveSmoothScrolling()) {
+                                failS(QStringLiteral("row did not re-enable with saved state when motion returned to full"));
+                            }
 
                             config->setScrollingSmooth(false);
                             config->flushPendingWrites();
