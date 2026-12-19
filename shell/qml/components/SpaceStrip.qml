@@ -40,6 +40,7 @@ Item {
     property int activeIndex: 0
     property int targetIndex: 0
     property bool moving: false
+    property bool _layerHold: false
     property bool swiping: false
     property bool reducedCrossFading: false
     property real reducedProgress: 1.0
@@ -163,6 +164,7 @@ Item {
         targetIndex = idx
         position = idx
         moving = false
+        _layerHold = false
         swiping = false
         reducedCrossFading = false
         reducedProgress = 1.0
@@ -204,12 +206,16 @@ Item {
         strip.swiping = false
         strip.reducedCrossFading = false
         strip.reducedProgress = 1.0
-        // Defer destroying auxiliary SpacePagerPages until after the final animation tick so
-        // multi-Space jump teardown never stalls the last composited frame (RAV-76).
-        if (strip._auxPagesData.length > 0) {
+        // Defer releasing the offscreen viewport layer and destroying auxiliary SpacePagerPages
+        // until after the final animation tick so multi-Space jump teardown never stalls the last
+        // composited frame (RAV-76).
+        if (strip._auxPagesData.length > 0 || strip._layerHold) {
             Qt.callLater(function() {
-                if (strip && !strip.moving && !strip.swiping && strip._auxPagesData.length > 0)
-                    strip._auxPagesData = []
+                if (strip && !strip.moving && !strip.swiping) {
+                    if (strip._auxPagesData.length > 0)
+                        strip._auxPagesData = []
+                    strip._layerHold = false
+                }
             })
         }
     }
@@ -268,6 +274,7 @@ Item {
             return
         }
         strip.moving = true
+        strip._layerHold = true
         strip._velStartPos = strip.position
         strip._velTargetPos = targetIdx
         strip._velInitV = velocityPagesPerSec
@@ -311,6 +318,7 @@ Item {
         position = curIdx
         swiping = true
         moving = !Motion.reducedMotion
+        _layerHold = !Motion.reducedMotion
         reducedCrossFading = false
         reducedProgress = 1.0
         _auxPagesData = []
@@ -353,6 +361,7 @@ Item {
 
         strip.position = nextPos
         strip.moving = true
+        strip._layerHold = true
 
         // Ensure the neighbour page on the revealed side is drawn live 1 page away.
         var nbIdx = _swipeNeighbourIndex
@@ -526,6 +535,7 @@ Item {
             strip.position = startPos
             strip._auxPagesData = strip._buildAuxPages(spanFrom, nextIdx, leavingY, true)
             strip.moving = true
+            strip._layerHold = true
             // Wait until the arriving page's delegates are built and its first frame syncs
             // before starting the slide (Cra's beginSpaceSettle). On a mid-slide interrupt,
             // resume immediately via Qt.callLater so rapid switches don't freeze a frame.
@@ -653,6 +663,7 @@ Item {
             leadPx: strip.leadPx,
             featherPx: strip.featherPx,
             layerEnabled: viewport.layer.enabled,
+            layerHold: strip._layerHold,
             pages: pages
         }
     }
@@ -681,13 +692,9 @@ Item {
         id: viewport
         objectName: "spaceStripViewport"
         anchors.fill: parent
-        clip: strip.moving
+        clip: strip.moving || strip._layerHold
 
-        // Only enable the offscreen layer when the GLSL feather shader is actually active;
-        // on QSGSoftwareRenderer (or shader load error) layer.effect is null and clip: true
-        // already clips QQuickShape icons without paying a multi-page layer teardown on the
-        // final slide frame (RAV-76).
-        layer.enabled: strip.moving && !strip.reducedCrossFading && !Motion.reducedMotion && !strip.useSoftwareScrims
+        layer.enabled: (strip.moving || strip._layerHold) && !strip.reducedCrossFading && !Motion.reducedMotion && Motion.fadesAllowed
         layer.smooth: true
         layer.effect: strip.useSoftwareScrims ? null : spaceViewportShaderEffect
 

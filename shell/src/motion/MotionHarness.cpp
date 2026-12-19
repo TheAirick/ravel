@@ -474,6 +474,7 @@ struct RunResult {
     QHash<QString, QVector<double>> valuesAfter;  // label -> watched values once it fired (before the next tick)
     QHash<QString, QImage> imageBeforeTrigger;    // label -> rendered frame right before trigger (pager pixel check)
     QHash<QString, QImage> imageAtTrigger;        // label -> rendered frame at trigger (pager pixel check)
+    QHash<QString, QImage> imageFirstRestAfter;   // label -> first resting frame after slide settles (web-area trail check)
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -2462,6 +2463,8 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
     QElapsedTimer pace;
     pace.start();
     QImage lastImg;
+    QString activePagerTrig;
+    bool sawMovingSinceTrig = false;
 
     while (true) {
         double const now = static_cast<double>(ctx.driver->clockMs()) - startClock;
@@ -2546,6 +2549,17 @@ RunResult runScenario(Ctx& ctx, Scenario const& s, bool realClock, QString const
                 if (!lastImg.isNull())
                     r.imageBeforeTrigger.insert(label, lastImg);
                 r.imageAtTrigger.insert(label, img);
+                activePagerTrig = label;
+                sawMovingSinceTrig = smp.pagerSnap.value(QStringLiteral("moving")).toBool();
+            }
+        }
+        if (s.recordPagerTrace && !activePagerTrig.isEmpty()) {
+            bool const curMoving = smp.pagerSnap.value(QStringLiteral("moving")).toBool();
+            bool const curLayerHold = smp.pagerSnap.value(QStringLiteral("layerHold")).toBool();
+            if (curMoving) {
+                sawMovingSinceTrig = true;
+            } else if (sawMovingSinceTrig && !curLayerHold && !r.imageFirstRestAfter.contains(activePagerTrig)) {
+                r.imageFirstRestAfter.insert(activePagerTrig, img);
             }
         }
         if (s.recordPagerTrace)
@@ -4927,6 +4941,8 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
     QString coverageErr;
     bool restExact = true;
     QString restErr;
+    int consecutiveLayerHold = 0;
+    int maxConsecutiveLayerHold = 0;
 
     bool sawMidPage = false;
     bool sawLiveNeighbour = false;
@@ -5059,17 +5075,29 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
             }
         }
 
-        // 5. At rest: active page x === 0, feather === 0, layer off, active pill inside viewport.
+        // 5. At rest: active page x === 0, feather === 0, layer off (allowing at most 1 deferred-release
+        // frame right after moving stops while layerHold clears on Qt.callLater), active pill inside viewport.
+        bool const layerHold = snap.value(QStringLiteral("layerHold")).toBool();
         if (!moving) {
+            if (layerHold) {
+                ++consecutiveLayerHold;
+                maxConsecutiveLayerHold = std::max(maxConsecutiveLayerHold, consecutiveLayerHold);
+            } else {
+                consecutiveLayerHold = 0;
+            }
+            bool const layerNow = snap.value(QStringLiteral("layerEnabled")).toBool();
+            bool const layerOk = layerHold ? (consecutiveLayerHold <= 1) : !layerNow;
             bool const pillInside = !smp.pillVisible || smp.viewportSceneRect.width() <= 1.0
                 || (smp.pillSceneRect.left() >= smp.viewportSceneRect.left() - 0.5
                     && smp.pillSceneRect.right() <= smp.viewportSceneRect.right() + 0.5);
-            if ((std::abs(activeX) > 0.01 || featherPx > 0.01 || snap.value(QStringLiteral("layerEnabled")).toBool() || !pillInside) && restExact) {
+            if ((std::abs(activeX) > 0.01 || featherPx > 0.01 || !layerOk || !pillInside) && restExact) {
                 restExact = false;
-                restErr = QStringLiteral("frame %1: activeX=%2 feather=%3 layer=%4 pillInside=%5")
+                restErr = QStringLiteral("frame %1: activeX=%2 feather=%3 layer=%4 layerHold=%5 consec=%6 pillInside=%7")
                               .arg(smp.frame).arg(activeX, 0, 'f', 2).arg(featherPx, 0, 'f', 2)
-                              .arg(snap.value(QStringLiteral("layerEnabled")).toBool()).arg(pillInside);
+                              .arg(layerNow).arg(layerHold).arg(consecutiveLayerHold).arg(pillInside);
             }
+        } else {
+            consecutiveLayerHold = 0;
         }
 
         // 6. space-pick frame where arriving page is ~30 px from rest (Erik's flagged frame).
@@ -5085,12 +5113,62 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
         }
     }
 
+    if (restExact && !r.samples.isEmpty()) {
+        QVariantMap const& endSnap = r.samples.last().pagerSnap;
+        if (!endSnap.value(QStringLiteral("moving")).toBool()
+            && (endSnap.value(QStringLiteral("layerEnabled")).toBool() || endSnap.value(QStringLiteral("layerHold")).toBool())) {
+            restExact = false;
+            restErr = QStringLiteral("end frame: layerEnabled=%1 layerHold=%2")
+                          .arg(endSnap.value(QStringLiteral("layerEnabled")).toBool())
+                          .arg(endSnap.value(QStringLiteral("layerHold")).toBool());
+        }
+    }
+
     ctx.report(QStringLiteral("pager %1 whole device-pixel x%2").arg(s.name, tag), allWholePx, wholePxErr);
     ctx.report(QStringLiteral("pager %1 hides slivers (<24 px)%2").arg(s.name, tag), noSlivers, sliverErr);
     ctx.report(QStringLiteral("pager %1 feathers active pill crossing viewport edge%2").arg(s.name, tag), featherOk, featherErr);
     ctx.report(QStringLiteral("pager %1 never both-or-neither%2").arg(s.name, tag), coverageOk, coverageErr);
     ctx.report(QStringLiteral("pager %1 exact geometry at rest%2").arg(s.name, tag), restExact, restErr);
     ctx.report(QStringLiteral("pager %1 Essentials, URL pill and bottom strip stay still%2").arg(s.name, tag), siblingsStill, siblingsErr);
+
+    // Round-2 review Must-Fix 1: verify QtQuick.Shapes icons inside the sliding pager never
+    // bleed across the sidebar boundary onto the web area (on QSGSoftwareRenderer, clip: true
+    // does not clip Shapes; the offscreen viewport layer must stay active until rest).
+    if (s.name == QStringLiteral("space-pick") || s.name == QStringLiteral("space-jump")) {
+        QString const trigLabel = (s.name == QStringLiteral("space-pick"))
+            ? QStringLiteral("pick 1") : QStringLiteral("jump 0");
+        QImage const beforeImg = r.imageBeforeTrigger.value(trigLabel).convertToFormat(QImage::Format_RGBA8888);
+        QImage const restImg = r.imageFirstRestAfter.value(trigLabel).convertToFormat(QImage::Format_RGBA8888);
+        int const trigIdx = r.triggerIndex.value(trigLabel, -1);
+        QRectF const vpRect = (trigIdx >= 0 && trigIdx < r.samples.size()) ? r.samples[trigIdx].viewportSceneRect : QRectF();
+        bool const webReady = !beforeImg.isNull() && !restImg.isNull() && beforeImg.size() == restImg.size() && vpRect.width() > 40.0;
+        int webTotalPx = 0;
+        int webDiffPx = 0;
+        if (webReady) {
+            double const dpr = beforeImg.devicePixelRatio() > 0.0 ? beforeImg.devicePixelRatio() : 1.0;
+            int const x0 = std::max(static_cast<int>(std::ceil(320.0 * dpr)),
+                static_cast<int>(std::ceil((vpRect.right() + 24.0) * dpr)));
+            int const x1 = std::min(beforeImg.width(), static_cast<int>(std::floor((beforeImg.width() / dpr - 10.0) * dpr)));
+            int const y0 = std::max(0, static_cast<int>(std::ceil(100.0 * dpr)));
+            int const y1 = std::min(beforeImg.height(), static_cast<int>(std::floor((beforeImg.height() / dpr - 20.0) * dpr)));
+            for (int y = y0; y < y1; ++y) {
+                uchar const* rowA = beforeImg.constScanLine(y);
+                uchar const* rowB = restImg.constScanLine(y);
+                for (int x = x0; x < x1; ++x) {
+                    int const o = x * 4;
+                    int const dR = std::abs(static_cast<int>(rowA[o]) - static_cast<int>(rowB[o]));
+                    int const dG = std::abs(static_cast<int>(rowA[o + 1]) - static_cast<int>(rowB[o + 1]));
+                    int const dB = std::abs(static_cast<int>(rowA[o + 2]) - static_cast<int>(rowB[o + 2]));
+                    ++webTotalPx;
+                    if (std::max({ dR, dG, dB }) > 12)
+                        ++webDiffPx;
+                }
+            }
+        }
+        ctx.report(QStringLiteral("pager %1 leaves web area unchanged after slide%2").arg(s.name, tag),
+            webReady && webTotalPx > 0 && webDiffPx == 0,
+            QStringLiteral("diff=%1/%2 px in web area (limit 0 px)").arg(webDiffPx).arg(webTotalPx));
+    }
 
     if (s.name == QStringLiteral("space-pick")) {
         ctx.report(QStringLiteral("pager space-pick frame near 30 px from rest has no left stub and feathered pill%1").arg(tag),
@@ -5099,7 +5177,7 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
 
         // Must-Fix 1 (RAV-76 review): compare the rendered frame right before 'pick 1' (live list)
         // with the first moving frame (leaving page at x = 0) across the viewport outside the two
-        // 16 px moving-only feather bands. Require <= 1.0 % differing pixels so New Tab, letter
+        // 16 px moving-only feather bands. Require <= 0.1 % differing pixels so New Tab, letter
         // icons, dashed divider, active pill and tile folders never pop.
         QImage const beforeImg = r.imageBeforeTrigger.value(QStringLiteral("pick 1")).convertToFormat(QImage::Format_RGBA8888);
         QImage const afterImg = r.imageAtTrigger.value(QStringLiteral("pick 1")).convertToFormat(QImage::Format_RGBA8888);
@@ -5131,8 +5209,8 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
             diffPct = totalPx > 0 ? (100.0 * static_cast<double>(diffPx) / static_cast<double>(totalPx)) : 100.0;
         }
         ctx.report(QStringLiteral("pager space-pick leaving page matches live list on first moving frame%1").arg(tag),
-            imgReady && totalPx > 0 && diffPct <= 1.0,
-            QStringLiteral("diff=%1% (%2/%3 px outside 16 px feather bands, limit <= 1.0%)")
+            imgReady && totalPx > 0 && diffPct <= 0.1,
+            QStringLiteral("diff=%1% (%2/%3 px outside 16 px feather bands, limit <= 0.1%)")
                 .arg(diffPct, 0, 'f', 3).arg(diffPx).arg(totalPx));
     }
     if (s.name == QStringLiteral("space-jump")) {
