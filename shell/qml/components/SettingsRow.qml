@@ -66,7 +66,7 @@ Item {
             hitOutAnim.start()
     }
 
-    // Focus the row's control (Space then flips a toggle right away); link/page rows take focus themselves.
+    // Focus the row's control (Space then flips a toggle right away); link/page/clickable rows take focus themselves.
     function focusControl() {
         var target = rowRoot.firstFocusable(controlSlot)
         if (target) {
@@ -77,7 +77,16 @@ Item {
             rowRoot.forceActiveFocus()
             return true
         }
+        if (rowRoot.visible && rowRoot.rowEnabled) {
+            rowRoot.forceActiveFocus()
+            return true
+        }
         return false
+    }
+
+    function isFocusableControl(k) {
+        return Boolean(k && k.visible && k.enabled
+            && (k.activeFocusOnTab || (k.cursorVisible !== undefined && k.readOnly === false)))
     }
 
     function firstFocusable(item) {
@@ -88,7 +97,7 @@ Item {
             var k = kids[i]
             if (!k || !k.visible)
                 continue
-            if (k.activeFocusOnTab && k.enabled)
+            if (rowRoot.isFocusableControl(k))
                 return k
             var deeper = rowRoot.firstFocusable(k)
             if (deeper)
@@ -260,14 +269,16 @@ Item {
         onClicked: rowRoot.rowClicked()
     }
 
+    readonly property bool rowHandlesActivation: rowRoot.kind.length > 0
+        || (rowRoot.clickableRow && rowRoot.rowEnabled && !rowRoot.firstFocusable(controlSlot))
     activeFocusOnTab: rowRoot.kind.length > 0 && rowRoot.rowEnabled
-    Keys.onReturnPressed: if (rowRoot.kind.length > 0) rowRoot.rowClicked()
-    Keys.onSpacePressed: if (rowRoot.kind.length > 0) rowRoot.rowClicked()
+    Keys.onReturnPressed: if (rowRoot.rowHandlesActivation) rowRoot.rowClicked()
+    Keys.onSpacePressed: if (rowRoot.rowHandlesActivation) rowRoot.rowClicked()
 
     Rectangle {
         anchors.fill: parent
         anchors.margins: 1
-        visible: rowRoot.activeFocus && rowRoot.kind.length > 0
+        visible: rowRoot.activeFocus && rowRoot.rowHandlesActivation
         color: "transparent"
         radius: (rowRoot.firstInCard || rowRoot.lastInCard) ? Math.max(0, Theme.settingsCardRadius - 2) : 0
         border.width: 2

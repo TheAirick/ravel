@@ -25,7 +25,7 @@ Column {
     function flatIndexOf(entry) {
         var flat = resultsRoot.result.flat || []
         for (var i = 0; i < flat.length; ++i) {
-            if (flat[i] === entry)
+            if (flat[i] === entry || (entry && entry.id && flat[i] && flat[i].id === entry.id))
                 return i
         }
         return -1
@@ -133,8 +133,13 @@ Column {
                             id: resultRow
                             required property var modelData
                             required property int index
-                            readonly property int flatIndex: resultsRoot.flatIndexOf(modelData)
-                            readonly property bool keyboardHighlighted: flatIndex === resultsRoot.highlightIndex
+                            readonly property int flatIndex: (modelData && modelData.flatIndex !== undefined)
+                                ? Number(modelData.flatIndex)
+                                : ((groupCol.modelData && groupCol.modelData.startIndex !== undefined)
+                                    ? Number(groupCol.modelData.startIndex) + index
+                                    : resultsRoot.flatIndexOf(modelData))
+                            readonly property bool keyboardHighlighted: flatIndex >= 0 && flatIndex === resultsRoot.highlightIndex
+                            readonly property bool actionable: Boolean(modelData && modelData.kind !== "where" && String(modelData.page || "").length > 0)
                             readonly property var detail: SettingsIndex.detailFor(modelData, resultsRoot.query)
                             readonly property string value: modelData.kind === "shortcut" ? "" : SettingsIndex.valueText(modelData, RavelConfig)
                             objectName: "settingsSearchResult_" + modelData.id
@@ -152,11 +157,11 @@ Column {
                             }
 
                             Rectangle {
+                                objectName: "settingsSearchResultBg"
                                 anchors.fill: parent
                                 anchors.margins: 1
                                 radius: Math.max(0, Theme.settingsCardRadius - 1)
-                                color: resultRow.keyboardHighlighted ? Theme.withA(Theme.workspaceAccent, 0.10)
-                                    : (resultMouse.containsMouse ? Theme.settingsRowHover : "transparent")
+                                color: resultRow.keyboardHighlighted ? Theme.withA(Theme.workspaceAccent, 0.10) : "transparent"
                                 border.width: resultRow.keyboardHighlighted ? 1 : 0
                                 border.color: Theme.withA(Theme.workspaceAccent, 0.38)
                             }
@@ -208,12 +213,15 @@ Column {
                                 }
 
                                 Row {
+                                    id: detailRow
+                                    visible: resultRow.detail.card.length > 0 || resultRow.detail.quote.length > 0
                                     width: parent.width
                                     spacing: 0
                                     clip: true
 
                                     Text {
-                                        text: resultRow.detail.card + ((resultRow.detail.quote.length > 0 || resultRow.detail.key.length > 0) ? " · " : "")
+                                        id: cardText
+                                        text: resultRow.detail.card + (resultRow.detail.card.length > 0 && resultRow.detail.quote.length > 0 ? " · " : "")
                                         textFormat: Text.PlainText
                                         color: Theme.textTertiary
                                         font.family: Theme.fontFamily
@@ -223,6 +231,7 @@ Column {
 
                                     Text {
                                         visible: resultRow.detail.quote.length > 0
+                                        width: Math.max(0, detailRow.width - cardText.implicitWidth)
                                         text: resultRow.detail.quote
                                         textFormat: Text.PlainText
                                         color: Theme.textTertiary
@@ -230,15 +239,6 @@ Column {
                                         font.pixelSize: 11
                                         font.hintingPreference: Font.PreferNoHinting
                                         elide: Text.ElideRight
-                                    }
-
-                                    Text {
-                                        visible: resultRow.detail.quote.length === 0 && resultRow.detail.key.length > 0
-                                        text: resultRow.detail.key
-                                        textFormat: Text.PlainText
-                                        color: Theme.textTertiary
-                                        font.family: "monospace"
-                                        font.pixelSize: 11
                                     }
                                 }
                             }
@@ -253,6 +253,7 @@ Column {
                                 Text {
                                     objectName: "settingsSearchResultValue"
                                     visible: resultRow.value.length > 0
+                                    width: Math.min(implicitWidth, Math.max(60, Math.round(resultRow.width * 0.42)))
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: resultRow.value
                                     textFormat: Text.PlainText
@@ -260,6 +261,7 @@ Column {
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 13
                                     font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideRight
                                 }
 
                                 SettingsKeyCaps {
@@ -270,6 +272,7 @@ Column {
                                 }
 
                                 WonderIcon {
+                                    visible: resultRow.actionable
                                     anchors.verticalCenter: parent.verticalCenter
                                     name: "chevron-right"
                                     opticalSize: 14
@@ -279,11 +282,29 @@ Column {
 
                             MouseArea {
                                 id: resultMouse
+                                property real _lastHoverX: -1
+                                property real _lastHoverY: -1
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onEntered: resultsRoot.hovered(resultRow.flatIndex)
-                                onClicked: resultsRoot.activated(resultRow.flatIndex)
+                                cursorShape: resultRow.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onEntered: {
+                                    _lastHoverX = mouseX
+                                    _lastHoverY = mouseY
+                                    if (resultRow.flatIndex >= 0)
+                                        resultsRoot.hovered(resultRow.flatIndex)
+                                }
+                                onPositionChanged: function(mouse) {
+                                    if (Math.abs(mouse.x - _lastHoverX) >= 1 || Math.abs(mouse.y - _lastHoverY) >= 1) {
+                                        _lastHoverX = mouse.x
+                                        _lastHoverY = mouse.y
+                                        if (resultRow.flatIndex >= 0)
+                                            resultsRoot.hovered(resultRow.flatIndex)
+                                    }
+                                }
+                                onClicked: {
+                                    if (resultRow.actionable && resultRow.flatIndex >= 0)
+                                        resultsRoot.activated(resultRow.flatIndex)
+                                }
                             }
                         }
                     }

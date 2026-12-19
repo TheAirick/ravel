@@ -616,6 +616,21 @@ function shortcutEntries(groupsList) {
     return out
 }
 
+function cloneEntry(entry, extra) {
+    var out = {}
+    for (var k in entry) {
+        if (Object.prototype.hasOwnProperty.call(entry, k))
+            out[k] = entry[k]
+    }
+    if (extra) {
+        for (var ek in extra) {
+            if (Object.prototype.hasOwnProperty.call(extra, ek))
+                out[ek] = extra[ek]
+        }
+    }
+    return out
+}
+
 // Runs the query over the static index + live rows. Results are grouped by page (best page first)
 // and inside a page the best match comes first, ties keeping row order. Max 50.
 function search(query, ctx) {
@@ -630,9 +645,9 @@ function search(query, ctx) {
         all = all.concat(shortcutEntries(ctx.shortcutGroups))
     var scored = []
     for (var i = 0; i < all.length; ++i) {
-        var e = all[i]
-        var p = pageBySlug(e.page)
-        e.pageTitle = p ? p.title : ""
+        var raw = all[i]
+        var p = pageBySlug(raw.page)
+        var e = cloneEntry(raw, { pageTitle: p ? p.title : "" })
         var s = scoreEntry(e, queryWords, rawQuery)
         if (s < 0)
             continue
@@ -668,11 +683,13 @@ function search(query, ctx) {
     })
     var byPage = {}
     for (var j = 0; j < scored.length; ++j) {
-        var entry = scored[j].entry
+        var flatIdx = result.flat.length
+        var entry = cloneEntry(scored[j].entry, { flatIndex: flatIdx })
         var slug = entry.page.length > 0 ? entry.page : "where"
         if (!byPage[slug]) {
             byPage[slug] = { page: slug, title: entry.page.length > 0 ? entry.pageTitle : "Elsewhere in Ravel",
-                             glyph: entry.page.length > 0 ? pageBySlug(entry.page).glyph : "search", items: [] }
+                             glyph: entry.page.length > 0 ? pageBySlug(entry.page).glyph : "search",
+                             startIndex: flatIdx, items: [] }
             result.groups.push(byPage[slug])
         }
         byPage[slug].items.push(entry)
@@ -722,7 +739,8 @@ function escapeHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }
 
-// Detail line: `Card · toml.key`, or the matched description phrase in quotes.
+// Detail line: plain section name (`Card`), or `Card` plus the matched description phrase in quotes.
+// Internal TOML keys remain searchable via `entry.key` in scoreEntry(), but are never shown here.
 function detailFor(entry, query) {
     var card = String(entry.card || "")
     var qWords = words(query)
@@ -734,7 +752,7 @@ function detailFor(entry, query) {
     }
     if (!inTitle && String(entry.desc || "").length > 0 && anyWordStartsWith(words(entry.desc), qWords[0] || ""))
         return { card: card, quote: "“" + String(entry.desc).replace(/\.$/, "") + "”", key: "" }
-    return { card: card, quote: "", key: String(entry.key || "") }
+    return { card: card, quote: "", key: "" }
 }
 
 // ---- Current values for result rows (§5.1) ----
@@ -778,6 +796,7 @@ function valueText(entry, cfg) {
     case "appearance_app_icon_desktop": return onOff(cfg.appIconDesktop)
     case "window_glass": return labelFor(cfg.glassMode, [])
     case "theme_glass_opacity": return Math.round(Number(cfg.glassOpacity || 0) * 100) + " %"
+    case "theme_glass_tint": return (cfg.themeGlassTintExplicit && String(cfg.themeGlassTint || "").length > 0) ? String(cfg.themeGlassTint) : "None"
     case "chrome_mode": return labelFor(cfg.chromeMode, ["sidebar", "Sidebar", "none", "Zero-Chrome"])
     case "sidebar_side": return labelFor(cfg.sidebarSide, [])
     case "sidebar_density": return labelFor(cfg.density, [])
@@ -787,6 +806,11 @@ function valueText(entry, cfg) {
     case "motion_mode": return labelFor(cfg.motionMode, [])
     case "motion_bounce": return labelFor(cfg.motionBounce, [])
     case "tabs_essential_glow": return labelFor(cfg.essentialGlow, ["favicon", "Site colors", "workspace", "Space accent", "os-theme", "Desktop accent", "none", "None"])
+    case "tabs_new_tab_page": return labelFor(cfg.newTabPage, ["start-page", "Start page", "website", "A website", "search-box", "Just the search box"])
+    case "tabs_new_tab_url": return cfg.newTabPage === "website" ? String(cfg.newTabUrl || "") : ""
+    case "tabs_start_page_layout": return labelFor(cfg.startPageLayout, ["search-only", "Search only", "search-and-shortcuts", "Search and shortcuts", "full", "Search, shortcuts and recently closed"])
+    case "tabs_start_page_shortcut_labels": return onOff(cfg.startPageShortcutLabels)
+    case "tabs_start_page_shortcuts": return labelFor(cfg.startPageShortcuts, ["essentials", "Your Essentials", "custom", "Your own", "both", "Both"])
     case "tabs_link_open_position": return labelFor(cfg.linkOpenPosition, ["below-active", "Below active tab", "bottom", "Bottom", "top", "Top"])
     case "tabs_inherit_folder": return onOff(cfg.inheritFolder)
     case "sidebar_new_tab_position": return labelFor(cfg.newTabPosition, [])
@@ -801,13 +825,24 @@ function valueText(entry, cfg) {
     case "lifecycle_pinned": return sleepLabel(cfg, "pinned")
     case "lifecycle_today": return sleepLabel(cfg, "today")
     case "lifecycle_notifications_doze": return onOff(cfg.lifecycleNotificationsDoze)
-    case "lifecycle_freeze_after": return String(cfg.lifecycleFreezeAfter || "")
+    case "lifecycle_freeze_after": return labelFor(cfg.lifecycleFreezeAfter, ["30s", "30 seconds", "1m", "1 minute", "2m", "2 minutes", "5m", "5 minutes", "10m", "10 minutes", "30m", "30 minutes"])
+    case "lifecycle_memory_budget": {
+        var b = String(cfg.lifecycleMemoryBudget || "")
+        if (b === "auto")
+            return cfg.lifecycleAutoMemoryBudgetLabel ? "Automatic (" + String(cfg.lifecycleAutoMemoryBudgetLabel) + ")" : "Automatic"
+        if (b === "off")
+            return "No limit"
+        return b.replace(/gb$/i, " GB").replace(/mb$/i, " MB")
+    }
     case "lifecycle_psi_discard": return onOff(cfg.lifecyclePsiDiscard)
     case "lifecycle_exempt_audio": return onOff(cfg.lifecycleExemptAudio)
     case "credentials_enabled": return onOff(cfg.credentialsEnabled)
     case "credentials_provider": return labelFor(cfg.credentialsProvider, ["auto", "Auto", "1password", "1Password", "bitwarden", "Bitwarden"])
     case "credentials_inline_popup": return onOff(cfg.credentialsInlinePopup)
     case "credentials_fill_totp": return onOff(cfg.credentialsFillTotp)
+    case "privacy_block_ads_and_trackers": return onOff(cfg.privacyBlockAdsAndTrackers)
+    case "privacy_hide_cookie_popups": return onOff(cfg.privacyHideCookiePopups)
+    case "privacy_update_lists_daily": return onOff(cfg.privacyUpdateListsDaily)
     case "boosts_enabled": return onOff(cfg.boostsEnabled)
     case "boosts_allow_js": return onOff(cfg.boostsAllowJs)
     case "media_auto_pip": return onOff(cfg.mediaAutoPip)

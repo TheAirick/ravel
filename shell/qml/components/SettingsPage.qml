@@ -134,8 +134,11 @@ Rectangle {
             return false
         if (settingsPage.usesTabHistory) {
             var moved = settingsPage.tabManager.settingsNavigate(settingsPage.tabId, target, true)
-            if (!moved && targetAnchor.length > 0)
-                settingsPage.jumpToAnchor(targetAnchor)
+            if (!moved && targetAnchor.length > 0) {
+                settingsPage.currentAnchor = targetAnchor
+                if (!settingsPage._pendingJump)
+                    settingsPage.scheduleSettle(targetAnchor, 0)
+            }
             return moved
         }
         // Mini Ravel / hostless: local stack with the same behaviour.
@@ -309,6 +312,8 @@ Rectangle {
     // §5.4: jump to a result. Pushes the destination; the query stays on the entry we leave.
     property var _pendingJump: null
     function activateResult(index) {
+        if (index < 0)
+            return false
         var entry = (settingsPage.searchResult.flat || [])[index]
         if (!entry || !entry.page || entry.page.length === 0)
             return false
@@ -316,17 +321,59 @@ Rectangle {
         var entryPath = SettingsIndex.entryPath(entry)
         var route = entryPath + (anchor.length > 0 ? "#" + anchor : "")
         settingsPage._pendingJump = entry
-        var samePage = entryPath === settingsPage.currentPath && anchor.length === 0
         // The entry we leave keeps the query, so Back shows these results again.
         settingsPage._jumpQuery = settingsPage.searchQuery
         settingsPage.showingResults = false
         settingsPage.navigateTo(route)
         settingsPage._jumpQuery = ""
-        // Jump once the destination page has laid out (see settleTick).
-        if (samePage || entry.kind === "shortcut")
+        // Jump once the destination page has laid out (resetting settle state cleanly).
+        if (settingsPage._pendingJump)
             settingsPage.scheduleSettle("", 0)
-        else if (settingsPage._pendingJump)
-            settleTimer.restart()
+        return true
+    }
+
+    function firstFocusableIn(item) {
+        if (!item)
+            return null
+        var kids = item.children
+        for (var i = 0; i < kids.length; ++i) {
+            var k = kids[i]
+            if (!k || !k.visible)
+                continue
+            if (k.enabled && (k.activeFocusOnTab || (k.cursorVisible !== undefined && k.readOnly === false)))
+                return k
+            var deeper = settingsPage.firstFocusableIn(k)
+            if (deeper)
+                return deeper
+        }
+        return null
+    }
+
+    function landOnRow(row) {
+        if (!row)
+            return false
+        settingsPage.scrollToRow(row, true)
+        if (row.flashHighlight !== undefined) {
+            row.flashHighlight()
+        } else {
+            for (var p = row.parent; p; p = p.parent) {
+                if (p.flashHighlight !== undefined) {
+                    p.flashHighlight()
+                    break
+                }
+            }
+        }
+        if (row.focusControl !== undefined) {
+            row.focusControl()
+        } else if (row.activeFocusOnTab && row.enabled) {
+            row.forceActiveFocus()
+        } else {
+            var inner = settingsPage.firstFocusableIn(row)
+            if (inner)
+                inner.forceActiveFocus()
+            else
+                row.forceActiveFocus()
+        }
         return true
     }
 
@@ -337,14 +384,7 @@ Rectangle {
             row = settingsPage.shortcutRowFor(entry)
         else
             row = settingsPage.rowForId(entry.id)
-        if (!row)
-            return false
-        settingsPage.scrollToRow(row, true)
-        if (row.flashHighlight !== undefined)
-            row.flashHighlight()
-        if (row.focusControl !== undefined)
-            row.focusControl()
-        return true
+        return settingsPage.landOnRow(row)
     }
 
     function shortcutRowFor(entry) {
@@ -505,6 +545,8 @@ Rectangle {
     function settleTick() {
         centerColumn.forceLayout()
         settingsPage._settleTicks += 1
+        if (!settingsPage.activePageItem() && settingsPage._settleTicks < 12)
+            return
         var h = contentFlick.contentHeight
         var stable = Math.abs(h - settingsPage._settleLastH) < 0.5
         settingsPage._settleLastH = h
@@ -576,6 +618,42 @@ Rectangle {
         return null
     }
 
+    function isSettingsTargetItem(item) {
+        if (!item)
+            return false
+        var name = item.objectName ? String(item.objectName) : ""
+        return name.indexOf("settingsRow_") === 0 || name.indexOf("settingsControl_") === 0 || name.indexOf("settingsCard_") === 0
+    }
+
+    function nearestVisibleFallback(item) {
+        if (!item)
+            return null
+        var p = item.parent
+        if (p && p.children) {
+            var kids = p.children
+            var selfIdx = -1
+            for (var i = 0; i < kids.length; ++i) {
+                if (kids[i] === item) {
+                    selfIdx = i
+                    break
+                }
+            }
+            for (var b = selfIdx - 1; b >= 0; --b) {
+                if (kids[b] && kids[b].visible && settingsPage.isSettingsTargetItem(kids[b]))
+                    return kids[b]
+            }
+            for (var f = selfIdx + 1; f < kids.length; ++f) {
+                if (kids[f] && kids[f].visible && settingsPage.isSettingsTargetItem(kids[f]))
+                    return kids[f]
+            }
+        }
+        for (var anc = item.parent; anc; anc = anc.parent) {
+            if (anc.visible && settingsPage.isSettingsTargetItem(anc))
+                return anc
+        }
+        return null
+    }
+
     // Row for a search-index id ("theme_glass_opacity") on the active page, or null.
     function rowForId(rowId) {
         var root = settingsPage.activePageItem()
@@ -586,6 +664,17 @@ Rectangle {
             for (var i = 0; i < rows.length; ++i) {
                 if (rows[i].objectName === names[n] && rows[i].visible)
                     return rows[i]
+            }
+        }
+        // Conditional hidden child rows (e.g. Website address when Start page is selected):
+        // land on the nearest visible controlling row or enclosing card.
+        for (var n2 = 0; n2 < names.length; ++n2) {
+            for (var i2 = 0; i2 < rows.length; ++i2) {
+                if (rows[i2].objectName === names[n2]) {
+                    var fallback = settingsPage.nearestVisibleFallback(rows[i2])
+                    if (fallback)
+                        return fallback
+                }
             }
         }
         return null
@@ -602,6 +691,17 @@ Rectangle {
                 if (name.indexOf(prefixes[p]) === 0 && rows[i].visible
                         && SettingsIndex.anchorForId(name.slice(prefixes[p].length)) === anchor)
                     return rows[i]
+            }
+        }
+        for (var p2 = 0; p2 < prefixes.length; ++p2) {
+            for (var i2 = 0; i2 < rows.length; ++i2) {
+                var name2 = String(rows[i2].objectName)
+                if (name2.indexOf(prefixes[p2]) === 0
+                        && SettingsIndex.anchorForId(name2.slice(prefixes[p2].length)) === anchor) {
+                    var fallback = settingsPage.nearestVisibleFallback(rows[i2])
+                    if (fallback)
+                        return fallback
+                }
             }
         }
         return null
@@ -634,14 +734,7 @@ Rectangle {
     // Deep-link / search jump. Unknown anchors silently leave the page at the top.
     function jumpToAnchor(anchor) {
         var row = settingsPage.rowForAnchor(String(anchor || ""))
-        if (!row)
-            return false
-        settingsPage.scrollToRow(row, true)
-        if (row.flashHighlight !== undefined)
-            row.flashHighlight()
-        if (row.focusControl !== undefined)
-            row.focusControl()
-        return true
+        return settingsPage.landOnRow(row)
     }
 
     onSectionChanged: {
@@ -729,6 +822,11 @@ Rectangle {
                 || (event.key === Qt.Key_Slash && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier)))) {
             settingsPage.focusSearch()
             event.accepted = true
+            return
+        }
+        if (settingsPage.searching && (event.key === Qt.Key_Down || event.key === Qt.Key_Up
+                || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            settingsPage.handleSearchKey(event)
             return
         }
         if (event.key === Qt.Key_Escape && settingsPage.searching) {
@@ -1345,7 +1443,7 @@ Rectangle {
                             tabManager: settingsPage.tabManager
                             sourceTabId: settingsPage.tabId
                             onActivated: function(index) { settingsPage.activateResult(index) }
-                            onHovered: function(index) { settingsPage.searchHighlight = index }
+                            onHovered: function(index) { if (index >= 0) settingsPage.searchHighlight = index }
                         }
 
                         // ---- Page content (with its intro line, Q3) ----
