@@ -50,23 +50,38 @@ Item {
         width: Math.min(560, Math.max(240, cmdRoot.width - 24))
         height: cardColumn.implicitHeight + 16
         x: Math.round((cmdRoot.width - width) / 2)
-        y: cmdRoot.open ? 12 : -4
+        y: cmdRoot.open ? 12 : (Motion.reducedMotion ? 12 : 8)
+        scale: cmdRoot.open ? 1.0 : (Motion.reducedMotion ? 1.0 : 0.98)
+        transformOrigin: Item.Top
         opacity: cmdRoot.open ? 1.0 : 0.0
 
         Behavior on y {
+            enabled: !Motion.reducedMotion
             NumberAnimation {
                 duration: cmdRoot.open ? Motion.quick : Motion.fast
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: cmdRoot.open ? Motion.easeOutCurve : Motion.easeInCurve
+                easing.bezierCurve: cmdRoot.open ? Motion.emilEaseOut : Motion.easeInCurve
+            }
+        }
+
+        Behavior on scale {
+            enabled: !Motion.reducedMotion
+            NumberAnimation {
+                duration: cmdRoot.open ? Motion.quick : Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: cmdRoot.open ? Motion.emilEaseOut : Motion.easeInCurve
             }
         }
 
         Behavior on opacity {
+            enabled: Motion.fadesAllowed
             OpacityAnimator {
                 id: cardOpacityAnim
-                duration: cmdRoot.open ? Motion.quick : Motion.fast
+                duration: cmdRoot.open
+                    ? (Motion.reducedMotion ? Motion.fade(Motion.reducedFade) : Motion.fade(140))
+                    : Motion.fade(90)
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: cmdRoot.open ? Motion.easeOutCurve : Motion.easeInCurve
+                easing.bezierCurve: cmdRoot.open ? Motion.emilEaseOut : Motion.easeInCurve
             }
         }
 

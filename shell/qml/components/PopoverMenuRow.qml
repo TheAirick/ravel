@@ -313,15 +313,8 @@ Item {
         visible: row.isAction
         anchors.fill: parent
         radius: Theme.radiusRow - 2
-        color: ((actionMouse.containsMouse || row.isSubmenuOpen) && row.isEnabled) ? Theme.fillButtonHover : "transparent"
-
-        Behavior on color {
-            ColorAnimation {
-                duration: actionMouse.containsMouse ? Motion.hoverIn : Motion.hoverOut
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
+        // RAV-76 / item 16: PopoverCard draws one gliding highlight Rectangle under the rows.
+        color: "transparent"
 
         // Optional colour dot ("Move to group")
         Rectangle {
@@ -472,6 +465,7 @@ Item {
             onEntered: {
                 if (!row.menuCard)
                     return
+                row.menuCard.setHoveredRow(row, row.inSubmenu)
                 if (row.inSubmenu) {
                     row.menuCard.cancelSubmenuClose()
                     return
@@ -483,7 +477,10 @@ Item {
             }
 
             onExited: {
-                if (row.menuCard && !row.inSubmenu && row.hasSubmenu)
+                if (!row.menuCard)
+                    return
+                row.menuCard.clearHoveredRow(row, row.inSubmenu)
+                if (!row.inSubmenu && row.hasSubmenu)
                     row.menuCard.scheduleCloseSubmenu()
             }
 

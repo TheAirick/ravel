@@ -1111,6 +1111,8 @@ void test_hover_overlay_and_qml_policy()
                  "SoftShadow",
                  "SpaceMoveConfirmCard",
                  "SpaceOrganizerColumn",
+                 "SpacePagerPage",
+                 "SpaceStrip",
                  "SpaceSwitcher",
                  "SplitTabRow",
                  "StackPopover",

@@ -212,6 +212,7 @@ qt6_add_shaders(ravel-shaders "ravel_effect_shaders"
         shaders/frosted_backdrop.frag
         shaders/frosted_blur_pass.frag
         shaders/soft_shadow.frag
+        shaders/spaceviewport.frag
         shaders/tile.frag
 )
 target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
@@ -351,6 +352,8 @@ foreach(_comp
     SoftShadow.qml
     SpaceMoveConfirmCard.qml
     SpaceOrganizerColumn.qml
+    SpacePagerPage.qml
+    SpaceStrip.qml
     SpaceSwitcher.qml
     SplitTabRow.qml
     StackPopover.qml
@@ -789,6 +792,8 @@ qt_add_qml_module(ravel-shell
         qml/components/PageProblemCard.qml
         qml/components/SpaceMoveConfirmCard.qml
         qml/components/SpaceOrganizerColumn.qml
+        qml/components/SpacePagerPage.qml
+        qml/components/SpaceStrip.qml
         qml/components/SpaceSwitcher.qml
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml

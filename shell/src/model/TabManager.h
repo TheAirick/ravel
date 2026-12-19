@@ -640,6 +640,9 @@ public:
     Q_INVOKABLE QString groupWorkspaceId(QString const& groupId) const;
     Q_INVOKABLE QString workspaceNameForId(QString const& workspaceId) const;
     Q_INVOKABLE QColor workspaceAccentForId(QString const& workspaceId) const;
+    Q_INVOKABLE int workspaceLastActiveTabId(QString const& workspaceId) const;
+    Q_INVOKABLE int workspacePinnedCount(QString const& workspaceId) const;
+    Q_INVOKABLE int workspaceTodayCount(QString const& workspaceId) const;
     Q_INVOKABLE int nonAutomationWorkspaceCount() const;
 
     // Multi-Pane Split View (RAV-29)

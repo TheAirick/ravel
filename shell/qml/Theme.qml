@@ -65,15 +65,23 @@ QtObject {
     readonly property color dangerHover: withA(danger, 0.85)
     readonly property color success: dark ? "#9ECE6A" : "#38701C"
     property color workspaceAccent: accent
-    Behavior on workspaceAccent {
+    // True while fingers are tracking a live Space swipe so the glass tint blends 1:1 with swipe
+    // progress; false on release/pick so it settles on Motion.springPager (RAV-76 / item 4).
+    property bool workspaceAccentImmediate: false
+    // Animated Space accent used by the sidebar glass tint and active pill so a Space switch
+    // smoothly glides colour on Motion.springPager without re-evaluating hundreds of hidden or
+    // per-row TabRow/Shape bindings on every frame of a 200-tab slide.
+    property color workspaceAccentAnimated: workspaceAccent
+    Behavior on workspaceAccentAnimated {
+        enabled: !Theme.workspaceAccentImmediate && Motion.fadesAllowed
         ColorAnimation {
-            duration: Motion.base
+            duration: Motion.reducedMotion ? Motion.fade(Motion.reducedFade) : Motion.springPager
             easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInOutCurve
+            easing.bezierCurve: Motion.reducedMotion ? Motion.emilEaseOut : Motion.criticalCurve
         }
     }
-    readonly property color workspaceTint: withA(workspaceAccent, glassOn ? RavelConfig.workspaceTintAlpha : (RavelConfig.workspaceTintAlpha * 0.75))
-    readonly property color focusRing: withA(workspaceAccent, 0.65)
+    readonly property color workspaceTint: withA(workspaceAccentAnimated, glassOn ? RavelConfig.workspaceTintAlpha : (RavelConfig.workspaceTintAlpha * 0.75))
+    readonly property color focusRing: withA(workspaceAccentAnimated, 0.65)
     readonly property color resizeGrip: inkA(0.25)
 
     // ---- RAV-42 background assistant activity tokens ----

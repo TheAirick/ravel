@@ -10,6 +10,10 @@ Item {
     required property int index
 
     property bool isSelected: false
+    // RAV-76 / item 7: true inside CommandPalette where one shared highlight glides under the rows.
+    property bool externalHighlight: false
+    property real rowFade: 1.0
+    property real rowShiftY: 0.0
 
     signal hovered(int rowIndex)
     signal triggered(int rowIndex)
@@ -25,17 +29,21 @@ Item {
     readonly property var itemBadges: (modelData && modelData.badges) ? modelData.badges : []
 
     height: 44
+    opacity: rowFade
+    transform: Translate { y: rowItem.rowShiftY }
 
     Rectangle {
         anchors.fill: parent
         anchors.topMargin: 1
         anchors.bottomMargin: 1
         radius: 7
-        color: rowItem.isSelected
-            ? Theme.fillStrong
-            : (rowMouse.containsMouse ? Theme.fillRowHover : "transparent")
-        border.width: rowItem.isSelected ? 1 : 0
-        border.color: rowItem.isSelected ? Theme.stroke : "transparent"
+        color: rowItem.externalHighlight
+            ? ((!rowItem.isSelected && rowMouse.containsMouse) ? Theme.fillRowHover : "transparent")
+            : (rowItem.isSelected
+                ? Theme.fillStrong
+                : (rowMouse.containsMouse ? Theme.fillRowHover : "transparent"))
+        border.width: (!rowItem.externalHighlight && rowItem.isSelected) ? 1 : 0
+        border.color: (!rowItem.externalHighlight && rowItem.isSelected) ? Theme.stroke : "transparent"
 
         RowLayout {
             anchors.fill: parent

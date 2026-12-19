@@ -237,7 +237,7 @@ Item {
                 spread: Math.min(10.0, Theme.sidebarPadX)
                 blurSigma: 0.7 * spread
                 offsetY: 0.0
-                shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
+                shadowColor: Theme.withA(Theme.workspaceAccentAnimated, Theme.dark ? 0.20 : 0.16)
                 active: !pill.isSoftwareRenderer
             }
         }
@@ -250,7 +250,7 @@ Item {
             radius: Theme.radiusRow
             color: Theme.tabActiveFill
             border.width: Theme.borderWidth
-            border.color: Qt.tint(Theme.tabActiveBorder, Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.18))
+            border.color: Qt.tint(Theme.tabActiveBorder, Theme.withA(Theme.workspaceAccentAnimated, Theme.dark ? 0.22 : 0.18))
 
             // Restrained top-edge glass highlight.
             Rectangle {

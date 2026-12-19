@@ -1,4 +1,4 @@
-# RAV-53 built clips (batches 1a, 1b and 2)
+# RAV-53 built clips (batches 1a, 1b, 2 and 3)
 
 Recorded from the real shell with `ravel-shell --record-motion <scenario> --out <dir>`
 (offscreen, basic render loop, animation clock stepped exactly 1000/120 ms per frame), so every
@@ -78,3 +78,23 @@ Scenarios: `folder-open`, `folder-close`, `tab-new`, `tab-close`, `pin`, `to-ess
 `drag-drop`, `reveal-row`, and for Erik's additions `folder-header`, `drag-into-folder`,
 `essentials-reflow`, `tab-into-essentials`. Before/after captures of the additions in light and
 dark are in `../additions/`.
+
+## Batch 3: Spaces and the palette (RAV-76; items 4, 7, 16)
+
+| File | What it shows |
+|---|---|
+| `04b-space-pick.mp4`, `-slow.mp4`, `.gif` | Switching Spaces (1 → 2 → 3): whole sidebar-wide pages slide on Arc's critically damped spring (`springPager`, 277 ms), colour tint and Space dot follow the spring, Essentials, URL pill and bottom strip stay still, slivers under 24 px stay hidden and edges feather softly over 16 px while moving |
+| `04b-space-jump.mp4`, `-slow.mp4`, `.gif` | Jumping across several Spaces (3 → 1) passes through the Space in between on `springPager` |
+| `04b-space-swipe.mp4`, `-slow.mp4`, `.gif` | Swiping past the first Space hits the 0.15 rubber band, then swiping right reveals the live neighbour page 1:1 with blended tint and settles on `springPager` from the release speed |
+| `07-palette-open.mp4`, `-slow.mp4`, `.gif` | Command palette eases in (140 ms `emilEaseOut`, opacity + scale 0.98 → 1 from Top + y −4 → 0), first six results cascade 12 ms apart, then closes over 90 ms `easeIn` |
+
+Re-record any Batch 3 scenario:
+
+```sh
+QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --record-motion space-pick --out /tmp/motion-space-pick
+QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --record-motion space-jump --out /tmp/motion-space-jump
+QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --record-motion space-swipe --out /tmp/motion-space-swipe
+QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --record-motion palette-open --out /tmp/motion-palette-open
+```
+
+Other Batch 3 verification scenarios: `palette-arrow`, `palette-scope`, `menu-open`.

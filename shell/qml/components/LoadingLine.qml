@@ -79,7 +79,7 @@ Item {
         anchors.bottom: parent.bottom
         width: Math.round(parent.width * Math.max(0.0, Math.min(1.0, root.visualProgress)))
         radius: 1
-        color: Theme.withA(Theme.workspaceAccent, 0.85)
+        color: Theme.withA(Theme.workspaceAccentAnimated, 0.85)
         opacity: root.visualOpacity
     }
 }
