@@ -344,7 +344,7 @@ int main(int argc, char* argv[])
         QStringLiteral("Instantiate QML root window, fail on any QML warning/error, and exit cleanly."));
     const QCommandLineOption renderCheckOption(
         QStringLiteral("render-check"),
-        QStringLiteral("Load optional [url] (or start page) in RavelWebViewItem, verify a real WebContent frame renders through the Qt Quick scene graph, and exit cleanly."));
+        QStringLiteral("Load optional [url] (or a local test page) in RavelWebViewItem, verify a real WebContent frame renders through the Qt Quick scene graph, and exit cleanly."));
     const QCommandLineOption headlessCheckOption(
         QStringLiteral("headless-check"),
         QStringLiteral("Load <url> in an offscreen HeadlessWebView without creating a window and print JSON."),
@@ -725,7 +725,7 @@ int main(int argc, char* argv[])
     QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
         ? renderCheckInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
-    renderCheckUrl = Ravel::defaultRenderCheckUrl(renderCheckUrl, verifyHtmlFullscreen, verifyUnload, verifyMediaMpris);
+    renderCheckUrl = Ravel::defaultRenderCheckUrl(renderCheckUrl, renderCheck, verifyHtmlFullscreen, verifyUnload, verifyMediaMpris);
     const QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());

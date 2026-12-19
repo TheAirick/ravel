@@ -8,7 +8,7 @@ namespace Ravel {
 
 struct VerifyContext;
 
-QString defaultRenderCheckUrl(QString const& initialUrl, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris);
+QString defaultRenderCheckUrl(QString const& initialUrl, bool renderCheck, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris);
 bool sessionCookiesRestartSandboxOk(QString* why = nullptr);
 void runVerifySessionCookiesPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
 

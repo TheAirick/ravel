@@ -70,7 +70,7 @@
 
 namespace Ravel {
 
-QString defaultRenderCheckUrl(QString const& initialUrl, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris)
+QString defaultRenderCheckUrl(QString const& initialUrl, bool renderCheck, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris)
 {
     QString renderCheckUrl = initialUrl;
     if (verifyHtmlFullscreen && renderCheckUrl.isEmpty()) {
@@ -158,6 +158,12 @@ QString defaultRenderCheckUrl(QString const& initialUrl, bool verifyHtmlFullscre
                 "  try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Ravel Live Video', artist: 'Ravel Media Probe' }); } catch (_) {}"
                 "}"
                 "</script></body></html>");
+        renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
+    } else if (renderCheck && renderCheckUrl.isEmpty()) {
+        QByteArray const html = QByteArrayLiteral(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>RenderCheck</title>"
+            "<style>html,body{margin:0;padding:24px;width:100%;height:100%;background:linear-gradient(135deg,#1d4ed8,#059669);color:#fff;font:600 24px sans-serif}</style>"
+            "</head><body><h1>Ravel Render Check</h1></body></html>");
         renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
     }
     return renderCheckUrl;
