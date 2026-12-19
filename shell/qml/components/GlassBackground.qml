@@ -50,8 +50,11 @@ Item {
     readonly property color shadowColor: isMedia ? Theme.glassMediaShadowColor : Theme.glassShadowColor
     readonly property color tintColor: isMedia ? Theme.glassMediaTint : Theme.glassTintColor
     readonly property color _effectiveOpaqueColor: isMedia ? Theme.glassMediaSolid : Theme.withA(Theme.glassTint, 1.0)
-    readonly property color spaceTint: isMedia ? "transparent" : Theme.glassSpaceTint
-    readonly property color effectiveSolidColor: isMedia ? Theme.glassMediaSolid : Theme.glassSolid
+    // Avoid subscribing to animated Space tint tokens while inactive (RAV-112).
+    readonly property color spaceTint: (active && !isMedia) ? Theme.glassSpaceTint : "transparent"
+    readonly property color effectiveSolidColor: isMedia
+        ? Theme.glassMediaSolid
+        : (active ? Theme.glassSolid : Theme.glassTint)
     readonly property Item resolvedSourceItem: sourceItem
         ? sourceItem
         : ((autoBackdropSource && Window.window && Window.window.popoverBackdropSource)

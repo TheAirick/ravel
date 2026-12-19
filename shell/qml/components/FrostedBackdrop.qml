@@ -18,7 +18,7 @@ Item {
     property real radius: Theme.radiusControl
     property color tintColor: Theme.withA(RavelConfig.glassColor, Math.min(0.86, Math.max(0.76, RavelConfig.glassOpacity + 0.02)))
     property color opaqueFallbackColor: Theme.withA(RavelConfig.glassColor, 1.0)
-    property color workspaceTint: Theme.workspaceTint
+    property color workspaceTint: active ? Theme.workspaceTint : "transparent"
     property color borderColor: Theme.popoverStroke
     property real borderWidth: Theme.borderWidth
     property real blurScale: 1.25
