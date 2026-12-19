@@ -2197,9 +2197,10 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
         s.watches = {
             { QStringLiteral("cardY"), [card]() { return card ? card->y() : 0.0; } },
             { QStringLiteral("cardScale"), [card]() { return card ? card->scale() : 1.0; } },
-            { QStringLiteral("glassVisible"), [card]() {
-                 auto* glass = card ? card->findChild<QQuickItem*>(QStringLiteral("glassBackgroundFrosted")) : nullptr;
-                 auto* shadow = card ? card->findChild<QQuickItem*>(QStringLiteral("glassBackgroundShadow")) : nullptr;
+            { QStringLiteral("glassVisible"), [toast]() {
+                 auto* bg = toast ? toast->property("glassBackground").value<QQuickItem*>() : nullptr;
+                 auto* glass = bg ? bg->findChild<QQuickItem*>(QStringLiteral("glassBackgroundFrosted")) : nullptr;
+                 auto* shadow = bg ? bg->findChild<QQuickItem*>(QStringLiteral("glassBackgroundShadow")) : nullptr;
                  return (glass && glass->isVisible() && shadow && shadow->isVisible()) ? 1.0 : 0.0;
              } },
         };

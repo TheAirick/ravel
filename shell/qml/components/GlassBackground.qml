@@ -20,6 +20,7 @@ Item {
     property string variant: "default"
     property bool active: visible && opacity > 0.01
     property bool showShadow: true
+    property real shadowOpacity: 1.0
     property real radius: _tierRadius
     property real borderWidth: Theme.borderWidth
     property color rimColor: isMedia ? Theme.glassMediaRim : Theme.glassRim
@@ -72,6 +73,7 @@ Item {
         spread: glassRoot.shadowSpread
         offsetY: glassRoot.shadowOffsetY
         shadowColor: glassRoot.shadowColor
+        opacity: glassRoot.shadowOpacity
         active: glassRoot.active && glassRoot.showShadow
     }
 

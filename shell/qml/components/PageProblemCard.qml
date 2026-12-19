@@ -11,6 +11,7 @@ Item {
     property Item webView: null
     property real cornerRadius: Theme.radiusControl
     property bool interactive: true
+    readonly property alias glassBackground: problemGlassBg
 
     readonly property bool crashed: Boolean(webView && webView.crashed)
     readonly property bool forMemory: Boolean(webView && webView.crashedForMemory)
@@ -61,6 +62,7 @@ Item {
         id: card
         objectName: "pageProblemCard"
         readonly property string kind: problemRoot.kind
+        readonly property alias glassBackground: problemGlassBg
         anchors.centerIn: parent
         width: Math.min(320, Math.max(220, problemRoot.width - 48))
         height: contentCol.implicitHeight + 28

@@ -83,7 +83,7 @@ GlassPopup {
     signal focusUrlBarRequested()
 
     useGlassTransitions: false
-    focus: false
+    wantsFocus: false
     padding: 0
     margins: 0
     z: 111

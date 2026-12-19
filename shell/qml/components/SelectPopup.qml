@@ -47,7 +47,7 @@ GlassPopup {
     // The value the user chose, for tests: the id sent, or -1 for no choice.
     property int lastAnswer: -2
 
-    focus: !isDataList && !_cancellingExit
+    wantsFocus: !isDataList
     padding: Theme.glassPad
     margins: edgeMargin
     includeToolTipHost: false
@@ -406,7 +406,7 @@ GlassPopup {
     contentItem: FocusScope {
         id: keyScope
         objectName: "selectPopupKeys"
-        focus: !popup.isDataList && !popup._cancellingExit
+        focus: popup.focus
 
         // Focus moving elsewhere in the window (Ctrl+L, the command palette) closes the box.
         onActiveFocusChanged: {

@@ -188,7 +188,7 @@ GlassPopup {
     signal boostCreatedToastRequested(string domain)
 
     useGlassTransitions: false
-    focus: true
+    wantsFocus: true
     padding: 0
     margins: 0
     z: zPopout
@@ -384,14 +384,8 @@ GlassPopup {
         moreFlyout.closeInternally()
     }
 
-    onAboutToShow: {
-        if (!_cancellingExit)
-            siteControls.refresh()
-    }
-    onOpened: {
-        if (!_cancellingExit)
-            cardContent.forceActiveFocus()
-    }
+    onPopupAboutToShow: siteControls.refresh()
+    onPopupOpened: cardContent.forceActiveFocus()
 
     onClosed: {
         siteControls.closeSubmenusInternally()
@@ -526,7 +520,7 @@ GlassPopup {
         id: cardContent
         objectName: "siteControlsContent"
         anchors.fill: parent
-        focus: true
+        focus: siteControls.focus
 
         Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Escape) {

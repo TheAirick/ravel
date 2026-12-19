@@ -27,15 +27,13 @@ GlassPopup {
     signal credentialSelected(string providerId, string itemId, bool totpOnly)
     signal refreshRequested()
 
-    focus: manualFocus && !_cancellingExit
+    wantsFocus: manualFocus
     padding: 6
     margins: 6
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     z: zAutofill
 
-    onAboutToShow: {
-        if (_cancellingExit)
-            return
+    onPopupAboutToShow: {
         closedBySelection = false
         closedByEscape = false
         closedInternally = false
@@ -158,7 +156,7 @@ GlassPopup {
 
     contentItem: FocusScope {
         id: contentFocusScope
-        focus: popup.manualFocus && !popup._cancellingExit
+        focus: popup.focus
         implicitWidth: popup.cardMinWidth - popup.leftPadding - popup.rightPadding
         implicitHeight: layoutCol.implicitHeight
 
@@ -301,122 +299,122 @@ GlassPopup {
                                 radius: Theme.glassRowRadius
                                 color: "transparent"
 
-                            MouseArea {
-                                id: rowMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onEntered: popup.selectedIndex = credRow.index
-                                onClicked: popup.activateEntry(credRow.index, false)
-                            }
+                                MouseArea {
+                                    id: rowMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: popup.selectedIndex = credRow.index
+                                    onClicked: popup.activateEntry(credRow.index, false)
+                                }
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                spacing: 8
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    spacing: 8
 
-                                Column {
-                                    Layout.fillWidth: true
-                                    Layout.alignment: Qt.AlignVCenter
-                                    spacing: 1
+                                    Column {
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignVCenter
+                                        spacing: 1
 
-                                    RowLayout {
-                                        width: parent.width
-                                        spacing: 6
+                                        RowLayout {
+                                            width: parent.width
+                                            spacing: 6
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: String(credRow.modelData.title || popup.displayHost || qsTr("Login"))
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontFamily
+                                                font.pixelSize: Theme.fontBody - 1
+                                                font.weight: Theme.fontWeightSemiBold
+                                                font.hintingPreference: Font.PreferNoHinting
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                            }
+
+                                            Rectangle {
+                                                visible: String(credRow.modelData.providerName || "").length > 0
+                                                Layout.preferredWidth: providerBadgeText.implicitWidth + 10
+                                                Layout.preferredHeight: 16
+                                                radius: 8
+                                                color: Theme.fillMuted
+                                                border.width: 1
+                                                border.color: Theme.inkA(0.08)
+
+                                                Text {
+                                                    id: providerBadgeText
+                                                    anchors.centerIn: parent
+                                                    text: String(credRow.modelData.providerName || "")
+                                                    color: Theme.textTertiary
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.fontSmall - 2
+                                                    font.weight: Theme.fontWeightMedium
+                                                    font.hintingPreference: Font.PreferNoHinting
+                                                    textFormat: Text.PlainText
+                                                }
+                                            }
+                                        }
 
                                         Text {
-                                            Layout.fillWidth: true
-                                            text: String(credRow.modelData.title || popup.displayHost || qsTr("Login"))
-                                            color: Theme.textPrimary
+                                            width: parent.width
+                                            visible: text.length > 0
+                                            text: String(credRow.modelData.username || "")
+                                            color: Theme.textSecondary
                                             font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontBody - 1
-                                            font.weight: Theme.fontWeightSemiBold
+                                            font.pixelSize: Theme.fontSmall
+                                            font.weight: Theme.fontWeightRegular
                                             font.hintingPreference: Font.PreferNoHinting
                                             elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                         }
+                                    }
 
-                                        Rectangle {
-                                            visible: String(credRow.modelData.providerName || "").length > 0
-                                            Layout.preferredWidth: providerBadgeText.implicitWidth + 10
-                                            Layout.preferredHeight: 16
-                                            radius: 8
-                                            color: Theme.fillMuted
-                                            border.width: 1
-                                            border.color: Theme.inkA(0.08)
+                                    // Optional 1-click TOTP / 2FA code fill button
+                                    Rectangle {
+                                        id: totpBtn
+                                        objectName: "autofillTotpButton_" + credRow.index
+                                        visible: credRow.showTotpBtn
+                                        Layout.preferredWidth: totpLabel.implicitWidth + 14
+                                        Layout.preferredHeight: 24
+                                        Layout.alignment: Qt.AlignVCenter
+                                        radius: 6
+                                        z: 2
+                                        color: totpMouse.pressed
+                                            ? Theme.fillPressed
+                                            : (totpMouse.containsMouse
+                                                ? Theme.withA(Theme.workspaceAccent, 0.24)
+                                                : Theme.withA(Theme.workspaceAccent, 0.14))
+                                        border.width: 1
+                                        border.color: Theme.withA(Theme.workspaceAccent, 0.42)
 
-                                            Text {
-                                                id: providerBadgeText
-                                                anchors.centerIn: parent
-                                                text: String(credRow.modelData.providerName || "")
-                                                color: Theme.textTertiary
-                                                font.family: Theme.fontFamily
-                                                font.pixelSize: Theme.fontSmall - 2
-                                                font.weight: Theme.fontWeightMedium
-                                                font.hintingPreference: Font.PreferNoHinting
-                                                textFormat: Text.PlainText
-                                            }
+                                        Text {
+                                            id: totpLabel
+                                            anchors.centerIn: parent
+                                            text: qsTr("Fill Code")
+                                            color: Theme.workspaceAccent
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSmall - 1
+                                            font.weight: Theme.fontWeightSemiBold
+                                            font.hintingPreference: Font.PreferNoHinting
                                         }
-                                    }
 
-                                    Text {
-                                        width: parent.width
-                                        visible: text.length > 0
-                                        text: String(credRow.modelData.username || "")
-                                        color: Theme.textSecondary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSmall
-                                        font.weight: Theme.fontWeightRegular
-                                        font.hintingPreference: Font.PreferNoHinting
-                                        elide: Text.ElideRight
-                                        textFormat: Text.PlainText
-                                    }
-                                }
-
-                                // Optional 1-click TOTP / 2FA code fill button
-                                Rectangle {
-                                    id: totpBtn
-                                    objectName: "autofillTotpButton_" + credRow.index
-                                    visible: credRow.showTotpBtn
-                                    Layout.preferredWidth: totpLabel.implicitWidth + 14
-                                    Layout.preferredHeight: 24
-                                    Layout.alignment: Qt.AlignVCenter
-                                    radius: 6
-                                    z: 2
-                                    color: totpMouse.pressed
-                                        ? Theme.fillPressed
-                                        : (totpMouse.containsMouse
-                                            ? Theme.withA(Theme.workspaceAccent, 0.24)
-                                            : Theme.withA(Theme.workspaceAccent, 0.14))
-                                    border.width: 1
-                                    border.color: Theme.withA(Theme.workspaceAccent, 0.42)
-
-                                    Text {
-                                        id: totpLabel
-                                        anchors.centerIn: parent
-                                        text: qsTr("Fill Code")
-                                        color: Theme.workspaceAccent
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSmall - 1
-                                        font.weight: Theme.fontWeightSemiBold
-                                        font.hintingPreference: Font.PreferNoHinting
-                                    }
-
-                                    MouseArea {
-                                        id: totpMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: function(mouse) {
-                                            mouse.accepted = true
-                                            popup.activateEntry(credRow.index, true)
+                                        MouseArea {
+                                            id: totpMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: function(mouse) {
+                                                mouse.accepted = true
+                                                popup.activateEntry(credRow.index, true)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
                     }
                 }
             }

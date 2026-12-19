@@ -14,11 +14,24 @@ Item {
     property var displayRows: []
     property int highlightedRowIndex: -1
 
+    readonly property alias glassBackground: archiveGlassBg
+    property real _slideY: drawer.open ? 0 : drawer.height
+
+    Behavior on _slideY {
+        NumberAnimation {
+            id: drawerYAnim
+            duration: drawer.open ? Motion.base : Motion.quick
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: drawer.open ? Motion.easeOutCurve : Motion.easeInCurve
+        }
+    }
+
     signal closeRequested()
     signal tabRestored(int tabId)
 
     visible: open || drawerYAnim.running
-    clip: !open || drawerYAnim.running
+    // Never clip the drawer root so the card shadow doesn't pop in/out when sliding; clip content only.
+    clip: false
     z: 60
 
     function syncListCurrentIndex() {
@@ -124,23 +137,18 @@ Item {
 
     Item {
         id: cardContainer
-        width: parent.width
-        height: parent.height
-        y: drawer.open ? 0 : parent.height + 16
+        x: 0
+        y: drawer._slideY
+        width: drawer.width
+        height: Math.max(0, drawer.height - drawer._slideY)
         opacity: drawer.open ? 1.0 : 0.0
 
-        Behavior on y {
-            NumberAnimation {
-                id: drawerYAnim
-                duration: drawer.open ? Motion.base : Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: drawer.open ? Motion.easeOutCurve : Motion.easeInCurve
-            }
-        }
-
         Behavior on opacity {
+            enabled: Motion.fadesAllowed
             OpacityAnimator {
-                duration: drawer.open ? Motion.quick : Motion.fast
+                duration: drawer.open
+                    ? (Motion.reducedMotion ? Motion.fade(Motion.reducedFade) : Motion.quick)
+                    : (Motion.reducedMotion ? Motion.fade(90) : Motion.fast)
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: drawer.open ? Motion.easeOutCurve : Motion.easeInCurve
             }
@@ -154,15 +162,23 @@ Item {
             size: "card"
             autoBackdropSource: false
             sourceItem: drawer.backdropSourceItem
-            active: drawer.visible && cardContainer.opacity > 0.01
+            active: drawer.visible && cardContainer.opacity > 0.01 && cardContainer.height > 1
+            shadowOpacity: Math.min(1.0, cardContainer.height / 40.0)
             sourceOffsetX: cardContainer.x
             sourceOffsetY: cardContainer.y
         }
 
-        FocusScope {
+        // Clip only the inner content during slide so the outer shadow stays smooth and content never relayouts.
+        Item {
             anchors.fill: parent
-            anchors.margins: 8
-            focus: drawer.open
+            clip: true
+
+            FocusScope {
+                x: 8
+                y: 8
+                width: Math.max(0, parent.width - 16)
+                height: Math.max(0, drawer.height - 16)
+                focus: drawer.open
 
             Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Escape) {
@@ -475,6 +491,7 @@ Item {
                     }
                 }
             }
+        }
         }
     }
 }

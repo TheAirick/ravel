@@ -2925,8 +2925,11 @@ void test_hover_overlay_and_qml_policy()
                                     auto* zeroChromeSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("zeroChromeSoftShadow"));
                                     auto* dragGhostSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("dragGhostSoftShadow"));
                                     auto* toastBanner = root->findChild<QQuickItem*>(QStringLiteral("actionToastBanner"));
-                                    auto* toastSoftShadow = toastBanner
-                                        ? toastBanner->findChild<QQuickItem*>(QStringLiteral("glassBackgroundShadow"))
+                                    auto* toastBg = toastBanner
+                                        ? toastBanner->property("glassBackground").value<QQuickItem*>()
+                                        : nullptr;
+                                    auto* toastSoftShadow = toastBg
+                                        ? toastBg->findChild<QQuickItem*>(QStringLiteral("glassBackgroundShadow"))
                                         : nullptr;
                                     check(peekSoftShadow != nullptr && zeroChromeSoftShadow != nullptr
                                             && dragGhostSoftShadow != nullptr && toastSoftShadow != nullptr
