@@ -1107,13 +1107,24 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        // RAV-48: renderers, media and video helpers start as ravel-helper-launcher, which waits
+        // until the shell has put it into its tab's scope (HelperLauncherDir.h).
+        QString const launchedLibexec = Ravel::prepareHelperLauncherDir(
+            QString::fromUtf8(libexec_or_error.value().characters()),
+            verifyConfigSandboxDir && verifyConfigSandboxDir->isValid()
+                ? verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel"))
+                : QString());
+
         char arg0_fallback[] = "ravel-shell";
         char temp_profile[] = "--temporary-profile";
         char profile_path_flag[] = "--profile-path";
+        char disable_zygote_flag[] = "--disable-zygote";
         QByteArray persistent_profile_utf8;
-        char* synthetic_argv[3] = {
+        char* synthetic_argv[5] = {
             argc > 0 ? argv[0] : arg0_fallback,
             temp_profile,
+            nullptr,
+            nullptr,
             nullptr,
         };
         int synthetic_argc = 2;
@@ -1131,6 +1142,13 @@ int main(int argc, char* argv[])
                 synthetic_argc = 3;
             }
         }
+        // RAV-48 / RAV-59: Ladybird's Linux renderer zygote (9d9bc4d8ee2e) forks renderers inside
+        // the shell's cgroup and marks ravel-shell as PR_SET_CHILD_SUBREAPER, bypassing
+        // ravel-helper-launcher so ~17-23 MB stays charged outside each tab's cgroup scope and
+        // cannot be reclaimed when the tab freezes (and the zygote itself stalls 500 ms waiting on
+        // the launcher). Disable the zygote whenever the helper launcher is active.
+        if (Ravel::helperLauncherActive())
+            synthetic_argv[synthetic_argc++] = disable_zygote_flag;
 
         Vector<AK::StringView> arg_views;
         for (int i = 0; i < synthetic_argc; ++i)
@@ -1147,12 +1165,7 @@ int main(int argc, char* argv[])
 
         auto web_app_or_error = Ravel::RavelWebApplication::create(
             engine_args,
-            // RAV-48: renderers, media and video helpers start as ravel-helper-launcher, which waits
-            // until the shell has put it into its tab's scope (HelperLauncherDir.h).
-            ByteString(Ravel::prepareHelperLauncherDir(QString::fromUtf8(libexec_or_error.value().characters()),
-                verifyConfigSandboxDir && verifyConfigSandboxDir->isValid() ? verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel")) : QString())
-                           .toUtf8()
-                           .constData()),
+            ByteString(launchedLibexec.toUtf8().constData()),
             Ravel::RavelWebApplication::EventLoopMode::QtGui,
             Ravel::RavelWebApplication::ProcessCoordination::Isolated,
             restoreSessionCookies
