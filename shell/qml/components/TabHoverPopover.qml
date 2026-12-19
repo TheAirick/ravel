@@ -6,7 +6,7 @@ import "PopoutGeometry.js" as PopoutGeometry
 // Part C: Sidebar tab hover quick-action pop-out card & state machine (RAV-40 §4).
 // Focus-less frosted card nested inside the web canvas edge beside the hovered tab row,
 // with 420 ms dwell, instant y-glide retargeting, 180 ms grace + bridge triangle, and 320 ms warm window.
-Popup {
+GlassPopup {
     id: hoverCard
     objectName: "tabHoverPopover"
 
@@ -16,14 +16,12 @@ Popup {
     property string side: RavelConfig.sidebarSide
     property var pointerTracker: null
     property bool suppressed: false
-    property Item backdropSourceItem: null
-    property Item _resolvedBackdropSource: null
 
     // Observability for tests (§7.1 steps 14–19)
     property int openCount: 0
     readonly property real titleCenterOffset: Theme.hoverCardPad + 9
     readonly property real titleCenterYInOverlay: hoverCard.y + hoverCard.titleCenterOffset
-    readonly property int cardRadius: Theme.popoutRadius
+    readonly property int cardRadius: Theme.glassRadius
     readonly property int radius: cardRadius
 
     // Controller state machine: "idle" | "arming" | "open" | "grace"
@@ -84,12 +82,10 @@ Popup {
 
     signal focusUrlBarRequested()
 
-    popupType: Popup.Item
-    modal: false
+    useGlassTransitions: false
     focus: false
     padding: 0
     margins: 0
-    clip: false
     z: 111
     closePolicy: Popup.NoAutoClose
 
@@ -252,10 +248,6 @@ Popup {
         hoverCard.y = rect.y
     }
 
-    function resolveBackdropFromWindow(win: var): Item {
-        return (win && win.popoverBackdropSource) ? win.popoverBackdropSource : null
-    }
-
     function openForRow(rowItem: var): void {
         if (!rowItem || hoverCard.suppressed)
             return
@@ -264,10 +256,7 @@ Popup {
             return
         hoverCard.parent = targetParent
 
-        const refWin = rowItem.Window ? rowItem.Window.window : null
-        hoverCard._resolvedBackdropSource = hoverCard.backdropSourceItem
-            ? hoverCard.backdropSourceItem
-            : hoverCard.resolveBackdropFromWindow(refWin)
+        hoverCard.resolveBackdropFrom(rowItem)
 
         hoverCard._glideEnabled = false
         hoverCard._skipExitTransition = false
@@ -730,33 +719,6 @@ Popup {
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
-        }
-    }
-
-    background: Item {
-        RavelToolTipHost {}
-        SoftShadow {
-            objectName: "tabHoverSoftShadow"
-            anchors.fill: parent
-            radius: hoverCard.cardRadius
-            blurSigma: 12.0
-            spread: 28.0
-            offsetY: 6.0
-            active: hoverCard.visible && hoverCard.opacity > 0.01
-        }
-        FrostedBackdrop {
-            objectName: "tabHoverFrostedBackdrop"
-            anchors.fill: parent
-            sourceItem: hoverCard.backdropSourceItem
-                ? hoverCard.backdropSourceItem
-                : (hoverCard._resolvedBackdropSource
-                    ? hoverCard._resolvedBackdropSource
-                    : hoverCard.resolveBackdropFromWindow(Window.window))
-            active: hoverCard.visible && hoverCard.opacity > 0.01
-            sourceOffsetX: hoverCard.x
-            sourceOffsetY: hoverCard.y
-            radius: hoverCard.cardRadius
-            borderWidth: Theme.borderWidth
         }
     }
 

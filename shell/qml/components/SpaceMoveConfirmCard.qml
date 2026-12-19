@@ -5,7 +5,7 @@ import Ravel.Shell
 
 // Session-jar boundary confirmation popover card (RAV-47 §3.4).
 // Anchored to the triggering row, tile, or Space dot; default focus is Cancel.
-Popup {
+GlassPopup {
     id: confirmCard
 
     property var tabManager: null
@@ -20,18 +20,14 @@ Popup {
     property string folderTitle: ""
     property bool unstackBeforeMove: false
     property bool unsplitBeforeMove: false
-    property Item backdropSourceItem: null
-    property Item _resolvedBackdropSource: null
 
     signal moveCancelled()
 
-    popupType: Popup.Item
-    modal: false
     focus: true
     padding: 0
     margins: 8
-    clip: false
-    z: 140
+    z: zDropdown
+    includeToolTipHost: false
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     width: 288
@@ -57,10 +53,7 @@ Popup {
         unstackBeforeMove = Boolean(opts._unstackBeforeMove)
         unsplitBeforeMove = Boolean(opts._unsplitBeforeMove)
 
-        var anchorWin = (anchorItem && anchorItem.Window) ? anchorItem.Window.window : null
-        _resolvedBackdropSource = backdropSourceItem
-            ? backdropSourceItem
-            : (anchorWin && anchorWin.popoverBackdropSource ? anchorWin.popoverBackdropSource : null)
+        confirmCard.resolveBackdropFrom(anchorItem)
 
         var targetParent = Overlay.overlay
         if (!targetParent && anchorItem) {
@@ -92,6 +85,9 @@ Popup {
         var maxY = Math.max(margin, targetParent.height - cardH - margin)
         confirmCard.x = Math.round(Math.max(margin, Math.min(px, maxX)))
         confirmCard.y = Math.round(Math.max(margin, Math.min(py, maxY)))
+        var ax = anchorItem ? (mapped.x + anchorItem.width * 0.5) : (confirmCard.x + cardW * 0.5)
+        var ay = anchorItem ? ((confirmCard.y < mapped.y) ? mapped.y : (mapped.y + anchorItem.height)) : (confirmCard.y + cardH * 0.5)
+        confirmCard.updateAnchorOrigin(ax, ay, confirmCard.x, confirmCard.y)
         confirmCard.open()
         cancelBtn.forceActiveFocus()
     }
@@ -162,57 +158,6 @@ Popup {
                 .arg(fname2).arg(destName)
         }
         return qsTr("This tab will reopen in %1 using your normal logins. Nothing from the Sandbox comes with it.").arg(destName)
-    }
-
-    enter: Transition {
-        enabled: Motion.scale > 0.0
-        ParallelAnimation {
-            OpacityAnimator {
-                from: 0.0
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-            ScaleAnimator {
-                from: 0.96
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
-    }
-
-    exit: Transition {
-        enabled: Motion.scale > 0.0
-        OpacityAnimator {
-            from: 1.0
-            to: 0.0
-            duration: Motion.fast
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInCurve
-        }
-    }
-
-    background: Item {
-        SoftShadow {
-            anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 14.0
-            spread: 28.0
-            offsetY: 8.0
-            active: confirmCard.visible
-        }
-        FrostedBackdrop {
-            anchors.fill: parent
-            sourceItem: confirmCard._resolvedBackdropSource
-            active: confirmCard.visible
-            sourceOffsetX: confirmCard.x
-            sourceOffsetY: confirmCard.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
-        }
     }
 
     contentItem: Item {

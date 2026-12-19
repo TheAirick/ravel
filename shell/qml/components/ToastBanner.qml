@@ -108,25 +108,14 @@ Item {
         width: toastRoot.width
         height: toastRoot.height
 
-        SoftShadow {
-            objectName: "toastBannerSoftShadow"
+        GlassBackground {
+            id: toastGlassBg
+            objectName: "toastBannerGlassBackground"
             anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 12.0
-            spread: 28.0
-            offsetY: 6.0
-            active: toastRoot.visible
-        }
-
-        FrostedBackdrop {
-            objectName: "toastBannerBackdrop"
-            anchors.fill: parent
-            sourceItem: Window.window ? Window.window.popoverBackdropSource : null
+            size: "card"
             active: toastRoot.visible
             sourceOffsetX: toastRoot.x + toastCard.x
             sourceOffsetY: toastRoot.y + toastCard.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
         }
 
         Item {

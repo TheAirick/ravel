@@ -11,7 +11,7 @@ import Ravel.Shell
 // A select's list takes the keyboard (arrows, Home/End, Page Up/Down, Enter or Space to choose,
 // Escape to close, typing a letter jumps to an option). An <input list>'s suggestions leave the
 // keyboard with the page, which moves the highlight itself and sends the rows again.
-Popup {
+GlassPopup {
     id: popup
 
     // The RavelWebViewItem whose page asked; set by openFor().
@@ -20,8 +20,6 @@ Popup {
     property string kind: "select"
     property string requestId: ""
     property int highlightedIndex: -1
-    property Item backdropSourceItem: null
-    property Item _resolvedBackdropSource: null
     // Where the select sits, in the overlay's coordinates (for tests and placement).
     property rect anchorRect: Qt.rect(0, 0, 0, 0)
     property bool placedAbove: false
@@ -29,17 +27,15 @@ Popup {
     property string _typeAhead: ""
     // The widest row as measured for this request; a refresh of the same request keeps it.
     property real _measuredWidth: 0
-    // For tests: how long showing or refreshing the last request took (ms), how many requests
-    // arrived while the previous list was still fading out, and a longer fade-out (ms, -1: the
-    // theme's) so a test can click during it.
+    // For tests: how long showing or refreshing the last request took (ms), and how many requests
+    // arrived while the previous list was still fading out.
     property int lastOpenMs: 0
     property int openedDuringExit: 0
-    property int exitDurationOverride: -1
 
     readonly property bool isDataList: kind === "datalist"
     readonly property int rowCount: rows ? rows.length : 0
-    readonly property int optionRowHeight: Theme.rowHeight
-    readonly property int groupRowHeight: Math.max(20, Theme.rowHeight - 6)
+    readonly property int optionRowHeight: Theme.glassRowH
+    readonly property int groupRowHeight: Math.max(20, Theme.glassRowH - 6)
     readonly property int separatorRowHeight: 9
     readonly property int maximumVisibleRows: 12
     readonly property int minimumCardWidth: 140
@@ -51,21 +47,24 @@ Popup {
     // The value the user chose, for tests: the id sent, or -1 for no choice.
     property int lastAnswer: -2
 
-    popupType: Popup.Item
-    modal: false
-    focus: !isDataList
-    padding: 4
+    focus: !isDataList && !_cancellingExit
+    padding: Theme.glassPad
     margins: edgeMargin
-    clip: false
+    includeToolTipHost: false
     // Escape is handled with the other keys below, so the page gets the keyboard back.
     closePolicy: Popup.CloseOnPressOutside
-    z: 103
+    z: zSelect
 
     Component.onDestruction: {
-        popup.enter = null
-        popup.exit = null
         popup._answer(-1)
     }
+
+    function syncListCurrentIndex() {
+        optionList.currentIndex = (highlightedIndex >= 0 && highlightedIndex < rowCount) ? highlightedIndex : -1
+    }
+
+    onHighlightedIndexChanged: syncListCurrentIndex()
+    onRowsChanged: syncListCurrentIndex()
 
     // The view went away without being hidden first: its request went with it.
     onViewChanged: {
@@ -144,10 +143,7 @@ Popup {
     // Closes without answering: the page closed the box itself, or a new request replaces this one.
     function closeQuietly() {
         _answered = true
-        var prevExit = popup.exit
-        popup.exit = null
-        close()
-        popup.exit = prevExit
+        closeImmediately()
     }
 
     // Escape (here or through the window's Escape shortcut): closes with no choice, and the page
@@ -289,6 +285,11 @@ Popup {
         popup.height = Math.round(cardH)
         popup.x = Math.round(x)
         popup.y = Math.round(y)
+        popup.updateAnchorOrigin(
+            anchorRect.x + Math.min(anchorRect.width, cardW) * 0.5,
+            below ? (anchorRect.y + anchorRect.height) : anchorRect.y,
+            popup.x,
+            popup.y)
         return true
     }
 
@@ -321,10 +322,9 @@ Popup {
             _answered = false
             lastAnswer = -2
             _typeAhead = ""
-            var anchorWin = viewItem.Window ? viewItem.Window.window : null
-            _resolvedBackdropSource = backdropSourceItem
-                ? backdropSourceItem
-                : (anchorWin && anchorWin.popoverBackdropSource ? anchorWin.popoverBackdropSource : null)
+            popup.resolveBackdropFrom(viewItem)
+            if (optionList.highlightItem && optionList.highlightItem.resetGlide)
+                optionList.highlightItem.resetGlide()
         }
 
         var idx = isDataList ? selectedIndexIn(list) : (keepId >= 0 ? indexOfId(list, keepId) : selectedIndexIn(list))
@@ -344,6 +344,7 @@ Popup {
             _answer(-1)
             return
         }
+        syncListCurrentIndex()
         // Always: while an exit transition runs Popup.visible is still true, and open() is what
         // turns it back into an enter. It does nothing to a popup that is simply open.
         open()
@@ -402,71 +403,10 @@ Popup {
         onTriggered: popup._typeAhead = ""
     }
 
-    property Transition _enterTransition: Transition {
-        ParallelAnimation {
-            OpacityAnimator {
-                from: 0.0
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-            ScaleAnimator {
-                from: 0.97
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
-    }
-
-    // A NumberAnimation, not an Animator: Animators only advance when the window renders a frame,
-    // so in a window that isn't drawing (offscreen, as the tests run) the fade ended at once and
-    // its race with a new request (a click straight onto another select) went untested.
-    property Transition _exitTransition: Transition {
-        NumberAnimation {
-            property: "opacity"
-            from: 1.0
-            to: 0.0
-            duration: popup.exitDurationOverride >= 0 ? popup.exitDurationOverride : Motion.fast
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInCurve
-        }
-    }
-
-    enter: Motion.scale > 0 ? _enterTransition : null
-    exit: Motion.scale > 0 ? _exitTransition : null
-    transformOrigin: placedAbove ? Item.Bottom : Item.Top
-
-    background: Item {
-        SoftShadow {
-            objectName: "selectPopupSoftShadow"
-            anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 12.0
-            spread: 26.0
-            offsetY: 6.0
-            active: popup.visible && popup.opacity > 0.01
-        }
-        FrostedBackdrop {
-            objectName: "selectPopupFrostedBackdrop"
-            anchors.fill: parent
-            sourceItem: popup._resolvedBackdropSource
-                ? popup._resolvedBackdropSource
-                : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
-            active: popup.visible && popup.opacity > 0.01
-            sourceOffsetX: popup.x
-            sourceOffsetY: popup.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
-        }
-    }
-
     contentItem: FocusScope {
         id: keyScope
         objectName: "selectPopupKeys"
-        focus: !popup.isDataList
+        focus: !popup.isDataList && !popup._cancellingExit
 
         // Focus moving elsewhere in the window (Ctrl+L, the command palette) closes the box.
         onActiveFocusChanged: {
@@ -557,6 +497,14 @@ Popup {
             boundsBehavior: Flickable.StopAtBounds
             model: popup.rows
             interactive: contentHeight > height
+            highlightFollowsCurrentItem: false
+            onCountChanged: popup.syncListCurrentIndex()
+            highlight: GlassHighlight {
+                objectName: "selectPopupHighlight"
+                size: "card"
+                highlighted: popup.rowIsChoosable(popup.highlightedIndex)
+                current: false
+            }
             ScrollBar.vertical: ScrollBar {
                 policy: optionList.contentHeight > optionList.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
             }
@@ -606,17 +554,8 @@ Popup {
                 Rectangle {
                     visible: rowItem.isOption
                     anchors.fill: parent
-                    radius: Theme.radiusRow - 2
-                    color: rowItem.isHighlighted && !rowItem.isDisabled ? Theme.fillButtonHover : "transparent"
-
-                    Behavior on color {
-                        enabled: !Motion.reducedMotion
-                        ColorAnimation {
-                            duration: rowItem.isHighlighted ? Motion.hoverIn : Motion.hoverOut
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.easeOutCurve
-                        }
-                    }
+                    radius: Theme.glassRowRadius
+                    color: "transparent"
 
                     WonderIcon {
                         visible: rowItem.isChosen

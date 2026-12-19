@@ -32,12 +32,12 @@ Item {
     z: 6
 
     Behavior on opacity {
-        enabled: Motion.scale > 0
+        enabled: Motion.fadesAllowed
         NumberAnimation {
             id: fadeAnim
-            duration: problemRoot.showing ? Motion.quick : Motion.fast
+            duration: problemRoot.showing ? Motion.glassFadeIn : Motion.glassFadeOut
             easing.type: Easing.BezierSpline
-            easing.bezierCurve: problemRoot.showing ? Motion.easeOutCurve : Motion.easeInCurve
+            easing.bezierCurve: problemRoot.showing ? Motion.glassInCurve : Motion.glassOutCurve
         }
     }
 
@@ -64,39 +64,31 @@ Item {
         anchors.centerIn: parent
         width: Math.min(320, Math.max(220, problemRoot.width - 48))
         height: contentCol.implicitHeight + 28
-        scale: problemRoot.showing ? 1.0 : 0.97
+        scale: problemRoot.showing ? 1.0 : Motion.glassFromScale
 
         Behavior on scale {
-            enabled: Motion.scale > 0
+            enabled: !Motion.reducedMotion && Motion.scale > 0
             NumberAnimation {
-                duration: Motion.quick
+                duration: Motion.glassIn
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
+                easing.bezierCurve: Motion.glassInCurve
             }
-        }
-
-        SoftShadow {
-            anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 14.0
-            spread: 28.0
-            offsetY: 8.0
-            active: problemRoot.visible
         }
 
         // Frost the page under the card. Not the window's popoverBackdropSource: that layer
         // contains this card, and sampling your own ancestor recurses on the GPU path. The web
         // view is a sibling of this card in the pane, so it is a safe source; the offsets map the
         // card into its coordinates.
-        FrostedBackdrop {
-            objectName: "pageProblemFrost"
+        GlassBackground {
+            id: problemGlassBg
+            objectName: "pageProblemGlassBackground"
             anchors.fill: parent
+            size: "card"
+            autoBackdropSource: false
             sourceItem: (problemRoot.webView && problemRoot.webView.visible) ? problemRoot.webView : null
             active: problemRoot.visible
             sourceOffsetX: problemRoot.webView ? problemRoot.mapToItem(problemRoot.webView, card.x, card.y).x : 0
             sourceOffsetY: problemRoot.webView ? problemRoot.mapToItem(problemRoot.webView, card.x, card.y).y : 0
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
         }
 
         ColumnLayout {

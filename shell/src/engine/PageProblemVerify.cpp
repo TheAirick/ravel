@@ -384,7 +384,7 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     // GPU path that is recursive rendering (the software renderer only draws the opaque fallback,
     // so screenshots can't show it).
     {
-        QQuickItem* frost = card ? findItem(card, QStringLiteral("pageProblemFrost")) : nullptr;
+        QQuickItem* frost = card ? findItem(card, QStringLiteral("glassBackgroundFrosted")) : nullptr;
         auto* source = frost ? frost->property("sourceItem").value<QQuickItem*>() : nullptr;
         bool sourceIsAncestor = false;
         for (QQuickItem* up = frost; up && source; up = up->parentItem())

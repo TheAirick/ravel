@@ -898,8 +898,8 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         }
         pumpMs(60);
 
-        auto* hoverFrost = findInPopup(tabHoverCard, QStringLiteral("tabHoverFrostedBackdrop"));
-        auto* hoverShadow = findInPopup(tabHoverCard, QStringLiteral("tabHoverSoftShadow"));
+        auto* hoverFrost = findInPopup(tabHoverCard, QStringLiteral("glassBackgroundFrosted"));
+        auto* hoverShadow = findInPopup(tabHoverCard, QStringLiteral("glassBackgroundShadow"));
         auto* suggFrost = spRoot ? findItem(spRoot, QStringLiteral("startPageSuggestionsFrostedBackdrop")) : nullptr;
         auto* suggShadow = spRoot ? findItem(spRoot, QStringLiteral("startPageSuggestionsSoftShadow")) : nullptr;
         auto* searchFrost = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchFrostedBackdrop")) : nullptr;

@@ -6,7 +6,7 @@ import "PopoutGeometry.js" as PopoutGeometry
 // Part B: Sidebar-adjacent frosted Site Controls pop-out card (RAV-40 §3).
 // Nested inside the web canvas corner at Theme.popoutGap from both the canvas edge and the
 // sidebar inner edge (mirrored on right sidebar, beside floating peek card in peek mode).
-Popup {
+GlassPopup {
     id: siteControls
     objectName: "siteControlsPopover"
 
@@ -14,8 +14,6 @@ Popup {
     property Item canvasItem: null
     property Item sidebarItem: null
     property string side: RavelConfig.sidebarSide
-    property Item backdropSourceItem: null
-    property Item _resolvedBackdropSource: null
 
     // AOT-safe merged site snapshot refreshed via Connections + refresh().
     property var site: ({
@@ -47,7 +45,7 @@ Popup {
     property bool _scrollToThisSiteOnOpen: false
     property string _openWorkspaceId: ""
 
-    readonly property int cardRadius: Theme.popoutRadius
+    readonly property int cardRadius: Theme.glassRadius
     readonly property int radius: cardRadius
     readonly property bool hasSubmenuOpen: sendToFlyout.visible || moreFlyout.visible || downloadsFlyout.visible
     readonly property int contentW: Math.max(180, Theme.siteControlsW - 2 * Theme.popoutPad)
@@ -189,13 +187,11 @@ Popup {
     signal focusWebViewRequested()
     signal boostCreatedToastRequested(string domain)
 
-    popupType: Popup.Item
-    modal: false
+    useGlassTransitions: false
     focus: true
     padding: 0
     margins: 0
-    clip: false
-    z: 112
+    z: zPopout
     closePolicy: siteControls.hasSubmenuOpen
         ? Popup.CloseOnEscape
         : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
@@ -358,10 +354,7 @@ Popup {
         siteControls.parent = targetParent
 
         const refItem = anchor || siteControls.sidebarItem || siteControls.canvasItem
-        const refWin = refItem && refItem.Window ? refItem.Window.window : null
-        siteControls._resolvedBackdropSource = siteControls.backdropSourceItem
-            ? siteControls.backdropSourceItem
-            : (refWin && refWin.popoverBackdropSource ? refWin.popoverBackdropSource : null)
+        siteControls.resolveBackdropFrom(refItem)
 
         siteControls.zoomStepperOpen = false
         siteControls._copied = false
@@ -391,8 +384,14 @@ Popup {
         moreFlyout.closeInternally()
     }
 
-    onAboutToShow: siteControls.refresh()
-    onOpened: cardContent.forceActiveFocus()
+    onAboutToShow: {
+        if (!_cancellingExit)
+            siteControls.refresh()
+    }
+    onOpened: {
+        if (!_cancellingExit)
+            cardContent.forceActiveFocus()
+    }
 
     onClosed: {
         siteControls.closeSubmenusInternally()
@@ -520,33 +519,6 @@ Popup {
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeInCurve
             }
-        }
-    }
-
-    background: Item {
-        RavelToolTipHost {}
-        SoftShadow {
-            objectName: "siteControlsSoftShadow"
-            anchors.fill: parent
-            radius: siteControls.cardRadius
-            blurSigma: 12.0
-            spread: 28.0
-            offsetY: 6.0
-            active: siteControls.visible && siteControls.opacity > 0.01
-        }
-        FrostedBackdrop {
-            objectName: "siteControlsFrostedBackdrop"
-            anchors.fill: parent
-            sourceItem: siteControls.backdropSourceItem
-                ? siteControls.backdropSourceItem
-                : (siteControls._resolvedBackdropSource
-                    ? siteControls._resolvedBackdropSource
-                    : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
-            active: siteControls.visible && siteControls.opacity > 0.01
-            sourceOffsetX: siteControls.x
-            sourceOffsetY: siteControls.y
-            radius: siteControls.cardRadius
-            borderWidth: Theme.borderWidth
         }
     }
 

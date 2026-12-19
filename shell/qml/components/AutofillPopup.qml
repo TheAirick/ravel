@@ -5,7 +5,7 @@ import Ravel.Shell
 
 // Frosted inline password & TOTP autofill dropdown anchored beneath login/password/OTP fields (RAV-9).
 // Uses Popup.Item so it stays strictly inside the Wayland surface with zero xdg_popup drift.
-Popup {
+GlassPopup {
     id: popup
 
     property var credentials: []
@@ -16,8 +16,6 @@ Popup {
     property int selectedIndex: 0
     property int cardMinWidth: 268
     property int cardMaxWidth: 340
-    property Item backdropSourceItem: null
-    property Item _resolvedBackdropSource: null
     property bool closedBySelection: false
     property bool closedByEscape: false
     property bool closedInternally: false
@@ -29,23 +27,15 @@ Popup {
     signal credentialSelected(string providerId, string itemId, bool totpOnly)
     signal refreshRequested()
 
-    popupType: Popup.Item
-    modal: false
-    focus: manualFocus
+    focus: manualFocus && !_cancellingExit
     padding: 6
     margins: 6
-    clip: false
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    z: 102
-
-    Component.onDestruction: {
-        popup.enter = null
-        popup.exit = null
-        if (popup.visible)
-            popup.close()
-    }
+    z: zAutofill
 
     onAboutToShow: {
+        if (_cancellingExit)
+            return
         closedBySelection = false
         closedByEscape = false
         closedInternally = false
@@ -57,10 +47,7 @@ Popup {
 
     function closeInternally() {
         closedInternally = true
-        var prevExit = popup.exit
-        popup.exit = null
-        close()
-        popup.exit = prevExit
+        closeImmediately()
     }
 
     function selectNext() {
@@ -112,10 +99,7 @@ Popup {
         popup.closedByEscape = false
         popup.closedInternally = false
 
-        var anchorWin = anchorItem.Window ? anchorItem.Window.window : null
-        popup._resolvedBackdropSource = popup.backdropSourceItem
-            ? popup.backdropSourceItem
-            : (anchorWin && anchorWin.popoverBackdropSource ? anchorWin.popoverBackdropSource : null)
+        popup.resolveBackdropFrom(anchorItem)
 
         var overlayParent = Overlay.overlay
         if (!overlayParent) {
@@ -139,8 +123,8 @@ Popup {
 
         var headerH = 28
         var rowsH = popup.credentials.length > 0
-            ? Math.min(220, popup.credentials.length * 46 + Math.max(0, popup.credentials.length - 1) * 2)
-            : 44
+            ? Math.min(220, popup.credentials.length * Theme.glassRowHTwoLine + Math.max(0, popup.credentials.length - 1) * 2)
+            : Theme.glassRowHTwoLine
         var cardW = Math.round(Math.max(popup.cardMinWidth, Math.min(popup.cardMaxWidth, Math.max(fw, popup.cardMinWidth))))
         cardW = Math.min(cardW, Math.max(200, overlayParent.width - 2 * margin))
         var cardH = Math.round(Math.min(headerH + rowsH + popup.topPadding + popup.bottomPadding + 6, Math.max(80, overlayParent.height - 2 * margin)))
@@ -159,6 +143,12 @@ Popup {
         popup.height = cardH
         popup.x = Math.round(Math.max(margin, Math.min(mappedTopLeft.x, maxX)))
         popup.y = Math.round(Math.max(margin, Math.min(chosenY, maxY)))
+        popup.updateAnchorOrigin(
+            mappedTopLeft.x + Math.min(fw, cardW) * 0.5,
+            (chosenY >= mappedTopLeft.y) ? (mappedTopLeft.y + fh) : mappedTopLeft.y,
+            popup.x,
+            popup.y)
+        autofillHighlight.resetGlide()
         popup.open()
         if (shouldFocus)
             contentFocusScope.forceActiveFocus()
@@ -166,69 +156,9 @@ Popup {
             anchorItem.forceActiveFocus()
     }
 
-    property Transition _enterTransition: Transition {
-        ParallelAnimation {
-            OpacityAnimator {
-                from: 0.0
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-            ScaleAnimator {
-                from: 0.97
-                to: 1.0
-                duration: Motion.quick
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
-    }
-
-    property Transition _exitTransition: Transition {
-        OpacityAnimator {
-            from: 1.0
-            to: 0.0
-            duration: Motion.fast
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInCurve
-        }
-    }
-
-    enter: Motion.scale > 0 ? _enterTransition : null
-    exit: Motion.scale > 0 ? _exitTransition : null
-
-    background: Item {
-        RavelToolTipHost {}
-        SoftShadow {
-            objectName: "autofillSoftShadow"
-            anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 12.0
-            spread: 26.0
-            offsetY: 6.0
-            active: popup.visible && popup.opacity > 0.01
-        }
-        FrostedBackdrop {
-            id: frostedBackdrop
-            objectName: "autofillFrostedBackdrop"
-            anchors.fill: parent
-            sourceItem: popup.backdropSourceItem
-                ? popup.backdropSourceItem
-                : (popup._resolvedBackdropSource
-                    ? popup._resolvedBackdropSource
-                    : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
-            active: popup.visible && popup.opacity > 0.01
-            sourceOffsetX: popup.x
-            sourceOffsetY: popup.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
-        }
-    }
-
     contentItem: FocusScope {
         id: contentFocusScope
-        focus: popup.manualFocus
+        focus: popup.manualFocus && !popup._cancellingExit
         implicitWidth: popup.cardMinWidth - popup.leftPadding - popup.rightPadding
         implicitHeight: layoutCol.implicitHeight
 
@@ -332,32 +262,44 @@ Popup {
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
 
-                Column {
-                    id: entriesCol
+                Item {
+                    id: entriesWrap
                     width: entriesFlick.width
-                    spacing: 2
+                    height: entriesCol.implicitHeight
 
-                    Repeater {
-                        id: entriesRepeater
-                        model: popup.credentials
+                    GlassHighlight {
+                        id: autofillHighlight
+                        objectName: "autofillHighlight"
+                        targetIndex: popup.selectedIndex
+                        rowHeight: Theme.glassRowHTwoLine
+                        rowGap: entriesCol.spacing
+                        size: "card"
+                        highlighted: popup.selectedIndex >= 0 && popup.selectedIndex < popup.entryCount
+                        current: false
+                    }
 
-                        delegate: Rectangle {
-                            id: credRow
-                            required property var modelData
-                            required property int index
-                            objectName: "autofillRow_" + index
+                    Column {
+                        id: entriesCol
+                        width: entriesWrap.width
+                        spacing: 2
 
-                            readonly property bool isSelected: popup.selectedIndex === index
-                            readonly property bool showTotpBtn: Boolean(modelData.hasTotp) && RavelConfig.credentialsFillTotp
+                        Repeater {
+                            id: entriesRepeater
+                            model: popup.credentials
 
-                            width: entriesCol.width
-                            height: 46
-                            radius: Theme.radiusRow - 1
-                            color: (isSelected || rowMouse.containsMouse)
-                                ? Theme.fillButtonHover
-                                : "transparent"
-                            border.width: isSelected ? 1 : 0
-                            border.color: isSelected ? Theme.withA(Theme.workspaceAccent, 0.35) : "transparent"
+                            delegate: Rectangle {
+                                id: credRow
+                                required property var modelData
+                                required property int index
+                                objectName: "autofillRow_" + index
+
+                                readonly property bool isSelected: popup.selectedIndex === index
+                                readonly property bool showTotpBtn: Boolean(modelData.hasTotp) && RavelConfig.credentialsFillTotp
+
+                                width: entriesCol.width
+                                height: Theme.glassRowHTwoLine
+                                radius: Theme.glassRowRadius
+                                color: "transparent"
 
                             MouseArea {
                                 id: rowMouse
@@ -474,6 +416,7 @@ Popup {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
