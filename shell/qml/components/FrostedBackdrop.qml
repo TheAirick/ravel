@@ -22,7 +22,7 @@ Item {
     property color borderColor: Theme.popoverStroke
     property real borderWidth: Theme.borderWidth
     property real blurScale: 1.25
-    // RAV-86 contrast guard uniform (off by default in batch 1 via Theme.glassGuardEnabled = false)
+    // RAV-86 §3.2 contrast guard uniform (enabled by default via Theme.glassGuardEnabled = true)
     property real guardAlpha: Theme.glassGuardEnabled ? Theme.glassGuardAlpha : tintColor.a
     property real guardLo: Theme.glassGuardLo
     property real guardHi: Theme.glassGuardHi

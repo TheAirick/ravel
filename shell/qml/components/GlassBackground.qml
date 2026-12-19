@@ -2,7 +2,7 @@ import QtQuick
 import Ravel.Shell
 
 // The single shared material for every floating surface in Ravel (RAV-86).
-// Draws SoftShadow + FrostedBackdrop (with the off-by-default contrast guard in batch 1) +
+// Draws SoftShadow + FrostedBackdrop (with the §3.2 contrast guard) +
 // solid path + 1 px hairline rim. All tiers (including "tip" tooltips, Erik Dec 18) use live
 // blur unless `solid: true` is passed or the automatic fallbacks apply (glass off, software
 // renderer, or no backdrop source in the window).
@@ -29,7 +29,7 @@ Item {
     property Item sourceItem: null
     property real sourceOffsetX: 0
     property real sourceOffsetY: 0
-    // Contrast guard uniforms (off in batch 1 while Theme.glassGuardEnabled is false).
+    // Contrast guard uniforms (enabled when Theme.glassGuardEnabled is true; off on media variant).
     property real guardAlpha: (Theme.glassGuardEnabled && !isMedia) ? Theme.glassGuardAlpha : tintColor.a
     property real guardLo: Theme.glassGuardLo
     property real guardHi: Theme.glassGuardHi

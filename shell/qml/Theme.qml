@@ -355,7 +355,7 @@ QtObject {
 
     // ---- RAV-86 unified glass tokens ----
     // Floating surfaces follow the sidebar's glass colour; an explicit popover colour in a user's
-    // theme file still wins (Erik, Dec 18). Existing tokens above stay untouched in batch 1.
+    // theme file still wins (Erik, Dec 18). Contrast guard is enabled from batch 3 onward.
     function compositeOver(fg: color, bg: color): color {
         var a = Math.max(0.0, Math.min(1.0, fg.a))
         var inv = 1.0 - a
@@ -366,7 +366,7 @@ QtObject {
         : RavelConfig.glassColor
     readonly property real glassTintAlpha: Math.min(0.86, Math.max(0.76, RavelConfig.glassOpacity + 0.02))
     readonly property color glassTintColor: withA(glassTint, glassTintAlpha)
-    readonly property bool glassGuardEnabled: false
+    readonly property bool glassGuardEnabled: true
     readonly property real glassGuardAlpha: 0.92
     readonly property real glassGuardLo: 0.15
     readonly property real glassGuardHi: 0.70
