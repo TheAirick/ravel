@@ -39,10 +39,15 @@ Popup {
     property point _keyboardLastPointerScene: Qt.point(-1, -1)
     property bool _hasKeyboardPointerOrigin: false
     readonly property Item _effectiveHighlightRow: {
-        if (_keyboardActive && !submenuPopup._openIntent && _keyboardRowIndex >= 0) {
-            var kbRow = menuRepeater.itemAt(_keyboardRowIndex)
-            if (kbRow && kbRow.isAction && kbRow.isEnabled)
-                return kbRow
+        if (_keyboardActive) {
+            if (submenuPopup._openIntent)
+                return _submenuOpenRowItem
+            if (_keyboardRowIndex >= 0) {
+                var kbRow = menuRepeater.itemAt(_keyboardRowIndex)
+                if (kbRow && kbRow.isAction && kbRow.isEnabled)
+                    return kbRow
+            }
+            return null
         }
         if (_hoveredRowItem)
             return _hoveredRowItem
@@ -261,6 +266,8 @@ Popup {
             return
         _captureKeyboardPointerOrigin()
         _keyboardActive = true
+        _hoveredRowItem = null
+        _submenuHoveredRowItem = null
         if (inSubmenu) {
             _submenuKeyboardRowIndex = nextIdx
         } else {
@@ -277,6 +284,30 @@ Popup {
                 }
             }
         }
+    }
+
+    function _openSubmenuFromKeyboard(rowItem) {
+        if (!rowItem || !rowItem.hasSubmenu)
+            return false
+        var idx = _indexForRowItem(rowItem, false)
+        _captureKeyboardPointerOrigin()
+        _keyboardActive = true
+        _hoveredRowItem = null
+        _submenuHoveredRowItem = null
+        _keyboardRowIndex = idx
+        openSubmenuForRow(rowItem.modelData, rowItem.anchorRow)
+        _submenuKeyboardRowIndex = _firstEnabledActionIndexInModel(rowItem.modelData.submenu)
+        return true
+    }
+
+    function _activateKeyboardRow() {
+        var activeRow = submenuPopup._openIntent ? _effectiveSubmenuHighlightRow : _effectiveHighlightRow
+        if (!activeRow || !activeRow.isAction || !activeRow.isEnabled)
+            return false
+        if (!submenuPopup._openIntent && activeRow.hasSubmenu)
+            return _openSubmenuFromKeyboard(activeRow)
+        triggerRow(activeRow.modelData, activeRow.anchorRow, submenuPopup._openIntent)
+        return true
     }
 
     function _releaseKeyboardToMouse(rowItem, inSubmenu) {
@@ -959,8 +990,11 @@ Popup {
 
         Keys.onEscapePressed: function(event) {
             if (submenuPopup.visible) {
+                var parentIdx = card._indexForRowItem(card._submenuOpenRowItem, false)
                 submenuPopup.closedBySelection = true
                 submenuPopup.close()
+                if (card._keyboardActive && parentIdx >= 0)
+                    card._keyboardRowIndex = parentIdx
                 event.accepted = true
                 return
             }
@@ -981,18 +1015,25 @@ Popup {
 
         Keys.onRightPressed: function(event) {
             if (submenuPopup._openIntent) {
+                if (!card._keyboardActive || card._submenuKeyboardRowIndex < 0) {
+                    var subIdx = card._indexForRowItem(card._submenuHoveredRowItem, true)
+                    if (subIdx < 0)
+                        subIdx = card._firstEnabledActionIndexInModel(submenuPopup.submenuItems)
+                    var parentIdx = card._indexForRowItem(card._submenuOpenRowItem, false)
+                    card._captureKeyboardPointerOrigin()
+                    card._keyboardActive = true
+                    card._hoveredRowItem = null
+                    card._submenuHoveredRowItem = null
+                    if (parentIdx >= 0)
+                        card._keyboardRowIndex = parentIdx
+                    if (subIdx >= 0)
+                        card._submenuKeyboardRowIndex = subIdx
+                }
                 event.accepted = true
                 return
             }
-            var rowItem = card._effectiveHighlightRow
-            if (rowItem && rowItem.hasSubmenu) {
-                card._captureKeyboardPointerOrigin()
-                card._keyboardActive = true
-                card._keyboardRowIndex = card._indexForRowItem(rowItem, false)
-                card.openSubmenuForRow(rowItem.modelData, rowItem.anchorRow)
-                card._submenuKeyboardRowIndex = card._firstEnabledActionIndexInModel(rowItem.modelData.submenu)
+            if (card._openSubmenuFromKeyboard(card._effectiveHighlightRow))
                 event.accepted = true
-            }
         }
 
         Keys.onLeftPressed: function(event) {
@@ -1007,35 +1048,13 @@ Popup {
         }
 
         Keys.onReturnPressed: function(event) {
-            var activeRow = submenuPopup._openIntent ? card._effectiveSubmenuHighlightRow : card._effectiveHighlightRow
-            if (activeRow && activeRow.isAction && activeRow.isEnabled) {
-                if (!submenuPopup._openIntent && activeRow.hasSubmenu) {
-                    card._captureKeyboardPointerOrigin()
-                    card._keyboardActive = true
-                    card._keyboardRowIndex = card._indexForRowItem(activeRow, false)
-                    card.openSubmenuForRow(activeRow.modelData, activeRow.anchorRow)
-                    card._submenuKeyboardRowIndex = card._firstEnabledActionIndexInModel(activeRow.modelData.submenu)
-                } else {
-                    card.triggerRow(activeRow.modelData, activeRow.anchorRow, submenuPopup._openIntent)
-                }
+            if (card._activateKeyboardRow())
                 event.accepted = true
-            }
         }
 
         Keys.onEnterPressed: function(event) {
-            var activeRow = submenuPopup._openIntent ? card._effectiveSubmenuHighlightRow : card._effectiveHighlightRow
-            if (activeRow && activeRow.isAction && activeRow.isEnabled) {
-                if (!submenuPopup._openIntent && activeRow.hasSubmenu) {
-                    card._captureKeyboardPointerOrigin()
-                    card._keyboardActive = true
-                    card._keyboardRowIndex = card._indexForRowItem(activeRow, false)
-                    card.openSubmenuForRow(activeRow.modelData, activeRow.anchorRow)
-                    card._submenuKeyboardRowIndex = card._firstEnabledActionIndexInModel(activeRow.modelData.submenu)
-                } else {
-                    card.triggerRow(activeRow.modelData, activeRow.anchorRow, submenuPopup._openIntent)
-                }
+            if (card._activateKeyboardRow())
                 event.accepted = true
-            }
         }
 
         HoverHandler {
