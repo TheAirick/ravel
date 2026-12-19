@@ -366,13 +366,6 @@ impl ShellEngineBridge {
         }
     }
 
-    /// Replaces the egress policy (tests inject a resolver stub or a local test listener).
-    #[must_use]
-    pub fn with_egress_policy(mut self, policy: EgressPolicy) -> Self {
-        self.egress_policy = policy;
-        self
-    }
-
     /// Resolves the `ravel-shell` binary path without any hard-coded user paths.
     pub fn resolve_shell_binary(&self) -> Result<PathBuf, EngineError> {
         if let Some(ref explicit) = self.shell_bin_override {
