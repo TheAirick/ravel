@@ -130,9 +130,13 @@ private:
     };
 
     RavelConfig* effectiveConfig() const;
+    bool isTabAuthAllowed(int tabId, QString const& spaceId, QString const& spaceName) const;
+    bool canOpenAgentTabInSpace(QString const& spaceId, QString const& spaceName) const;
+    QString effectiveTabLoginsMode(int tabId, QString const& spaceId, QString const& spaceName) const;
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
     // `hostCheck` = Syntactic for commands that never load or read the page (sleep_tab).
-    ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl, bool syntacticHostCheck = false) const;
+    // `requireAuthAllowed` = true for every command that reads, inspects, or interacts with page content.
+    ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl, bool syntacticHostCheck = false, bool requireAuthAllowed = true) const;
     void ensureTabReadyForOp(
         ResolvedTarget const& target,
         CompletionCallback callback,

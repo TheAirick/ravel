@@ -1405,7 +1405,7 @@ void testRav49PublicWebPolicyAndConfig()
     expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("localhost")),
         QStringLiteral("public + sandboxed Space never opens localhost"));
     expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("en.wikipedia.org")),
-        QStringLiteral("shared-logins Space never opens non-allowlisted host in a live tab"));
+        QStringLiteral("shared-logins Space with allow_agent_auth=true never opens non-allowlisted host in a live tab"));
     expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("www.netflix.com")),
         QStringLiteral("allowlisted host still allowed in shared-logins Space"));
     expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("quiet"), QStringLiteral("Quiet"), QStringLiteral("en.wikipedia.org")),
@@ -1416,6 +1416,28 @@ void testRav49PublicWebPolicyAndConfig()
     expect(!liveShared.allowed && liveShared.reason == QStringLiteral("domain_not_allowed")
             && liveShared.message.contains(QStringLiteral("ravel_read")),
         QStringLiteral("shared Space live-tab denial explains the public read path"));
+
+    // RAV-49 S2: When signed-in reads are off in the Automation Space (even with logins = shared),
+    // live agent tabs run signed out, so public hosts work while local/private addresses stay blocked.
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), false);
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("RAV-49 S2: Automation Space with allow_agent_auth=false and web=public allows public host in logged-out agent tab"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("127.0.0.1.nip.io")),
+        QStringLiteral("RAV-49 S2: Automation Space with allow_agent_auth=false still blocks loopback-resolving host"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("127.0.0.1")),
+        QStringLiteral("RAV-49 S2: Automation Space with allow_agent_auth=false still blocks loopback literal"));
+    PolicyDecision const liveAutoOffPublic = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://en.wikipedia.org/"), true);
+    expect(liveAutoOffPublic.allowed,
+        QStringLiteral("RAV-49 S2: evaluateLiveTabPolicy allows public site in Automation Space when signed-in reads are off"));
+    // Non-Automation shared-login Space with allow_agent_auth=false still does NOT allow non-allowlisted public hosts.
+    cfg.setSpaceAutomationTrust(QStringLiteral("work"), QStringLiteral("full-control"));
+    cfg.setSpaceLoginsMode(QStringLiteral("work"), QStringLiteral("shared"));
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("work"), false);
+    cfg.setSpaceWebMode(QStringLiteral("work"), QStringLiteral("public"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("work"), QStringLiteral("Work"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("RAV-49 S2: non-Automation shared Space with allow_agent_auth=false still blocks non-allowlisted public host"));
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
     PolicyDecision const liveSandboxed = AuthReadPolicy::evaluateLiveTabPolicy(
         &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://en.wikipedia.org/"), false);
     expect(liveSandboxed.allowed, QStringLiteral("sandboxed public Space live-tab policy allows public site"));

@@ -118,14 +118,30 @@ void TabManager::connectConfigSignals()
         m_configSidebarCollapsedConn = {};
     }
     if (auto* cfg = effectiveConfig()) {
+        auto currentAutomationAllowAuth = [this](RavelConfig const* c) -> bool {
+            if (!c)
+                return false;
+            QString autoName = QStringLiteral("Automation");
+            for (auto const& ws : m_workspaces) {
+                if (isAutomationWorkspace(ws.id)) {
+                    autoName = ws.name;
+                    break;
+                }
+            }
+            return c->spaceAutomationAllowAuth(QStringLiteral("automation"), autoName);
+        };
         m_lastAutomationSpaceConfigEnabled = cfg->automationSpaceEnabled();
         m_lastAutomationSpaceEffective = isAutomationSpaceEffectivelyEnabled();
-        m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this]() {
-            if (auto* curCfg = effectiveConfig(); !curCfg || !curCfg->automationEnabled())
+        m_lastAutomationAllowAuth = currentAutomationAllowAuth(cfg);
+        m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this, currentAutomationAllowAuth]() {
+            auto* curCfg = effectiveConfig();
+            if (!curCfg || !curCfg->automationEnabled())
                 clearAllAgentStates();
             syncAutomationSpaceState(/*createdOnEnableTransition=*/true);
-            // Emit WorkspaceSandboxedRole updates for any Space whose logins mode changed
-            // so declarative privateSession bindings recreate views in the new jar (RAV-42 §2.2).
+            // Emit WorkspaceSandboxedRole updates for any Space whose logins mode changed, and
+            // for Automation Space agent tabs when signed-in reads flip on/off (RAV-42 §2.2, RAV-49 S2).
+            // Sync privateSession synchronously on attached views so no request or read can observe
+            // the stale session jar while waiting for QML bindings.
             QSet<QString> changedSpaces;
             for (auto const& ws : m_workspaces) {
                 bool const nowSandboxed = isWorkspaceSandboxed(ws.id);
@@ -134,10 +150,20 @@ void TabManager::connectConfigSignals()
                 if (prevSandboxed != nowSandboxed)
                     changedSpaces.insert(ws.id);
             }
-            if (!changedSpaces.isEmpty()) {
-                for (int i = 0; i < m_tabs.size(); ++i) {
-                    if (!m_tabs.at(i).isEssential && changedSpaces.contains(m_tabs.at(i).workspaceId))
-                        emitRowDataChanged(i, { WorkspaceSandboxedRole });
+            bool const nowAutoAllowAuth = currentAutomationAllowAuth(curCfg);
+            bool const autoAllowAuthChanged = (nowAutoAllowAuth != m_lastAutomationAllowAuth);
+            m_lastAutomationAllowAuth = nowAutoAllowAuth;
+            for (int i = 0; i < m_tabs.size(); ++i) {
+                TabEntry const& tab = m_tabs.at(i);
+                bool const affectedBySpaceLogins = !tab.isEssential && changedSpaces.contains(tab.workspaceId);
+                bool const affectedByAutoAuth = autoAllowAuthChanged && !tab.isEssential
+                    && tab.agentOpened && isAutomationWorkspace(tab.workspaceId);
+                bool const wantSandboxed = isTabSandboxedSession(tab);
+                bool const viewMismatched = tab.webView && tab.webView->privateSession() != wantSandboxed;
+                if (affectedBySpaceLogins || affectedByAutoAuth || viewMismatched) {
+                    if (tab.webView && tab.webView->privateSession() != wantSandboxed)
+                        tab.webView->setPrivateSession(wantSandboxed);
+                    emitRowDataChanged(i, { WorkspaceSandboxedRole });
                 }
             }
             if (auto const* ws = workspaceById(m_currentWorkspaceId);
@@ -270,7 +296,7 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
     case AgentLiveRole:
         return tab.agentLive;
     case WorkspaceSandboxedRole:
-        return !tab.isEssential && isWorkspaceSandboxed(tab.workspaceId);
+        return isTabSandboxedSession(tab);
     case PaneIndexRole:
         return paneIndexForTab(tab.id);
     case ReaderStateRole:
@@ -836,6 +862,8 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     entry.lifecycleState = shouldActivate ? LifecycleState::Active : LifecycleState::Awake;
     entry.isEssential = opts.isEssential;
     entry.isDraftTab = opts.isDraftTab;
+    entry.agentOpened = opts.agentOpened;
+    entry.isMuted = opts.isMuted;
     entry.isPinned = opts.isEssential ? false : opts.isPinned;
     entry.groupId = opts.isEssential ? QString() : opts.groupId;
     entry.workspaceId = opts.workspaceId.isEmpty() ? m_currentWorkspaceId : opts.workspaceId;
@@ -1125,11 +1153,9 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     opts.workspaceId = workspaceId;
     opts.spawnedFromTabId = spawnedFrom;
     opts.recentlySpawned = !activate && !backgroundAgentSpawn;
+    opts.agentOpened = backgroundAgentSpawn;
+    opts.isMuted = backgroundAgentSpawn;
     int const newTabId = createTabInternal(opts);
-    if (newTabId >= 0 && backgroundAgentSpawn) {
-        setTabAgentOpened(newTabId, true);
-        setTabMuted(newTabId, true);
-    }
     return newTabId;
 }
 

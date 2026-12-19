@@ -52,6 +52,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         entry->isLoaded = true;
     }
     view->setWorkspaceProfileKey(profileKeyForWorkspace(entry->workspaceId));
+    view->setPrivateSession(isTabSandboxedSession(*entry));
     if (entry->isMuted)
         view->setMuted(true);
 
@@ -544,7 +545,7 @@ CredentialManager::FillOutcome TabManager::fillAutofillCredential(
         detailOut = QStringLiteral("Tab is no longer active for autofill.");
         return CredentialManager::FillOutcome::Failed;
     }
-    if (!entry->isEssential && isWorkspaceSandboxed(entry->workspaceId)) {
+    if (isTabSandboxedSession(*entry)) {
         detailOut = QStringLiteral("Saved logins are off in Sandboxed Spaces.");
         return CredentialManager::FillOutcome::AbortedOriginMismatch;
     }

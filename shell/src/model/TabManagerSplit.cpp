@@ -268,7 +268,7 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     return resultSplitId;
 }
 
-int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool activate)
+int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool activate, bool agentOpened)
 {
     int const sourceRow = findIndexById(sourceTabId);
     if (sourceRow < 0)
@@ -292,6 +292,8 @@ int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool 
     opts.isDraftTab = url.trimmed().isEmpty();
     opts.isPinned = source.isPinned;
     opts.isEssential = false;
+    opts.agentOpened = agentOpened;
+    opts.isMuted = agentOpened;
     opts.groupId = source.groupId;
     opts.workspaceId = source.workspaceId;
 

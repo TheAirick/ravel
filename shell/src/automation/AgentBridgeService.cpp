@@ -46,6 +46,15 @@ QString sanitizePublicTabUrl(QString const& rawUrl)
     return AuthReadPolicy::sanitizePublicUrl(rawUrl);
 }
 
+QJsonObject buildAuthNotAllowedJson(QString const& spaceName)
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("denied"),
+        QStringLiteral("auth_not_allowed"),
+        QStringLiteral("Signed-in pages are off for this Space. Agents can only access signed-out tabs here."),
+        spaceName);
+}
+
 bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId)
 {
     hasTabId = false;
@@ -836,6 +845,7 @@ struct AgentBridgeService::PendingOp {
     int maxWaitMs { 0 };
     bool pollInFlight { false };
     bool restoreAgentLiveOnFinish { false };
+    bool startedPrivate { false };
     bool finished { false };
     QElapsedTimer elapsed;
     // RAV-49: the command's answer-by deadline; in-op address checks never wait past it.
@@ -877,6 +887,44 @@ void AgentBridgeService::setConfig(RavelConfig* config)
                         QStringLiteral("automation_space_disabled"),
                         QStringLiteral("The dedicated Automation Space was turned off."),
                         false);
+                }
+            }
+            if (m_config && m_config->automationEnabled() && m_tabManager && !m_pendingOps.empty()) {
+                QSet<int> authRevokedTabs;
+                QSet<int> sessionChangedTabs;
+                for (auto const& op : m_pendingOps) {
+                    if (!op || op->finished || op->tabId < 0)
+                        continue;
+                    if (!isTabAuthAllowed(op->tabId, op->spaceId, op->spaceName)) {
+                        authRevokedTabs.insert(op->tabId);
+                        continue;
+                    }
+                    auto const* tab = m_tabManager->tabById(op->tabId);
+                    bool const nowPrivate = tab && m_tabManager->isTabSandboxedSession(*tab);
+                    if (op->startedPrivate != nowPrivate) {
+                        if (nowPrivate)
+                            authRevokedTabs.insert(op->tabId);
+                        else
+                            sessionChangedTabs.insert(op->tabId);
+                    }
+                }
+                for (int tid : authRevokedTabs) {
+                    cancelOpsForTab(
+                        tid,
+                        QStringLiteral("auth_not_allowed"),
+                        QStringLiteral("Signed-in pages are off for this Space. Agents can only access signed-out tabs here."),
+                        false);
+                    if (auto* view = m_tabManager->webViewForTab(tid))
+                        view->cancelPendingJsEvaluations();
+                }
+                for (int tid : sessionChangedTabs) {
+                    cancelOpsForTab(
+                        tid,
+                        QStringLiteral("navigation_replaced"),
+                        QStringLiteral("Tab session changed and reloaded."),
+                        false);
+                    if (auto* view = m_tabManager->webViewForTab(tid))
+                        view->cancelPendingJsEvaluations();
                 }
             }
             syncConsoleCaptureAllTabs();
@@ -931,6 +979,22 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
         connect(m_tabManager, &TabManager::tabWebViewAttached, this, [this](int tabId, RavelWebViewItem*) {
             syncConsoleCaptureForTab(tabId);
         });
+        connect(m_tabManager, &QAbstractItemModel::dataChanged, this, [this](QModelIndex const& topLeft, QModelIndex const& bottomRight, QList<int> const& roles) {
+            if (!m_tabManager)
+                return;
+            if (!roles.isEmpty()
+                && !roles.contains(TabManager::WorkspaceSandboxedRole)
+                && !roles.contains(TabManager::AgentOpenedRole)) {
+                return;
+            }
+            int const first = std::max(0, topLeft.row());
+            int const last = std::min(m_tabManager->rowCount() - 1, bottomRight.row());
+            for (int r = first; r <= last; ++r) {
+                int const tid = m_tabManager->data(m_tabManager->index(r, 0), TabManager::TabIdRole).toInt();
+                if (tid >= 0)
+                    syncConsoleCaptureForTab(tid);
+            }
+        });
     }
     syncConsoleCaptureAllTabs();
 }
@@ -977,6 +1041,50 @@ RavelConfig* AgentBridgeService::effectiveConfig() const
     return m_config ? m_config.data() : RavelConfig::instance();
 }
 
+bool AgentBridgeService::isTabAuthAllowed(int tabId, QString const& spaceId, QString const& spaceName) const
+{
+    RavelConfig* cfg = effectiveConfig();
+    if (!cfg || !m_tabManager)
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab)
+        return false;
+    if (cfg->spaceAutomationAllowAuth(spaceId, spaceName))
+        return true;
+    // RAV-49 S2: When signed-in reads are off, only tabs genuinely running in a logged-out,
+    // sandboxed session may be accessed. Refuse any tab carrying the user's shared logins,
+    // including an agent tab whose view has not yet recreated into private mode.
+    if (!m_tabManager->isTabSandboxedSession(*tab))
+        return false;
+    if (tab->webView && tab->webView->hasLivePageView() && !tab->webView->isPageViewPrivate())
+        return false;
+    return true;
+}
+
+bool AgentBridgeService::canOpenAgentTabInSpace(QString const& spaceId, QString const& spaceName) const
+{
+    RavelConfig* cfg = effectiveConfig();
+    if (!cfg || !m_tabManager)
+        return false;
+    if (cfg->spaceAutomationAllowAuth(spaceId, spaceName))
+        return true;
+    if (cfg->spaceLoginsMode(spaceId, spaceName) == QStringLiteral("sandboxed"))
+        return true;
+    // RAV-49 S2: Agent tabs opened in the Automation Space always run in a logged-out,
+    // sandboxed session while signed-in reads are off.
+    return m_tabManager->isAutomationWorkspace(spaceId);
+}
+
+QString AgentBridgeService::effectiveTabLoginsMode(int tabId, QString const& spaceId, QString const& spaceName) const
+{
+    if (m_tabManager) {
+        if (auto const* tab = m_tabManager->tabById(tabId); tab && m_tabManager->isTabSandboxedSession(*tab))
+            return QStringLiteral("sandboxed");
+    }
+    RavelConfig* cfg = effectiveConfig();
+    return cfg ? cfg->spaceLoginsMode(spaceId, spaceName) : QStringLiteral("shared");
+}
+
 void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
 {
     if (!m_tabManager)
@@ -990,7 +1098,8 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
     QString const wsName = ws ? ws->name : tab->workspaceId;
     bool const allowed = cfg && cfg->automationEnabled()
         && !(m_tabManager->isAutomationWorkspace(tab->workspaceId) && !cfg->automationSpaceEnabled())
-        && cfg->spaceAutomationTrust(tab->workspaceId, wsName) != QStringLiteral("off");
+        && cfg->spaceAutomationTrust(tab->workspaceId, wsName) != QStringLiteral("off")
+        && isTabAuthAllowed(tabId, tab->workspaceId, wsName);
     if (!allowed) {
         view->setConsoleOriginValidator({});
         view->setConsoleCaptureAllowed(false);
@@ -999,7 +1108,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
 
     QPointer<AgentBridgeService> safeThis(this);
     QString const spaceId = tab->workspaceId;
-    view->setConsoleOriginValidator([safeThis, spaceId, wsName](QString const& url) -> bool {
+    view->setConsoleOriginValidator([safeThis, tabId, spaceId, wsName](QString const& url) -> bool {
         if (!safeThis)
             return false;
         RavelConfig* c = safeThis->effectiveConfig();
@@ -1008,6 +1117,8 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
         if (!c->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceId, wsName))
             return false;
         if (c->spaceAutomationTrust(spaceId, wsName) == QStringLiteral("off"))
+            return false;
+        if (!safeThis->isTabAuthAllowed(tabId, spaceId, wsName))
             return false;
         QString norm;
         QString host;
@@ -1140,6 +1251,13 @@ void AgentBridgeService::registerPendingOp(std::unique_ptr<PendingOp> op)
     if (op->deadline.isForever())
         op->deadline = currentCommandDeadline();
     int const tabId = op->tabId;
+    if (m_tabManager && tabId >= 0) {
+        auto const* tab = m_tabManager->tabById(tabId);
+        auto* view = m_tabManager->webViewForTab(tabId);
+        op->startedPrivate = (view && view->hasLivePageView())
+            ? view->isPageViewPrivate()
+            : (tab && m_tabManager->isTabSandboxedSession(*tab));
+    }
     m_pendingOps.push_back(std::move(op));
     if (tabId >= 0)
         syncTabBusyState(tabId);
@@ -1238,7 +1356,8 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     QJsonObject const& cmdObj,
     bool requireFullControl,
     bool requireWebUrl,
-    bool syntacticHostCheck) const
+    bool syntacticHostCheck,
+    bool requireAuthAllowed) const
 {
     ResolvedTarget out;
     RavelConfig* cfg = effectiveConfig();
@@ -1499,6 +1618,11 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         return out;
     }
 
+    if (requireAuthAllowed && !isTabAuthAllowed(tab->id, resolvedSpaceId, resolvedSpaceName)) {
+        out.errorJson = buildAuthNotAllowedJson(resolvedSpaceName);
+        return out;
+    }
+
     out.ok = true;
     out.tabId = tab->id;
     out.spaceId = resolvedSpaceId;
@@ -1549,6 +1673,10 @@ void AgentBridgeService::ensureTabReadyForOp(
     auto const* tab = m_tabManager->tabById(target.tabId);
     RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
     if (tab && view && tab->isLoaded && view->hasLivePageView()) {
+        if (!isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+            makeWrappedCallback(false)(buildAuthNotAllowedJson(target.spaceName));
+            return;
+        }
         onReady(view, makeWrappedCallback(false));
         return;
     }
@@ -1642,6 +1770,11 @@ void AgentBridgeService::ensureTabReadyForOp(
                                 QStringLiteral("tab_not_loaded"),
                                 QStringLiteral("Tab unloaded while waking."),
                                 target.spaceName));
+                        return;
+                    }
+                    if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                        if (*wrappedShared)
+                            (*wrappedShared)(buildAuthNotAllowedJson(target.spaceName));
                         return;
                     }
                     if (commandDeadline.hasExpired()) {
@@ -2130,6 +2263,9 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         QString const wsName = ws ? ws->name : tab.workspaceId;
         if (cfg->spaceAutomationTrust(tab.workspaceId, wsName) == QStringLiteral("off"))
             continue;
+        // RAV-49 S2: Never list signed-in tabs (titles/URLs) when signed-in reads are off.
+        if (!isTabAuthAllowed(tab.id, tab.workspaceId, wsName))
+            continue;
 
         // S1: Omit tabs whose URL is NOT allowlisted in this Space so non-allowlisted
         // URLs (e.g. ?session_token=...) and titles (e.g. "Bank statement") NEVER leak!
@@ -2163,7 +2299,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         item.insert(QStringLiteral("is_agent_controlled"), tab.agentActive);
         item.insert(QStringLiteral("agent_paused"), tab.agentPaused || tab.agentTakenOver);
         item.insert(QStringLiteral("lifecycle_state"), lifecycleStateToString(tab.lifecycleState));
-        item.insert(QStringLiteral("logins"), cfg->spaceLoginsMode(tab.workspaceId, wsName));
+        item.insert(QStringLiteral("logins"), effectiveTabLoginsMode(tab.id, tab.workspaceId, wsName));
         // RAV-57 M6: downloads the tab's page tried after its first one (never saved).
         if (int const blocked = DownloadGuard::instance()->downloadsBlockedForTab(tab.id); blocked > 0)
             item.insert(QStringLiteral("downloads_blocked"), blocked);
@@ -2250,6 +2386,10 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         callback(AuthReadPolicy::buildDeniedOrErrorJson(dec.status, dec.reason, dec.message, spaceName));
         return;
     }
+    if (!canOpenAgentTabInSpace(spaceId, spaceName)) {
+        callback(buildAuthNotAllowedJson(spaceName));
+        return;
+    }
 
     // RAV-42 §1.5: Enforce per-Space (8) and total (12) agent-opened tab caps without silent eviction.
     int spaceAgentCount = 0;
@@ -2288,7 +2428,7 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     res.insert(QStringLiteral("space"), spaceName);
     res.insert(QStringLiteral("space_id"), spaceId);
     res.insert(QStringLiteral("url"), sanitizePublicTabUrl(dec.normalizedUrl));
-    res.insert(QStringLiteral("logins"), cfg->spaceLoginsMode(spaceId, spaceName));
+    res.insert(QStringLiteral("logins"), effectiveTabLoginsMode(tabId, spaceId, spaceName));
     res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(tabId));
     callback(res);
 }
@@ -2370,6 +2510,10 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+            wrappedCb(buildAuthNotAllowedJson(target.spaceName));
+            return;
+        }
         auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
         bool const liveAgentOpened = liveTab && liveTab->agentOpened;
         if (!liveAgentOpened && view->needsBeforeUnloadCheck()) {
@@ -2616,18 +2760,10 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
 
-    // RAV-11a / RAV-42: Live-tab read requires a Space whose policy permits background/agent
-    // reads (Sandboxed logins OR explicit allow_agent_auth).
-    RavelConfig* cfg = effectiveConfig();
-    QString const loginsMode = cfg ? cfg->spaceLoginsMode(target.spaceId, target.spaceName) : QStringLiteral("shared");
-    bool const sandboxed = (loginsMode == QStringLiteral("sandboxed"));
-    bool const allowAuth = cfg && (sandboxed || cfg->spaceAutomationAllowAuth(target.spaceId, target.spaceName));
-    if (!allowAuth) {
-        QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("auth_not_allowed"),
-            QStringLiteral("Signed-in reads are not allowed for this Space."),
-            target.spaceName);
+    // RAV-49 S2: Live-tab read uses the same unified auth gate as every other content command
+    // (explicit allow_agent_auth OR a tab genuinely running in a logged-out, sandboxed session).
+    if (!isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+        QJsonObject err = buildAuthNotAllowedJson(target.spaceName);
         err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
         callback(err);
         return;
@@ -2643,8 +2779,12 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
     QPointer<AgentBridgeService> safeThis(this);
     ensureTabReadyForOp(
         target,
-        std::move(callback),
-        [safeThis, target, includeEmbedded, effectiveLimit, loginsMode](
+        [cb = std::move(callback)](QJsonObject res) {
+            res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+            if (cb)
+                cb(res);
+        },
+        [safeThis, target, includeEmbedded, effectiveLimit](
             RavelWebViewItem* view,
             CompletionCallback wrappedCb) {
             if (!safeThis || !view)
@@ -2669,7 +2809,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
             QString const script = AuthReadService::buildAuthReadExtractScript(includeEmbedded);
             view->evaluateJavaScript(
                 script,
-                [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit, loginsMode](
+                [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit](
                     QString const& rawJson) {
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
@@ -2727,7 +2867,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     // an expired one), wait for it off the GUI thread and then re-check.
                     safeThis->checkLiveTabPolicy(
                         safeThis->liveTabCheckFor(target, liveHref.isEmpty() ? target.tabUrl : liveHref, /*requireFullControl=*/false, opId, /*checkPaused=*/true),
-                        [safeThis, opId, target, includeEmbedded, effectiveLimit, loginsMode, obj](PolicyDecision const& recheck) {
+                        [safeThis, opId, target, includeEmbedded, effectiveLimit, obj](PolicyDecision const& recheck) {
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
                     auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
@@ -2739,27 +2879,17 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                             target.spaceName));
                         return;
                     }
-                    RavelConfig* cfgNow = safeThis->effectiveConfig();
                     if (!recheck.allowed) {
                         safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                             recheck.status, recheck.reason, recheck.message, target.spaceName));
                         return;
                     }
 
-                    QString const loginsNow = cfgNow
-                        ? cfgNow->spaceLoginsMode(target.spaceId, target.spaceName)
-                        : loginsMode;
-                    bool const allowNow = cfgNow
-                        && (loginsNow == QStringLiteral("sandboxed")
-                            || cfgNow->spaceAutomationAllowAuth(target.spaceId, target.spaceName));
-                    if (!allowNow) {
-                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                            QStringLiteral("denied"),
-                            QStringLiteral("auth_not_allowed"),
-                            QStringLiteral("Signed-in reads are not allowed for this Space."),
-                            target.spaceName));
+                    if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                        safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
                         return;
                     }
+                    QString const loginsNow = safeThis->effectiveTabLoginsMode(target.tabId, target.spaceId, target.spaceName);
 
                     QString title = AuthReadPolicy::truncateChars(
                         AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
@@ -2906,6 +3036,10 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                     recheck.status, recheck.reason, recheck.message, target.spaceName));
                 return;
             }
+            if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
             if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("captcha")) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
                     QStringLiteral("captcha"), target.spaceName, target.tabUrl, recheck.normalizedUrl, false));
@@ -3020,6 +3154,10 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                 viewCheck.status, viewCheck.reason, viewCheck.message, target.spaceName));
             return;
         }
+        if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+            wrappedCb(buildAuthNotAllowedJson(target.spaceName));
+            return;
+        }
         RavelWebViewItem* view = checkedView.data();
         if (!view || !view->hasLivePageView()) {
             wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
@@ -3098,6 +3236,10 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                             recheck.status, recheck.reason, recheck.message, target.spaceName));
                         return;
                     }
+                    if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                        safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                        return;
+                    }
                     safeThis->finishOpById(opId, encodeScreenshotJson(captured, target, recheck.normalizedUrl));
                 });
         };
@@ -3156,6 +3298,10 @@ void AgentBridgeService::handleConsole(QJsonObject const& cmdObj, CompletionCall
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+            wrappedCb(buildAuthNotAllowedJson(target.spaceName));
+            return;
+        }
         safeThis->syncConsoleCaptureForTab(target.tabId);
         QString const pubUrl = sanitizePublicTabUrl(target.tabUrl);
         QJsonObject res;
@@ -3237,6 +3383,10 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             if (navigated && !postCheck.allowed) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                     postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
+                return;
+            }
+            if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
                 return;
             }
             QJsonParseError pe {};
@@ -3372,6 +3522,10 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
                     target.spaceName));
                 return;
             }
+            if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
             if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -3487,6 +3641,10 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
                     target.spaceName));
                 return;
             }
+            if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
             if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -3596,6 +3754,10 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                         QStringLiteral("domain_not_allowed"),
                         QStringLiteral("Tab navigated before key press."),
                         target.spaceName));
+                    return;
+                }
+                if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                    safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
                     return;
                 }
                 QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
@@ -3744,6 +3906,10 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                         recheck.status, recheck.reason, recheck.message, target.spaceName));
                     return;
                 }
+                if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                    safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                    return;
+                }
                 QString const pubUrl = sanitizePublicTabUrl(recheck.normalizedUrl);
                 QString const safeTitle = AuthReadPolicy::truncateChars(
                     AuthReadPolicy::stripControlChars(tab->title, false), 300);
@@ -3811,6 +3977,10 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     recheck.status, recheck.reason, recheck.message, target.spaceName));
                 return;
             }
+            if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
             RavelWebViewItem* curView = safeThis->m_tabManager->webViewForTab(target.tabId);
             if (!curView || !curView->hasLivePageView()) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
@@ -3832,6 +4002,10 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 if (!opNow)
                     return;
                 opNow->pollInFlight = false;
+                if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                    safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                    return;
+                }
 
                 QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
                 QString const blocked = obj.value(QStringLiteral("blocked")).toString();
@@ -3961,6 +4135,10 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         callback(AuthReadPolicy::buildDeniedOrErrorJson(dec.status, dec.reason, dec.message, spaceName));
         return;
     }
+    if (!canOpenAgentTabInSpace(spaceId, spaceName)) {
+        callback(buildAuthNotAllowedJson(spaceName));
+        return;
+    }
 
     int sourceTabId = -1;
     if (hasTabId) {
@@ -4011,14 +4189,14 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     }
 
     // RAV-42 §1.4 G1 & §7: NEVER switch the user's active Space or activate/steal focus when splitting.
-    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/false);
+    // RAV-49 S2: Mark agentOpened BEFORE row insertion so WorkspaceSandboxedRole / privateSession
+    // is already true on initial WebView creation when signed-in reads are off.
+    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/false, /*agentOpened=*/true);
     if (newTabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"), QStringLiteral("split_failed"), QStringLiteral("Could not open Split View pane (pane limit may be reached)."), spaceName));
         return;
     }
-    m_tabManager->setTabAgentOpened(newTabId, true);
-    m_tabManager->setTabMuted(newTabId, true);
 
     markTabAgentDriven(newTabId);
     auto const* created = m_tabManager->tabById(newTabId);
@@ -4081,8 +4259,9 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
 {
     // M4: Strictly enforce allowed_domains (requireWebUrl=true) on sleep_tab so non-allowlisted
     // tabs (with unsaved form data, internal pages, etc.) can NEVER be discarded or frozen!
-    // RAV-49: sleeping a tab never loads or reads it, so its address check is the name only.
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true, /*syntacticHostCheck=*/true);
+    // RAV-49: sleeping a tab never loads or reads it, so its address check is the name only
+    // and it returns no page content.
+    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true, /*syntacticHostCheck=*/true, /*requireAuthAllowed=*/false);
     if (!target.ok) {
         callback(target.errorJson);
         return;

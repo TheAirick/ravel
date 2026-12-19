@@ -337,7 +337,7 @@ Column {
                     visible: spaceCard.spaceAccessActive
                     title: qsTr("Let agents browse public websites")
                     subtitle: spaceCard.currentPublicWeb
-                        ? qsTr("Agents can read any public website signed out, in a fresh private session, and nothing the page loads can reach your computer or home network. Live agent tabs open public sites only when logins are Sandboxed; they keep this Space's sandboxed cookies, and Ravel checks the address they open but not what the page loads. Signed-in reads still need Allowed websites.")
+                        ? qsTr("Agents can read any public website signed out, in a fresh private session, and nothing the page loads can reach your computer or home network. Live agent tabs open public sites whenever logins are Sandboxed or off in the Automation Space. Signed-in reads still need Allowed websites.")
                         : qsTr("Off: agents can only open the Allowed websites below.")
                     stacked: automationRoot.stacked
                     clickableRow: true
@@ -361,7 +361,10 @@ Column {
                         ? qsTr("Isolated temporary session \u2014 no saved logins or cookies.")
                         : (spaceCard.currentAllowAuth
                             ? qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
-                            : qsTr("Saved logins are off. Choose Share saved logins or Sandboxed (no logins)."))
+                            : (spaceCard.isAutomation
+                                ? qsTr("Off: agents can browse the web, but never see pages where you're signed in.")
+                                : qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")))
+                    infoTip: qsTr("When off, agents cannot read, screenshot, or interact with tabs that have your logins. In the Automation Space, tabs agents open run signed out so they can still browse the web. Sandboxed keeps every tab in this Space signed out; Share saved logins allows your logins only on Allowed websites.")
                     captionActionLabel: (spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
                         ? (automationRoot.confirmClearSandbox
                             ? qsTr("Click again to clear sandbox & reload tabs")
