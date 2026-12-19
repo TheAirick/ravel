@@ -7,13 +7,6 @@ namespace Ravel {
 FixedStepAnimationDriver::FixedStepAnimationDriver(QObject* parent)
     : QAnimationDriver(parent)
 {
-    m_wall.start();
-}
-
-void FixedStepAnimationDriver::setRealTime(bool realTime)
-{
-    m_realTime = realTime;
-    m_wall.restart();
 }
 
 qint64 FixedStepAnimationDriver::clockMs() const
@@ -40,12 +33,7 @@ void FixedStepAnimationDriver::stop()
 
 void FixedStepAnimationDriver::step()
 {
-    if (m_realTime) {
-        m_clock += static_cast<double>(m_wall.nsecsElapsed()) / 1.0e6;
-        m_wall.restart();
-    } else {
-        m_clock += m_stepMs;
-    }
+    m_clock += m_stepMs;
     if (isRunning())
         advance();
 }
