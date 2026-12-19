@@ -4,6 +4,34 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.7 · December 19, 2026 · Ladybird engine of December 19, 2026
+
+### Engine: Ladybird of December 19, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- Passwords and sign-in tokens sent to websites are no longer saved in the page cache on disk.
+- Clicking a page to stop middle-button auto-scrolling no longer clicks links underneath.
+- File downloads work on sites like GitHub releases that attach strict sandbox headers.
+- Faster page layout, script execution, and accessibility tree building across sites.
+
+### New
+
+- **Space cards in Automation settings now carry a soft wash of each Space's colour.** The gentle left-to-right tint behind each Space's header makes it easier to tell your Spaces apart at a glance while keeping text clear in both dark and light modes.
+- **You can now reorder Spaces by dragging their dots along the bottom of the sidebar.** Other dots slide aside to show where the Space will land, or you can right-click a Space dot and use Move left or Move right in Edit Space. Your order is saved across restarts and followed by Space switching, swiping, menus, and the command palette.
+
+### Fixed
+
+- **The search-box-only New Tab now opens in the same spot as the start page search box.** It lines up with the page area and sits at the same height as the start page search box, so switching between the two modes feels steady.
+- **Start page cards now match Ravel's frosted glass, and the background glow fades smoothly.** The search box, suggestions list, and add-shortcut dialog use the same frosted glass, corners, border, and shadow as other pop-outs. The coloured background glow also blends smoothly without visible steps in dark or light mode.
+- **Pop-outs, select lists, autofill, and the archive drawer now share the same glass style.** The stack picker follows your window corner setting, web select and autofill rows use the cleaner compact spacing, and the archived tabs drawer now casts a soft shadow.
+- **Tightened privacy and automation safeguards across tabs, settings, and launches.** Sensitive fields stay hidden from automation results, Essentials tabs stay protected, browser privacy defaults stay locked off, crashed tabs no longer write memory dumps to disk, and links opened on first launch follow the same safety checks as running-window links.
+- **Sleep now asks before unloading unsaved work, and saved tabs drop script links.** Sleeping a tab to unload now shows the Leave site question first when a page asks, while still keeping your scroll position and history on wake. Damaged saved-tabs files drop script and data links instead of restoring them, and Settings search titles match their rows.
+
+### Smaller
+
+- **Ravel stays quieter while idle and shows its window faster when you open it.** The unresponsive-page check now pauses when hidden or minimised and checks a quiet visible page far less often, while still catching hung tabs. On launch, the window draws before ad-block lists are built, keeping the first page filtered, and the Nix package skips a redundant startup check.
+
 ## 0.1.0-nightly.6 · December 19, 2026 · Ladybird engine of December 17, 2026
 
 ### Engine: Ladybird of December 17, 2026
