@@ -152,7 +152,7 @@ Column {
         SettingsRow {
             objectName: "settingsRow_media_left_paused"
             title: qsTr("Paused videos you switch away from")
-            subtitle: qsTr("Keep a player in the sidebar for a video you paused and left, so you can pick it back up.")
+            subtitle: qsTr("Keep paused videos in the sidebar player stack when you switch away or play another video.")
             indent: true
             isNew: true
             stacked: mediaRoot.stacked

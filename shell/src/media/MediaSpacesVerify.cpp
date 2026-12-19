@@ -718,14 +718,16 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
         c.step(QStringLiteral("11a.played-only-gating"), hiddenPaused && hiddenShort && shown10s,
             QStringLiteral("paused=%1 short=%2 tenSec=%3").arg(hiddenPaused).arg(hiddenShort).arg(shown10s));
 
-        // 11b: active playing video on screen puts away older paused videos (and pausing it never brings them back) while playing music shows.
+        // 11b: active playing video on screen hides older paused video (and pausing it never pops it back) while playing music shows.
         media->clearMediaStateForTesting();
         config->setMediaPausedElsewhere(QStringLiteral("follow"));
+        config->setMediaLeftPaused(QStringLiteral("show"));
         pausedInPage(workTab, workTitle, QStringLiteral("Speaker"), 45.0, 600.0);
         tabs->activateTab(personalTab);
         play(personalTab, personalTitle, QStringLiteral("Ambient"), 30.0, 240.0);
         pumpMs(150);
-        bool const hiddenWhileWatching = player() == nullptr && !media->visibleInTray();
+        bool const hiddenWhileWatching = player() == nullptr && !media->visibleInTray()
+            && media->visibleTabIds().isEmpty();
 
         media->setMediaStateForTesting(testTab, {
             { QStringLiteral("title"), QStringLiteral("Background Synth") },
@@ -739,17 +741,21 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
         });
         bool const musicShownOnly = pumpUntil([&]() {
             return player() != nullptr && media->visibleInTray() && media->mediaTabId() == testTab
-                && media->itemCount() == 1 && !media->visibleTabIds().contains(workTab);
+                && media->visibleTabIds() == (QVector<int> { testTab });
         }, 2000);
         media->dismissItem(testTab);
         pausedInPage(personalTab, personalTitle, QStringLiteral("Ambient"), 35.0, 240.0);
         media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
         media->runHoldTickForTesting();
         pumpMs(150);
-        bool const workStaysAway = player() == nullptr && !media->visibleInTray() && !media->visibleTabIds().contains(workTab);
-        c.step(QStringLiteral("11b.active-playing-puts-away-paused-shows-music"), hiddenWhileWatching && musicShownOnly && workStaysAway,
-            QStringLiteral("hiddenWatching=%1 musicShown=%2 staysAway=%3 count=%4")
-                .arg(hiddenWhileWatching).arg(musicShownOnly).arg(workStaysAway).arg(media->itemCount()));
+        bool const hiddenAfterPause = player() == nullptr && !media->visibleInTray()
+            && media->visibleTabIds().isEmpty();
+        tabs->activateTab(personalHome);
+        bool const stackedOnHome = media->visibleTabIds() == (QVector<int> { personalTab, workTab });
+        c.step(QStringLiteral("11b.active-playing-hides-paused-shows-music"),
+            hiddenWhileWatching && musicShownOnly && hiddenAfterPause && stackedOnHome,
+            QStringLiteral("hiddenWatching=%1 musicOnly=%2 hiddenAfterPause=%3 home=%4 count=%5")
+                .arg(hiddenWhileWatching).arg(musicShownOnly).arg(hiddenAfterPause).arg(stackedOnHome).arg(media->itemCount()));
 
         // 11c: PiP shows card with Space funnel, dark + light screenshots, card controls & return button.
         config->setMediaPausedElsewhere(QStringLiteral("stay"));
@@ -847,14 +853,14 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             QStringLiteral("shown=%1 compactBtn=%2 retCompact=%3 reEnt=%4 closedHidden=%5")
                 .arg(shownOnActivePip).arg(compactBtn != nullptr).arg(returnedCompact).arg(reEnteredPip).arg(hiddenAfterClose));
 
-        // 11e: Erik's bug & B's first seconds (0.5 s / 3 s / 12 s, 3x play/pause, 2 s ding keeps A).
+        // 11e: First seconds (0.5 s / 3 s / 12 s), Zen stack order across 3x play/pause, and 2 s ding keeps A.
         {
             media->clearMediaStateForTesting();
-            config->setMediaHideWhenWatching(true);
+            config->setMediaHideWhenWatching(false);
             config->setMediaLeftPaused(QStringLiteral("show"));
             config->setMediaPausedElsewhere(QStringLiteral("follow"));
             config->setMediaKeepPaused(QStringLiteral("dismissed"));
-            tabs->switchWorkspace(personal);
+            tabs->switchWorkspace(test);
             tabs->activateTab(testTab);
             play(testTab, testTitle, QStringLiteral("Web Engines"), 10.0, 600.0);
             pausedInPage(testTab, testTitle, QStringLiteral("Web Engines"), 25.0, 600.0);
@@ -871,26 +877,27 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             });
             media->advanceClockForTesting(500);
             media->runHoldTickForTesting();
-            bool const at05 = !media->visibleTabIds().contains(testTab) && !media->visibleInTray() && media->isSupersededForTesting(testTab);
+            bool const at05 = media->visibleTabIds() == (QVector<int> { testTab });
             media->advanceClockForTesting(2500);
             media->runHoldTickForTesting();
-            bool const at3 = !media->visibleTabIds().contains(testTab) && !media->visibleInTray() && media->isSupersededForTesting(testTab);
+            bool const at3 = media->visibleTabIds() == (QVector<int> { testTab });
             media->advanceClockForTesting(9000);
             media->runHoldTickForTesting();
-            bool const at12 = !media->visibleTabIds().contains(testTab) && !media->visibleInTray() && media->isSupersededForTesting(testTab);
+            bool const at12 = media->visibleTabIds() == (QVector<int> { personalTab, testTab });
+            config->setMediaHideWhenWatching(true);
             bool stable3x = true;
             for (int i = 0; i < 3; ++i) {
                 play(personalTab, personalTitle, QStringLiteral("Ambient"), 30.0 + i, 600.0);
                 pausedInPage(personalTab, personalTitle, QStringLiteral("Ambient"), 31.0 + i, 600.0);
                 media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
                 media->runHoldTickForTesting();
-                stable3x = stable3x && !media->visibleInTray() && media->visibleTabIds().isEmpty();
+                stable3x = stable3x && media->visibleTabIds().isEmpty() && !media->visibleInTray();
             }
             tabs->activateTab(personalHome);
-            bool const onlyBOnHome = media->visibleTabIds() == (QVector<int> { personalTab });
+            bool const bothOnHome = media->visibleTabIds() == (QVector<int> { personalTab, testTab });
             tabs->switchWorkspace(test);
             tabs->activateTab(testHome);
-            bool const stillAwayInTest = !media->visibleTabIds().contains(testTab);
+            bool const bothInTest = media->visibleTabIds() == (QVector<int> { testTab, personalTab });
             config->setMediaPausedElsewhere(QStringLiteral("stay"));
 
             media->clearMediaStateForTesting();
@@ -907,11 +914,11 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
                 { QStringLiteral("hasVideo"), false },
                 { QStringLiteral("durationSec"), 2.0 },
             });
-            bool const dingKept = media->visibleTabIds().contains(workTab);
-            c.step(QStringLiteral("11e.eriks-bug-and-first-seconds"),
-                at05 && at3 && at12 && stable3x && onlyBOnHome && stillAwayInTest && dingKept,
+            bool const dingKept = media->visibleTabIds() == (QVector<int> { workTab });
+            c.step(QStringLiteral("11e.first-seconds-and-zen-stack"),
+                at05 && at3 && at12 && stable3x && bothOnHome && bothInTest && dingKept,
                 QStringLiteral("05=%1 3=%2 12=%3 3x=%4 home=%5 test=%6 ding=%7")
-                    .arg(at05).arg(at3).arg(at12).arg(stable3x).arg(onlyBOnHome).arg(stillAwayInTest).arg(dingKept));
+                    .arg(at05).arg(at3).arg(at12).arg(stable3x).arg(bothOnHome).arg(bothInTest).arg(dingKept));
         }
 
         // 11f: Q1 media.left_paused "show" vs "hide" (live toggle + pause-from-card).
@@ -1050,9 +1057,10 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
                 QStringLiteral("funnel=%1 close=%2 tab=%3").arg(funnelShownPausedPip).arg(keptAfterClose).arg(hiddenOnTab));
         }
 
-        // 11j: Q2 other Space (stay vs follow, Sandboxed untouched) & playing elsewhere unaffected.
+        // 11j: Q2 other Space (stay vs follow, Sandboxed untouched and never in MPRIS) & playing elsewhere unaffected.
         {
             media->clearMediaStateForTesting();
+            config->setMediaHideWhenWatching(false);
             config->setMediaPausedElsewhere(QStringLiteral("stay"));
             tabs->switchWorkspace(test);
             pausedInPage(testTab, testTitle, QStringLiteral("C"), 40.0, 600.0);
@@ -1061,9 +1069,10 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             play(personalTab, personalTitle, QStringLiteral("B"), 10.0, 600.0);
             media->advanceClockForTesting(15'000);
             media->runHoldTickForTesting();
+            bool const onlyBWhenStay = media->visibleTabIds() == (QVector<int> { personalTab });
             tabs->switchWorkspace(test);
             tabs->activateTab(testHome);
-            bool const stayedWhenStay = media->visibleTabIds().contains(testTab);
+            bool const stayedWhenStay = media->visibleTabIds() == (QVector<int> { personalTab, testTab });
 
             config->setMediaPausedElsewhere(QStringLiteral("follow"));
             tabs->switchWorkspace(sandboxed);
@@ -1076,20 +1085,22 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             play(personalTab, personalTitle, QStringLiteral("B"), 21.0, 600.0);
             media->advanceClockForTesting(15'000);
             media->runHoldTickForTesting();
+            bool const followStackedNoSand = media->visibleTabIds() == (QVector<int> { personalTab, testTab })
+                && media->mprisTabId() != privateTab;
             tabs->switchWorkspace(test);
             tabs->activateTab(testHome);
-            bool const clearedWhenFollow = !media->visibleTabIds().contains(testTab);
-            config->setMediaHideWhenWatching(false);
+            bool const stackedInTest = media->visibleTabIds() == (QVector<int> { personalTab, testTab });
             tabs->switchWorkspace(sandboxed);
-            bool const sandKept = media->visibleTabIds().contains(privateTab) && !media->isSupersededForTesting(privateTab);
+            bool const sandKept = media->visibleTabIds().contains(privateTab) && media->mprisTabId() != privateTab;
             config->setMediaHideWhenWatching(true);
             config->setMediaPausedElsewhere(QStringLiteral("stay"));
-            c.step(QStringLiteral("11j.other-space-rule3-stay-vs-follow"),
-                stayedWhenStay && clearedWhenFollow && sandKept,
-                QStringLiteral("stay=%1 follow=%2 sand=%3").arg(stayedWhenStay).arg(clearedWhenFollow).arg(sandKept));
+            c.step(QStringLiteral("11j.other-space-paused-stay-vs-follow-and-sandboxed"),
+                onlyBWhenStay && stayedWhenStay && followStackedNoSand && stackedInTest && sandKept,
+                QStringLiteral("onlyB=%1 stay=%2 follow=%3 test=%4 sand=%5")
+                    .arg(onlyBWhenStay).arg(stayedWhenStay).arg(followStackedNoSand).arg(stackedInTest).arg(sandKept));
         }
 
-        // 11k: Sleep (put-away never shows), dismiss+replay, navigate away, keep_paused=1h, paused order.
+        // 11k: Sleep (dismissed never shows), dismiss+replay, keep_paused=1h.
         {
             media->clearMediaStateForTesting();
             config->setMediaKeepPaused(QStringLiteral("1h"));
@@ -1100,15 +1111,15 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
             media->runHoldTickForTesting();
             config->setMediaPausedElsewhere(QStringLiteral("follow"));
+            media->dismissItem(workTab);
+            bool const workDismissed = !media->visibleTabIds().contains(workTab);
+            tabs->setTabLifecycleState(workTab, LifecycleState::Frozen);
+            bool const dismissedFrozenHidden = !media->visibleTabIds().contains(workTab);
+            tabs->setTabLifecycleState(workTab, LifecycleState::Awake);
+            bool const dismissedThawedHidden = !media->visibleTabIds().contains(workTab);
+
             tabs->activateTab(personalTab);
             play(personalTab, personalTitle, QStringLiteral("P"), 20.0, 600.0);
-            media->advanceClockForTesting(15'000);
-            media->runHoldTickForTesting();
-            bool const workPutAway = media->isSupersededForTesting(workTab) && !media->visibleTabIds().contains(workTab);
-            tabs->setTabLifecycleState(workTab, LifecycleState::Frozen);
-            bool const putAwayFrozenHidden = !media->visibleTabIds().contains(workTab);
-            tabs->setTabLifecycleState(workTab, LifecycleState::Awake);
-
             pausedInPage(personalTab, personalTitle, QStringLiteral("P"), 35.0, 600.0);
             media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
             media->runHoldTickForTesting();
@@ -1130,9 +1141,520 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             bool const replayedOk = media->visibleTabIds().contains(personalTab);
 
             c.step(QStringLiteral("11k.sleep-expiry-dismiss-replay"),
-                workPutAway && putAwayFrozenHidden && at59 && at61 && dismissedOk && replayedOk,
-                QStringLiteral("putAway=%1 frz=%2 59=%3 61=%4 dis=%5 rep=%6")
-                    .arg(workPutAway).arg(putAwayFrozenHidden).arg(at59).arg(at61).arg(dismissedOk).arg(replayedOk));
+                workDismissed && dismissedFrozenHidden && dismissedThawedHidden && at59 && at61 && dismissedOk && replayedOk,
+                QStringLiteral("workDis=%1 frz=%2 thw=%3 59=%4 61=%5 dis=%6 rep=%7")
+                    .arg(workDismissed).arg(dismissedFrozenHidden).arg(dismissedThawedHidden)
+                    .arg(at59).arg(at61).arg(dismissedOk).arg(replayedOk));
+        }
+
+        // 11l: Full paused-media matrix (Hide them / Show a player x Stays / Follows x Keep Paused)
+        // for both tab switch and Space switch, plus async in-page pause races and stale probes.
+        {
+            bool matrixOk = true;
+            QString matrixDetail;
+            for (QString const left : { QStringLiteral("hide"), QStringLiteral("show") }) {
+                for (QString const pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+                    for (QString const kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
+                        // Play -> pause -> switch tab (Erik's hide_when_watching=false).
+                        media->clearMediaStateForTesting();
+                        config->setMediaHideWhenWatching(false);
+                        config->setMediaLeftPaused(left);
+                        config->setMediaPausedElsewhere(pe);
+                        config->setMediaKeepPaused(kp);
+                        tabs->switchWorkspace(personal);
+                        tabs->activateTab(personalTab);
+                        play(personalTab, personalTitle, QStringLiteral("M"), 20.0, 600.0);
+                        pausedInPage(personalTab, personalTitle, QStringLiteral("M"), 20.0, 600.0);
+                        media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+                        media->runHoldTickForTesting();
+                        tabs->activateTab(personalHome);
+                        bool const wantTab = (left == QStringLiteral("show")) && (kp != QStringLiteral("off"));
+                        bool ok = (media->visibleTabIds().contains(personalTab) == wantTab);
+                        // Also check hide_when_watching=true gives identical result after leaving.
+                        config->setMediaHideWhenWatching(true);
+                        ok = ok && (media->visibleTabIds().contains(personalTab) == wantTab);
+                        if (!ok) {
+                            matrixOk = false;
+                            matrixDetail += QStringLiteral(" tab(%1,%2,%3)").arg(left, pe, kp);
+                        }
+
+                        // Play -> pause -> switch Space, then return to personal home.
+                        media->clearMediaStateForTesting();
+                        config->setMediaHideWhenWatching(false);
+                        tabs->switchWorkspace(personal);
+                        tabs->activateTab(personalTab);
+                        play(personalTab, personalTitle, QStringLiteral("M"), 20.0, 600.0);
+                        pausedInPage(personalTab, personalTitle, QStringLiteral("M"), 20.0, 600.0);
+                        media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+                        media->runHoldTickForTesting();
+                        tabs->switchWorkspace(work);
+                        tabs->activateTab(workHome);
+                        bool const wantOther = (left == QStringLiteral("show"))
+                            && (pe == QStringLiteral("follow"))
+                            && (kp != QStringLiteral("off"));
+                        bool wsOk = (media->visibleTabIds().contains(personalTab) == wantOther);
+                        tabs->switchWorkspace(personal);
+                        tabs->activateTab(personalHome);
+                        wsOk = wsOk && (media->visibleTabIds().contains(personalTab) == wantTab);
+                        if (!wsOk) {
+                            matrixOk = false;
+                            matrixDetail += QStringLiteral(" ws(%1,%2,%3)").arg(left, pe, kp);
+                        }
+                    }
+                }
+            }
+
+            // Live async probe repro with Erik's exact settings.
+            struct ProbeReq {
+                quint64 seq { 0 };
+                std::function<void(QString const&)> cb;
+            };
+            auto probeJson = [](quint64 seq, bool playing, bool userPaused) {
+                return QStringLiteral(
+                    "{\"__ravelMediaProbe\":%1,\"found\":true,\"isPlaying\":%2,\"isMuted\":false,\"volume\":1.0,"
+                    "\"positionSec\":20.0,\"durationSec\":600.0,\"hasVideo\":true,\"canSeek\":true,"
+                    "\"videoWidth\":1280,\"videoHeight\":720,\"title\":\"Async\",\"userPaused\":%3,\"ended\":false}")
+                    .arg(seq)
+                    .arg(playing ? QStringLiteral("true") : QStringLiteral("false"))
+                    .arg(userPaused ? QStringLiteral("true") : QStringLiteral("false"));
+            };
+            QVector<ProbeReq> probes;
+            media->setPollTreatsTabsAsLiveForTesting(true);
+            media->setProbeTransportForTesting([&probes](int, quint64 seq, std::function<void(QString const&)> cb) {
+                probes.append(ProbeReq { seq, std::move(cb) });
+            });
+            auto drain = [&](bool playing, bool userPaused) {
+                while (!probes.isEmpty()) {
+                    auto req = probes.takeFirst();
+                    req.cb(probeJson(req.seq, playing, userPaused));
+                }
+            };
+
+            auto checkAsyncTab = [&](bool autoPip) {
+                media->clearMediaStateForTesting();
+                probes.clear();
+                config->setMediaHideWhenWatching(false);
+                config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+                config->setMediaPausedElsewhere(QStringLiteral("stay"));
+                config->setMediaLeftPaused(QStringLiteral("hide"));
+                config->setMediaKeepPaused(QStringLiteral("dismissed"));
+                config->setMediaAutoPip(autoPip);
+                tabs->switchWorkspace(personal);
+                tabs->activateTab(personalTab);
+                media->simulateAudioPlayStateForTesting(personalTab, true);
+                drain(true, false);
+                media->advanceClockForTesting(15'000);
+                media->runHoldTickForTesting();
+                media->simulateAudioPlayStateForTesting(personalTab, false);
+                tabs->activateTab(personalHome);
+                drain(false, true);
+                media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+                media->runHoldTickForTesting();
+                return !media->visibleTabIds().contains(personalTab) && !media->pipActive();
+            };
+            bool const asyncTabPip = checkAsyncTab(true);
+            bool const asyncTabNoPip = checkAsyncTab(false);
+
+            // Async in-page pause + Space switch under paused_elsewhere=follow + left_paused=hide.
+            media->clearMediaStateForTesting();
+            probes.clear();
+            config->setMediaHideWhenWatching(false);
+            config->setMediaPausedElsewhere(QStringLiteral("follow"));
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->setMediaAutoPip(false);
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalTab);
+            media->simulateAudioPlayStateForTesting(personalTab, true);
+            drain(true, false);
+            media->advanceClockForTesting(15'000);
+            media->runHoldTickForTesting();
+            media->simulateAudioPlayStateForTesting(personalTab, false);
+            tabs->switchWorkspace(work);
+            tabs->activateTab(workHome);
+            drain(false, true);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            bool const asyncWsOther = !media->visibleTabIds().contains(personalTab);
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+            bool const asyncWsHome = !media->visibleTabIds().contains(personalTab);
+
+            // Stale in-flight playing probe after card pause on-tab + tab switch.
+            media->clearMediaStateForTesting();
+            probes.clear();
+            config->setMediaHideWhenWatching(false);
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalTab);
+            media->simulateAudioPlayStateForTesting(personalTab, true);
+            drain(true, false);
+            media->advanceClockForTesting(15'000);
+            media->runHoldTickForTesting();
+            media->probeTabNow(personalTab);
+            ProbeReq stale = probes.takeFirst();
+            media->pause();
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            tabs->activateTab(personalHome);
+            stale.cb(probeJson(stale.seq, true, false));
+            drain(false, true);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            bool const staleIgnored = !media->visibleTabIds().contains(personalTab) && !media->isTabPlaying(personalTab);
+
+            // M1 regression (live probes): pause in page -> enter PiP -> leave -> close PiP -> poll keeps card under Hide them.
+            media->clearMediaStateForTesting();
+            probes.clear();
+            config->setMediaHideWhenWatching(false);
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->setMediaAutoPip(false);
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalTab);
+            media->simulateAudioPlayStateForTesting(personalTab, true);
+            drain(true, false);
+            media->advanceClockForTesting(15'000);
+            media->runHoldTickForTesting();
+            media->simulateAudioPlayStateForTesting(personalTab, false);
+            drain(false, true);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            bool const m1Entered = media->enterPip(personalTab);
+            tabs->activateTab(personalHome);
+            bool const m1InPip = m1Entered && media->visibleTabIds().contains(personalTab);
+            media->dismissPipManually();
+            bool const m1AfterClose = media->visibleTabIds().contains(personalTab);
+            media->probeTabNow(personalTab);
+            drain(false, true);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            bool const pipClosePollKept = m1InPip && m1AfterClose && media->visibleTabIds().contains(personalTab);
+
+            // PiP stays visible under left_paused=hide.
+            media->setProbeTransportForTesting(nullptr);
+            media->setPollTreatsTabsAsLiveForTesting(false);
+            media->clearMediaStateForTesting();
+            config->setMediaHideWhenWatching(false);
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            config->setMediaKeepPaused(QStringLiteral("off"));
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalTab);
+            play(personalTab, personalTitle, QStringLiteral("P"), 20.0, 600.0);
+            bool const pipEntered = media->enterPip(personalTab);
+            pausedInPage(personalTab, personalTitle, QStringLiteral("P"), 20.0, 600.0);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            tabs->activateTab(personalHome);
+            bool const pipKept = pipEntered && media->visibleTabIds().contains(personalTab);
+            media->exitPip(false);
+
+            config->setMediaHideWhenWatching(true);
+            config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+            config->setMediaPausedElsewhere(QStringLiteral("stay"));
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->setMediaAutoPip(true);
+            config->flushPendingWrites();
+
+            c.step(QStringLiteral("11l.left-paused-matrix-tab-and-space"),
+                matrixOk && asyncTabPip && asyncTabNoPip && asyncWsOther && asyncWsHome && staleIgnored && pipClosePollKept && pipKept,
+                QStringLiteral("matrix=%1 aPip=%2 aNoPip=%3 aWsO=%4 aWsH=%5 stale=%6 m1=%7 pip=%8%9")
+                    .arg(matrixOk).arg(asyncTabPip).arg(asyncTabNoPip).arg(asyncWsOther)
+                    .arg(asyncWsHome).arg(staleIgnored).arg(pipClosePollKept).arg(pipKept).arg(matrixDetail));
+        }
+
+        // 11m: Stack eligibility & live QML peek edges / fanned MediaStackCard rendering.
+        {
+            media->clearMediaStateForTesting();
+            config->setMediaHideWhenWatching(true);
+            config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+            config->setMediaPausedElsewhere(QStringLiteral("follow"));
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->flushPendingWrites();
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+
+            // Two playing videos -> 1 peek edge at rest, 1 visible upper MediaStackCard on hover.
+            play(testTab, testTitle, QStringLiteral("Web Engines"), 40.0, 600.0);
+            play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 50.0, 600.0);
+            bool const twoPlayReady = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && media->itemCount() == 2 && num(p, "peekEdges") == 1 && near(num(p, "fanProgress"), 0.0, 0.001);
+            }, 2000);
+            pumpMs(150);
+            QQuickItem* p = player();
+            QQuickItem* cCard = card();
+            QQuickItem* peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
+            bool const twoPlayPeek = twoPlayReady && peek0 && cCard
+                && peek0->width() > 0 && near(peek0->height(), 4.0, 0.5) && peek0->y() < cCard->y();
+            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
+            bool const twoPlayFanned = pumpUntil([&]() { return near(num(p, "fanProgress"), 1.0, 0.001); }, 1500);
+            pumpMs(100);
+            QList<QQuickItem*> upperCards;
+            collectWithPrefix(findVisible(content, QStringLiteral("miniPlayerUpperStack")), QStringLiteral("mediaStackCard_"), upperCards);
+            int visUpper = 0;
+            for (QQuickItem* uc : upperCards)
+                visUpper += uc->isVisible() ? 1 : 0;
+            bool const twoPlayCard = twoPlayFanned && visUpper == 1;
+            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, false));
+            pumpUntil([&]() { return near(num(p, "fanProgress"), 0.0, 0.001); }, 1500);
+
+            // Pause one and leave it: 1 playing + 1 paused-and-left -> 2 under "show", 1 under "hide".
+            media->clearMediaStateForTesting();
+            play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 50.0, 600.0);
+            play(personalTab, personalTitle, QStringLiteral("Ambient"), 30.0, 600.0);
+            tabs->activateTab(personalTab);
+            pausedInPage(personalTab, personalTitle, QStringLiteral("Ambient"), 30.0, 600.0);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            tabs->activateTab(personalHome);
+            bool const mixShow = pumpUntil([&]() { return media->itemCount() == 2 && num(player(), "peekEdges") == 1; }, 1500);
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            bool const mixHide = pumpUntil([&]() {
+                return media->itemCount() == 1 && num(player(), "peekEdges") == 0
+                    && media->visibleTabIds() == (QVector<int> { workTab });
+            }, 1500);
+
+            // Two concurrently playing videos both paused and left -> 2 under "show" (peek edge + card), 0 under "hide".
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            tabs->activateTab(workTab);
+            pausedInPage(workTab, workTitle, QStringLiteral("Linux Plumbers"), 55.0, 600.0);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+            bool const twoPausedShow = pumpUntil([&]() {
+                QQuickItem* pp = player();
+                return pp && media->itemCount() == 2 && num(pp, "peekEdges") == 1 && near(num(pp, "fanProgress"), 0.0, 0.001);
+            }, 1500);
+            pumpMs(150);
+            peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
+            cCard = card();
+            bool const twoPausedPeek = twoPausedShow && peek0 && cCard
+                && peek0->width() > 0 && near(peek0->height(), 4.0, 0.5) && peek0->y() < cCard->y();
+            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, true));
+            bool const twoPausedFanned = pumpUntil([&]() { return near(num(player(), "fanProgress"), 1.0, 0.001); }, 1500);
+            upperCards.clear();
+            collectWithPrefix(findVisible(content, QStringLiteral("miniPlayerUpperStack")), QStringLiteral("mediaStackCard_"), upperCards);
+            int visPausedUpper = 0;
+            for (QQuickItem* uc : upperCards)
+                visPausedUpper += uc->isVisible() ? 1 : 0;
+            bool const twoPausedCard = twoPausedFanned && visPausedUpper == 1;
+            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, false));
+            pumpUntil([&]() { return near(num(player(), "fanProgress"), 0.0, 0.001); }, 1500);
+
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            bool const twoPausedHide = pumpUntil([&]() { return media->itemCount() == 0 && !media->visibleInTray(); }, 1500);
+
+            // Sequential A -> pause -> B -> pause keeps both stacked under "show" and hides both under "hide".
+            media->clearMediaStateForTesting();
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalTab);
+            play(personalTab, personalTitle, QStringLiteral("A"), 20.0, 600.0);
+            pausedInPage(personalTab, personalTitle, QStringLiteral("A"), 20.0, 600.0);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            tabs->switchWorkspace(work);
+            tabs->activateTab(workTab);
+            play(workTab, workTitle, QStringLiteral("B"), 20.0, 600.0);
+            pausedInPage(workTab, workTitle, QStringLiteral("B"), 20.0, 600.0);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+            bool const seqShow = media->itemCount() == 2
+                && media->visibleTabIds() == (QVector<int> { personalTab, workTab });
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            bool const seqHide = media->itemCount() == 0 && media->visibleTabIds().isEmpty();
+            bool const seqStacks = seqShow && seqHide;
+
+            config->setMediaPausedElsewhere(QStringLiteral("stay"));
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->flushPendingWrites();
+
+            c.step(QStringLiteral("11m.stack-eligibility-and-peek-edges"),
+                twoPlayPeek && twoPlayCard && mixShow && mixHide && twoPausedPeek && twoPausedCard && twoPausedHide && seqStacks,
+                QStringLiteral("2pPeek=%1 2pCard=%2 mixS=%3 mixH=%4 2psPeek=%5 2psCard=%6 2psH=%7 seq=%8")
+                    .arg(twoPlayPeek).arg(twoPlayCard).arg(mixShow).arg(mixHide)
+                    .arg(twoPausedPeek).arg(twoPausedCard).arg(twoPausedHide).arg(seqStacks));
+        }
+
+        // 11n: Play A, pause A, play B (Zen-style): stack shows B in front and A behind.
+        {
+            media->clearMediaStateForTesting();
+            int const personalTabB = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Zen B")), false);
+            bool bLoaded = false;
+            QList<QMetaObject::Connection> bConns;
+            auto watchB = [&](int tabId, RavelWebViewItem* view) {
+                if (!view || tabId != personalTabB || bLoaded)
+                    return;
+                if (!view->isLoading() && !view->title().isEmpty()) {
+                    bLoaded = true;
+                    return;
+                }
+                bConns.append(QObject::connect(view, &RavelWebViewItem::loadFinished, tabs, [&](QString const&) {
+                    bLoaded = true;
+                }));
+            };
+            bConns.append(QObject::connect(tabs, &TabManager::tabWebViewAttached, tabs, [&](int tabId, RavelWebViewItem* view) {
+                watchB(tabId, view);
+            }));
+            tabs->setTabLoaded(personalTabB, true);
+            if (auto const* t = tabs->tabById(personalTabB); t && t->webView)
+                watchB(personalTabB, t->webView);
+            pumpUntil([&]() { return bLoaded; }, 8000);
+            for (auto const& conn : bConns)
+                QObject::disconnect(conn);
+            pumpMs(100);
+            config->setMediaAutoPip(false);
+            config->setMediaHideWhenWatching(true);
+            config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+            config->setMediaPausedElsewhere(QStringLiteral("stay"));
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->flushPendingWrites();
+
+            // Same Space with Hide while watching ON: play A (10 s+), pause A, switch to B, play B ->
+            // whole stack hidden on B's tab at both 3 s and 11 s; leaving B reveals B in front and A behind.
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalTab);
+            play(personalTab, personalTitle, QStringLiteral("A"), 20.0, 600.0);
+            pausedInPage(personalTab, personalTitle, QStringLiteral("A"), 20.0, 600.0);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            tabs->activateTab(personalTabB);
+            media->setMediaStateForTesting(personalTabB, {
+                { QStringLiteral("title"), QStringLiteral("Zen B") },
+                { QStringLiteral("artist"), QStringLiteral("B") },
+                { QStringLiteral("isPlaying"), true },
+                { QStringLiteral("isAudible"), true },
+                { QStringLiteral("hasVideo"), true },
+                { QStringLiteral("durationSec"), 600.0 },
+            });
+            media->advanceClockForTesting(3'000);
+            media->runHoldTickForTesting();
+            bool const hiddenWhileWatchingB3 = media->visibleTabIds().isEmpty() && !media->visibleInTray();
+            media->advanceClockForTesting(8'000);
+            media->runHoldTickForTesting();
+            bool const hiddenWhileWatchingB11 = media->visibleTabIds().isEmpty() && !media->visibleInTray();
+
+            // Leaving B's tab reveals B in front and A behind, with peek edge at rest and upper card A on fan.
+            tabs->activateTab(personalHome);
+            bool const bFrontReady = pumpUntil([&]() {
+                QQuickItem* pp = player();
+                return pp && media->itemCount() == 2
+                    && media->visibleTabIds() == (QVector<int> { personalTabB, personalTab })
+                    && media->mediaTabId() == personalTabB && media->isPlaying()
+                    && num(pp, "peekEdges") == 1 && near(num(pp, "fanProgress"), 0.0, 0.001);
+            }, 2000);
+            pumpMs(150);
+            QQuickItem* peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
+            QQuickItem* cCard = card();
+            bool const restPeekOk = bFrontReady && peek0 && cCard
+                && peek0->width() > 0 && near(peek0->height(), 4.0, 0.5) && peek0->y() < cCard->y();
+
+            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, true));
+            bool const fannedOk = pumpUntil([&]() { return near(num(player(), "fanProgress"), 1.0, 0.001); }, 1500);
+            pumpMs(100);
+            QList<QQuickItem*> upperCards;
+            collectWithPrefix(findVisible(content, QStringLiteral("miniPlayerUpperStack")), QStringLiteral("mediaStackCard_"), upperCards);
+            int visUpper = 0;
+            bool upperIsA = false;
+            int upperTab = -1;
+            for (QQuickItem* uc : upperCards) {
+                if (!uc->isVisible())
+                    continue;
+                ++visUpper;
+                upperTab = uc->property("tabId").toInt();
+                upperIsA = (upperTab == personalTab && !flag(uc, "playing"));
+            }
+            bool const fannedCardIsA = fannedOk && visUpper == 1 && upperIsA;
+            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, false));
+            pumpUntil([&]() { return near(num(player(), "fanProgress"), 0.0, 0.001); }, 1500);
+
+            // Pause B on its own tab: whole stack stays hidden until leaving B; Hide while watching OFF shows { B, A } on B's tab too.
+            tabs->activateTab(personalTabB);
+            pausedInPage(personalTabB, QStringLiteral("Zen B"), QStringLiteral("B"), 31.0, 600.0);
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            bool const hiddenAfterPauseBOnTab = media->visibleTabIds().isEmpty() && !media->visibleInTray();
+            config->setMediaHideWhenWatching(false);
+            bool const watchOffStacksOnBTab = media->visibleTabIds() == (QVector<int> { personalTabB, personalTab });
+            config->setMediaHideWhenWatching(true);
+            tabs->activateTab(personalHome);
+            bool const pausedOrderOk = media->visibleTabIds() == (QVector<int> { personalTabB, personalTab });
+
+            // Hide them wins over keeping older paused A behind playing B.
+            play(personalTabB, QStringLiteral("Zen B"), QStringLiteral("B"), 31.0, 600.0);
+            config->setMediaHideWhenWatching(false);
+            config->setMediaLeftPaused(QStringLiteral("hide"));
+            bool const hideWins = pumpUntil([&]() {
+                return media->visibleTabIds() == (QVector<int> { personalTabB })
+                    && num(player(), "peekEdges") == 0;
+            }, 1500);
+
+            // Keep paused media limits still apply.
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaKeepPaused(QStringLiteral("off"));
+            bool const keepOffDropsA = media->visibleTabIds() == (QVector<int> { personalTabB });
+            config->setMediaKeepPaused(QStringLiteral("1h"));
+            media->advanceClockForTesting(59LL * 60 * 1000);
+            media->runHoldTickForTesting();
+            bool const keep1hAt59 = media->visibleTabIds() == (QVector<int> { personalTabB, personalTab });
+            media->advanceClockForTesting(2LL * 60 * 1000);
+            media->runHoldTickForTesting();
+            bool const keep1hAt61 = media->visibleTabIds() == (QVector<int> { personalTabB });
+
+            // Paused media: Stays in Its Space + Sandboxed stays out of MPRIS and other Spaces.
+            media->clearMediaStateForTesting();
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->setMediaPausedElsewhere(QStringLiteral("stay"));
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaHideWhenWatching(false);
+            tabs->switchWorkspace(work);
+            pausedInPage(workTab, workTitle, QStringLiteral("W"), 15.0, 600.0);
+            tabs->switchWorkspace(sandboxed);
+            pausedInPage(privateTab, QStringLiteral("Private"), QStringLiteral("S"), 15.0, 600.0);
+            bool const sandNoMprisAlone = media->mprisTabId() != privateTab;
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalTab);
+            play(personalTab, personalTitle, QStringLiteral("B"), 10.0, 600.0);
+            bool const stayInSpaceOk = media->visibleTabIds() == (QVector<int> { personalTab })
+                && media->mprisTabId() != privateTab;
+            tabs->switchWorkspace(work);
+            tabs->activateTab(workHome);
+            bool const workShowsFollowAndPaused = media->visibleTabIds() == (QVector<int> { personalTab, workTab })
+                && media->mprisTabId() != privateTab;
+            tabs->switchWorkspace(sandboxed);
+            bool const sandShownLocallyNoMpris = media->visibleTabIds().contains(privateTab)
+                && media->mprisTabId() != privateTab;
+
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+            tabs->closeTab(personalTabB);
+            config->setMediaAutoPip(true);
+            config->setMediaHideWhenWatching(true);
+            config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+            config->setMediaPausedElsewhere(QStringLiteral("stay"));
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->flushPendingWrites();
+
+            c.step(QStringLiteral("11n.play-a-pause-play-b-stacks"),
+                hiddenWhileWatchingB3 && hiddenWhileWatchingB11 && restPeekOk && fannedCardIsA
+                    && hiddenAfterPauseBOnTab && watchOffStacksOnBTab && pausedOrderOk
+                    && hideWins && keepOffDropsA && keep1hAt59 && keep1hAt61
+                    && sandNoMprisAlone && stayInSpaceOk && workShowsFollowAndPaused && sandShownLocallyNoMpris,
+                QStringLiteral("hid3=%1 hid11=%2 peek=%3 fan=%4 pHid=%5 wOff=%6 pOrd=%7 hide=%8 off=%9 59=%10 61=%11 sbAlone=%12 stay=%13 work=%14 sbLoc=%15 u=%16/%17")
+                    .arg(hiddenWhileWatchingB3).arg(hiddenWhileWatchingB11).arg(restPeekOk).arg(fannedCardIsA)
+                    .arg(hiddenAfterPauseBOnTab).arg(watchOffStacksOnBTab).arg(pausedOrderOk)
+                    .arg(hideWins).arg(keepOffDropsA).arg(keep1hAt59).arg(keep1hAt61)
+                    .arg(sandNoMprisAlone).arg(stayInSpaceOk).arg(workShowsFollowAndPaused).arg(sandShownLocallyNoMpris)
+                    .arg(visUpper).arg(upperTab));
         }
 
         media->clearMediaStateForTesting();

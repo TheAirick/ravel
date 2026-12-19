@@ -200,7 +200,7 @@ public:
     static constexpr qint64 kDismissSettleMs = 1500;
     // RAV-62: cumulative audible play time required before non-user-paused media qualifies for the player.
     static constexpr qint64 kMinPlayedMs = 10'000;
-    // RAV-62 Rule 3: on-screen sounds under 5 s (Chromium IsControllable floor) never put paused cards away.
+    // RAV-62: on-screen sounds under 5 s (Chromium IsControllable floor) never hide paused cards.
     static constexpr double kMinOnScreenDurationSec = 5.0;
     static constexpr qint64 kMinOnScreenMs = 5'000;
     // RAV-62 Rule 7: ended media stays for 2.5 s in case a playlist/autoplay starts the next item.
@@ -413,11 +413,6 @@ public:
         auto it = m_tabStates.constFind(tabId);
         return it != m_tabStates.constEnd() && it->qualified;
     }
-    bool isSupersededForTesting(int tabId) const
-    {
-        auto it = m_tabStates.constFind(tabId);
-        return it != m_tabStates.constEnd() && it->superseded;
-    }
     bool isEndedForTesting(int tabId) const
     {
         auto it = m_tabStates.constFind(tabId);
@@ -517,11 +512,13 @@ private:
         bool unloadedForResume { false };
         QString sessionUrl;
         bool dismissedWhilePlaying { false };
-        bool superseded { false }; // Rule 3: put away because something new started playing
         bool leftPaused { false }; // Q1: switched away from this tab while paused
         bool pausedBySpaceSwitch { false }; // paused automatically by "Playing media: Pauses"
-        bool resumedByControl { false }; // started from sidebar card or MPRIS/media keys (not "something new")
-        bool supersedeFiredForSession { false }; // already ran Rule 3 during this continuous playback run
+        bool pendingLeftPausedCheck { false }; // left tab while it still appeared playing; waiting on fresh probe
+        bool leftWhilePlaying { false }; // left tab while it appeared playing; scopes late userPaused probes to that leave
+        int pipClosedUnderOnScreenTabId { -1 }; // S9: card parked from PiP stays visible beside the on-screen video that was already playing
+        quint64 leftCheckMinProbeSeq { 0 }; // fresh probe seq required to confirm whether left tab was paused
+        quint64 ignorePlayingProbeBeforeSeq { 0 }; // probes started before pauseOnTab/leaving paused cannot revive playing/clear leftPaused
         bool ended { false }; // Rule 7: HTMLMediaElement.ended
         qint64 endedAtMs { -1 };
         qint64 pausedOrderStamp { 0 }; // Rule 8: latest pause in front among paused cards
@@ -590,13 +587,12 @@ private:
     bool isValidMediaState(TabMediaState const& st) const;
     bool isAudiblePlaying(TabMediaState const& st) const;
     bool isQualifiedForPlayer(TabMediaState const& st) const;
+    bool isActiveTabPlayingOnScreen(qint64 now) const;
     bool isListedItem(TabMediaState const& st) const;
     bool holdActive(TabMediaState const& st, qint64 now) const;
     bool playingHeld(TabMediaState const& st, qint64 now) const;
     bool endGraceActive(TabMediaState const& st, qint64 now) const;
     bool endedExpired(TabMediaState const& st, qint64 now) const;
-    bool canTriggerRule3(TabMediaState const& st, qint64 now, QString& targetSpaceOut) const;
-    void supersedePausedCards(int triggerTabId, QString const& targetSpace, qint64 now);
     void notePlayStart(TabMediaState& st, bool wasPlaying);
     bool shownInCurrentSpace(TabMediaState const& st, qint64 now, bool ignoreHideAndDismiss) const;
     QVector<int> computeVisibleOrder(qint64 now) const;
@@ -656,6 +652,7 @@ private:
     QVector<int> m_lastVisibleOrder;
     bool m_orderFrozen { false };
     int m_broughtForwardTabId { -1 };
+    int m_onScreenPlayedTabId { -1 };
     QStringList m_playingWorkspaceIds;
     QSet<int> m_playingTabIds;
     int m_mprisTabId { -1 };
