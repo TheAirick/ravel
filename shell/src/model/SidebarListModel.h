@@ -174,7 +174,7 @@ signals:
 private:
     QVector<SidebarRow> buildRows() const;
     void rebuildRows();
-    void applyDiff(QVector<SidebarRow> const& nextRows);
+    void applyDiff(QVector<SidebarRow> const& nextRows, bool forceFullReplace = false);
     void updateTileLayoutMetrics();
     void updateWorkspaceConnections();
     static QList<int> changedRolesBetween(SidebarRow const& a, SidebarRow const& b);
@@ -191,6 +191,7 @@ private:
     QString m_scopeGroupId;
     bool m_scopePeekOnly { false };
     QString m_workspaceId;
+    QString m_lastBuiltWorkspaceId;
     bool m_workspaceMissing { false };
     int m_tileLineCount { 0 };
     int m_tileGridCount { 0 };

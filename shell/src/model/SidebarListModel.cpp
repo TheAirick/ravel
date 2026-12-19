@@ -1059,13 +1059,40 @@ void SidebarListModel::rebuildRows()
         m_workspaceMissing = nextMissing;
         emit workspaceIdChanged();
     }
-    applyDiff(buildRows());
+    QString const nextWsId = effectiveWorkspaceId();
+    bool const workspaceSwitched = !m_lastBuiltWorkspaceId.isEmpty()
+        && nextWsId != m_lastBuiltWorkspaceId;
+    m_lastBuiltWorkspaceId = nextWsId;
+    applyDiff(buildRows(), workspaceSwitched);
 }
 
-void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
+void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows, bool forceFullReplace)
 {
     int const oldCount = static_cast<int>(m_rows.size());
     int const newCount = static_cast<int>(nextRows.size());
+
+    // RAV-88: Across a Space switch, never anchor the diff on shared synthetic rows like
+    // "divider" or "newTab". Removing rows both above and below a surviving divider while
+    // inserting a different Space's rows around it can corrupt QQuickListView's visibleItems
+    // when the outgoing Space was scrolled (leaving a blank list with "+ New Tab" at y=0).
+    // Replacing all rows in one remove-all + one insert-all keeps ListView reuseItems pooling
+    // intact (zero modelReset) and resets originY/contentY cleanly to 0.
+    if (forceFullReplace) {
+        if (oldCount > 0) {
+            beginRemoveRows(QModelIndex(), 0, oldCount - 1);
+            m_rows.clear();
+            endRemoveRows();
+        }
+        if (newCount > 0) {
+            beginInsertRows(QModelIndex(), 0, newCount - 1);
+            m_rows = nextRows;
+            endInsertRows();
+        }
+        if (oldCount != newCount)
+            emit countChanged();
+        updateTileLayoutMetrics();
+        return;
+    }
 
     if (oldCount == newCount) {
         bool sameKeys = true;
