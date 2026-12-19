@@ -5,10 +5,9 @@ import Ravel.Shell
 
 // 30-second skippable 5-step First-Run Onboarding Wizard (RAV-12).
 // Frosted centered card, non-destructive host detection, read-only config.toml friendly.
-Popup {
+GlassPopup {
     id: wizardPopup
 
-    property Item backdropSourceItem: null
     property var tabManager: null
     property int currentStep: 0
     property string selectedDmenuSnippet: ""
@@ -16,7 +15,6 @@ Popup {
     signal openSettingsRequested(string section)
 
     readonly property int stepCount: 5
-    readonly property bool isOpen: OnboardingManager.open
     readonly property string chromeStyleChoice: RavelConfig.chromeMode === "none"
         ? "none"
         : (RavelConfig.density === "compact" ? "compact" : "standard")
@@ -145,10 +143,13 @@ Popup {
                 wizardPopup.selectedDmenuSnippet = ""
                 CredentialManager.refreshProviders()
                 FallbackLauncher.ensureDiscovered()
-                if (!wizardPopup.visible)
+                if (!wizardPopup.isOpen) {
+                    if (wizardPopup.visible)
+                        wizardPopup.closeImmediately()
                     wizardPopup.open()
+                }
             } else {
-                if (wizardPopup.visible)
+                if (wizardPopup.visible || wizardPopup.isOpen)
                     wizardPopup.close()
             }
         }
@@ -162,12 +163,12 @@ Popup {
         }
     }
 
-    popupType: Popup.Item
+    glassSize: "panel"
     modal: true
-    focus: true
+    wantsFocus: true
     padding: 0
     margins: 0
-    z: 240
+    z: zModal
     closePolicy: Popup.NoAutoClose
 
     width: Math.min(540, Math.max(280, (parent ? parent.width : 640) - 32))
@@ -179,62 +180,9 @@ Popup {
         color: Theme.dark ? Qt.rgba(0, 0, 0, 0.48) : Qt.rgba(0, 0, 0, 0.28)
     }
 
-    enter: Transition {
-        NumberAnimation {
-            property: "opacity"
-            from: 0.0
-            to: 1.0
-            duration: Motion.quick
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeOutCurve
-        }
-    }
-
-    exit: Transition {
-        NumberAnimation {
-            property: "opacity"
-            from: 1.0
-            to: 0.0
-            duration: Motion.fast
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInCurve
-        }
-    }
-
-    background: Item {
-        SoftShadow {
-            anchors.fill: parent
-            radius: Theme.radiusControl + 6
-            blurSigma: 20.0
-            spread: 44.0
-            offsetY: 14.0
-            active: wizardPopup.visible && wizardPopup.opacity > 0.01
-        }
-
-        FrostedBackdrop {
-            anchors.fill: parent
-            sourceItem: wizardPopup.backdropSourceItem
-                ? wizardPopup.backdropSourceItem
-                : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
-            active: wizardPopup.visible && wizardPopup.opacity > 0.01
-            sourceOffsetX: wizardPopup.x
-            sourceOffsetY: wizardPopup.y
-            radius: Theme.radiusControl + 6
-            borderWidth: Theme.borderWidth
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusControl + 6
-            color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.90 : 0.95)
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
-        }
-    }
-
     contentItem: Item {
         id: wizardBody
-        focus: true
+        focus: wizardPopup.focus
 
         Keys.onEscapePressed: function(event) {
             wizardPopup.skipWizard()

@@ -46,8 +46,12 @@ Popup {
     property point anchorOriginLocal: Qt.point(width * 0.5, height * 0.5)
     property bool _openIntent: false
     property bool _cancellingExit: false
+    property bool wantsFocus: false
     readonly property bool isOpen: _openIntent
     readonly property alias glassBackground: popupGlassBg
+
+    signal popupAboutToShow()
+    signal popupOpened()
 
     // Popup is not derived from Item, so only read Window.window through parent/contentItem.
     readonly property var _hostWindow: (parent && parent.Window && parent.Window.window)
@@ -64,6 +68,7 @@ Popup {
 
     popupType: Popup.Item
     modal: false
+    focus: wantsFocus && !_cancellingExit
     padding: glassSize === "panel" ? Theme.glassPadPanel : Theme.glassPad
     margins: 6
     clip: false
@@ -235,10 +240,18 @@ Popup {
             return
         _openIntent = true
         syncBackdropOffset()
+        popupAboutToShow()
+    }
+
+    onOpened: {
+        if (_cancellingExit)
+            return
+        popupOpened()
     }
 
     onAboutToHide: {
-        _openIntent = false
+        if (!_cancellingExit)
+            _openIntent = false
     }
 
     onClosed: {

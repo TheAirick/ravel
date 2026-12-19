@@ -905,8 +905,9 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         }
         pumpMs(60);
 
-        auto* hoverFrost = findInPopup(tabHoverCard, QStringLiteral("glassBackgroundFrosted"));
-        auto* hoverShadow = findInPopup(tabHoverCard, QStringLiteral("glassBackgroundShadow"));
+        auto* hoverBg = tabHoverCard ? tabHoverCard->property("glassBackground").value<QQuickItem*>() : nullptr;
+        auto* hoverFrost = hoverBg ? findItem(hoverBg, QStringLiteral("glassBackgroundFrosted")) : nullptr;
+        auto* hoverShadow = hoverBg ? findItem(hoverBg, QStringLiteral("glassBackgroundShadow")) : nullptr;
         auto* suggFrost = spRoot ? findItem(spRoot, QStringLiteral("startPageSuggestionsFrostedBackdrop")) : nullptr;
         auto* suggShadow = spRoot ? findItem(spRoot, QStringLiteral("startPageSuggestionsSoftShadow")) : nullptr;
         auto* searchFrost = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchFrostedBackdrop")) : nullptr;
@@ -973,6 +974,11 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 spRoot->setProperty("selectedSuggestion", 1);
         }
 
+        // Evaluate parity while tabHoverCard, suggestions, search box, and add-shortcut are all active
+        // (inactive FrostedBackdrops drop Space-tint tracking for RAV-112).
+        bool const suggOk = frostMatches(suggFrost) && shadowMatches(suggShadow);
+        bool const searchOk = frostMatches(searchFrost) && shadowMatches(searchShadow);
+
         // Open add-shortcut popup to confirm its frosted surface matches as well.
         if (addPopup)
             QMetaObject::invokeMethod(addPopup, "open");
@@ -1025,8 +1031,6 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->clearClosedTabsForTesting();
         pumpUntil([&]() { return tabs->startPageState() == QStringLiteral("resting"); }, 600);
 
-        bool const suggOk = frostMatches(suggFrost) && shadowMatches(suggShadow);
-        bool const searchOk = frostMatches(searchFrost) && shadowMatches(searchShadow);
         c.step(QStringLiteral("6.glass-popout-parity"),
             suggOk && searchOk && addOk && ctxOk && suggOrderOk && allIdleOff && hoverOpened && gpuBlurOk,
             QStringLiteral("sugg=%1 search=%2 add=%3 ctx=%4 order=%5 idleOff=%6 hoverOpen=%7%8 gpu=%9")

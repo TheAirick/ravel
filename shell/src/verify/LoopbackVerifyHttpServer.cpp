@@ -954,6 +954,36 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.startsWith("GET /glass-white")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Glass White Backdrop</title>"
+                    "<style>html,body{margin:0;padding:44px;background:#FFFFFF;color:#111318;"
+                    "font:500 18px/1.6 sans-serif}h1{font-size:32px;margin:0 0 18px}"
+                    "p{max-width:760px;margin:0 0 16px}.bar{height:28px;margin:18px 0;background:#111318;opacity:0.12;border-radius:6px}</style>"
+                    "</head><body><h1>Bright white glass test page</h1>"
+                    "<p>This bright page checks how frosted glass keeps secondary text readable when a pop-up floats over white content.</p>"
+                    "<p>Every floating glass card should stay clear enough to show the soft blur while keeping text crisp and calm.</p>"
+                    "<p>Third line containing glass so the find bar reports exact matches across the page.</p>"
+                    "<div class=\"bar\"></div><div class=\"bar\"></div><div class=\"bar\"></div></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /glass-black")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Glass Black Backdrop</title>"
+                    "<style>html,body{margin:0;padding:44px;background:#000000;color:#F3F4F6;"
+                    "font:500 18px/1.6 sans-serif}h1{font-size:32px;margin:0 0 18px}"
+                    "p{max-width:760px;margin:0 0 16px}.bar{height:28px;margin:18px 0;background:#FFFFFF;opacity:0.14;border-radius:6px}</style>"
+                    "</head><body><h1>Deep black glass test page</h1>"
+                    "<p>This dark page checks how frosted glass keeps secondary text readable when a pop-up floats over black content.</p>"
+                    "<p>Every floating glass card should stay clear enough to show the soft blur while keeping text crisp and calm.</p>"
+                    "<p>Third line containing glass so the find bar reports exact matches across the page.</p>"
+                    "<div class=\"bar\"></div><div class=\"bar\"></div><div class=\"bar\"></div></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else {
                 QByteArray bodyBytes;
                 if (req.contains("/context-actions-hostile") && !m_contextActionsHostileHtml.isEmpty()) {

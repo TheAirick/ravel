@@ -23,7 +23,7 @@ GlassPopup {
 
     signal moveCancelled()
 
-    focus: true
+    wantsFocus: true
     padding: 0
     margins: 8
     z: zDropdown

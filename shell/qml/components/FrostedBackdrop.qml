@@ -18,11 +18,11 @@ Item {
     property real radius: Theme.radiusControl
     property color tintColor: Theme.withA(RavelConfig.glassColor, Math.min(0.86, Math.max(0.76, RavelConfig.glassOpacity + 0.02)))
     property color opaqueFallbackColor: Theme.withA(RavelConfig.glassColor, 1.0)
-    property color workspaceTint: Theme.workspaceTint
+    property color workspaceTint: active ? Theme.workspaceTint : "transparent"
     property color borderColor: Theme.popoverStroke
     property real borderWidth: Theme.borderWidth
     property real blurScale: 1.25
-    // RAV-86 contrast guard uniform (off by default in batch 1 via Theme.glassGuardEnabled = false)
+    // RAV-86 §3.2 contrast guard uniform (enabled by default via Theme.glassGuardEnabled = true)
     property real guardAlpha: Theme.glassGuardEnabled ? Theme.glassGuardAlpha : tintColor.a
     property real guardLo: Theme.glassGuardLo
     property real guardHi: Theme.glassGuardHi

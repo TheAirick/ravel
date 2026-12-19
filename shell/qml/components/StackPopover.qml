@@ -31,7 +31,7 @@ GlassPopup {
     signal memberDragOutEnded(real globalX, real globalY)
     signal moveSpaceRequested(string kind, string id, string workspaceId, Item anchorItem, var options)
 
-    focus: true
+    wantsFocus: true
     padding: 0
     margins: 6
     z: zPopover
@@ -241,7 +241,7 @@ GlassPopup {
     contentItem: FocusScope {
         id: keyScope
         anchors.fill: parent
-        focus: true
+        focus: stackPopover.focus
         opacity: stackPopover.dragOutActive ? 0.0 : 1.0
         Behavior on opacity {
             OpacityAnimator {

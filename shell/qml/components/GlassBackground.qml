@@ -2,7 +2,7 @@ import QtQuick
 import Ravel.Shell
 
 // The single shared material for every floating surface in Ravel (RAV-86).
-// Draws SoftShadow + FrostedBackdrop (with the off-by-default contrast guard in batch 1) +
+// Draws SoftShadow + FrostedBackdrop (with the §3.2 contrast guard) +
 // solid path + 1 px hairline rim. All tiers (including "tip" tooltips, Erik Dec 18) use live
 // blur unless `solid: true` is passed or the automatic fallbacks apply (glass off, software
 // renderer, or no backdrop source in the window).
@@ -20,6 +20,7 @@ Item {
     property string variant: "default"
     property bool active: visible && opacity > 0.01
     property bool showShadow: true
+    property real shadowOpacity: 1.0
     property real radius: _tierRadius
     property real borderWidth: Theme.borderWidth
     property color rimColor: isMedia ? Theme.glassMediaRim : Theme.glassRim
@@ -28,7 +29,7 @@ Item {
     property Item sourceItem: null
     property real sourceOffsetX: 0
     property real sourceOffsetY: 0
-    // Contrast guard uniforms (off in batch 1 while Theme.glassGuardEnabled is false).
+    // Contrast guard uniforms (enabled when Theme.glassGuardEnabled is true; off on media variant).
     property real guardAlpha: (Theme.glassGuardEnabled && !isMedia) ? Theme.glassGuardAlpha : tintColor.a
     property real guardLo: Theme.glassGuardLo
     property real guardHi: Theme.glassGuardHi
@@ -49,8 +50,11 @@ Item {
     readonly property color shadowColor: isMedia ? Theme.glassMediaShadowColor : Theme.glassShadowColor
     readonly property color tintColor: isMedia ? Theme.glassMediaTint : Theme.glassTintColor
     readonly property color _effectiveOpaqueColor: isMedia ? Theme.glassMediaSolid : Theme.withA(Theme.glassTint, 1.0)
-    readonly property color spaceTint: isMedia ? "transparent" : Theme.glassSpaceTint
-    readonly property color effectiveSolidColor: isMedia ? Theme.glassMediaSolid : Theme.glassSolid
+    // Avoid subscribing to animated Space tint tokens while inactive (RAV-112).
+    readonly property color spaceTint: (active && !isMedia) ? Theme.glassSpaceTint : "transparent"
+    readonly property color effectiveSolidColor: isMedia
+        ? Theme.glassMediaSolid
+        : (active ? Theme.glassSolid : Theme.glassTint)
     readonly property Item resolvedSourceItem: sourceItem
         ? sourceItem
         : ((autoBackdropSource && Window.window && Window.window.popoverBackdropSource)
@@ -72,6 +76,7 @@ Item {
         spread: glassRoot.shadowSpread
         offsetY: glassRoot.shadowOffsetY
         shadowColor: glassRoot.shadowColor
+        opacity: glassRoot.shadowOpacity
         active: glassRoot.active && glassRoot.showShadow
     }
 

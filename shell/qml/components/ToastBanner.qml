@@ -15,6 +15,7 @@ Item {
     property string iconName: ""
     property string primaryActionLabel: ""
     property string secondaryActionLabel: ""
+    readonly property alias glassBackground: toastGlassBg
 
     signal primaryActionClicked()
     signal secondaryActionClicked()

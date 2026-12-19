@@ -4,18 +4,16 @@ import QtQuick.Layouts
 import Ravel.Shell
 
 // Sleek frosted Browsing History popover/drawer triggered by Ctrl+H or the ··· App Menu (RAV-35).
-Popup {
+GlassPopup {
     id: historyPopup
 
     property var tabManager: null
-    property Item backdropSourceItem: null
     property string query: ""
     property var entries: []
     property int selectedIndex: 0
-    property bool activeOpen: false
     property bool confirmClearArmed: false
 
-    readonly property bool isOpen: activeOpen
+    readonly property bool activeOpen: isOpen
 
     signal entryOpened(string url)
 
@@ -29,6 +27,16 @@ Popup {
         }
     }
 
+    function syncListCurrentIndex() {
+        var n = historyPopup.entries ? historyPopup.entries.length : 0
+        historyList.currentIndex = (historyPopup.selectedIndex >= 0 && historyPopup.selectedIndex < n)
+            ? historyPopup.selectedIndex
+            : -1
+    }
+
+    onSelectedIndexChanged: syncListCurrentIndex()
+    onEntriesChanged: syncListCurrentIndex()
+
     function openHistory() {
         historyPopup.query = ""
         searchInput.text = ""
@@ -36,10 +44,11 @@ Popup {
         clearConfirmResetTimer.stop()
         historyPopup.selectedIndex = 0
         refreshEntries()
-        historyPopup.activeOpen = true
+        if (historyList.highlightItem && historyList.highlightItem.resetGlide)
+            historyList.highlightItem.resetGlide()
         historyPopup.open()
         Qt.callLater(function() {
-            if (historyPopup.activeOpen) {
+            if (historyPopup.isOpen) {
                 searchInput.forceActiveFocus()
                 searchInput.selectAll()
             }
@@ -47,7 +56,7 @@ Popup {
     }
 
     function closeHistory() {
-        historyPopup.activeOpen = false
+        historyPopup._openIntent = false
         historyPopup.confirmClearArmed = false
         clearConfirmResetTimer.stop()
         if (historyPopup.visible)
@@ -55,7 +64,7 @@ Popup {
     }
 
     function toggleHistory() {
-        if (historyPopup.activeOpen)
+        if (historyPopup.isOpen)
             closeHistory()
         else
             openHistory()
@@ -129,12 +138,11 @@ Popup {
         }
     }
 
-    popupType: Popup.Item
-    modal: false
-    focus: true
+    glassSize: "panel"
+    wantsFocus: true
     padding: 0
     margins: 0
-    z: 218
+    z: zPanel - 2
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     width: Math.min(520, Math.max(280, (parent ? parent.width : 600) - 32))
@@ -143,64 +151,8 @@ Popup {
     implicitHeight: contentCol.implicitHeight
 
     onClosed: {
-        historyPopup.activeOpen = false
         historyPopup.confirmClearArmed = false
         clearConfirmResetTimer.stop()
-    }
-
-    enter: Transition {
-        NumberAnimation {
-            property: "opacity"
-            from: 0.0
-            to: 1.0
-            duration: Motion.quick
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeOutCurve
-        }
-    }
-
-    exit: Transition {
-        NumberAnimation {
-            property: "opacity"
-            from: 1.0
-            to: 0.0
-            duration: Motion.fast
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInCurve
-        }
-    }
-
-    background: Item {
-        SoftShadow {
-            objectName: "historyPopoverSoftShadow"
-            anchors.fill: parent
-            radius: Theme.radiusControl + 2
-            blurSigma: 18.0
-            spread: 40.0
-            offsetY: 12.0
-            active: historyPopup.visible && historyPopup.opacity > 0.01
-        }
-
-        FrostedBackdrop {
-            objectName: "historyPopoverFrostedBackdrop"
-            anchors.fill: parent
-            sourceItem: historyPopup.backdropSourceItem
-                ? historyPopup.backdropSourceItem
-                : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
-            active: historyPopup.visible && historyPopup.opacity > 0.01
-            sourceOffsetX: historyPopup.x
-            sourceOffsetY: historyPopup.y
-            radius: Theme.radiusControl + 2
-            borderWidth: Theme.borderWidth
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusControl + 2
-            color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.86 : 0.92)
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
-        }
     }
 
     contentItem: Column {
@@ -393,7 +345,7 @@ Popup {
         Item {
             width: parent.width
             height: historyPopup.entries.length > 0
-                ? (Math.min(historyPopup.entries.length, 8) * 44 + 12)
+                ? (Math.min(historyPopup.entries.length, 8) * Theme.glassRowHTwoLine + 2 * Theme.glassPadPanel)
                 : 72
 
             Text {
@@ -414,11 +366,19 @@ Popup {
                 objectName: "historyListView"
                 visible: historyPopup.entries.length > 0
                 anchors.fill: parent
-                anchors.margins: 6
+                anchors.margins: Theme.glassPadPanel
                 clip: true
                 spacing: 0
                 boundsBehavior: Flickable.StopAtBounds
                 model: historyPopup.entries
+                highlightFollowsCurrentItem: false
+                onCountChanged: historyPopup.syncListCurrentIndex()
+                highlight: GlassHighlight {
+                    objectName: "historyPopoverHighlight"
+                    size: "panel"
+                    highlighted: historyPopup.selectedIndex >= 0 && historyPopup.selectedIndex < historyPopup.entries.length
+                    current: false
+                }
 
                 delegate: Item {
                     id: rowItem
@@ -434,16 +394,14 @@ Popup {
                     readonly property string entryFavicon: String(modelData.faviconSource || "")
 
                     width: historyList.width
-                    height: 44
+                    height: Theme.glassRowHTwoLine
 
                     Rectangle {
                         anchors.fill: parent
                         anchors.topMargin: 1
                         anchors.bottomMargin: 1
-                        radius: Theme.radiusRow
-                        color: rowItem.isSelected
-                            ? Theme.fillStrong
-                            : (rowMouse.containsMouse ? Theme.fillRowHover : "transparent")
+                        radius: Theme.glassRowRadiusPanel
+                        color: "transparent"
 
                         MouseArea {
                             id: rowMouse

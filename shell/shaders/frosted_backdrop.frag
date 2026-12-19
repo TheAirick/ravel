@@ -57,7 +57,7 @@ void main()
 
     // RAV-86 §3.2 contrast guard: pulls tint opacity up toward guardAlpha only where
     // the blurred page behind differs strongly in brightness from the glass tint.
-    // Setting guardAlpha == tintColor.a turns the guard off with zero visual change.
+    // Enabled by default via Theme.glassGuardEnabled; setting guardAlpha == tintColor.a turns it off.
     float guardA = clamp(guardAlpha, tintA, 1.0);
     vec3 frosted;
     if (guardA > tintA + 0.0001) {
