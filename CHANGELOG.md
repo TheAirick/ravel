@@ -4,6 +4,93 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.6 · December 19, 2026 · Ladybird engine of December 17, 2026
+
+### Engine: Ladybird of December 17, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- 76 changes to how pages and web features behave.
+- 73 changes to how fast and how correctly pages run scripts.
+- 72 changes to how pages are laid out and styled.
+- 14 changes to how pages and images are drawn.
+- Pages with extremely deeply nested HTML no longer crash the tab.
+- Color emoji now show up on Linux even when no emoji font is installed.
+- Many speed-ups to how quickly pages run their scripts.
+- More animated SVG graphics now play correctly.
+- Selecting and copying long passages of text is faster.
+
+### New
+
+- **When memory runs low, pages shown after sending a form can be unloaded, biggest first.** They go only after other tabs and come back by their address, so the form is never sent again; otherwise they stay loaded as before. Most text you typed comes back, but passwords and codes never do.
+- **The highlight behind the active tab now glides to the tab you switch to.** It used to jump from row to row. Switching Spaces still moves it at once, and with Motion set to Reduced in Appearance it jumps as before.
+- **Dragged tabs now lift when you pick them up, open a space where they will land, and settle into it.** The tabs below the space slide aside as you move, the same way in a folder, in the loose list and across into Pinned. Press Escape and everything glides back.
+- **Essentials and tile folders make room as you drag a tile over them.** The other tiles slide aside and an empty tile shows where yours will go, or drop on the middle of a tile to stack them. The dropped tile settles in with the bounce you chose.
+- **Folders in the sidebar now open and close smoothly, their tabs sliding in one after another.** Closing a folder tucks its tabs away quickly, and the rows below glide up or down instead of jumping. With Motion set to Reduced in Appearance the tabs only fade.
+- **Pinning a tab or adding it to Essentials now shows it travelling to its new place.** The tab glides from where it was to where it goes, and back again when you take it out. With Motion set to Reduced it fades in at its new place instead.
+- **Tabs and tiles in the sidebar now sink a little when you press them and spring back when you let go.** How much they bounce back follows the Bounce setting in Appearance. With Motion set to Reduced they show a pressed shade instead and don't move.
+- **New tabs now slide into the sidebar, and closed tabs fold away.** The tabs below make room or close the gap with a glide instead of jumping. With Motion set to Reduced in Appearance tabs only fade in and out.
+- **A new ravel-portable package brings working graphics to Arch, Fedora, Ubuntu and other distros.** It carries its own graphics drivers, so pages and effects draw on Intel and AMD graphics without extra setup. On NixOS, keep using the regular package, which uses the system's drivers.
+- **Search and switch Ravel's tabs from your own desktop launcher.** Walker, Rofi, Fuzzel, Wofi, Vicinae, KRunner, Ulauncher, Tofi, bemenu and Anyrun are supported. Run "ravel launchers connect" with your launcher's name to set it up, and "ravel launchers disconnect" to remove exactly what it added; nothing is installed until you ask.
+- **The sidebar player now follows you across Spaces and points to the Space where your media plays.** Several videos or songs stack up so you can switch between them, paused ones show which Space they are from, and a Space's dot takes its colour while something plays there. New Media settings choose what follows you and for how long.
+- **New tabs and closed Spaces now open on Ravel's own start page.** Closing a tab returns to the tab you used just before if it is still awake instead of waking pinned tabs, or shows a search box, your shortcuts, and recently closed tabs. New Tab opens a faint draft row that folds away if left empty, and you can customize the page or pick a website in Settings.
+- **Ads, trackers, and cookie pop-ups are blocked out of the box using lists bundled offline.** You can turn ad or cookie blocking off in Settings or for a single site from its address bar controls, with zero background downloads unless you opt in to daily updates.
+- **The About page in Settings now shows the date your Ravel build was made.** You can tell at a glance whether you are on a recent build, right next to the version number. Copying version info also includes a short build code for bug reports.
+- **The command palette, menus and downloads list now open with smoother motion.** Pressing Tab in the command palette narrows results to Tabs, Spaces, Actions, History or Archive with a filter chip, and Backspace clears it. Results cascade in with a gliding highlight, menus open from where you clicked, downloads rise from the bottom, and reduced motion fades instead.
+- **Switching Spaces now slides whole pages across the sidebar.** Picking a Space dot, using a shortcut or swiping with two fingers slides the tab list on a smooth spring while keeping Essentials, the address bar and the bottom strip still. With Motion set to Reduced in Appearance, Spaces cross-fade instead.
+- **Settings → About now shows a nightly build number.** Each update moves the number up by one so About, the version copy, and the release notes all name the same build.
+- **You can now turn smooth scrolling on or off in Settings.** Turn it off in General to make mouse wheel clicks jump straight to the spot and stop touchpad flicks from coasting, while keeping two-finger scrolling direct. Reduced motion turns smooth scrolling off automatically, and websites now get your Reduced motion choice too.
+
+### Fixed
+
+- **A tab left showing under a collapsed folder now stays visible when you click another tab.** It used to disappear back into the folder as soon as you switched away. Any tab you open in that collapsed folder stays visible too until you collapse the folder again, close it, or move it out.
+- **Tabs from another Space, or ones you just closed, no longer stay drawn in the sidebar.** After switching Spaces or closing tabs quickly, an old tab could stay half-hidden behind a split row or another tab until you restarted Ravel. It now disappears right away.
+- **Play and picture-in-picture in the sidebar player now work on a sleeping video in another Space.** The tab wakes or reloads in the background and goes on from where you left off, without leaving your Space. If the site wants a click before it plays sound, the player says Tap to resume and takes you to the tab.
+- **Non-square site icons keep their shape in History and the command palette.** Wide or tall site icons used to stretch to fill the square icon slot in the History drawer and command palette instead of staying centered at their natural shape.
+- **Frozen tabs now give back almost all of their memory.** A frozen tab used to keep 70 to 260 MB that compressing could not reach; now it keeps a few MB, and its video decoder sleeps with it. A frozen tab still uses some memory; an unloaded one doesn't.
+- **Big tabs that never finish loading now unload on time.** A tab still loading when it was due to unload used to stay loaded and frozen for good. Ravel now stops its load and, if it still won't finish, unloads it a minute later; when memory runs low, big tabs go first.
+- **The highlight around the selected tab is no longer cut off at its left and right edges.** Its soft glow and thin rim now show all the way round, at every sidebar width.
+- **Ravel no longer runs out of open files with dozens of tabs.** It starts with the highest open-file limit your system allows, and saving your session still works, or fails gently, when that limit is reached.
+- **The Settings tab shows a close button again when you point at it.** Ravel pages like Settings can't be unloaded, so their row now offers close (×) instead of the unload (–) button that did nothing. Other tabs keep unload, then close, as before.
+- **If your settings file breaks while Ravel runs, local automation turns off until it is fixed.** Your look, tabs and Space settings stay as they were, and Settings shows why. Fix the file and automation comes back as it was.
+- **Desktop launchers never see or open tabs from your Sandboxed Spaces.** Page titles reach the launcher cleaned, so a page can't fake another entry. While launcher search is on, any program running as you, AI agents included, can list tab titles and switch tabs, so Settings now says so.
+- **Agents reading a page that didn't load now get an error, not the browser's error page.** The error says what went wrong, such as an unknown site, a refused connection or a page that answered with an error code.
+- **Very long links opened from other apps now open in Ravel.** Links over about 8,000 characters used to be refused, even when Ravel wasn't running.
+- **A site that tries to download many files at once now asks you first.** The first file is saved and the rest wait for Allow or Block, which Ravel remembers for that site; files the page made itself can't be fetched again, so after Allow Ravel asks you to start those from the page. Agent tabs never ask and save only the first file.
+- **Ravel now reads your settings file exactly as its command-line tools do.** Settings written with quoted or dotted names, or in braces, used to be skipped, so a Space set to keep agents out could let them in. A file the tools already called broken now gets safe defaults until you fix it.
+- **With ravel-portable, apps that Ravel opens start with their usual settings.** Ravel's own graphics settings no longer reach the browser, file manager, password manager or Send To command it starts, where they could break them. With no desktop opener available, Ravel no longer starts a web browser on its own.
+- **Ravel no longer quits at start when it can't load any graphics driver.** It now draws with the processor instead and says so once: pages work, but scrolling and effects are slower. The message points to ravel-portable or nixGL for faster drawing.
+- **Rules files on Ubuntu, Debian and Fedora no longer get a false "other users can change it" warning.** These systems make new files writable by a group that only you are in. Ravel now accepts that, and still ignores run hooks in a file that other people really can change.
+- **The sidebar player shows only media you played: about 10 seconds with sound, or paused by you.** Opening a video page or a preview that starts by itself no longer puts it in the player, and while your video is on screen nothing else shows unless it is really playing, like music in another tab. A video in picture-in-picture shows in the player, pointing to its Space, with a button that takes you back to its tab.
+- **Starting a new video puts older paused videos away from the sidebar player.** Pausing what you are watching no longer brings back an earlier paused video, and finished videos clear after a few seconds. You can also choose in Media settings whether paused tabs you leave get a sidebar player.
+- **Dropdown menus on web pages open again.** Clicking a page's dropdown (like "Choose One" on a sign-up or benefits form) now opens a list right below it that you can pick from with the mouse or keyboard, and Escape or a click elsewhere closes it without changing anything. Before, the click did nothing and could leave the other dropdowns on the page stuck too.
+- **Pages now scroll and animate at your monitor's real refresh rate.** Ravel previously kept pages capped at 60 frames per second even on high-refresh displays. Each window, including Peek and Picture-in-Picture, now matches the monitor it is on and updates when you move it between screens, without waking sleeping tabs.
+- **Touchpad flicks now glide to a smooth stop, and horizontal scroll wheels go the right way.** Lifting your fingers after a touchpad swipe used to stop the page dead, and tilting the wheel sideways scrolled the wrong way. Swipes now coast to a stop, holding Shift while turning the wheel scrolls sideways, Alt with the wheel now scrolls normally, and each click scrolls as far as your desktop's setting says.
+- **Pages that use 3D graphics no longer crash the browser's graphics helper.** Opening pages that start WebGL, including YouTube, used to restart the graphics helper on Linux and could fall back to slower software drawing for the rest of the session. Those pages now stay on the GPU without crashing.
+- **Opening many tabs quickly uses far less memory and swap.** Ravel now watches its own memory use and swap space, unloading the largest sleeping tabs early when needed, compresses sleeping tabs faster, unloads ordinary tabs after 15 minutes instead of 30, and lets stale form-result tabs unload safely.
+- **Auto-archive skips tabs with unsaved work or active tasks.** Background tabs with unsaved forms, picture-in-picture video, active downloads, open prompts, or developer tools are kept safe until you finish.
+- **Closing tabs, navigating away, or quitting now asks before leaving unsaved work.** Pages with unsaved changes prompt in the browser so you can stay or leave instead of losing edits, including when closing folders or Spaces or restarting to update, and sites get a chance to save before they close.
+- **Damaged saved tabs and history files now recover automatically from backups.** Ravel keeps recent backup copies, moves damaged files aside instead of throwing them away, lets you know when your tabs are restored, and leaves files from newer versions untouched.
+- **Floating videos you opened yourself stay open, and paused videos stay put.** Returning to a video's tab no longer closes a floating video you opened by hand, while automatic floating videos still tuck back into the page. Switching tabs right after pausing a video no longer pops it out.
+- **Tab switching, sidebar focus, and site icons behave cleanly.** Ctrl+Tab skips sleeping tabs and tabs hidden inside closed folders, and clicking the sidebar, closing menus, or pressing Escape returns focus to the page while Find takes your first keystrokes. Opening another site in the same tab drops the previous icon.
+- **Sites remember things like YouTube theater mode after you restart Ravel.** When Ravel brings your tabs back on launch, temporary session cookies now come back too, including after a crash. Sandboxed Spaces still forget theirs when Ravel closes.
+- **Settings search highlights one result at a time, jumps to the setting, and uses plain labels.** Hovering a search result now highlights only that row instead of every row, clicking or pressing Enter opens and focuses the setting on its page, and results show plain section names and current values without internal setting names.
+- **Switching from a scrolled Space no longer leaves the next Space's sidebar blank.** Returning to a shorter Space after scrolling a longer one, such as an imported Space, could leave its folders and tabs hidden until you switched away and back again. Each Space now replaces the sidebar list cleanly so every folder and tab draws right away.
+- **Closing a Peek window with unsaved typing now asks before leaving, and Esc stays inside text boxes.** Pressing Esc while typing in a Peek window now goes to the page instead of dismissing the window. Closing, expanding, or restarting with a Peek window—or unloading a tab with the close button—now asks before leaving when the page warns of unsaved changes.
+
+### Smaller
+
+- **Ravel can tell you why a tab it would unload is still loaded.** The detailed status lists each such tab with its reason, such as still loading or unsaved edits, and says when a sent form's page was unloaded for memory. An agent asking to put an Always awake tab to sleep is told no.
+- **Switching to a Space with many tabs is now several times quicker.** The sidebar no longer tears down every row of the Space you leave while it draws the new one, so a Space with 200 tabs shows up in a fraction of the time it used to take.
+- **An open folder's name no longer lights up when you point at it.** A closed folder still does. With the keyboard, a thin ring shows which folder has focus.
+- **Tabs and tiles in the sidebar now open as soon as you press them, not when you let go.** Dragging them still works, and the page only takes the keyboard once you let go without dragging. Middle-click, right-click, the close button and split views still act when you let go.
+- **The sidebar now scrolls to show the active tab when you switch to one that is out of sight.** It scrolls just far enough to show the whole tab and leaves the list alone when the tab is already in view. With Motion set to Reduced it jumps there at once.
+- **Paused videos and music in background tabs no longer keep Ravel busy.** Ravel used to check a tab's media every second and a half for as long as the tab stayed open, and now checks only while something plays and for a few seconds after you pause, skip or switch to it. The sidebar player and picture-in-picture work as before.
+- **Switching tabs and Spaces stays smooth when you have many tabs open, even while the disk is busy.** Ravel now saves your open tabs in the background instead of pausing the window to write them, and skips the save when nothing changed. Quitting still saves everything before Ravel closes, and a crash during a save keeps your last saved tabs.
+- **Idle or slow programs can no longer tie up the local automation service.** Connections that stall are closed, so other scripts and the command-line tool still get an answer.
+- **The open-source licenses page now lists toml++.** Ravel now uses it to read its settings files, so its license ships with Ravel too.
+- **Outside NixOS, Ravel tells you when NVIDIA's own driver means it has to draw with the processor.** The notice suggests nixGL or your distro's Ravel package for faster drawing. Laptops that also have an Intel or AMD graphics chip draw with that chip and see no notice.
+
 ## 0.1.0-nightly.20261216 · December 16, 2026 · Ladybird engine of December 12, 2026
 
 ### New
