@@ -981,7 +981,7 @@ GlassPopup {
                                     })
                                 }
                                 sendToFlyout.menuItems = items
-                                sendToFlyout.openAt(sendToToolTile, 0, sendToToolTile.height + 4)
+                                sendToFlyout.openBelow(sendToToolTile, 4)
                             }
                         }
                     }
@@ -1426,7 +1426,7 @@ GlassPopup {
                         if (siteControls.showDownloadsRow)
                             items.push({ id: "reset-permissions", label: qsTr("Reset Site Permissions") })
                         moreFlyout.menuItems = items
-                        moreFlyout.openAt(moreBtn, 0, moreBtn.height + 4)
+                        moreFlyout.openBelow(moreBtn, 4)
                     }
                 }
             }

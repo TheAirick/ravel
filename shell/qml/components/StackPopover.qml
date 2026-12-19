@@ -398,7 +398,7 @@ GlassPopup {
                             { separator: true },
                             { id: "close-all", label: qsTr("Close all"), destructive: true }
                         ]
-                        headerMenu.openAt(moreBtn, 0, moreBtn.height + 4)
+                        headerMenu.openBelow(moreBtn, 4)
                     }
                 }
             }

@@ -86,6 +86,13 @@ Item {
         anchors.leftMargin: 10
         spacing: 7
 
+        HoverHandler {
+            onHoveredChanged: {
+                if (hovered && row.menuCard)
+                    row.menuCard.clearHoveredRow(null, row.inSubmenu)
+            }
+        }
+
         Repeater {
             model: row.isSwatches ? row.modelData.swatches : []
 
@@ -137,6 +144,13 @@ Item {
         id: chipsArea
         visible: row.isChips
         anchors.fill: parent
+
+        HoverHandler {
+            onHoveredChanged: {
+                if (hovered && row.menuCard)
+                    row.menuCard.clearHoveredRow(null, row.inSubmenu)
+            }
+        }
 
         Row {
             id: chipsRow
@@ -465,7 +479,23 @@ Item {
             onEntered: {
                 if (!row.menuCard)
                     return
-                row.menuCard.setHoveredRow(row, row.inSubmenu)
+                if (!row.menuCard.pointerEnteredRow(row, row.inSubmenu))
+                    return
+                if (row.inSubmenu) {
+                    row.menuCard.cancelSubmenuClose()
+                    return
+                }
+                if (row.hasSubmenu)
+                    row.menuCard.scheduleOpenSubmenu(row.modelData, actionRow)
+                else
+                    row.menuCard.scheduleCloseSubmenu()
+            }
+
+            onPositionChanged: function(mouse) {
+                if (!row.menuCard)
+                    return
+                if (!row.menuCard.pointerMovedOnRow(row, row.inSubmenu, mouse.x, mouse.y))
+                    return
                 if (row.inSubmenu) {
                     row.menuCard.cancelSubmenuClose()
                     return
@@ -479,7 +509,6 @@ Item {
             onExited: {
                 if (!row.menuCard)
                     return
-                row.menuCard.clearHoveredRow(row, row.inSubmenu)
                 if (!row.inSubmenu && row.hasSubmenu)
                     row.menuCard.scheduleCloseSubmenu()
             }
