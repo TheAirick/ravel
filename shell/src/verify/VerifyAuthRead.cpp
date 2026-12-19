@@ -1,6 +1,7 @@
 #include "automation/AuthReadService.h"
 #include "automation/AutomationServer.h"
 #include "config/RavelConfig.h"
+#include "engine/ContentBlockerBridge.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -523,6 +524,37 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                         .arg(openVisDeniedDomainOk ? "true" : "false")
                         .arg(openVisOk ? "true" : "false"));
 
+                // Step 6b (RAV-103): AuthRead jobs wait while startup content-blocker policy is pending
+                // and run automatically once the policy is installed.
+                {
+                    Ravel::ContentBlockerBridge::setStartupPolicyPending(true);
+                    QJsonObject heldResp;
+                    bool heldDone = false;
+                    Ravel::AuthReadRequestParams heldParams;
+                    heldParams.space = QStringLiteral("Automation");
+                    heldParams.url = baseUrl + QStringLiteral("/auth-dashboard");
+                    authReadService.startAuthRead(heldParams, [&](QJsonObject const& res) {
+                        heldResp = res;
+                        heldDone = true;
+                    });
+                    waitUntil([&]() { return heldDone; }, 200);
+                    bool const heldWhilePending = !heldDone && authReadService.activeJobCount() >= 1;
+                    Ravel::ContentBlockerBridge::setStartupPolicyPending(false);
+                    bool const completedAfterRelease = waitUntil([&]() { return heldDone; }, 12000);
+                    bool const heldResultOk = completedAfterRelease
+                        && heldResp.value(QStringLiteral("ok")).toBool(false)
+                        && heldResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                        && heldResp.value(QStringLiteral("text")).toString().contains(QStringLiteral("Severance Episode 4"));
+                    reportStep(
+                        QStringLiteral("6b.startup-blocker-hold"),
+                        heldWhilePending && heldResultOk,
+                        QStringLiteral("heldWhilePending=%1 completed=%2 ok=%3 status=%4")
+                            .arg(heldWhilePending ? "true" : "false")
+                            .arg(completedAfterRelease ? "true" : "false")
+                            .arg(heldResp.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(heldResp.value(QStringLiteral("status")).toString()));
+                }
+
                 // Step 7: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
                 if (seedTabId >= 0)
                     tabMgr->closeTab(seedTabId);
@@ -566,7 +598,7 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-auth-read FAILED (" << authFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-auth-read OK (7/7 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-auth-read OK (8/8 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

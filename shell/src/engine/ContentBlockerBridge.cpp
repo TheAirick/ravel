@@ -26,7 +26,10 @@
 #include <ctime>
 #include <fcntl.h>
 #include <iostream>
+#include <mutex>
 #include <sys/stat.h>
+#include <utility>
+#include <vector>
 
 namespace Ravel {
 
@@ -34,6 +37,34 @@ namespace {
 
 std::atomic<bool> g_startupPolicyPending { false };
 std::atomic<bool> g_startupPolicyAppliedAfterFirstFrame { false };
+
+struct StartupPolicyListenerRegistry {
+    std::mutex mutex;
+    uint64_t nextId { 1 };
+    std::vector<std::pair<uint64_t, ContentBlockerBridge::StartupPolicyReadyCallback>> listeners;
+};
+
+StartupPolicyListenerRegistry& startupPolicyListeners()
+{
+    static StartupPolicyListenerRegistry registry;
+    return registry;
+}
+
+void notifyStartupPolicyReadyListeners()
+{
+    std::vector<ContentBlockerBridge::StartupPolicyReadyCallback> callbacks;
+    {
+        auto& reg = startupPolicyListeners();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        callbacks.reserve(reg.listeners.size());
+        for (auto const& entry : reg.listeners)
+            callbacks.push_back(entry.second);
+    }
+    for (auto const& cb : callbacks) {
+        if (cb)
+            cb();
+    }
+}
 
 constexpr std::array<char const*, 3> kBundledListFiles = {
     "easyList.txt",
@@ -337,7 +368,9 @@ bool ContentBlockerBridge::isStartupPolicyPending()
 
 void ContentBlockerBridge::setStartupPolicyPending(bool pending)
 {
-    g_startupPolicyPending.store(pending, std::memory_order_release);
+    bool const wasPending = g_startupPolicyPending.exchange(pending, std::memory_order_acq_rel);
+    if (wasPending && !pending)
+        notifyStartupPolicyReadyListeners();
 }
 
 bool ContentBlockerBridge::startupPolicyAppliedAfterFirstFrame()
@@ -354,6 +387,28 @@ void ContentBlockerBridge::resetStartupPolicyState()
 {
     g_startupPolicyPending.store(false, std::memory_order_release);
     g_startupPolicyAppliedAfterFirstFrame.store(false, std::memory_order_release);
+}
+
+uint64_t ContentBlockerBridge::addStartupPolicyReadyListener(StartupPolicyReadyCallback callback)
+{
+    auto& reg = startupPolicyListeners();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    uint64_t const id = reg.nextId++;
+    reg.listeners.emplace_back(id, std::move(callback));
+    return id;
+}
+
+void ContentBlockerBridge::removeStartupPolicyReadyListener(uint64_t listenerId)
+{
+    if (listenerId == 0)
+        return;
+    auto& reg = startupPolicyListeners();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    reg.listeners.erase(
+        std::remove_if(reg.listeners.begin(), reg.listeners.end(), [listenerId](auto const& entry) {
+            return entry.first == listenerId;
+        }),
+        reg.listeners.end());
 }
 
 }

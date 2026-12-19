@@ -5,6 +5,9 @@
 #include <QList>
 #include <QString>
 
+#include <cstdint>
+#include <functional>
+
 namespace WebView {
 class Application;
 struct ContentBlockingSnapshot;
@@ -52,6 +55,10 @@ public:
     static bool startupPolicyAppliedAfterFirstFrame();
     static void markStartupPolicyAppliedAfterFirstFrame();
     static void resetStartupPolicyState();
+
+    using StartupPolicyReadyCallback = std::function<void()>;
+    static uint64_t addStartupPolicyReadyListener(StartupPolicyReadyCallback callback);
+    static void removeStartupPolicyReadyListener(uint64_t listenerId);
 };
 
 }
