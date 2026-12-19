@@ -846,8 +846,7 @@ and Appearance in light mode.
   the rail. Same keys and results, one less popup layer.
 - **Shortcut results** are ordered as the shortcut catalogue lists them ("Close menus or Mini Ravel"
   first); search groups are ordered by their best match, with Shortcuts last.
-- **Row labels keep today's wording** ("Accent Color", "Glass Effect"); the mockups' sentence case
-  would rename strings that tests and users already know. Window controls stays a segmented control.
+- **Row labels use plain sentence case** ("Accent color", "Glass effect"), matching the search index and checked by --verify-settings. Window controls stays a segmented control.
 - **The narrow page list** shows for a fresh Settings tab (`ravel://settings`, which still lands on
   General per Q8) and after Back from a page opened from the list.
 - **Licences:** Ladybird, Qt, Inter and Lucide. JetBrains Mono is not bundled, so it is not listed.
