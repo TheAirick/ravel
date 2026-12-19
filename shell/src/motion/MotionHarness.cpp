@@ -5727,18 +5727,7 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
             .arg(bFirstCpu.frames).arg(bFirstCpu.p50, 0, 'f', 3).arg(bFirstCpu.max, 0, 'f', 3)
             .arg(kDelegateFrameMaxMs, 0, 'f', 1)
             .arg(bFirstWall.p50, 0, 'f', 3).arg(bFirstWall.max, 0, 'f', 3);
-        if (bFirstCpu.frames > 0 && bFirstCpu.p50 > kDelegateFrameMaxMs) {
-            // RAV-108: SpaceStrip synchronously builds fresh SpacePagerPage instances + TabRow
-            // delegates + forceLayout() during switchWorkspace (40-90 ms). Report loudly as
-            // KNOWN-SLOW with the measured time and bug link until RAV-108 fixes it, then switch
-            // back to a hard FAIL at the unchanged 8.0 ms limit.
-            std::cout << "KNOWN-SLOW " << delegateName.toStdString()
-                      << " (" << delegateDetail.toStdString()
-                      << "; tracked in RAV-108 https://nullbee.com/f/RAV-108)\n"
-                      << std::flush;
-        } else {
-            ctx.report(delegateName, bFirstCpu.frames > 0 && bFirstCpu.p50 <= kDelegateFrameMaxMs, delegateDetail);
-        }
+        ctx.report(delegateName, bFirstCpu.frames > 0 && bFirstCpu.p50 <= kDelegateFrameMaxMs, delegateDetail);
         ctx.report(QStringLiteral("budget %1 after first frame%2").arg(label, tag),
             bSlideCpu.frames > 0 && !slideRunMaxCpu.isEmpty()
                 && bSlideCpu.p95 <= kBudgetP95Ms && slideMedRunMaxCpu <= kBudgetMaxMs,
