@@ -606,6 +606,11 @@ EOF
               "--set-default"
               "RAVEL_CONTENT_BLOCKER_LISTS_DIR"
               "${ravelBlockLists}/share/ravel/content-blocking"
+              # RAV-103: qmlcachegen and libQt6Qml come from the same Nix closure, so precompiled
+              # QML AOT units always match runtime types (saves ~80-100 ms of start-up UI CPU).
+              "--set-default"
+              "QV4_SKIP_AOT_VALIDATION"
+              "1"
             ];
 
             meta = {
