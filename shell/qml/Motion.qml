@@ -277,4 +277,17 @@ QtObject {
     readonly property int meterDelay: ms(40)    // after the card starts its 180 ms entrance
     readonly property int meterSwap: fade(90)   // = fast, number/state cross-fade
     readonly property int chipSelect: fade(140) // chip fill change
+
+    // ---- RAV-86 glass popup & highlight motion (§3.5) ----
+    readonly property int glassIn: quick
+    readonly property int glassOut: fast
+    readonly property int glassFadeIn: fade(reducedMotion ? reducedFade : 140)
+    readonly property int glassFadeOut: fade(90)
+    readonly property real glassFromScale: 0.96
+    readonly property real glassLeaveScale: 0.98
+    readonly property var glassInCurve: emilEaseOut
+    readonly property var glassOutCurve: easeInCurve
+    readonly property int glassHighlightGlide: menuGlide
+    readonly property int glassHighlightFadeIn: fade(50)
+    readonly property int glassHighlightFadeOut: fade(200)
 }

@@ -280,6 +280,9 @@ foreach(_comp
     FolderTileGrid.qml
     FrostedBackdrop.qml
     FullscreenToast.qml
+    GlassBackground.qml
+    GlassHighlight.qml
+    GlassPopup.qml
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
@@ -356,6 +359,7 @@ foreach(_comp
     SpacePagerPage.qml
     SpaceStrip.qml
     SpaceSwitcher.qml
+    SpaceTintHeader.qml
     SplitTabRow.qml
     StackPopover.qml
     StartPage.qml
@@ -445,6 +449,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyContextActions.cpp
     src/verify/VerifyEssentials.cpp
     src/verify/VerifyGates.h
+    src/verify/VerifyGlass.cpp
     src/verify/VerifyIcons.cpp
     src/verify/VerifyImport.cpp
     src/verify/VerifyLifecycle.cpp
@@ -728,6 +733,9 @@ qt_add_qml_module(ravel-shell
         qml/components/FolderTileGrid.qml
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
+        qml/components/GlassBackground.qml
+        qml/components/GlassHighlight.qml
+        qml/components/GlassPopup.qml
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
@@ -799,6 +807,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SpacePagerPage.qml
         qml/components/SpaceStrip.qml
         qml/components/SpaceSwitcher.qml
+        qml/components/SpaceTintHeader.qml
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml
         qml/components/StartPage.qml
@@ -979,6 +988,8 @@ if(Qt6DBus_FOUND)
     target_link_libraries(ravel-shell PRIVATE Qt6::DBus)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_DBUS=1)
 endif()
+
+target_compile_definitions(ravel-shell PRIVATE RAVEL_SHELL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_WAYLAND=1)

@@ -242,130 +242,66 @@ Column {
 
                 groupTitle: ""
 
-                // Space identity header: accent dot (or glyph) + bold Space name + badge + status
-                Item {
+                // Space identity header: soft Space colour wash + dot (or glyph) + bold name + badge + status
+                SpaceTintHeader {
                     id: spaceHeader
                     objectName: "settingsAutomationSpaceHeader_" + spaceCard.workspaceId
-                    width: parent ? parent.width : 0
-                    implicitHeight: Math.max(40, headerRow.implicitHeight + 18)
-                    height: implicitHeight
+                    spaceColor: spaceCard.accent
+                    title: spaceCard.name
+                    icon: spaceCard.icon
+                    dotObjectName: "settingsAutomationSpaceDot_" + spaceCard.workspaceId
+                    iconObjectName: "settingsAutomationSpaceIcon_" + spaceCard.workspaceId
+                    titleObjectName: "settingsAutomationSpaceName_" + spaceCard.workspaceId
 
                     Rectangle {
-                        anchors.fill: parent
-                        color: Theme.dark ? Qt.rgba(1, 1, 1, 0.02) : Qt.rgba(0, 0, 0, 0.018)
-                    }
-
-                    RowLayout {
-                        id: headerRow
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.leftMargin: Theme.settingsRowPadX
-                        anchors.rightMargin: Theme.settingsRowPadX
-                        spacing: 8
-
-                        // Accent color dot or configured emoji/icon glyph
-                        Item {
-                            Layout.preferredWidth: spaceCard.hasIcon ? 18 : 10
-                            Layout.preferredHeight: 18
-                            Layout.alignment: Qt.AlignVCenter
-
-                            Rectangle {
-                                objectName: "settingsAutomationSpaceDot_" + spaceCard.workspaceId
-                                visible: !spaceCard.hasIcon
-                                anchors.centerIn: parent
-                                width: 10
-                                height: 10
-                                radius: 5
-                                color: spaceCard.accent
-                            }
-
-                            Text {
-                                objectName: "settingsAutomationSpaceIcon_" + spaceCard.workspaceId
-                                visible: spaceCard.hasIcon
-                                anchors.centerIn: parent
-                                text: spaceCard.icon
-                                textFormat: Text.PlainText
-                                color: Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 14
-                                font.hintingPreference: Font.PreferNoHinting
-                            }
-                        }
+                        id: spaceTypePill
+                        objectName: "settingsAutomationSpaceBadge_" + spaceCard.workspaceId
+                        visible: spaceHeader.width >= 220
+                        Layout.preferredWidth: Math.min(spaceTypeLabel.implicitWidth + 12, Math.max(44, spaceHeader.width * 0.42))
+                        Layout.preferredHeight: 19
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: 9.5
+                        color: spaceCard.isAutomation
+                            ? Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.16 : 0.12)
+                            : Theme.fillMuted
+                        border.width: 1
+                        border.color: spaceCard.isAutomation
+                            ? Theme.withA(Theme.workspaceAccent, 0.30)
+                            : Theme.settingsRowDivider
 
                         Text {
-                            objectName: "settingsAutomationSpaceName_" + spaceCard.workspaceId
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 32
-                            Layout.alignment: Qt.AlignVCenter
-                            text: spaceCard.name
+                            id: spaceTypeLabel
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 6
+                            horizontalAlignment: Text.AlignHCenter
+                            text: spaceCard.isAutomation ? qsTr("Automation Space") : qsTr("Space")
                             textFormat: Text.PlainText
-                            color: Theme.textPrimary
+                            color: spaceCard.isAutomation ? Theme.workspaceAccent : Theme.textTertiary
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody
-                            font.weight: Theme.fontWeightSemiBold
+                            font.pixelSize: Theme.fontSmall - 1
+                            font.weight: Theme.fontWeightMedium
                             font.hintingPreference: Font.PreferNoHinting
                             elide: Text.ElideRight
                         }
-
-                        Rectangle {
-                            id: spaceTypePill
-                            objectName: "settingsAutomationSpaceBadge_" + spaceCard.workspaceId
-                            visible: spaceHeader.width >= 220
-                            Layout.preferredWidth: Math.min(spaceTypeLabel.implicitWidth + 12, Math.max(44, spaceHeader.width * 0.42))
-                            Layout.preferredHeight: 19
-                            Layout.alignment: Qt.AlignVCenter
-                            radius: 9.5
-                            color: spaceCard.isAutomation
-                                ? Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.16 : 0.12)
-                                : Theme.fillMuted
-                            border.width: 1
-                            border.color: spaceCard.isAutomation
-                                ? Theme.withA(Theme.workspaceAccent, 0.30)
-                                : Theme.settingsRowDivider
-
-                            Text {
-                                id: spaceTypeLabel
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.leftMargin: 6
-                                anchors.rightMargin: 6
-                                horizontalAlignment: Text.AlignHCenter
-                                text: spaceCard.isAutomation ? qsTr("Automation Space") : qsTr("Space")
-                                textFormat: Text.PlainText
-                                color: spaceCard.isAutomation ? Theme.workspaceAccent : Theme.textTertiary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSmall - 1
-                                font.weight: Theme.fontWeightMedium
-                                font.hintingPreference: Font.PreferNoHinting
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        Text {
-                            objectName: "settingsAutomationSpaceStatus_" + spaceCard.workspaceId
-                            Layout.alignment: Qt.AlignVCenter
-                            text: spaceCard.currentTrust === "full-control"
-                                ? qsTr("Full control")
-                                : (spaceCard.currentTrust === "read-only"
-                                    ? qsTr("Read-only")
-                                    : qsTr("Off"))
-                            textFormat: Text.PlainText
-                            color: spaceCard.spaceAccessActive ? Theme.workspaceAccent : Theme.textTertiary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall
-                            font.weight: Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
                     }
 
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 1
-                        color: Theme.settingsRowDivider
+                    Text {
+                        objectName: "settingsAutomationSpaceStatus_" + spaceCard.workspaceId
+                        Layout.alignment: Qt.AlignVCenter
+                        text: spaceCard.currentTrust === "full-control"
+                            ? qsTr("Full control")
+                            : (spaceCard.currentTrust === "read-only"
+                                ? qsTr("Read-only")
+                                : qsTr("Off"))
+                        textFormat: Text.PlainText
+                        color: spaceCard.spaceAccessActive ? Theme.workspaceAccent : Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
                     }
                 }
 

@@ -44,6 +44,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(qreal glassOpacity READ glassOpacity NOTIFY configChanged)
     Q_PROPERTY(QColor elevatedColor READ elevatedColor NOTIFY configChanged)
     Q_PROPERTY(QColor popoverColor READ popoverColor NOTIFY configChanged)
+    Q_PROPERTY(bool hasCustomPopoverColor READ hasCustomPopoverColor NOTIFY configChanged)
     Q_PROPERTY(QColor accent READ accent NOTIFY configChanged)
     Q_PROPERTY(QColor accentText READ accentText NOTIFY configChanged)
     Q_PROPERTY(QColor danger READ danger NOTIFY configChanged)
@@ -323,6 +324,7 @@ public:
     qreal glassOpacity() const { return m_state.glassOpacity; }
     QColor elevatedColor() const { return m_state.elevatedColor; }
     QColor popoverColor() const { return m_state.popoverColor; }
+    bool hasCustomPopoverColor() const { return m_state.hasCustomPopoverColor; }
     QColor accent() const { return m_state.accent; }
     QColor accentText() const { return m_state.accentText; }
     QColor danger() const { return m_state.danger; }

@@ -11,6 +11,9 @@ layout(std140, binding = 0) uniform buf {
     float radius;
     float blurScale;
     float borderWidth;
+    float guardAlpha;
+    float guardLo;
+    float guardHi;
     vec4 tintColor;
     vec4 workspaceTint;
     vec4 borderColor;
@@ -52,8 +55,20 @@ void main()
     // during slide-in/slide-out remain smoothly frosted without dark fringes.
     vec3 backdropRgb = acc.rgb + tintStraightRgb * (1.0 - clamp(acc.a, 0.0, 1.0));
 
-    // Composite premultiplied frosted glass tint and Space accent tint over opaque backdropRgb.
-    vec3 frosted = backdropRgb * (1.0 - tintA) + tintColor.rgb;
+    // RAV-86 §3.2 contrast guard: pulls tint opacity up toward guardAlpha only where
+    // the blurred page behind differs strongly in brightness from the glass tint.
+    // Setting guardAlpha == tintColor.a turns the guard off with zero visual change.
+    float guardA = clamp(guardAlpha, tintA, 1.0);
+    vec3 frosted;
+    if (guardA > tintA + 0.0001) {
+        float lb = dot(backdropRgb, vec3(0.2126, 0.7152, 0.0722));
+        float lt = dot(tintStraightRgb, vec3(0.2126, 0.7152, 0.0722));
+        float k = smoothstep(guardLo, max(guardHi, guardLo + 0.001), abs(lb - lt));
+        float effectiveA = mix(tintA, guardA, k);
+        frosted = backdropRgb * (1.0 - effectiveA) + tintStraightRgb * effectiveA;
+    } else {
+        frosted = backdropRgb * (1.0 - tintA) + tintColor.rgb;
+    }
     frosted = frosted * (1.0 - clamp(workspaceTint.a, 0.0, 1.0)) + workspaceTint.rgb;
 
     // Rounded-rect SDF clip + crisp 1 px hairline rim in the same draw call.

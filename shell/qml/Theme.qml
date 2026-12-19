@@ -358,4 +358,62 @@ QtObject {
     readonly property int   perfRowH: pick(36, 40, 44)
     readonly property int   perfStatH: pick(56, 64, 68)
     readonly property string fontMono: "monospace"
+
+    // ---- RAV-86 unified glass tokens ----
+    // Floating surfaces follow the sidebar's glass colour; an explicit popover colour in a user's
+    // theme file still wins (Erik, Dec 18). Existing tokens above stay untouched in batch 1.
+    function compositeOver(fg: color, bg: color): color {
+        var a = Math.max(0.0, Math.min(1.0, fg.a))
+        var inv = 1.0 - a
+        return Qt.rgba(fg.r * a + bg.r * inv, fg.g * a + bg.g * inv, fg.b * a + bg.b * inv, 1.0)
+    }
+    readonly property color glassTint: RavelConfig.hasCustomPopoverColor
+        ? RavelConfig.popoverColor
+        : RavelConfig.glassColor
+    readonly property real glassTintAlpha: Math.min(0.86, Math.max(0.76, RavelConfig.glassOpacity + 0.02))
+    readonly property color glassTintColor: withA(glassTint, glassTintAlpha)
+    readonly property bool glassGuardEnabled: false
+    readonly property real glassGuardAlpha: 0.92
+    readonly property real glassGuardLo: 0.15
+    readonly property real glassGuardHi: 0.70
+    readonly property color glassSpaceTint: workspaceTint
+    readonly property real glassBlurScale: 1.25
+    readonly property color glassSolid: compositeOver(glassSpaceTint, withA(glassTint, 1.0))
+    readonly property color glassRim: popoverStroke
+    readonly property color glassDivider: popoutDivider
+    readonly property color glassShadowColor: Qt.rgba(0, 0, 0, dark ? 0.44 : 0.24)
+
+    // Media variant (always-dark over fullscreen video, e.g. FullscreenToast)
+    readonly property color glassMediaTint: Qt.rgba(0.08, 0.09, 0.12, 0.78)
+    readonly property color glassMediaSolid: Qt.rgba(0.08, 0.09, 0.12, 0.92)
+    readonly property color glassMediaRim: Qt.rgba(1.0, 1.0, 1.0, 0.16)
+    readonly property color glassMediaShadowColor: Qt.rgba(0, 0, 0, 0.45)
+
+    // Shadow tiers: card matches hover pop-outs & RAV-83 start page (12/28/6);
+    // panel matches large floating panels (18/40/12); tip matches tooltips/pills (7/14/3).
+    readonly property var glassShadowCard: ({ sigma: 12.0, spread: 28.0, offsetY: 6.0 })
+    readonly property var glassShadowPanel: ({ sigma: 18.0, spread: 40.0, offsetY: 12.0 })
+    readonly property var glassShadowTip: ({ sigma: 7.0, spread: 14.0, offsetY: 3.0 })
+
+    // Shape & density tiers
+    readonly property int glassRadius: popoutRadius
+    readonly property int glassRadiusPanel: glassRadius + 4
+    readonly property int glassRadiusTip: tooltipRadius
+    readonly property int glassPad: 4
+    readonly property int glassPadPanel: 6
+    readonly property int glassPadContent: popoutPad
+    readonly property int glassRowRadius: Math.max(4, glassRadius - glassPad)
+    readonly property int glassRowRadiusPanel: Math.max(6, glassRadiusPanel - glassPadPanel)
+    readonly property int glassRowH: pick(26, 28, 30)
+    readonly property int glassRowHTwoLine: popoutRowH
+
+    // Row highlight states (§3.4)
+    readonly property color glassHover: fillButtonHover
+    readonly property color glassCurrent: inkA(0.12)
+    readonly property color glassCurrentHover: fillStrong
+
+    // Space colour header wash tokens (Erik, Dec 18)
+    readonly property real spaceHeaderWashAlpha: dark ? 0.14 : 0.10
+    readonly property real spaceHeaderWashFadeStop: 0.60
+    readonly property color spaceHeaderBaseFill: dark ? inkA(0.02) : inkA(0.018)
 }

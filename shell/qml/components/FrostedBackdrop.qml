@@ -22,6 +22,10 @@ Item {
     property color borderColor: Theme.popoverStroke
     property real borderWidth: Theme.borderWidth
     property real blurScale: 1.25
+    // RAV-86 contrast guard uniform (off by default in batch 1 via Theme.glassGuardEnabled = false)
+    property real guardAlpha: Theme.glassGuardEnabled ? Theme.glassGuardAlpha : tintColor.a
+    property real guardLo: Theme.glassGuardLo
+    property real guardHi: Theme.glassGuardHi
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
@@ -107,6 +111,9 @@ Item {
             readonly property real radius: frostedRoot.radius
             readonly property real blurScale: frostedRoot.blurScale
             readonly property real borderWidth: frostedRoot.borderWidth
+            readonly property real guardAlpha: frostedRoot.guardAlpha
+            readonly property real guardLo: frostedRoot.guardLo
+            readonly property real guardHi: frostedRoot.guardHi
             readonly property color tintColor: frostedRoot.tintColor
             readonly property color workspaceTint: frostedRoot.workspaceTint
             readonly property color borderColor: frostedRoot.borderColor
