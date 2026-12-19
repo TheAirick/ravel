@@ -3145,6 +3145,11 @@ bool RavelConfig::isValidMediaPausedElsewhere(QString const& v)
     return v == QStringLiteral("stay") || v == QStringLiteral("follow");
 }
 
+bool RavelConfig::isValidMediaLeftPaused(QString const& v)
+{
+    return v == QStringLiteral("show") || v == QStringLiteral("hide");
+}
+
 bool RavelConfig::isValidMediaKeepPaused(QString const& v)
 {
     return v == QStringLiteral("dismissed") || v == QStringLiteral("1h") || v == QStringLiteral("1d")
@@ -3182,6 +3187,17 @@ void RavelConfig::setMediaPausedElsewhere(QString const& value)
         QStringLiteral("paused_elsewhere"),
         ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
         [value](ConfigState& s) { s.mediaPausedElsewhere = value; });
+}
+
+void RavelConfig::setMediaLeftPaused(QString const& value)
+{
+    if (!isValidMediaLeftPaused(value) || m_state.mediaLeftPaused == value)
+        return;
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("left_paused"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.mediaLeftPaused = value; });
 }
 
 void RavelConfig::setMediaKeepPaused(QString const& value)
@@ -4472,6 +4488,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.mediaPausedElsewhere = QStringLiteral("stay");
             return true;
         }
+        if (key == QStringLiteral("left_paused")) {
+            s.mediaLeftPaused = QStringLiteral("show");
+            return true;
+        }
         if (key == QStringLiteral("keep_paused")) {
             s.mediaKeepPaused = QStringLiteral("dismissed");
             return true;
@@ -4713,6 +4733,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("media"), QStringLiteral("hide_when_watching") },
             { QStringLiteral("media"), QStringLiteral("playing_elsewhere") },
             { QStringLiteral("media"), QStringLiteral("paused_elsewhere") },
+            { QStringLiteral("media"), QStringLiteral("left_paused") },
             { QStringLiteral("media"), QStringLiteral("keep_paused") },
             { QStringLiteral("peek"), QStringLiteral("enabled") },
             { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
@@ -4771,6 +4792,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("media"), QStringLiteral("hide_when_watching") },
             { QStringLiteral("media"), QStringLiteral("playing_elsewhere") },
             { QStringLiteral("media"), QStringLiteral("paused_elsewhere") },
+            { QStringLiteral("media"), QStringLiteral("left_paused") },
             { QStringLiteral("media"), QStringLiteral("keep_paused") },
         };
     } else if (category == QStringLiteral("page:shortcuts")) {
@@ -5524,7 +5546,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.mediaHideWhenWatching = enabled;
                 } else if (key == QStringLiteral("playing_elsewhere") || key == QStringLiteral("paused_elsewhere")
-                    || key == QStringLiteral("keep_paused")) {
+                    || key == QStringLiteral("left_paused") || key == QStringLiteral("keep_paused")) {
                     // RAV-62: a value this version doesn't know (a newer Ravel's, or a typo) keeps the
                     // default with a warning, like the Rust loader; a non-string fails as usual.
                     if (!rawValue.isString()) {
@@ -5535,6 +5557,8 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                             target.mediaPlayingElsewhere = v;
                         else if (key == QStringLiteral("paused_elsewhere") && isValidMediaPausedElsewhere(v))
                             target.mediaPausedElsewhere = v;
+                        else if (key == QStringLiteral("left_paused") && isValidMediaLeftPaused(v))
+                            target.mediaLeftPaused = v;
                         else if (key == QStringLiteral("keep_paused") && isValidMediaKeepPaused(v))
                             target.mediaKeepPaused = v;
                         else

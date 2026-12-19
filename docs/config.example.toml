@@ -88,6 +88,7 @@ mpris = true
 hide_when_watching = true
 playing_elsewhere = "follow"
 paused_elsewhere = "stay"
+left_paused = "show"
 keep_paused = "dismissed"
 
 [peek]

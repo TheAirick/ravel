@@ -376,6 +376,10 @@ var entries = [
     { id: "media_paused_elsewhere", page: "media", card: "Sidebar Player", title: "Paused media",
       desc: "Videos you paused, even after their tab goes to sleep.", keywords: ["spaces", "follow", "mini player"],
       key: "media.paused_elsewhere", kind: "segmented" },
+    { id: "media_left_paused", page: "media", card: "Sidebar Player", title: "Paused videos you switch away from",
+      desc: "Keep a player in the sidebar for a video you paused and left, so you can pick it back up.",
+      keywords: ["paused", "switch", "hide", "mini player", "video"],
+      key: "media.left_paused", kind: "segmented" },
     { id: "media_keep_paused", page: "media", card: "Sidebar Player", title: "Keep paused media",
       desc: "So you can pick up where you left off.", keywords: ["resume", "dismiss", "mini player"],
       key: "media.keep_paused", kind: "dropdown" },
@@ -816,6 +820,7 @@ function valueText(entry, cfg) {
     case "media_hide_when_watching": return onOff(cfg.mediaHideWhenWatching)
     case "media_playing_elsewhere": return labelFor(cfg.mediaPlayingElsewhere, ["follow", "Follows Me", "stay", "Stays in Its Space", "pause", "Pauses"])
     case "media_paused_elsewhere": return labelFor(cfg.mediaPausedElsewhere, ["stay", "Stays in Its Space", "follow", "Follows Me"])
+    case "media_left_paused": return labelFor(cfg.mediaLeftPaused, ["show", "Show a player", "hide", "Hide them"])
     case "media_keep_paused": return labelFor(cfg.mediaKeepPaused, ["dismissed", "Until Dismissed", "1h", "For 1 Hour", "1d", "For 1 Day", "off", "Don't Keep"])
     case "fallback_browser": return labelFor(cfg.fallbackBrowser, ["auto", "Auto"])
     case "fallback_auto_redirect": return onOff(cfg.fallbackAutoRedirect)

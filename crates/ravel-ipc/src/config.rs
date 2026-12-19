@@ -713,6 +713,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
             "hide_when_watching",
             "playing_elsewhere",
             "paused_elsewhere",
+            "left_paused",
             "keep_paused",
         ],
     ),
@@ -775,9 +776,10 @@ const KNOWN_MOTION_MODES: &[&str] = &["system", "full", "reduced", "off"];
 const KNOWN_MOTION_BOUNCES: &[&str] = &["none", "subtle", "playful"];
 
 /// Known `[media]` string values (RAV-62). Unknown future values are dropped (with a warning) by
-/// forward-compatible loading, which falls back to the defaults (`follow`, `stay`, `dismissed`).
+/// forward-compatible loading, which falls back to the defaults (`follow`, `stay`, `show`, `dismissed`).
 const KNOWN_MEDIA_PLAYING_ELSEWHERE: &[&str] = &["follow", "stay", "pause"];
 const KNOWN_MEDIA_PAUSED_ELSEWHERE: &[&str] = &["stay", "follow"];
+const KNOWN_MEDIA_LEFT_PAUSED: &[&str] = &["show", "hide"];
 const KNOWN_MEDIA_KEEP_PAUSED: &[&str] = &["dismissed", "1h", "1d", "off"];
 
 /// Known string values for `[automation.spaces.<id>] web`. Unknown future values are
@@ -931,6 +933,7 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
             for (field, known) in [
                 ("playing_elsewhere", KNOWN_MEDIA_PLAYING_ELSEWHERE),
                 ("paused_elsewhere", KNOWN_MEDIA_PAUSED_ELSEWHERE),
+                ("left_paused", KNOWN_MEDIA_LEFT_PAUSED),
                 ("keep_paused", KNOWN_MEDIA_KEEP_PAUSED),
             ] {
                 let unknown_value = matches!(
@@ -2047,6 +2050,8 @@ pub struct MediaConfig {
     pub playing_elsewhere: MediaPlayingElsewhere,
     /// Whether paused media from another Space shows in the player (RAV-62).
     pub paused_elsewhere: MediaPausedElsewhere,
+    /// Whether a tab paused and left gets a sidebar player card (RAV-62).
+    pub left_paused: MediaLeftPaused,
     /// How long paused media stays in the player (RAV-62).
     pub keep_paused: MediaKeepPaused,
 }
@@ -2060,6 +2065,7 @@ impl Default for MediaConfig {
             hide_when_watching: true,
             playing_elsewhere: MediaPlayingElsewhere::default(),
             paused_elsewhere: MediaPausedElsewhere::default(),
+            left_paused: MediaLeftPaused::default(),
             keep_paused: MediaKeepPaused::default(),
         }
     }
@@ -2085,6 +2091,24 @@ pub enum MediaPausedElsewhere {
     #[default]
     Stay,
     Follow,
+}
+
+/// `media.left_paused` (RAV-62): whether a tab you pause and switch away from gets a sidebar player card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaLeftPaused {
+    #[default]
+    Show,
+    Hide,
+}
+
+impl MediaLeftPaused {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::Hide => "hide",
+        }
+    }
 }
 
 /// `media.keep_paused` (RAV-62).
@@ -2906,6 +2930,7 @@ mod tests {
             MediaPlayingElsewhere::Follow
         );
         assert_eq!(media_cfg.media.paused_elsewhere, MediaPausedElsewhere::Stay);
+        assert_eq!(media_cfg.media.left_paused, MediaLeftPaused::Show);
         assert_eq!(media_cfg.media.keep_paused, MediaKeepPaused::UntilDismissed);
 
         for (label, toml_str) in [
@@ -4514,12 +4539,21 @@ mod tests {
 
     #[test]
     fn rav62_media_sidebar_player_keys_parse_strict_and_compat() {
-        let raw = "[media]\nhide_when_watching = false\nplaying_elsewhere = \"pause\"\npaused_elsewhere = \"follow\"\nkeep_paused = \"1h\"\n";
+        let raw = "[media]\nhide_when_watching = false\nplaying_elsewhere = \"pause\"\npaused_elsewhere = \"follow\"\nleft_paused = \"hide\"\nkeep_paused = \"1h\"\n";
         let strict = RavelConfig::from_toml_str(raw).expect("strict parses RAV-62 keys");
         assert!(!strict.media.hide_when_watching);
         assert_eq!(strict.media.playing_elsewhere, MediaPlayingElsewhere::Pause);
         assert_eq!(strict.media.paused_elsewhere, MediaPausedElsewhere::Follow);
+        assert_eq!(strict.media.left_paused, MediaLeftPaused::Hide);
         assert_eq!(strict.media.keep_paused, MediaKeepPaused::OneHour);
+        for (value, want) in [
+            ("show", MediaLeftPaused::Show),
+            ("hide", MediaLeftPaused::Hide),
+        ] {
+            let cfg = RavelConfig::from_toml_str(&format!("[media]\nleft_paused = \"{value}\"\n"))
+                .expect("left_paused value");
+            assert_eq!(cfg.media.left_paused, want);
+        }
         for (value, want) in [
             ("dismissed", MediaKeepPaused::UntilDismissed),
             ("1h", MediaKeepPaused::OneHour),
@@ -4533,21 +4567,25 @@ mod tests {
         // A newer value keeps the default with a warning in the forward-compatible loader, and
         // still fails the strict parser.
         let raw =
-            "[media]\nplaying_elsewhere = \"teleport\"\nkeep_paused = \"1w\"\nmpris = false\n";
+            "[media]\nplaying_elsewhere = \"teleport\"\nleft_paused = \"always\"\nkeep_paused = \"1w\"\nmpris = false\n";
         let (compat, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat");
         assert_eq!(
             compat.media.playing_elsewhere,
             MediaPlayingElsewhere::Follow
         );
+        assert_eq!(compat.media.left_paused, MediaLeftPaused::Show);
         assert_eq!(compat.media.keep_paused, MediaKeepPaused::UntilDismissed);
         assert!(!compat.media.mpris);
         assert!(warnings.contains(&"media.playing_elsewhere".to_string()));
+        assert!(warnings.contains(&"media.left_paused".to_string()));
         assert!(warnings.contains(&"media.keep_paused".to_string()));
         assert!(RavelConfig::from_toml_str(raw).is_err());
         // A wrong type fails both.
         assert!(
             RavelConfig::from_toml_str_compat("[media]\nhide_when_watching = \"yes\"\n").is_err()
         );
+        assert!(RavelConfig::from_toml_str_compat("[media]\nleft_paused = true\n").is_err());
+        assert!(RavelConfig::from_toml_str("[media]\nleft_paused = true\n").is_err());
     }
 
     #[test]

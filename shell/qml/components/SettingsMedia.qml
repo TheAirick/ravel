@@ -59,8 +59,8 @@ Column {
     }
 
     // ---- Sidebar Player (RAV-62 §7) ----
-    // The four child rows dim while the mini player is off, except Playing Media: its Pauses
-    // still matters then. Paused Media dims under Don't Keep (nothing paused stays to place).
+    // The five child rows dim while the mini player is off, except Playing Media: its Pauses
+    // still matters then. Paused Media and left-paused dim under Don't Keep (nothing paused stays to place).
     SettingsCard {
         groupTitle: qsTr("Sidebar Player")
 
@@ -146,6 +146,28 @@ Column {
                     { value: "follow", label: qsTr("Follows Me") }
                 ]
                 onActivated: function(v) { RavelConfig.setMediaPausedElsewhere(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_media_left_paused"
+            title: qsTr("Paused videos you switch away from")
+            subtitle: qsTr("Keep a player in the sidebar for a video you paused and left, so you can pick it back up.")
+            indent: true
+            isNew: true
+            stacked: mediaRoot.stacked
+            rowEnabled: mediaRoot.controlsEnabled && RavelConfig.mediaMiniPlayer
+                && RavelConfig.mediaKeepPaused !== "off"
+
+            SettingsSegmented {
+                objectName: "settingsControl_media_left_paused"
+                clampContainer: mediaRoot.clampContainer
+                currentValue: RavelConfig.mediaLeftPaused
+                model: [
+                    { value: "show", label: qsTr("Show a player") },
+                    { value: "hide", label: qsTr("Hide them") }
+                ]
+                onActivated: function(v) { RavelConfig.setMediaLeftPaused(String(v)) }
             }
         }
 

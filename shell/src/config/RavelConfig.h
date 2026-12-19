@@ -134,6 +134,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool mediaHideWhenWatching READ mediaHideWhenWatching WRITE setMediaHideWhenWatching NOTIFY configChanged)
     Q_PROPERTY(QString mediaPlayingElsewhere READ mediaPlayingElsewhere WRITE setMediaPlayingElsewhere NOTIFY configChanged)
     Q_PROPERTY(QString mediaPausedElsewhere READ mediaPausedElsewhere WRITE setMediaPausedElsewhere NOTIFY configChanged)
+    Q_PROPERTY(QString mediaLeftPaused READ mediaLeftPaused WRITE setMediaLeftPaused NOTIFY configChanged)
     Q_PROPERTY(QString mediaKeepPaused READ mediaKeepPaused WRITE setMediaKeepPaused NOTIFY configChanged)
     Q_PROPERTY(bool peekEnabled READ peekEnabled WRITE setPeekEnabled NOTIFY configChanged)
     Q_PROPERTY(bool peekOpenExternalLinks READ peekOpenExternalLinks WRITE setPeekOpenExternalLinks NOTIFY configChanged)
@@ -285,9 +286,10 @@ public:
     static bool isValidMotionMode(QString const& mode);
     static bool isValidMotionBounce(QString const& bounce);
     // RAV-62: media.playing_elsewhere "follow" | "stay" | "pause"; media.paused_elsewhere "stay" |
-    // "follow"; media.keep_paused "dismissed" | "1h" | "1d" | "off".
+    // "follow"; media.left_paused "show" | "hide"; media.keep_paused "dismissed" | "1h" | "1d" | "off".
     static bool isValidMediaPlayingElsewhere(QString const& v);
     static bool isValidMediaPausedElsewhere(QString const& v);
+    static bool isValidMediaLeftPaused(QString const& value);
     static bool isValidMediaKeepPaused(QString const& v);
     // Updates the top auto-detected external OS launcher ID used when `[palette] provider = "auto"`.
     void setTopDetectedPaletteLauncher(QString const& launcherId);
@@ -490,6 +492,8 @@ public:
     Q_INVOKABLE void setMediaPlayingElsewhere(QString const& value);
     QString mediaPausedElsewhere() const { return m_state.mediaPausedElsewhere; }
     Q_INVOKABLE void setMediaPausedElsewhere(QString const& value);
+    QString mediaLeftPaused() const { return m_state.mediaLeftPaused; }
+    Q_INVOKABLE void setMediaLeftPaused(QString const& value);
     QString mediaKeepPaused() const { return m_state.mediaKeepPaused; }
     Q_INVOKABLE void setMediaKeepPaused(QString const& value);
     Q_INVOKABLE void setMediaMpris(bool enabled);
@@ -743,6 +747,7 @@ private:
         bool mediaHideWhenWatching { true };
         QString mediaPlayingElsewhere { QStringLiteral("follow") };
         QString mediaPausedElsewhere { QStringLiteral("stay") };
+        QString mediaLeftPaused { QStringLiteral("show") };
         QString mediaKeepPaused { QStringLiteral("dismissed") };
         bool peekEnabled { true };
         bool peekOpenExternalLinks { true };

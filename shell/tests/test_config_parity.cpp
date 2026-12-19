@@ -275,6 +275,41 @@ void testWriterKeepsFixturesValid()
     expect(edited > 40, QStringLiteral("writer edited %1 fixtures").arg(edited));
 }
 
+void testMediaLeftPausedParity(QTemporaryDir const& dir)
+{
+    auto load = [&](QString const& name, RavelConfig& cfg) {
+        QString const path = dir.filePath(QStringLiteral("left-paused.toml"));
+        QByteArray const bytes = readBytes(QDir(fixtureDir()).filePath(QStringLiteral("media/") + name));
+        expect(!bytes.isEmpty(), QStringLiteral("fixture %1 exists").arg(name));
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
+            expect(false, QStringLiteral("write temp left-paused config"));
+            return;
+        }
+        f.close();
+        cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
+    };
+    RavelConfig showCfg(false);
+    load(QStringLiteral("media-left-paused-show.toml"), showCfg);
+    expect(showCfg.lastConfigValid() && showCfg.mediaLeftPaused() == QStringLiteral("show"),
+        QStringLiteral("media-left-paused-show.toml parses as show"));
+
+    RavelConfig hideCfg(false);
+    load(QStringLiteral("media-left-paused-hide.toml"), hideCfg);
+    expect(hideCfg.lastConfigValid() && hideCfg.mediaLeftPaused() == QStringLiteral("hide"),
+        QStringLiteral("media-left-paused-hide.toml parses as hide"));
+
+    RavelConfig futureCfg(false);
+    load(QStringLiteral("media-left-paused-future-value.toml"), futureCfg);
+    expect(futureCfg.lastConfigValid() && futureCfg.mediaLeftPaused() == QStringLiteral("show"),
+        QStringLiteral("media-left-paused-future-value.toml warns and defaults to show"));
+
+    RavelConfig invalidCfg(false);
+    load(QStringLiteral("media-left-paused-invalid-type.toml"), invalidCfg);
+    expect(!invalidCfg.lastConfigValid(),
+        QStringLiteral("media-left-paused-invalid-type.toml is rejected"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -288,6 +323,7 @@ int main(int argc, char** argv)
     testFuzzCorpusMatchesRust(dir);
     testWriterEditsKeysInPlace();
     testWriterKeepsFixturesValid();
+    testMediaLeftPausedParity(dir);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " of " << g_checks << " checks failed\n";
