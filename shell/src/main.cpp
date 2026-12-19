@@ -728,14 +728,14 @@ int main(int argc, char* argv[])
         && !headlessAny
         && !Ravel::SessionStore::isSessionDisabledByEnvironment();
     const QStringList positionalArgs = parser.positionalArguments();
-    const QString peekUrl = !peekInlineUrl.isEmpty()
+    QString peekUrl = !peekInlineUrl.isEmpty()
         ? peekInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
     QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
         ? renderCheckInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
     renderCheckUrl = Ravel::defaultRenderCheckUrl(renderCheckUrl, renderCheck, verifyHtmlFullscreen, verifyUnload, verifyMediaMpris);
-    const QString initialUrl = renderCheck
+    QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
 
@@ -807,6 +807,27 @@ int main(int argc, char* argv[])
         config->setPersistenceEnabled(true);
     } else {
         config->setPersistenceEnabled(sessionPersistenceEnabled);
+    }
+
+    // RAV-98 (S6): run first-launch CLI URLs through ShellHandoff::validateHandoffUrl, matching
+    // the running-Ravel handoff check so schemes like data:, javascript:, file:, or local paths
+    // cannot be opened on first launch either.
+    if (!renderCheck && !headlessAny) {
+        QString const cliTarget = peekFlag ? peekUrl : initialUrl;
+        if (!cliTarget.isEmpty()) {
+            QString normalizedCliUrl;
+            QString cliUrlErr;
+            if (!Ravel::ShellHandoff::validateHandoffUrl(cliTarget, normalizedCliUrl, &cliUrlErr)) {
+                std::cerr << "ravel-shell: disallowed command-line URL: "
+                          << cliTarget.toStdString()
+                          << (cliUrlErr.isEmpty() ? "" : (" (" + cliUrlErr.toStdString() + ")")) << '\n';
+                return 1;
+            }
+            if (peekFlag)
+                peekUrl = normalizedCliUrl;
+            else
+                initialUrl = normalizedCliUrl;
+        }
     }
     config->refreshPlatformCapabilities();
     bool const appIconDesktopWritesAllowed = sessionPersistenceEnabled

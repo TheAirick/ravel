@@ -1493,7 +1493,12 @@ bool runVerifySettings(VerifyContext& ctx)
                     };
                     bool const cliRejected = runCliReject({ QStringLiteral("--peek"), QStringLiteral("ravel://settings") })
                         && runCliReject({ QStringLiteral("about:settings") })
-                        && runCliReject({ QStringLiteral("chrome://settings") });
+                        && runCliReject({ QStringLiteral("chrome://settings") })
+                        && runCliReject({ QStringLiteral("data:text/html,<script>1</script>") })
+                        && runCliReject({ QStringLiteral("--peek"), QStringLiteral("data:text/html,<script>1</script>") })
+                        && runCliReject({ QStringLiteral("javascript:alert(1)") })
+                        && runCliReject({ QStringLiteral("file:///etc/passwd") })
+                        && runCliReject({ QStringLiteral("/etc/passwd") });
 
                     QFileInfo const afterInfo(realUserRavelConfigDir);
                     bool const existedAfter = afterInfo.exists();
