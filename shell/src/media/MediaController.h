@@ -200,6 +200,9 @@ public:
     static constexpr qint64 kDismissSettleMs = 1500;
     // RAV-62: cumulative audible play time required before non-user-paused media qualifies for the player.
     static constexpr qint64 kMinPlayedMs = 10'000;
+    // RAV-62: on-screen sounds under 5 s (Chromium IsControllable floor) never hide paused cards.
+    static constexpr double kMinOnScreenDurationSec = 5.0;
+    static constexpr qint64 kMinOnScreenMs = 5'000;
     // RAV-62 Rule 7: ended media stays for 2.5 s in case a playlist/autoplay starts the next item.
     static constexpr qint64 kEndedGraceMs = 2500;
 
@@ -512,6 +515,8 @@ private:
         bool leftPaused { false }; // Q1: switched away from this tab while paused
         bool pausedBySpaceSwitch { false }; // paused automatically by "Playing media: Pauses"
         bool pendingLeftPausedCheck { false }; // left tab while it still appeared playing; waiting on fresh probe
+        bool leftWhilePlaying { false }; // left tab while it appeared playing; scopes late userPaused probes to that leave
+        int pipClosedUnderOnScreenTabId { -1 }; // S9: card parked from PiP stays visible beside the on-screen video that was already playing
         quint64 leftCheckMinProbeSeq { 0 }; // fresh probe seq required to confirm whether left tab was paused
         quint64 ignorePlayingProbeBeforeSeq { 0 }; // probes started before pauseOnTab/leaving paused cannot revive playing/clear leftPaused
         bool ended { false }; // Rule 7: HTMLMediaElement.ended
@@ -582,6 +587,7 @@ private:
     bool isValidMediaState(TabMediaState const& st) const;
     bool isAudiblePlaying(TabMediaState const& st) const;
     bool isQualifiedForPlayer(TabMediaState const& st) const;
+    bool isActiveTabPlayingOnScreen(qint64 now) const;
     bool isListedItem(TabMediaState const& st) const;
     bool holdActive(TabMediaState const& st, qint64 now) const;
     bool playingHeld(TabMediaState const& st, qint64 now) const;
@@ -646,6 +652,7 @@ private:
     QVector<int> m_lastVisibleOrder;
     bool m_orderFrozen { false };
     int m_broughtForwardTabId { -1 };
+    int m_onScreenPlayedTabId { -1 };
     QStringList m_playingWorkspaceIds;
     QSet<int> m_playingTabIds;
     int m_mprisTabId { -1 };
