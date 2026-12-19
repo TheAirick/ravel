@@ -185,7 +185,7 @@ bool runVerifyPalette(VerifyContext& ctx)
 
                 // ---- Step 3: Live temp palette.sock (<10ms latency across 20 queries, exec, & security) ----
                 double medianMs = 999.0;
-                double p95Ms = 999.0;
+                double maxMs = 999.0;
                 {
                     struct stat dirSt {};
                     struct stat sockSt {};
@@ -291,7 +291,7 @@ bool runVerifyPalette(VerifyContext& ctx)
                     if (!latencies.empty()) {
                         std::sort(latencies.begin(), latencies.end());
                         medianMs = latencies[latencies.size() / 2];
-                        p95Ms = latencies[(latencies.size() * 95) / 100];
+                        maxMs = latencies.back();
                     }
                     bool const themeChanged = (config->themeMode() != themeBefore);
                     bool const spaceSwitched = (tabMgr->activeWorkspaceId() == QStringLiteral("default"));
@@ -307,15 +307,16 @@ bool runVerifyPalette(VerifyContext& ctx)
                             .arg(themeChanged ? "true" : "false")
                             .arg(spaceSwitched ? "true" : "false")
                             .arg(sockErr.isEmpty() ? QStringLiteral("none") : sockErr));
-                    // RAV-101: median is the hard limit (< 10 ms); p95 is reported as information
-                    // so a single OS scheduling stall on a busy machine does not cause a false fail.
+                    // RAV-101: median is the hard limit (< 10 ms); max (over 20 samples) is
+                    // reported as information so a single OS scheduling stall on a busy machine
+                    // does not cause a false fail.
                     bool const step3bOk = !latencies.empty() && medianMs < 10.0;
                     reportStep(
                         QStringLiteral("3b.socket-latency"),
                         step3bOk,
-                        QStringLiteral("median=%1ms (limit 10ms) p95=%2ms (info) samples=%3")
+                        QStringLiteral("median=%1ms (limit 10ms) max=%2ms (info) samples=%3")
                             .arg(QString::number(medianMs, 'f', 3))
-                            .arg(QString::number(p95Ms, 'f', 3))
+                            .arg(QString::number(maxMs, 'f', 3))
                             .arg(static_cast<int>(latencies.size())));
                 }
 
@@ -440,8 +441,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                 } else {
                     std::cout << "ravel-shell: verify-palette OK (6/6 checks passed, median="
                               << QString::number(medianMs, 'f', 3).toStdString()
-                              << "ms, p95="
-                              << QString::number(p95Ms, 'f', 3).toStdString()
+                              << "ms, max="
+                              << QString::number(maxMs, 'f', 3).toStdString()
                               << "ms, warnings=0)\n"
                               << std::flush;
                     QCoreApplication::exit(0);
