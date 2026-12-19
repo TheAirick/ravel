@@ -57,6 +57,11 @@ constexpr char kHangRecoveredPage[] = "<!DOCTYPE html><html><head><meta charset=
                                       "<style>html,body{margin:0;height:100%;background:#0f766e;color:#fff;font:600 28px sans-serif}"
                                       "h1{padding:32px}</style></head><body><h1>Back again</h1>"
                                       "<script>window.__probe = 'hang-recovered';</script></body></html>";
+// RAV-103: page that freezes itself via setTimeout 4 s after load with zero user input or harness JS.
+constexpr char kSpontaneousHangPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Spontaneous Hang Probe</title>"
+                                        "<style>html,body{margin:0;height:100%;background:#b91c1c;color:#fff;font:600 28px sans-serif}"
+                                        "h1{padding:32px}</style></head><body><h1>Freezing on my own</h1>"
+                                        "<script>window.__probe = 'spontaneous-hang'; setTimeout(function () { while (true) {} }, 4000);</script></body></html>";
 
 QByteArray httpResponse(char const* body)
 {
@@ -293,6 +298,8 @@ void PageProblemFixtureServer::handleClient(int fd)
             "Cache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\n");
     else if (path == "/hang-page")
         resp = httpResponse(m_hangPagesServed.fetch_add(1) == 0 ? kHangPage : kHangRecoveredPage);
+    else if (path == "/spontaneous-hang")
+        resp = httpResponse(m_spontaneousHangPagesServed.fetch_add(1) == 0 ? kSpontaneousHangPage : kHangRecoveredPage);
     else
         resp = QByteArrayLiteral("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     qsizetype sent = 0;
@@ -486,10 +493,11 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     bool hungShown = false;
     qint64 noticeAfterMs = -1;
     if (hangView && hangStarted) {
-        // Shown within N + 1 s of the page getting stuck (N = kHangThresholdMs).
-        int const budget = RavelWebViewItem::kHangThresholdMs + 1000;
-        // ...and not early: the page's last answer is at most one healthy-probe interval old.
-        int const earliest = RavelWebViewItem::kHangThresholdMs - RavelWebViewItem::kHangHealthyPingMs - RavelWebViewItem::kHangProbeTickMs;
+        // Threshold is counted from the first unanswered ping (which leaves within kHangHealthyPingMs
+        // of the freeze), so the notice never fires early (< kHangThresholdMs) and always shows
+        // within kHangThresholdMs + kHangHealthyPingMs + 1 s.
+        int const budget = RavelWebViewItem::kHangThresholdMs + RavelWebViewItem::kHangHealthyPingMs + 1000;
+        int const earliest = RavelWebViewItem::kHangThresholdMs - RavelWebViewItem::kHangProbeTickMs;
         hungShown = Harness::pumpUntil([&]() {
             card = shownCard(window, hangTab);
             return hangView->unresponsive() && card != nullptr;
@@ -525,14 +533,11 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             reloadPressed && recovered && noCard && !recovered->crashed() && !recovered->unresponsive()
                 && Harness::pumpUntil([&]() { return processGone(stuckPid); }, 3000),
             QStringLiteral("stuck pid %1 gone=%2, new pid %3").arg(stuckPid).arg(processGone(stuckPid)).arg(recovered ? recovered->webContentPid() : 0));
-        // A healthy page never shows the notice, and its hang-probe timer goes idle once confirmed alive.
+        // A healthy visible page never shows the notice.
         Harness::pumpMs(RavelWebViewItem::kHangThresholdMs + 2 * RavelWebViewItem::kHangProbeTickMs);
         h.step(QStringLiteral("9.healthy-page-no-notice"),
-            recovered && !recovered->unresponsive() && !shownCard(window, hangTab)
-                && !recovered->hangProbeTimerActiveForTesting(),
-            QStringLiteral("unresponsive=%1 timerActive=%2")
-                .arg(recovered && recovered->unresponsive())
-                .arg(recovered && recovered->hangProbeTimerActiveForTesting()));
+            recovered && !recovered->unresponsive() && !shownCard(window, hangTab),
+            QStringLiteral("unresponsive=%1").arg(recovered && recovered->unresponsive()));
     }
 
     // ---- 3b. No false alarms: a page with scripting off, and a slow first load ----
@@ -598,7 +603,7 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         bool const otherRenderer = frontView && backView && frontView->webContentPid() != backView->webContentPid();
         // Hung in the background for a while, well past the hang start.
         Harness::pumpMs(4000);
-        bool const quietWhileHidden = backView && !backView->unresponsive();
+        bool const quietWhileHidden = backView && !backView->unresponsive() && !backView->hangProbeTimerActiveForTesting();
         tabs->activateTab(backTab);
         QElapsedTimer backClock;
         backClock.start();
@@ -624,6 +629,42 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         waitForPage(tabs, backTab, QStringLiteral("crash-page"), 15000);
         tabs->closeTab(frontTab);
         tabs->closeTab(backTab);
+    }
+
+    // ---- 3d. RAV-103: a visible page that freezes by itself after loading (no input, no harness JS)
+    // still gets the "not responding" notice within threshold + healthy-ping interval + margin ----
+    {
+        QString const otherBase = QString(base).replace(QStringLiteral("127.0.0.1"), QStringLiteral("localhost"));
+        int const spontTab = tabs->createTab(otherBase + QStringLiteral("/spontaneous-hang"), true, -1, true);
+        RavelWebViewItem* spontView = nullptr;
+        bool const spontLoaded = Harness::pumpUntil([&]() {
+            spontView = tabs->webViewForTab(spontTab);
+            return spontView && spontView->webContentPid() > 1 && !spontView->isLoading()
+                && spontView->title() == QStringLiteral("Spontaneous Hang Probe");
+        }, 15000);
+        QElapsedTimer spontClock;
+        spontClock.start();
+        // Page freezes 4 s after its inline script runs; notice must arrive within
+        // 4 s + kHangThresholdMs + kHangHealthyPingMs + margin, with zero harness JS or input.
+        int const freezeDelayMs = 4000;
+        int const earliest = freezeDelayMs + RavelWebViewItem::kHangThresholdMs - 1500;
+        int const budget = freezeDelayMs + RavelWebViewItem::kHangThresholdMs + RavelWebViewItem::kHangHealthyPingMs + 2000;
+        QQuickItem* spontCard = nullptr;
+        bool const spontShown = spontLoaded && Harness::pumpUntil([&]() {
+            spontCard = shownCard(window, spontTab);
+            return spontView->unresponsive() && spontCard != nullptr;
+        }, budget + 3000);
+        qint64 const spontMs = spontClock.elapsed();
+        h.step(QStringLiteral("9e.spontaneous-hang-notice"),
+            spontLoaded && spontShown && spontMs >= earliest && spontMs <= budget
+                && spontCard && spontCard->property("kind").toString() == QStringLiteral("hang")
+                && !spontView->crashed(),
+            QStringLiteral("loaded=%1 shown=%2 after %3 ms (window %4..%5 ms)")
+                .arg(spontLoaded).arg(spontShown).arg(spontMs).arg(earliest).arg(budget));
+        if (QQuickItem* c = shownCard(window, spontTab))
+            pressButton(c, QStringLiteral("pageProblemReloadButton"));
+        waitForPage(tabs, spontTab, QStringLiteral("hang-recovered"), 15000);
+        tabs->closeTab(spontTab);
     }
 
     // ---- 4. A page crashing in Picture-in-Picture leaves PiP and shows its card ----

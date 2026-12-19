@@ -294,14 +294,14 @@ public:
 
     // RAV-56 / RAV-103: crash card and idle-aware hang notice. A crashed page shows upstream's
     // crash state (the renderer was already replaced; reload() brings the page back). A visible
-    // page in an exposed, non-minimised window is watched when it needs checking (just shown,
-    // loading, or after user/script activity) using a single-shot timer armed for the exact next
-    // due time, and stopped once the page is quiet and confirmed alive. A page that answers no
-    // probe for kHangThresholdMs is "not responding": Wait checks again later, Reload ends the
-    // stuck renderer and reloads the page in a fresh one.
+    // page in an exposed, non-minimised window is watched with a single-shot timer armed for the
+    // exact next due time (every kHangHealthyPingMs of silence from the renderer), and stopped
+    // whenever the tab is hidden or the window is hidden, unexposed, or minimised. A page that
+    // answers no probe for kHangThresholdMs after the first unanswered ping is "not responding":
+    // Wait checks again later, Reload ends the stuck renderer and reloads the page in a fresh one.
     static constexpr int kHangThresholdMs = 15000;
     static constexpr int kHangProbeTickMs = 500;
-    // While actively watched, ask after kHangHealthyPingMs of silence from the renderer.
+    // A visible exposed page is asked after kHangHealthyPingMs of silence from its renderer.
     static constexpr int kHangHealthyPingMs = 5000;
     static constexpr int kHangRetryPingMs = 2000;
     static constexpr int kHangInitialPingMs = 200;
@@ -316,6 +316,7 @@ public:
     // Tests: the page answered at least one hang probe since its renderer started.
     bool hangProbeHeardFromPageForTesting() const { return m_hangHeardSinceRendererStart; }
     bool hangProbeTimerActiveForTesting() const { return m_hangProbeTimer.isActive(); }
+    void syncHangProbeFromWindowExpose() { syncHangProbeTimer(); }
     // RAV-69: per-screen display metadata inspection & simulated-screen test hooks.
     double appliedDisplayRefreshRate() const { return m_appliedRefreshRate; }
     Optional<u64> appliedDisplayId() const { return m_appliedDisplayId; }
@@ -512,7 +513,6 @@ protected:
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
     void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override;
     void itemChange(ItemChange change, ItemChangeData const& value) override;
-    bool eventFilter(QObject* watched, QEvent* event) override;
 
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -744,9 +744,7 @@ private:
     void clearCrashAndHangState();
     void scheduleCrashRecoveryRepresent();
     bool shouldProbeForHang() const;
-    bool needsHangWatch() const;
     void scheduleNextHangProbe();
-    void noteHangWatchActivity(bool immediate = false);
     void noteHangRendererMessage();
     void hangProbeTick();
     void resetHangProbe(bool rendererChanged = true);
@@ -770,8 +768,6 @@ private:
     qint64 m_hangLastPingSentMs { -1 };
     qint64 m_hangLastReplyMs { -1 };
     bool m_hangHeardSinceRendererStart { false };
-    bool m_hangWatchRequested { true };
-    bool m_hangWatchImmediate { true };
     qint64 m_hangWaitUntilMs { -1 };
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };
@@ -814,7 +810,6 @@ private:
     QMetaObject::Connection m_windowVisibleConnection;
     QMetaObject::Connection m_windowVisibilityConnection;
     QMetaObject::Connection m_windowActiveConnection;
-    QPointer<QQuickWindow> m_windowExposeFilterWindow;
     QMetaObject::Connection m_beforeSynchronizingConnection;
     QMetaObject::Connection m_afterRenderingConnection;
     QMetaObject::Connection m_renderFrameSwappedConnection;

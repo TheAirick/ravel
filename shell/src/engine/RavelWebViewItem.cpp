@@ -1409,15 +1409,13 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         m_jsEvalInFlightId = 0;
         if (timedOut.callback)
             timedOut.callback(QString());
-        // A script evaluation timed out without answering: keep watching the renderer.
-        noteHangWatchActivity();
         dispatchNextJsEvaluation();
     });
 
     m_hangClock.start();
     m_hangProbeTimer.setSingleShot(true);
     QObject::connect(&m_hangProbeTimer, &QTimer::timeout, this, &RavelWebViewItem::hangProbeTick);
-    // Runs only while the view is on screen in an exposed window and needs watching.
+    // Runs only while the view is visible in an exposed, non-minimised window.
     syncHangProbeTimer();
 
     m_vimProbeTimeoutTimer.setSingleShot(true);
@@ -1581,10 +1579,6 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
     if (m_windowActiveConnection) {
         QObject::disconnect(m_windowActiveConnection);
         m_windowActiveConnection = {};
-    }
-    if (m_windowExposeFilterWindow) {
-        m_windowExposeFilterWindow->removeEventFilter(this);
-        m_windowExposeFilterWindow = nullptr;
     }
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
@@ -2355,7 +2349,6 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_start = [this]() {
-        noteHangWatchActivity();
         // A new document: files chosen on the previous one are gone (or were just submitted).
         m_filesSelected = false;
         // An open select list belongs to the page being left. Answer it (the engine sends the
@@ -2571,8 +2564,6 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_hangLastReplyMs = safeThis->m_hangClock.elapsed();
         safeThis->m_hangWaitUntilMs = -1;
         safeThis->m_hangHeardSinceRendererStart = true;
-        safeThis->m_hangWatchRequested = false;
-        safeThis->m_hangWatchImmediate = false;
         safeThis->setUnresponsive(false);
         if (value.type != WebView::DebuggerValueType::String)
             return;
@@ -3141,7 +3132,6 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         clearFaviconIfCrossSite(prevUrl, normalized);
     }
     m_pageView->load_from_browser_ui(*parsed);
-    noteHangWatchActivity();
 }
 
 void RavelWebViewItem::loadHtml(QString const& html)
@@ -3168,7 +3158,6 @@ void RavelWebViewItem::loadHtml(QString const& html)
     m_agentNavBeforeUnloadTimer.stop();
     auto const utf8 = ak_byte_string_from_qstring(html);
     m_pageView->load_html(utf8.view());
-    noteHangWatchActivity();
 }
 
 void RavelWebViewItem::goBack()
@@ -3180,7 +3169,6 @@ void RavelWebViewItem::goBack()
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         m_pageView->traverse_the_history_by_delta(-1);
-        noteHangWatchActivity();
     }
 }
 
@@ -3193,7 +3181,6 @@ void RavelWebViewItem::goForward()
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         m_pageView->traverse_the_history_by_delta(1);
-        noteHangWatchActivity();
     }
 }
 
@@ -3211,7 +3198,6 @@ void RavelWebViewItem::reload()
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         m_pageView->reload();
-        noteHangWatchActivity();
     }
 }
 
@@ -3297,19 +3283,9 @@ bool RavelWebViewItem::shouldProbeForHang() const
         && win->visibility() != QWindow::Minimized;
 }
 
-bool RavelWebViewItem::needsHangWatch() const
-{
-    return !m_hangHeardSinceRendererStart
-        || m_hangWatchRequested
-        || m_isLoading
-        || m_jsEvalInFlight
-        || m_hangPingsOutstanding > 0
-        || m_hangWaitUntilMs >= 0;
-}
-
 void RavelWebViewItem::scheduleNextHangProbe()
 {
-    if (!shouldProbeForHang() || !needsHangWatch()) {
+    if (!shouldProbeForHang()) {
         m_hangProbeTimer.stop();
         return;
     }
@@ -3319,16 +3295,19 @@ void RavelWebViewItem::scheduleNextHangProbe()
 
     if (m_hangPingsOutstanding == 0) {
         if (m_hangLastReplyMs < 0) {
-            nextDueMs = now + (m_hangWatchImmediate || !m_hangHeardSinceRendererStart ? kHangInitialPingMs : kHangHealthyPingMs);
+            // Confirm liveness quickly right after renderer start or becoming visible/exposed.
+            nextDueMs = now + kHangInitialPingMs;
         } else {
+            // Single-shot ping after kHangHealthyPingMs (5 s) of silence from the renderer.
             nextDueMs = m_hangLastReplyMs + kHangHealthyPingMs;
         }
     } else {
         if (m_hangPingsOutstanding < 4 && m_hangLastPingSentMs >= 0)
             nextDueMs = m_hangLastPingSentMs + kHangRetryPingMs;
         if (m_hangHeardSinceRendererStart && !m_unresponsive && m_hangUnansweredSinceMs >= 0) {
-            qint64 const lastAliveMs = m_hangLastReplyMs >= 0 ? m_hangLastReplyMs : m_hangUnansweredSinceMs;
-            qint64 thresholdDueMs = std::max(lastAliveMs + kHangThresholdMs, m_hangUnansweredSinceMs + kHangProbeTickMs);
+            // Count the 15 s threshold from the first unanswered ping so a 5 s silent interval
+            // never shows the notice early.
+            qint64 thresholdDueMs = m_hangUnansweredSinceMs + kHangThresholdMs;
             if (m_hangWaitUntilMs >= 0)
                 thresholdDueMs = std::max(thresholdDueMs, m_hangWaitUntilMs);
             nextDueMs = (nextDueMs < 0) ? thresholdDueMs : std::min(nextDueMs, thresholdDueMs);
@@ -3346,38 +3325,21 @@ void RavelWebViewItem::scheduleNextHangProbe()
     m_hangProbeTimer.start(delayMs);
 }
 
-void RavelWebViewItem::noteHangWatchActivity(bool immediate)
-{
-    bool const wasWatching = m_hangWatchRequested;
-    m_hangWatchRequested = true;
-    if (immediate)
-        m_hangWatchImmediate = true;
-    if (!wasWatching && m_hangPingsOutstanding == 0 && m_hangLastReplyMs < 0 && !immediate)
-        m_hangLastReplyMs = m_hangClock.elapsed();
-    if (!m_hangProbeTimer.isActive() || immediate)
-        syncHangProbeTimer();
-}
-
 void RavelWebViewItem::noteHangRendererMessage()
 {
     // Only a renderer that has already answered a console probe (proving a document exists)
-    // and is not awaiting a post-show confirmation ping counts general renderer IPC messages
-    // as proof of life.
-    if (!m_hangHeardSinceRendererStart || m_hangWatchImmediate)
-        return;
-    if (!m_hangProbeTimer.isActive() && !m_hangWatchRequested && m_hangPingsOutstanding == 0
-        && !m_unresponsive && m_hangWaitUntilMs < 0)
+    // and is not awaiting its initial post-show confirmation ping counts general renderer IPC
+    // messages as proof of life.
+    if (!m_hangHeardSinceRendererStart || m_hangLastReplyMs < 0)
         return;
     m_hangPingsOutstanding = 0;
     m_hangUnansweredSinceMs = -1;
     m_hangLastPingSentMs = -1;
     m_hangLastReplyMs = m_hangClock.elapsed();
     m_hangWaitUntilMs = -1;
-    if (!m_jsEvalInFlight)
-        m_hangWatchRequested = false;
-    m_hangWatchImmediate = false;
     setUnresponsive(false);
-    syncHangProbeTimer();
+    if (shouldProbeForHang())
+        scheduleNextHangProbe();
 }
 
 void RavelWebViewItem::syncHangProbeTimer()
@@ -3389,15 +3351,6 @@ void RavelWebViewItem::syncHangProbeTimer()
             || m_hangWaitUntilMs >= 0 || m_unresponsive || rendererGone) {
             resetHangProbe(/*rendererChanged=*/rendererGone);
         }
-        // When this tab or window becomes visible again, confirm once that the page is still alive.
-        m_hangWatchRequested = true;
-        m_hangWatchImmediate = true;
-        return;
-    }
-    if (!needsHangWatch()) {
-        m_hangProbeTimer.stop();
-        // Drop stale pre-idle timestamps so the next activity starts a fresh watch window.
-        m_hangLastReplyMs = -1;
         return;
     }
     scheduleNextHangProbe();
@@ -3408,11 +3361,8 @@ void RavelWebViewItem::resetHangProbe(bool rendererChanged)
     // A page that has answered once since its renderer started can hang later, even while hidden.
     // Only a new renderer (crash, cross-site process change, unload) forgets that it answered.
     m_hangProbeTimer.stop();
-    if (rendererChanged) {
+    if (rendererChanged)
         m_hangHeardSinceRendererStart = false;
-        m_hangWatchRequested = true;
-        m_hangWatchImmediate = true;
-    }
     m_hangPingsOutstanding = 0;
     m_hangUnansweredSinceMs = -1;
     m_hangLastPingSentMs = -1;
@@ -3437,23 +3387,16 @@ void RavelWebViewItem::hangProbeTick()
         syncHangProbeTimer();
         return;
     }
-    if (!needsHangWatch()) {
-        m_hangProbeTimer.stop();
-        m_hangLastReplyMs = -1;
-        return;
-    }
     qint64 const now = m_hangClock.elapsed();
-    // Not responding: a question has waited at least one tick, and the page's last sign of life
-    // (its last answer, or, for a tab just shown again, the first question since) is
-    // kHangThresholdMs old. A healthy page answers in milliseconds, so only a page whose event
-    // loop is blocked gets here. A page that has never answered since its renderer started (a
-    // slow or failing first load has no document to answer yet) is never "not responding".
-    qint64 const lastAliveMs = m_hangLastReplyMs >= 0 ? m_hangLastReplyMs : m_hangUnansweredSinceMs;
+    // Not responding: an unanswered probe has waited kHangThresholdMs (15 s) with no reply from
+    // the page. A healthy page answers in milliseconds, so only a page whose event loop is
+    // blocked gets here. A page that has never answered since its renderer started (a slow or
+    // failing first load has no document to answer yet) is never "not responding".
     if (m_hangPingsOutstanding > 0 && m_hangHeardSinceRendererStart && m_hangUnansweredSinceMs >= 0
-        && now - m_hangUnansweredSinceMs >= kHangProbeTickMs && now - lastAliveMs >= kHangThresholdMs
+        && now - m_hangUnansweredSinceMs >= kHangThresholdMs
         && (m_hangWaitUntilMs < 0 || now >= m_hangWaitUntilMs))
         setUnresponsive(true);
-    // While actively watched, a quiet page is asked after kHangHealthyPingMs of silence; while a
+    // A visible exposed page is asked after kHangHealthyPingMs (5 s) of silence; while a
     // question is unanswered, ask again every kHangRetryPingMs (a probe lost in a navigation must
     // not look like a hang), at most 4 at a time.
     bool const due = (m_hangPingsOutstanding == 0)
@@ -3465,7 +3408,6 @@ void RavelWebViewItem::hangProbeTick()
             m_pageView->js_console_input(script.release_value());
             ++m_hangPingsOutstanding;
             m_hangLastPingSentMs = now;
-            m_hangWatchImmediate = false;
             if (m_hangUnansweredSinceMs < 0)
                 m_hangUnansweredSinceMs = now;
         }
@@ -5047,7 +4989,6 @@ void RavelWebViewItem::dispatchNextJsEvaluation()
     m_jsEvalInFlightId = reqId;
     m_jsEvalTimeoutTimer.start();
     m_pageView->js_console_input(akScript.release_value());
-    noteHangWatchActivity();
 }
 
 void RavelWebViewItem::cancelPendingJsEvaluations()
@@ -5798,6 +5739,56 @@ void RavelWebViewItem::notifyScreenScaleChangedForTesting()
     handleScreenScaleChanged();
 }
 
+namespace {
+
+// RAV-103: one event filter per QQuickWindow (shared by all RavelWebViewItems in that window)
+// so Expose state changes stop/start hang probing without attaching N filters to the window.
+class WindowExposeWatcher final : public QObject {
+public:
+    explicit WindowExposeWatcher(QQuickWindow* win)
+        : QObject(win)
+        , m_window(win)
+    {
+        if (win)
+            win->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == m_window && event && event->type() == QEvent::Expose) {
+            QList<QPointer<RavelWebViewItem>> targets;
+            for (auto* view : RavelWebViewRegistry::instance()->views()) {
+                if (view && view->window() == m_window
+                    && (view->isVisible() || view->pipHosted() || view->hangProbeTimerActiveForTesting())) {
+                    targets.append(view);
+                }
+            }
+            for (auto const& view : targets) {
+                if (view)
+                    view->syncHangProbeFromWindowExpose();
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QQuickWindow* m_window { nullptr };
+};
+
+void ensureWindowExposeWatcherInstalled(QQuickWindow* win)
+{
+    if (!win)
+        return;
+    static char const* kPropName = "_ravelWindowExposeWatcherInstalled";
+    if (win->property(kPropName).toBool())
+        return;
+    win->setProperty(kPropName, true);
+    new WindowExposeWatcher(win);
+}
+
+}
+
 void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
 {
     if (m_screenChangedConnection) {
@@ -5815,10 +5806,6 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
     if (m_windowActiveConnection) {
         QObject::disconnect(m_windowActiveConnection);
         m_windowActiveConnection = {};
-    }
-    if (m_windowExposeFilterWindow) {
-        m_windowExposeFilterWindow->removeEventFilter(this);
-        m_windowExposeFilterWindow = nullptr;
     }
     if (m_beforeSynchronizingConnection) {
         QObject::disconnect(m_beforeSynchronizingConnection);
@@ -5848,8 +5835,8 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen* screen) {
             handleScreenChange(screen);
         });
-        win->installEventFilter(this);
-        m_windowExposeFilterWindow = win;
+        // Single window-level Expose event filter shared across all views in this window.
+        ensureWindowExposeWatcherInstalled(win);
         m_windowVisibilityConnection = QObject::connect(win, &QWindow::visibilityChanged, this, [this](QWindow::Visibility) {
             syncHangProbeTimer();
         });
@@ -6573,13 +6560,6 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
     }
 }
 
-bool RavelWebViewItem::eventFilter(QObject* watched, QEvent* event)
-{
-    if (watched == m_windowExposeFilterWindow && event && event->type() == QEvent::Expose)
-        syncHangProbeTimer();
-    return QQuickItem::eventFilter(watched, event);
-}
-
 void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
 {
     // A click on the select whose box this same press just closed (SelectPopup closes on a press
@@ -6666,7 +6646,6 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
         m_clickCount,
         nullptr,
     });
-    noteHangWatchActivity();
     event->accept();
 }
 
@@ -6968,7 +6947,6 @@ void RavelWebViewItem::wheelEvent(QWheelEvent* event)
         0,
         nullptr,
     });
-    noteHangWatchActivity();
     event->accept();
 }
 
@@ -7269,7 +7247,6 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     if (isTabKey)
         scheduleAutofillFocusProbe();
 
-    noteHangWatchActivity();
     event->accept();
 }
 
