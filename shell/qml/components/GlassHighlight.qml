@@ -25,37 +25,10 @@ Rectangle {
     readonly property bool isGlassHighlight: true
     readonly property Item _listCurrentItem: ListView.view ? ListView.view.currentItem : null
     readonly property bool active: (targetItem !== null || targetIndex >= 0 || _listCurrentItem !== null) && (highlighted || current)
-    readonly property var _targetIdentity: targetItem !== null
-        ? targetItem
-        : (targetIndex >= 0 ? targetIndex : _listCurrentItem)
+    readonly property Item _resolvedItem: targetItem !== null ? targetItem : _listCurrentItem
     readonly property real targetY: _springTargetY
     readonly property real targetHeight: _springTargetH
     readonly property bool gliding: glideAnim.running
-
-    readonly property Item _resolvedItem: targetItem !== null ? targetItem : _listCurrentItem
-    readonly property bool _hasValidTarget: active && (
-        (_resolvedItem !== null && _resolvedItem.height > 0)
-        || (targetItem === null && targetIndex >= 0))
-    readonly property real _desiredX: _resolvedItem !== null
-        ? (_resolvedItem.x + insetX)
-        : (targetIndex >= 0 ? insetX : hl.x)
-    readonly property real _desiredY: targetItem !== null
-        ? (targetItem.height > 0 ? targetItem.y : _springTargetY)
-        : (targetIndex >= 0
-            ? (targetIndex * (rowHeight + rowGap) + rowInsetY)
-            : ((_listCurrentItem !== null && _listCurrentItem.height > 0) ? _listCurrentItem.y : _springTargetY))
-    readonly property real _desiredWidth: targetWidth >= 0
-        ? targetWidth
-        : (targetItem !== null
-            ? (parent ? Math.max(0, parent.width - 2 * insetX) : targetItem.width)
-            : (targetIndex >= 0
-                ? (parent ? Math.max(0, parent.width - 2 * insetX) : hl.width)
-                : (ListView.view ? Math.max(0, ListView.view.width - 2 * insetX) : hl.width)))
-    readonly property real _desiredHeight: targetItem !== null
-        ? (targetItem.height > 0 ? targetItem.height : _springTargetH)
-        : (targetIndex >= 0
-            ? rowHeight
-            : ((_listCurrentItem !== null && _listCurrentItem.height > 0) ? _listCurrentItem.height : _springTargetH))
 
     property bool _hasPosition: false
     property var _lastTargetIdentity: null
@@ -91,17 +64,39 @@ Rectangle {
     }
 
     function _syncTarget() {
+        // Read target identity and geometry live (never via sibling derived bindings) so QML
+        // binding evaluation order can never compare a stale identity against a new y coordinate.
+        var ti = hl.targetItem
+        var li = hl._listCurrentItem
+        var idx = hl.targetIndex
+        var resolved = ti !== null ? ti : li
+        var isActive = (ti !== null || idx >= 0 || li !== null) && (hl.highlighted || hl.current)
+        var valid = isActive && ((resolved !== null && resolved.height > 0) || (ti === null && idx >= 0))
         // Never reset geometry to 0 when the target clears; fade out in place instead.
-        if (!_hasValidTarget)
+        if (!valid)
             return
-        var newX = _desiredX
-        var newY = _desiredY
-        var newW = _desiredWidth
-        var newH = _desiredHeight
+
+        var curId = ti !== null ? ti : (idx >= 0 ? idx : li)
+        var newX = resolved !== null
+            ? (resolved.x + hl.insetX)
+            : (idx >= 0 ? hl.insetX : hl.x)
+        var newY = ti !== null
+            ? ti.y
+            : (idx >= 0 ? (idx * (hl.rowHeight + hl.rowGap) + hl.rowInsetY) : li.y)
+        var newW = hl.targetWidth >= 0
+            ? hl.targetWidth
+            : (ti !== null
+                ? (hl.parent ? Math.max(0, hl.parent.width - 2 * hl.insetX) : ti.width)
+                : (idx >= 0
+                    ? (hl.parent ? Math.max(0, hl.parent.width - 2 * hl.insetX) : hl.width)
+                    : (hl.ListView.view ? Math.max(0, hl.ListView.view.width - 2 * hl.insetX) : hl.width)))
+        var newH = ti !== null
+            ? ti.height
+            : (idx >= 0 ? hl.rowHeight : li.height)
         hl.x = newX
         hl.width = newW
 
-        var idChanged = _lastTargetIdentity !== _targetIdentity
+        var idChanged = _lastTargetIdentity !== curId
         var targetMoved = Math.abs(newY - _springTargetY) >= 0.25
             || Math.abs(newH - _springTargetH) >= 0.25
 
@@ -117,7 +112,7 @@ Rectangle {
             hl.y = newY
             hl.height = newH
             _hasPosition = true
-            _lastTargetIdentity = _targetIdentity
+            _lastTargetIdentity = curId
             return
         }
 
@@ -140,7 +135,7 @@ Rectangle {
                 hl.y = newY
                 hl.height = newH
             }
-            _lastTargetIdentity = _targetIdentity
+            _lastTargetIdentity = curId
             return
         }
 
@@ -169,7 +164,8 @@ Rectangle {
         _springProgress = 0
         hl.y = curY
         hl.height = curH
-        _lastTargetIdentity = _targetIdentity
+        _lastTargetIdentity = curId
+        glideAnim.duration = dur
         glideAnim.restart()
     }
 
@@ -191,14 +187,32 @@ Rectangle {
         hl.height = _evalSpringPos(_springStartH, _springTargetH, _springVelH, w, tSec)
     }
 
-    on_TargetIdentityChanged: _syncTarget()
-    on_DesiredXChanged: _syncTarget()
-    on_DesiredYChanged: _syncTarget()
-    on_DesiredWidthChanged: _syncTarget()
-    on_DesiredHeightChanged: _syncTarget()
-    on_HasValidTargetChanged: _syncTarget()
-    onActiveChanged: _syncTarget()
+    onTargetItemChanged: _syncTarget()
+    onTargetIndexChanged: _syncTarget()
+    on_ListCurrentItemChanged: _syncTarget()
+    onRowHeightChanged: _syncTarget()
+    onRowGapChanged: _syncTarget()
+    onRowInsetYChanged: _syncTarget()
+    onInsetXChanged: _syncTarget()
+    onTargetWidthChanged: _syncTarget()
+    onHighlightedChanged: _syncTarget()
+    onCurrentChanged: _syncTarget()
+    onParentChanged: _syncTarget()
     Component.onCompleted: _syncTarget()
+
+    Connections {
+        target: hl._resolvedItem
+        ignoreUnknownSignals: true
+        function onXChanged() { hl._syncTarget() }
+        function onYChanged() { hl._syncTarget() }
+        function onHeightChanged() { hl._syncTarget() }
+    }
+
+    Connections {
+        target: hl.parent
+        ignoreUnknownSignals: true
+        function onWidthChanged() { hl._syncTarget() }
+    }
 
     Connections {
         target: Motion

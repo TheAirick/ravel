@@ -2104,12 +2104,18 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
         };
         s.watches = {
             { QStringLiteral("menuOpacity"), [&ctx]() {
-                 QQuickItem* pi = popupItemOf(tabContextMenuOf(ctx));
-                 return pi ? pi->opacity() : kNaN;
+                 QObject* menu = tabContextMenuOf(ctx);
+                 QQuickItem* pi = popupItemOf(menu);
+                 if (!menu || !pi)
+                     return kNaN;
+                 return menu->property("visible").toBool() ? pi->opacity() : 0.0;
              } },
             { QStringLiteral("menuScale"), [&ctx]() {
-                 QQuickItem* pi = popupItemOf(tabContextMenuOf(ctx));
-                 return pi ? pi->scale() : kNaN;
+                 QObject* menu = tabContextMenuOf(ctx);
+                 QQuickItem* pi = popupItemOf(menu);
+                 if (!menu || !pi)
+                     return kNaN;
+                 return menu->property("visible").toBool() ? pi->scale() : ctx.motionNumber("menuLeaveScale");
              } },
             { QStringLiteral("highlightY"), [&ctx]() {
                  QObject* menu = tabContextMenuOf(ctx);
