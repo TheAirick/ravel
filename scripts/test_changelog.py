@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -618,6 +619,57 @@ class NightlyCounterTests(RepoCase):
         self.assertEqual(self.counter.read_text(), before_counter)
         self.assertTrue((self.unreleased / "RAV-1-x.md").exists())
 
+    def test_check_release_git_states_mocked(self):
+        self.write_legacy_five()
+        state = {"status": "", "head": "aaa111", "counter": "aaa111"}
+
+        def fake_git(_root, *args):
+            if args == ("rev-parse", "--is-inside-work-tree"):
+                return "true"
+            if args == ("status", "--porcelain"):
+                return state["status"]
+            if args == ("rev-parse", "HEAD"):
+                return state["head"]
+            if args == ("log", "-1", "--format=%H", "--", "changes/nightly.json"):
+                return state["counter"]
+            raise AssertionError(f"unexpected git args: {args}")
+
+        with mock.patch.object(changelog, "_git_output", side_effect=fake_git):
+            # Legacy top header fails --check-release.
+            code, _, err = self.run_main("--check-release")
+            self.assertEqual(code, 1)
+            self.assertIn("0.1.0-nightly.5", err)
+
+            # Release nightly 6 at a clean matching commit -> passes --check-release.
+            self.add("RAV-82-num.md", fragment_text())
+            code, _, err = self.run_main("--release", "nightly", "--date", "2026-12-18")
+            self.assertEqual(code, 0, err)
+            state["head"] = "bbb222"
+            state["counter"] = "bbb222"
+            code, out, err = self.run_main("--check-release")
+            self.assertEqual(code, 0, err)
+            self.assertIn("0.1.0-nightly.6", out)
+
+            # Dirty working tree fails --check-release.
+            state["status"] = " M README.md"
+            code, _, err = self.run_main("--check-release")
+            self.assertEqual(code, 1)
+            self.assertIn("uncommitted changes", err)
+            state["status"] = ""
+
+            # Post-cut zero-fragment commit fails --check-release.
+            state["head"] = "ccc333"
+            code, _, err = self.run_main("--check-release")
+            self.assertEqual(code, 1)
+            self.assertIn("after the last nightly cut", err)
+
+            # Unreleased fragment fails --check-release.
+            self.add("RAV-83-next.md", fragment_text())
+            code, _, err = self.run_main("--check-release")
+            self.assertEqual(code, 1)
+            self.assertIn("unreleased fragment", err)
+
+    @unittest.skipUnless(shutil.which("git"), "git binary not installed")
     def test_check_release_in_git_repo(self):
         self.write_legacy_five()
 
