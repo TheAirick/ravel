@@ -2013,6 +2013,89 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(clickLongAria.value(QStringLiteral("name")).toString().size()));
                 }
 
+                // Check 15 (RAV-98 S4): mutating agent commands with space and no tab_id must never
+                // fall back onto an Essential tab (both when another tab exists and when only the Essential remains).
+                {
+                    QString const essSpaceId = tabMgr->createWorkspace(QStringLiteral("EssentialGuardSpace"));
+                    config->setSpaceAutomationTrust(essSpaceId, QStringLiteral("full-control"));
+                    config->addSpaceAutomationDomain(essSpaceId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    tabMgr->switchWorkspace(essSpaceId);
+                    int const essTabId = tabMgr->createTabInWorkspace(essSpaceId, agentAppUrl, true);
+                    bool const essLoaded = waitTabReady(essTabId, QStringLiteral("/agent-app"));
+                    tabMgr->setTabEssential(essTabId, true);
+                    int const regTabId = tabMgr->createTabInWorkspace(essSpaceId, splitUrl, true);
+                    bool const regLoaded = waitTabReady(regTabId, QStringLiteral("/agent-split"));
+                    // Make the Essential tab active so activeTabId (and fallback paths) point at it.
+                    tabMgr->activateTab(essTabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const clickWithReg = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("space"), QStringLiteral("EssentialGuardSpace") },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    bool const skippedEssentialWhenOtherExists = clickWithReg.value(QStringLiteral("ok")).toBool(false)
+                        && clickWithReg.value(QStringLiteral("tab_id")).toInt(-1) == regTabId;
+
+                    // PoC P4: close the only non-Essential tab in the Space, leaving only the active Essential.
+                    tabMgr->closeTab(regTabId);
+                    tabMgr->activateTab(essTabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const clickOnlyEss = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("space"), QStringLiteral("EssentialGuardSpace") },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    QJsonObject const keyOnlyEss = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("key") },
+                        { QStringLiteral("space"), QStringLiteral("EssentialGuardSpace") },
+                        { QStringLiteral("key"), QStringLiteral("Enter") },
+                    });
+                    QJsonObject const sleepOnlyEss = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                        { QStringLiteral("space"), QStringLiteral("EssentialGuardSpace") },
+                    });
+                    QJsonObject const navByIdEss = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), essTabId },
+                        { QStringLiteral("url"), splitUrl },
+                    });
+                    auto const* essAfter = tabMgr->tabById(essTabId);
+                    bool const allRefused = clickOnlyEss.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && clickOnlyEss.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && keyOnlyEss.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && keyOnlyEss.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && sleepOnlyEss.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && sleepOnlyEss.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && navByIdEss.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && navByIdEss.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && essAfter && essAfter->isLoaded;
+
+                    tabMgr->setTabEssential(essTabId, false);
+                    tabMgr->closeTab(essTabId);
+                    tabMgr->switchWorkspace(fullSpaceId);
+                    tabMgr->deleteWorkspace(essSpaceId);
+
+                    bool const step15Ok = essLoaded && regLoaded && skippedEssentialWhenOtherExists && allRefused;
+                    reportStep(
+                        QStringLiteral("15.rav98-essentials-protection"),
+                        step15Ok,
+                        QStringLiteral("loaded=%1/%2 skippedForReg=%3(tid=%4) click=%5 key=%6 sleep=%7 nav=%8 essLoaded=%9")
+                            .arg(essLoaded ? "true" : "false")
+                            .arg(regLoaded ? "true" : "false")
+                            .arg(skippedEssentialWhenOtherExists ? "true" : "false")
+                            .arg(clickWithReg.value(QStringLiteral("tab_id")).toInt(-1))
+                            .arg(clickOnlyEss.value(QStringLiteral("reason")).toString(clickOnlyEss.value(QStringLiteral("status")).toString()))
+                            .arg(keyOnlyEss.value(QStringLiteral("reason")).toString(keyOnlyEss.value(QStringLiteral("status")).toString()))
+                            .arg(sleepOnlyEss.value(QStringLiteral("reason")).toString(sleepOnlyEss.value(QStringLiteral("status")).toString()))
+                            .arg(navByIdEss.value(QStringLiteral("reason")).toString(navByIdEss.value(QStringLiteral("status")).toString()))
+                            .arg((essAfter && essAfter->isLoaded) ? "true" : "false"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -2052,7 +2135,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (13/13 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (15/15 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

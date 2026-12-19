@@ -1400,23 +1400,35 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 tab = active;
             }
         }
+        bool skippedEssential = false;
         if (!tab) {
             if (auto const* ws = m_tabManager->workspaceById(resolvedSpaceId);
                 ws && ws->lastActiveTabId >= 0) {
                 auto const* last = m_tabManager->tabById(ws->lastActiveTabId);
-                if (last && last->workspaceId == resolvedSpaceId)
-                    tab = last;
+                if (last && last->workspaceId == resolvedSpaceId) {
+                    if (requireFullControl && last->isEssential)
+                        skippedEssential = true;
+                    else
+                        tab = last;
+                }
             }
         }
         if (!tab && requireFullControl) {
             if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
                 active && active->workspaceId == resolvedSpaceId) {
-                tab = active;
+                if (active->isEssential)
+                    skippedEssential = true;
+                else
+                    tab = active;
             }
         }
         if (!tab) {
             for (TabEntry const& candidate : m_tabManager->tabs()) {
                 if (candidate.workspaceId == resolvedSpaceId && candidate.internalPage.isEmpty()) {
+                    if (requireFullControl && candidate.isEssential) {
+                        skippedEssential = true;
+                        continue;
+                    }
                     tab = &candidate;
                     break;
                 }
@@ -1425,19 +1437,40 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         if (!tab) {
             for (TabEntry const& candidate : m_tabManager->tabs()) {
                 if (candidate.workspaceId == resolvedSpaceId) {
+                    if (requireFullControl && candidate.isEssential) {
+                        skippedEssential = true;
+                        continue;
+                    }
                     tab = &candidate;
                     break;
                 }
             }
         }
         if (!tab) {
-            out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("tab_not_found"),
-                QStringLiteral("No open tab in Space '%1'.").arg(resolvedSpaceName),
-                resolvedSpaceName);
+            if (requireFullControl && skippedEssential) {
+                out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("essential_tab"),
+                    QStringLiteral("Essentials tabs cannot be controlled by automation."),
+                    resolvedSpaceName);
+            } else {
+                out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("tab_not_found"),
+                    QStringLiteral("No open tab in Space '%1'.").arg(resolvedSpaceName),
+                    resolvedSpaceName);
+            }
             return out;
         }
+    }
+
+    if (tab->isEssential && requireFullControl) {
+        out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("essential_tab"),
+            QStringLiteral("Essentials tabs cannot be controlled by automation."),
+            resolvedSpaceName);
+        return out;
     }
 
     QString const currentUrl = !tab->internalPage.isEmpty()
