@@ -642,6 +642,7 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
         tabs.createTabInWorkspace(wsSand, QStringLiteral("https://homesand.example/"), false);
 
         QSet<int> putAwayByRule3;
+        QSet<int> pausedHereByCard;
         QStringList log;
         int urlSeq = 1;
 
@@ -698,6 +699,7 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 int const id = pickTab();
                 tabs.closeTab(id);
                 putAwayByRule3.remove(id);
+                pausedHereByCard.remove(id);
                 log << QStringLiteral("close(%1)").arg(id);
                 break;
             }
@@ -708,8 +710,11 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 break;
             }
             case 3: {
+                QString const prevWs = tabs.currentWorkspaceId();
                 QString const ws = spaces.at(rng.bounded(spaces.size()));
                 tabs.switchWorkspace(ws);
+                if (ws != prevWs)
+                    pausedHereByCard.clear();
                 log << QStringLiteral("switchWs(%1)").arg(ws);
                 break;
             }
@@ -728,6 +733,7 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 bool const muted = (kind == 2);
                 qint64 const played = (kind == 3) ? 15'000 : 0;
                 putAwayByRule3.remove(id);
+                pausedHereByCard.remove(id);
                 media.setMediaStateForTesting(id, {
                     { QStringLiteral("title"), QStringLiteral("T%1").arg(id) },
                     { QStringLiteral("isPlaying"), true },
@@ -786,12 +792,29 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                         && media.isTabPlaying(id) && media.isQualifiedForTesting(id)) {
                         continue;
                     }
+                    auto const* tt = tabs.tabById(id);
+                    // Under playing_elsewhere=stay, an unrelated tab in another Space can become
+                    // visible when its own 300 ms pause hold expires (via paused_elsewhere=follow
+                    // or because it was paused here from its card).
+                    bool const otherSpaceHoldExpired = id != active
+                        && !wasPlaying.contains(id) && !media.isTabPlaying(id)
+                        && !media.isSupersededForTesting(id)
+                        && !media.isPrivateMediaTab(id)
+                        && tt && !tt->isEssential && tt->workspaceId != tabs.currentWorkspaceId()
+                        && cfg.mediaPlayingElsewhere() == QStringLiteral("stay")
+                        && (cfg.mediaPausedElsewhere() == QStringLiteral("follow")
+                            || pausedHereByCard.contains(id));
+                    if (otherSpaceHoldExpired)
+                        continue;
                     record(QStringLiteral("pause-added-card-after-hold"), seed, i,
-                        QStringLiteral("pausing active tab %1 added %2 after hold (wasPlaying=%3 wasQual=%4 nowPlaying=%5 nowQual=%6 pip=%7 activeNow=%8)")
+                        QStringLiteral("pausing active tab %1 added %2 after hold (wasPlaying=%3 wasQual=%4 nowPlaying=%5 nowQual=%6 pip=%7 activeNow=%8 pe=%9 pf=%10 kp=%11 lp=%12 tabWs=%13 curWs=%14 sup=%15 end=%16)")
                             .arg(active).arg(id)
                             .arg(wasPlaying.contains(id)).arg(wasQualified.contains(id))
                             .arg(media.isTabPlaying(id)).arg(media.isQualifiedForTesting(id))
-                            .arg(media.pipTabId()).arg(tabs.activeTabId()),
+                            .arg(media.pipTabId()).arg(tabs.activeTabId())
+                            .arg(cfg.mediaPlayingElsewhere(), cfg.mediaPausedElsewhere(), cfg.mediaKeepPaused(), cfg.mediaLeftPaused(),
+                                tt ? tt->workspaceId : QStringLiteral("none"), tabs.currentWorkspaceId())
+                            .arg(media.isSupersededForTesting(id)).arg(media.isEndedForTesting(id)),
                         log);
                     i = steps;
                     break;
@@ -804,8 +827,12 @@ int run_media_fuzz(int sessions, int steps, int firstSeed)
                 if (vis.isEmpty())
                     break;
                 int const id = vis.at(rng.bounded(vis.size()));
-                if (!media.isTabPlaying(id))
+                if (!media.isTabPlaying(id)) {
                     putAwayByRule3.remove(id);
+                    pausedHereByCard.remove(id);
+                } else {
+                    pausedHereByCard.insert(id);
+                }
                 media.togglePlayPauseItem(id);
                 log << QStringLiteral("cardToggle(%1)").arg(id);
                 break;
