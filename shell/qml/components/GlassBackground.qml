@@ -23,7 +23,8 @@ Item {
     property real radius: _tierRadius
     property real borderWidth: Theme.borderWidth
     property color rimColor: isMedia ? Theme.glassMediaRim : Theme.glassRim
-    // Explicit backdrop source; when null, automatically uses the nearest window's popoverBackdropSource.
+    // Explicit backdrop source; when null and autoBackdropSource is true, automatically uses the nearest window's popoverBackdropSource.
+    property bool autoBackdropSource: true
     property Item sourceItem: null
     property real sourceOffsetX: 0
     property real sourceOffsetY: 0
@@ -52,7 +53,9 @@ Item {
     readonly property color effectiveSolidColor: isMedia ? Theme.glassMediaSolid : Theme.glassSolid
     readonly property Item resolvedSourceItem: sourceItem
         ? sourceItem
-        : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
+        : ((autoBackdropSource && Window.window && Window.window.popoverBackdropSource)
+            ? Window.window.popoverBackdropSource
+            : null)
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property bool usesLiveBlur:

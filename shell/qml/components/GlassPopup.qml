@@ -27,6 +27,9 @@ Popup {
     property bool glassSolid: false
     property string glassVariant: "default"
     property bool glassShowShadow: true
+    property bool glassActive: true
+    property real glassBackgroundOpacity: 1.0
+    property int exitDurationOverride: -1
     // Negative means "follow glassSize tier radius".
     property real glassRadius: -1
     property color glassRimColor: glassVariant === "media" ? Theme.glassMediaRim : Theme.glassRim
@@ -165,6 +168,7 @@ Popup {
                 property: "opacity"
                 from: 1.0
                 to: 0.0
+                duration: glassPopup.exitDurationOverride >= 0 ? glassPopup.exitDurationOverride : Motion.glassOut
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.glassOutCurve
             }
@@ -173,6 +177,7 @@ Popup {
                 property: "scale"
                 from: 1.0
                 to: Motion.glassLeaveScale
+                duration: glassPopup.exitDurationOverride >= 0 ? glassPopup.exitDurationOverride : Motion.glassOut
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.glassOutCurve
             }
@@ -186,6 +191,7 @@ Popup {
             property: "opacity"
             from: 1.0
             to: 0.0
+            duration: glassPopup.exitDurationOverride >= 0 ? glassPopup.exitDurationOverride : Motion.fade(90)
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.glassOutCurve
         }
@@ -199,14 +205,11 @@ Popup {
             exit = null
         } else if (Motion.reducedMotion) {
             glassReducedEnterOpAnim.duration = Motion.fade(Motion.reducedFade)
-            glassReducedExitOpAnim.duration = Motion.fade(90)
             enter = _glassReducedEnterTransition
             exit = _glassReducedExitTransition
         } else {
             glassEnterOpAnim.duration = Motion.glassIn
             glassEnterScaleAnim.duration = Motion.glassIn
-            glassExitOpAnim.duration = Motion.glassOut
-            glassExitScaleAnim.duration = Motion.glassOut
             enter = _glassEnterTransition
             exit = _glassExitTransition
         }
@@ -254,7 +257,22 @@ Popup {
         }
     }
 
+    Connections {
+        target: glassPopup.visible ? glassPopup.hostPopupItem : null
+        ignoreUnknownSignals: true
+        function onXChanged() { glassPopup.syncBackdropOffset() }
+        function onYChanged() { glassPopup.syncBackdropOffset() }
+    }
+
+    Connections {
+        target: glassPopup.visible ? glassPopup.parent : null
+        ignoreUnknownSignals: true
+        function onXChanged() { glassPopup.syncBackdropOffset() }
+        function onYChanged() { glassPopup.syncBackdropOffset() }
+    }
+
     background: Item {
+        opacity: glassPopup.glassBackgroundOpacity
         Loader {
             active: glassPopup.includeToolTipHost
             sourceComponent: Component {
@@ -270,7 +288,7 @@ Popup {
             shadowTier: glassPopup.glassShadowTier
             solid: glassPopup.glassSolid
             variant: glassPopup.glassVariant
-            active: glassPopup.visible && glassPopup.opacity > 0.01
+            active: glassPopup.visible && glassPopup.opacity > 0.01 && glassPopup.glassActive
             showShadow: glassPopup.glassShowShadow
             radius: glassPopup.glassRadius >= 0
                 ? glassPopup.glassRadius
