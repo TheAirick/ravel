@@ -1039,6 +1039,7 @@ void RavelWebViewItem::setDeferredLoad(bool deferred)
     } else if (isComponentComplete() && !m_pageView) {
         ensurePageView();
     }
+    syncHangProbeTimer();
 }
 
 void RavelWebViewItem::setPipHosted(bool hosted)
@@ -1130,6 +1131,8 @@ void RavelWebViewItem::unloadPageView()
     m_appliedRefreshRate = DisplayMetadataRegistry::kDefaultRefreshRate;
     m_appliedHdrHeadroom = {};
     m_screenRectsDirty = false;
+    m_hasDispatchedInitialNavigation = false;
+    m_pendingStartupReload = false;
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
     resetHiddenCursor();
@@ -1147,10 +1150,11 @@ void RavelWebViewItem::unloadPageView()
         m_hoveredUrl.clear();
         emit hoveredUrlChanged();
     }
-    if (m_isLoading) {
-        m_isLoading = false;
+    bool const wasLoading = isLoading();
+    m_isLoading = false;
+    m_startupNavigationHeld = false;
+    if (wasLoading)
         emit isLoadingChanged();
-    }
     setLoadProgress(0.0);
     if (m_isAudible) {
         m_isAudible = false;
@@ -1409,9 +1413,9 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     });
 
     m_hangClock.start();
-    m_hangProbeTimer.setInterval(kHangProbeTickMs);
+    m_hangProbeTimer.setSingleShot(true);
     QObject::connect(&m_hangProbeTimer, &QTimer::timeout, this, &RavelWebViewItem::hangProbeTick);
-    // Runs only while the view is on screen (itemChange / setPipHosted), never for hidden tabs.
+    // Runs only while the view is visible in an exposed, non-minimised window.
     syncHangProbeTimer();
 
     m_vimProbeTimeoutTimer.setSingleShot(true);
@@ -1567,6 +1571,10 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
     if (m_windowVisibleConnection) {
         QObject::disconnect(m_windowVisibleConnection);
         m_windowVisibleConnection = {};
+    }
+    if (m_windowVisibilityConnection) {
+        QObject::disconnect(m_windowVisibilityConnection);
+        m_windowVisibilityConnection = {};
     }
     if (m_windowActiveConnection) {
         QObject::disconnect(m_windowActiveConnection);
@@ -2325,6 +2333,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_title_change = [this](Utf16String const& new_title) {
+        noteHangRendererMessage();
         if (m_blockingAboutWebUi)
             return;
         if (m_pageView && m_pageView->has_traversable()) {
@@ -2376,16 +2385,26 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_loading_state_change = [this](bool loading) {
-        if (m_isLoading != loading) {
-            m_isLoading = loading;
+        bool const wasLoading = isLoading();
+        m_isLoading = loading;
+        m_startupNavigationHeld = false;
+        if (isLoading() != wasLoading)
             emit isLoadingChanged();
-        }
         // New cross-site iframe processes appear while a page loads.
         refreshHostingPids();
         setLoadProgress(loading ? 0.0 : 1.0);
+        syncHangProbeTimer();
     };
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
+        setStartupNavigationHeld(false);
+        if (!m_hangHeardSinceRendererStart && m_hangPingsOutstanding >= 4) {
+            // A slow first load finally committed a document: probe it once now.
+            m_hangPingsOutstanding = 0;
+            m_hangUnansweredSinceMs = -1;
+            m_hangLastPingSentMs = -1;
+        }
+        noteHangRendererMessage();
         auto const serialized = qstring_from_ak_string(loaded_url.serialize());
         if (blockIfDisallowedAboutWebUi(serialized))
             return;
@@ -2431,6 +2450,7 @@ void RavelWebViewItem::ensurePageView()
         emit loadFinished(serialized);
         if (m_pageView && m_pageView->crash_overlay_active())
             scheduleCrashRecoveryRepresent();
+        syncHangProbeTimer();
     };
 
     QPointer<RavelWebViewItem> safeCommitThis(this);
@@ -2527,12 +2547,22 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_received_js_console_result = [safeThis](WebView::DebuggerValue value) {
         if (!safeThis)
             return;
+        struct HangSyncGuard {
+            QPointer<RavelWebViewItem> view;
+            ~HangSyncGuard()
+            {
+                if (view)
+                    view->syncHangProbeTimer();
+            }
+        } hangSyncGuard { safeThis };
         // RAV-56 hang probe: any console answer means the page's event loop is running. A
         // document with scripting off (CSP `sandbox`) answers every probe with `undefined`, so
         // this must come before the string check.
         safeThis->m_hangPingsOutstanding = 0;
         safeThis->m_hangUnansweredSinceMs = -1;
+        safeThis->m_hangLastPingSentMs = -1;
         safeThis->m_hangLastReplyMs = safeThis->m_hangClock.elapsed();
+        safeThis->m_hangWaitUntilMs = -1;
         safeThis->m_hangHeardSinceRendererStart = true;
         safeThis->setUnresponsive(false);
         if (value.type != WebView::DebuggerValueType::String)
@@ -2568,7 +2598,10 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_console_message = [safeThis](WebView::ConsoleOutput output) {
-        if (!safeThis || !safeThis->m_consoleCaptureAllowed)
+        if (!safeThis)
+            return;
+        safeThis->noteHangRendererMessage();
+        if (!safeThis->m_consoleCaptureAllowed)
             return;
         auto* cfg = RavelConfig::instance();
         if (!cfg || !cfg->automationEnabled()) {
@@ -2648,6 +2681,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_lastConsoleOrigin.clear();
         ++safeThis->m_navigationGeneration;
         safeThis->updateWebContentPid();
+        safeThis->syncHangProbeTimer();
         if (safeThis->m_pageView) {
             bool const visibleNow = safeThis->isVisible() || safeThis->m_pipHosted;
             bool const engineVisible = visibleNow || safeThis->m_agentLive;
@@ -2667,6 +2701,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
         if (!safeThis)
             return;
+        safeThis->setStartupNavigationHeld(false);
         if (safeThis->m_pageView)
             safeThis->m_pageView->has_committed_document = false;
         safeThis->m_closeBeforeUnloadInFlight = false;
@@ -2680,6 +2715,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->clearSelectDropdown();
         safeThis->resetHangProbe();
         safeThis->updateWebContentPid();
+        safeThis->syncHangProbeTimer();
     };
 
     // RAV-56: upstream replaced the crashed renderer and keeps a crash state until the page is
@@ -2900,6 +2936,42 @@ void RavelWebViewItem::ensurePageView()
     setCanGoBack(m_pageView->can_navigate_back());
     setCanGoForward(m_pageView->can_navigate_forward());
 
+    if (ContentBlockerBridge::isStartupPolicyPending()) {
+        // RAV-103: hold the first navigation until the deferred startup content-blocker policy
+        // has been installed after the first window frame, while keeping the address bar URL
+        // populated and reporting isLoading=true so callers wait for the actual page load.
+        QString const previewUrl = !m_pendingUrl.isEmpty() ? m_pendingUrl : m_initialUrl.trimmed();
+        if (!previewUrl.isEmpty() && m_url.isEmpty()) {
+            m_url = previewUrl;
+            emit urlChanged();
+        }
+        if (!m_pendingHtml.isEmpty() || !m_pendingUrl.isEmpty() || m_pendingRestore
+            || !m_initialUrl.isEmpty() || !m_url.isEmpty()) {
+            setStartupNavigationHeld(true);
+        }
+        return;
+    }
+
+    dispatchInitialOrPendingNavigation();
+}
+
+void RavelWebViewItem::setStartupNavigationHeld(bool held)
+{
+    if (m_startupNavigationHeld == held)
+        return;
+    bool const wasLoading = isLoading();
+    m_startupNavigationHeld = held;
+    if (isLoading() != wasLoading)
+        emit isLoadingChanged();
+}
+
+void RavelWebViewItem::dispatchInitialOrPendingNavigation()
+{
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending())
+        return;
+
+    m_hasDispatchedInitialNavigation = true;
+
     // RAV-48 smart resume: a tab Ravel unloaded comes back from what upstream kept for it (its
     // sessionStorage, mute state and back/forward history, with where the user was in each
     // entry), unless it is being sent somewhere else.
@@ -2914,11 +2986,13 @@ void RavelWebViewItem::ensurePageView()
     if (!m_pendingHtml.isEmpty()) {
         auto html = m_pendingHtml;
         m_pendingHtml.clear();
+        m_pendingUrlFromAgent = false;
         loadHtml(html);
     } else if (!m_pendingUrl.isEmpty()) {
         auto url = m_pendingUrl;
+        bool const fromAgent = std::exchange(m_pendingUrlFromAgent, false);
         m_pendingUrl.clear();
-        loadUrl(url);
+        loadUrlInternal(url, fromAgent);
     } else if (restoreStillWanted && m_pageView->discard_bridge().restore(*pendingRestore, restoreResumeUrl)) {
         m_pageView->has_committed_document = true;
         m_lastLoadRestoredKeptState = true;
@@ -2930,6 +3004,26 @@ void RavelWebViewItem::ensurePageView()
         loadUrl(m_initialUrl);
     } else if (!m_url.isEmpty()) {
         loadUrl(m_url);
+    } else {
+        setStartupNavigationHeld(false);
+    }
+}
+
+void RavelWebViewItem::flushPendingStartupNavigation()
+{
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending())
+        return;
+    if (std::exchange(m_pendingStartupReload, false)) {
+        if (m_pendingHtml.isEmpty() && m_pendingUrl.isEmpty() && !m_pendingRestore) {
+            reload();
+            return;
+        }
+    }
+    if (!m_pendingHtml.isEmpty() || !m_pendingUrl.isEmpty() || m_pendingRestore
+        || (!m_hasDispatchedInitialNavigation && (!m_initialUrl.isEmpty() || !m_url.isEmpty()))) {
+        dispatchInitialOrPendingNavigation();
+    } else {
+        setStartupNavigationHeld(false);
     }
 }
 
@@ -2984,12 +3078,17 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         return;
 
     bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
-    if (is_blocked_about_webui_url(trimmed, hasCertWarning))
+    if (is_blocked_about_webui_url(trimmed, hasCertWarning)) {
+        setStartupNavigationHeld(false);
         return;
+    }
 
-    if (!m_pageView) {
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
+        m_pendingUrlFromAgent = fromAgent;
+        if (m_pageView && ContentBlockerBridge::isStartupPolicyPending())
+            setStartupNavigationHeld(true);
         QString const prevUrl = m_url;
         if (m_url != trimmed) {
             m_url = trimmed;
@@ -3003,6 +3102,7 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
 
     auto parsed = parse_user_url(trimmed);
     if (!parsed.has_value()) {
+        setStartupNavigationHeld(false);
         std::cerr << "ravel-shell: could not parse URL: " << trimmed.toStdString() << '\n';
         return;
     }
@@ -3044,9 +3144,12 @@ void RavelWebViewItem::loadHtml(QString const& html)
         emit faviconSourceChanged();
     }
 
-    if (!m_pageView) {
+    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
         m_pendingHtml = html;
         m_pendingUrl.clear();
+        m_pendingUrlFromAgent = false;
+        if (m_pageView && ContentBlockerBridge::isStartupPolicyPending())
+            setStartupNavigationHeld(true);
         return;
     }
 
@@ -3087,6 +3190,11 @@ void RavelWebViewItem::reload()
 {
     if (!m_pageView)
         return;
+    if (ContentBlockerBridge::isStartupPolicyPending()) {
+        m_pendingStartupReload = true;
+        setStartupNavigationHeld(true);
+        return;
+    }
     emit aboutToNavigate();
     if (m_pageView) {
         m_autoAcceptAgentNavigationBeforeUnload = false;
@@ -3125,6 +3233,7 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
                   << "; showing the crash card\n";
     }
     emit crashStateChanged();
+    syncHangProbeTimer();
 }
 
 void RavelWebViewItem::scheduleCrashRecoveryRepresent()
@@ -3162,31 +3271,98 @@ void RavelWebViewItem::clearCrashAndHangState()
         m_crashedUrl.clear();
         emit crashStateChanged();
     }
+    syncHangProbeTimer();
 }
 
 bool RavelWebViewItem::shouldProbeForHang() const
 {
-    // Only a page the user can see, with a live renderer that isn't already known to be gone.
+    auto* win = window();
+    // Only a page the user can see, in an exposed non-minimised window, with a live renderer
+    // that isn't already known to be gone.
     return m_pageView && !m_crashed && !m_reloadWhenCrashStateShows && !m_deferredLoad
-        && m_webContentPid > 1 && (isVisible() || m_pipHosted) && window() && window()->isVisible();
+        && m_webContentPid > 1 && (isVisible() || m_pipHosted)
+        && win && win->isVisible() && win->isExposed()
+        && win->visibility() != QWindow::Minimized;
+}
+
+void RavelWebViewItem::scheduleNextHangProbe()
+{
+    if (!shouldProbeForHang()) {
+        m_hangProbeTimer.stop();
+        return;
+    }
+
+    qint64 const now = m_hangClock.elapsed();
+    qint64 nextDueMs = -1;
+
+    if (m_hangPingsOutstanding == 0) {
+        if (m_hangLastReplyMs < 0) {
+            // Confirm liveness quickly right after renderer start or becoming visible/exposed.
+            nextDueMs = now + kHangInitialPingMs;
+        } else {
+            // Single-shot ping after kHangHealthyPingMs (5 s) of silence from the renderer.
+            nextDueMs = m_hangLastReplyMs + kHangHealthyPingMs;
+        }
+    } else {
+        if (m_hangPingsOutstanding < 4 && m_hangLastPingSentMs >= 0)
+            nextDueMs = m_hangLastPingSentMs + kHangRetryPingMs;
+        if (m_hangHeardSinceRendererStart && !m_unresponsive && m_hangUnansweredSinceMs >= 0) {
+            // Count the 15 s threshold from the first unanswered ping so a 5 s silent interval
+            // never shows the notice early.
+            qint64 thresholdDueMs = m_hangUnansweredSinceMs + kHangThresholdMs;
+            if (m_hangWaitUntilMs >= 0)
+                thresholdDueMs = std::max(thresholdDueMs, m_hangWaitUntilMs);
+            nextDueMs = (nextDueMs < 0) ? thresholdDueMs : std::min(nextDueMs, thresholdDueMs);
+        }
+    }
+
+    if (nextDueMs < 0) {
+        // All retries sent and either already showing the notice (waiting for Wait/Reload or
+        // renderer recovery) or the renderer has never answered yet (slow first load).
+        m_hangProbeTimer.stop();
+        return;
+    }
+
+    int const delayMs = static_cast<int>(std::max<qint64>(0, nextDueMs - now));
+    m_hangProbeTimer.start(delayMs);
+}
+
+void RavelWebViewItem::noteHangRendererMessage()
+{
+    // Only a renderer that has already answered a console probe (proving a document exists)
+    // and is not awaiting its initial post-show confirmation ping counts general renderer IPC
+    // messages as proof of life.
+    if (!m_hangHeardSinceRendererStart || m_hangLastReplyMs < 0)
+        return;
+    m_hangPingsOutstanding = 0;
+    m_hangUnansweredSinceMs = -1;
+    m_hangLastPingSentMs = -1;
+    m_hangLastReplyMs = m_hangClock.elapsed();
+    m_hangWaitUntilMs = -1;
+    setUnresponsive(false);
+    if (shouldProbeForHang())
+        scheduleNextHangProbe();
 }
 
 void RavelWebViewItem::syncHangProbeTimer()
 {
-    if (isVisible() || m_pipHosted) {
-        if (!m_hangProbeTimer.isActive())
-            m_hangProbeTimer.start();
-    } else {
+    if (!shouldProbeForHang()) {
         m_hangProbeTimer.stop();
-        // Hidden only: the page and its renderer are the same when the tab comes back.
-        resetHangProbe(/*rendererChanged=*/false);
+        bool const rendererGone = !m_pageView || m_webContentPid <= 1 || m_deferredLoad;
+        if (m_hangPingsOutstanding > 0 || m_hangUnansweredSinceMs >= 0 || m_hangLastReplyMs >= 0
+            || m_hangWaitUntilMs >= 0 || m_unresponsive || rendererGone) {
+            resetHangProbe(/*rendererChanged=*/rendererGone);
+        }
+        return;
     }
+    scheduleNextHangProbe();
 }
 
 void RavelWebViewItem::resetHangProbe(bool rendererChanged)
 {
     // A page that has answered once since its renderer started can hang later, even while hidden.
     // Only a new renderer (crash, cross-site process change, unload) forgets that it answered.
+    m_hangProbeTimer.stop();
     if (rendererChanged)
         m_hangHeardSinceRendererStart = false;
     m_hangPingsOutstanding = 0;
@@ -3210,36 +3386,35 @@ void RavelWebViewItem::setUnresponsive(bool unresponsive)
 void RavelWebViewItem::hangProbeTick()
 {
     if (!shouldProbeForHang()) {
-        if (m_hangPingsOutstanding > 0 || m_hangUnansweredSinceMs >= 0 || m_unresponsive)
-            resetHangProbe(/*rendererChanged=*/m_webContentPid <= 1 || m_deferredLoad);
+        syncHangProbeTimer();
         return;
     }
     qint64 const now = m_hangClock.elapsed();
-    // Not responding: a question has waited at least one tick, and the page's last sign of life
-    // (its last answer, or, for a tab just shown again, the first question since) is
-    // kHangThresholdMs old. A healthy page answers in milliseconds, so only a page whose event
-    // loop is blocked gets here. A page that has never answered since its renderer started (a
-    // slow or failing first load has no document to answer yet) is never "not responding".
-    qint64 const lastAliveMs = m_hangLastReplyMs >= 0 ? m_hangLastReplyMs : m_hangUnansweredSinceMs;
+    // Not responding: an unanswered probe has waited kHangThresholdMs (15 s) with no reply from
+    // the page. A healthy page answers in milliseconds, so only a page whose event loop is
+    // blocked gets here. A page that has never answered since its renderer started (a slow or
+    // failing first load has no document to answer yet) is never "not responding".
     if (m_hangPingsOutstanding > 0 && m_hangHeardSinceRendererStart && m_hangUnansweredSinceMs >= 0
-        && now - m_hangUnansweredSinceMs >= kHangProbeTickMs && now - lastAliveMs >= kHangThresholdMs
+        && now - m_hangUnansweredSinceMs >= kHangThresholdMs
         && (m_hangWaitUntilMs < 0 || now >= m_hangWaitUntilMs))
         setUnresponsive(true);
-    // A healthy page is asked every 1.5 s; while a question is unanswered, ask again every 2 s (a
-    // probe lost in a navigation must not look like a hang), at most 4 at a time.
+    // A visible exposed page is asked after kHangHealthyPingMs (5 s) of silence; while a
+    // question is unanswered, ask again every kHangRetryPingMs (a probe lost in a navigation must
+    // not look like a hang), at most 4 at a time.
     bool const due = (m_hangPingsOutstanding == 0)
         ? (m_hangLastReplyMs < 0 || now - m_hangLastReplyMs >= kHangHealthyPingMs)
-        : (m_hangPingsOutstanding < 4 && now - m_hangLastPingSentMs >= 2000);
-    if (!due)
-        return;
-    auto script = AK::String::formatted("\"\\u001eRAVEL_PING:{}\"", m_nextHangPingId++);
-    if (script.is_error())
-        return;
-    m_pageView->js_console_input(script.release_value());
-    ++m_hangPingsOutstanding;
-    m_hangLastPingSentMs = now;
-    if (m_hangUnansweredSinceMs < 0)
-        m_hangUnansweredSinceMs = now;
+        : (m_hangPingsOutstanding < 4 && now - m_hangLastPingSentMs >= kHangRetryPingMs);
+    if (due) {
+        auto script = AK::String::formatted("\"\\u001eRAVEL_PING:{}\"", m_nextHangPingId++);
+        if (!script.is_error()) {
+            m_pageView->js_console_input(script.release_value());
+            ++m_hangPingsOutstanding;
+            m_hangLastPingSentMs = now;
+            if (m_hangUnansweredSinceMs < 0)
+                m_hangUnansweredSinceMs = now;
+        }
+    }
+    scheduleNextHangProbe();
 }
 
 void RavelWebViewItem::reloadAfterProblem()
@@ -3287,6 +3462,7 @@ void RavelWebViewItem::waitForUnresponsivePage()
     // Hide the notice and give the page twice as long again before asking.
     m_hangWaitUntilMs = m_hangClock.elapsed() + 2 * kHangThresholdMs;
     setUnresponsive(false);
+    syncHangProbeTimer();
 }
 
 void RavelWebViewItem::stopLoading()
@@ -4986,6 +5162,7 @@ void RavelWebViewItem::updateWebContentPid()
     if (m_webContentPid != nextPid) {
         m_webContentPid = nextPid;
         emit webContentPidChanged();
+        syncHangProbeTimer();
     }
     refreshHostingPids();
 }
@@ -5564,6 +5741,56 @@ void RavelWebViewItem::notifyScreenScaleChangedForTesting()
     handleScreenScaleChanged();
 }
 
+namespace {
+
+// RAV-103: one event filter per QQuickWindow (shared by all RavelWebViewItems in that window)
+// so Expose state changes stop/start hang probing without attaching N filters to the window.
+class WindowExposeWatcher final : public QObject {
+public:
+    explicit WindowExposeWatcher(QQuickWindow* win)
+        : QObject(win)
+        , m_window(win)
+    {
+        if (win)
+            win->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == m_window && event && event->type() == QEvent::Expose) {
+            QList<QPointer<RavelWebViewItem>> targets;
+            for (auto* view : RavelWebViewRegistry::instance()->views()) {
+                if (view && view->window() == m_window
+                    && (view->isVisible() || view->pipHosted() || view->hangProbeTimerActiveForTesting())) {
+                    targets.append(view);
+                }
+            }
+            for (auto const& view : targets) {
+                if (view)
+                    view->syncHangProbeFromWindowExpose();
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QQuickWindow* m_window { nullptr };
+};
+
+void ensureWindowExposeWatcherInstalled(QQuickWindow* win)
+{
+    if (!win)
+        return;
+    static char const* kPropName = "_ravelWindowExposeWatcherInstalled";
+    if (win->property(kPropName).toBool())
+        return;
+    win->setProperty(kPropName, true);
+    new WindowExposeWatcher(win);
+}
+
+}
+
 void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
 {
     if (m_screenChangedConnection) {
@@ -5573,6 +5800,10 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
     if (m_windowVisibleConnection) {
         QObject::disconnect(m_windowVisibleConnection);
         m_windowVisibleConnection = {};
+    }
+    if (m_windowVisibilityConnection) {
+        QObject::disconnect(m_windowVisibilityConnection);
+        m_windowVisibilityConnection = {};
     }
     if (m_windowActiveConnection) {
         QObject::disconnect(m_windowActiveConnection);
@@ -5606,6 +5837,11 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen* screen) {
             handleScreenChange(screen);
         });
+        // Single window-level Expose event filter shared across all views in this window.
+        ensureWindowExposeWatcherInstalled(win);
+        m_windowVisibilityConnection = QObject::connect(win, &QWindow::visibilityChanged, this, [this](QWindow::Visibility) {
+            syncHangProbeTimer();
+        });
         m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this, win](bool visible) {
             if (!visible || !isVisible()) {
                 m_pointerHovered = false;
@@ -5619,6 +5855,7 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                 syncViewportGeometry();
                 presentCurrentFrame(false);
             }
+            syncHangProbeTimer();
         });
         m_windowActiveConnection = QObject::connect(win, &QWindow::activeChanged, this, [this, win]() {
             if (!win->isActive()) {
@@ -5726,6 +5963,7 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
     } else {
         hideWaylandPageSurface();
     }
+    syncHangProbeTimer();
 }
 
 void RavelWebViewItem::handleFrameReady()

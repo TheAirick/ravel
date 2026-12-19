@@ -2,6 +2,7 @@
 
 #include "automation/AuthReadPolicy.h"
 #include "config/RavelConfig.h"
+#include "engine/ContentBlockerBridge.h"
 #include "engine/EmbeddedMetadata.h"
 #include "engine/PageExtractScripts.h"
 #include "engine/RavelWebApplication.h"
@@ -131,15 +132,31 @@ struct AuthReadService::ActiveJob {
 AuthReadService::AuthReadService(QObject* parent)
     : QObject(parent)
 {
+    QPointer<AuthReadService> safeThis(this);
+    m_startupPolicyListenerId = ContentBlockerBridge::addStartupPolicyReadyListener([safeThis]() {
+        if (safeThis)
+            safeThis->flushPendingStartupReads();
+    });
 }
 
 AuthReadService::~AuthReadService()
 {
+    ContentBlockerBridge::removeStartupPolicyReadyListener(m_startupPolicyListenerId);
+    m_startupPolicyListenerId = 0;
     if (m_downloadGuardInstalled && WebView::Application::is_initialized()) {
         RavelWebApplication::the().set_auth_read_download_guard({});
         m_downloadGuardInstalled = false;
     }
     cancelAll();
+}
+
+void AuthReadService::flushPendingStartupReads()
+{
+    if (ContentBlockerBridge::isStartupPolicyPending() || m_pendingStartupReads.empty())
+        return;
+    auto pending = std::exchange(m_pendingStartupReads, {});
+    for (auto& req : pending)
+        startAuthRead(req.params, std::move(req.callback));
 }
 
 void AuthReadService::ensureDownloadGuardInstalled()
@@ -597,7 +614,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         return;
     }
 
-    if (static_cast<int>(m_jobs.size()) >= kMaxConcurrentJobs) {
+    if (static_cast<int>(m_jobs.size() + m_pendingStartupReads.size()) >= kMaxConcurrentJobs) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
             QStringLiteral("load_failed"),
@@ -615,6 +632,18 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             QStringLiteral("Invalid target URL."),
             spaceName,
             decision.normalizedUrl));
+        return;
+    }
+
+    if (ContentBlockerBridge::isStartupPolicyPending()) {
+        // RAV-103: wait until the deferred start-up content-blocker policy has been installed
+        // so early automation reads never load pages with blocking still disabled.
+        m_pendingStartupReads.push_back(PendingStartupRead {
+            .params = params,
+            .callback = std::move(callback),
+            .spaceName = spaceName,
+            .normalizedUrl = decision.normalizedUrl,
+        });
         return;
     }
 
@@ -1734,6 +1763,22 @@ void AuthReadService::cancelAll()
         QJsonObject payload;
     };
     std::vector<CancelledReply> replies;
+
+    auto pendingStartup = std::exchange(m_pendingStartupReads, {});
+    for (auto& pending : pendingStartup) {
+        if (pending.callback) {
+            replies.push_back(CancelledReply {
+                std::move(pending.callback),
+                AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("shell_not_running"),
+                    QStringLiteral("Ravel automation server stopped before the background read completed."),
+                    pending.spaceName,
+                    pending.normalizedUrl,
+                    pending.normalizedUrl),
+            });
+        }
+    }
 
     while (!m_jobs.empty()) {
         auto job = std::move(m_jobs.back());

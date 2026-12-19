@@ -1,6 +1,7 @@
 #include "engine/ContentBlockerVerify.h"
 
 #include "config/RavelConfig.h"
+#include "engine/ContentBlockerBridge.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 
@@ -359,6 +360,18 @@ void runContentBlockerVerify(
             .arg(server.appHits()).arg(server.adHits()).arg(server.trackerHits())
             .arg(initialBlockedSites).arg(initialBlockedCount).arg(initialSitesCapped));
 
+    // ---- 1b. RAV-103: Startup blocker compiled after first frame, yet first page load is filtered ----
+    bool const deferredAfterFirstFrame = ContentBlockerBridge::startupPolicyAppliedAfterFirstFrame();
+    bool const startupGateCleared = !ContentBlockerBridge::isStartupPolicyPending();
+    bool const firstLoadOnlyFiltered = server.appHits() == 1 && server.adHits() == 0 && server.trackerHits() == 0
+        && defState.valid && defState.app && !defState.ad && !defState.tracker && defState.cookieHidden;
+    h.step(QStringLiteral("1b.first-page-filtered-after-deferred-startup"),
+        deferredAfterFirstFrame && startupGateCleared && firstLoadOnlyFiltered,
+        QStringLiteral("afterFirstFrame=%1 gateCleared=%2 firstLoadHits=(%3,%4,%5) cookieHidden=%6")
+            .arg(deferredAfterFirstFrame).arg(startupGateCleared)
+            .arg(server.appHits()).arg(server.adHits()).arg(server.trackerHits())
+            .arg(defState.cookieHidden));
+
     // ---- 2. Zero network updates by default; daily switch is opt-in and never enables engine update checks ----
     auto& engineSettings = WebView::Application::settings();
     bool const autoUpdatesOffByDefault = !config->privacyUpdateListsDaily()
@@ -608,7 +621,7 @@ void runContentBlockerVerify(
         QCoreApplication::exit(1);
         return;
     }
-    std::cout << "ravel-shell: verify-content-blocker OK (9/9 checks passed)\n" << std::flush;
+    std::cout << "ravel-shell: verify-content-blocker OK (10/10 checks passed)\n" << std::flush;
     QCoreApplication::exit(0);
 }
 

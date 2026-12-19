@@ -5,6 +5,9 @@
 #include <QList>
 #include <QString>
 
+#include <cstdint>
+#include <functional>
+
 namespace WebView {
 class Application;
 struct ContentBlockingSnapshot;
@@ -43,6 +46,19 @@ public:
     static void applyPolicy(
         WebView::Application& app,
         RavelConfig::PrivacySettings const& policy);
+
+    // RAV-103: GUI start-up defers the initial applyPolicy() call until after the first window
+    // frame has been presented, while holding the first web-view navigation so no page ever
+    // loads before the content-blocker rules are installed.
+    static bool isStartupPolicyPending();
+    static void setStartupPolicyPending(bool pending);
+    static bool startupPolicyAppliedAfterFirstFrame();
+    static void markStartupPolicyAppliedAfterFirstFrame();
+    static void resetStartupPolicyState();
+
+    using StartupPolicyReadyCallback = std::function<void()>;
+    static uint64_t addStartupPolicyReadyListener(StartupPolicyReadyCallback callback);
+    static void removeStartupPolicyReadyListener(uint64_t listenerId);
 };
 
 }

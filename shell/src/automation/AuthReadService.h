@@ -42,7 +42,8 @@ public:
     QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) override;
 
     void cancelAll() override;
-    int activeJobCount() const { return static_cast<int>(m_jobs.size()); }
+    void flushPendingStartupReads();
+    int activeJobCount() const { return static_cast<int>(m_jobs.size() + m_pendingStartupReads.size()); }
 
     static QString buildAuthReadExtractScript(bool includeEmbedded);
     static QString buildReadinessProbeScript();
@@ -50,6 +51,12 @@ public:
 
 private:
     struct ActiveJob;
+    struct PendingStartupRead {
+        AuthReadRequestParams params;
+        CompletionCallback callback;
+        QString spaceName;
+        QString normalizedUrl;
+    };
 
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName, QString& outProfileKey) const;
     bool surfaceUrlInSpace(
@@ -72,6 +79,8 @@ private:
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;
     std::vector<std::unique_ptr<ActiveJob>> m_jobs;
+    std::vector<PendingStartupRead> m_pendingStartupReads;
+    uint64_t m_startupPolicyListenerId { 0 };
     quint64 m_nextTokenId { 1 };
     bool m_downloadGuardInstalled { false };
 };

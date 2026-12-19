@@ -606,6 +606,13 @@ EOF
               "--set-default"
               "RAVEL_CONTENT_BLOCKER_LISTS_DIR"
               "${ravelBlockLists}/share/ravel/content-blocking"
+              # RAV-103: qmlcachegen and libQt6Qml come from the same Nix closure, so precompiled
+              # QML AOT units always match runtime types (saves ~80-100 ms of start-up UI CPU).
+              # main.cpp consumes this hint and applies QV4_SKIP_AOT_VALIDATION=1 via
+              # HostEnvironment::setForRavelOnly so host programs Ravel launches never inherit it.
+              "--set-default"
+              "RAVEL_QML_SKIP_AOT_VALIDATION"
+              "1"
             ];
 
             meta = {

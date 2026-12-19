@@ -147,7 +147,7 @@ public:
     QString title() const { return m_title; }
     QString hoveredUrl() const { return m_hoveredUrl; }
     void setHoveredUrl(QString const& url);
-    bool isLoading() const { return m_isLoading; }
+    bool isLoading() const { return m_isLoading || m_startupNavigationHeld; }
     qreal loadProgress() const { return m_loadProgress; }
     bool canGoBack() const { return m_canGoBack; }
     bool canGoForward() const { return m_canGoForward; }
@@ -285,21 +285,26 @@ public:
 
     Q_INVOKABLE void loadUrl(QString const& url);
     void loadUrlFromAgent(QString const& url);
+    void flushPendingStartupNavigation();
     Q_INVOKABLE void loadHtml(QString const& html);
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stopLoading();
 
-    // RAV-56: crash card and hang notice. A crashed page shows upstream's crash state (the
-    // renderer was already replaced; reload() brings the page back). A visible page that answers
-    // no probe for kHangThresholdMs is "not responding": Wait checks again later, Reload ends the
-    // stuck renderer and reloads the page in a fresh one.
+    // RAV-56 / RAV-103: crash card and idle-aware hang notice. A crashed page shows upstream's
+    // crash state (the renderer was already replaced; reload() brings the page back). A visible
+    // page in an exposed, non-minimised window is watched with a single-shot timer armed for the
+    // exact next due time (every kHangHealthyPingMs of silence from the renderer), and stopped
+    // whenever the tab is hidden or the window is hidden, unexposed, or minimised. A page that
+    // answers no probe for kHangThresholdMs after the first unanswered ping is "not responding":
+    // Wait checks again later, Reload ends the stuck renderer and reloads the page in a fresh one.
     static constexpr int kHangThresholdMs = 15000;
     static constexpr int kHangProbeTickMs = 500;
-    // A healthy page is asked every kHangHealthyPingMs, so its last answer is at most that old
-    // when it stops answering: the notice shows 13.5–15.5 s into a hang (Chromium waits 15 s).
-    static constexpr int kHangHealthyPingMs = 1500;
+    // A visible exposed page is asked after kHangHealthyPingMs of silence from its renderer.
+    static constexpr int kHangHealthyPingMs = 5000;
+    static constexpr int kHangRetryPingMs = 2000;
+    static constexpr int kHangInitialPingMs = 200;
     bool crashed() const { return m_crashed; }
     bool crashedForMemory() const { return m_crashedForMemory; }
     QString crashedUrl() const { return m_crashedUrl; }
@@ -310,6 +315,8 @@ public:
     void setCrashStateForTesting(bool crashed, bool forMemory);
     // Tests: the page answered at least one hang probe since its renderer started.
     bool hangProbeHeardFromPageForTesting() const { return m_hangHeardSinceRendererStart; }
+    bool hangProbeTimerActiveForTesting() const { return m_hangProbeTimer.isActive(); }
+    void syncHangProbeFromWindowExpose() { syncHangProbeTimer(); }
     // RAV-69: per-screen display metadata inspection & simulated-screen test hooks.
     double appliedDisplayRefreshRate() const { return m_appliedRefreshRate; }
     Optional<u64> appliedDisplayId() const { return m_appliedDisplayId; }
@@ -525,6 +532,8 @@ private:
     friend class RavelWebViewRootNode;
 
     void ensurePageView();
+    void dispatchInitialOrPendingNavigation();
+    void setStartupNavigationHeld(bool held);
     void initWaylandPageSurface();
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
@@ -679,6 +688,10 @@ private:
     QString m_initialUrl;
     QString m_pendingUrl;
     QString m_pendingHtml;
+    bool m_pendingUrlFromAgent { false };
+    bool m_pendingStartupReload { false };
+    bool m_hasDispatchedInitialNavigation { false };
+    bool m_startupNavigationHeld { false };
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };
     QString m_workspaceProfileKey { QStringLiteral("space-default") };
@@ -731,6 +744,8 @@ private:
     void clearCrashAndHangState();
     void scheduleCrashRecoveryRepresent();
     bool shouldProbeForHang() const;
+    void scheduleNextHangProbe();
+    void noteHangRendererMessage();
     void hangProbeTick();
     void resetHangProbe(bool rendererChanged = true);
     void syncHangProbeTimer();
@@ -793,6 +808,7 @@ private:
     bool m_screenRectsDirty { false };
     int m_displayMetadataSyncCount { 0 };
     QMetaObject::Connection m_windowVisibleConnection;
+    QMetaObject::Connection m_windowVisibilityConnection;
     QMetaObject::Connection m_windowActiveConnection;
     QMetaObject::Connection m_beforeSynchronizingConnection;
     QMetaObject::Connection m_afterRenderingConnection;

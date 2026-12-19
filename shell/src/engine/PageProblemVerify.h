@@ -40,6 +40,7 @@ private:
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
     std::atomic<int> m_hangPagesServed { 0 };
+    std::atomic<int> m_spontaneousHangPagesServed { 0 };
     std::thread m_thread;
     std::vector<std::thread> m_slowThreads; // only touched on m_thread, joined in stop()
 };
