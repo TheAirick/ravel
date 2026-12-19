@@ -479,6 +479,8 @@ Popup {
                                     source: rowItem.entryFavicon
                                     smooth: true
                                     mipmap: true
+                                    sourceSize: Qt.size(32, 32)
+                                    fillMode: Image.PreserveAspectFit
                                 }
 
                                 WonderIcon {
