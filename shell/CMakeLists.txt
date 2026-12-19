@@ -280,6 +280,9 @@ foreach(_comp
     FolderTileGrid.qml
     FrostedBackdrop.qml
     FullscreenToast.qml
+    GlassBackground.qml
+    GlassHighlight.qml
+    GlassPopup.qml
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
@@ -728,6 +731,9 @@ qt_add_qml_module(ravel-shell
         qml/components/FolderTileGrid.qml
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
+        qml/components/GlassBackground.qml
+        qml/components/GlassHighlight.qml
+        qml/components/GlassPopup.qml
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
