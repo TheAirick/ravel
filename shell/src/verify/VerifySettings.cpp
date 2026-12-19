@@ -8,12 +8,17 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "importer/BrowserImportService.h"
 #include "model/SettingsRoutes.h"
 #include "model/TabManager.h"
 #include "rules/RulesManager.h"
+#include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
+
+#include <LibWebView/Application.h>
+#include <LibWebView/Settings.h>
 
 #include <QApplication>
 #include <QByteArray>
@@ -3739,11 +3744,111 @@ bool runVerifySettings(VerifyContext& ctx)
                     reportStep(QStringLiteral("22.rav48-rules-page"), step22Fail.isEmpty(), step22Fail.join(QStringLiteral("; ")));
                 }
 
+                // ---- Step 23 (RAV-98 S3): Engine telemetry settings stay locked off, about:settings opens ravel://settings,
+                // and renderer-initiated top-level navigations to about: WebUI hosts are refused ----
+                {
+                    QStringList step23Fail;
+                    auto& engSettings = WebView::Application::settings();
+                    engSettings.set_crash_report_sending(WebView::CrashReportSending::AskMe);
+                    engSettings.set_background_networking_enabled(true);
+                    engSettings.set_filter_list_updates_enabled(true);
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+                    engSettings.set_update_checks_enabled(true);
+#endif
+                    pumpMs(30);
+
+                    bool const crashOff = engSettings.crash_report_sending() == WebView::CrashReportSending::NeverSend;
+                    bool const bgOff = !engSettings.background_networking_enabled();
+                    bool const filterOff = !engSettings.filter_list_updates_enabled();
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+                    bool const updateOff = !engSettings.update_checks_enabled();
+#else
+                    bool const updateOff = true;
+#endif
+                    if (!crashOff)
+                        step23Fail << QStringLiteral("crash_report_sending stayed enabled");
+                    if (!bgOff)
+                        step23Fail << QStringLiteral("background_networking stayed enabled");
+                    if (!filterOff)
+                        step23Fail << QStringLiteral("filter_list_updates stayed enabled");
+                    if (!updateOff)
+                        step23Fail << QStringLiteral("update_checks stayed enabled");
+
+                    // Typing about:settings (including query variants) resolves to ravel://settings and opens Ravel Settings.
+                    QString const resolvedPlain = Ravel::RavelConfig::resolveAddressInput(
+                        QStringLiteral("about:settings"), QStringLiteral("https://duckduckgo.com/?q=%s"));
+                    QString const resolvedQuery = Ravel::RavelConfig::resolveAddressInput(
+                        QStringLiteral("about:settings?x=1"), QStringLiteral("https://duckduckgo.com/?q=%s"));
+                    if (!resolvedPlain.startsWith(QStringLiteral("ravel://settings")))
+                        step23Fail << QStringLiteral("resolveAddressInput(about:settings)='%1'").arg(resolvedPlain);
+                    if (!resolvedQuery.startsWith(QStringLiteral("ravel://settings")))
+                        step23Fail << QStringLiteral("resolveAddressInput(about:settings?x=1)='%1'").arg(resolvedQuery);
+
+                    int const scratchWeb = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                    pumpMs(80);
+                    tabMgr->navigateActive(QStringLiteral("about:settings"));
+                    pumpMs(80);
+                    if (tabMgr->activeInternalPage() != QStringLiteral("settings")
+                        || !tabMgr->activeUrl().startsWith(QStringLiteral("ravel://settings"))) {
+                        step23Fail << QStringLiteral("navigateActive(about:settings) landed on '%1'").arg(tabMgr->activeUrl());
+                    }
+                    tabMgr->activateTab(scratchWeb);
+                    pumpMs(40);
+                    tabMgr->navigateActive(QStringLiteral("about:settings?x=1"));
+                    pumpMs(80);
+                    if (tabMgr->activeInternalPage() != QStringLiteral("settings")
+                        || !tabMgr->activeUrl().startsWith(QStringLiteral("ravel://settings"))) {
+                        step23Fail << QStringLiteral("navigateActive(about:settings?x=1) landed on '%1'").arg(tabMgr->activeUrl());
+                    }
+                    tabMgr->closeTab(scratchWeb);
+
+                    // Renderer-initiated top-level navigations to about: WebUI hosts are refused; about:blank still works.
+                    if (!ctx.verifyPeekHttpServer || !ctx.verifyPeekHttpServer->start()) {
+                        step23Fail << QStringLiteral("failed to start local loopback server");
+                    } else {
+                        QString const localBase = QStringLiteral("http://127.0.0.1:%1").arg(ctx.verifyPeekHttpServer->port());
+                        for (QString const& host : { QStringLiteral("settings"), QStringLiteral("crashes"),
+                                 QStringLiteral("extensions"), QStringLiteral("support"), QStringLiteral("certificate") }) {
+                            int const navTab = tabMgr->createTab(localBase + QStringLiteral("/nav-about-") + host, true, -1, true);
+                            pumpUntil([&]() {
+                                auto* v = tabMgr->webViewForTab(navTab);
+                                return v && v->hasLivePageView();
+                            }, 4000);
+                            pumpMs(600);
+                            auto* v = tabMgr->webViewForTab(navTab);
+                            auto const* te = tabMgr->tabById(navTab);
+                            QString const curUrl = v ? v->url() : QString();
+                            QString const curTitle = te ? te->title : QString();
+                            if (curUrl.contains(QStringLiteral("about:") + host, Qt::CaseInsensitive)
+                                || (host == QStringLiteral("settings") && curTitle == QStringLiteral("Settings"))) {
+                                step23Fail << QStringLiteral("renderer reached about:%1 (url='%2' title='%3')")
+                                                  .arg(host, curUrl, curTitle);
+                            }
+                            tabMgr->closeTab(navTab);
+                            pumpMs(40);
+                        }
+                        int const blankTab = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                        bool const blankOk = pumpUntil([&]() {
+                            auto* v = tabMgr->webViewForTab(blankTab);
+                            return v && v->hasLivePageView() && !v->isLoading()
+                                && v->url() == QStringLiteral("about:blank");
+                        }, 4000);
+                        if (!blankOk)
+                            step23Fail << QStringLiteral("about:blank failed to load");
+                        tabMgr->closeTab(blankTab);
+                        ctx.verifyPeekHttpServer->stop();
+                    }
+
+                    reportStep(QStringLiteral("23.rav98-engine-telemetry-and-about-webui"), step23Fail.isEmpty(),
+                        step23Fail.isEmpty() ? QStringLiteral("telemetryLocked=true aboutSettingsMapped=true webUiBlocked=true")
+                                             : step23Fail.join(QStringLiteral("; ")));
+                }
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (22/22 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (23/23 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

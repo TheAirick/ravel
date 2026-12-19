@@ -735,6 +735,9 @@ private:
     void resetHangProbe(bool rendererChanged = true);
     void syncHangProbeTimer();
     void setUnresponsive(bool unresponsive);
+    bool blockIfDisallowedAboutWebUi(QString const& serializedUrl);
+    u64 m_navigationListenerId { 0 };
+    bool m_blockingAboutWebUi { false };
     bool m_crashed { false };
     bool m_crashedForMemory { false };
     QString m_crashedUrl;

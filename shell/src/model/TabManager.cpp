@@ -1851,6 +1851,12 @@ void TabManager::navigateActive(QString const& rawUrl)
     if (trimmed.isEmpty())
         return;
 
+    QString const lowerTrimmed = trimmed.toLower();
+    if (lowerTrimmed.startsWith(QStringLiteral("about:settings?"))) {
+        openSettings(QStringLiteral("ravel://settings"));
+        return;
+    }
+
     if (isInternalUrl(trimmed)) {
         QString const page = internalPageForUrl(trimmed);
         if (page.isEmpty()) {

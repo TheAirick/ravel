@@ -1124,6 +1124,7 @@ int main(int argc, char* argv[])
             }
         }
         auto lastAppliedPrivacy = config->privacySettings();
+        webApp->set_filter_list_updates_allowed(lastAppliedPrivacy.updateListsDaily);
         Ravel::ContentBlockerBridge::applyPolicy(*webApp, lastAppliedPrivacy);
         QObject::connect(config, &Ravel::RavelConfig::configChanged, &app, [config, &webApp, lastAppliedPrivacy]() mutable {
             if (!webApp || !WebView::Application::is_initialized())
@@ -1132,6 +1133,7 @@ int main(int argc, char* argv[])
             if (nextPrivacy == lastAppliedPrivacy)
                 return;
             lastAppliedPrivacy = nextPrivacy;
+            webApp->set_filter_list_updates_allowed(nextPrivacy.updateListsDaily);
             Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy);
         }, Qt::DirectConnection);
         // The engine has already waited for the GPU probe while launching its helpers.

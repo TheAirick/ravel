@@ -3492,8 +3492,18 @@ QString RavelConfig::resolveAddressInput(QString const& rawInput, QString const&
         }
     }
 
-    // Pass through internal Ravel/about pages and explicit web/file/data URLs unchanged.
+    // Pass through internal Ravel/about pages and explicit web/file/data URLs unchanged,
+    // except about:settings (RAV-98 S3), which always maps to Ravel's own ravel://settings.
     if (!hasWhitespace) {
+        if (lower == QStringLiteral("about:settings")
+            || lower.startsWith(QStringLiteral("about:settings/"))
+            || lower.startsWith(QStringLiteral("about:settings?"))
+            || lower.startsWith(QStringLiteral("about:settings#"))) {
+            QString const suffix = trimmed.mid(QStringLiteral("about:settings").size());
+            if (suffix.startsWith(QLatin1Char('?')))
+                return QStringLiteral("ravel://settings");
+            return QStringLiteral("ravel://settings") + suffix;
+        }
         if (lower.startsWith(QStringLiteral("ravel://"))
             || lower.startsWith(QStringLiteral("about:"))
             || lower.startsWith(QStringLiteral("chrome://settings"))

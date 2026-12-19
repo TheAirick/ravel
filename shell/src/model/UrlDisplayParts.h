@@ -40,6 +40,35 @@ inline QString internal_page_for_url(QString const& url)
     return {};
 }
 
+// RAV-98 (S3): Returns true for privileged upstream Ladybird about: WebUI hosts that web pages
+// must never navigate to (settings, crashes, extensions, support), plus about:certificate when
+// there is no real certificate error on the view. Keeps about:blank and about:srcdoc allowed.
+inline bool is_blocked_about_webui_url(QString const& rawUrl, bool hasCertificateWarning = false)
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (!trimmed.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive))
+        return false;
+
+    QString rest = trimmed.mid(6);
+    while (rest.startsWith(QLatin1Char('/')))
+        rest.remove(0, 1);
+    qsizetype end = rest.size();
+    for (char sep : { '/', '?', '#' }) {
+        qsizetype const idx = rest.indexOf(QLatin1Char(sep));
+        if (idx >= 0 && idx < end)
+            end = idx;
+    }
+    QString const host = rest.left(end).trimmed().toLower();
+    if (host == QStringLiteral("blank") || host == QStringLiteral("srcdoc"))
+        return false;
+    if (host == QStringLiteral("certificate"))
+        return !hasCertificateWarning;
+    return host == QStringLiteral("settings")
+        || host == QStringLiteral("crashes")
+        || host == QStringLiteral("extensions")
+        || host == QStringLiteral("support");
+}
+
 // WHATWG special-scheme backslash normalization: for http/https/ws/wss/ftp URLs,
 // backslashes in the authority/path portion (before '?' or '#') act as '/' separators.
 // Normalizing them before QUrl parsing prevents authority confusion like

@@ -147,7 +147,11 @@ Window {
             return peekWin.tabManager.internalPageForUrl(raw) === "settings"
         var s = raw.trim().toLowerCase()
         var hashIdx = s.indexOf("#")
-        var base = (hashIdx >= 0 ? s.slice(0, hashIdx) : s).replace(/\/+$/, "")
+        var base = (hashIdx >= 0 ? s.slice(0, hashIdx) : s)
+        var qIdx = base.indexOf("?")
+        if (qIdx >= 0)
+            base = base.slice(0, qIdx)
+        base = base.replace(/\/+$/, "")
         return base === "ravel://settings" || base.indexOf("ravel://settings/") === 0
             || base === "about:settings"
             || base === "about:preferences"

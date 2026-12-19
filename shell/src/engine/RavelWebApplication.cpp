@@ -3,8 +3,10 @@
 #include "EventLoopManagerQt.h"
 #include "StringUtils.h"
 #include "WaylandGpu.h"
+#include "model/UrlDisplayParts.h"
 
 #include <AK/LexicalPath.h>
+#include <AK/ScopeGuard.h>
 #include <AK/Vector.h>
 #include <LibCore/Environment.h>
 #include <LibCore/System.h>
@@ -182,6 +184,25 @@ ErrorOr<Core::AnonymousBuffer> RavelWebApplication::load_system_theme(bool dark,
     return theme;
 }
 
+class RavelWebApplication::ZeroTelemetrySettingsObserver final : public WebView::SettingsObserver {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    ZeroTelemetrySettingsObserver(RavelWebApplication& app, WebView::Settings& settings)
+        : WebView::SettingsObserver(settings)
+        , m_app(app)
+    {
+    }
+
+private:
+    void crash_report_sending_changed() override { m_app.enforce_zero_telemetry_defaults(); }
+    void background_networking_settings_changed() override { m_app.enforce_zero_telemetry_defaults(); }
+    void content_blocker_settings_changed() override { m_app.enforce_zero_telemetry_defaults(); }
+    void config_variable_changed(WebView::ConfigVariableID) override { m_app.enforce_zero_telemetry_defaults(); }
+
+    RavelWebApplication& m_app;
+};
+
 RavelWebApplication::RavelWebApplication(
     ByteString ladybird_libexec_dir,
     EventLoopMode loop_mode,
@@ -194,11 +215,15 @@ RavelWebApplication::RavelWebApplication(
 {
 }
 
-RavelWebApplication::~RavelWebApplication() = default;
+RavelWebApplication::~RavelWebApplication()
+{
+    m_zero_telemetry_observer.clear();
+}
 
 Core::EventLoop& RavelWebApplication::create_platform_event_loop()
 {
     if (!should_coordinate_browser_process()) {
+        install_zero_telemetry_observer();
         enforce_zero_telemetry_defaults();
         // RAV-81: runs after Settings::create() and before launch_services() opens CookieJar, so
         // Ladybird chooses PreviousSessionCookies::Restore only when Ravel will restore tabs.
@@ -217,23 +242,46 @@ Core::EventLoop& RavelWebApplication::create_platform_event_loop()
 
 void RavelWebApplication::create_platform_actions()
 {
+    install_zero_telemetry_observer();
+    enforce_zero_telemetry_defaults();
+}
+
+void RavelWebApplication::install_zero_telemetry_observer()
+{
+    if (!m_zero_telemetry_observer)
+        m_zero_telemetry_observer = adopt_own(*new ZeroTelemetrySettingsObserver(*this, settings()));
+}
+
+void RavelWebApplication::set_filter_list_updates_allowed(bool allowed)
+{
+    m_allow_filter_list_updates = allowed;
     enforce_zero_telemetry_defaults();
 }
 
 void RavelWebApplication::enforce_zero_telemetry_defaults()
 {
-    // Zero-telemetry guardrail (AGENTS.md): disable upstream Ladybird's
-    // UpdateChecker so it never pings download.ladybird.org/releases.json,
-    // keep crash report submission disabled, and keep automatic filter-list
-    // downloads disabled until ContentBlockerBridge applies [privacy].
+    if (m_enforcing_zero_telemetry)
+        return;
+    m_enforcing_zero_telemetry = true;
+    ScopeGuard clear_guard = [this] { m_enforcing_zero_telemetry = false; };
+
+    // Zero-telemetry guardrail (AGENTS.md, RAV-98 S3): disable upstream Ladybird's
+    // UpdateChecker so it never pings download.ladybird.org/releases.json, keep crash
+    // report submission disabled, and keep automatic filter-list downloads & background
+    // networking off unless Ravel's own [privacy].update_lists_daily opt-in is enabled.
+    bool const allow_filter_updates = m_allow_filter_list_updates;
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-    settings().set_update_checks_enabled(false);
+    if (settings().update_checks_enabled())
+        settings().set_update_checks_enabled(false);
     if (auto* checker = update_checker())
         checker->settings_changed();
 #endif
-    settings().set_filter_list_updates_enabled(false);
-    settings().set_background_networking_enabled(false);
-    settings().set_crash_report_sending(WebView::CrashReportSending::NeverSend);
+    if (settings().filter_list_updates_enabled() != allow_filter_updates)
+        settings().set_filter_list_updates_enabled(allow_filter_updates);
+    if (settings().background_networking_enabled() != allow_filter_updates)
+        settings().set_background_networking_enabled(allow_filter_updates);
+    if (settings().crash_report_sending() != WebView::CrashReportSending::NeverSend)
+        settings().set_crash_report_sending(WebView::CrashReportSending::NeverSend);
 }
 
 Optional<Gfx::GpuDeviceIdentity> RavelWebApplication::platform_presentation_gpu_device() const
@@ -291,6 +339,8 @@ void RavelWebApplication::open_url_in_new_tab(
     Web::HTML::ActivateTab activate_tab,
     WebView::ViewImplementation const* source_view) const
 {
+    if (is_blocked_about_webui_url(qstring_from_ak_string(url.serialize())))
+        return;
     if (m_on_open_url_in_new_tab)
         m_on_open_url_in_new_tab(url, activate_tab, source_view);
     else if (m_on_open_url)
@@ -301,6 +351,8 @@ void RavelWebApplication::open_url_in_new_tab(
 
 void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate)
 {
+    if (is_blocked_about_webui_url(qstring_from_ak_string(url.serialize())))
+        return;
     if (m_on_open_url_in_new_tab)
         m_on_open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes, m_active_view);
     else if (m_on_open_url)

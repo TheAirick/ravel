@@ -719,6 +719,25 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/nav-about-")) {
+                QByteArray target = "about:settings";
+                if (req.contains("/nav-about-crashes"))
+                    target = "about:crashes";
+                else if (req.contains("/nav-about-extensions"))
+                    target = "about:extensions";
+                else if (req.contains("/nav-about-support"))
+                    target = "about:support";
+                else if (req.contains("/nav-about-certificate"))
+                    target = "about:certificate";
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>About Nav PoC</title></head>"
+                    "<body><p>Redirecting...</p><script>setTimeout(function(){location.href='")
+                    + target
+                    + QByteArrayLiteral("';},50);</script></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/agent-click-poc")) {
                 QByteArray const longAria(200, 'A');
                 QByteArray bodyBytes = QByteArrayLiteral(

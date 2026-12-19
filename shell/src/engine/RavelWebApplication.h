@@ -76,8 +76,13 @@ public:
     {
         m_download_gate = move(gate);
     }
+    // RAV-98 (S3): Ravel's own [privacy].update_lists_daily opt-in is the only path allowed to
+    // enable automatic filter-list updates and background networking; crash-report sending and
+    // Ladybird update checks always stay off even if engine settings change at runtime.
+    void set_filter_list_updates_allowed(bool allowed);
 
 private:
+    class ZeroTelemetrySettingsObserver;
     RavelWebApplication(
         ByteString ladybird_libexec_dir,
         EventLoopMode loop_mode,
@@ -118,10 +123,14 @@ private:
     void display_download_confirmation_dialog(StringView download_name, LexicalPath const& path) const override;
 
     void enforce_zero_telemetry_defaults();
+    void install_zero_telemetry_observer();
 
     EventLoopMode m_event_loop_mode { EventLoopMode::QtGui };
     ProcessCoordination m_process_coordination { ProcessCoordination::Isolated };
     RestoreSessionCookies m_restore_session_cookies { RestoreSessionCookies::No };
+    bool m_allow_filter_list_updates { false };
+    bool m_enforcing_zero_telemetry { false };
+    OwnPtr<ZeroTelemetrySettingsObserver> m_zero_telemetry_observer;
     Web::CSS::PreferredColorScheme m_preferred_color_scheme { Web::CSS::PreferredColorScheme::Dark };
     bool m_has_synced_preferred_motion { false };
     Web::CSS::PreferredMotion m_last_synced_preferred_motion { Web::CSS::PreferredMotion::Auto };

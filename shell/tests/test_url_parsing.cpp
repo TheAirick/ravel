@@ -192,6 +192,22 @@ int main()
         std::cout << "PASS: display_host_for_url IDN/backslash/ravel-spoof guards\n";
     }
 
+    if (!Ravel::is_blocked_about_webui_url(QStringLiteral("about:settings"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("ABOUT:SETTINGS?x=1"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:crashes"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:extensions"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:support"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:certificate"), false)
+        || Ravel::is_blocked_about_webui_url(QStringLiteral("about:certificate"), true)
+        || Ravel::is_blocked_about_webui_url(QStringLiteral("about:blank"))
+        || Ravel::is_blocked_about_webui_url(QStringLiteral("about:srcdoc"))
+        || Ravel::is_blocked_about_webui_url(QStringLiteral("https://example.com/about:settings"))) {
+        std::cerr << "FAIL: is_blocked_about_webui_url checks failed\n";
+        ++failures;
+    } else {
+        std::cout << "PASS: is_blocked_about_webui_url WebUI host guard\n";
+    }
+
     if (failures > 0) {
         std::cerr << failures << " URL parsing test(s) failed\n";
         return 1;
