@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QProcess>
@@ -36,6 +37,7 @@
 #include <ctime>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <iostream>
 #include <numbers>
 #include <optional>
@@ -134,6 +136,16 @@ QEasingCurve splineEasing(QVariantList const& pts)
             QPointF(pts[i + 4].toDouble(), pts[i + 5].toDouble()));
     }
     return c;
+}
+
+Shape splineShape(QVariantList const& pts, double durationMs)
+{
+    QEasingCurve const c = splineEasing(pts);
+    return [c, durationMs](double tMs) {
+        if (durationMs <= 0.0)
+            return tMs >= 0.0 ? 1.0 : 0.0;
+        return c.valueForProgress(std::clamp(tMs / durationMs, 0.0, 1.0));
+    };
 }
 
 QVariant plain(QVariant v)
@@ -1560,7 +1572,8 @@ bool isBatch3Scenario(QString const& name)
 {
     static QStringList const names { QStringLiteral("space-pick"), QStringLiteral("space-jump"),
         QStringLiteral("space-swipe"), QStringLiteral("space-interrupt"), QStringLiteral("palette-open"),
-        QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
+        QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"), QStringLiteral("menu-open"),
+        QStringLiteral("menu-highlight-sweep") };
     return names.contains(name);
 }
 
@@ -1690,6 +1703,32 @@ QObject* tabContextMenuOf(Ctx& ctx)
 {
     QQuickItem* list = ctx.sidebarList();
     return list ? list->findChild<QObject*>(QStringLiteral("tabContextMenu")) : nullptr;
+}
+
+QList<QQuickItem*> collectMenuActionRows(QObject* menu)
+{
+    QList<QQuickItem*> rows;
+    if (!menu)
+        return rows;
+    for (int i = 0; i < 64; ++i) {
+        QVariant v;
+        if (!QMetaObject::invokeMethod(menu, "rowItemAt", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, i)))
+            break;
+        QQuickItem* row = qobject_cast<QQuickItem*>(v.value<QObject*>());
+        if (!row)
+            break;
+        if (row->property("isAction").toBool() && row->property("isEnabled").toBool() && row->height() > 0.0)
+            rows.append(row);
+    }
+    return rows;
+}
+
+void sendKey(QQuickWindow* window, int key)
+{
+    QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+    QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &press);
+    QCoreApplication::sendEvent(window, &release);
 }
 
 QQuickItem* popupItemOf(QObject* popup)
@@ -2017,7 +2056,7 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
         };
     } else if (name == QStringLiteral("menu-open")) {
         ensureRowFixture(ctx);
-        s.lengthMs = 1050;
+        s.lengthMs = 1350;
         s.setup = [&ctx]() {
             if (QQuickItem* list = ctx.sidebarList())
                 invoke(list, "closeContextMenus");
@@ -2044,23 +2083,23 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
                          Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
                  }
              } },
-            { 500, QStringLiteral("hover-row-1"), [&ctx]() {
+            { 520, QStringLiteral("hover-row-1"), [&ctx]() {
                  QObject* menu = tabContextMenuOf(ctx);
-                 if (!menu)
-                     return;
-                 QVariant v;
-                 QMetaObject::invokeMethod(menu, "rowItemAt", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, 0));
-                 if (QObject* r = v.value<QObject*>())
-                     QMetaObject::invokeMethod(menu, "setHoveredRow", Q_ARG(QVariant, QVariant::fromValue(r)), Q_ARG(QVariant, false));
+                 QList<QQuickItem*> const rows = collectMenuActionRows(menu);
+                 if (!rows.isEmpty())
+                     QMetaObject::invokeMethod(menu, "setHoveredRow", Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(rows.first()))), Q_ARG(QVariant, false));
              } },
-            { 680, QStringLiteral("hover-row-2"), [&ctx]() {
+            { 700, QStringLiteral("hover-row-2"), [&ctx]() {
                  QObject* menu = tabContextMenuOf(ctx);
-                 if (!menu)
-                     return;
-                 QVariant v;
-                 QMetaObject::invokeMethod(menu, "rowItemAt", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, 2));
-                 if (QObject* r = v.value<QObject*>())
-                     QMetaObject::invokeMethod(menu, "setHoveredRow", Q_ARG(QVariant, QVariant::fromValue(r)), Q_ARG(QVariant, false));
+                 QList<QQuickItem*> const rows = collectMenuActionRows(menu);
+                 if (rows.size() >= 2) {
+                     QQuickItem* target = rows.at(std::min<qsizetype>(3, rows.size() - 1));
+                     QMetaObject::invokeMethod(menu, "setHoveredRow", Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(target))), Q_ARG(QVariant, false));
+                 }
+             } },
+            { 1020, QStringLiteral("close-menu"), [&ctx]() {
+                 if (QObject* menu = tabContextMenuOf(ctx))
+                     invoke(menu, "close");
              } },
         };
         s.watches = {
@@ -2079,12 +2118,156 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
              } },
         };
         s.curves = [&ctx, emil]() {
-            double const inMs = ctx.motionNumber("quick");
-            double const glideMs = ctx.motionNumber("menuGlide");
-            CurveSpec op = unitCurve(QStringLiteral("menuOpacity"), QStringLiteral("open-menu"), inMs, emil(inMs), 0.0, 1.0);
-            CurveSpec sc = unitCurve(QStringLiteral("menuScale"), QStringLiteral("open-menu"), inMs, emil(inMs), 0.96, 1.0, 100.0 / 0.04);
-            CurveSpec gl = curveOf(QStringLiteral("highlightY"), QStringLiteral("hover-row-2"), glideMs, emil(glideMs));
-            return QList<CurveSpec> { op, sc, gl };
+            double const inMs = ctx.motionNumber("menuIn");
+            double const outMs = ctx.motionNumber("menuOut");
+            double const fromScale = ctx.motionNumber("menuFromScale");
+            double const leaveScale = ctx.motionNumber("menuLeaveScale");
+            double const glideMs = ctx.motionNumber("glassHighlightGlide");
+            double const resp = ctx.motionNumber("glassHighlightSpringResponse");
+            CurveSpec opIn = unitCurve(QStringLiteral("menuOpacity"), QStringLiteral("open-menu"), inMs, emil(inMs), 0.0, 1.0);
+            CurveSpec scIn = unitCurve(QStringLiteral("menuScale"), QStringLiteral("open-menu"), inMs,
+                splineShape(ctx.motionList("menuInCurve"), inMs), fromScale, 1.0, 100.0 / (1.0 - fromScale));
+            CurveSpec gl = curveOf(QStringLiteral("highlightY"), QStringLiteral("hover-row-2"), glideMs,
+                springShape(resp, 1.0, glideMs));
+            CurveSpec opOut = unitCurve(QStringLiteral("menuOpacity"), QStringLiteral("close-menu"), outMs,
+                bezierShape(ctx.motionList("menuOutCurve"), outMs), 1.0, 0.0);
+            CurveSpec scOut = unitCurve(QStringLiteral("menuScale"), QStringLiteral("close-menu"), outMs,
+                bezierShape(ctx.motionList("menuOutCurve"), outMs), 1.0, leaveScale, 100.0 / (1.0 - leaveScale));
+            return QList<CurveSpec> { opIn, scIn, gl, opOut, scOut };
+        };
+    } else if (name == QStringLiteral("menu-highlight-sweep")) {
+        ensureRowFixture(ctx);
+        struct SweepState {
+            QList<double> rowYs;
+            QList<QPointF> rowCenters;
+            QList<QPointF> gapCenters;
+            double expectedY { kNaN };
+            double leavingY { kNaN };
+            double moveStartY { kNaN };
+            int phase { 0 };
+            int moveId { 0 };
+        };
+        auto st = std::make_shared<SweepState>();
+        s.lengthMs = 960;
+        s.setup = [&ctx, st]() {
+            st->rowYs.clear();
+            st->rowCenters.clear();
+            st->gapCenters.clear();
+            st->expectedY = kNaN;
+            st->leavingY = kNaN;
+            st->moveStartY = kNaN;
+            st->phase = 0;
+            st->moveId = 0;
+            QQuickItem* list = ctx.sidebarList();
+            QQuickItem* row = ctx.rowFor(ctx.rowTabs.value(0));
+            if (list)
+                invoke(list, "closeContextMenus");
+            parkPointer(ctx.window);
+            settleFrames(ctx, 20);
+            if (list && row) {
+                QMetaObject::invokeMethod(list, "openTabContextMenu",
+                    Q_ARG(QVariant, ctx.rowTabs.value(0)),
+                    Q_ARG(QVariant, false),
+                    Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, 24.0),
+                    Q_ARG(QVariant, 16.0),
+                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
+            }
+            settleFrames(ctx, 35);
+            QObject* menu = tabContextMenuOf(ctx);
+            QList<QQuickItem*> const rows = collectMenuActionRows(menu);
+            int const count = std::min<int>(6, rows.size());
+            for (int i = 0; i < count; ++i) {
+                st->rowYs.append(rows[i]->y());
+                st->rowCenters.append(centerOf(rows[i]));
+                if (i + 1 < count) {
+                    double const gap = rows[i + 1]->y() - (rows[i]->y() + rows[i]->height());
+                    QPointF const local(rows[i]->width() * 0.5, rows[i]->height() + gap * 0.5);
+                    st->gapCenters.append(rows[i]->mapToScene(local));
+                }
+            }
+            if (!st->rowYs.isEmpty()) {
+                st->expectedY = st->rowYs.first();
+                st->leavingY = st->rowYs.first();
+                st->moveStartY = st->rowYs.first();
+            }
+        };
+        s.teardown = [&ctx]() {
+            if (QQuickItem* list = ctx.sidebarList())
+                invoke(list, "closeContextMenus");
+            parkPointer(ctx.window);
+            settleFrames(ctx, 20);
+        };
+        auto readHighlight = [&ctx]() -> QQuickItem* {
+            QObject* menu = tabContextMenuOf(ctx);
+            return menu ? menu->findChild<QQuickItem*>(QStringLiteral("popoverMenuHighlight")) : nullptr;
+        };
+        auto enterRow = [&ctx, st, readHighlight](int idx, int nextPhase) {
+            if (idx < 0 || idx >= st->rowCenters.size())
+                return;
+            QQuickItem* h = readHighlight();
+            st->phase = nextPhase;
+            st->leavingY = st->expectedY;
+            st->expectedY = st->rowYs[idx];
+            st->moveStartY = h ? h->y() : st->leavingY;
+            ++st->moveId;
+            sendMouse(ctx.window, QEvent::MouseMove, st->rowCenters[idx], Qt::NoButton, Qt::NoButton);
+        };
+        auto enterGap = [&ctx, st](int gapIdx) {
+            if (gapIdx < 0 || gapIdx >= st->gapCenters.size())
+                return;
+            sendMouse(ctx.window, QEvent::MouseMove, st->gapCenters[gapIdx], Qt::NoButton, Qt::NoButton);
+        };
+        s.steps = {
+            { 40, QStringLiteral("hover-row-0"), [&ctx, st]() {
+                 if (!st->rowCenters.isEmpty())
+                     sendMouse(ctx.window, QEvent::MouseMove, st->rowCenters[0], Qt::NoButton, Qt::NoButton);
+             } },
+            { 160, QStringLiteral("down-gap-0"), [enterGap]() { enterGap(0); } },
+            { 170, QStringLiteral("down-row-1"), [enterRow]() { enterRow(1, 1); } },
+            { 210, QStringLiteral("down-gap-1"), [enterGap]() { enterGap(1); } },
+            { 220, QStringLiteral("down-row-2"), [enterRow]() { enterRow(2, 1); } },
+            { 260, QStringLiteral("down-gap-2"), [enterGap]() { enterGap(2); } },
+            { 270, QStringLiteral("down-row-3"), [enterRow]() { enterRow(3, 1); } },
+            { 310, QStringLiteral("down-gap-3"), [enterGap]() { enterGap(3); } },
+            { 320, QStringLiteral("down-row-4"), [enterRow]() { enterRow(4, 1); } },
+            { 360, QStringLiteral("down-gap-4"), [enterGap]() { enterGap(4); } },
+            { 370, QStringLiteral("down-row-5"), [enterRow]() { enterRow(5, 1); } },
+            { 540, QStringLiteral("pause-bottom"), [st]() { st->phase = 2; } },
+            { 550, QStringLiteral("up-gap-4"), [enterGap]() { enterGap(4); } },
+            { 560, QStringLiteral("up-row-4"), [enterRow]() { enterRow(4, 3); } },
+            { 600, QStringLiteral("up-gap-3"), [enterGap]() { enterGap(3); } },
+            { 610, QStringLiteral("up-row-3"), [enterRow]() { enterRow(3, 3); } },
+            { 650, QStringLiteral("up-gap-2"), [enterGap]() { enterGap(2); } },
+            { 660, QStringLiteral("up-row-2"), [enterRow]() { enterRow(2, 3); } },
+            { 700, QStringLiteral("up-gap-1"), [enterGap]() { enterGap(1); } },
+            { 710, QStringLiteral("up-row-1"), [enterRow]() { enterRow(1, 3); } },
+            { 750, QStringLiteral("up-gap-0"), [enterGap]() { enterGap(0); } },
+            { 760, QStringLiteral("up-row-0"), [enterRow]() { enterRow(0, 3); } },
+            { 930, QStringLiteral("pause-top"), [st]() { st->phase = 4; } },
+        };
+        s.watches = {
+            { QStringLiteral("highlightY"), [readHighlight]() {
+                 QQuickItem* h = readHighlight();
+                 return h ? h->y() : kNaN;
+             } },
+            { QStringLiteral("highlightTargetY"), [readHighlight]() {
+                 QQuickItem* h = readHighlight();
+                 return h ? h->property("targetY").toDouble() : kNaN;
+             } },
+            { QStringLiteral("highlightOpacity"), [readHighlight]() {
+                 QQuickItem* h = readHighlight();
+                 return h ? h->opacity() : kNaN;
+             } },
+            { QStringLiteral("highlightGliding"), [readHighlight]() {
+                 QQuickItem* h = readHighlight();
+                 return (h && h->property("gliding").toBool()) ? 1.0 : 0.0;
+             } },
+            { QStringLiteral("expectedRowY"), [st]() { return st->expectedY; } },
+            { QStringLiteral("leavingRowY"), [st]() { return st->leavingY; } },
+            { QStringLiteral("moveStartY"), [st]() { return st->moveStartY; } },
+            { QStringLiteral("sweepPhase"), [st]() { return static_cast<double>(st->phase); } },
+            { QStringLiteral("moveId"), [st]() { return static_cast<double>(st->moveId); } },
         };
     }
 }
@@ -3021,6 +3204,40 @@ void checkTokens(Ctx& ctx)
     ctx.report(QStringLiteral("tokens pager, palette and menus"), batch3Tokens,
         QStringLiteral("springPager 277 ms (err %1), feather 16 px, sliver 24..80 px, selectionGlide 120, menuGlide 90, scopeDip 120/0.97")
             .arg(ePager, 0, 'f', 4));
+
+    // RAV-76 follow-up: menu grow/close and critically damped GlassHighlight spring tokens.
+    double eMenuIn = 0.0;
+    bool const menuTokens = ctx.motionNumber("menuIn") == 200
+        && ctx.motionNumber("menuOut") == 120
+        && ctx.motionNumber("menuFadeIn") == 200
+        && ctx.motionNumber("menuFadeOut") == 120
+        && std::abs(ctx.motionNumber("menuFromScale") - 0.88) < 1e-9
+        && std::abs(ctx.motionNumber("menuLeaveScale") - 0.88) < 1e-9
+        && std::abs(ctx.motionNumber("menuSubmenuSlidePx") - 4.0) < 1e-9
+        && sameList(ctx.motionList("menuInCurve"), ctx.motionList("criticalCurve"))
+        && splineMatchesSpring(ctx.motionList("menuInCurve"), 200.0 / 1350.0, 1.0, 200.0, &eMenuIn)
+        && sameList(ctx.motionList("menuOutCurve"), ctx.motionList("easeInCurve"))
+        && std::abs(ctx.motionNumber("glassHighlightSpringResponse") - 0.09) < 1e-9
+        && ctx.motionNumber("glassHighlightGlide") == 122;
+    ctx.config->setMotionMode(QStringLiteral("reduced"));
+    pump();
+    bool const menuReducedOk = ctx.motionNumber("menuIn") == 0
+        && ctx.motionNumber("menuOut") == 0
+        && ctx.motionNumber("menuFadeIn") == 120
+        && ctx.motionNumber("menuFadeOut") == 120
+        && ctx.motionNumber("glassHighlightGlide") == 0;
+    ctx.config->setMotionMode(QStringLiteral("off"));
+    pump();
+    bool const menuOffOk = ctx.motionNumber("menuIn") == 0
+        && ctx.motionNumber("menuOut") == 0
+        && ctx.motionNumber("menuFadeIn") == 0
+        && ctx.motionNumber("menuFadeOut") == 0
+        && ctx.motionNumber("glassHighlightGlide") == 0;
+    ctx.config->setMotionMode(QStringLiteral("full"));
+    pump();
+    ctx.report(QStringLiteral("tokens menu grow and highlight spring"), menuTokens && menuReducedOk && menuOffOk,
+        QStringLiteral("menuIn=200 menuOut=120 scale=0.88 menuInCurveErr=%1 glassHighlightGlide=122 reduced=%2 off=%3")
+            .arg(eMenuIn, 0, 'f', 4).arg(menuReducedOk).arg(menuOffOk));
 
     // Modes: ms() and fade().
     struct ModeExpect {
@@ -5386,7 +5603,7 @@ void checkBatch3ReducedAndOff(Ctx& ctx, QString const& mode)
             ok, QStringLiteral("scaleClean=%1 yClean=%2 hlJumped=%3 noDip=%4 sawFade=%5").arg(scaleClean).arg(yClean).arg(hlJumped).arg(noDip).arg(sawFade));
     }
 
-    // 3. PopoverCard menu: Reduced = fades only (scale stays 1); Off = instant.
+    // 3. PopoverCard menu: Reduced = fades only on open and close (scale stays 1); Off = instant.
     {
         QQuickItem* list = ctx.sidebarList();
         QQuickItem* row = ctx.rowFor(ctx.rowTabs.value(0));
@@ -5398,23 +5615,189 @@ void checkBatch3ReducedAndOff(Ctx& ctx, QString const& mode)
         QObject* menu = tabContextMenuOf(ctx);
         QQuickItem* pi = popupItemOf(menu);
         bool scaleClean = true;
-        bool sawFade = false;
+        bool sawOpenFade = false;
+        for (int i = 0; i < 30; ++i) {
+            renderFrame(ctx.window, ctx.driver);
+            if (pi) {
+                if (std::abs(pi->scale() - 1.0) > 0.001)
+                    scaleClean = false;
+                if (pi->opacity() > 0.01 && pi->opacity() < 0.99)
+                    sawOpenFade = true;
+            }
+        }
+        if (menu)
+            invoke(menu, "close");
+        bool sawCloseFade = false;
         for (int i = 0; i < 25; ++i) {
             renderFrame(ctx.window, ctx.driver);
             if (pi) {
                 if (std::abs(pi->scale() - 1.0) > 0.001)
                     scaleClean = false;
                 if (pi->opacity() > 0.01 && pi->opacity() < 0.99)
-                    sawFade = true;
+                    sawCloseFade = true;
             }
         }
         if (list)
             invoke(list, "closeContextMenus");
         settleFrames(ctx, 20);
-        bool const ok = scaleClean && (reduced ? sawFade : !sawFade);
-        ctx.report(QStringLiteral("%1: PopoverCard menu %2").arg(mode, reduced ? QStringLiteral("fades without scaling") : QStringLiteral("is instant")),
-            ok, QStringLiteral("scaleClean=%1 sawFade=%2").arg(scaleClean).arg(sawFade));
+        bool const ok = scaleClean && (reduced ? (sawOpenFade && sawCloseFade) : (!sawOpenFade && !sawCloseFade));
+        ctx.report(QStringLiteral("%1: PopoverCard menu %2").arg(mode, reduced ? QStringLiteral("fades without scaling on open and close") : QStringLiteral("is instant on open and close")),
+            ok, QStringLiteral("scaleClean=%1 sawOpenFade=%2 sawCloseFade=%3").arg(scaleClean).arg(sawOpenFade).arg(sawCloseFade));
     }
+}
+
+void checkMenuHighlightSweepAndKeyboard(Ctx& ctx, Scenario const& s, RunResult const& r)
+{
+    int const wY = watchIndex(s, QStringLiteral("highlightY"));
+    int const wTarget = watchIndex(s, QStringLiteral("highlightTargetY"));
+    int const wOp = watchIndex(s, QStringLiteral("highlightOpacity"));
+    int const wExp = watchIndex(s, QStringLiteral("expectedRowY"));
+    int const wLeave = watchIndex(s, QStringLiteral("leavingRowY"));
+    int const wStart = watchIndex(s, QStringLiteral("moveStartY"));
+    int const wPhase = watchIndex(s, QStringLiteral("sweepPhase"));
+    int const wMove = watchIndex(s, QStringLiteral("moveId"));
+
+    bool targetOk = true;
+    bool neverZeroLower = true;
+    bool noFlicker = true;
+    bool monotonicOk = true;
+    bool boundedOk = true;
+    bool sawGlideMid = false;
+    QString badTarget;
+    QString badMono;
+    int lastMoveId = -1;
+    double prevY = kNaN;
+    double lastBottomY = kNaN;
+    double lastBottomExp = kNaN;
+    double lastTopY = kNaN;
+    double lastTopExp = kNaN;
+
+    for (Sample const& smp : r.samples) {
+        int const phase = static_cast<int>(std::llround(smp.values.value(wPhase)));
+        if (phase < 1)
+            continue;
+        double const y = smp.values.value(wY);
+        double const target = smp.values.value(wTarget);
+        double const op = smp.values.value(wOp);
+        double const expY = smp.values.value(wExp);
+        double const leaveY = smp.values.value(wLeave);
+        double const startY = smp.values.value(wStart);
+        int const moveId = static_cast<int>(std::llround(smp.values.value(wMove)));
+
+        bool const matchExp = std::abs(target - expY) <= 0.5;
+        bool const matchLeave = std::abs(target - leaveY) <= 0.5;
+        if (!(matchExp || matchLeave)) {
+            targetOk = false;
+            if (badTarget.isEmpty())
+                badTarget = QStringLiteral("ms=%1 target=%2 exp=%3 leave=%4").arg(smp.clockMs, 0, 'f', 1).arg(target, 0, 'f', 1).arg(expY, 0, 'f', 1).arg(leaveY, 0, 'f', 1);
+        }
+        if (expY > 10.0 && leaveY > 10.0 && target < 1.0)
+            neverZeroLower = false;
+        if (op < 0.99)
+            noFlicker = false;
+
+        if (moveId >= 1) {
+            double const lo = std::min(startY, expY) - 0.5;
+            double const hi = std::max(startY, expY) + 0.5;
+            if (y < lo || y > hi)
+                boundedOk = false;
+            if (moveId == lastMoveId && !std::isnan(prevY)) {
+                double const delta = y - prevY;
+                if (expY > startY + 0.5 && delta < -0.05) {
+                    monotonicOk = false;
+                    if (badMono.isEmpty())
+                        badMono = QStringLiteral("down move=%1 ms=%2 %3->%4").arg(moveId).arg(smp.clockMs, 0, 'f', 1).arg(prevY, 0, 'f', 2).arg(y, 0, 'f', 2);
+                } else if (expY < startY - 0.5 && delta > 0.05) {
+                    monotonicOk = false;
+                    if (badMono.isEmpty())
+                        badMono = QStringLiteral("up move=%1 ms=%2 %3->%4").arg(moveId).arg(smp.clockMs, 0, 'f', 1).arg(prevY, 0, 'f', 2).arg(y, 0, 'f', 2);
+                }
+            }
+            if ((expY > startY + 2.0 && y > startY + 1.0 && y < expY - 1.0)
+                || (expY < startY - 2.0 && y < startY - 1.0 && y > expY + 1.0)) {
+                sawGlideMid = true;
+            }
+            prevY = y;
+            lastMoveId = moveId;
+        }
+        if (phase == 2) {
+            lastBottomY = y;
+            lastBottomExp = expY;
+        } else if (phase == 4) {
+            lastTopY = y;
+            lastTopExp = expY;
+        }
+    }
+
+    bool const landedBottom = !std::isnan(lastBottomY) && std::abs(lastBottomY - lastBottomExp) <= 0.5;
+    bool const landedTop = !std::isnan(lastTopY) && std::abs(lastTopY - lastTopExp) <= 0.5;
+    bool const sweepOk = targetOk && neverZeroLower && noFlicker && monotonicOk && boundedOk && sawGlideMid && landedBottom && landedTop;
+    ctx.report(QStringLiteral("menu highlight sweep across 6 rows and dividers is monotonic and steady"), sweepOk,
+        QStringLiteral("targetOk=%1 neverZeroLower=%2 noFlicker=%3 mono=%4 bounded=%5 glided=%6 landed=%7/%8 %9 %10")
+            .arg(targetOk).arg(neverZeroLower).arg(noFlicker).arg(monotonicOk).arg(boundedOk).arg(sawGlideMid)
+            .arg(landedBottom).arg(landedTop).arg(badTarget, badMono).trimmed());
+
+    // Keyboard arrow navigation, mouse handoff, and mouse-exit fade-in-place.
+    QQuickItem* list = ctx.sidebarList();
+    QQuickItem* row = ctx.rowFor(ctx.rowTabs.value(0));
+    QObject* menu = tabContextMenuOf(ctx);
+    if (!list || !row || !menu) {
+        ctx.report(QStringLiteral("menu keyboard navigation and mouse handoff"), false, QStringLiteral("missing menu/row"));
+        return;
+    }
+    invoke(list, "closeContextMenus");
+    parkPointer(ctx.window);
+    settleFrames(ctx, 20);
+    QMetaObject::invokeMethod(list, "openTabContextMenu",
+        Q_ARG(QVariant, ctx.rowTabs.value(0)), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+        Q_ARG(QVariant, 24.0), Q_ARG(QVariant, 16.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
+    settleFrames(ctx, 35);
+    QList<QQuickItem*> const rows = collectMenuActionRows(menu);
+    QQuickItem* hl = menu->findChild<QQuickItem*>(QStringLiteral("popoverMenuHighlight"));
+    bool kbOk = false;
+    QString kbDetail;
+    if (rows.size() >= 6 && hl) {
+        for (int i = 0; i < 4; ++i)
+            sendKey(ctx.window, Qt::Key_Down);
+        settleFrames(ctx, 25);
+        double const afterDown4 = hl->y();
+        sendKey(ctx.window, Qt::Key_Up);
+        settleFrames(ctx, 25);
+        double const afterUp1 = hl->y();
+        bool const arrowsOk = std::abs(afterDown4 - rows[3]->y()) <= 0.5
+            && std::abs(afterUp1 - rows[2]->y()) <= 0.5
+            && menu->property("_keyboardActive").toBool();
+
+        QPointF const r4Pt = centerOf(rows[4]);
+        sendMouse(ctx.window, QEvent::MouseMove, r4Pt, Qt::NoButton, Qt::NoButton);
+        sendMouse(ctx.window, QEvent::MouseMove, r4Pt + QPointF(4.0, 0.0), Qt::NoButton, Qt::NoButton);
+        settleFrames(ctx, 25);
+        bool const mouseHandoffOk = std::abs(hl->y() - rows[4]->y()) <= 0.5
+            && !menu->property("_keyboardActive").toBool();
+
+        sendKey(ctx.window, Qt::Key_Down);
+        settleFrames(ctx, 25);
+        bool const kbResumeOk = std::abs(hl->y() - rows[5]->y()) <= 0.5
+            && menu->property("_keyboardActive").toBool();
+
+        QPointF const r5Pt = centerOf(rows[5]);
+        sendMouse(ctx.window, QEvent::MouseMove, r5Pt, Qt::NoButton, Qt::NoButton);
+        sendMouse(ctx.window, QEvent::MouseMove, r5Pt + QPointF(4.0, 0.0), Qt::NoButton, Qt::NoButton);
+        settleFrames(ctx, 20);
+        parkPointer(ctx.window);
+        settleFrames(ctx, 40);
+        bool const exitParkedOk = hl->opacity() < 0.01 && std::abs(hl->y() - rows[5]->y()) <= 0.5;
+        kbOk = arrowsOk && mouseHandoffOk && kbResumeOk && exitParkedOk;
+        kbDetail = QStringLiteral("arrows=%1 mouseHandoff=%2 kbResume=%3 exitParked=%4 (down4=%5/%6 up1=%7/%8 exitY=%9/%10 op=%11)")
+            .arg(arrowsOk).arg(mouseHandoffOk).arg(kbResumeOk).arg(exitParkedOk)
+            .arg(afterDown4, 0, 'f', 1).arg(rows[3]->y(), 0, 'f', 1)
+            .arg(afterUp1, 0, 'f', 1).arg(rows[2]->y(), 0, 'f', 1)
+            .arg(hl->y(), 0, 'f', 1).arg(rows[5]->y(), 0, 'f', 1)
+            .arg(hl->opacity(), 0, 'f', 2);
+    }
+    invoke(list, "closeContextMenus");
+    settleFrames(ctx, 20);
+    ctx.report(QStringLiteral("menu keyboard navigation, mouse handoff, and exit fade-in-place"), kbOk, kbDetail);
 }
 
 void checkMenuAndDownloadsDetails(Ctx& ctx)
@@ -5428,32 +5811,41 @@ void checkMenuAndDownloadsDetails(Ctx& ctx)
         return;
     }
 
-    // Top-left click -> TopLeft transformOrigin.
-    QMetaObject::invokeMethod(list, "openTabContextMenu",
-        Q_ARG(QVariant, ctx.rowTabs.value(0)), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-        Q_ARG(QVariant, 12.0), Q_ARG(QVariant, 12.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))));
-    settleFrames(ctx, 25);
-    int const originTL = menu->property("transformOrigin").toInt();
-    // Bottom-right corner of the window -> clamped upward & left -> BottomRight transformOrigin.
+    // All 4 corner origins follow the click/anchor point, including when flipped to fit on screen.
     QQuickItem* rootItem = ctx.window->contentItem();
-    QMetaObject::invokeMethod(menu, "openAt",
-        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(rootItem))),
-        Q_ARG(QVariant, static_cast<double>(kWindowW - 10)),
-        Q_ARG(QVariant, static_cast<double>(kWindowH - 10)));
-    settleFrames(ctx, 25);
-    int const originBR = menu->property("transformOrigin").toInt();
-    bool const originsOk = (originTL == QQuickItem::TopLeft) && (originBR == QQuickItem::BottomRight);
-    ctx.report(QStringLiteral("menu PopoverCard.transformOrigin follows anchor point"), originsOk,
-        QStringLiteral("topLeft=%1 (want %2), bottomRight=%3 (want %4)")
-            .arg(originTL).arg(QQuickItem::TopLeft).arg(originBR).arg(QQuickItem::BottomRight));
+    auto checkCorner = [&](double ax, double ay, int wantOrigin) {
+        QMetaObject::invokeMethod(menu, "openAt",
+            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(rootItem))),
+            Q_ARG(QVariant, ax), Q_ARG(QVariant, ay));
+        settleFrames(ctx, 30);
+        int const orig = menu->property("transformOrigin").toInt();
+        double const mx = menu->property("x").toDouble();
+        double const my = menu->property("y").toDouble();
+        double const mw = menu->property("width").toDouble();
+        double const mh = menu->property("height").toDouble();
+        bool const inBounds = mx >= 5.5 && my >= 5.5 && (mx + mw) <= (kWindowW - 5.5) && (my + mh) <= (kWindowH - 5.5);
+        return std::pair<bool, int> { orig == wantOrigin && inBounds, orig };
+    };
+    auto const tl = checkCorner(40.0, 40.0, QQuickItem::TopLeft);
+    auto const tr = checkCorner(kWindowW - 10.0, 40.0, QQuickItem::TopRight);
+    auto const bl = checkCorner(40.0, kWindowH - 10.0, QQuickItem::BottomLeft);
+    auto const br = checkCorner(kWindowW - 10.0, kWindowH - 10.0, QQuickItem::BottomRight);
+    bool const originsOk = tl.first && tr.first && bl.first && br.first;
+    ctx.report(QStringLiteral("menu PopoverCard.transformOrigin follows click corner including flips"), originsOk,
+        QStringLiteral("TL=%1 TR=%2 BL=%3 BR=%4 (want %5/%6/%7/%8)")
+            .arg(tl.second).arg(tr.second).arg(bl.second).arg(br.second)
+            .arg(QQuickItem::TopLeft).arg(QQuickItem::TopRight).arg(QQuickItem::BottomLeft).arg(QQuickItem::BottomRight));
 
-    // Submenu opens right (slideFromX == -4) when space permits, left (+4) near right edge.
+    // Submenu opens right (slideFromX == -4) when space permits, left (+4) near right edge,
+    // and grows from menuFromScale (0.88).
     QVariant subRowVar;
     QMetaObject::invokeMethod(menu, "findRowById", Q_RETURN_ARG(QVariant, subRowVar), Q_ARG(QVariant, QStringLiteral("move-space")));
     QObject* subRow = subRowVar.value<QObject*>();
     QObject* subPopup = menu->property("submenuPopupItem").value<QObject*>();
     bool subOk = false;
     double slideRight = 0.0, slideLeft = 0.0;
+    double subMinScale = 1.0;
+    double const wantFromScale = ctx.motionNumber("menuFromScale");
     if (subRow && subPopup) {
         QVariant rowData = subRow->property("modelData");
         QQuickItem* anchorRow = subRow->property("anchorRow").value<QQuickItem*>();
@@ -5464,7 +5856,7 @@ void checkMenuAndDownloadsDetails(Ctx& ctx)
         // Re-open near left edge -> submenu opens right (-4).
         QMetaObject::invokeMethod(menu, "openAt",
             Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(row))), Q_ARG(QVariant, 12.0), Q_ARG(QVariant, 12.0));
-        settleFrames(ctx, 20);
+        settleFrames(ctx, 30);
         QMetaObject::invokeMethod(menu, "findRowById", Q_RETURN_ARG(QVariant, subRowVar), Q_ARG(QVariant, QStringLiteral("move-space")));
         subRow = subRowVar.value<QObject*>();
         anchorRow = subRow ? subRow->property("anchorRow").value<QQuickItem*>() : nullptr;
@@ -5472,13 +5864,21 @@ void checkMenuAndDownloadsDetails(Ctx& ctx)
             QMetaObject::invokeMethod(menu, "openSubmenuForRow", Q_ARG(QVariant, subRow->property("modelData")), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(anchorRow))));
             pump();
             slideRight = subPopup->property("slideFromX").toDouble();
+            QQuickItem* subPi = popupItemOf(subPopup);
+            for (int i = 0; i < 30; ++i) {
+                renderFrame(ctx.window, ctx.driver);
+                if (subPi)
+                    subMinScale = std::min(subMinScale, subPi->scale());
+            }
         }
-        subOk = (std::abs(slideRight + 4.0) < 0.01) && (std::abs(slideLeft - 4.0) < 0.01);
+        subOk = (std::abs(slideRight + 4.0) < 0.01) && (std::abs(slideLeft - 4.0) < 0.01)
+            && subMinScale <= wantFromScale + 0.04;
     }
     invoke(list, "closeContextMenus");
-    settleFrames(ctx, 20);
-    ctx.report(QStringLiteral("menu submenu slides from x +/-4"), subOk,
-        QStringLiteral("opensRight slideFromX=%1, opensLeft slideFromX=%2").arg(slideRight).arg(slideLeft));
+    settleFrames(ctx, 30);
+    ctx.report(QStringLiteral("menu submenu slides from x +/-4 and grows from menuFromScale"), subOk,
+        QStringLiteral("opensRight slideFromX=%1, opensLeft slideFromX=%2, minScale=%3 (want ~%4)")
+            .arg(slideRight).arg(slideLeft).arg(subMinScale, 0, 'f', 3).arg(wantFromScale, 0, 'f', 2));
 
     // Downloads list bottom-first 25 ms stagger and 5 px rise (item 16).
     QQuickItem* strip = ctx.item(QStringLiteral("bottomStrip"));
@@ -5787,7 +6187,7 @@ QStringList scenarioNames()
         QStringLiteral("tab-into-essentials"),
         QStringLiteral("space-pick"), QStringLiteral("space-jump"), QStringLiteral("space-swipe"),
         QStringLiteral("space-interrupt"), QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
-        QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
+        QStringLiteral("palette-scope"), QStringLiteral("menu-open"), QStringLiteral("menu-highlight-sweep") };
 }
 
 namespace {
@@ -5797,7 +6197,8 @@ QStringList const kListScenarios { QStringLiteral("folder-open"), QStringLiteral
     QStringLiteral("essentials-reflow"), QStringLiteral("tab-into-essentials") };
 QStringList const kBatch3Scenarios { QStringLiteral("space-pick"), QStringLiteral("space-jump"),
     QStringLiteral("space-swipe"), QStringLiteral("space-interrupt"), QStringLiteral("palette-open"),
-    QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"), QStringLiteral("menu-open") };
+    QStringLiteral("palette-arrow"), QStringLiteral("palette-scope"), QStringLiteral("menu-open"),
+    QStringLiteral("menu-highlight-sweep") };
 }
 
 int recordMotion(QQuickWindow* window, QString const& scenario, QString const& outDir)
@@ -5949,6 +6350,8 @@ int verifyMotion(QQuickWindow* window)
             checkCurves(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
             if (s.recordPagerTrace)
                 checkPagerTrace(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
+            if (name == QStringLiteral("menu-highlight-sweep"))
+                checkMenuHighlightSweepAndKeyboard(ctx, s, r);
         }
         if (only.contains(QStringLiteral("menu-open")) || only.contains(QStringLiteral("batch3")))
             checkMenuAndDownloadsDetails(ctx);
@@ -5983,7 +6386,7 @@ int verifyMotion(QQuickWindow* window)
                 pump();
             runSpaceSwitchBudget(ctx, QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
             for (QString const& name : { QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
-                     QStringLiteral("palette-scope"), QStringLiteral("menu-open") }) {
+                     QStringLiteral("palette-scope"), QStringLiteral("menu-open"), QStringLiteral("menu-highlight-sweep") }) {
                 runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
             }
         }
@@ -6160,6 +6563,8 @@ int verifyMotion(QQuickWindow* window)
         checkCurves(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
         if (s.recordPagerTrace)
             checkPagerTrace(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
+        if (name == QStringLiteral("menu-highlight-sweep"))
+            checkMenuHighlightSweepAndKeyboard(ctx, s, r);
     }
     checkMenuAndDownloadsDetails(ctx);
     checkSandboxedSpaceEssentialsStill(ctx);
@@ -6212,7 +6617,7 @@ int verifyMotion(QQuickWindow* window)
     budgets(QStringLiteral("%1 tabs").arg(kFixtureTabs), true);
     runSpaceSwitchBudget(ctx, QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
     for (QString const& name : { QStringLiteral("palette-open"), QStringLiteral("palette-arrow"),
-             QStringLiteral("palette-scope"), QStringLiteral("menu-open") }) {
+             QStringLiteral("palette-scope"), QStringLiteral("menu-open"), QStringLiteral("menu-highlight-sweep") }) {
         runBudget(ctx, makeScenario(ctx, name), QStringLiteral(" [%1 tabs]").arg(kFixtureTabs));
     }
 
