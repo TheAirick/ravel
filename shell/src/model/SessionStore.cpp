@@ -476,6 +476,27 @@ QString SessionStore::sanitizeSessionUrl(QString const& rawUrl)
         }
         return trimmed;
     }
+    if (scheme == QLatin1String("file")) {
+        if (parsed.path().trimmed().isEmpty())
+            return {};
+        return trimmed;
+    }
+    if (scheme == QLatin1String("view-source")) {
+        QString const inner = trimmed.mid(12).trimmed();
+        if (inner.isEmpty())
+            return {};
+        QUrl const innerParsed(inner, QUrl::TolerantMode);
+        if (!innerParsed.isValid())
+            return {};
+        QString const innerScheme = innerParsed.scheme().toLower();
+        if ((innerScheme == QLatin1String("http") || innerScheme == QLatin1String("https"))
+            && !innerParsed.host().trimmed().isEmpty()) {
+            return trimmed;
+        }
+        if (innerScheme == QLatin1String("file") && !innerParsed.path().trimmed().isEmpty())
+            return trimmed;
+        return {};
+    }
     return {};
 }
 
