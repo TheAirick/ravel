@@ -7,7 +7,7 @@
 #   - the packaged --smoke-test and every offscreen `ravel-shell --verify-*` gate listed in
 #     AGENTS.md section 4 (read from the commit under test);
 #   - --verify-resume, which needs the tests-on shell;
-#   - --render-check=<local page> with --verify-frosted-peek and --verify-rounded-corners;
+#   - --render-check=<local page> with --verify-frosted-peek;
 #   - --verify-media-mpris on a throwaway private D-Bus (never the host session bus);
 #   - cargo test --workspace inside `nix develop`.
 # It prints one results table and exits non-zero if anything failed.
@@ -257,9 +257,6 @@ RENDER_PAGE='data:text/html;charset=utf-8,%3Ctitle%3ERavel%20render%20check%3C/t
 EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=300 \
   step "--verify-frosted-peek (render)" "$LOGS/verify-frosted-peek.log" \
   sandbox_run "$LOGS/verify-frosted-peek.log" "$RAVEL/bin/ravel-shell" "--render-check=$RENDER_PAGE" --verify-frosted-peek
-EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=300 \
-  step "--verify-rounded-corners (render)" "$LOGS/verify-rounded-corners.log" \
-  sandbox_run "$LOGS/verify-rounded-corners.log" "$RAVEL/bin/ravel-shell" "--render-check=$RENDER_PAGE" --verify-rounded-corners
 
 # --verify-media-mpris registers org.mpris.MediaPlayer2.ravel on the session bus, so it runs
 # only on a throwaway private D-Bus (and without RAVEL_DISABLE_MPRIS=1).

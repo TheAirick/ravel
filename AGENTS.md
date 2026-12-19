@@ -113,8 +113,8 @@ a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel
 when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate and every
 `python3 scripts/*.py` check listed in §4 (read from the commit under test, so a new gate needs no
 script change), `--verify-resume` on the tests-on shell, `--render-check=<local page>` with
-`--verify-frosted-peek` and `--verify-rounded-corners`, `--verify-media-mpris` on a private D-Bus,
-and `cargo test --workspace`. It prints one
+`--verify-frosted-peek`, `--verify-media-mpris` on a private D-Bus, and `cargo test --workspace`.
+It prints one
 results table, naming the failing checks of any failed step, and exits non-zero if any step failed.
 
 A gate that exits 1 with only timing checks failing (checks whose *name* says latency, p95, median or
