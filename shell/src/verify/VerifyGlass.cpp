@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 
 namespace Ravel {
@@ -131,26 +132,32 @@ Rgb compositeGlass(Rgb const& backdrop, Rgb const& tint, double tintA, Rgb const
     return mixRgb(frosted, space, spaceA);
 }
 
-void collectSubtree(QObject* root, QList<QObject*>& out, QSet<QObject*>& visited)
+void collectSubtree(QObject* root, QList<QObject*>& out, QSet<QObject*>& visited, bool isRoot = true)
 {
     if (!root || visited.contains(root))
+        return;
+    // Skip Qt attached objects (e.g. QQuickWindowAttached) so walks never escape into rootWindow.
+    char const* const cls = root->metaObject()->className();
+    if (cls && std::strstr(cls, "Attached") != nullptr)
         return;
     visited.insert(root);
     out.append(root);
 
     for (QObject* child : root->children())
-        collectSubtree(child, out, visited);
+        collectSubtree(child, out, visited, false);
 
     if (auto* item = qobject_cast<QQuickItem*>(root)) {
         for (QQuickItem* childItem : item->childItems())
-            collectSubtree(childItem, out, visited);
+            collectSubtree(childItem, out, visited, false);
     }
 
     for (char const* propName : { "background", "contentItem", "highlightItem", "item" }) {
+        if (!isRoot && std::strcmp(propName, "contentItem") == 0 && root->inherits("QQuickWindow"))
+            continue;
         QVariant const v = root->property(propName);
         if (v.isValid()) {
             if (auto* obj = v.value<QObject*>())
-                collectSubtree(obj, out, visited);
+                collectSubtree(obj, out, visited, false);
         }
     }
 }
@@ -672,8 +679,11 @@ Item {
                 config->setMotionMode(QStringLiteral("full"));
                 pumpMs(30);
 
-                probe->deleteLater();
-                pumpMs(30);
+                probeItem->setParentItem(nullptr);
+                delete probe;
+                probe = nullptr;
+                probeItem = nullptr;
+                pumpMs(40);
 
                 bool const ok = bgCardOk && bgPanelOk && bgTipFrostedOk && bgSolidOk
                     && bgMediaOk && hlOk && popupOk && reducedOk && offOk;
@@ -949,8 +959,12 @@ Item {
                       << "/31 missing=" << missingCount
                       << "/31 (reporting-only mode, 0 failures)\n" << std::flush;
 
-            if (tipProbe)
-                tipProbe->deleteLater();
+            if (tipProbe) {
+                if (auto* ti = qobject_cast<QQuickItem*>(tipProbe))
+                    ti->setParentItem(nullptr);
+                delete tipProbe;
+                tipProbe = nullptr;
+            }
             pumpMs(20);
         }
 

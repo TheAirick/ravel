@@ -45,11 +45,18 @@ Popup {
     readonly property bool isOpen: _openIntent
     readonly property alias glassBackground: popupGlassBg
 
+    // Popup is not derived from Item, so only read Window.window through parent/contentItem.
+    readonly property var _hostWindow: (parent && parent.Window && parent.Window.window)
+        ? parent.Window.window
+        : ((contentItem && contentItem.Window && contentItem.Window.window)
+            ? contentItem.Window.window
+            : null)
+
     readonly property Item effectiveBackdropSource: backdropSourceItem
         ? backdropSourceItem
         : (_resolvedBackdropSource
             ? _resolvedBackdropSource
-            : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
+            : (_hostWindow && _hostWindow.popoverBackdropSource ? _hostWindow.popoverBackdropSource : null))
 
     popupType: Popup.Item
     modal: false
@@ -72,8 +79,8 @@ Popup {
 
     function syncBackdropOffset() {
         var ref = effectiveBackdropSource
-        if (!ref && Window.window)
-            ref = Window.window.contentItem
+        if (!ref && _hostWindow)
+            ref = _hostWindow.contentItem
         if (hostPopupItem && ref) {
             var hostPos = hostPopupItem.mapToItem(ref, 0, 0)
             backdropOffsetX = Math.round(hostPos.x + glassPopup.x)
