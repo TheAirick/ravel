@@ -11560,6 +11560,174 @@ void test_rav88_space_switch_replaces_rows_cleanly()
         "RAV-88: explicit workspaceId switch also replaces all rows cleanly with zero modelReset");
 }
 
+void test_workspace_reordering()
+{
+    using namespace Ravel;
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    cfg.setAutomationSpaceEnabled(true);
+
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+    mgr.setAutoSaveEnabled(false);
+
+    WorkspacesModel wsModel;
+    wsModel.setTabManager(&mgr);
+
+    QString const personal = QStringLiteral("default");
+    QString const work = mgr.createWorkspace(QStringLiteral("Work"), QStringLiteral("W"), QColor(QStringLiteral("#9ECE6A")));
+    QString const research = mgr.createWorkspace(QStringLiteral("Research"), QString(), QColor(QStringLiteral("#F7768E")));
+    cfg.setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    QString const automation = mgr.ensureAutomationSpace();
+
+    int const pTab = mgr.createTabInWorkspace(personal, QStringLiteral("https://personal.example.com"), true);
+    Q_UNUSED(pTab);
+    int const wTab = mgr.createTabInWorkspace(work, QStringLiteral("https://work.example.com"), false);
+    mgr.switchWorkspace(work);
+    mgr.activateTab(wTab);
+    check(mgr.activeWorkspaceId() == work && mgr.activeTabId() == wTab,
+        "RAV-87: Work starts active with wTab");
+
+    auto visibleOrder = [&]() {
+        QStringList out;
+        for (int i = 0; i < wsModel.rowCount(); ++i)
+            out.append(wsModel.data(wsModel.index(i, 0), WorkspacesModel::WorkspaceIdRole).toString());
+        return out;
+    };
+
+    check(visibleOrder() == QStringList({ personal, work, research, automation }),
+        "RAV-87: initial order is Personal, Work, Research, Automation");
+
+    int rowsMovedCount = 0;
+    int modelResetCount = 0;
+    int activeChangedCount = 0;
+    QObject::connect(&wsModel, &QAbstractItemModel::rowsMoved, &wsModel, [&]() { ++rowsMovedCount; });
+    QObject::connect(&wsModel, &QAbstractItemModel::modelReset, &wsModel, [&]() { ++modelResetCount; });
+    QObject::connect(&mgr, &TabManager::activeWorkspaceChanged, &mgr, [&]() { ++activeChangedCount; });
+
+    // Boundary & invalid calls refuse cleanly.
+    check(!mgr.moveWorkspaceByDelta(personal, -1), "RAV-87: cannot move first Space left");
+    check(!mgr.moveWorkspaceByDelta(automation, +1), "RAV-87: cannot move last Space right");
+    check(!mgr.moveWorkspace(work, 1), "RAV-87: moving Space to its own index returns false");
+    check(!mgr.moveWorkspace(work, -1) && !mgr.moveWorkspace(work, 4), "RAV-87: out-of-range target index returns false");
+    check(!mgr.moveWorkspace(QStringLiteral("no-such-space"), 0), "RAV-87: unknown Space ID returns false");
+    check(!mgr.moveWorkspaceByDelta(work, 0), "RAV-87: zero delta returns false");
+    check(mgr.workspaceVisibleIndex(QStringLiteral("no-such-space")) == -1, "RAV-87: unknown Space visible index is -1");
+
+    // Move left: active Space (Work: 1 -> 0).
+    check(mgr.moveWorkspaceByDelta(work, -1), "RAV-87: move active Work Space left");
+    check(visibleOrder() == QStringList({ work, personal, research, automation }),
+        "RAV-87: Work moved left ahead of Personal");
+    check(mgr.activeWorkspaceId() == work && mgr.activeTabId() == wTab,
+        "RAV-87: active Space and tab stay active after moving active Space");
+
+    // Move right: Research (2 -> 3, past Automation).
+    check(mgr.moveWorkspaceByDelta(research, +1), "RAV-87: move sandboxed Research Space right past Automation");
+    check(visibleOrder() == QStringList({ work, personal, automation, research }),
+        "RAV-87: Research moved after Automation with no special cases");
+
+    // Move last -> first: Research (3 -> 0).
+    check(mgr.moveWorkspace(research, 0), "RAV-87: move Research from last to first");
+    check(visibleOrder() == QStringList({ research, work, personal, automation }),
+        "RAV-87: Research moved to index 0");
+
+    // Move Automation to index 0, then move Personal to last.
+    check(mgr.moveWorkspace(automation, 0), "RAV-87: move Automation Space to first");
+    check(visibleOrder() == QStringList({ automation, research, work, personal }),
+        "RAV-87: Automation Space moves like any other Space");
+    check(mgr.moveWorkspace(research, 3), "RAV-87: move Research to last");
+    check(visibleOrder() == QStringList({ automation, work, personal, research }),
+        "RAV-87: Research moved to last index");
+
+    check(rowsMovedCount == 5 && modelResetCount == 0,
+        "RAV-87: WorkspacesModel emits rowsMoved (not modelReset) on single-Space moves");
+    check(activeChangedCount == 0 && mgr.activeWorkspaceId() == work && mgr.activeTabId() == wTab,
+        "RAV-87: reordering never emits activeWorkspaceChanged and keeps active Space intact");
+
+    // moveDestinationsFor follows new non-Automation order (work, personal, research -> from work: personal, research).
+    QVariantList const dests = mgr.moveDestinationsFor(QStringLiteral("tab"), QString::number(wTab));
+    QStringList destIds;
+    for (QVariant const& dv : dests)
+        destIds.append(dv.toMap().value(QStringLiteral("workspaceId")).toString());
+    check(destIds == QStringList({ personal, research }),
+        "RAV-87: moveDestinationsFor follows reordered Spaces");
+
+    // switchWorkspaceByIndex, nextWorkspace, previousWorkspace follow new order [automation, work, personal, research].
+    check(mgr.switchWorkspaceByIndex(0) && mgr.activeWorkspaceId() == automation,
+        "RAV-87: switchWorkspaceByIndex(0) follows new order (Automation)");
+    mgr.nextWorkspace();
+    check(mgr.activeWorkspaceId() == work, "RAV-87: nextWorkspace advances to Work");
+    mgr.nextWorkspace();
+    check(mgr.activeWorkspaceId() == personal, "RAV-87: nextWorkspace advances to Personal");
+    mgr.previousWorkspace();
+    check(mgr.activeWorkspaceId() == work, "RAV-87: previousWorkspace returns to Work");
+
+    // Hidden Automation Space is skipped when moving visible Spaces.
+    cfg.setAutomationSpaceEnabled(false);
+    check(visibleOrder() == QStringList({ work, personal, research }),
+        "RAV-87: disabling Automation hides it from visible order");
+    check(mgr.workspaceVisibleIndex(automation) == -1,
+        "RAV-87: hidden Automation Space reports visible index -1");
+    check(mgr.moveWorkspaceByDelta(personal, -1),
+        "RAV-87: moving visible Space left skips hidden Automation slot");
+    check(visibleOrder() == QStringList({ personal, work, research }),
+        "RAV-87: visible order updated cleanly while Automation is hidden");
+    check(mgr.moveWorkspaceByDelta(personal, +1),
+        "RAV-87: moving visible Space right works while Automation is hidden");
+    check(visibleOrder() == QStringList({ work, personal, research }),
+        "RAV-87: visible order restored while Automation is hidden");
+    cfg.setAutomationSpaceEnabled(true);
+    check(visibleOrder() == QStringList({ automation, work, personal, research }),
+        "RAV-87: re-enabling Automation restores it in its slot");
+
+    // Save/load round-trip preserves exact order (including Automation & Sandboxed) and active Space.
+    QTemporaryDir tmpDir;
+    check(tmpDir.isValid(), "RAV-87: temp dir created for session round-trip");
+    QString const sessionPath = tmpDir.filePath(QStringLiteral("session.json"));
+    mgr.setSessionPathForTesting(sessionPath);
+    check(mgr.saveSessionNow(), "RAV-87: saveSessionNow writes reordered session");
+
+    TabManager reloaded;
+    reloaded.setConfigForTesting(&cfg);
+    reloaded.setAutoSaveEnabled(false);
+    reloaded.setSessionPathForTesting(sessionPath);
+    check(reloaded.loadSession(/*deferAllTabs=*/true), "RAV-87: reloaded session cleanly");
+    QStringList reloadedOrder;
+    for (auto const& ws : reloaded.workspaces())
+        reloadedOrder.append(ws.id);
+    check(reloadedOrder == QStringList({ automation, work, personal, research })
+            && reloaded.activeWorkspaceId() == work,
+        "RAV-87: reordered Spaces and active Space survive save/load round-trip");
+
+    // Old v1 session JSON without any extra order key loads in its existing order.
+    QString const legacyPath = tmpDir.filePath(QStringLiteral("legacy.json"));
+    QJsonObject legacyRoot;
+    legacyRoot.insert(QStringLiteral("version"), 1);
+    legacyRoot.insert(QStringLiteral("activeWorkspaceId"), QStringLiteral("legacy-b"));
+    legacyRoot.insert(QStringLiteral("workspaces"), QJsonArray {
+        QJsonObject { { QStringLiteral("id"), QStringLiteral("legacy-a") }, { QStringLiteral("name"), QStringLiteral("Alpha") } },
+        QJsonObject { { QStringLiteral("id"), QStringLiteral("legacy-b") }, { QStringLiteral("name"), QStringLiteral("Beta") } },
+        QJsonObject { { QStringLiteral("id"), QStringLiteral("legacy-c") }, { QStringLiteral("name"), QStringLiteral("Gamma") } },
+    });
+    legacyRoot.insert(QStringLiteral("tabs"), QJsonArray {
+        QJsonObject { { QStringLiteral("id"), 1 }, { QStringLiteral("title"), QStringLiteral("A") },
+            { QStringLiteral("url"), QStringLiteral("https://a.example.com") }, { QStringLiteral("workspaceId"), QStringLiteral("legacy-a") } },
+    });
+    check(SessionStore::saveJsonToFile(legacyPath, legacyRoot), "RAV-87: wrote legacy session fixture");
+
+    TabManager legacyMgr;
+    legacyMgr.setAutoSaveEnabled(false);
+    legacyMgr.setSessionPathForTesting(legacyPath);
+    check(legacyMgr.loadSession(/*deferAllTabs=*/true), "RAV-87: legacy session loads");
+    QStringList legacyOrder;
+    for (auto const& ws : legacyMgr.workspaces())
+        legacyOrder.append(ws.id);
+    check(legacyOrder == QStringList({ QStringLiteral("legacy-a"), QStringLiteral("legacy-b"), QStringLiteral("legacy-c") })
+            && legacyMgr.activeWorkspaceId() == QStringLiteral("legacy-b"),
+        "RAV-87: old session with no saved order key keeps its existing order");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -11628,6 +11796,7 @@ int main(int argc, char* argv[])
     test_rav74_cross_site_favicon_clearing();
     test_rav76_workspace_last_active_tab_id();
     test_rav88_space_switch_replaces_rows_cleanly();
+    test_workspace_reordering();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

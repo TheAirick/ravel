@@ -678,6 +678,9 @@ public:
         QColor const& accent);
     Q_INVOKABLE bool deleteWorkspace(QString const& id);
     Q_INVOKABLE bool requestDeleteWorkspace(QString const& id);
+    Q_INVOKABLE int workspaceVisibleIndex(QString const& workspaceId) const;
+    Q_INVOKABLE bool moveWorkspace(QString const& workspaceId, int targetVisibleIndex);
+    Q_INVOKABLE bool moveWorkspaceByDelta(QString const& workspaceId, int delta);
     Q_INVOKABLE bool switchWorkspace(QString const& id);
     Q_INVOKABLE bool switchWorkspaceByIndex(int index);
     Q_INVOKABLE void nextWorkspace();
@@ -981,6 +984,7 @@ private:
         QString const& rawJson);
     void syncTabFromWebView(int tabId, RavelWebViewItem* view);
     void emitRowDataChanged(int row, QList<int> const& roles);
+    QStringList visibleWorkspaceIds() const;
     int computeSpawnInsertIndex(
         int sourceTabId,
         QString& outGroupId,
