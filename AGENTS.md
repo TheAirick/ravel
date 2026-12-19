@@ -269,6 +269,15 @@ built without it: if it passes the patch is dropped automatically; if it still f
 (exit 77), the run stops with `build-broke`. A patch header without `Why:`, `Test:` or `Drop-when:`
 stops it too.
 
+Engine dependency packaging (`flake.nix`, outside `pins/ladybird-patches/`): upstream Ladybird uses
+a vcpkg overlay port for `mimalloc` (`Meta/CMake/vcpkg/overlay-ports/mimalloc/`, pinned to 2.2.7
+like nixpkgs' `pkgs.ladybird`) and since Dec 18 2026 (`5b597b6405f`) calls
+`mi_thread_reseed_heaps()` from `AK/kmalloc.cpp`. `flake.nix` overrides nixpkgs `mimalloc` for
+`.#ladybird-engine` only and applies `Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff`
+straight from the pinned Ladybird source tree when present, so it follows `pins/ladybird.json`
+without copying the diff into Ravel. This is dependency packaging, not a Ladybird source patch, so
+the patch-queue policy does not apply.
+
 Offline tests (no cloud): `python3 tests/ladybird-nightly/test_ladybird_nightly.py` (verdicts,
 exit codes, every way a pass could be faked, keep/drop/stop, report),
 `tests/ladybird-nightly/patch-queue-e2e.sh` (the queue end to end with fake patches) and

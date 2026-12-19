@@ -667,9 +667,19 @@ def render_report(f: dict) -> str:
         L.append("| --- | --- | --- | --- |")
         for p in pq:
             t = p.get("test_without")
+            if p.get("state") == "applies":
+                test_col = "not needed"
+            elif t is True:
+                test_col = "passes"
+            elif t is False:
+                test_col = "fails"
+            elif p.get("test") == "error":
+                test_col = "error (exit 77)"
+            else:
+                test_col = "not run"
+            why = p["why"].replace("|", "\\|")
             L.append("| `%s` | %s | %s | **%s**: %s |" % (
-                p["name"], p["state"], "not needed" if t is None else ("passes" if t else "fails"),
-                p["decision"], p["why"]))
+                p["name"], p["state"], test_col, p["decision"], why))
     L.append("")
     L.append("## Notable upstream changes, by area")
     L.append("")
@@ -685,6 +695,11 @@ def render_report(f: dict) -> str:
         for b in f["build"]:
             L.append("- `.#%s`: %s in %ds%s" % (b["attr"], "built" if b["rc"] == 0 else "FAILED (exit %d)" % b["rc"],
                                               b["secs"], (" -> `%s`" % b["out"]) if b.get("out") else ""))
+            if b.get("errors"):
+                L.append("")
+                L.append("```text")
+                L.extend(b["errors"])
+                L.append("```")
         L.append("")
     for key, title in (("tests_new", "Full cloud test on the new pin"), ("tests_base", "Full cloud test on the current pin"),
                        ("smoke", "Smoke on the new pin"), ("smoke_base", "Smoke on the current pin")):
@@ -703,6 +718,80 @@ def render_report(f: dict) -> str:
 
 def render_fragment(highlights: list[str]) -> str:
     return "---\nkind: engine\n---\n" + "".join("- %s\n" % h for h in highlights[:6])
+
+
+# ---- build log errors ---------------------------------------------------------------------------
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_NIX_SUMMARY_RE = re.compile(r"^\s*error:\s+(?:Cannot build|builder for)\s+'/nix/store/")
+_COMPILER_ERR_RE = re.compile(
+    r"(?::\d+(?::\d+)?:\s*(?:fatal )?error:"
+    r"|\berror\[E\d+\]:"
+    r"|\bCMake Error\b"
+    r"|\bundefined reference to\b"
+    r"|\bcannot find -l\S+"
+    r"|\bHunk #\d+ FAILED\b"
+    r"|\berror: patch failed:"
+    r"|\bcollect2: error:"
+    r"|\bld(?:\.\w+)?: error:"
+    r"|^\s*(?:[^>\s]+>\s*)?(?:fatal )?error:\s)",
+    re.I,
+)
+_BUILD_FAIL_RE = re.compile(r"(?:\bFAILED:|ninja: build stopped|\berror: )")
+_DIAG_STOP_RE = re.compile(
+    r"^\s*(?:[^>\s]+>\s*)?(?:\[\d+/\d+\]\s|cc1(?:plus)?: note:|At global scope:|ninja: build stopped)"
+)
+
+
+def extract_build_errors(text: str, max_lines: int = 25) -> list[str]:
+    """Pull compiler/configure/link error lines (with minimal diagnostic context) from a Nix build
+    log so a failing parallel build's actual error is never buried under finished ninja jobs or
+    Nix's outer wrapper lines. Falls back to the tail when no error pattern matches."""
+    raw = [_ANSI_RE.sub("", line).rstrip() for line in text.splitlines()]
+    raw = [line for line in raw if line.strip()]
+    if not raw:
+        return []
+
+    split_idx = next((i for i, line in enumerate(raw) if _NIX_SUMMARY_RE.match(line)), len(raw))
+    sections = [raw[:split_idx], raw] if split_idx < len(raw) else [raw]
+
+    for lines in sections:
+        hits = [
+            i for i, line in enumerate(lines)
+            if _COMPILER_ERR_RE.search(line) and not _NIX_SUMMARY_RE.match(line)
+        ]
+        if not hits:
+            continue
+        selected: set[int] = set()
+        for idx in hits:
+            if idx > 0 and len(lines[idx - 1]) <= 200 and not _DIAG_STOP_RE.match(lines[idx - 1]):
+                prev = lines[idx - 1]
+                if (
+                    "In function " in prev
+                    or "In member function " in prev
+                    or "In file included from " in prev
+                    or "CMake Error" in prev
+                    or prev.rstrip().endswith(":")
+                ):
+                    selected.add(idx - 1)
+            selected.add(idx)
+            for nxt in range(idx + 1, min(len(lines), idx + 5)):
+                if _DIAG_STOP_RE.match(lines[nxt]) or _NIX_SUMMARY_RE.match(lines[nxt]):
+                    break
+                if len(lines[nxt]) > 240:
+                    break
+                selected.add(nxt)
+                if len(selected) >= max_lines:
+                    break
+            if len(selected) >= max_lines:
+                break
+        return [lines[i] for i in sorted(selected)[:max_lines]]
+
+    hits = [i for i, line in enumerate(raw) if _BUILD_FAIL_RE.search(line)]
+    if hits:
+        return [raw[i] for i in hits[:max_lines]]
+
+    return raw[-max_lines:]
 
 
 # ---- assembling a run ---------------------------------------------------------------------------
@@ -783,7 +872,14 @@ def assemble(run: Path) -> dict:
     for line in _read(run / "build.tsv").splitlines():
         p = line.split("\t")
         if len(p) >= 3:
-            build.append({"attr": p[0], "rc": int(p[1]), "secs": int(p[2]), "out": p[3] if len(p) > 3 else ""})
+            entry: dict = {"attr": p[0], "rc": int(p[1]), "secs": int(p[2]), "out": p[3] if len(p) > 3 else ""}
+            if entry["rc"] != 0:
+                log_path = run / ("build-%s.log" % entry["attr"])
+                if log_path.exists():
+                    errs = extract_build_errors(_read(log_path))
+                    if errs:
+                        entry["errors"] = errs
+            build.append(entry)
     f["build"] = build
     if build:
         bad = [b for b in build if b["rc"] != 0]
@@ -831,13 +927,25 @@ def assemble(run: Path) -> dict:
             failed_kept.append(p[0])
         if p[1] != "applies" and p[3] not in ("drop", "stop"):
             unresolved.append("%s (%s)" % (p[0], p[3] or "no decision"))
-    # Every patch the queue check left out of the build must have a decision, even if the step
-    # that decides never ran.
+    # Include patches from queue-check.tsv when queue.tsv never ran (e.g. build-broke), so the
+    # report does not claim the patch queue is empty; every patch left out without a decision also
+    # remains recorded in patch_unresolved.
     decided = {p["name"] for p in patches}
     for line in _read(run / "queue-check.tsv").splitlines():
-        p = (line.split("\t") + ["", ""])[:2]
-        if p[0] and p[1] != "applies" and p[0] not in decided:
-            unresolved.append("%s (%s, never tested)" % (p[0], p[1]))
+        p = (line.split("\t") + ["", "", ""])[:3]
+        if not p[0] or p[0] in decided:
+            continue
+        state, detail = p[1], p[2].strip()
+        if state == "applies":
+            decision, why = "keep", "applies cleanly (regression test did not run)"
+        else:
+            unresolved.append("%s (%s, never tested)" % (p[0], state))
+            why = "not tested (build did not finish)"
+            if detail:
+                why += ": " + detail
+            decision = "pending"
+        patches.append({"name": p[0], "state": state, "test_without": None,
+                        "test": "none", "decision": decision, "why": why, "upstream": ""})
     f["patches"] = patches
     facts["patch_tests_failed"] = failed_kept
     if unresolved:
@@ -871,6 +979,7 @@ def main(argv: list[str]) -> int:
     s.add_argument("--json", required=True); s.add_argument("--fragment")
     s = sub.add_parser("assemble"); s.add_argument("run_dir"); s.add_argument("--out", required=True)
     s = sub.add_parser("cache-files"); s.add_argument("source")
+    s = sub.add_parser("build-errors"); s.add_argument("log")
     s = sub.add_parser("spend-reserve"); s.add_argument("ledger"); s.add_argument("--id", required=True)
     s.add_argument("--date", required=True); s.add_argument("--machine", required=True)
     s.add_argument("--minutes", type=int, required=True); s.add_argument("--worst", type=float, required=True)
@@ -883,6 +992,11 @@ def main(argv: list[str]) -> int:
     if a.cmd == "cache-files":
         files = {p.name: p.read_text(errors="replace") for p in sorted(Path(a.source, "Meta", "CMake").glob("*.cmake"))}
         print(json.dumps(cache_files(files)))
+        return 0
+
+    if a.cmd == "build-errors":
+        for line in extract_build_errors(Path(a.log).read_text(errors="replace") if Path(a.log).exists() else ""):
+            print(line)
         return 0
 
     if a.cmd in ("spend-reserve", "spend-settle"):

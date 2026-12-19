@@ -628,6 +628,73 @@ class Assemble(unittest.TestCase):
         self.assertEqual(f["verdict"], "incomplete")
 
     def test_build_broke(self):
+        log = "\n".join([
+            "ladybird> [72/2618] Building CXX object AK/CMakeFiles/AK.dir/kmalloc.cpp.o",
+            "ladybird> FAILED: [code=1] AK/CMakeFiles/AK.dir/kmalloc.cpp.o",
+            "ladybird> /nix/store/gcc/bin/g++ " + ("-DFOO " * 60),
+            "ladybird> /build/source/AK/kmalloc.cpp: In function 'void ak_kmalloc_did_fork()':",
+            "ladybird> \x1b[01m/build/source/AK/kmalloc.cpp:205:5:\x1b[m \x1b[01;31merror:\x1b[m 'mi_thread_reseed_heaps' was not declared in this scope",
+            "ladybird>   205 |     mi_thread_reseed_heaps();",
+            "ladybird>       |     ^~~~~~~~~~~~~~~~~~~~~~",
+            "ladybird> At global scope:",
+            "ladybird> cc1plus: note: unrecognized command-line option",
+        ] + [
+            "ladybird> [%d/2618] Building CXX object AK/CMakeFiles/AK.dir/F%d.cpp.o" % (i, i)
+            for i in range(73, 105)
+        ] + [
+            "ladybird> ninja: build stopped: subcommand failed.",
+            "error: Cannot build '/nix/store/aaa-ladybird.drv'.",
+            "       Last 25 log lines:",
+            "       > [90/2618] Building CXX object AK/CMakeFiles/AK.dir/F90.cpp.o",
+            "       > ninja: build stopped: subcommand failed.",
+            "error: Cannot build '/nix/store/bbb-ladybird-wrapped.drv'.",
+            "       Reason: 1 dependency failed.",
+        ]) + "\n"
+        d = self.run_dir({
+            "build.tsv": "ladybird-engine\t1\t86\t\n",
+            "build-ladybird-engine.log": log,
+            "queue-check.tsv": "0001-a.patch\tapplies\t\n0002-b.patch\tconflict\terror: patch failed: Seccomp.cpp:172\n",
+        })
+        f = ln.assemble(d)
+        self.assertEqual((f["verdict"], f["exit_code"]), ("build-broke", 10))
+        self.assertIn(".#ladybird-engine", f["reason"])
+        md = ln.render_report(f)
+        # Compiler error is extracted even when >30 lines of parallel ninja jobs + Nix wrapper follow it.
+        self.assertIn("'mi_thread_reseed_heaps' was not declared in this scope", md)
+        self.assertNotIn("\x1b[", md)
+        # Patch queue table reflects queue-check.tsv instead of claiming the queue is empty.
+        self.assertNotIn("No patches in `pins/ladybird-patches/`", md)
+        self.assertIn("| `0001-a.patch` | applies | not needed | **keep**", md)
+        self.assertIn("| `0002-b.patch` | conflict | not run | **pending**", md)
+        self.assertIn("Seccomp.cpp:172", md)
+
+    def test_extract_build_errors_modes(self):
+        # Non-verbose Nix output where the compiler error only appears inside 'Last 25 log lines:'
+        nix_only = "\n".join([
+            "error: Cannot build '/nix/store/aaa-ladybird.drv'.",
+            "       Last 25 log lines:",
+            "       > /build/src/a.cpp:10:3: error: unknown type name 'Foo'",
+            "       >    10 |   Foo x;",
+            "       >       |   ^~~",
+            "       > ninja: build stopped: subcommand failed.",
+        ])
+        errs = ln.extract_build_errors(nix_only)
+        self.assertTrue(any("unknown type name 'Foo'" in e for e in errs), errs)
+        # Rustc error preserves pointer lines
+        rustc = "\n".join([
+            "ladybird> error[E0425]: cannot find value `bar` in this scope",
+            "ladybird>  --> src/lib.rs:4:5",
+            "ladybird>   |",
+            "ladybird> 4 |     bar",
+            "ladybird>   |     ^^^ not found in this scope",
+        ])
+        rerrs = ln.extract_build_errors(rustc)
+        self.assertEqual(len(rerrs), 5)
+        # Fallback to tail when no error keyword matches
+        plain = "\n".join("line %d" % i for i in range(40))
+        self.assertEqual(ln.extract_build_errors(plain, max_lines=5), ["line %d" % i for i in range(35, 40)])
+
+    def test_build_broke_ravel(self):
         d = self.run_dir({"build.tsv": "ladybird-engine\t0\t1200\t/nix/store/e\nravel\t1\t200\t\n"})
         f = ln.assemble(d)
         self.assertEqual((f["verdict"], f["exit_code"]), ("build-broke", 10))

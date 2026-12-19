@@ -139,7 +139,23 @@
                     done)
                   done
                 '';
-                ladybirdEngineUnwrapped = pkgs.ladybird.overrideAttrs (prev: {
+                # RAV-59: Upstream Ladybird 5b597b6405f (Dec 18 2026) calls
+                # mi_thread_reseed_heaps() from AK/kmalloc.cpp, supplied by its vcpkg
+                # mimalloc overlay patch. Apply it straight from the pinned source tree
+                # when present so updates follow pins/ladybird.json automatically.
+                # pkgs.ladybird already pins mimalloc to v2.2.7 (matching the overlay
+                # port's vcpkg.json), and this override is scoped only to the engine.
+                ladybirdMimalloc = pkgs.mimalloc.overrideAttrs (prev: {
+                  postPatch =
+                    (prev.postPatch or "")
+                    + ''
+                      if [ -f "${overriddenSrc}/Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff" ]; then
+                        patch -p1 < "${overriddenSrc}/Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff"
+                      fi
+                    '';
+                });
+                ladybirdEngineUnwrapped =
+                  (pkgs.ladybird.override { mimalloc = ladybirdMimalloc; }).overrideAttrs (prev: {
                   version = ladybirdPin.version;
                   src = overriddenSrc;
                   cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
