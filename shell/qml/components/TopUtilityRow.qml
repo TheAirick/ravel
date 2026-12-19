@@ -87,7 +87,7 @@ Item {
 
     function openAppMenu() {
         appMenuPopover.menuItems = buildAppMenuItems()
-        appMenuPopover.openAt(appMenuBtn, 0, appMenuBtn.height + 4)
+        appMenuPopover.openBelow(appMenuBtn, 4)
     }
 
     function closeAppMenu() {

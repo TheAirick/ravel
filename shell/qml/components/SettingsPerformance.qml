@@ -957,7 +957,7 @@ Column {
                                         levelMenu.targetTabId = tableRow.d.tabId
                                         levelMenu.menuItems = SleepMenu.buildItems("tab", tableRow.d.tabId,
                                                                                    TabLifecycleManager.tabSleepInfo(tableRow.d.tabId))
-                                        levelMenu.openAt(levelCell, 0, levelCell.height - 6)
+                                        levelMenu.openBelow(levelCell, -6)
                                     }
                                 }
                             }

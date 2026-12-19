@@ -126,7 +126,7 @@ Rectangle {
             onClicked: {
                 if (newTabRow.pooled)
                     return
-                newTabRow.todayMenuRequested(chevronBtn.x, chevronBtn.y + chevronBtn.height + 4, newTabRow)
+                newTabRow.todayMenuRequested(0, chevronBtn.height + 4, chevronBtn)
             }
         }
     }

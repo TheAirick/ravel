@@ -27,6 +27,7 @@ Popup {
     property real _anchorLocalY: 0
     property Item _overlayParent: null
     property bool _hasAnchor: false
+    property bool _anchorIsButton: false
     // RAV-76: anchor point in card-local coordinates (governs transformOrigin) and shared
     // critically-damped GlassHighlight state with keyboard/mouse handoff.
     property point anchorOriginLocal: Qt.point(0, 0)
@@ -170,6 +171,7 @@ Popup {
         _anchorItem = null
         _overlayParent = null
         _hasAnchor = false
+        _anchorIsButton = false
         activeSubmenuId = ""
         _hoveredRowItem = null
         _submenuOpenRowItem = null
@@ -511,28 +513,63 @@ Popup {
 
         var posX = mapped.x
         var originRight = false
-        if (mapped.x + cardW <= overlayParent.width - margin) {
-            posX = Math.max(margin, mapped.x)
-            originRight = false
-        } else if (mapped.x - cardW >= margin) {
-            posX = mapped.x - cardW
-            originRight = true
-        } else {
-            posX = Math.max(margin, Math.min(mapped.x, maxX))
-            originRight = (mapped.x - posX) > (cardW * 0.5)
-        }
-
+        var originRefX = mapped.x
         var posY = mapped.y
         var originBottom = false
-        if (mapped.y + cardH <= overlayParent.height - margin) {
-            posY = Math.max(margin, mapped.y)
-            originBottom = false
-        } else if (mapped.y - cardH >= margin) {
-            posY = mapped.y - cardH
-            originBottom = true
+        var originRefY = mapped.y
+        if (card._anchorIsButton) {
+            var btnTopLeft = anchorItem.mapToItem(overlayParent, 0, 0)
+            var btnBottomRight = anchorItem.mapToItem(overlayParent, anchorItem.width, anchorItem.height)
+            var btnRight = btnBottomRight.x
+            var btnTop = btnTopLeft.y
+            var btnCenterX = (btnTopLeft.x + btnRight) * 0.5
+            var btnGap = Math.max(0, card._anchorLocalY - anchorItem.height)
+
+            if (mapped.x + cardW <= overlayParent.width - margin) {
+                posX = Math.max(margin, mapped.x)
+                originRight = false
+                originRefX = btnTopLeft.x
+            } else {
+                posX = Math.max(margin, Math.min(btnRight - cardW, maxX))
+                originRight = (btnCenterX - posX) > (cardW * 0.5)
+                originRefX = btnRight
+            }
+
+            if (mapped.y + cardH <= overlayParent.height - margin) {
+                posY = Math.max(margin, mapped.y)
+                originBottom = false
+                originRefY = mapped.y
+            } else if (btnTop - btnGap - cardH >= margin) {
+                posY = btnTop - btnGap - cardH
+                originBottom = true
+                originRefY = btnTop - btnGap
+            } else {
+                posY = Math.max(margin, Math.min(mapped.y, maxY))
+                originBottom = ((btnTop + btnBottomRight.y) * 0.5 - posY) > (cardH * 0.5)
+                originRefY = originBottom ? btnTop : mapped.y
+            }
         } else {
-            posY = Math.max(margin, Math.min(mapped.y, maxY))
-            originBottom = (mapped.y - posY) > (cardH * 0.5)
+            if (mapped.x + cardW <= overlayParent.width - margin) {
+                posX = Math.max(margin, mapped.x)
+                originRight = false
+            } else if (mapped.x - cardW >= margin) {
+                posX = mapped.x - cardW
+                originRight = true
+            } else {
+                posX = Math.max(margin, Math.min(mapped.x, maxX))
+                originRight = (mapped.x - posX) > (cardW * 0.5)
+            }
+
+            if (mapped.y + cardH <= overlayParent.height - margin) {
+                posY = Math.max(margin, mapped.y)
+                originBottom = false
+            } else if (mapped.y - cardH >= margin) {
+                posY = mapped.y - cardH
+                originBottom = true
+            } else {
+                posY = Math.max(margin, Math.min(mapped.y, maxY))
+                originBottom = (mapped.y - posY) > (cardH * 0.5)
+            }
         }
 
         var clampedX = Math.round(Math.max(margin, Math.min(posX, maxX)))
@@ -554,8 +591,8 @@ Popup {
 
         // RAV-76: PopoverCard.transformOrigin always follows the click/anchor corner, including
         // when the menu flips left or upward to stay inside the window.
-        var relX = Math.max(0, Math.min(cardW, mapped.x - clampedX))
-        var relY = Math.max(0, Math.min(cardH, mapped.y - clampedY))
+        var relX = Math.max(0, Math.min(cardW, originRefX - clampedX))
+        var relY = Math.max(0, Math.min(cardH, originRefY - clampedY))
         card.anchorOriginLocal = Qt.point(relX, relY)
         card.transformOrigin = originBottom
             ? (originRight ? Item.BottomRight : Item.BottomLeft)
@@ -591,6 +628,18 @@ Popup {
     }
 
     function openAt(anchorItem, localX, localY) {
+        var isButton = Boolean(anchorItem && localX === 0 && anchorItem.width > 0 && anchorItem.height > 0 && localY >= anchorItem.height)
+        _openAnchored(anchorItem, localX, localY, isButton)
+    }
+
+    function openBelow(buttonItem, gap) {
+        if (!buttonItem)
+            return
+        var offset = (gap === undefined) ? 4 : Number(gap)
+        _openAnchored(buttonItem, 0, buttonItem.height + offset, true)
+    }
+
+    function _openAnchored(anchorItem, localX, localY, isButtonAnchor) {
         if (!anchorItem)
             return
         if (submenuPopup.visible) {
@@ -624,6 +673,7 @@ Popup {
         card._anchorLocalY = localY
         card._overlayParent = overlayParent
         card._hasAnchor = true
+        card._anchorIsButton = Boolean(isButtonAnchor)
         if (card.contentItem === menuScroll)
             menuScroll.contentY = 0
 

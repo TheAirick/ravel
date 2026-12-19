@@ -123,7 +123,7 @@ Item {
         if (RavelConfig.themeFilePath.length > 0)
             items.push({ id: "open-theme", label: qsTr("Open theme file") })
         statusMenu.menuItems = items
-        statusMenu.openAt(pillRect, 0, pillRect.height + 4)
+        statusMenu.openBelow(pillRect, 4)
     }
 
     PopoverCard {

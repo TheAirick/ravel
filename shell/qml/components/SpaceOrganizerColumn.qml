@@ -77,7 +77,7 @@ Item {
             items.push({ separator: true })
         items.push({ id: "new-space", label: qsTr("New Space\u2026") })
         spacePickerMenu.menuItems = items
-        spacePickerMenu.openAt(spacePillBtn, 0, spacePillBtn.height + 4)
+        spacePickerMenu.openBelow(spacePillBtn, 4)
     }
 
     onShowWarningBorderChanged: {
