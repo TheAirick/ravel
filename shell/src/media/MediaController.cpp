@@ -882,6 +882,7 @@ void MediaController::setTabManager(TabManager* manager)
         m_tabManager->setTabInPip(m_pipTabId, false);
 
     m_tabStates.clear();
+    m_lastEssentialActiveSpace.clear();
     m_previousActiveTabId = -1;
     m_pipActive = false;
     m_pipTabId = -1;
@@ -896,6 +897,10 @@ void MediaController::setTabManager(TabManager* manager)
     connectTabManagerSignals();
     if (m_tabManager) {
         m_previousActiveTabId = m_tabManager->activeTabId();
+        if (m_previousActiveTabId >= 0 && !m_lastWorkspaceId.isEmpty()) {
+            if (auto const* activeTab = m_tabManager->tabById(m_previousActiveTabId); activeTab && activeTab->isEssential)
+                m_lastEssentialActiveSpace.insert(m_previousActiveTabId, m_lastWorkspaceId);
+        }
         for (auto const& tab : m_tabManager->tabs()) {
             if (tab.webView)
                 attachToWebView(tab.id, tab.webView);
@@ -1014,6 +1019,7 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
         st.isPlaying = true;
         st.isMuted = muted;
         notePlayStart(st, wasPlaying);
+        recordEssentialPlaySpace(st, wasPlaying);
         keepPolling(st);
         if (edge)
             markPlayStarted(st);
@@ -1045,6 +1051,30 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
 {
     if (!m_tabManager || !topLeft.isValid() || !bottomRight.isValid())
         return;
+
+    if (roles.isEmpty() || roles.contains(TabManager::IsEssentialRole)) {
+        QString const cur = currentWorkspaceId();
+        int const activeId = m_tabManager->activeTabId();
+        for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
+            auto const* tab = m_tabManager->tabAt(row);
+            if (!tab)
+                continue;
+            if (tab->isEssential) {
+                if (activeId == tab->id && !cur.isEmpty())
+                    m_lastEssentialActiveSpace.insert(tab->id, cur);
+                if (auto it = m_tabStates.find(tab->id); it != m_tabStates.end() && it->startedWorkspaceId.isEmpty()) {
+                    if (!tab->workspaceId.isEmpty())
+                        it->startedWorkspaceId = tab->workspaceId;
+                    else if (activeId == tab->id && !cur.isEmpty())
+                        it->startedWorkspaceId = cur;
+                }
+            } else {
+                m_lastEssentialActiveSpace.remove(tab->id);
+                if (auto it = m_tabStates.find(tab->id); it != m_tabStates.end())
+                    it->startedWorkspaceId.clear();
+            }
+        }
+    }
 
     bool const relevant = roles.isEmpty()
         || roles.contains(TabManager::IsAudibleRole)
@@ -1125,6 +1155,7 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
                     st.isAudible = true;
                     st.isPlaying = true;
                     notePlayStart(st, wasPlaying);
+                    recordEssentialPlaySpace(st, wasPlaying);
                     keepPolling(st);
                     markPlayStarted(st);
                     st.pendingLeftPausedCheck = false;
@@ -1223,6 +1254,19 @@ void MediaController::handleActiveTabChanged()
 
     if (oldId == newId)
         return;
+
+    if (newId >= 0) {
+        if (auto const* newTab = m_tabManager->tabById(newId); newTab && newTab->isEssential) {
+            QString const cur = currentWorkspaceId();
+            if (!cur.isEmpty()) {
+                m_lastEssentialActiveSpace.insert(newId, cur);
+                if (auto it = m_tabStates.find(newId); it != m_tabStates.end()) {
+                    if (it->isPlaying || it->isAudible || it->wakePending)
+                        it->startedWorkspaceId = cur;
+                }
+            }
+        }
+    }
 
     // RAV-62 Q1: track whether a tab was left paused (for media.left_paused = "hide").
     bool needLeftConfirmProbe = false;
@@ -1365,6 +1409,7 @@ void MediaController::handleActiveTabChanged()
 void MediaController::handleTabClosed(int tabId)
 {
     cancelPendingAutoPip(tabId);
+    m_lastEssentialActiveSpace.remove(tabId);
     if (m_autoPipSuppressedTabId == tabId)
         m_autoPipSuppressedTabId = -1;
     if (m_pendingCssRestoreTabId == tabId) {
@@ -1788,6 +1833,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         } else if (it->lastActiveStamp == 0) {
             it->lastActiveStamp = ++m_monotonicStamp;
         }
+        recordEssentialPlaySpace(*it, wasPlayingAny);
         it->ended = false;
         it->endedAtMs = -1;
     } else {
@@ -2051,6 +2097,51 @@ bool MediaController::isPrivateMediaTab(int tabId) const
 QString MediaController::currentWorkspaceId() const
 {
     return m_tabManager ? m_tabManager->currentWorkspaceId() : QString();
+}
+
+bool MediaController::isValidEssentialFunnelSpace(QString const& workspaceId) const
+{
+    if (!m_tabManager || workspaceId.isEmpty())
+        return false;
+    if (!m_tabManager->workspaceById(workspaceId))
+        return false;
+    return !m_tabManager->isWorkspaceSandboxed(workspaceId)
+        && !m_tabManager->isAutomationWorkspace(workspaceId);
+}
+
+QString MediaController::resolvedMediaWorkspaceId(TabMediaState const& st) const
+{
+    if (!m_tabManager)
+        return {};
+    auto const* tab = m_tabManager->tabById(st.tabId);
+    if (!tab)
+        return {};
+    if (!tab->isEssential)
+        return tab->workspaceId;
+    return isValidEssentialFunnelSpace(st.startedWorkspaceId) ? st.startedWorkspaceId : QString();
+}
+
+void MediaController::recordEssentialPlaySpace(TabMediaState& st, bool wasPlaying)
+{
+    if (!m_tabManager)
+        return;
+    auto const* tab = m_tabManager->tabById(st.tabId);
+    if (!tab || !tab->isEssential)
+        return;
+    QString const cur = currentWorkspaceId();
+    if (m_tabManager->activeTabId() == st.tabId) {
+        if ((!wasPlaying || st.startedWorkspaceId.isEmpty()) && !cur.isEmpty())
+            st.startedWorkspaceId = cur;
+        return;
+    }
+    if (!st.startedWorkspaceId.isEmpty())
+        return;
+    if (auto it = m_lastEssentialActiveSpace.constFind(st.tabId);
+        it != m_lastEssentialActiveSpace.constEnd() && !it.value().isEmpty()) {
+        st.startedWorkspaceId = it.value();
+    } else if (!cur.isEmpty()) {
+        st.startedWorkspaceId = cur;
+    }
 }
 
 void MediaController::markPlayStarted(TabMediaState& st)
@@ -2454,14 +2545,15 @@ MediaItemRow MediaController::rowFor(TabMediaState const& st, qint64 now) const
     r.resumeHint = resumeHintFor(st);
     if (auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr) {
         r.isEssential = tab->isEssential;
-        if (!tab->isEssential) {
-            r.workspaceId = tab->workspaceId;
-            r.fromOtherSpace = tab->workspaceId != currentWorkspaceId();
-            if (auto const* ws = m_tabManager->workspaceById(tab->workspaceId)) {
+        QString const wsId = resolvedMediaWorkspaceId(st);
+        if (!wsId.isEmpty()) {
+            r.workspaceId = wsId;
+            r.fromOtherSpace = wsId != currentWorkspaceId();
+            if (auto const* ws = m_tabManager->workspaceById(wsId)) {
                 r.spaceName = ws->name;
                 r.spaceIcon = ws->icon;
             }
-            r.spaceAccent = m_tabManager->workspaceAccentForId(tab->workspaceId);
+            r.spaceAccent = m_tabManager->workspaceAccentForId(wsId);
         }
     }
     return r;
@@ -2517,6 +2609,17 @@ void MediaController::handleWorkspaceSwitched()
     if (prev == current) {
         recomputePrimaryMedia();
         return;
+    }
+    if (m_tabManager && !prev.isEmpty()) {
+        int const activeId = m_tabManager->activeTabId();
+        if (auto const* activeTab = activeId >= 0 ? m_tabManager->tabById(activeId) : nullptr;
+            activeTab && activeTab->isEssential) {
+            m_lastEssentialActiveSpace.insert(activeId, prev);
+            if (auto it = m_tabStates.find(activeId); it != m_tabStates.end() && it->startedWorkspaceId.isEmpty()) {
+                if (it->isPlaying || it->isAudible || it->wakePending || (m_pipActive && m_pipTabId == activeId))
+                    it->startedWorkspaceId = prev;
+            }
+        }
     }
     // "Paused here" lasts until you leave the Space you paused it in.
     for (auto it = m_tabStates.begin(); it != m_tabStates.end(); ++it) {
@@ -2601,11 +2704,11 @@ void MediaController::recomputePrimaryMedia()
             TabMediaState const& st = it.value();
             if (!isListedItem(st) || isPrivateMediaTab(st.tabId) || !playingHeld(st, now))
                 continue;
-            auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
-            if (!tab || tab->isEssential || tab->workspaceId.isEmpty())
+            QString const wsId = resolvedMediaWorkspaceId(st);
+            if (wsId.isEmpty())
                 continue;
-            if (!ids.contains(tab->workspaceId))
-                ids.append(tab->workspaceId);
+            if (!ids.contains(wsId))
+                ids.append(wsId);
         }
         ids.sort();
         if (ids != m_playingWorkspaceIds) {
@@ -2818,6 +2921,7 @@ void MediaController::playOnTab(int tabId)
         it->ignorePlayingProbeBeforeSeq = 0;
         it->ended = false;
         it->endedAtMs = -1;
+        recordEssentialPlaySpace(*it, /*wasPlaying=*/false);
         startWake(tabId, sleep);
         if (sleep == TabSleep::Frozen)
             sendPlayCommand(tabId);
@@ -2828,6 +2932,8 @@ void MediaController::playOnTab(int tabId)
         return;
     }
     auto& st = it.value();
+    bool const wasPlaying = st.isPlaying || st.isAudible || st.wakePending;
+    recordEssentialPlaySpace(st, wasPlaying);
     st.isPlaying = true;
     st.leftPaused = false;
     st.leftWhilePlaying = false;
@@ -3720,6 +3826,15 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
     m_pipOpenedByAuto = openedByAuto;
     auto& pipSt = m_tabStates[targetTabId];
     pipSt.tabId = targetTabId;
+    if (tab->isEssential && pipSt.startedWorkspaceId.isEmpty()) {
+        if (m_tabManager->activeTabId() == targetTabId) {
+            if (QString const cur = currentWorkspaceId(); !cur.isEmpty())
+                pipSt.startedWorkspaceId = cur;
+        } else if (auto it = m_lastEssentialActiveSpace.constFind(targetTabId);
+            it != m_lastEssentialActiveSpace.constEnd() && !it.value().isEmpty()) {
+            pipSt.startedWorkspaceId = it.value();
+        }
+    }
     pipSt.hasMediaElement = true;
     pipSt.hasVideo = true;
     pipSt.dismissed = false;
@@ -4042,6 +4157,10 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
         notePlayStart(st, false);
     else if (playingNow || !wasPlaying)
         st.lastActiveStamp = ++m_monotonicStamp;
+    if (state.contains(QStringLiteral("startedWorkspaceId")))
+        st.startedWorkspaceId = state.value(QStringLiteral("startedWorkspaceId")).toString();
+    else if (playingNow)
+        recordEssentialPlaySpace(st, wasPlaying);
     if (playingNow) {
         st.dismissed = false;
         st.dismissedWhilePlaying = false;
@@ -4093,6 +4212,7 @@ void MediaController::clearMediaStateForTesting()
         m_tabManager->setTabInPip(m_pipTabId, false);
 
     m_tabStates.clear();
+    m_lastEssentialActiveSpace.clear();
     m_dismissed = false;
     m_autoPipSuppressedTabId = -1;
     m_broughtForwardTabId = -1;
