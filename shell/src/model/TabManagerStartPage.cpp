@@ -274,6 +274,7 @@ bool TabManager::promoteDraftTab(int tabId)
     m_tabs[row].isDraftTab = false;
     qint64 const stamp = nextActivationTimestamp();
     m_tabs[row].lastActivatedMs = stamp;
+    m_tabs[row].lastUsedMs = stamp;
     m_tabs[row].userVisited = true;
     m_tabs[row].lastVisitedMs = stamp;
     if (!m_tabs.at(row).isEssential) {

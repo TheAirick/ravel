@@ -1069,6 +1069,120 @@ void testOpenPeekPreservesSandboxedSpace()
         QStringLiteral("RAV-120: action:open-peek fallback emits Sandboxed Space with isPrivate=true"));
 }
 
+void testEmptyQueryMruOrderAndRestartPersistence()
+{
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("RAV-135: temp dir valid for session restart test"));
+
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const workId = mgr.createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#9ECE6A")));
+
+    // Never-used imported tabs (alphabetically early) and never-used background tab in another Space.
+    QVector<Ravel::ImportPlanItem> importItems;
+    Ravel::ImportPlanItem impA;
+    impA.url = QStringLiteral("https://aaa-imported-1.example");
+    impA.title = QStringLiteral("AAA Imported 1");
+    impA.forceToday = true;
+    importItems.append(impA);
+    Ravel::ImportPlanItem impB;
+    impB.url = QStringLiteral("https://aab-imported-2.example");
+    impB.title = QStringLiteral("AAB Imported 2");
+    impB.forceToday = true;
+    importItems.append(impB);
+    auto const impRes = mgr.applyImportPlan(QStringLiteral("default"), false, {}, importItems);
+    int const imp1 = impRes.createdTabIds.value(0, -1);
+    int const imp2 = impRes.createdTabIds.value(1, -1);
+    int const bgNever = mgr.createTabInWorkspace(workId, QStringLiteral("https://aac-bg.example"), false);
+
+    // Activate 4 tabs across both Spaces in deliberate order (newest = u4 in Work, second = u3 in default,
+    // third = u2 in Work, fourth = u1 in default) so a +8 active-Space bonus would reorder u2 above u3.
+    int const u1 = mgr.createTab(QStringLiteral("https://zzz.example"), false, -1, true);
+    int const u2 = mgr.createTabInWorkspace(workId, QStringLiteral("https://mmm.example"), false);
+    int const u3 = mgr.createTab(QStringLiteral("https://ttt.example"), false, -1, true);
+    int const u4 = mgr.createTabInWorkspace(workId, QStringLiteral("https://nnn.example"), false);
+    mgr.activateTab(u1);
+    mgr.activateTab(u2);
+    mgr.activateTab(u3);
+    mgr.activateTab(u4);
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    auto tabIdsOf = [](PaletteProvider const& p, int limit = 80) {
+        QStringList ids;
+        for (PaletteItemResult const& item : p.searchItems(QString(), QStringLiteral("tabs"), limit))
+            ids.append(item.id);
+        return ids;
+    };
+
+    QStringList const wantOrder = {
+        QStringLiteral("tab:%1").arg(u4),
+        QStringLiteral("tab:%1").arg(u3),
+        QStringLiteral("tab:%1").arg(u2),
+        QStringLiteral("tab:%1").arg(u1),
+        QStringLiteral("tab:%1").arg(imp1),
+        QStringLiteral("tab:%1").arg(imp2),
+        QStringLiteral("tab:%1").arg(bgNever),
+    };
+    QStringList const got1 = tabIdsOf(provider);
+    QStringList const got2 = tabIdsOf(provider);
+    expect(got1 == wantOrder,
+        QStringLiteral("RAV-135: empty-query order is newest-used across Spaces then never-used in sidebar order (got=%1 want=%2)")
+            .arg(got1.join(QLatin1Char(',')), wantOrder.join(QLatin1Char(','))));
+    expect(got2 == got1, QStringLiteral("RAV-135: empty-query order is identical across repeated searches"));
+
+    // Save & reload into a fresh TabManager (simulated restart).
+    QString const sessPath = tmp.filePath(QStringLiteral("session.json"));
+    mgr.setSessionPathForTesting(sessPath);
+    expect(mgr.saveSessionNow(), QStringLiteral("RAV-135: save session succeeds"));
+
+    TabManager mgr2;
+    mgr2.setConfigForTesting(&cfg);
+    mgr2.setSessionPathForTesting(sessPath);
+    expect(mgr2.loadSession(/*deferAllTabs=*/true), QStringLiteral("RAV-135: reload session succeeds"));
+    PaletteProvider provider2(/*standaloneForTesting=*/true);
+    provider2.bind(&mgr2, &cfg);
+    QStringList const gotReload = tabIdsOf(provider2);
+    expect(gotReload == wantOrder,
+        QStringLiteral("RAV-135: empty-query order survives simulated restart verbatim (got=%1 want=%2)")
+            .arg(gotReload.join(QLatin1Char(',')), wantOrder.join(QLatin1Char(','))));
+
+    // Activating u1 after reload immediately moves it to the top (monotonic stamp seeded above restored stamps).
+    mgr2.activateTab(u1);
+    QStringList const afterAct = tabIdsOf(provider2);
+    expect(!afterAct.isEmpty() && afterAct.first() == QStringLiteral("tab:%1").arg(u1),
+        QStringLiteral("RAV-135: activating u1 after restart moves it to index 0 (got=%1)")
+            .arg(afterAct.isEmpty() ? QStringLiteral("<empty>") : afterAct.first()));
+
+    // >45 used tabs with non-alphabetical URLs: no 41-bucket quantization or alphabetical inversion.
+    TabManager mgrMany;
+    mgrMany.setConfigForTesting(&cfg);
+    QVector<int> createdMany;
+    createdMany.reserve(48);
+    for (int i = 0; i < 48; ++i) {
+        // Assign alphabetically reversed hosts: newest (i=47) starts with "z" / oldest (i=0) starts with "a".
+        QChar const letter = QChar(QLatin1Char('a').unicode() + (i % 26));
+        QString const host = QStringLiteral("https://%1-%2.example").arg(letter).arg(i, 2, 10, QLatin1Char('0'));
+        int const id = mgrMany.createTab(host, false, -1, true);
+        createdMany.append(id);
+    }
+    for (int id : createdMany)
+        mgrMany.activateTab(id);
+    PaletteProvider provMany(/*standaloneForTesting=*/true);
+    provMany.bind(&mgrMany, &cfg);
+    QStringList const gotMany = tabIdsOf(provMany, 80);
+    bool exact48 = (gotMany.size() == 48);
+    for (int i = 0; exact48 && i < 48; ++i) {
+        QString const want = QStringLiteral("tab:%1").arg(createdMany.at(47 - i));
+        if (gotMany.at(i) != want)
+            exact48 = false;
+    }
+    expect(exact48, QStringLiteral("RAV-135: 48 used tabs stay strictly newest-first without bucket ties"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1086,6 +1200,7 @@ int main(int argc, char** argv)
     testSpaceOrderInPaletteMatchesTabManager();
     testCommandPaletteWebSearchRow();
     testOpenPeekPreservesSandboxedSpace();
+    testEmptyQueryMruOrderAndRestartPersistence();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

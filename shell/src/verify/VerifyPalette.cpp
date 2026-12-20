@@ -25,6 +25,7 @@
 #include <QKeyEvent>
 #include <QList>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QObject>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -74,9 +75,11 @@ bool runVerifyPalette(VerifyContext& ctx)
                 auto* paletteObj = rootObj->findChild<QObject*>(QStringLiteral("commandPalette"));
                 auto* provider = Ravel::PaletteProvider::instance();
 
+                int palPassed = 0;
                 int palFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail = QString()) {
                     if (ok) {
+                        ++palPassed;
                         std::cout << "PASS " << name.toStdString();
                         if (!detail.isEmpty())
                             std::cout << " (" << detail.toStdString() << ")";
@@ -727,6 +730,577 @@ bool runVerifyPalette(VerifyContext& ctx)
                                  afIsAlphaB ? "true" : "false"));
                 }
 
+                // ---- RAV-135 shared helpers for Steps 7-10 ----
+                auto pumpFor = [](int ms) {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < ms) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        QThread::msleep(5);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                };
+                auto waitFor = [](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        if (pred())
+                            return true;
+                        QThread::msleep(5);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                    return pred();
+                };
+                auto sendKeyTo = [](QObject* receiver, Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier, QString const& text = QString()) {
+                    if (!receiver)
+                        return;
+                    QKeyEvent press(QEvent::KeyPress, key, mods, text);
+                    QKeyEvent release(QEvent::KeyRelease, key, mods, text);
+                    QCoreApplication::sendEvent(receiver, &press);
+                    QCoreApplication::sendEvent(receiver, &release);
+                };
+                auto findHighlightItem = [&](QQuickItem* list) -> QQuickItem* {
+                    if (list) {
+                        if (auto* hi = list->property("highlightItem").value<QQuickItem*>()) {
+                            if (hi->property("isGlassHighlight").toBool())
+                                return hi;
+                        }
+                    }
+                    return paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteHighlight"));
+                };
+                auto highlightMatchesSelected = [&](QQuickItem* list, QString* diag) -> bool {
+                    int const sel = paletteObj->property("selectedIndex").toInt();
+                    QVariantList const res = paletteObj->property("results").toList();
+                    if (!list || sel < 0 || sel >= res.size()) {
+                        if (diag)
+                            *diag = QStringLiteral("invalid list=%1 sel=%2 count=%3").arg(list != nullptr).arg(sel).arg(res.size());
+                        return false;
+                    }
+                    auto* hl = findHighlightItem(list);
+                    QQuickItem* row = nullptr;
+                    QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row), Q_ARG(int, sel));
+                    if (!hl || !row) {
+                        if (diag)
+                            *diag = QStringLiteral("sel=%1 hl=%2 row=%3 originY=%4 contentY=%5")
+                                .arg(sel)
+                                .arg(hl != nullptr)
+                                .arg(row != nullptr)
+                                .arg(list->property("originY").toDouble())
+                                .arg(list->property("contentY").toDouble());
+                        return false;
+                    }
+                    QPointF const hlPt = hl->mapToScene(QPointF(0, 0));
+                    QPointF const rowPt = row->mapToScene(QPointF(0, 0));
+                    bool const visOk = hl->isVisible() && hl->opacity() > 0.9;
+                    bool const geomOk = std::abs(hlPt.x() - rowPt.x()) < 0.5
+                        && std::abs(hlPt.y() - rowPt.y()) < 0.5
+                        && std::abs(hl->width() - row->width()) < 0.5
+                        && std::abs(hl->height() - row->height()) < 0.5;
+                    if (!visOk || !geomOk) {
+                        if (diag)
+                            *diag = QStringLiteral("sel=%1 vis=%2 op=%3 hl=(%4,%5 %6x%7) row=(%8,%9 %10x%11) originY=%12 contentY=%13")
+                                .arg(sel)
+                                .arg(hl->isVisible())
+                                .arg(hl->opacity(), 0, 'f', 2)
+                                .arg(hlPt.x(), 0, 'f', 1)
+                                .arg(hlPt.y(), 0, 'f', 1)
+                                .arg(hl->width(), 0, 'f', 1)
+                                .arg(hl->height(), 0, 'f', 1)
+                                .arg(rowPt.x(), 0, 'f', 1)
+                                .arg(rowPt.y(), 0, 'f', 1)
+                                .arg(row->width(), 0, 'f', 1)
+                                .arg(row->height(), 0, 'f', 1)
+                                .arg(list->property("originY").toDouble(), 0, 'f', 1)
+                                .arg(list->property("contentY").toDouble(), 0, 'f', 1);
+                        return false;
+                    }
+                    return true;
+                };
+
+                // ---- Step 7 (RAV-135): Highlight geometry stays locked to selected row & wrap has no hidden stop ----
+                {
+                    auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+                    if (quickWin)
+                        quickWin->requestActivate();
+                    auto* palInput = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+                    auto* palList = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteList"));
+                    QStringList fails;
+                    QString diag;
+
+                    // Scroll down 11 rows on a first open, close, then reopen (reproduces stale contentY / originY).
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    bool const openedPre = waitFor([&]() {
+                        return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus();
+                    }, 1500);
+                    pumpFor(260);
+                    for (int i = 0; i < 11; ++i)
+                        sendKeyTo(palInput, Qt::Key_Down);
+                    pumpFor(260);
+                    // Also trigger a model refresh while scrolled (simulating active tab / order change between opens).
+                    tabMgr->activateTab(tabBeta);
+                    pumpFor(120);
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                    pumpFor(140);
+
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    bool const reopened = openedPre && waitFor([&]() {
+                        return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus();
+                    }, 1500);
+                    pumpFor(260);
+                    if (!reopened)
+                        fails << QStringLiteral("reopen-failed");
+                    if (paletteObj->property("selectedIndex").toInt() != 0 || !palInput || !palInput->hasActiveFocus())
+                        fails << QStringLiteral("open-sel-or-focus");
+                    if (!highlightMatchesSelected(palList, &diag))
+                        fails << QStringLiteral("open[%1]").arg(diag);
+
+                    // 1, 2, 3 Down presses
+                    for (int step = 1; step <= 3; ++step) {
+                        sendKeyTo(palInput, Qt::Key_Down);
+                        pumpFor(260);
+                        if (paletteObj->property("selectedIndex").toInt() != step || !palInput || !palInput->hasActiveFocus())
+                            fails << QStringLiteral("down%1-sel=%2").arg(step).arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("down%1[%2]").arg(step).arg(diag);
+                    }
+
+                    // 3 Up presses back to 0
+                    for (int step = 2; step >= 0; --step) {
+                        sendKeyTo(palInput, Qt::Key_Up);
+                        pumpFor(260);
+                        if (paletteObj->property("selectedIndex").toInt() != step)
+                            fails << QStringLiteral("up-to-%1-sel=%2").arg(step).arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("up-to-%1[%2]").arg(step).arg(diag);
+                    }
+
+                    // Up-wrap: one press from 0 goes straight to count - 1 (no hidden search-field stop)
+                    int const totalCount = paletteObj->property("results").toList().size();
+                    sendKeyTo(palInput, Qt::Key_Up);
+                    pumpFor(260);
+                    if (totalCount <= 0 || paletteObj->property("selectedIndex").toInt() != totalCount - 1
+                        || !palInput || !palInput->hasActiveFocus())
+                        fails << QStringLiteral("up-wrap-sel=%1/%2").arg(paletteObj->property("selectedIndex").toInt()).arg(totalCount - 1);
+                    if (!highlightMatchesSelected(palList, &diag))
+                        fails << QStringLiteral("up-wrap[%1]").arg(diag);
+
+                    // Down-wrap: one press from count - 1 goes straight to 0 (no hidden search-field stop)
+                    sendKeyTo(palInput, Qt::Key_Down);
+                    pumpFor(260);
+                    if (paletteObj->property("selectedIndex").toInt() != 0 || !palInput || !palInput->hasActiveFocus())
+                        fails << QStringLiteral("down-wrap-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                    if (!highlightMatchesSelected(palList, &diag))
+                        fails << QStringLiteral("down-wrap[%1]").arg(diag);
+
+                    // Typing while scrolled down
+                    for (int i = 0; i < 10; ++i)
+                        sendKeyTo(palInput, Qt::Key_Down);
+                    pumpFor(260);
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("beta")));
+                    pumpFor(260);
+                    int const typedCount = paletteObj->property("results").toList().size();
+                    if (paletteObj->property("selectedIndex").toInt() != 0 || typedCount <= 0 || typedCount >= totalCount)
+                        fails << QStringLiteral("typed-sel=%1 count=%2/%3").arg(paletteObj->property("selectedIndex").toInt()).arg(typedCount).arg(totalCount);
+                    if (!highlightMatchesSelected(palList, &diag))
+                        fails << QStringLiteral("typed[%1]").arg(diag);
+
+                    // Tab view switches ("tab", then shorter "space")
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QString()));
+                    pumpFor(260);
+                    sendKeyTo(palInput, Qt::Key_Tab);
+                    pumpFor(260);
+                    if (paletteObj->property("activeScope").toString() != QStringLiteral("tab")
+                        || paletteObj->property("selectedIndex").toInt() != 0)
+                        fails << QStringLiteral("scope-tab=%1").arg(paletteObj->property("activeScope").toString());
+                    if (!highlightMatchesSelected(palList, &diag))
+                        fails << QStringLiteral("scope-tab[%1]").arg(diag);
+
+                    sendKeyTo(palInput, Qt::Key_Tab);
+                    pumpFor(260);
+                    if (paletteObj->property("activeScope").toString() != QStringLiteral("space")
+                        || paletteObj->property("selectedIndex").toInt() != 0)
+                        fails << QStringLiteral("scope-space=%1").arg(paletteObj->property("activeScope").toString());
+                    if (!highlightMatchesSelected(palList, &diag))
+                        fails << QStringLiteral("scope-space[%1]").arg(diag);
+
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                    pumpFor(120);
+
+                    // Resting pointer: a cursor parked where the palette opens or scrolls must not steal selection.
+                    // Only genuine pointer movement (>= 2 px) transfers selection to the hovered row.
+                    auto moveMouse = [&](QPointF p) {
+                        if (!quickWin)
+                            return;
+                        QMouseEvent mv(QEvent::MouseMove, p, p, quickWin->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &mv);
+                    };
+                    auto rowSceneCenter = [&](int idx) -> QPointF {
+                        if (!palList)
+                            return QPointF(0, 0);
+                        QQuickItem* r = nullptr;
+                        QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, r), Q_ARG(int, idx));
+                        if (r)
+                            return r->mapToScene(QPointF(r->width() / 2.0, r->height() / 2.0));
+                        return palList->mapToScene(QPointF(palList->width() / 2.0, 44.0 * idx + 22.0));
+                    };
+
+                    if (quickWin && palList) {
+                        moveMouse(QPointF(3.0, quickWin->height() - 3.0));
+                        pumpFor(60);
+                        QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                        waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
+                        pumpFor(260);
+                        QPointF const row3Pt = rowSceneCenter(3);
+                        QPointF const row2Pt = rowSceneCenter(2);
+                        int const restTotal = paletteObj->property("results").toList().size();
+                        int const downTarget = std::min(12, std::max(0, restTotal - 1));
+                        QMetaObject::invokeMethod(paletteObj, "closePalette");
+                        waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                        pumpFor(120);
+
+                        // Open over resting pointer at row 3 -> must stay on row 0.
+                        moveMouse(row3Pt);
+                        pumpFor(60);
+                        QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                        waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
+                        pumpFor(300);
+                        if (paletteObj->property("selectedIndex").toInt() != 0)
+                            fails << QStringLiteral("rest-open-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("rest-open[%1]").arg(diag);
+
+                        // Press Down 12 times with pointer resting -> scrolling rows under cursor must not hijack selection.
+                        for (int i = 0; i < downTarget; ++i) {
+                            sendKeyTo(palInput, Qt::Key_Down);
+                            pumpFor(40);
+                        }
+                        pumpFor(260);
+                        if (paletteObj->property("selectedIndex").toInt() != downTarget)
+                            fails << QStringLiteral("rest-down%1-sel=%2").arg(downTarget).arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("rest-down%1[%2]").arg(downTarget).arg(diag);
+
+                        // Close and reopen over the same resting pointer, then Up-wrap and Down-wrap.
+                        QMetaObject::invokeMethod(paletteObj, "closePalette");
+                        waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                        pumpFor(120);
+                        QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                        waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
+                        pumpFor(300);
+                        if (paletteObj->property("selectedIndex").toInt() != 0)
+                            fails << QStringLiteral("rest-reopen-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+
+                        sendKeyTo(palInput, Qt::Key_Up);
+                        pumpFor(260);
+                        if (restTotal <= 0 || paletteObj->property("selectedIndex").toInt() != restTotal - 1)
+                            fails << QStringLiteral("rest-up-wrap-sel=%1/%2").arg(paletteObj->property("selectedIndex").toInt()).arg(restTotal - 1);
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("rest-up-wrap[%1]").arg(diag);
+
+                        sendKeyTo(palInput, Qt::Key_Down);
+                        pumpFor(260);
+                        if (paletteObj->property("selectedIndex").toInt() != 0)
+                            fails << QStringLiteral("rest-down-wrap-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("rest-down-wrap[%1]").arg(diag);
+
+                        // Real pointer move to row 2 must select row 2.
+                        moveMouse(row2Pt);
+                        pumpFor(260);
+                        if (paletteObj->property("selectedIndex").toInt() != 2)
+                            fails << QStringLiteral("rest-move-row2-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("rest-move-row2[%1]").arg(diag);
+
+                        // Keyboard regains control over parked pointer.
+                        sendKeyTo(palInput, Qt::Key_Down);
+                        pumpFor(260);
+                        if (paletteObj->property("selectedIndex").toInt() != 3)
+                            fails << QStringLiteral("rest-key-after-hover-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("rest-key-after-hover[%1]").arg(diag);
+
+                        // Real pointer nudge >= 2 px inside row 2 re-selects row 2.
+                        moveMouse(QPointF(row2Pt.x() + 6.0, row2Pt.y()));
+                        pumpFor(260);
+                        if (paletteObj->property("selectedIndex").toInt() != 2)
+                            fails << QStringLiteral("rest-nudge-row2-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                        if (!highlightMatchesSelected(palList, &diag))
+                            fails << QStringLiteral("rest-nudge-row2[%1]").arg(diag);
+
+                        QMetaObject::invokeMethod(paletteObj, "closePalette");
+                        waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                        moveMouse(QPointF(3.0, quickWin->height() - 3.0));
+                        pumpFor(120);
+                    } else {
+                        fails << QStringLiteral("rest-missing-win-or-list");
+                    }
+
+                    reportStep(
+                        QStringLiteral("7.highlight-geometry-and-wrap"),
+                        fails.isEmpty(),
+                        fails.isEmpty() ? QStringLiteral("open/down1-3/up-wrap/down-wrap/type/tab-switch/resting-pointer aligned") : fails.join(QStringLiteral("; ")));
+                }
+
+                // ---- Step 8 (RAV-135): Empty-query order is newest-used first across Spaces & persists across restart ----
+                {
+                    QVector<Ravel::ImportPlanItem> importItems;
+                    Ravel::ImportPlanItem impA;
+                    impA.url = QStringLiteral("https://aaa-imported-1.ravel.test");
+                    impA.title = QStringLiteral("AAA Imported First");
+                    impA.forceToday = true;
+                    importItems.append(impA);
+                    Ravel::ImportPlanItem impB;
+                    impB.url = QStringLiteral("https://aab-imported-2.ravel.test");
+                    impB.title = QStringLiteral("AAB Imported Second");
+                    impB.forceToday = true;
+                    importItems.append(impB);
+                    auto const impRes = tabMgr->applyImportPlan(QStringLiteral("default"), false, {}, importItems);
+                    int const imp1 = impRes.createdTabIds.value(0, -1);
+                    int const imp2 = impRes.createdTabIds.value(1, -1);
+                    int const bgNeverUsed = tabMgr->createTabInWorkspace(workWsId, QStringLiteral("https://aac-bg.ravel.test"), false);
+
+                    int const used1 = tabMgr->createTab(QStringLiteral("https://zzz-oldest.ravel.test"), false, -1, true);
+                    int const used2 = tabMgr->createTabInWorkspace(workWsId, QStringLiteral("https://mmm-middle.ravel.test"), false);
+                    int const used3 = tabMgr->createTab(QStringLiteral("https://ttt-second.ravel.test"), false, -1, true);
+                    int const used4 = tabMgr->createTabInWorkspace(workWsId, QStringLiteral("https://nnn-newest.ravel.test"), false);
+
+                    tabMgr->activateTab(used1);
+                    tabMgr->activateTab(used2);
+                    tabMgr->activateTab(used3);
+                    tabMgr->activateTab(used4);
+                    pumpFor(60);
+
+                    auto extractTabIds = [](QVariantList const& list) {
+                        QStringList out;
+                        for (QVariant const& v : list) {
+                            QVariantMap const m = v.toMap();
+                            if (m.value(QStringLiteral("kind")).toString() == QStringLiteral("tab"))
+                                out.append(m.value(QStringLiteral("id")).toString());
+                        }
+                        return out;
+                    };
+                    auto extractTabIdsFromItems = [](QVector<Ravel::PaletteItemResult> const& items) {
+                        QStringList out;
+                        for (Ravel::PaletteItemResult const& it : items) {
+                            if (it.kind == QStringLiteral("tab"))
+                                out.append(it.id);
+                        }
+                        return out;
+                    };
+
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    pumpFor(120);
+                    QStringList const order1 = extractTabIds(paletteObj->property("results").toList());
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    pumpFor(120);
+                    QStringList const order2 = extractTabIds(paletteObj->property("results").toList());
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+
+                    QString const sessPath = verifyConfigSandboxDir->filePath(QStringLiteral("palette-restart-session.json"));
+                    tabMgr->setSessionPathForTesting(sessPath);
+                    bool const savedOk = tabMgr->saveSessionNow();
+                    tabMgr->setSessionPathForTesting(QString());
+
+                    Ravel::TabManager reloadedMgr;
+                    reloadedMgr.setConfigForTesting(config);
+                    reloadedMgr.setSessionPathForTesting(sessPath);
+                    bool const loadedOk = reloadedMgr.loadSession(/*deferAllTabs=*/true);
+                    Ravel::PaletteProvider reloadedProv(/*standaloneForTesting=*/true);
+                    reloadedProv.bind(&reloadedMgr, config);
+                    QStringList const orderReload = extractTabIdsFromItems(reloadedProv.searchItems(QString(), QStringLiteral("tabs"), 40));
+
+                    QStringList const wantTop4 = {
+                        QStringLiteral("tab:%1").arg(used4),
+                        QStringLiteral("tab:%1").arg(used3),
+                        QStringLiteral("tab:%1").arg(used2),
+                        QStringLiteral("tab:%1").arg(used1),
+                    };
+                    auto checkOrder = [&](QStringList const& ids) -> bool {
+                        if (ids.size() < 7)
+                            return false;
+                        if (ids.mid(0, 4) != wantTop4)
+                            return false;
+                        int const iImp1 = ids.indexOf(QStringLiteral("tab:%1").arg(imp1));
+                        int const iImp2 = ids.indexOf(QStringLiteral("tab:%1").arg(imp2));
+                        int const iBg = ids.indexOf(QStringLiteral("tab:%1").arg(bgNeverUsed));
+                        int const iUsedAlpha = ids.indexOf(QStringLiteral("tab:%1").arg(tabAlpha));
+                        int const iUsedBeta = ids.indexOf(QStringLiteral("tab:%1").arg(tabBeta));
+                        int const iUsedGamma = ids.indexOf(QStringLiteral("tab:%1").arg(tabGamma));
+                        int const maxUsedIdx = std::max({ iUsedAlpha, iUsedBeta, iUsedGamma, 3 });
+                        return iImp1 > maxUsedIdx && iImp2 > iImp1 && iBg > iImp2;
+                    };
+
+                    bool const topOk1 = checkOrder(order1);
+                    bool const sameOpen2 = (order2 == order1);
+                    bool const sameReload = (orderReload == order1) && checkOrder(orderReload);
+                    reportStep(
+                        QStringLiteral("8.empty-query-order-and-restart"),
+                        savedOk && loadedOk && topOk1 && sameOpen2 && sameReload,
+                        QStringLiteral("saved=%1 loaded=%2 topOk=%3 sameOpen2=%4 sameReload=%5 open1=[%6] reload=[%7]")
+                            .arg(savedOk).arg(loadedOk).arg(topOk1).arg(sameOpen2).arg(sameReload)
+                            .arg(order1.mid(0, 8).join(QLatin1Char(',')))
+                            .arg(orderReload.mid(0, 8).join(QLatin1Char(','))));
+                }
+
+                // ---- Step 9 (RAV-135): Ctrl+K (and rebound shortcut) and Ctrl+H toggle closed as well as open; Esc still closes ----
+                {
+                    auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+                    auto* palInput = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+                    auto* histPop = rootObj->findChild<QObject*>(QStringLiteral("historyPopover"));
+                    auto* histInput = histPop ? histPop->findChild<QQuickItem*>(QStringLiteral("historySearchInput")) : nullptr;
+                    QString const prevPalShortcut = config->paletteShortcut();
+
+                    if (quickWin)
+                        quickWin->requestActivate();
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    if (histPop)
+                        QMetaObject::invokeMethod(histPop, "closeHistory");
+                    config->setPaletteProvider(QStringLiteral("builtin"));
+                    config->setPaletteShortcut(QStringLiteral("Ctrl+K"));
+                    config->flushPendingWrites();
+                    pumpFor(80);
+
+                    sendKeyTo(quickWin, Qt::Key_K, Qt::ControlModifier, QStringLiteral("k"));
+                    bool const kOpened = waitFor([&]() {
+                        return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus();
+                    }, 1500);
+                    sendKeyTo(quickWin, Qt::Key_K, Qt::ControlModifier, QStringLiteral("k"));
+                    bool const kClosed = waitFor([&]() {
+                        return !paletteObj->property("isOpen").toBool() && !paletteObj->property("visible").toBool();
+                    }, 1500);
+
+                    config->setPaletteShortcut(QStringLiteral("Ctrl+Space"));
+                    config->flushPendingWrites();
+                    pumpFor(80);
+                    sendKeyTo(quickWin, Qt::Key_Space, Qt::ControlModifier, QStringLiteral(" "));
+                    bool const spOpened = waitFor([&]() {
+                        return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus();
+                    }, 1500);
+                    sendKeyTo(quickWin, Qt::Key_Space, Qt::ControlModifier, QStringLiteral(" "));
+                    bool const spClosed = waitFor([&]() {
+                        return !paletteObj->property("isOpen").toBool() && !paletteObj->property("visible").toBool();
+                    }, 1500);
+                    sendKeyTo(quickWin, Qt::Key_Space, Qt::ControlModifier, QStringLiteral(" "));
+                    bool const spReopened = waitFor([&]() {
+                        return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus();
+                    }, 1500);
+                    sendKeyTo(quickWin, Qt::Key_Escape);
+                    bool const palEscClosed = waitFor([&]() {
+                        return !paletteObj->property("isOpen").toBool() && !paletteObj->property("visible").toBool();
+                    }, 1500);
+
+                    config->setPaletteShortcut(prevPalShortcut);
+                    config->flushPendingWrites();
+                    pumpFor(80);
+
+                    sendKeyTo(quickWin, Qt::Key_H, Qt::ControlModifier, QStringLiteral("h"));
+                    bool const hOpened = histPop && waitFor([&]() {
+                        return histPop->property("isOpen").toBool() && histInput && histInput->hasActiveFocus();
+                    }, 1500);
+                    sendKeyTo(quickWin, Qt::Key_H, Qt::ControlModifier, QStringLiteral("h"));
+                    bool const hClosed = histPop && waitFor([&]() {
+                        return !histPop->property("isOpen").toBool() && !histPop->property("visible").toBool();
+                    }, 1500);
+                    sendKeyTo(quickWin, Qt::Key_H, Qt::ControlModifier, QStringLiteral("h"));
+                    bool const hReopened = histPop && waitFor([&]() {
+                        return histPop->property("isOpen").toBool() && histInput && histInput->hasActiveFocus();
+                    }, 1500);
+                    sendKeyTo(quickWin, Qt::Key_Escape);
+                    bool const hEscClosed = histPop && waitFor([&]() {
+                        return !histPop->property("isOpen").toBool() && !histPop->property("visible").toBool();
+                    }, 1500);
+
+                    bool const step9Ok = kOpened && kClosed && spOpened && spClosed && spReopened
+                        && palEscClosed && hOpened && hClosed && hReopened && hEscClosed;
+                    reportStep(
+                        QStringLiteral("9.shortcut-toggle-palette-and-history"),
+                        step9Ok,
+                        QStringLiteral("ctrlK=%1/%2 ctrlSpace=%3/%4 palEsc=%5/%6 ctrlH=%7/%8 histEsc=%9/%10")
+                            .arg(kOpened).arg(kClosed).arg(spOpened).arg(spClosed)
+                            .arg(spReopened).arg(palEscClosed)
+                            .arg(hOpened).arg(hClosed).arg(hReopened).arg(hEscClosed));
+                }
+
+                // ---- Step 10 (RAV-135): Search box y stays fixed across all 6 views and 0 / 1 / full results ----
+                {
+                    auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+                    if (quickWin)
+                        quickWin->requestActivate();
+                    auto* palInput = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+                    QStringList fails;
+
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    bool const opened = waitFor([&]() {
+                        return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus();
+                    }, 1500);
+                    pumpFor(260);
+
+                    double const baseY = palInput ? palInput->mapToScene(QPointF(0, 0)).y() : -1.0;
+                    int const fullCount = paletteObj->property("results").toList().size();
+                    if (!opened || !palInput || fullCount < 8)
+                        fails << QStringLiteral("init(opened=%1,fullCount=%2)").arg(opened).arg(fullCount);
+
+                    // Cycle through all 6 views via Tab: all -> tab -> space -> action -> history -> archive -> all
+                    QStringList const wantScopes = {
+                        QStringLiteral("tab"),
+                        QStringLiteral("space"),
+                        QStringLiteral("action"),
+                        QStringLiteral("history"),
+                        QStringLiteral("archive"),
+                        QStringLiteral("all"),
+                    };
+                    int archiveCount = -1;
+                    for (QString const& wantScope : wantScopes) {
+                        sendKeyTo(palInput, Qt::Key_Tab);
+                        pumpFor(220);
+                        QString const gotScope = paletteObj->property("activeScope").toString();
+                        double const y = palInput ? palInput->mapToScene(QPointF(0, 0)).y() : -1.0;
+                        int const cnt = paletteObj->property("results").toList().size();
+                        if (wantScope == QStringLiteral("archive"))
+                            archiveCount = cnt;
+                        if (gotScope != wantScope || std::abs(y - baseY) >= 0.5)
+                            fails << QStringLiteral("scope=%1(got=%2,count=%3,y=%4,base=%5)")
+                                .arg(wantScope, gotScope).arg(cnt).arg(y, 0, 'f', 1).arg(baseY, 0, 'f', 1);
+                    }
+                    if (archiveCount != 0)
+                        fails << QStringLiteral("expected-0-archive-results(got=%1)").arg(archiveCount);
+
+                    // Explicit 1-result check (web search fallback row)
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("zzzz-no-match-rav135")));
+                    pumpFor(220);
+                    int const oneCount = paletteObj->property("results").toList().size();
+                    double const oneY = palInput ? palInput->mapToScene(QPointF(0, 0)).y() : -1.0;
+                    if (oneCount != 1 || std::abs(oneY - baseY) >= 0.5)
+                        fails << QStringLiteral("one-result(count=%1,y=%2,base=%3)").arg(oneCount).arg(oneY, 0, 'f', 1).arg(baseY, 0, 'f', 1);
+
+                    // Explicit back-to-full-results check
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QString()));
+                    pumpFor(220);
+                    int const backFullCount = paletteObj->property("results").toList().size();
+                    double const backFullY = palInput ? palInput->mapToScene(QPointF(0, 0)).y() : -1.0;
+                    if (backFullCount < 8 || std::abs(backFullY - baseY) >= 0.5)
+                        fails << QStringLiteral("full-result(count=%1,y=%2,base=%3)").arg(backFullCount).arg(backFullY, 0, 'f', 1).arg(baseY, 0, 'f', 1);
+
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                    pumpFor(120);
+
+                    reportStep(
+                        QStringLiteral("10.search-box-fixed-y"),
+                        fails.isEmpty(),
+                        fails.isEmpty()
+                            ? QStringLiteral("baseY=%1 fixed across 6 views + 0/1/%2 results").arg(baseY, 0, 'f', 1).arg(fullCount)
+                            : fails.join(QStringLiteral("; ")));
+                }
+
                 // ---- Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----
                 {
                     provider->clearTestingOverrides();
@@ -754,7 +1328,9 @@ bool runVerifyPalette(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-palette FAILED (" << palFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-palette OK (8/8 checks passed, median="
+                    std::cout << "ravel-shell: verify-palette OK ("
+                              << palPassed << "/" << (palPassed + palFailures)
+                              << " checks passed, median="
                               << QString::number(medianMs, 'f', 3).toStdString()
                               << "ms, max="
                               << QString::number(maxMs, 'f', 3).toStdString()

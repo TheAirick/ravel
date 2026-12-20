@@ -16,9 +16,11 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QKeyEvent>
 #include <QList>
 #include <QMetaObject>
 #include <QObject>
@@ -772,7 +774,9 @@ Item {
                         readObjColor(fsBackdrop, "tintColor").alphaF(), 0.005);
 
                 // Batch 3 nit: HistoryPopover focuses its search field when opened.
+                // RAV-135: Ctrl+H opens AND closes HistoryPopover; Esc still closes it.
                 bool historyFocusOk = false;
+                bool historyToggleOk = false;
                 auto* histPop = rootWindow->findChild<QObject*>(QStringLiteral("historyPopover"));
                 if (histPop) {
                     QMetaObject::invokeMethod(rootWindow, "openHistoryPopover");
@@ -783,6 +787,34 @@ Item {
                     QMetaObject::invokeMethod(rootWindow, "closeHistoryPopover");
                     pumpUntil([&]() { return !histPop->property("visible").toBool(); }, 1000);
                     pumpMs(40);
+
+                    auto sendKeyToWin = [&](Qt::Key key, Qt::KeyboardModifiers mods, QString const& text = QString()) {
+                        QKeyEvent press(QEvent::KeyPress, key, mods, text);
+                        QKeyEvent rel(QEvent::KeyRelease, key, mods, text);
+                        QCoreApplication::sendEvent(rootWindow, &press);
+                        QCoreApplication::sendEvent(rootWindow, &rel);
+                    };
+                    rootWindow->requestActivate();
+                    pumpMs(40);
+                    sendKeyToWin(Qt::Key_H, Qt::ControlModifier, QStringLiteral("h"));
+                    bool const hOpened = pumpUntil([&]() {
+                        auto* hi = findItemByName(histPop, QStringLiteral("historySearchInput"));
+                        return histPop->property("isOpen").toBool() && hi && hi->hasActiveFocus();
+                    }, 1000);
+                    sendKeyToWin(Qt::Key_H, Qt::ControlModifier, QStringLiteral("h"));
+                    bool const hClosed = pumpUntil([&]() {
+                        return !histPop->property("isOpen").toBool() && !histPop->property("visible").toBool();
+                    }, 1000);
+                    sendKeyToWin(Qt::Key_H, Qt::ControlModifier, QStringLiteral("h"));
+                    bool const hReopened = pumpUntil([&]() {
+                        auto* hi = findItemByName(histPop, QStringLiteral("historySearchInput"));
+                        return histPop->property("isOpen").toBool() && hi && hi->hasActiveFocus();
+                    }, 1000);
+                    sendKeyToWin(Qt::Key_Escape, Qt::NoModifier);
+                    bool const hEscClosed = pumpUntil([&]() {
+                        return !histPop->property("isOpen").toBool() && !histPop->property("visible").toBool();
+                    }, 1000);
+                    historyToggleOk = hOpened && hClosed && hReopened && hEscClosed;
                 }
 
                 // Reduced & Off mode checks on GlassPopup
@@ -803,11 +835,11 @@ Item {
                 pumpMs(40);
 
                 bool const ok = bgCardOk && bgPanelOk && bgTipFrostedOk && bgSolidOk
-                    && bgMediaOk && hlOk && popupOk && cancelGuardOk && fsGuardOffOk && historyFocusOk && reducedOk && offOk;
+                    && bgMediaOk && hlOk && popupOk && cancelGuardOk && fsGuardOffOk && historyFocusOk && historyToggleOk && reducedOk && offOk;
                 reportStep(QStringLiteral("components"), ok,
-                    QStringLiteral("card=%1 tintGate=%2 panel=%3 tipFrosted=%4 solid=%5 media=%6 highlight=%7 popup=%8 cancelGuard=%9 fsGuardOff=%10 historyFocus=%11 reduced=%12 off=%13")
+                    QStringLiteral("card=%1 tintGate=%2 panel=%3 tipFrosted=%4 solid=%5 media=%6 highlight=%7 popup=%8 cancelGuard=%9 fsGuardOff=%10 historyFocus=%11 historyToggle=%12 reduced=%13 off=%14")
                         .arg(bgCardOk).arg(spaceTintInactiveOk).arg(bgPanelOk).arg(bgTipFrostedOk).arg(bgSolidOk)
-                        .arg(bgMediaOk).arg(hlOk).arg(popupOk).arg(cancelGuardOk).arg(fsGuardOffOk).arg(historyFocusOk).arg(reducedOk).arg(offOk));
+                        .arg(bgMediaOk).arg(hlOk).arg(popupOk).arg(cancelGuardOk).arg(fsGuardOffOk).arg(historyFocusOk).arg(historyToggleOk).arg(reducedOk).arg(offOk));
             }
         }
 

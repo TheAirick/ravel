@@ -30,6 +30,13 @@ Popup {
     property int _openEpoch: 0
     readonly property int openEpoch: _openEpoch
     property bool _highlightGlideArmed: false
+    // Ignore synthetic hover events when the palette opens, animates, or scrolls under a still
+    // pointer; hover only takes over selection after real window pointer motion (>= 2 px).
+    property bool _hoverArmed: false
+    property bool _hasHoverOrigin: false
+    property real _hoverOriginX: -1
+    property real _hoverOriginY: -1
+    property bool _syncingModel: false
     property bool _userEditedSinceOpen: false
     property bool _applyingPrefill: false
     property bool openedPeekThisRun: false
@@ -60,6 +67,39 @@ Popup {
         return String(item.kind || "item") + ":" + String(item.title || "") + ":" + String(item.subtitle || "")
     }
 
+    function _disarmHover() {
+        palettePopup._hoverArmed = false
+        if (pointerTracker.hovered && pointerTracker.pointerX >= 0 && pointerTracker.pointerY >= 0) {
+            palettePopup._hoverOriginX = pointerTracker.pointerX
+            palettePopup._hoverOriginY = pointerTracker.pointerY
+            palettePopup._hasHoverOrigin = true
+        } else {
+            palettePopup._hasHoverOrigin = false
+        }
+    }
+
+    function _handleRowHover(rowIdx) {
+        if (!palettePopup.activeOpen || !palettePopup._hoverArmed)
+            return
+        if (rowIdx < 0 || rowIdx >= palettePopup.results.length)
+            return
+        if (palettePopup.selectedIndex === rowIdx)
+            return
+        palettePopup._highlightGlideArmed = true
+        palettePopup.selectedIndex = rowIdx
+    }
+
+    function _syncListCurrentIndex() {
+        var n = resultsModel.count
+        var want = (palettePopup.selectedIndex >= 0 && palettePopup.selectedIndex < n)
+            ? palettePopup.selectedIndex
+            : -1
+        if (resultsList.currentIndex !== want)
+            resultsList.currentIndex = want
+    }
+
+    onSelectedIndexChanged: _syncListCurrentIndex()
+
     function _syncResultsModel(list, resetAll) {
         var nextMap = {}
         var nextKeys = []
@@ -79,38 +119,43 @@ Popup {
         palettePopup._resultMap = nextMap
         palettePopup._resultMapRev += 1
 
-        if (resetAll) {
-            resultsModel.clear()
-            for (var r = 0; r < nextKeys.length; ++r)
-                resultsModel.append({ itemKey: nextKeys[r] })
-            return
-        }
-
-        // Minimal diff (RAV-51 search rules): remove gone rows, move/insert to match nextKeys.
-        var keepSet = {}
-        for (var k = 0; k < nextKeys.length; ++k)
-            keepSet[nextKeys[k]] = true
-
-        for (var rm = resultsModel.count - 1; rm >= 0; --rm) {
-            if (!keepSet[resultsModel.get(rm).itemKey])
-                resultsModel.remove(rm, 1)
-        }
-
-        for (var target = 0; target < nextKeys.length; ++target) {
-            var wantKey = nextKeys[target]
-            if (target < resultsModel.count && resultsModel.get(target).itemKey === wantKey)
-                continue
-            var foundAt = -1
-            for (var scan = target + 1; scan < resultsModel.count; ++scan) {
-                if (resultsModel.get(scan).itemKey === wantKey) {
-                    foundAt = scan
-                    break
-                }
+        palettePopup._syncingModel = true
+        try {
+            if (resetAll) {
+                resultsModel.clear()
+                for (var r = 0; r < nextKeys.length; ++r)
+                    resultsModel.append({ itemKey: nextKeys[r] })
+                return
             }
-            if (foundAt >= 0)
-                resultsModel.move(foundAt, target, 1)
-            else
-                resultsModel.insert(target, { itemKey: wantKey })
+
+            // Minimal diff (RAV-51 search rules): remove gone rows, move/insert to match nextKeys.
+            var keepSet = {}
+            for (var k = 0; k < nextKeys.length; ++k)
+                keepSet[nextKeys[k]] = true
+
+            for (var rm = resultsModel.count - 1; rm >= 0; --rm) {
+                if (!keepSet[resultsModel.get(rm).itemKey])
+                    resultsModel.remove(rm, 1)
+            }
+
+            for (var target = 0; target < nextKeys.length; ++target) {
+                var wantKey = nextKeys[target]
+                if (target < resultsModel.count && resultsModel.get(target).itemKey === wantKey)
+                    continue
+                var foundAt = -1
+                for (var scan = target + 1; scan < resultsModel.count; ++scan) {
+                    if (resultsModel.get(scan).itemKey === wantKey) {
+                        foundAt = scan
+                        break
+                    }
+                }
+                if (foundAt >= 0)
+                    resultsModel.move(foundAt, target, 1)
+                else
+                    resultsModel.insert(target, { itemKey: wantKey })
+            }
+        } finally {
+            palettePopup._syncingModel = false
         }
     }
 
@@ -135,8 +180,20 @@ Popup {
         _syncResultsModel(list, Boolean(resetAll))
         if (palettePopup.results.length === 0) {
             palettePopup.selectedIndex = -1
-        } else if (palettePopup.selectedIndex < 0 || palettePopup.selectedIndex >= palettePopup.results.length) {
-            palettePopup.selectedIndex = 0
+            if (resultsList.highlightItem && resultsList.highlightItem.resetGlide)
+                resultsList.highlightItem.resetGlide()
+            _syncListCurrentIndex()
+        } else {
+            if (palettePopup.selectedIndex < 0 || palettePopup.selectedIndex >= palettePopup.results.length)
+                palettePopup.selectedIndex = 0
+            _syncListCurrentIndex()
+            if (palettePopup.selectedIndex === 0)
+                resultsList.positionViewAtBeginning()
+            else
+                resultsList.positionViewAtIndex(palettePopup.selectedIndex, ListView.Contain)
+            if (resultsList.visible && resultsList.width > 0 && resultsModel.count > 0)
+                resultsList.forceLayout()
+            _syncListCurrentIndex()
         }
     }
 
@@ -165,6 +222,7 @@ Popup {
         palettePopup._userEditedSinceOpen = true
         palettePopup.activeScope = next
         palettePopup.selectedIndex = 0
+        _disarmHover()
         refreshResults(false)
         resultsList.positionViewAtBeginning()
         if (next !== "all") {
@@ -204,11 +262,28 @@ Popup {
     function _prepareOpenVisualState() {
         palettePopup._highlightGlideArmed = false
         palettePopup._openingCascade = true
-        selectionHighlight.resetGlide()
+        _disarmHover()
+        if (resultsList.highlightItem && resultsList.highlightItem.resetGlide)
+            resultsList.highlightItem.resetGlide()
         paletteCard.scopeDipScaleVal = 1.0
         paletteCard.openOpacity = Motion.fadesAllowed ? 0.0 : 1.0
         paletteCard.openScale = Motion.reducedMotion ? 1.0 : 0.98
         paletteCard.openY = Motion.reducedMotion ? 0.0 : -4.0
+    }
+
+    function _syncOpenListLayout() {
+        _syncListCurrentIndex()
+        if (resultsModel.count > 0) {
+            if (palettePopup.selectedIndex === 0)
+                resultsList.positionViewAtBeginning()
+            else if (palettePopup.selectedIndex > 0)
+                resultsList.positionViewAtIndex(palettePopup.selectedIndex, ListView.Contain)
+            if (resultsList.visible && resultsList.width > 0 && resultsModel.count > 0)
+                resultsList.forceLayout()
+            _syncListCurrentIndex()
+            if (resultsList.highlightItem && resultsList.highlightItem._syncTarget)
+                resultsList.highlightItem._syncTarget()
+        }
     }
 
     function openPalette() {
@@ -226,13 +301,15 @@ Popup {
         palettePopup._applyingPrefill = false
         palettePopup.selectedIndex = 0
         _prepareOpenVisualState()
-        refreshResults(false)
+        refreshResults(true)
         palettePopup._openEpoch += 1
         var thisEpoch = palettePopup._openEpoch
         palettePopup.activeOpen = true
         palettePopup.open()
+        _syncOpenListLayout()
         Qt.callLater(function() {
             if (palettePopup.activeOpen && palettePopup._openEpoch === thisEpoch) {
+                _syncOpenListLayout()
                 palettePopup._highlightGlideArmed = true
                 searchInput.forceActiveFocus()
                 if (!palettePopup._userEditedSinceOpen)
@@ -257,6 +334,7 @@ Popup {
         searchInput.text = clean
         palettePopup.query = clean
         palettePopup.selectedIndex = 0
+        _disarmHover()
         palettePopup.refreshResults(false)
         palettePopup._applyingPrefill = false
         searchInput.forceActiveFocus()
@@ -284,12 +362,14 @@ Popup {
         searchInput.text = ""
         palettePopup.selectedIndex = 0
         _prepareOpenVisualState()
-        refreshResults(false)
+        refreshResults(true)
         palettePopup._openEpoch += 1
         palettePopup.activeOpen = true
         palettePopup.open()
+        _syncOpenListLayout()
         Qt.callLater(function() {
             if (palettePopup.activeOpen) {
+                _syncOpenListLayout()
                 palettePopup._highlightGlideArmed = true
                 searchInput.forceActiveFocus()
                 searchInput.selectAll()
@@ -302,6 +382,8 @@ Popup {
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
         palettePopup._openingCascade = false
+        palettePopup._hoverArmed = false
+        palettePopup._hasHoverOrigin = false
         if (palettePopup.visible)
             palettePopup.close()
         if (shouldCancelDraft && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
@@ -324,6 +406,7 @@ Popup {
             palettePopup._openingCascade = false
             palettePopup.query = next
             palettePopup.selectedIndex = 0
+            _disarmHover()
             refreshResults(false)
         }
     }
@@ -332,14 +415,16 @@ Popup {
         var count = palettePopup.results ? palettePopup.results.length : 0
         if (count <= 0)
             return
+        _disarmHover()
         palettePopup._highlightGlideArmed = true
         var next = palettePopup.selectedIndex + delta
         if (next < 0)
             next = count - 1
         else if (next >= count)
             next = 0
-        palettePopup.selectedIndex = next
         resultsList.positionViewAtIndex(next, ListView.Contain)
+        palettePopup.selectedIndex = next
+        _syncListCurrentIndex()
     }
 
     function commitAddressTarget(rawTarget) {
@@ -447,6 +532,7 @@ Popup {
 
     property rect addressAnchorRect: Qt.rect(0, 0, 0, 0)
     readonly property bool _useAddressAnchor: palettePopup.mode === "address" && palettePopup.addressAnchorRect.width > 0
+    readonly property int _maxCardHeight: 48 + 1 + 8 * Theme.glassRowHTwoLine + 2 * Theme.glassPadPanel
 
     width: _useAddressAnchor
         ? Math.round(palettePopup.addressAnchorRect.width)
@@ -456,7 +542,7 @@ Popup {
         : Math.round(((parent ? parent.width : width) - width) / 2)
     y: _useAddressAnchor
         ? Math.max(28, Math.min(Math.round(palettePopup.addressAnchorRect.y), Math.max(28, (parent ? parent.height : 480) - 64)))
-        : Math.max(28, Math.round(((parent ? parent.height : 480) - height) * 0.22))
+        : Math.max(28, Math.round(((parent ? parent.height : 480) - palettePopup._maxCardHeight) * 0.22))
     implicitHeight: contentCol.implicitHeight
 
     onClosed: {
@@ -464,8 +550,11 @@ Popup {
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
         palettePopup._openingCascade = false
+        palettePopup._hoverArmed = false
+        palettePopup._hasHoverOrigin = false
         palettePopup.activeScope = "all"
-        selectionHighlight.resetGlide()
+        if (resultsList.highlightItem && resultsList.highlightItem.resetGlide)
+            resultsList.highlightItem.resetGlide()
         if (shouldCancel && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
             palettePopup.tabManager.cancelDraft()
     }
@@ -587,6 +676,38 @@ Popup {
         property real openScale: 1.0
         property real openY: 0.0
         property real scopeDipScaleVal: 1.0
+
+        // Qt's QQuickOverlay shortcut matcher blocks window-level shortcuts outside an open Popup,
+        // so mirror the palette toggle shortcut inside the Popup while it is open.
+        Shortcut {
+            sequence: palettePopup.config ? palettePopup.config.paletteShortcut : RavelConfig.paletteShortcut
+            enabled: palettePopup.activeOpen
+                && palettePopup.mode === "command"
+                && (!palettePopup.provider || palettePopup.provider.builtinPaletteActive !== false)
+            onActivated: palettePopup.closePalette()
+        }
+
+        WindowPointerTracker {
+            id: pointerTracker
+            targetWindow: (palettePopup.parent && palettePopup.parent.Window && palettePopup.parent.Window.window)
+                ? palettePopup.parent.Window.window
+                : ((paletteCard.Window && paletteCard.Window.window) ? paletteCard.Window.window : null)
+            enabled: targetWindow !== null
+            onPointerMoved: function(px, py) {
+                if (!palettePopup.activeOpen)
+                    return
+                if (!palettePopup._hasHoverOrigin) {
+                    palettePopup._hoverOriginX = px
+                    palettePopup._hoverOriginY = py
+                    palettePopup._hasHoverOrigin = true
+                    return
+                }
+                var dx = px - palettePopup._hoverOriginX
+                var dy = py - palettePopup._hoverOriginY
+                if (dx * dx + dy * dy >= 4.0)
+                    palettePopup._hoverArmed = true
+            }
+        }
 
         transformOrigin: Item.Top
         opacity: openOpacity
@@ -764,7 +885,7 @@ Popup {
                                 ? qsTr("Type a URL or search\u2026")
                                 : (palettePopup.activeScope !== "all"
                                     ? qsTr("Search %1\u2026").arg(palettePopup.activeScopeLabel.toLowerCase())
-                                    : qsTr("Search tabs, Spaces, or actions\u2026"))
+                                    : qsTr("Search tabs, Spaces, actions\u2026 (Tab to switch)"))
                             color: Theme.textTertiary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody + 1
@@ -796,6 +917,7 @@ Popup {
                                     palettePopup._openingCascade = false
                                     palettePopup.query = text
                                     palettePopup.selectedIndex = 0
+                                    palettePopup._disarmHover()
                                     palettePopup.refreshResults(false)
                                 }
                             }
@@ -915,18 +1037,16 @@ Popup {
                     cacheBuffer: 0
                     boundsBehavior: Flickable.StopAtBounds
                     highlightFollowsCurrentItem: false
+                    currentIndex: -1
                     model: resultsModel
+                    onCountChanged: if (!palettePopup._syncingModel) palettePopup._syncListCurrentIndex()
+                    onCurrentIndexChanged: if (!palettePopup._syncingModel) palettePopup._syncListCurrentIndex()
 
-                    // Shared critically-damped GlassHighlight pill (RAV-86 §3.4 & RAV-76).
-                    GlassHighlight {
-                        id: selectionHighlight
+                    // Shared critically-damped GlassHighlight pill (RAV-86 §3.4 & RAV-76),
+                    // attached as ListView.highlight so it always tracks currentItem.y including originY.
+                    highlight: GlassHighlight {
                         objectName: "commandPaletteHighlight"
-                        parent: resultsList.contentItem
                         size: "panel"
-                        targetIndex: (palettePopup.selectedIndex >= 0 && palettePopup.results.length > 0)
-                            ? palettePopup.selectedIndex
-                            : -1
-                        rowHeight: Theme.glassRowHTwoLine
                         targetWidth: resultsList.width
                         highlighted: palettePopup.activeOpen
                             && palettePopup.selectedIndex >= 0
@@ -979,10 +1099,8 @@ Popup {
                             : ({})
                         isSelected: index === palettePopup.selectedIndex
                         externalHighlight: true
-                        onHovered: function(rowIdx) {
-                            palettePopup._highlightGlideArmed = true
-                            palettePopup.selectedIndex = rowIdx
-                        }
+                        onHovered: function(rowIdx) { palettePopup._handleRowHover(rowIdx) }
+                        onHoverMoved: function(rowIdx) { palettePopup._handleRowHover(rowIdx) }
                         onTriggered: function(rowIdx) { palettePopup.executeIndex(rowIdx) }
 
                         // RAV-76 / item 7: On open only, first 6 rows fade in and rise 4 px, 12 ms apart.

@@ -357,7 +357,7 @@ Column {
                     width: parent.width
                     text: generalRoot.effectiveProvider === "none"
                         ? qsTr("Command palette is off. Pick Built-in or a desktop launcher above to turn it back on.")
-                        : qsTr("Ready \u2014 press %1 in Ravel to search tabs, Spaces, and actions.").arg(RavelConfig.paletteShortcut)
+                        : qsTr("Ready \u2014 press %1 in Ravel to search tabs, Spaces, and actions (Tab switches views).").arg(RavelConfig.paletteShortcut)
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall + 1
