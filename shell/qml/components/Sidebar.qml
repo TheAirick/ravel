@@ -103,10 +103,7 @@ Item {
     }
 
     function dismissSiteControlsOnEscape() {
-        if (siteControls.hasSubmenuOpen)
-            siteControls.closeSubmenusInternally()
-        else if (siteControls.visible)
-            siteControls.close()
+        siteControls.dismissOnEscape()
     }
 
     function focusUrlBar() {

@@ -38,7 +38,13 @@ Popup {
     property real glassTranslateX: 0.0
 
     property Item backdropSourceItem: null
-    property Item hostPopupItem: null
+    property var hostPopup: null
+    property Item hostPopupItem: hostPopup ? hostPopup.contentItem : null
+    property var _registeredHostPopup: null
+    property var _hostedFlyouts: []
+    property var activeHostedFlyout: null
+    property bool hasOpenHostedFlyout: false
+    property bool hasVisibleHostedFlyout: false
     property Item _resolvedBackdropSource: null
     property real backdropOffsetX: 0
     property real backdropOffsetY: 0
@@ -74,6 +80,151 @@ Popup {
     margins: 6
     clip: false
     z: zMenu
+    closePolicy: hasOpenHostedFlyout
+        ? Popup.NoAutoClose
+        : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+
+    function _syncHostRegistration() {
+        var nextHost = (hostPopup && hostPopup !== glassPopup) ? hostPopup : null
+        if (_registeredHostPopup === nextHost)
+            return
+        if (_registeredHostPopup && _registeredHostPopup.unregisterHostedFlyout)
+            _registeredHostPopup.unregisterHostedFlyout(glassPopup)
+        _registeredHostPopup = nextHost
+        if (_registeredHostPopup && _registeredHostPopup.registerHostedFlyout)
+            _registeredHostPopup.registerHostedFlyout(glassPopup)
+    }
+
+    function registerHostedFlyout(flyout) {
+        if (!flyout || flyout === glassPopup)
+            return
+        for (var i = 0; i < _hostedFlyouts.length; ++i) {
+            if (_hostedFlyouts[i] === flyout)
+                return
+        }
+        var next = _hostedFlyouts.slice()
+        next.push(flyout)
+        _hostedFlyouts = next
+        _syncHostedFlyoutState()
+    }
+
+    function unregisterHostedFlyout(flyout) {
+        if (!flyout)
+            return
+        var next = []
+        var changed = false
+        for (var i = 0; i < _hostedFlyouts.length; ++i) {
+            if (_hostedFlyouts[i] === flyout)
+                changed = true
+            else
+                next.push(_hostedFlyouts[i])
+        }
+        if (changed) {
+            _hostedFlyouts = next
+            _syncHostedFlyoutState()
+        }
+    }
+
+    function _syncHostedFlyoutState() {
+        var active = null
+        var anyVisible = false
+        for (var i = 0; i < _hostedFlyouts.length; ++i) {
+            var f = _hostedFlyouts[i]
+            if (!f)
+                continue
+            if (f.visible || f._openIntent)
+                anyVisible = true
+            if (f._openIntent) {
+                if (f === activeHostedFlyout)
+                    active = f
+                else if (active !== activeHostedFlyout)
+                    active = f
+            }
+        }
+        activeHostedFlyout = active
+        hasOpenHostedFlyout = (active !== null)
+        hasVisibleHostedFlyout = anyVisible
+    }
+
+    function _prepareHostedFlyoutOpen(openingFlyout) {
+        var list = _hostedFlyouts.slice()
+        for (var i = 0; i < list.length; ++i) {
+            var f = list[i]
+            if (!f || f === openingFlyout)
+                continue
+            if (f.visible || f._openIntent) {
+                if (f.closeFromHost)
+                    f.closeFromHost(true)
+                else if (f.closeImmediately)
+                    f.closeImmediately()
+            }
+        }
+        activeHostedFlyout = openingFlyout
+        hasOpenHostedFlyout = Boolean(openingFlyout)
+        hasVisibleHostedFlyout = Boolean(openingFlyout)
+    }
+
+    function _hostedFlyoutStateChanged(flyout) {
+        if (flyout && flyout._openIntent) {
+            activeHostedFlyout = flyout
+            hasOpenHostedFlyout = true
+            hasVisibleHostedFlyout = true
+        } else {
+            _syncHostedFlyoutState()
+        }
+    }
+
+    function closeHostedFlyouts(immediate) {
+        var useImmediate = immediate === undefined ? true : Boolean(immediate)
+        var list = _hostedFlyouts.slice()
+        for (var i = 0; i < list.length; ++i) {
+            var f = list[i]
+            if (!f)
+                continue
+            if (f.visible || f._openIntent) {
+                if (f.closeFromHost)
+                    f.closeFromHost(useImmediate)
+                else if (useImmediate && f.closeImmediately)
+                    f.closeImmediately()
+                else if (f.close)
+                    f.close()
+            }
+        }
+        _syncHostedFlyoutState()
+    }
+
+    function dismissActiveHostedFlyout(immediate) {
+        var active = activeHostedFlyout
+        if (!active || (!active.visible && !active._openIntent)) {
+            _syncHostedFlyoutState()
+            return false
+        }
+        var useImmediate = immediate === undefined ? false : Boolean(immediate)
+        if (active.closeFromHost)
+            active.closeFromHost(useImmediate)
+        else if (useImmediate && active.closeImmediately)
+            active.closeImmediately()
+        else if (active.close)
+            active.close()
+        _syncHostedFlyoutState()
+        return true
+    }
+
+    function dismissOnEscape() {
+        var active = activeHostedFlyout
+        if (active && active._openIntent) {
+            if (active.dismissOnEscape)
+                active.dismissOnEscape()
+            else
+                active.close()
+            return true
+        }
+        if (glassPopup.visible && glassPopup._openIntent) {
+            glassPopup.close()
+            return true
+        }
+        return false
+    }
 
     function resolveBackdropFrom(anchorItem) {
         if (!anchorItem) {
@@ -240,6 +391,8 @@ Popup {
         if (_cancellingExit)
             return
         _openIntent = true
+        if (hostPopup && hostPopup._hostedFlyoutStateChanged)
+            hostPopup._hostedFlyoutStateChanged(glassPopup)
         syncBackdropOffset()
         popupAboutToShow()
     }
@@ -251,25 +404,48 @@ Popup {
     }
 
     onAboutToHide: {
-        if (!_cancellingExit)
+        if (!_cancellingExit) {
             _openIntent = false
+            var list = _hostedFlyouts.slice()
+            for (var i = 0; i < list.length; ++i) {
+                var f = list[i]
+                if (f && f._openIntent) {
+                    if (f.closeFromHost)
+                        f.closeFromHost(true)
+                    else if (f.closeImmediately)
+                        f.closeImmediately()
+                }
+            }
+            if (hostPopup && hostPopup._hostedFlyoutStateChanged)
+                hostPopup._hostedFlyoutStateChanged(glassPopup)
+        }
     }
 
     onClosed: {
         _openIntent = false
+        closeHostedFlyouts(true)
+        if (hostPopup && hostPopup._hostedFlyoutStateChanged)
+            hostPopup._hostedFlyoutStateChanged(glassPopup)
         syncGlassTransitions()
     }
 
     onXChanged: syncBackdropOffset()
     onYChanged: syncBackdropOffset()
+    onHostPopupChanged: _syncHostRegistration()
     onHostPopupItemChanged: syncBackdropOffset()
     onParentChanged: syncBackdropOffset()
     onBackdropSourceItemChanged: syncBackdropOffset()
     onUseGlassTransitionsChanged: syncGlassTransitions()
 
-    Component.onCompleted: syncGlassTransitions()
+    Component.onCompleted: {
+        syncGlassTransitions()
+        _syncHostRegistration()
+    }
 
     Component.onDestruction: {
+        if (_registeredHostPopup && _registeredHostPopup.unregisterHostedFlyout)
+            _registeredHostPopup.unregisterHostedFlyout(glassPopup)
+        _registeredHostPopup = null
         enter = null
         exit = null
         if (visible)
@@ -303,12 +479,43 @@ Popup {
     }
 
     background: Item {
+        id: popupBg
         opacity: glassPopup.glassBackgroundOpacity
         transform: Translate { x: glassPopup.glassTranslateX }
         Loader {
             active: glassPopup.includeToolTipHost
             sourceComponent: Component {
                 RavelToolTipHost {}
+            }
+        }
+
+        // Intercept presses inside the host card while a hosted flyout is open so clicking
+        // elsewhere in the card closes the flyout, and clicking its own toggle trigger closes
+        // it without bouncing back open.
+        MouseArea {
+            id: hostedFlyoutDismissCatcher
+            objectName: "glassPopupHostedFlyoutCatcher"
+            parent: popupBg.parent
+            x: 0
+            y: 0
+            width: parent ? parent.width : 0
+            height: parent ? parent.height : 0
+            z: 100000
+            enabled: glassPopup.visible && glassPopup.hasOpenHostedFlyout
+            visible: enabled
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+            hoverEnabled: false
+            onPressed: function(mouse) {
+                var active = glassPopup.activeHostedFlyout
+                if (!active || !active._openIntent) {
+                    mouse.accepted = false
+                    return
+                }
+                var isToggleTrigger = (mouse.button === Qt.LeftButton)
+                    && active.isPointInToggleTrigger
+                    && active.isPointInToggleTrigger(hostedFlyoutDismissCatcher, mouse.x, mouse.y)
+                glassPopup.dismissActiveHostedFlyout(false)
+                mouse.accepted = Boolean(isToggleTrigger)
             }
         }
 

@@ -48,7 +48,7 @@ GlassPopup {
 
     readonly property int cardRadius: Theme.glassRadius
     readonly property int radius: cardRadius
-    readonly property bool hasSubmenuOpen: sendToFlyout.visible || moreFlyout.visible || downloadsFlyout.visible || peekLinksFlyout.visible
+    readonly property bool hasSubmenuOpen: siteControls.hasOpenHostedFlyout
     readonly property int contentW: Math.max(180, Theme.siteControlsW - 2 * Theme.popoutPad)
     readonly property int tileGap: 6
     readonly property int tileW: Math.floor((contentW - 3 * tileGap) / 4)
@@ -150,14 +150,18 @@ GlassPopup {
         return String(DownloadGuard.sitePermission(siteKey, isPrivate))
     }
 
-    function openDownloadsMenu(): void {
+    function _toggleDownloadsMenu(fromKeyboard): void {
         const current = siteControls.downloadsPermission
         downloadsFlyout.menuItems = [
             { id: "ask", label: qsTr("Ask First"), checkGroup: "automatic-downloads", checked: current === "ask" },
             { id: "allow", label: qsTr("Allow"), checkGroup: "automatic-downloads", checked: current === "allow" },
             { id: "block", label: qsTr("Block"), checkGroup: "automatic-downloads", checked: current === "block" }
         ]
-        downloadsFlyout.openAt(downloadsRow, downloadsRow.width - 4, 0)
+        downloadsFlyout.toggleAt(downloadsRow, downloadsRow.width - 4, 0, downloadsRow, Boolean(fromKeyboard))
+    }
+
+    function openDownloadsMenu(): void {
+        siteControls._toggleDownloadsMenu(false)
     }
 
     readonly property string peekSiteKey: RavelConfig.peekSiteKeyForUrl(String(siteControls.site.url || ""))
@@ -171,14 +175,45 @@ GlassPopup {
     readonly property bool showPeekLinksRow: !siteControls.isInternalPage && siteControls.isWebUrl
         && siteControls.peekSiteKey.length > 0 && RavelConfig.peekEnabled
 
-    function openPeekLinksMenu(): void {
+    function _togglePeekLinksMenu(fromKeyboard): void {
         const current = siteControls.peekSiteOverride.length > 0 ? siteControls.peekSiteOverride : "default"
         peekLinksFlyout.menuItems = [
             { id: "default", label: qsTr("Default"), checkGroup: "peek-links", checked: current === "default" },
             { id: "peek", label: qsTr("Mini Ravel"), checkGroup: "peek-links", checked: current === "peek" },
             { id: "normal", label: qsTr("Open normally"), checkGroup: "peek-links", checked: current === "normal" }
         ]
-        peekLinksFlyout.openAt(peekLinksRow, peekLinksRow.width - 4, 0)
+        peekLinksFlyout.toggleAt(peekLinksRow, peekLinksRow.width - 4, 0, peekLinksRow, Boolean(fromKeyboard))
+    }
+
+    function openPeekLinksMenu(): void {
+        siteControls._togglePeekLinksMenu(false)
+    }
+
+    function _toggleSendToMenu(fromKeyboard): void {
+        const list = siteControls.site.sendTo || []
+        var items = []
+        for (var i = 0; i < list.length; ++i) {
+            items.push({
+                id: String(list[i].id || ""),
+                label: String(list[i].label || "")
+            })
+        }
+        sendToFlyout.menuItems = items
+        sendToFlyout.toggleBelow(sendToToolTile, 4, sendToToolTile, Boolean(fromKeyboard))
+    }
+
+    function _toggleMoreMenu(fromKeyboard): void {
+        var items = [
+            { id: "settings", label: qsTr("Settings\u2026"), shortcut: "Ctrl+," }
+        ]
+        if (RavelConfig.boostsEnabled)
+            items.push({ id: "open-boosts", label: qsTr("Open Boosts Folder") })
+        if (RavelConfig.actionsEnabled)
+            items.push({ id: "open-actions", label: qsTr("Open Send-To Actions Folder") })
+        if (siteControls.showDownloadsRow)
+            items.push({ id: "reset-permissions", label: qsTr("Reset Site Permissions") })
+        moreFlyout.menuItems = items
+        moreFlyout.toggleBelow(moreBtn, 4, moreBtn, Boolean(fromKeyboard))
     }
 
     readonly property bool showThisSiteSection: siteControls.showContentBlockerRow || siteControls.showBoostRow || siteControls.showFallbackRow || siteControls.showReadsRow
@@ -214,9 +249,6 @@ GlassPopup {
     padding: 0
     margins: 0
     z: zPopout
-    closePolicy: siteControls.hasSubmenuOpen
-        ? Popup.CloseOnEscape
-        : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
 
     width: Theme.siteControlsW
     height: Math.min(siteControls.desiredHeight, Math.max(120, Math.round(siteControls._maxHeight)))
@@ -406,15 +438,13 @@ GlassPopup {
     }
 
     function closeSubmenusInternally(): void {
-        sendToFlyout.closeInternally()
-        moreFlyout.closeInternally()
+        siteControls.closeHostedFlyouts(true)
     }
 
     onPopupAboutToShow: siteControls.refresh()
     onPopupOpened: cardContent.forceActiveFocus()
 
     onClosed: {
-        siteControls.closeSubmenusInternally()
         siteControls.lastCloseTimestamp = Date.now()
         siteControls.zoomStepperOpen = false
         siteControls._isOpenTransitionDone = false
@@ -548,22 +578,9 @@ GlassPopup {
         anchors.fill: parent
         focus: siteControls.focus
 
-        Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Escape) {
-                if (siteControls.hasSubmenuOpen)
-                    siteControls.closeSubmenusInternally()
-                else
-                    siteControls.close()
-                event.accepted = true
-            }
-        }
         Keys.onEscapePressed: function(event) {
-            if (siteControls.hasSubmenuOpen) {
-                siteControls.closeSubmenusInternally()
-            } else {
-                siteControls.close()
-            }
-            event.accepted = true
+            if (siteControls.dismissOnEscape())
+                event.accepted = true
         }
 
         // Scrollable body when viewport is tight; footer stays pinned below (§3.1)
@@ -971,19 +988,14 @@ GlassPopup {
                             width: siteControls.tileW
                             height: Theme.popoutTileH
                             iconName: "send"
-                            active: sendToFlyout.visible
+                            active: sendToFlyout.isOpen
                             tooltipText: qsTr("Send To\u2026")
-                            onClicked: {
-                                const list = siteControls.site.sendTo || []
-                                var items = []
-                                for (var i = 0; i < list.length; ++i) {
-                                    items.push({
-                                        id: String(list[i].id || ""),
-                                        label: String(list[i].label || "")
-                                    })
-                                }
-                                sendToFlyout.menuItems = items
-                                sendToFlyout.openBelow(sendToToolTile, 4)
+                            onClicked: siteControls._toggleSendToMenu(sendToToolTile.activeFocus)
+                            Keys.onRightPressed: function(event) {
+                                if (!sendToToolTile.enabled)
+                                    return
+                                siteControls._toggleSendToMenu(true)
+                                event.accepted = true
                             }
                         }
                     }
@@ -1261,7 +1273,9 @@ GlassPopup {
                             return qsTr("Ask first")
                         }
                         clickableRow: true
-                        onRowClicked: siteControls.openDownloadsMenu()
+                        hasSubmenu: true
+                        onRowClicked: siteControls._toggleDownloadsMenu(false)
+                        onSubmenuKeyboardRequested: siteControls._toggleDownloadsMenu(true)
 
                         IconButton {
                             id: downloadsMenuChevron
@@ -1270,11 +1284,11 @@ GlassPopup {
                             implicitHeight: 24
                             iconOpticalSize: 15
                             iconName: "chevron-right"
-                            active: downloadsFlyout.visible
+                            active: downloadsFlyout.isOpen
                             activeGlyphColor: Theme.iconSecondary
                             hoverGlyphColor: Theme.iconPrimary
                             tooltipText: qsTr("Ask first, Allow or Block")
-                            onClicked: siteControls.openDownloadsMenu()
+                            onClicked: siteControls._toggleDownloadsMenu(false)
                         }
                     }
 
@@ -1298,7 +1312,9 @@ GlassPopup {
                                 : qsTr("Default \u00B7 Open normally")
                         }
                         clickableRow: true
-                        onRowClicked: siteControls.openPeekLinksMenu()
+                        hasSubmenu: true
+                        onRowClicked: siteControls._togglePeekLinksMenu(false)
+                        onSubmenuKeyboardRequested: siteControls._togglePeekLinksMenu(true)
 
                         IconButton {
                             id: peekLinksMenuChevron
@@ -1307,11 +1323,11 @@ GlassPopup {
                             implicitHeight: 24
                             iconOpticalSize: 15
                             iconName: "chevron-right"
-                            active: peekLinksFlyout.visible
+                            active: peekLinksFlyout.isOpen
                             activeGlyphColor: Theme.iconSecondary
                             hoverGlyphColor: Theme.iconPrimary
                             tooltipText: qsTr("Default, Mini Ravel or Open normally")
-                            onClicked: siteControls.openPeekLinksMenu()
+                            onClicked: siteControls._togglePeekLinksMenu(false)
                         }
                     }
                 }
@@ -1412,23 +1428,27 @@ GlassPopup {
                     buttonRadius: 14
                     iconOpticalSize: 16
                     iconName: "more"
-                    active: moreFlyout.visible
+                    active: moreFlyout.isOpen
                     activeGlyphColor: Theme.iconSecondary
                     hoverGlyphColor: Theme.iconPrimary
                     activeFocusOnTab: true
                     tooltipText: qsTr("More options")
-                    onClicked: {
-                        var items = [
-                            { id: "settings", label: qsTr("Settings\u2026"), shortcut: "Ctrl+," }
-                        ]
-                        if (RavelConfig.boostsEnabled)
-                            items.push({ id: "open-boosts", label: qsTr("Open Boosts Folder") })
-                        if (RavelConfig.actionsEnabled)
-                            items.push({ id: "open-actions", label: qsTr("Open Send-To Actions Folder") })
-                        if (siteControls.showDownloadsRow)
-                            items.push({ id: "reset-permissions", label: qsTr("Reset Site Permissions") })
-                        moreFlyout.menuItems = items
-                        moreFlyout.openBelow(moreBtn, 4)
+                    onClicked: siteControls._toggleMoreMenu(false)
+                    Keys.onReturnPressed: function(event) {
+                        siteControls._toggleMoreMenu(true)
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: function(event) {
+                        siteControls._toggleMoreMenu(true)
+                        event.accepted = true
+                    }
+                    Keys.onSpacePressed: function(event) {
+                        siteControls._toggleMoreMenu(true)
+                        event.accepted = true
+                    }
+                    Keys.onRightPressed: function(event) {
+                        siteControls._toggleMoreMenu(true)
+                        event.accepted = true
                     }
                 }
             }
@@ -1439,10 +1459,11 @@ GlassPopup {
     PopoverCard {
         id: sendToFlyout
         objectName: "siteControlsSendToFlyout"
-        hostPopupItem: siteControls.contentItem
+        hostPopup: siteControls
         z: 120
         onMenuItemTriggered: function(actionId) {
-            sendToFlyout.closeInternally()
+            if (sendToFlyout.isOpen)
+                sendToFlyout.closeInternally()
             siteControls._suppressFocusReturnOnClose = true
             siteControls.close()
             siteControls.sendToRequested(actionId)
@@ -1453,10 +1474,11 @@ GlassPopup {
     PopoverCard {
         id: moreFlyout
         objectName: "siteControlsMoreFlyout"
-        hostPopupItem: siteControls.contentItem
+        hostPopup: siteControls
         z: 120
         onMenuItemTriggered: function(actionId) {
-            moreFlyout.closeInternally()
+            if (moreFlyout.isOpen)
+                moreFlyout.closeInternally()
             if (actionId === "settings") {
                 siteControls._suppressFocusReturnOnClose = true
                 siteControls.close()
@@ -1477,10 +1499,11 @@ GlassPopup {
     PopoverCard {
         id: downloadsFlyout
         objectName: "siteControlsDownloadsFlyout"
-        hostPopupItem: siteControls.contentItem
+        hostPopup: siteControls
         z: 120
         onMenuItemTriggered: function(actionId) {
-            downloadsFlyout.closeInternally()
+            if (downloadsFlyout.isOpen)
+                downloadsFlyout.closeInternally()
             DownloadGuard.setSitePermission(siteControls.downloadsSiteKey, actionId, siteControls.downloadsPrivate)
         }
     }
@@ -1489,10 +1512,11 @@ GlassPopup {
     PopoverCard {
         id: peekLinksFlyout
         objectName: "siteControlPeekLinksFlyout"
-        hostPopupItem: siteControls.contentItem
+        hostPopup: siteControls
         z: 120
         onMenuItemTriggered: function(actionId) {
-            peekLinksFlyout.closeInternally()
+            if (peekLinksFlyout.isOpen)
+                peekLinksFlyout.closeInternally()
             RavelConfig.setPeekSiteOverrideForUrl(String(siteControls.site.url || ""), String(actionId || "default"))
         }
     }
