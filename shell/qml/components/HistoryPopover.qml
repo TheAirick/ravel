@@ -271,7 +271,7 @@ GlassPopup {
                     spacing: 8
 
                     WonderIcon {
-                        name: "search"
+                        name: IconSet.search
                         opticalSize: 16
                         color: Theme.iconSecondary
                         Layout.alignment: Qt.AlignVCenter
@@ -453,7 +453,7 @@ GlassPopup {
                                 WonderIcon {
                                     visible: !histFav.visible
                                     anchors.centerIn: parent
-                                    name: "globe"
+                                    name: IconSet.webPage
                                     opticalSize: 16
                                     color: Theme.textSecondary
                                 }

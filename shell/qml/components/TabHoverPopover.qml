@@ -65,7 +65,7 @@ GlassPopup {
     property var meterInfo: ({})
     property var meterMemory: ({})
     readonly property string meterState: String(hoverCard.meterInfo.state || "awake")
-    readonly property string meterGlyph: String(hoverCard.meterInfo.glyph || "sun")
+    readonly property string meterGlyph: String(hoverCard.meterInfo.glyph || IconSet.awake)
     readonly property bool meterNumberKnown: hoverCard.meterState === "unloaded" || Boolean(hoverCard.meterMemory.known)
     readonly property string meterNumber: hoverCard.meterState === "unloaded"
         ? "0 MB"
@@ -807,7 +807,7 @@ GlassPopup {
                 WonderIcon {
                     anchors.centerIn: parent
                     visible: favImg.status !== Image.Ready
-                    name: "globe"
+                    name: IconSet.webPage
                     opticalSize: 15
                     color: Theme.iconMuted
                 }
@@ -914,7 +914,7 @@ GlassPopup {
                 width: tilesRow.tileW
                 height: Theme.hoverTileH
                 radius: Theme.hoverTileRadius
-                iconName: hoverCard.tabIsPinned ? "pin-off" : "pin"
+                iconName: hoverCard.tabIsPinned ? IconSet.unpinned : IconSet.pinned
                 label: hoverCard.tabIsPinned ? qsTr("Unpin") : qsTr("Pin")
                 active: hoverCard.tabIsPinned
                 keyboardFocusable: false
@@ -934,7 +934,7 @@ GlassPopup {
                 width: tilesRow.tileW
                 height: Theme.hoverTileH
                 radius: Theme.hoverTileRadius
-                iconName: "star"
+                iconName: IconSet.essential
                 label: qsTr("Essential")
                 keyboardFocusable: false
                 tooltipText: qsTr("Add to Essentials")
@@ -953,7 +953,7 @@ GlassPopup {
                 width: Math.max(tilesRow.tileW, tilesRow.width - 2 * (tilesRow.tileW + tilesRow.spacing))
                 height: Theme.hoverTileH
                 radius: Theme.hoverTileRadius
-                iconName: "split-view"
+                iconName: IconSet.split
                 label: qsTr("Split")
                 enabled: hoverCard.canSplitTab
                 keyboardFocusable: false
@@ -1159,7 +1159,7 @@ GlassPopup {
             WonderIcon {
                 x: Math.round((Theme.favicon - Theme.sleepGlyph) / 2)
                 anchors.verticalCenter: parent.verticalCenter
-                name: "zoom-in"
+                name: IconSet.zoom
                 opticalSize: Theme.sleepGlyph
                 animateColor: false
                 color: Theme.textTertiary

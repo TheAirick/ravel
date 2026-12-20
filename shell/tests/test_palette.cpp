@@ -171,23 +171,78 @@ void testFuzzyRankingAndKindFiltering()
             .arg(sFuzzy));
 
     // Search tabs across all Spaces
+    int const tEss = mgr.createTab(QStringLiteral("https://nullbee.com/"), false, -1, true);
+    mgr.setTabEssential(tEss, true);
+    int const tFrozen = mgr.createTab(QStringLiteral("https://frozen.example/"), false, -1, true);
+    mgr.setTabPinned(tFrozen, true);
+    mgr.setTabLifecycleState(tFrozen, Ravel::LifecycleState::Frozen);
+    int const tUnloaded = mgr.createTab(QStringLiteral("https://unloaded.example/"), false, -1, true);
+    mgr.unloadTab(tUnloaded);
+    mgr.activateTab(t1);
+
     auto const allTabs = provider.searchItems(QString(), QStringLiteral("tabs"), 40);
-    expect(allTabs.size() == 3, QStringLiteral("3 open tabs across all Spaces (got %1)").arg(allTabs.size()));
+    expect(allTabs.size() == 6, QStringLiteral("6 open tabs across all Spaces (got %1)").arg(allTabs.size()));
     bool sawWorkTab = false;
     bool sawPinnedBadge = false;
     bool sawActiveBadge = false;
+    bool sawPinnedRole = false;
+    bool sawActiveRole = false;
+    bool sawEssentialRole = false;
+    bool sawFrozenAsleepRole = false;
+    bool sawUnloadedAsleepRole = false;
+    bool sawAwakeNotAsleepRole = false;
     for (PaletteItemResult const& item : allTabs) {
         expect(item.kind == QStringLiteral("tab"), QStringLiteral("tabs filter only returns tabs"));
+        QVariantMap const vm = item.toVariantMap();
         if (item.id == QStringLiteral("tab:%1").arg(t3) && item.workspace == QStringLiteral("Work"))
             sawWorkTab = true;
-        if (item.id == QStringLiteral("tab:%1").arg(t2) && item.badges.contains(QStringLiteral("Pinned")))
-            sawPinnedBadge = true;
-        if (item.id == QStringLiteral("tab:%1").arg(t1) && item.badges.contains(QStringLiteral("Active")))
-            sawActiveBadge = true;
+        if (item.id == QStringLiteral("tab:%1").arg(t2)) {
+            if (item.badges.contains(QStringLiteral("Pinned")))
+                sawPinnedBadge = true;
+            if (item.isPinned && !item.isEssential && !item.isActive
+                && vm.value(QStringLiteral("isPinned")).toBool()
+                && !vm.value(QStringLiteral("isEssential")).toBool()
+                && !vm.value(QStringLiteral("isActive")).toBool())
+                sawPinnedRole = true;
+        }
+        if (item.id == QStringLiteral("tab:%1").arg(t1)) {
+            if (item.badges.contains(QStringLiteral("Active")))
+                sawActiveBadge = true;
+            if (item.isActive && !item.isAsleep
+                && vm.value(QStringLiteral("isActive")).toBool()
+                && !vm.value(QStringLiteral("isAsleep")).toBool()) {
+                sawActiveRole = true;
+                sawAwakeNotAsleepRole = true;
+            }
+        }
+        if (item.id == QStringLiteral("tab:%1").arg(tEss)) {
+            if (item.isEssential && !item.isAsleep
+                && vm.value(QStringLiteral("isEssential")).toBool()
+                && !vm.value(QStringLiteral("isAsleep")).toBool())
+                sawEssentialRole = true;
+        }
+        if (item.id == QStringLiteral("tab:%1").arg(tFrozen)) {
+            if (item.isPinned && item.isAsleep
+                && vm.value(QStringLiteral("isPinned")).toBool()
+                && vm.value(QStringLiteral("isAsleep")).toBool())
+                sawFrozenAsleepRole = true;
+        }
+        if (item.id == QStringLiteral("tab:%1").arg(tUnloaded)) {
+            if (!item.isPinned && !item.isEssential && item.isAsleep
+                && !vm.value(QStringLiteral("isPinned")).toBool()
+                && !vm.value(QStringLiteral("isEssential")).toBool()
+                && vm.value(QStringLiteral("isAsleep")).toBool())
+                sawUnloadedAsleepRole = true;
+        }
     }
     expect(sawWorkTab, QStringLiteral("search finds tabs in non-active Spaces"));
     expect(sawPinnedBadge, QStringLiteral("pinned tab carries Pinned badge"));
     expect(sawActiveBadge, QStringLiteral("active tab carries Active badge"));
+    expect(sawPinnedRole && sawActiveRole && sawEssentialRole
+            && sawFrozenAsleepRole && sawUnloadedAsleepRole && sawAwakeNotAsleepRole,
+        QStringLiteral("RAV-136: PaletteItemResult boolean roles accurate (pin=%1 act=%2 ess=%3 frz=%4 unl=%5 awake=%6)")
+            .arg(sawPinnedRole).arg(sawActiveRole).arg(sawEssentialRole)
+            .arg(sawFrozenAsleepRole).arg(sawUnloadedAsleepRole).arg(sawAwakeNotAsleepRole));
 
     // Kind filters: spaces, actions, archive
     auto const spaces = provider.searchItems(QString(), QStringLiteral("spaces"), 40);

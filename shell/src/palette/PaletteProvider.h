@@ -43,6 +43,10 @@ struct PaletteItemResult {
     // Tabs only: why a tab due to unload stays loaded ("still loading", ...), else empty.
     QString keptLoaded {};
     QString unloadedReason {};
+    bool isActive { false };
+    bool isPinned { false };
+    bool isEssential { false };
+    bool isAsleep { false };
 
     QVariantMap toVariantMap() const;
     QJsonObject toJsonObject() const;

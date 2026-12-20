@@ -15,7 +15,8 @@ Item {
     property real strokeWeight: 1.9              // Lucide 24x24 stroke width (~1.43-1.58px visual at 18-20px)
     property bool animateColor: true
 
-    readonly property var entry: WonderPaths.lookup(name, opticalSize, part)
+    readonly property string resolvedName: IconSet.resolve(name)
+    readonly property var entry: WonderPaths.lookup(resolvedName, opticalSize, part)
     readonly property bool valid: entry !== null // asserted by tests; no runtime console noise
     readonly property int shapeStatus: glyphShape.status
     readonly property int rendererType: glyphShape.rendererType

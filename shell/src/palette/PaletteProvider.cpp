@@ -106,6 +106,10 @@ QVariantMap PaletteItemResult::toVariantMap() const
         { QStringLiteral("score"), score },
         { QStringLiteral("keptLoaded"), keptLoaded },
         { QStringLiteral("unloadedReason"), unloadedReason },
+        { QStringLiteral("isActive"), isActive },
+        { QStringLiteral("isPinned"), isPinned },
+        { QStringLiteral("isEssential"), isEssential },
+        { QStringLiteral("isAsleep"), isAsleep },
     };
 }
 
@@ -461,6 +465,9 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 badges.append(QStringLiteral("Frozen"));
             if (!tab.isLoaded || tab.lifecycleState == LifecycleState::Discarded)
                 badges.append(QStringLiteral("Unloaded"));
+            bool const isAsleep = (tab.lifecycleState == LifecycleState::Frozen)
+                || !tab.isLoaded
+                || (tab.lifecycleState == LifecycleState::Discarded);
 
             int score = 0;
             if (emptyQuery) {
@@ -492,6 +499,10 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 .score = score,
                 .keptLoaded = m_lifecycleManager ? m_lifecycleManager->keptLoadedReason(tab.id) : QString(),
                 .unloadedReason = m_lifecycleManager ? m_lifecycleManager->unloadedReason(tab.id) : QString(),
+                .isActive = isActiveTab,
+                .isPinned = tab.isPinned,
+                .isEssential = tab.isEssential,
+                .isAsleep = isAsleep,
             }, /*tieGroup=*/0, /*spaceOrder=*/-1, tab.lastUsedMs, order);
         }
     }

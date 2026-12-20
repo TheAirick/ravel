@@ -759,6 +759,8 @@ Popup {
             sourceOffsetY: palettePopup.y + paletteCard.y
         }
 
+        RavelToolTipHost {}
+
         Column {
             id: contentCol
             width: paletteCard.width
@@ -776,7 +778,7 @@ Popup {
                     spacing: 10
 
                     WonderIcon {
-                        name: "search"
+                        name: IconSet.search
                         opticalSize: 20
                         color: Theme.textSecondary
                         Layout.alignment: Qt.AlignVCenter
@@ -1099,6 +1101,8 @@ Popup {
                             : ({})
                         isSelected: index === palettePopup.selectedIndex
                         externalHighlight: true
+                        activeScope: palettePopup.activeScope
+                        slotHoverEnabled: palettePopup.activeOpen && palettePopup._hoverArmed
                         onHovered: function(rowIdx) { palettePopup._handleRowHover(rowIdx) }
                         onHoverMoved: function(rowIdx) { palettePopup._handleRowHover(rowIdx) }
                         onTriggered: function(rowIdx) { palettePopup.executeIndex(rowIdx) }

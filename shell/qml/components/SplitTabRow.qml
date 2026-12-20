@@ -669,7 +669,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 7
             anchors.verticalCenter: parent.verticalCenter
-            name: "split-view"
+            name: IconSet.split
             opticalSize: 16
             color: Theme.withA(Theme.workspaceAccent, 0.90)
             z: 10

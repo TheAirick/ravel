@@ -274,7 +274,7 @@ Column {
                     spacing: 6
                     WonderIcon {
                         anchors.verticalCenter: parent.verticalCenter
-                        name: "moon"
+                        name: IconSet.asleep
                         opticalSize: 12
                         color: Theme.textSecondary
                     }
@@ -692,7 +692,7 @@ Column {
                             }
                             out.push({ key: "tab:" + row.tabId, kind: "tab", tabId: Number(row.tabId), title: String(row.title || ""),
                                        favicon: String(row.favicon || ""), short: String(row.short || ""), sourceLabel: String(row.sourceLabel || ""),
-                                       state: String(row.state || "awake"), stateWord: String(row.stateWord || ""), glyph: String(row.glyph || "sun"),
+                                       state: String(row.state || "awake"), stateWord: String(row.stateWord || ""), glyph: String(row.glyph || IconSet.awake),
                                        canSleepNow: Boolean(row.canSleepNow), canWake: Boolean(row.canWake),
                                        sleepNowHint: String(row.sleepNowHint || ""), visibleTab: Boolean(row.visible),
                                        keptAwake: String(row.keptAwake || ""), bytes: row.bytes })
@@ -973,7 +973,7 @@ Column {
                                     spacing: 6
                                     WonderIcon {
                                         anchors.verticalCenter: parent.verticalCenter
-                                        name: String(tableRow.d.glyph || "sun")
+                                        name: String(tableRow.d.glyph || IconSet.awake)
                                         opticalSize: 12
                                         animateColor: false
                                         color: String(tableRow.d.state) === "frozen" ? Theme.sleepFrozenTone : Theme.textTertiary

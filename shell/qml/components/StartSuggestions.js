@@ -67,6 +67,10 @@ function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, c
                 rightHint: "",
                 shortcut: String(item.shortcut || ""),
                 badges: item.badges || [],
+                isActive: Boolean(item.isActive),
+                isPinned: Boolean(item.isPinned),
+                isEssential: Boolean(item.isEssential),
+                isAsleep: Boolean(item.isAsleep),
                 commitTarget: sub
             })
         }

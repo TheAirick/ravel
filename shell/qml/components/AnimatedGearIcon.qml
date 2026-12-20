@@ -76,7 +76,7 @@ Item {
 
             WonderIcon {
                 anchors.centerIn: parent
-                name: "settings"
+                name: IconSet.settings
                 opticalSize: root.opticalSize
                 color: root.color
                 animateColor: false

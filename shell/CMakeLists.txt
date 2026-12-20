@@ -236,6 +236,12 @@ set_source_files_properties(qml/RavelToolTipStyle.qml
         QT_RESOURCE_ALIAS RavelToolTipStyle.qml
 )
 
+set_source_files_properties(qml/icons/IconSet.qml
+    PROPERTIES
+        QT_QML_SINGLETON_TYPE TRUE
+        QT_RESOURCE_ALIAS IconSet.qml
+)
+
 set_source_files_properties(qml/Main.qml
     PROPERTIES
         QT_RESOURCE_ALIAS Main.qml
@@ -701,6 +707,7 @@ qt_add_qml_module(ravel-shell
         qml/Theme.qml
         qml/Motion.qml
         qml/RavelToolTipStyle.qml
+        qml/icons/IconSet.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
         qml/components/ActiveRowPill.qml

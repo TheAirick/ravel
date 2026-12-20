@@ -1595,7 +1595,7 @@ Item {
                 items.push({ id: "unload-ask", label: qsTr("Unload tab"), submenu: [
                     { caption: qsTr("This page came from a form.") },
                     { caption: qsTr("Coming back reloads it without sending the form again.") },
-                    { id: "unload", label: qsTr("Unload anyway"), icon: "power" }
+                    { id: "unload", label: qsTr("Unload anyway"), icon: IconSet.unload }
                 ] })
             } else {
                 items.push({ id: "unload", label: qsTr("Unload tab") })

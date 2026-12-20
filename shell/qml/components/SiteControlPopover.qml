@@ -641,7 +641,7 @@ GlassPopup {
                         width: siteControls.tileW
                         height: Theme.popoutTileH
                         enabled: !siteControls.isInternalPage && siteControls.readerState !== "on"
-                        iconName: siteControls.zoomPercent === 100 ? "zoom-in" : ""
+                        iconName: siteControls.zoomPercent === 100 ? IconSet.zoom : ""
                         valueText: siteControls.zoomPercent === 100 ? "" : (siteControls.zoomPercent + "%")
                         active: siteControls.zoomStepperOpen || siteControls.zoomPercent !== 100
                         tooltipText: siteControls.readerState === "on"
@@ -666,7 +666,7 @@ GlassPopup {
                         objectName: "siteControlsTile_split"
                         width: siteControls.tileW
                         height: Theme.popoutTileH
-                        iconName: "split-view"
+                        iconName: IconSet.split
                         active: Boolean(siteControls.site.activeTabIsSplit)
                         enabled: !Boolean(siteControls.site.activeTabIsEssential)
                             && (Boolean(siteControls.site.activeTabIsSplit) || Number(siteControls.site.activeSplitCount) < 3)
@@ -696,7 +696,7 @@ GlassPopup {
                         objectName: "siteControlsTile_fallback"
                         width: Math.max(siteControls.tileW, topTilesRow.width - 3 * (siteControls.tileW + siteControls.tileGap))
                         height: Theme.popoutTileH
-                        iconName: "external-link"
+                        iconName: IconSet.fallback
                         enabled: String(siteControls.site.fallbackHost || "").length > 0
                         tooltipText: String(siteControls.site.fallbackBrowser || "").length > 0
                             ? qsTr("Open in %1  Ctrl+Shift+F").arg(String(siteControls.site.fallbackBrowser))
@@ -851,7 +851,7 @@ GlassPopup {
                         id: readerRow
                         objectName: "siteControlRow_reader"
                         visible: siteControls.showReaderRow
-                        iconName: "book-open"
+                        iconName: IconSet.reader
                         active: siteControls.readerState === "on"
                         title: qsTr("Reader Mode")
                         subtitle: siteControls.readerState === "on"
@@ -943,7 +943,7 @@ GlassPopup {
                             visible: siteControls.showAutofillTool
                             width: siteControls.tileW
                             height: Theme.popoutTileH
-                            iconName: "key-round"
+                            iconName: IconSet.passwords
                             enabled: Boolean(siteControls.site.autofillEligible)
                             tooltipText: Boolean(siteControls.site.autofillEligible)
                                 ? qsTr("Fill Password  Ctrl+Shift+\\")
@@ -961,7 +961,7 @@ GlassPopup {
                             visible: siteControls.showBoostTool
                             width: siteControls.tileW
                             height: Theme.popoutTileH
-                            iconName: "paintbrush"
+                            iconName: IconSet.boost
                             active: Boolean(siteControls.site.boost && siteControls.site.boost.exists && siteControls.site.boost.enabled)
                             tooltipText: Boolean(siteControls.site.boost && siteControls.site.boost.exists)
                                 ? qsTr("Edit Boost (%1)").arg(String(siteControls.site.boost.fileLabel))
@@ -987,7 +987,7 @@ GlassPopup {
                             visible: siteControls.showSendToTool
                             width: siteControls.tileW
                             height: Theme.popoutTileH
-                            iconName: "send"
+                            iconName: IconSet.sendTo
                             active: sendToFlyout.isOpen
                             tooltipText: qsTr("Send To\u2026")
                             onClicked: siteControls._toggleSendToMenu(sendToToolTile.activeFocus)
@@ -1028,7 +1028,7 @@ GlassPopup {
                         id: contentBlockerRow
                         objectName: "siteControlRow_contentBlocker"
                         visible: siteControls.showContentBlockerRow
-                        iconName: "shield-check"
+                        iconName: IconSet.privacy
                         active: siteControls.contentBlockerOnHere
                         title: qsTr("Block ads on this site")
                         infoTip: qsTr("Blocks ads, trackers, and cookie pop-ups on this site. Turning it off reloads the page and saves it to Allowed sites.")
@@ -1067,7 +1067,7 @@ GlassPopup {
                         id: boostRow
                         objectName: "siteControlRow_boost"
                         visible: siteControls.showBoostRow
-                        iconName: "paintbrush"
+                        iconName: IconSet.boost
                         active: Boolean(siteControls.site.boost && siteControls.site.boost.exists && siteControls.site.boost.enabled)
                         title: qsTr("Boost")
                         subtitle: {
@@ -1147,7 +1147,7 @@ GlassPopup {
                         id: fallbackRow
                         objectName: "siteControlRow_fallback"
                         visible: siteControls.showFallbackRow
-                        iconName: "external-link"
+                        iconName: IconSet.fallback
                         active: Boolean(siteControls.site.fallbackOn)
                         title: qsTr("Always Open in Fallback")
                         subtitle: {
@@ -1187,7 +1187,7 @@ GlassPopup {
                         id: readsRow
                         objectName: "siteControlRow_backgroundReads"
                         visible: siteControls.showReadsRow
-                        iconName: "eye"
+                        iconName: IconSet.backgroundReads
                         active: siteControls.readsTrust !== "off" && siteControls.readsAllowed
                         title: qsTr("Background Reads")
                         subtitle: {
@@ -1262,7 +1262,7 @@ GlassPopup {
                         id: downloadsRow
                         objectName: "siteControlRow_automaticDownloads"
                         visible: siteControls.showDownloadsRow
-                        iconName: "download"
+                        iconName: IconSet.download
                         active: siteControls.downloadsPermission === "allow"
                         title: qsTr("Automatic Downloads")
                         subtitle: {
@@ -1297,7 +1297,7 @@ GlassPopup {
                         id: peekLinksRow
                         objectName: "siteControlPeekLinksRow"
                         visible: siteControls.showPeekLinksRow
-                        iconName: "arrow-up-right"
+                        iconName: IconSet.miniRavel
                         active: siteControls.peekSiteOverride === "peek"
                         title: qsTr("Links to other sites")
                         subtitle: {
