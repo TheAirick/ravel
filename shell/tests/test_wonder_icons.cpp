@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJSEngine>
 #include <QJSValue>
+#include <QQmlEngine>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -315,6 +316,135 @@ int main(int argc, char** argv)
         QStringLiteral("lookup zero size returns null"));
     check(lookupFn.call({ QStringLiteral("refresh"), 18, QStringLiteral("bogus-part") }).isNull(),
         QStringLiteral("lookup unknown part returns null"));
+
+    // 8. Verify semantic IconSet singleton maps every meaning to a valid Lucide glyph at 14 px,
+    //    supports runtime overrides for parity verification, and is shared by palette + sidebar/hover card.
+    {
+        QString const iconSetPath = shellDir + QStringLiteral("/qml/icons/IconSet.qml");
+        check(QFileInfo::exists(iconSetPath), QStringLiteral("IconSet.qml exists"));
+        QQmlEngine qmlEngine;
+        qmlRegisterSingletonType(
+            QUrl::fromLocalFile(iconSetPath),
+            "Ravel.Shell",
+            1,
+            0,
+            "IconSet");
+        QObject* iconSet = qmlEngine.singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("IconSet"));
+        check(iconSet != nullptr, QStringLiteral("IconSet singleton instantiates cleanly"));
+        if (iconSet) {
+            QVariantMap const map = iconSet->property("map").toMap();
+            QStringList const requiredMeanings = {
+                QStringLiteral("pinned"),
+                QStringLiteral("unpinned"),
+                QStringLiteral("essential"),
+                QStringLiteral("history"),
+                QStringLiteral("archived"),
+                QStringLiteral("asleep"),
+                QStringLiteral("frozen"),
+                QStringLiteral("awake"),
+                QStringLiteral("unload"),
+                QStringLiteral("settings"),
+                QStringLiteral("split"),
+                QStringLiteral("mini-ravel"),
+                QStringLiteral("fallback"),
+                QStringLiteral("download"),
+                QStringLiteral("search"),
+                QStringLiteral("action"),
+                QStringLiteral("navigate"),
+                QStringLiteral("web-page"),
+                QStringLiteral("reader"),
+                QStringLiteral("privacy"),
+                QStringLiteral("boost"),
+                QStringLiteral("passwords"),
+                QStringLiteral("sandboxed"),
+                QStringLiteral("background-reads"),
+                QStringLiteral("send-to"),
+                QStringLiteral("assistant"),
+                QStringLiteral("zoom"),
+            };
+            for (QString const& meaning : requiredMeanings) {
+                check(map.contains(meaning),
+                    QStringLiteral("IconSet.map contains meaning '%1'").arg(meaning));
+                QString const glyph = map.value(meaning).toString();
+                check(jsNames.contains(glyph),
+                    QStringLiteral("IconSet.map['%1'] = '%2' is in WonderPaths.names").arg(meaning, glyph));
+                QJSValue const entry14 = lookupFn.call({ glyph, 14, QString() });
+                check(entry14.isObject(),
+                    QStringLiteral("IconSet.map['%1'] = '%2' resolves cleanly at 14px").arg(meaning, glyph));
+            }
+            for (auto it = map.begin(); it != map.end(); ++it) {
+                QString const glyph = it.value().toString();
+                check(jsNames.contains(glyph),
+                    QStringLiteral("IconSet.map entry '%1' -> '%2' exists in WonderPaths.names").arg(it.key(), glyph));
+            }
+
+            auto resolveViaIconSet = [&](QString const& key) -> QString {
+                QVariant ret;
+                QMetaObject::invokeMethod(iconSet, "resolve", Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, key));
+                return ret.toString();
+            };
+            check(resolveViaIconSet(QStringLiteral("pinned")) == QStringLiteral("pin"),
+                QStringLiteral("IconSet.resolve('pinned') == 'pin'"));
+            check(resolveViaIconSet(QStringLiteral("essential")) == QStringLiteral("star"),
+                QStringLiteral("IconSet.resolve('essential') == 'star'"));
+            check(resolveViaIconSet(QStringLiteral("history")) == QStringLiteral("history"),
+                QStringLiteral("IconSet.resolve('history') == 'history'"));
+            check(resolveViaIconSet(QStringLiteral("archived")) == QStringLiteral("archive"),
+                QStringLiteral("IconSet.resolve('archived') == 'archive'"));
+            check(resolveViaIconSet(QStringLiteral("asleep")) == QStringLiteral("moon"),
+                QStringLiteral("IconSet.resolve('asleep') == 'moon'"));
+
+            QMetaObject::invokeMethod(iconSet, "setOverrideForTesting",
+                Q_ARG(QVariant, QStringLiteral("essential")),
+                Q_ARG(QVariant, QStringLiteral("sparkle")));
+            check(iconSet->property("essential").toString() == QStringLiteral("sparkle"),
+                QStringLiteral("IconSet.essential updates on override"));
+            check(resolveViaIconSet(QStringLiteral("essential")) == QStringLiteral("sparkle"),
+                QStringLiteral("IconSet.resolve('essential') updates on override"));
+            QMetaObject::invokeMethod(iconSet, "clearOverridesForTesting");
+            check(iconSet->property("essential").toString() == QStringLiteral("star"),
+                QStringLiteral("IconSet.essential restores to 'star' after clearOverridesForTesting"));
+        }
+
+        // Source-level check: PaletteResultRow and TabHoverPopover both route Pinned/Essential through IconSet.
+        auto readQml = [&](QString const& relPath) -> QString {
+            QFile f(shellDir + QLatin1Char('/') + relPath);
+            if (!f.open(QIODevice::ReadOnly))
+                return {};
+            return QString::fromUtf8(f.readAll());
+        };
+        QString const paletteRowQml = readQml(QStringLiteral("qml/components/PaletteResultRow.qml"));
+        QString const hoverCardQml = readQml(QStringLiteral("qml/components/TabHoverPopover.qml"));
+        check(paletteRowQml.contains(QStringLiteral("IconSet.pinned"))
+                && paletteRowQml.contains(QStringLiteral("IconSet.essential"))
+                && paletteRowQml.contains(QStringLiteral("IconSet.history"))
+                && paletteRowQml.contains(QStringLiteral("IconSet.archived")),
+            QStringLiteral("PaletteResultRow.qml routes pinned/essential/history/archived through IconSet"));
+        check(hoverCardQml.contains(QStringLiteral("IconSet.pinned"))
+                && hoverCardQml.contains(QStringLiteral("IconSet.unpinned"))
+                && hoverCardQml.contains(QStringLiteral("IconSet.essential")),
+            QStringLiteral("TabHoverPopover.qml routes pinned/unpinned/essential through IconSet"));
+        static QRegularExpression const rawIconPropRe(
+            QStringLiteral("\\b(?:name|iconName)\\s*:\\s*[^\n]*\"(?:pin|pin-off|star|archive|history)\""));
+        QDirIterator compIt(shellDir + QStringLiteral("/qml/components"), { QStringLiteral("*.qml") }, QDir::Files);
+        int scannedComponents = 0;
+        while (compIt.hasNext()) {
+            QString const filePath = compIt.next();
+            QString const fileName = QFileInfo(filePath).fileName();
+            if (fileName == QLatin1String("WonderIcon.qml"))
+                continue;
+            QFile f(filePath);
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            ++scannedComponents;
+            QString const content = QString::fromUtf8(f.readAll());
+            auto const m = rawIconPropRe.match(content);
+            check(!m.hasMatch(),
+                QStringLiteral("%1 has no raw pin/star/archive/history icon literals (matched: %2)")
+                    .arg(fileName, m.captured(0)));
+        }
+        check(scannedComponents > 0, QStringLiteral("Scanned QML components for raw icon literals"));
+    }
 
     if (failures > 0) {
         std::cerr << failures << " Lucide Icons test(s) failed\n";

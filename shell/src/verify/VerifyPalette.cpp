@@ -2,12 +2,14 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/HistoryStore.h"
 #include "model/TabManager.h"
 #include "palette/PaletteProvider.h"
 #include "palette/PaletteServer.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QByteArray>
 #include <QColor>
@@ -19,6 +21,9 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QHoverEvent>
+#include <QImage>
 #include <QIODevice>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -27,12 +32,14 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QObject>
+#include <QPainter>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QStringLiteral>
@@ -1299,6 +1306,898 @@ bool runVerifyPalette(VerifyContext& ctx)
                         fails.isEmpty()
                             ? QStringLiteral("baseY=%1 fixed across 6 views + 0/1/%2 results").arg(baseY, 0, 'f', 1).arg(fullCount)
                             : fails.join(QStringLiteral("; ")));
+                }
+
+                // ---- Step 11 (RAV-136): Fixed 38 px icon column, no pills, state icons, asleep dimming, Space dots, tooltips, selected second line ----
+                {
+                    auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+                    auto* palList = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteList"));
+                    auto* palInput = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+                    auto* themeObj = engine.singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("Theme"));
+                    auto* tipHost = paletteObj->findChild<QObject*>(QStringLiteral("ravelToolTipHost"));
+                    auto* sharedTip = tipHost ? tipHost->property("sharedToolTip").value<QObject*>() : nullptr;
+                    auto* historyStore = Ravel::HistoryStore::instance();
+                    QStringList fails;
+
+                    auto findVisualIn = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
+                        if (!root)
+                            return nullptr;
+                        if (root->objectName() == objectName)
+                            return root;
+                        std::vector<QQuickItem*> stack;
+                        stack.push_back(root);
+                        while (!stack.empty()) {
+                            QQuickItem* cur = stack.back();
+                            stack.pop_back();
+                            for (QQuickItem* child : cur->childItems()) {
+                                if (!child)
+                                    continue;
+                                if (child->objectName() == objectName)
+                                    return child;
+                                stack.push_back(child);
+                            }
+                        }
+                        return nullptr;
+                    };
+
+                    auto findRowById = [&](QString const& targetId) -> QQuickItem* {
+                        if (!palList)
+                            return nullptr;
+                        QVariantList const res = paletteObj->property("results").toList();
+                        for (int i = 0; i < res.size(); ++i) {
+                            if (res.at(i).toMap().value(QStringLiteral("id")).toString() != targetId)
+                                continue;
+                            QMetaObject::invokeMethod(palList, "positionViewAtIndex", Q_ARG(int, i), Q_ARG(int, 1 /*Contain*/));
+                            QMetaObject::invokeMethod(palList, "forceLayout");
+                            pumpFor(40);
+                            QQuickItem* row = nullptr;
+                            QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row), Q_ARG(int, i));
+                            return row;
+                        }
+                        return nullptr;
+                    };
+
+                    auto rowIndexById = [&](QString const& targetId) -> int {
+                        QVariantList const res = paletteObj->property("results").toList();
+                        for (int i = 0; i < res.size(); ++i) {
+                            if (res.at(i).toMap().value(QStringLiteral("id")).toString() == targetId)
+                                return i;
+                        }
+                        return -1;
+                    };
+
+                    auto hasVisiblePill = [](QQuickItem* row) -> QString {
+                        if (!row)
+                            return QStringLiteral("missing-row");
+                        static QSet<QString> const kPillWords = {
+                            QStringLiteral("Pinned"),
+                            QStringLiteral("Essential"),
+                            QStringLiteral("Unloaded"),
+                            QStringLiteral("Frozen"),
+                            QStringLiteral("History"),
+                            QStringLiteral("Archived"),
+                        };
+                        std::vector<QQuickItem*> stack;
+                        stack.push_back(row);
+                        while (!stack.empty()) {
+                            QQuickItem* cur = stack.back();
+                            stack.pop_back();
+                            if (cur != row && (!cur->isVisible() || cur->opacity() <= 0.01))
+                                continue;
+                            QString const cls = QString::fromLatin1(cur->metaObject()->className());
+                            if (cls.contains(QLatin1String("Rectangle"))
+                                && cur->objectName() != QLatin1String("paletteRowFavicon")
+                                && cur->objectName() != QLatin1String("paletteSpaceDot")) {
+                                double const r = cur->property("radius").toDouble();
+                                double const h = cur->height();
+                                if (r >= 8.0 && h >= 16.0 && h <= 24.0)
+                                    return QStringLiteral("pill-rect(r=%1,h=%2,w=%3)").arg(r).arg(h).arg(cur->width());
+                            }
+                            if (cls.contains(QLatin1String("Text"))
+                                && cur->objectName() != QLatin1String("paletteRowTitle")
+                                && cur->objectName() != QLatin1String("paletteRowSubtitleBase")
+                                && cur->objectName() != QLatin1String("paletteRowSubtitleMeanings")) {
+                                QString const txt = cur->property("text").toString().trimmed();
+                                if (kPillWords.contains(txt))
+                                    return QStringLiteral("pill-text(%1)").arg(txt);
+                            }
+                            for (QQuickItem* ch : cur->childItems()) {
+                                if (ch)
+                                    stack.push_back(ch);
+                            }
+                        }
+                        return {};
+                    };
+
+                    auto colorClose = [](QColor const& a, QColor const& b) -> bool {
+                        return a.isValid() && b.isValid()
+                            && std::abs(a.red() - b.red()) <= 3
+                            && std::abs(a.green() - b.green()) <= 3
+                            && std::abs(a.blue() - b.blue()) <= 3
+                            && std::abs(a.alpha() - b.alpha()) <= 8;
+                    };
+
+                    auto checkSlotA11y = [&](QQuickItem* slot, QString const& wantName, QString const& tag) {
+                        if (!slot) {
+                            fails << QStringLiteral("a11yMissingSlot-%1").arg(tag);
+                            return;
+                        }
+                        QObject* attached = nullptr;
+                        for (QObject* ch : slot->children()) {
+                            if (ch && QString::fromLatin1(ch->metaObject()->className()).contains(QLatin1String("AccessibleAttached"))) {
+                                attached = ch;
+                                break;
+                            }
+                        }
+                        if (!attached) {
+                            fails << QStringLiteral("a11yNoAttached-%1").arg(tag);
+                            return;
+                        }
+                        QString const gotName = attached->property("name").toString();
+                        int const gotRole = attached->property("role").toInt();
+                        bool const gotIgnored = attached->property("ignored").toBool();
+                        if (wantName.isEmpty()) {
+                            if (!gotIgnored || !gotName.isEmpty())
+                                fails << QStringLiteral("a11yShouldIgnore-%1(ign=%2,name='%3')").arg(tag).arg(gotIgnored).arg(gotName);
+                            return;
+                        }
+                        if (gotIgnored || gotName != wantName || gotRole != static_cast<int>(QAccessible::Graphic)) {
+                            fails << QStringLiteral("a11ySlot-%1(ign=%2,role=%3,got='%4',want='%5')")
+                                .arg(tag).arg(gotIgnored).arg(gotRole).arg(gotName, wantName);
+                        }
+                        if (auto* iface = QAccessible::queryAccessibleInterface(slot)) {
+                            QString const ifName = iface->text(QAccessible::Name);
+                            if (ifName != wantName || iface->role() != QAccessible::Graphic) {
+                                fails << QStringLiteral("a11yIface-%1(role=%2,got='%3',want='%4')")
+                                    .arg(tag).arg(static_cast<int>(iface->role())).arg(ifName, wantName);
+                            }
+                        }
+                    };
+
+                    // Seed deterministic fixtures across default Space and Work (#9ECE6A).
+                    auto const* defWs = tabMgr->workspaceById(QStringLiteral("default"));
+                    QString const defWsName = defWs ? defWs->name : QStringLiteral("Personal");
+                    QColor const defWsAccent = (defWs && defWs->accent.isValid()) ? defWs->accent : QColor(QStringLiteral("#7AA2F7"));
+                    QColor const workAccent(QStringLiteral("#9ECE6A"));
+
+                    int const tabCur = tabMgr->createTab(QStringLiteral("https://rav136-current.ravel.test"), true, -1, true);
+                    int const tabPin = tabMgr->createTab(QStringLiteral("https://rav136-pinned.ravel.test"), false, -1, true);
+                    tabMgr->setTabPinned(tabPin, true);
+                    int const tabEss = tabMgr->createTab(QStringLiteral("https://rav136-essential.ravel.test"), false, -1, true);
+                    tabMgr->setTabEssential(tabEss, true);
+                    int const tabUnl = tabMgr->createTab(QStringLiteral("https://rav136-unloaded.ravel.test"), false, -1, true);
+                    int const tabFrzPin = tabMgr->createTab(QStringLiteral("https://rav136-frozenpin.ravel.test"), false, -1, true);
+                    tabMgr->setTabPinned(tabFrzPin, true);
+                    int const tabWork = tabMgr->createTabInWorkspace(workWsId, QStringLiteral("https://rav136-work.ravel.test"), false);
+                    int const tabArchSrc = tabMgr->createTabInWorkspace(workWsId, QStringLiteral("https://rav136-archived.ravel.test"), false);
+                    tabMgr->setTabLastActiveMsForTesting(tabArchSrc, 1);
+                    int const archivedMade = tabMgr->runAutoArchivePass(1000LL * 60 * 60 * 48);
+                    QString const archListId = [&]() {
+                        for (QVariant const& v : tabMgr->archivedTabs()) {
+                            QVariantMap const m = v.toMap();
+                            if (m.value(QStringLiteral("url")).toString().contains(QLatin1String("rav136-archived")))
+                                return QStringLiteral("archive:%1").arg(m.value(QStringLiteral("archiveId")).toString());
+                        }
+                        return QString();
+                    }();
+                    if (archivedMade < 1 || archListId.isEmpty())
+                        fails << QStringLiteral("seed-archive-failed");
+
+                    QString const histUrl = QStringLiteral("https://rav136-history.ravel.test/guide");
+                    if (historyStore)
+                        historyStore->recordVisit(histUrl, QStringLiteral("RAV136 History Guide"), {}, QStringLiteral("default"), QDateTime::currentMSecsSinceEpoch());
+                    QString const histId = QStringLiteral("history:%1").arg(Ravel::HistoryStore::stableIdForUrl(histUrl));
+                    provider->setHistoryStoreForTesting(historyStore);
+
+                    // Make sure tabs are ordered with our seeded tabs at the top (oldest first -> newest last).
+                    tabMgr->activateTab(tabWork);
+                    tabMgr->activateTab(tabFrzPin);
+                    tabMgr->activateTab(tabUnl);
+                    tabMgr->activateTab(tabEss);
+                    tabMgr->activateTab(tabPin);
+                    tabMgr->activateTab(tabCur);
+                    // Put unloaded and frozen-pinned tabs to sleep AFTER activating for MRU ordering,
+                    // because activateTab wakes the tab.
+                    tabMgr->unloadTab(tabUnl);
+                    tabMgr->setTabLifecycleState(tabFrzPin, Ravel::LifecycleState::Frozen);
+                    pumpFor(80);
+
+                    // Open All view with an empty query? Limit is 40, so we filter with "rav136" for All view so tab+history+archive all appear together cleanly!
+                    if (quickWin)
+                        quickWin->requestActivate();
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
+                    pumpFor(220);
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("rav136")));
+                    pumpFor(220);
+
+                    QString const idCur = QStringLiteral("tab:%1").arg(tabCur);
+                    QString const idPin = QStringLiteral("tab:%1").arg(tabPin);
+                    QString const idEss = QStringLiteral("tab:%1").arg(tabEss);
+                    QString const idUnl = QStringLiteral("tab:%1").arg(tabUnl);
+                    QString const idFrzPin = QStringLiteral("tab:%1").arg(tabFrzPin);
+                    QString const idWork = QStringLiteral("tab:%1").arg(tabWork);
+
+                    struct RowExpect {
+                        QString id;
+                        QString label;
+                        bool expectIcon;
+                        QString expectGlyph;
+                        QString expectTip;
+                        QColor expectDotColor;
+                        bool expectAsleep;
+                        QString expectSelMeaning;
+                    };
+                    QVector<RowExpect> const allExpects = {
+                        { idCur,    QStringLiteral("current"),     false, QString(),                  QString(),                                                    defWsAccent, false, QStringLiteral("In %1").arg(defWsName) },
+                        { idPin,    QStringLiteral("pinned"),      true,  QStringLiteral("pin"),      QStringLiteral("Pinned"),                                     defWsAccent, false, QStringLiteral("Pinned \u00B7 In %1").arg(defWsName) },
+                        { idEss,    QStringLiteral("essential"),   true,  QStringLiteral("star"),     QStringLiteral("Essential \u00B7 kept at the top in every Space"), defWsAccent, false, QStringLiteral("Essential \u00B7 In %1").arg(defWsName) },
+                        { idUnl,    QStringLiteral("unloaded"),    false, QString(),                  QString(),                                                    defWsAccent, true,  QStringLiteral("Asleep \u00B7 In %1").arg(defWsName) },
+                        { idFrzPin, QStringLiteral("frozen-pin"),  true,  QStringLiteral("pin"),      QStringLiteral("Pinned \u00B7 asleep, wakes when you open it"), defWsAccent, true, QStringLiteral("Pinned \u00B7 Asleep \u00B7 In %1").arg(defWsName) },
+                        { idWork,   QStringLiteral("work"),        false, QString(),                  QString(),                                                    workAccent,  false, QStringLiteral("In Work") },
+                        { histId,   QStringLiteral("history-all"), true,  QStringLiteral("history"),  QStringLiteral("From your history"),                          defWsAccent, false, QStringLiteral("From your history \u00B7 In %1").arg(defWsName) },
+                        { archListId, QStringLiteral("archive-all"), true, QStringLiteral("archive"), QStringLiteral("Archived"),                                   workAccent,  false, QStringLiteral("Archived \u00B7 In Work") },
+                    };
+
+                    // Keep selection at row 0 (current) first so all other rows are unselected for asleep dimming checks.
+                    double refColX = -1.0;
+                    QColor const textPri = themeObj ? themeObj->property("textPrimary").value<QColor>() : QColor();
+                    QColor const textSec = themeObj ? themeObj->property("textSecondary").value<QColor>() : QColor();
+                    QColor const textAct = themeObj ? themeObj->property("textActive").value<QColor>() : QColor();
+
+                    for (RowExpect const& exp : allExpects) {
+                        QQuickItem* row = findRowById(exp.id);
+                        if (!row) {
+                            fails << QStringLiteral("missing-row-%1(%2)").arg(exp.label, exp.id);
+                            continue;
+                        }
+                        if (std::abs(row->height() - 44.0) >= 0.5)
+                            fails << QStringLiteral("rowH-%1=%2").arg(exp.label).arg(row->height());
+                        auto* col = findVisualIn(row, QStringLiteral("paletteIconColumn"));
+                        auto* stSlot = findVisualIn(row, QStringLiteral("paletteStateSlot"));
+                        auto* spSlot = findVisualIn(row, QStringLiteral("paletteSpaceSlot"));
+                        auto* stIcon = findVisualIn(row, QStringLiteral("paletteStateIcon"));
+                        auto* spDot = findVisualIn(row, QStringLiteral("paletteSpaceDot"));
+                        auto* favBox = findVisualIn(row, QStringLiteral("paletteRowFavicon"));
+                        auto* titleItem = findVisualIn(row, QStringLiteral("paletteRowTitle"));
+                        if (!col || !stSlot || !spSlot || !stIcon || !spDot || !favBox || !titleItem) {
+                            fails << QStringLiteral("missing-parts-%1").arg(exp.label);
+                            continue;
+                        }
+                        double const colX = col->mapToScene(QPointF(0, 0)).x();
+                        if (refColX < 0.0)
+                            refColX = colX;
+                        if (std::abs(colX - refColX) > 0.5)
+                            fails << QStringLiteral("colX-%1=%2!=%3").arg(exp.label).arg(colX, 0, 'f', 2).arg(refColX, 0, 'f', 2);
+                        if (std::abs(col->width() - 38.0) > 0.5 || std::abs(stSlot->width() - 16.0) > 0.5
+                            || std::abs(spSlot->width() - 16.0) > 0.5
+                            || std::abs((spSlot->x() - (stSlot->x() + stSlot->width())) - 6.0) > 0.5) {
+                            fails << QStringLiteral("colGeom-%1(w=%2,s1=%3,s2=%4,gap=%5)")
+                                .arg(exp.label).arg(col->width()).arg(stSlot->width()).arg(spSlot->width())
+                                .arg(spSlot->x() - (stSlot->x() + stSlot->width()));
+                        }
+
+                        QString const pillHit = hasVisiblePill(row);
+                        if (!pillHit.isEmpty())
+                            fails << QStringLiteral("pill-%1:%2").arg(exp.label, pillHit);
+
+                        if (stIcon->isVisible() != exp.expectIcon) {
+                            fails << QStringLiteral("iconVis-%1=%2!=%3").arg(exp.label).arg(stIcon->isVisible()).arg(exp.expectIcon);
+                        } else if (exp.expectIcon) {
+                            QString const resolved = stIcon->property("resolvedName").toString();
+                            if (resolved != exp.expectGlyph)
+                                fails << QStringLiteral("iconName-%1=%2!=%3").arg(exp.label, resolved, exp.expectGlyph);
+                            if (stIcon->property("opticalSize").toInt() != 14
+                                || std::abs(stIcon->property("strokeWeight").toDouble() - 1.9) > 0.05) {
+                                fails << QStringLiteral("iconSizeStroke-%1").arg(exp.label);
+                            }
+                        }
+
+                        if (!spDot->isVisible() || !colorClose(spDot->property("color").value<QColor>(), exp.expectDotColor)) {
+                            fails << QStringLiteral("dot-%1(vis=%2,got=%3,want=%4)")
+                                .arg(exp.label).arg(spDot->isVisible())
+                                .arg(spDot->property("color").value<QColor>().name(), exp.expectDotColor.name());
+                        }
+
+                        QString const gotStTip = stSlot->property("tooltipText").toString();
+                        if (gotStTip != exp.expectTip)
+                            fails << QStringLiteral("stTip-%1='%2'!='%3'").arg(exp.label, gotStTip, exp.expectTip);
+
+                        QString const wantSpTip = QStringLiteral("In %1").arg(exp.expectDotColor == workAccent ? QStringLiteral("Work") : defWsName);
+                        if (spSlot->property("tooltipText").toString() != wantSpTip)
+                            fails << QStringLiteral("spTip-%1='%2'!='%3'").arg(exp.label, spSlot->property("tooltipText").toString(), wantSpTip);
+
+                        checkSlotA11y(stSlot, exp.expectTip, QStringLiteral("state-%1").arg(exp.label));
+                        checkSlotA11y(spSlot, wantSpTip, QStringLiteral("space-%1").arg(exp.label));
+
+                        bool const isRowSel = row->property("isSelected").toBool();
+                        if (!isRowSel) {
+                            if (exp.expectAsleep) {
+                                if (favBox->opacity() >= 0.6)
+                                    fails << QStringLiteral("asleepFavDim-%1=%2").arg(exp.label).arg(favBox->opacity());
+                                if (textSec.isValid() && !colorClose(titleItem->property("color").value<QColor>(), textSec))
+                                    fails << QStringLiteral("asleepTitleDim-%1").arg(exp.label);
+                            } else {
+                                if (favBox->opacity() < 0.99)
+                                    fails << QStringLiteral("awakeFavOp-%1=%2").arg(exp.label).arg(favBox->opacity());
+                                if (textPri.isValid() && !colorClose(titleItem->property("color").value<QColor>(), textPri))
+                                    fails << QStringLiteral("awakeTitleColor-%1").arg(exp.label);
+                            }
+                            auto* meaningItem = findVisualIn(row, QStringLiteral("paletteRowSubtitleMeanings"));
+                            if (meaningItem && meaningItem->isVisible())
+                                fails << QStringLiteral("unselectedMeaningsVisible-%1").arg(exp.label);
+                        }
+                    }
+
+                    // Selected row second line + asleep undim when selected.
+                    for (RowExpect const& exp : allExpects) {
+                        int const idx = rowIndexById(exp.id);
+                        if (idx < 0)
+                            continue;
+                        paletteObj->setProperty("selectedIndex", idx);
+                        pumpFor(40);
+                        QQuickItem* row = findRowById(exp.id);
+                        if (!row)
+                            continue;
+                        QString const gotMeaning = row->property("selectedMeaningsText").toString();
+                        if (gotMeaning != exp.expectSelMeaning)
+                            fails << QStringLiteral("selMeaning-%1='%2'!='%3'").arg(exp.label, gotMeaning, exp.expectSelMeaning);
+                        QString const gotFull = row->property("fullSubtitleText").toString();
+                        if (!gotFull.contains(exp.expectSelMeaning))
+                            fails << QStringLiteral("selFullSub-%1='%2'").arg(exp.label, gotFull);
+                        if (exp.expectAsleep) {
+                            auto* favBox = findVisualIn(row, QStringLiteral("paletteRowFavicon"));
+                            auto* titleItem = findVisualIn(row, QStringLiteral("paletteRowTitle"));
+                            if (favBox && favBox->opacity() < 0.99)
+                                fails << QStringLiteral("selAsleepUndimFav-%1=%2").arg(exp.label).arg(favBox->opacity());
+                            if (titleItem && textAct.isValid() && !colorClose(titleItem->property("color").value<QColor>(), textAct))
+                                fails << QStringLiteral("selAsleepUndimTitle-%1").arg(exp.label);
+                        }
+                    }
+
+                    // Live shared ToolTip popup checks on pinned, asleep-pinned, essential state slots, and Work dot.
+                    if (quickWin && sharedTip) {
+                        auto movePtr = [&](QPointF p) {
+                            QMouseEvent mv(QEvent::MouseMove, p, p, quickWin->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(quickWin, &mv);
+                            QHoverEvent hv(QEvent::HoverMove, p, p, p, Qt::NoModifier);
+                            QCoreApplication::sendEvent(quickWin, &hv);
+                        };
+                        auto hoverSlotAndCheckTip = [&](QString const& targetId, QString const& slotName, QString const& wantText, QString const& tag) {
+                            movePtr(QPointF(4.0, 4.0));
+                            pumpFor(40);
+                            QQuickItem* row = findRowById(targetId);
+                            QQuickItem* slot = findVisualIn(row, slotName);
+                            if (!row || !slot) {
+                                fails << QStringLiteral("tipMissingSlot-%1").arg(tag);
+                                return;
+                            }
+                            QPointF const pt = slot->mapToScene(QPointF(slot->width() / 2.0, slot->height() / 2.0));
+                            // Move twice by >= 2 px so RAV-135's real-movement hover gate arms cleanly.
+                            movePtr(pt + QPointF(-4.0, 0.0));
+                            pumpFor(20);
+                            movePtr(pt);
+                            bool const shown = waitFor([&]() { return sharedTip->property("visible").toBool(); }, 900);
+                            pumpFor(30);
+                            auto* tipContent = qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>());
+                            auto* tipLabel = tipContent ? findVisualIn(tipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                            QString const gotText = tipLabel ? tipLabel->property("text").toString() : QString();
+                            if (!shown || gotText != wantText)
+                                fails << QStringLiteral("liveTip-%1(shown=%2,got='%3',want='%4')").arg(tag).arg(shown).arg(gotText, wantText);
+                        };
+                        hoverSlotAndCheckTip(idPin, QStringLiteral("paletteStateSlot"), QStringLiteral("Pinned"), QStringLiteral("pinned"));
+                        hoverSlotAndCheckTip(idFrzPin, QStringLiteral("paletteStateSlot"), QStringLiteral("Pinned \u00B7 asleep, wakes when you open it"), QStringLiteral("frozen-pin"));
+                        hoverSlotAndCheckTip(idEss, QStringLiteral("paletteStateSlot"), QStringLiteral("Essential \u00B7 kept at the top in every Space"), QStringLiteral("essential"));
+                        hoverSlotAndCheckTip(idWork, QStringLiteral("paletteSpaceSlot"), QStringLiteral("In Work"), QStringLiteral("work-dot"));
+                        movePtr(QPointF(4.0, 4.0));
+                        pumpFor(40);
+
+                        // Nit (a): Pointer resting inside row 3's Space slot on open keeps sel=0; a 3 px wiggle inside the slot selects row 3 and shows its tooltip.
+                        int const wiggleTargetIdx = 3;
+                        QMetaObject::invokeMethod(palList, "positionViewAtBeginning");
+                        QMetaObject::invokeMethod(palList, "forceLayout");
+                        pumpFor(40);
+                        QQuickItem* wRow = nullptr;
+                        QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, wRow), Q_ARG(int, wiggleTargetIdx));
+                        QQuickItem* wSlot = findVisualIn(wRow, QStringLiteral("paletteSpaceSlot"));
+                        if (wRow && wSlot) {
+                            QString const wWantTip = wSlot->property("tooltipText").toString();
+                            QPointF const wPt = wSlot->mapToScene(QPointF(wSlot->width() / 2.0, wSlot->height() / 2.0));
+                            QMetaObject::invokeMethod(paletteObj, "closePalette");
+                            waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                            pumpFor(80);
+                            movePtr(wPt);
+                            pumpFor(40);
+                            QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                            waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
+                            pumpFor(180);
+                            QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("rav136")));
+                            pumpFor(240);
+                            if (paletteObj->property("selectedIndex").toInt() != 0)
+                                fails << QStringLiteral("slotWiggle-rest-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                            QQuickItem* liveRow = nullptr;
+                            QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, liveRow), Q_ARG(int, wiggleTargetIdx));
+                            QQuickItem* liveSlot = findVisualIn(liveRow, QStringLiteral("paletteSpaceSlot"));
+                            if (!liveSlot) {
+                                fails << QStringLiteral("slotWiggle-rest-missing-liveSlot");
+                            } else if (liveSlot->property("slotHovered").toBool()) {
+                                fails << QStringLiteral("slotWiggle-rest-slotHovered=1");
+                            }
+                            movePtr(wPt + QPointF(3.0, 0.0));
+                            bool const wShown = waitFor([&]() { return sharedTip->property("visible").toBool(); }, 900);
+                            pumpFor(40);
+                            auto* wTipContent = qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>());
+                            auto* wTipLabel = wTipContent ? findVisualIn(wTipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                            QString const wGotTip = wTipLabel ? wTipLabel->property("text").toString() : QString();
+                            bool const liveHovered = liveSlot ? liveSlot->property("slotHovered").toBool() : false;
+                            if (paletteObj->property("selectedIndex").toInt() != wiggleTargetIdx || !liveHovered || !wShown || wGotTip != wWantTip) {
+                                QPointF const livePt = liveSlot ? liveSlot->mapToScene(QPointF(liveSlot->width() / 2.0, liveSlot->height() / 2.0)) : QPointF(-1, -1);
+                                fails << QStringLiteral("slotWiggle-after(sel=%1!=%2,armed=%3,hasOrigin=%4,origin=%5,%6,wPt=%7,%8,livePt=%9,%10,slotHovered=%11,tipShown=%12,gotTip='%13',wantTip='%14')")
+                                    .arg(paletteObj->property("selectedIndex").toInt())
+                                    .arg(wiggleTargetIdx)
+                                    .arg(paletteObj->property("_hoverArmed").toBool())
+                                    .arg(paletteObj->property("_hasHoverOrigin").toBool())
+                                    .arg(paletteObj->property("_hoverOriginX").toDouble(), 0, 'f', 1)
+                                    .arg(paletteObj->property("_hoverOriginY").toDouble(), 0, 'f', 1)
+                                    .arg(wPt.x(), 0, 'f', 1)
+                                    .arg(wPt.y(), 0, 'f', 1)
+                                    .arg(livePt.x(), 0, 'f', 1)
+                                    .arg(livePt.y(), 0, 'f', 1)
+                                    .arg(liveHovered)
+                                    .arg(wShown)
+                                    .arg(wGotTip, wWantTip);
+                            }
+                            movePtr(QPointF(4.0, 4.0));
+                            pumpFor(40);
+                        } else {
+                            fails << QStringLiteral("slotWiggle-missing-row3");
+                        }
+                    } else {
+                        fails << QStringLiteral("missing-shared-tooltip");
+                    }
+
+                    // History view: NO clock icons, column x matches, Space dot stays.
+                    QMetaObject::invokeMethod(paletteObj, "enterScope", Q_ARG(QVariant, QStringLiteral("history")));
+                    pumpFor(200);
+                    if (QQuickItem* hRow = findRowById(histId)) {
+                        auto* col = findVisualIn(hRow, QStringLiteral("paletteIconColumn"));
+                        auto* stIcon = findVisualIn(hRow, QStringLiteral("paletteStateIcon"));
+                        auto* spDot = findVisualIn(hRow, QStringLiteral("paletteSpaceDot"));
+                        double const colX = col ? col->mapToScene(QPointF(0, 0)).x() : -1.0;
+                        if (std::abs(colX - refColX) > 0.5)
+                            fails << QStringLiteral("histScope-colX=%1!=%2").arg(colX).arg(refColX);
+                        if (!stIcon || stIcon->isVisible())
+                            fails << QStringLiteral("histScope-clock-visible");
+                        if (!spDot || !spDot->isVisible())
+                            fails << QStringLiteral("histScope-dot-hidden");
+                        if (hRow->property("selectedMeaningsText").toString() != QStringLiteral("In %1").arg(defWsName))
+                            fails << QStringLiteral("histScope-meaning='%1'").arg(hRow->property("selectedMeaningsText").toString());
+                        checkSlotA11y(findVisualIn(hRow, QStringLiteral("paletteStateSlot")), QString(), QStringLiteral("state-histScope"));
+                        checkSlotA11y(findVisualIn(hRow, QStringLiteral("paletteSpaceSlot")), QStringLiteral("In %1").arg(defWsName), QStringLiteral("space-histScope"));
+                    } else {
+                        fails << QStringLiteral("histScope-missing-row");
+                    }
+
+                    // Archive view: NO archive icon, column x matches, Space dot stays.
+                    QMetaObject::invokeMethod(paletteObj, "enterScope", Q_ARG(QVariant, QStringLiteral("archive")));
+                    pumpFor(200);
+                    if (QQuickItem* aRow = findRowById(archListId)) {
+                        auto* col = findVisualIn(aRow, QStringLiteral("paletteIconColumn"));
+                        auto* stIcon = findVisualIn(aRow, QStringLiteral("paletteStateIcon"));
+                        auto* spDot = findVisualIn(aRow, QStringLiteral("paletteSpaceDot"));
+                        double const colX = col ? col->mapToScene(QPointF(0, 0)).x() : -1.0;
+                        if (std::abs(colX - refColX) > 0.5)
+                            fails << QStringLiteral("archScope-colX=%1!=%2").arg(colX).arg(refColX);
+                        if (!stIcon || stIcon->isVisible())
+                            fails << QStringLiteral("archScope-icon-visible");
+                        if (!spDot || !spDot->isVisible())
+                            fails << QStringLiteral("archScope-dot-hidden");
+                        checkSlotA11y(findVisualIn(aRow, QStringLiteral("paletteStateSlot")), QString(), QStringLiteral("state-archScope"));
+                        checkSlotA11y(findVisualIn(aRow, QStringLiteral("paletteSpaceSlot")), QStringLiteral("In Work"), QStringLiteral("space-archScope"));
+                    } else {
+                        fails << QStringLiteral("archScope-missing-row");
+                    }
+
+                    // Action row: no icon column, shortcut keycaps visible.
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QString()));
+                    QMetaObject::invokeMethod(paletteObj, "enterScope", Q_ARG(QVariant, QStringLiteral("action")));
+                    pumpFor(200);
+                    if (QQuickItem* actRow = findRowById(QStringLiteral("action:new-tab"))) {
+                        auto* col = findVisualIn(actRow, QStringLiteral("paletteIconColumn"));
+                        auto* caps = findVisualIn(actRow, QStringLiteral("paletteShortcutKeyCaps"));
+                        if (col && col->isVisible())
+                            fails << QStringLiteral("action-shows-iconColumn");
+                        if (!caps || !caps->isVisible())
+                            fails << QStringLiteral("action-hides-keyCaps");
+                    } else {
+                        fails << QStringLiteral("action-missing-new-tab");
+                    }
+
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                    pumpFor(120);
+
+                    reportStep(
+                        QStringLiteral("11.rav136-icon-column"),
+                        fails.isEmpty(),
+                        fails.isEmpty()
+                            ? QStringLiteral("colX=%1 aligned across 8 All + History + Archive rows, no pills, icons/dim/dots/tips/secondLine OK").arg(refColX, 0, 'f', 1)
+                            : fails.join(QStringLiteral("; ")));
+                }
+
+                // ---- Step 12 (RAV-136): Palette and TabHoverPopover resolve Pinned/Essential through the same IconSet entries ----
+                {
+                    auto* iconSet = engine.singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("IconSet"));
+                    auto* hoverCard = rootObj->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
+                    auto* pinTile = hoverCard ? hoverCard->findChild<QObject*>(QStringLiteral("tabHoverTile_pin")) : nullptr;
+                    auto* essTile = hoverCard ? hoverCard->findChild<QObject*>(QStringLiteral("tabHoverTile_essential")) : nullptr;
+                    auto* palList = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteList"));
+                    QStringList fails;
+
+                    auto findVisualIn = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
+                        if (!root)
+                            return nullptr;
+                        if (root->objectName() == objectName)
+                            return root;
+                        std::vector<QQuickItem*> stack;
+                        stack.push_back(root);
+                        while (!stack.empty()) {
+                            QQuickItem* cur = stack.back();
+                            stack.pop_back();
+                            for (QQuickItem* child : cur->childItems()) {
+                                if (!child)
+                                    continue;
+                                if (child->objectName() == objectName)
+                                    return child;
+                                stack.push_back(child);
+                            }
+                        }
+                        return nullptr;
+                    };
+
+                    auto findRowIconResolved = [&](QString const& targetId) -> QString {
+                        if (!palList)
+                            return {};
+                        QVariantList const res = paletteObj->property("results").toList();
+                        for (int i = 0; i < res.size(); ++i) {
+                            if (res.at(i).toMap().value(QStringLiteral("id")).toString() != targetId)
+                                continue;
+                            QMetaObject::invokeMethod(palList, "positionViewAtIndex", Q_ARG(int, i), Q_ARG(int, 1));
+                            QMetaObject::invokeMethod(palList, "forceLayout");
+                            pumpFor(30);
+                            QQuickItem* row = nullptr;
+                            QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row), Q_ARG(int, i));
+                            auto* stIcon = findVisualIn(row, QStringLiteral("paletteStateIcon"));
+                            return stIcon ? stIcon->property("resolvedName").toString() : QString();
+                        }
+                        return {};
+                    };
+
+                    int const parityUnpin = tabMgr->createTab(QStringLiteral("https://rav136-parity-unpin.ravel.test"), false, -1, true);
+                    int const parityPin = tabMgr->createTab(QStringLiteral("https://rav136-parity-pin.ravel.test"), false, -1, true);
+                    tabMgr->setTabPinned(parityPin, true);
+                    int const parityEss = tabMgr->createTab(QStringLiteral("https://rav136-parity-ess.ravel.test"), false, -1, true);
+                    tabMgr->setTabEssential(parityEss, true);
+                    QString const idParityPin = QStringLiteral("tab:%1").arg(parityPin);
+                    QString const idParityEss = QStringLiteral("tab:%1").arg(parityEss);
+
+                    if (!iconSet || !hoverCard || !pinTile || !essTile || !palList) {
+                        fails << QStringLiteral("missing-singletons-or-tiles");
+                    } else {
+                        // Ensure hoverCard points to the unpinned tab so pinTile uses IconSet.pinned.
+                        hoverCard->setProperty("tabIsPinned", false);
+                        Q_UNUSED(parityUnpin);
+                        QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                        waitFor([&]() { return paletteObj->property("isOpen").toBool(); }, 1500);
+                        QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("rav136-parity")));
+                        pumpFor(160);
+
+                        if (pinTile->property("iconName").toString() != QStringLiteral("pin")
+                            || findRowIconResolved(idParityPin) != QStringLiteral("pin")
+                            || essTile->property("iconName").toString() != QStringLiteral("star")
+                            || findRowIconResolved(idParityEss) != QStringLiteral("star")) {
+                            fails << QStringLiteral("default-mismatch(tilePin=%1,palPin=%2,tileEss=%3,palEss=%4)")
+                                .arg(pinTile->property("iconName").toString(), findRowIconResolved(idParityPin),
+                                     essTile->property("iconName").toString(), findRowIconResolved(idParityEss));
+                        }
+
+                        QMetaObject::invokeMethod(iconSet, "setOverrideForTesting",
+                            Q_ARG(QVariant, QStringLiteral("pinned")), Q_ARG(QVariant, QStringLiteral("lock")));
+                        QMetaObject::invokeMethod(iconSet, "setOverrideForTesting",
+                            Q_ARG(QVariant, QStringLiteral("essential")), Q_ARG(QVariant, QStringLiteral("sparkle")));
+                        pumpFor(80);
+                        if (pinTile->property("iconName").toString() != QStringLiteral("lock")
+                            || findRowIconResolved(idParityPin) != QStringLiteral("lock")
+                            || essTile->property("iconName").toString() != QStringLiteral("sparkle")
+                            || findRowIconResolved(idParityEss) != QStringLiteral("sparkle")) {
+                            fails << QStringLiteral("override-mismatch(tilePin=%1,palPin=%2,tileEss=%3,palEss=%4)")
+                                .arg(pinTile->property("iconName").toString(), findRowIconResolved(idParityPin),
+                                     essTile->property("iconName").toString(), findRowIconResolved(idParityEss));
+                        }
+
+                        QMetaObject::invokeMethod(iconSet, "clearOverridesForTesting");
+                        pumpFor(80);
+                        if (pinTile->property("iconName").toString() != QStringLiteral("pin")
+                            || findRowIconResolved(idParityPin) != QStringLiteral("pin")
+                            || essTile->property("iconName").toString() != QStringLiteral("star")
+                            || findRowIconResolved(idParityEss) != QStringLiteral("star")) {
+                            fails << QStringLiteral("restore-mismatch");
+                        }
+                        QMetaObject::invokeMethod(paletteObj, "closePalette");
+                        waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                        pumpFor(80);
+                    }
+
+                    reportStep(
+                        QStringLiteral("12.rav136-icon-map-parity"),
+                        fails.isEmpty(),
+                        fails.isEmpty()
+                            ? QStringLiteral("IconSet swap updates palette and TabHoverPopover pinned/essential icons in lockstep")
+                            : fails.join(QStringLiteral("; ")));
+                }
+
+                // ---- Optional offscreen screenshot capture for RAV-136 (no-op unless RAVEL_PALETTE_SHOT_DIR is set) ----
+                {
+                    QString const shotDir = qEnvironmentVariable("RAVEL_PALETTE_SHOT_DIR").trimmed();
+                    if (!shotDir.isEmpty()) {
+                        QDir().mkpath(shotDir);
+                        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+                        auto* palCard = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteCard"));
+                        auto* palList = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteList"));
+                        auto* tipHost = paletteObj->findChild<QObject*>(QStringLiteral("ravelToolTipHost"));
+                        auto* sharedTip = tipHost ? tipHost->property("sharedToolTip").value<QObject*>() : nullptr;
+
+                        auto findVisualIn = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
+                            if (!root)
+                                return nullptr;
+                            if (root->objectName() == objectName)
+                                return root;
+                            std::vector<QQuickItem*> stack;
+                            stack.push_back(root);
+                            while (!stack.empty()) {
+                                QQuickItem* cur = stack.back();
+                                stack.pop_back();
+                                for (QQuickItem* child : cur->childItems()) {
+                                    if (!child)
+                                        continue;
+                                    if (child->objectName() == objectName)
+                                        return child;
+                                    stack.push_back(child);
+                                }
+                            }
+                            return nullptr;
+                        };
+
+                        auto svgDataUrl = [](QString const& svgBody) -> QString {
+                            QByteArray const b = svgBody.toUtf8().toBase64();
+                            return QStringLiteral("data:image/svg+xml;base64,") + QString::fromLatin1(b);
+                        };
+                        QString const favYt = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='0.5' y='3' width='15' height='10.5' rx='3' fill='#ff0033'/><path d='M6.4 5.7v5l4.3-2.5z' fill='#fff'/></svg>"));
+                        QString const favGear = QStringLiteral("qrc:/qt/qml/Ravel/Shell/icons/settings-tab.svg");
+                        QString const favX = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#000'/><path d='M4 4l8 8M12 4l-8 8' stroke='#fff' stroke-width='1.6' stroke-linecap='round'/><circle cx='12.4' cy='3.6' r='2.4' fill='#f4212e'/></svg>"));
+                        QString const favWiki = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='2.5' fill='#fff'/><text x='8' y='12' font-family='Georgia,serif' font-size='11' text-anchor='middle' fill='#111'>W</text></svg>"));
+                        QString const favBee = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#1d1a10'/><path d='M8 2.5l4.6 2.7v5.6L8 13.5l-4.6-2.7V5.2z' fill='none' stroke='#f0b429' stroke-width='1.4'/><circle cx='8' cy='8' r='1.8' fill='#f0b429'/></svg>"));
+                        QString const favLinear = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3.5' fill='#5e6ad2'/><circle cx='8' cy='8' r='4.3' fill='none' stroke='#fff' stroke-width='1.5'/></svg>"));
+                        QString const favGuard = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#052962'/><text x='8' y='12.3' font-family='Georgia,serif' font-weight='700' font-size='11.5' text-anchor='middle' fill='#fff'>G</text></svg>"));
+                        QString const favHn = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='2' fill='#ff6600'/><text x='8' y='12' font-family='sans-serif' font-weight='700' font-size='10' text-anchor='middle' fill='#fff'>Y</text></svg>"));
+                        QString const favNix = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#e9eef7'/><path d='M5 3.5l6 9' stroke='#5277c3' stroke-width='1.7' stroke-linecap='round'/><path d='M11 3.5l-6 9' stroke='#7ebae4' stroke-width='1.7' stroke-linecap='round'/><path d='M3 8h10' stroke='#5277c3' stroke-width='1.7' stroke-linecap='round'/></svg>"));
+                        QString const favGh = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='8' fill='#24292f'/><circle cx='8' cy='7.2' r='3.4' fill='#fff'/><rect x='6.6' y='9.5' width='2.8' height='3.8' rx='1' fill='#fff'/></svg>"));
+
+                        auto makeItem = [](QString const& id, QString const& kind, QString const& title, QString const& sub,
+                                           QString const& ws, QString const& accent, QString const& fav,
+                                           bool active, bool pinned, bool essential, bool asleep, QString const& shortcut = QString()) -> QVariantMap {
+                            return {
+                                { QStringLiteral("id"), id },
+                                { QStringLiteral("kind"), kind },
+                                { QStringLiteral("title"), title },
+                                { QStringLiteral("subtitle"), sub },
+                                { QStringLiteral("workspace"), ws },
+                                { QStringLiteral("workspaceAccent"), accent },
+                                { QStringLiteral("favicon"), fav },
+                                { QStringLiteral("shortcut"), shortcut },
+                                { QStringLiteral("badges"), QStringList {} },
+                                { QStringLiteral("isActive"), active },
+                                { QStringLiteral("isPinned"), pinned },
+                                { QStringLiteral("isEssential"), essential },
+                                { QStringLiteral("isAsleep"), asleep },
+                            };
+                        };
+
+                        QString const cPers = QStringLiteral("#7AA2F7");
+                        QString const cWork = QStringLiteral("#E5A54B");
+                        QVariantList const allItems = {
+                            makeItem(QStringLiteral("s:t1"), QStringLiteral("tab"), QStringLiteral("(2) Ghillie Suit Hide & Seek Is AMAZING - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, true, false, false, false),
+                            makeItem(QStringLiteral("s:t2"), QStringLiteral("tab"), QStringLiteral("Settings"), QStringLiteral("ravel://settings/automation"), QStringLiteral("Personal"), cPers, favGear, false, false, false, false),
+                            makeItem(QStringLiteral("s:t3"), QStringLiteral("tab"), QStringLiteral("(1) Home / X"), QStringLiteral("x.com"), QStringLiteral("Personal"), cPers, favX, false, true, false, false),
+                            makeItem(QStringLiteral("s:t4"), QStringLiteral("tab"), QStringLiteral("Wikipedia, the free encyclopedia"), QStringLiteral("en.wikipedia.org"), QStringLiteral("Personal"), cPers, favWiki, false, false, false, true),
+                            makeItem(QStringLiteral("s:t5"), QStringLiteral("tab"), QStringLiteral("NullBee \u00B7 The locked brain for your AI projects"), QStringLiteral("nullbee.com"), QStringLiteral("Personal"), cPers, favBee, false, false, true, false),
+                            makeItem(QStringLiteral("s:t6"), QStringLiteral("tab"), QStringLiteral("(2) Newest updates and Mine Construction! Dirt Town - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, true, false, true),
+                            makeItem(QStringLiteral("s:h1"), QStringLiteral("history"), QStringLiteral("Hacker News"), QStringLiteral("news.ycombinator.com"), QStringLiteral("Personal"), cPers, favHn, false, false, false, false),
+                            makeItem(QStringLiteral("s:a1"), QStringLiteral("archive"), QStringLiteral("Nix Reference Manual"), QStringLiteral("nix.dev"), QStringLiteral("Work"), cWork, favNix, false, false, false, false),
+                        };
+                        QVariantList const allLightItems = {
+                            makeItem(QStringLiteral("s:t1"), QStringLiteral("tab"), QStringLiteral("(2) Ghillie Suit Hide & Seek Is AMAZING - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, true, false, false, false),
+                            makeItem(QStringLiteral("s:t3"), QStringLiteral("tab"), QStringLiteral("(1) Home / X"), QStringLiteral("x.com"), QStringLiteral("Personal"), cPers, favX, false, true, false, false),
+                            makeItem(QStringLiteral("s:t5"), QStringLiteral("tab"), QStringLiteral("NullBee \u00B7 The locked brain for your AI projects"), QStringLiteral("nullbee.com"), QStringLiteral("Personal"), cPers, favBee, false, false, true, false),
+                            makeItem(QStringLiteral("s:t6"), QStringLiteral("tab"), QStringLiteral("(2) Newest updates and Mine Construction! Dirt Town - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, true, false, true),
+                            makeItem(QStringLiteral("s:t7"), QStringLiteral("tab"), QStringLiteral("Ravel \u00B7 Issues"), QStringLiteral("nullbee.com"), QStringLiteral("Work"), cWork, favLinear, false, false, false, false),
+                            makeItem(QStringLiteral("s:h1"), QStringLiteral("history"), QStringLiteral("Hacker News"), QStringLiteral("news.ycombinator.com"), QStringLiteral("Personal"), cPers, favHn, false, false, false, false),
+                            makeItem(QStringLiteral("s:a1"), QStringLiteral("archive"), QStringLiteral("Nix Reference Manual"), QStringLiteral("nix.dev"), QStringLiteral("Work"), cWork, favNix, false, false, false, false),
+                            makeItem(QStringLiteral("s:act1"), QStringLiteral("action"), QStringLiteral("New Tab"), QStringLiteral("Action"), QString(), QString(), QString(), false, false, false, false, QStringLiteral("Ctrl+T")),
+                        };
+                        QVariantList const tabItems = {
+                            makeItem(QStringLiteral("s:t1"), QStringLiteral("tab"), QStringLiteral("(2) Ghillie Suit Hide & Seek Is AMAZING - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, true, false, false, false),
+                            makeItem(QStringLiteral("s:t2"), QStringLiteral("tab"), QStringLiteral("Settings"), QStringLiteral("ravel://settings/automation"), QStringLiteral("Personal"), cPers, favGear, false, false, false, false),
+                            makeItem(QStringLiteral("s:t3"), QStringLiteral("tab"), QStringLiteral("(1) Home / X"), QStringLiteral("x.com"), QStringLiteral("Personal"), cPers, favX, false, true, false, false),
+                            makeItem(QStringLiteral("s:t4"), QStringLiteral("tab"), QStringLiteral("Wikipedia, the free encyclopedia"), QStringLiteral("en.wikipedia.org"), QStringLiteral("Personal"), cPers, favWiki, false, false, false, true),
+                            makeItem(QStringLiteral("s:t5"), QStringLiteral("tab"), QStringLiteral("NullBee \u00B7 The locked brain for your AI projects"), QStringLiteral("nullbee.com"), QStringLiteral("Personal"), cPers, favBee, false, false, true, false),
+                            makeItem(QStringLiteral("s:t6"), QStringLiteral("tab"), QStringLiteral("(2) Newest updates and Mine Construction! Dirt Town - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, true, false, true),
+                            makeItem(QStringLiteral("s:t7"), QStringLiteral("tab"), QStringLiteral("Ravel \u00B7 Issues"), QStringLiteral("nullbee.com"), QStringLiteral("Work"), cWork, favLinear, false, false, false, false),
+                            makeItem(QStringLiteral("s:t8"), QStringLiteral("tab"), QStringLiteral("Why everyone is talking about the Justin Timberlake documentary"), QStringLiteral("theguardian.com"), QStringLiteral("Personal"), cPers, favGuard, false, false, false, true),
+                        };
+                        QVariantList const histItems = {
+                            makeItem(QStringLiteral("s:h1"), QStringLiteral("history"), QStringLiteral("Hacker News"), QStringLiteral("news.ycombinator.com"), QStringLiteral("Personal"), cPers, favHn, false, false, false, false),
+                            makeItem(QStringLiteral("s:h2"), QStringLiteral("history"), QStringLiteral("Ladybird (web browser) - Wikipedia"), QStringLiteral("en.wikipedia.org"), QStringLiteral("Personal"), cPers, favWiki, false, false, false, false),
+                            makeItem(QStringLiteral("s:h3"), QStringLiteral("history"), QStringLiteral("LadybirdBrowser/ladybird: Truly independent web browser"), QStringLiteral("github.com"), QStringLiteral("Work"), cWork, favGh, false, false, false, false),
+                            makeItem(QStringLiteral("s:h4"), QStringLiteral("history"), QStringLiteral("Hyprland 0.52 is here - every new feature in 9 minutes"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, false, false, false),
+                            makeItem(QStringLiteral("s:h5"), QStringLiteral("history"), QStringLiteral("Nix Reference Manual \u00B7 Flakes"), QStringLiteral("nix.dev"), QStringLiteral("Work"), cWork, favNix, false, false, false, false),
+                            makeItem(QStringLiteral("s:h6"), QStringLiteral("history"), QStringLiteral("The best albums of 2026 so far"), QStringLiteral("theguardian.com"), QStringLiteral("Personal"), cPers, favGuard, false, false, false, false),
+                            makeItem(QStringLiteral("s:h7"), QStringLiteral("history"), QStringLiteral("Ravel \u00B7 Roadmap"), QStringLiteral("nullbee.com"), QStringLiteral("Work"), cWork, favLinear, false, false, false, false),
+                        };
+
+                        auto movePtr = [&](QPointF p) {
+                            QMouseEvent mv(QEvent::MouseMove, p, p, quickWin->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(quickWin, &mv);
+                            QHoverEvent hv(QEvent::HoverMove, p, p, p, Qt::NoModifier);
+                            QCoreApplication::sendEvent(quickWin, &hv);
+                        };
+
+                        QString const prevTheme = config->themeMode();
+                        QMap<QString, QImage> captured;
+                        auto shootView = [&](QString const& key, QString const& theme, QString const& scope,
+                                             QVariantList const& items, int selIdx, int hoverRowIdx, QString const& hoverSlot) -> QImage {
+                            config->setThemeMode(theme);
+                            config->flushPendingWrites();
+                            if (!paletteObj->property("isOpen").toBool())
+                                QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                            pumpFor(160);
+                            paletteObj->setProperty("activeScope", scope);
+                            paletteObj->setProperty("results", items);
+                            QMetaObject::invokeMethod(paletteObj, "_syncResultsModel", Q_ARG(QVariant, QVariant(items)), Q_ARG(QVariant, true));
+                            paletteObj->setProperty("selectedIndex", selIdx);
+                            QMetaObject::invokeMethod(palList, "forceLayout");
+                            pumpFor(240);
+                            if (hoverRowIdx >= 0 && !hoverSlot.isEmpty() && quickWin && palList && sharedTip) {
+                                movePtr(QPointF(4.0, 4.0));
+                                pumpFor(40);
+                                QQuickItem* hRow = nullptr;
+                                QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, hRow), Q_ARG(int, hoverRowIdx));
+                                if (QQuickItem* slot = findVisualIn(hRow, hoverSlot)) {
+                                    QPointF const pt = slot->mapToScene(QPointF(slot->width() / 2.0, slot->height() / 2.0));
+                                    movePtr(pt + QPointF(-4.0, 0.0));
+                                    pumpFor(20);
+                                    movePtr(pt);
+                                    waitFor([&]() { return sharedTip->property("visible").toBool(); }, 800);
+                                    pumpFor(80);
+                                }
+                            } else if (quickWin) {
+                                movePtr(QPointF(4.0, 4.0));
+                                if (sharedTip)
+                                    waitFor([&]() { return !sharedTip->property("visible").toBool(); }, 800);
+                                pumpFor(140);
+                            }
+                            QImage const full = quickWin->grabWindow();
+                            qreal const dpr = full.devicePixelRatio() > 0 ? full.devicePixelRatio() : 1.0;
+                            QRect crop(0, 0, full.width(), full.height());
+                            if (palCard) {
+                                QPointF const tl = palCard->mapToScene(QPointF(0, 0));
+                                int const pad = 26;
+                                crop = QRect(
+                                    std::max(0, int((tl.x() - pad) * dpr)),
+                                    std::max(0, int((tl.y() - pad) * dpr)),
+                                    std::min(full.width(), int((palCard->width() + pad * 2) * dpr)),
+                                    std::min(full.height(), int((palCard->height() + pad * 2) * dpr))).intersected(full.rect());
+                            }
+                            QImage out = full.copy(crop);
+                            out.setDevicePixelRatio(1.0);
+                            out.save(QDir(shotDir).filePath(key + QStringLiteral(".png")));
+                            captured.insert(key, out);
+                            return out;
+                        };
+
+                        shootView(QStringLiteral("all-dark"),      QStringLiteral("dark"),  QStringLiteral("all"),     allItems,      2, -1, QString());
+                        shootView(QStringLiteral("all-light"),     QStringLiteral("light"), QStringLiteral("all"),     allLightItems, 4,  4, QStringLiteral("paletteSpaceSlot"));
+                        shootView(QStringLiteral("tabs-dark"),     QStringLiteral("dark"),  QStringLiteral("tab"),     tabItems,      4,  4, QStringLiteral("paletteStateSlot"));
+                        shootView(QStringLiteral("tabs-light"),    QStringLiteral("light"), QStringLiteral("tab"),     tabItems,      4, -1, QString());
+                        shootView(QStringLiteral("history-dark"),  QStringLiteral("dark"),  QStringLiteral("history"), histItems,     0, -1, QString());
+                        shootView(QStringLiteral("history-light"), QStringLiteral("light"), QStringLiteral("history"), histItems,     0, -1, QString());
+
+                        QMetaObject::invokeMethod(paletteObj, "closePalette");
+                        config->setThemeMode(prevTheme);
+                        config->flushPendingWrites();
+                        pumpFor(100);
+
+                        // Compose side-by-side comparison PNG (our 6 rendered views left, approved mockup right).
+                        int const cellW = 600;
+                        int const gap = 20;
+                        int const margin = 24;
+                        int const headerH = 44;
+                        QStringList const keys = {
+                            QStringLiteral("all-dark"), QStringLiteral("all-light"),
+                            QStringLiteral("tabs-dark"), QStringLiteral("tabs-light"),
+                            QStringLiteral("history-dark"), QStringLiteral("history-light"),
+                        };
+                        QStringList const labels = {
+                            QStringLiteral("All view (dark) \u2014 built"),
+                            QStringLiteral("All view (light, Work dot hover) \u2014 built"),
+                            QStringLiteral("Tabs view (dark, Essential star hover) \u2014 built"),
+                            QStringLiteral("Tabs view (light) \u2014 built"),
+                            QStringLiteral("History view (dark, no clock icons) \u2014 built"),
+                            QStringLiteral("History view (light, no clock icons) \u2014 built"),
+                        };
+                        int maxCellH = 0;
+                        for (QString const& k : keys) {
+                            QImage const& im = captured[k];
+                            if (!im.isNull())
+                                maxCellH = std::max(maxCellH, int(im.height() * (double(cellW) / std::max(1, im.width()))));
+                        }
+                        int const leftW = margin * 2 + cellW * 2 + gap;
+                        int const labelH = 22;
+                        int const leftH = margin + headerH + 3 * (labelH + maxCellH + gap) + margin;
+                        QString const mockupPath = qEnvironmentVariable("RAVEL_PALETTE_MOCKUP_PATH").trimmed();
+                        QImage mockupImg;
+                        if (!mockupPath.isEmpty())
+                            mockupImg.load(mockupPath);
+                        int rightW = 0;
+                        int rightH = 0;
+                        if (!mockupImg.isNull()) {
+                            rightW = 760;
+                            rightH = margin + headerH + int(mockupImg.height() * (double(rightW) / std::max(1, mockupImg.width()))) + margin;
+                        }
+                        int const totalW = leftW + (rightW > 0 ? (rightW + margin + gap) : 0);
+                        int const totalH = std::max(leftH, rightH);
+                        QImage board(totalW, totalH, QImage::Format_ARGB32);
+                        board.fill(QColor(QStringLiteral("#0D0E12")));
+                        QPainter p(&board);
+                        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        p.setRenderHint(QPainter::Antialiasing, true);
+                        QFont hf(QStringLiteral("Inter"));
+                        hf.setPixelSize(18);
+                        hf.setWeight(QFont::DemiBold);
+                        p.setFont(hf);
+                        p.setPen(QColor(QStringLiteral("#E8E8EC")));
+                        p.drawText(QRect(margin, margin, leftW - margin * 2, 28), Qt::AlignLeft | Qt::AlignVCenter,
+                            QStringLiteral("RAV-136 built offscreen renders (All / Tabs / History \u00B7 dark & light)"));
+                        QFont lf(QStringLiteral("Inter"));
+                        lf.setPixelSize(12);
+                        lf.setWeight(QFont::Medium);
+                        p.setFont(lf);
+                        for (int i = 0; i < keys.size(); ++i) {
+                            int const col = i % 2;
+                            int const row = i / 2;
+                            int const x = margin + col * (cellW + gap);
+                            int const y = margin + headerH + row * (labelH + maxCellH + gap);
+                            p.setPen(QColor(QStringLiteral("#A0A5B5")));
+                            p.drawText(QRect(x, y, cellW, labelH - 4), Qt::AlignLeft | Qt::AlignVCenter, labels[i]);
+                            QImage const& im = captured[keys[i]];
+                            if (!im.isNull()) {
+                                QImage const scaled = im.scaledToWidth(cellW, Qt::SmoothTransformation);
+                                p.drawImage(x, y + labelH, scaled);
+                            }
+                        }
+                        if (!mockupImg.isNull()) {
+                            int const mx = leftW + gap;
+                            p.setFont(hf);
+                            p.setPen(QColor(QStringLiteral("#E8E8EC")));
+                            p.drawText(QRect(mx, margin, rightW, 28), Qt::AlignLeft | Qt::AlignVCenter,
+                                QStringLiteral("Approved mockup (palette-icon-column.png)"));
+                            QImage const mScaled = mockupImg.scaledToWidth(rightW, Qt::SmoothTransformation);
+                            p.drawImage(mx, margin + headerH, mScaled);
+                        }
+                        p.end();
+                        board.save(QDir(shotDir).filePath(QStringLiteral("comparison-vs-mockup.png")));
+                        std::cout << "SHOTS saved to " << shotDir.toStdString() << "\n" << std::flush;
+                    }
                 }
 
                 // ---- Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----

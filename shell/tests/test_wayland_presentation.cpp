@@ -1005,6 +1005,12 @@ void test_hover_overlay_and_qml_policy()
             1,
             0,
             "RavelToolTipStyle");
+        qmlRegisterSingletonType(
+            QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/icons/IconSet.qml")),
+            "Ravel.Shell",
+            1,
+            0,
+            "IconSet");
         qmlRegisterType(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/CoreShortcuts.qml")),
             "Ravel.Shell",

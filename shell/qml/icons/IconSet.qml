@@ -1,0 +1,91 @@
+pragma Singleton
+import QtQuick
+
+// Shared semantic icon map: defines one Lucide glyph per meaning so swapping an icon here
+// updates the palette, menus, hover cards, sidebar, and popovers together (RAV-136).
+QtObject {
+    id: iconSet
+
+    property var _overrides: ({})
+
+    function _pick(meaning, fallback) {
+        return (_overrides && _overrides[meaning] !== undefined && String(_overrides[meaning]).length > 0)
+            ? String(_overrides[meaning])
+            : fallback
+    }
+
+    readonly property string pinned: _pick("pinned", "pin")
+    readonly property string unpinned: _pick("unpinned", "pin-off")
+    readonly property string essential: _pick("essential", "star")
+    readonly property string history: _pick("history", "history")
+    readonly property string archived: _pick("archived", "archive")
+    readonly property string asleep: _pick("asleep", "moon") // reserved (asleep palette rows are dimmed only)
+    readonly property string frozen: _pick("frozen", "snowflake")
+    readonly property string awake: _pick("awake", "sun")
+    readonly property string unload: _pick("unload", "power")
+    readonly property string settings: _pick("settings", "settings")
+    readonly property string split: _pick("split", "split-view")
+    readonly property string miniRavel: _pick("mini-ravel", "arrow-up-right")
+    readonly property string fallback: _pick("fallback", "external-link")
+    readonly property string download: _pick("download", "download")
+    readonly property string search: _pick("search", "search")
+    readonly property string action: _pick("action", "lightning-bolt")
+    readonly property string navigate: _pick("navigate", "corner-down-left")
+    readonly property string webPage: _pick("web-page", "globe")
+    readonly property string reader: _pick("reader", "book-open")
+    readonly property string privacy: _pick("privacy", "shield-check")
+    readonly property string boost: _pick("boost", "paintbrush")
+    readonly property string passwords: _pick("passwords", "key-round")
+    readonly property string sandboxed: _pick("sandboxed", "lock")
+    readonly property string backgroundReads: _pick("background-reads", "eye")
+    readonly property string sendTo: _pick("send-to", "send")
+    readonly property string assistant: _pick("assistant", "sparkle")
+    readonly property string zoom: _pick("zoom", "zoom-in")
+
+    readonly property var map: ({
+        "pinned": pinned,
+        "unpinned": unpinned,
+        "essential": essential,
+        "history": history,
+        "archived": archived,
+        "asleep": asleep,
+        "frozen": frozen,
+        "awake": awake,
+        "unload": unload,
+        "settings": settings,
+        "split": split,
+        "mini-ravel": miniRavel,
+        "fallback": fallback,
+        "download": download,
+        "search": search,
+        "action": action,
+        "navigate": navigate,
+        "web-page": webPage,
+        "reader": reader,
+        "privacy": privacy,
+        "boost": boost,
+        "passwords": passwords,
+        "sandboxed": sandboxed,
+        "background-reads": backgroundReads,
+        "send-to": sendTo,
+        "assistant": assistant,
+        "zoom": zoom
+    })
+
+    function resolve(meaningOrGlyph) {
+        var k = String(meaningOrGlyph || "")
+        if (k.length === 0)
+            return ""
+        return map.hasOwnProperty(k) ? map[k] : k
+    }
+
+    function setOverrideForTesting(meaning, glyph) {
+        var next = Object.assign({}, _overrides || {})
+        next[String(meaning)] = String(glyph)
+        _overrides = next
+    }
+
+    function clearOverridesForTesting() {
+        _overrides = ({})
+    }
+}

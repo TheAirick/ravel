@@ -240,7 +240,9 @@ QtObject {
                 target: ctrl.toolTip
                 property: "x"
                 value: (ctrl.toolTip && ctrl.toolTip.parent)
-                    ? Math.round((ctrl.toolTip.parent.width - ctrl.toolTip.implicitWidth) / 2)
+                    ? (ctrl.toolTip.parent.toolTipAlignRight === true
+                        ? Math.round(ctrl.toolTip.parent.width - ctrl.toolTip.implicitWidth + 6)
+                        : Math.round((ctrl.toolTip.parent.width - ctrl.toolTip.implicitWidth) / 2))
                     : 0
             }
 

@@ -9,9 +9,9 @@
 
 var chipValues = ["15m", "30m", "1h", "2h", "4h"]
 var levelRows = [
-    { level: "always-awake", label: "Always awake", icon: "sun" },
-    { level: "doze", label: "Doze", icon: "moon" },
-    { level: "freeze", label: "Freeze", icon: "snowflake" }
+    { level: "always-awake", label: "Always awake", icon: "awake" },
+    { level: "doze", label: "Doze", icon: "asleep" },
+    { level: "freeze", label: "Freeze", icon: "frozen" }
 ]
 
 function prefix(target, id) {
@@ -75,7 +75,7 @@ function buildItems(target, id, info) {
         actionId: p + "unload|" + pick,
         chipId: p + "unload|" + pick,
         label: "Unload after",
-        icon: "power",
+        icon: "unload",
         checked: hasOverride && isUnload,
         inherited: !hasOverride && isUnload,
         checkGroup: "sleep",
@@ -100,12 +100,12 @@ function buildItems(target, id, info) {
 
     if (target === "tab") {
         if (Boolean(info.canWake)) {
-            items.push({ id: p + "wake", label: "Wake now", icon: "sun" })
+            items.push({ id: p + "wake", label: "Wake now", icon: "awake" })
         } else {
             items.push({
                 id: p + "now",
                 label: "Sleep now",
-                icon: "snowflake",
+                icon: "frozen",
                 enabled: Boolean(info.canSleepNow),
                 shortcut: Boolean(info.canSleepNow) ? "" : String(info.sleepNowHint || "")
             })
@@ -115,7 +115,7 @@ function buildItems(target, id, info) {
         items.push({
             id: p + "now",
             label: n === 1 ? "Sleep 1 tab now" : (n > 0 ? "Sleep " + n + " tabs now" : "Sleep hidden tabs now"),
-            icon: "snowflake",
+            icon: "frozen",
             enabled: n > 0,
             shortcut: n > 0 ? "" : "None hidden"
         })
@@ -131,7 +131,7 @@ function buildItems(target, id, info) {
         items.push({
             id: p + "now",
             label: "Sleep hidden " + what + " now",
-            icon: "snowflake",
+            icon: "frozen",
             enabled: hn > 0,
             shortcut: hn > 0 ? "" : "None hidden"
         })
@@ -144,7 +144,7 @@ function parentRow(target, id, info, label, rowId) {
     return {
         id: rowId || ("sleep-menu-" + target),
         label: label || "Sleep",
-        icon: label ? "" : "moon",
+        icon: label ? "" : "asleep",
         detail: info ? String(info.short || "") : "",
         submenu: buildItems(target, id, info)
     }

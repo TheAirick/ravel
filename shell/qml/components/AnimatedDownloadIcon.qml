@@ -76,7 +76,7 @@ Item {
 
         WonderIcon {
             anchors.centerIn: parent
-            name: "download"
+            name: IconSet.download
             part: "tray"
             opticalSize: root.opticalSize
             color: root.color
@@ -93,7 +93,7 @@ Item {
 
         WonderIcon {
             anchors.centerIn: parent
-            name: "download"
+            name: IconSet.download
             part: "arrow"
             opticalSize: root.opticalSize
             color: root.color

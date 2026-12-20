@@ -290,7 +290,7 @@ Rectangle {
         WonderIcon {
             visible: pill.isSettingsUrl
             anchors.verticalCenter: parent.verticalCenter
-            name: "settings"
+            name: IconSet.settings
             opticalSize: 16
             color: Theme.iconSecondary
         }
@@ -413,7 +413,7 @@ Rectangle {
             anchors.fill: parent
             buttonRadius: Theme.radiusButton
             iconOpticalSize: 16
-            iconName: "book-open"
+            iconName: IconSet.reader
             active: true
             activeGlyphColor: Theme.workspaceAccent
             hoverGlyphColor: Theme.workspaceAccent
@@ -633,7 +633,7 @@ Rectangle {
                     implicitHeight: 24
                     buttonRadius: Theme.radiusButton
                     iconOpticalSize: 16
-                    iconName: pill.showBoostContextual ? "paintbrush" : "key-round"
+                    iconName: pill.showBoostContextual ? IconSet.boost : IconSet.passwords
                     activeGlyphColor: pill.showBoostContextual ? Theme.workspaceAccent : Theme.iconSecondary
                     hoverGlyphColor: pill.showBoostContextual ? Theme.workspaceAccent : Theme.iconPrimary
                     activeFocusOnTab: false

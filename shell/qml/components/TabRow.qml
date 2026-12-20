@@ -449,7 +449,7 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                name: "split-view"
+                name: IconSet.split
                 opticalSize: 16
                 color: Theme.withA(Theme.workspaceAccent, 0.92)
                 opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
