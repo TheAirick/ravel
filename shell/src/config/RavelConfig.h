@@ -607,6 +607,10 @@ public:
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
+    // RAV-49: Effective logins mode: "sandboxed", "shared" (when allow_agent_auth is true), or "off".
+    Q_INVOKABLE QString spaceEffectiveLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
+    static QString defaultMigrationStatePath();
+    bool migrateAutomationSpaceLoginsOffOnce(QString const& migrationStatePath);
     // RAV-49: "allowed-only" (default) or "public" (agents may open/read any public site, logged out).
     Q_INVOKABLE QString spaceWebMode(QString const& spaceKey, QString const& spaceName = QString()) const;
     // True only when automation is on, Space trust is not off, and web = "public".

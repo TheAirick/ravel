@@ -1500,6 +1500,137 @@ void testAutomationSpaceDefaultsSignedInOff()
 }
 
 
+void testAutomationSpaceLoginsOffMigration()
+{
+    // Case A: Pre-nightly.8 config with Automation Space on Share, plus Personal and Test on Share.
+    // Migration flips ONLY Automation Space to Off, records the flag, and leaves other Spaces untouched.
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for RAV-49 migration test"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    QString const migPath = tmp.filePath(QStringLiteral("state/ravel/migrations.json"));
+
+    auto writeText = [](QString const& path, QByteArray const& data) {
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size();
+    };
+    auto readText = [](QString const& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(f.readAll()) : QString();
+    };
+
+    expect(writeText(cfgPath, QByteArrayLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "\n"
+               "[automation.spaces.automation]\n"
+               "trust = \"full-control\"\n"
+               "allow_agent_auth = true\n"
+               "allowed_domains = [\"example.com\"]\n"
+               "\n"
+               "[automation.spaces.default]\n"
+               "trust = \"full-control\"\n"
+               "allow_agent_auth = true\n"
+               "allowed_domains = [\"github.com\"]\n"
+               "\n"
+               "[automation.spaces.test]\n"
+               "trust = \"read-only\"\n"
+               "allow_agent_auth = true\n")),
+        QStringLiteral("RAV-49: wrote pre-nightly.8 config"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+    expect(cfg.migrateAutomationSpaceLoginsOffOnce(migPath),
+        QStringLiteral("RAV-49: first migration returns true when Automation Space was Share"));
+    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("off")
+            && !cfg.spaceAutomationAllowAuth(QStringLiteral("automation"))
+            && cfg.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("full-control")
+            && cfg.spaceAutomationAllowedDomains(QStringLiteral("automation")) == QStringList { QStringLiteral("example.com") },
+        QStringLiteral("RAV-49: Automation Space switched to Off while keeping trust and allowed domains"));
+    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
+            && cfg.spaceAutomationAllowAuth(QStringLiteral("default"))
+            && cfg.spaceEffectiveLoginsMode(QStringLiteral("test")) == QStringLiteral("shared")
+            && cfg.spaceAutomationAllowAuth(QStringLiteral("test")),
+        QStringLiteral("RAV-49: Personal and Test Spaces stay untouched on Share"));
+    expect(readText(migPath).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
+        QStringLiteral("RAV-49: migration flag written to migrations.json"));
+
+    // Case B: User turns Share back on for Automation Space; re-running migration must NOT flip it back.
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
+    cfg.flushPendingWrites();
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    reloaded.setPersistenceEnabled(true);
+    expect(!reloaded.migrateAutomationSpaceLoginsOffOnce(migPath)
+            && reloaded.spaceAutomationAllowAuth(QStringLiteral("automation"))
+            && reloaded.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
+        QStringLiteral("RAV-49: second run does not flip a later user choice back to Off"));
+
+    // Case C: Sandboxed Automation Space is left sandboxed and migration flag is recorded.
+    {
+        QTemporaryDir sbTmp;
+        QString const sbCfgPath = sbTmp.filePath(QStringLiteral("config.toml"));
+        QString const sbMigPath = sbTmp.filePath(QStringLiteral("migrations.json"));
+        expect(writeText(sbCfgPath, QByteArrayLiteral(
+                   "[automation]\n"
+                   "enabled = true\n"
+                   "\n"
+                   "[automation.spaces.automation]\n"
+                   "trust = \"read-only\"\n"
+                   "logins = \"sandboxed\"\n"
+                   "allow_agent_auth = true\n")),
+            QStringLiteral("RAV-49: wrote sandboxed automation config"));
+        RavelConfig sbCfg(false);
+        sbCfg.loadFromPaths(sbCfgPath, sbTmp.filePath(QStringLiteral("theme.toml")), false);
+        sbCfg.setPersistenceEnabled(true);
+        expect(!sbCfg.migrateAutomationSpaceLoginsOffOnce(sbMigPath)
+                && sbCfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed")
+                && readText(sbMigPath).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
+            QStringLiteral("RAV-49: sandboxed Automation Space stays sandboxed and records flag"));
+    }
+
+    // Case D: Fresh config (no automation section) is untouched and records flag so later Share sticks.
+    {
+        QTemporaryDir freshTmp;
+        QString const freshCfgPath = freshTmp.filePath(QStringLiteral("config.toml"));
+        QString const freshMigPath = freshTmp.filePath(QStringLiteral("migrations.json"));
+        RavelConfig freshCfg(false);
+        freshCfg.loadFromPaths(freshCfgPath, freshTmp.filePath(QStringLiteral("theme.toml")), false);
+        freshCfg.setPersistenceEnabled(true);
+        expect(!freshCfg.migrateAutomationSpaceLoginsOffOnce(freshMigPath)
+                && !QFileInfo::exists(freshCfgPath)
+                && readText(freshMigPath).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
+            QStringLiteral("RAV-49: fresh config stays untouched and records migration flag"));
+    }
+
+    // Case E: Read-only config.toml with Automation Space on Share fails safe without writing migration flag.
+    {
+        QTemporaryDir roTmp;
+        QString const roCfgPath = roTmp.filePath(QStringLiteral("config.toml"));
+        QString const roMigPath = roTmp.filePath(QStringLiteral("migrations.json"));
+        expect(writeText(roCfgPath, QByteArrayLiteral(
+                   "[automation]\n"
+                   "enabled = true\n"
+                   "\n"
+                   "[automation.spaces.automation]\n"
+                   "trust = \"full-control\"\n"
+                   "allow_agent_auth = true\n")),
+            QStringLiteral("RAV-49: wrote read-only automation config"));
+        expect(QFile::setPermissions(roCfgPath, QFileDevice::ReadOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther),
+            QStringLiteral("RAV-49: marked config read-only"));
+        RavelConfig roCfg(false);
+        roCfg.loadFromPaths(roCfgPath, roTmp.filePath(QStringLiteral("theme.toml")), false);
+        roCfg.setPersistenceEnabled(true);
+        bool const roMigrated = roCfg.migrateAutomationSpaceLoginsOffOnce(roMigPath);
+        QFile::setPermissions(roCfgPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        expect(!roMigrated
+                && !QFileInfo::exists(roMigPath)
+                && roCfg.spaceAutomationAllowAuth(QStringLiteral("automation")),
+            QStringLiteral("RAV-49: read-only config does not mutate state or record migration flag"));
+    }
+}
+
 void testUseDefaultKeepsMigratedLegacyMeaning()
 {
     // Review must-fix: with only old keys on disk, the kind's menu shows "Use default" checked.
@@ -2121,6 +2252,7 @@ int main(int argc, char** argv)
     testAppearanceStrictness();
     testAutomationSpaceEnabledConfig();
     testAutomationSpaceDefaultsSignedInOff();
+    testAutomationSpaceLoginsOffMigration();
     testMotionConfig();
     testScrollingConfig();
     testPrivacyConfig();

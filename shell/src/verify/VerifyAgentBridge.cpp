@@ -2502,6 +2502,72 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         tabMgr->closeTab(autoOffTab);
                     if (userAutoTab >= 0)
                         tabMgr->closeTab(userAutoTab);
+
+                    // 16e. Status reports "off" / "shared" / "sandboxed", and switching Personal Space
+                    // from Share saved logins to Off immediately cancels an in-flight op and refuses reads.
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const statusOff = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const statusOffOk = statusOff.value(QStringLiteral("spaces")).toObject()
+                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("off");
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                    config->flushPendingWrites();
+                    QJsonObject const statusSandbox = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const statusSandboxOk = statusSandbox.value(QStringLiteral("spaces")).toObject()
+                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed");
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    QJsonObject const statusShared = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const statusSharedOk = statusShared.value(QStringLiteral("spaces")).toObject()
+                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("shared");
+
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(personalId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(personalId, true);
+                    config->addSpaceAutomationDomain(personalId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const personalReadAllowed = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    bool const personalSharedReadOk = personalReadAllowed.value(QStringLiteral("ok")).toBool(false)
+                        && personalReadAllowed.value(QStringLiteral("logins")).toString() == QStringLiteral("shared")
+                        && QJsonDocument(personalReadAllowed).toJson(QJsonDocument::Compact).contains("ravel42=shared");
+                    QJsonObject personalFlipWaitCancelled;
+                    bool personalFlipWaitDone = false;
+                    agentBridgeService.handleCommand(
+                        QStringLiteral("wait"),
+                        QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("wait") },
+                            { QStringLiteral("tab_id"), personalTabId },
+                            { QStringLiteral("selector"), QStringLiteral("#never-appears-personal-off") },
+                            { QStringLiteral("timeout_ms"), 5000 },
+                        },
+                        [&](QJsonObject const& r) {
+                            personalFlipWaitCancelled = r;
+                            personalFlipWaitDone = true;
+                        });
+                    waitUntil([]() { return false; }, 60);
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    waitUntil([&]() { return personalFlipWaitDone; }, 1500);
+                    QJsonObject const personalReadAfterOff = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const personalStatusAfterOff = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const personalOffImmediateOk = personalSharedReadOk
+                        && personalFlipWaitDone
+                        && isAuthDenied(personalFlipWaitCancelled)
+                        && isAuthDenied(personalReadAfterOff)
+                        && noSecretLeak(personalReadAfterOff)
+                        && personalStatusAfterOff.value(QStringLiteral("spaces")).toObject()
+                            .value(personalId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("off");
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
                     config->setSpaceWebMode(autoId, QStringLiteral("allowed-only"));
                     config->setSpaceAutomationAllowAuth(autoId, true);
                     config->flushPendingWrites();
@@ -2510,11 +2576,12 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && roPersonalBlocked && fcSharedAllRefused
                         && userAutoTabRefused && autoOffLoaded && autoOffIsPrivate
                         && autoOffListedOnlyAgent && autoOffPublicWorks && autoOffSplitOk
-                        && autoOffPublicHostOk && flippedToShared && flippedBackToPrivate;
+                        && autoOffPublicHostOk && flippedToShared && flippedBackToPrivate
+                        && statusOffOk && statusSandboxOk && statusSharedOk && personalOffImmediateOk;
                     reportStep(
                         QStringLiteral("16.rav49-signed-in-off-automation-and-p2"),
                         step16Ok,
-                        QStringLiteral("inbox=%1/%2 roPersonal=%3 fcShared=%4 userAuto=%5 autoOffPriv=%6 list=%7 pubWork=%8 split=%9 pubHost=%10 flipOn=%11 flipOff=%12")
+                        QStringLiteral("inbox=%1/%2 roPersonal=%3 fcShared=%4 userAuto=%5 autoOffPriv=%6 list=%7 pubWork=%8 split=%9 pubHost=%10 flipOn=%11 flipOff=%12 status=%13/%14/%15 persOff=%16")
                             .arg(inboxLoaded ? "true" : "false")
                             .arg(personalInboxHasCookie ? "true" : "false")
                             .arg(roPersonalBlocked ? "true" : "false")
@@ -2526,7 +2593,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(autoOffSplitOk ? "true" : "false")
                             .arg(autoOffPublicHostOk ? "true" : "false")
                             .arg(flippedToShared ? "true" : "false")
-                            .arg(flippedBackToPrivate ? "true" : "false"));
+                            .arg(flippedBackToPrivate ? "true" : "false")
+                            .arg(statusOffOk ? "true" : "false")
+                            .arg(statusSandboxOk ? "true" : "false")
+                            .arg(statusSharedOk ? "true" : "false")
+                            .arg(personalOffImmediateOk ? "true" : "false"));
                 }
 
                 // Check 17 (RAV-127): Essentials are hard-denied for every agent command (read or

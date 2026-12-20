@@ -1275,6 +1275,7 @@ private:
     bool m_sessionWriteProtected { false };
     QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
+    QHash<QString, bool> m_lastWorkspaceAllowAuth;
     bool m_lastAutomationAllowAuth { false };
     bool m_lastAutomationSpaceConfigEnabled { true };
     bool m_lastAutomationSpaceEffective { false };

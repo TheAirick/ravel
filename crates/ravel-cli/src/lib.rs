@@ -10,8 +10,8 @@ use ravel_ipc::{
     resolve_automation_socket_path, resolve_config_path, resolve_effective_palette_provider,
     resolve_palette_socket_path, resolve_socket_path, rules, supported_launcher_ids,
     validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
-    AutomationLogins, AutomationTrust, ClickRequest, CloseTabRequest, Command, ConfigError,
-    ConsoleRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LiveTabsRequest,
+    AutomationLogins, AutomationTrust, AutomationWeb, ClickRequest, CloseTabRequest, Command,
+    ConfigError, ConsoleRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LiveTabsRequest,
     NavigateRequest, OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse,
     PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError,
     ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
@@ -532,6 +532,18 @@ pub struct StatusReport {
     /// memory, which reopens by its address), and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unloaded: Vec<KeptLoadedTab>,
+    /// Per-Space automation access and effective logins mode from `config.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation_spaces: Vec<SpaceAutomationStatus>,
+}
+
+/// Configured per-Space automation summary reported by `ravel status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpaceAutomationStatus {
+    pub space: String,
+    pub trust: String,
+    pub logins: String,
+    pub web: String,
 }
 
 /// A tab kept loaded past its unload time, and why ("still loading", "unsaved text", ...).
@@ -1907,6 +1919,24 @@ fn run_status(
         }
     });
 
+    let automation_spaces: Vec<SpaceAutomationStatus> = config
+        .automation
+        .spaces
+        .iter()
+        .map(|(space_id, space_cfg)| {
+            let eff = config.effective_space_automation(space_id);
+            SpaceAutomationStatus {
+                space: space_id.clone(),
+                trust: eff.trust.as_str().to_owned(),
+                logins: eff.effective_logins_str().to_owned(),
+                web: space_cfg
+                    .web
+                    .unwrap_or(AutomationWeb::AllowedOnly)
+                    .as_str()
+                    .to_owned(),
+            }
+        })
+        .collect();
     let report = match live_status {
         Some((version, daemon_pid, active_tabs, shell_connected)) => StatusReport {
             ok: true,
@@ -1926,6 +1956,7 @@ fn run_status(
             memory: Some(memory_report.clone()),
             kept_loaded: kept_loaded.clone(),
             unloaded: unloaded.clone(),
+            automation_spaces: automation_spaces.clone(),
         },
         None => StatusReport {
             ok: false,
@@ -1945,6 +1976,7 @@ fn run_status(
             memory: Some(memory_report.clone()),
             kept_loaded: kept_loaded.clone(),
             unloaded: unloaded.clone(),
+            automation_spaces: automation_spaces.clone(),
         },
     };
 
@@ -1987,8 +2019,23 @@ fn run_status(
             sanitize_terminal_single_line(socket_display),
         )
     };
+    let spaces_text = if report.automation_spaces.is_empty() {
+        String::new()
+    } else {
+        let mut s = String::from("\nspaces:");
+        for sp in &report.automation_spaces {
+            s.push_str(&format!(
+                "\n  {}: access={}, logins={}, web={}",
+                sanitize_terminal_single_line(&sp.space),
+                sanitize_terminal_single_line(&sp.trust),
+                sanitize_terminal_single_line(&sp.logins),
+                sanitize_terminal_single_line(&sp.web),
+            ));
+        }
+        s
+    };
     Ok(format!(
-        "{base}\n{}{}{}",
+        "{base}{spaces_text}\n{}{}{}",
         memory::render(&memory_report, verbose),
         render_kept_loaded(&kept_loaded),
         render_unloaded(&unloaded)
@@ -3041,6 +3088,75 @@ mod tests {
 
         assert!(out.contains("automation.enabled: false"));
         assert!(out.contains("off by default"));
+    }
+
+    #[test]
+    fn status_command_reports_space_effective_logins_modes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let missing_sock = dir.path().join("ravel").join("socket");
+        fs::write(
+            &cfg_path,
+            r#"
+            [automation]
+            enabled = true
+
+            [automation.spaces.automation]
+            trust = "read-only"
+            allow_agent_auth = false
+            web = "public"
+
+            [automation.spaces.research]
+            trust = "full-control"
+            logins = "sandboxed"
+
+            [automation.spaces.personal]
+            trust = "full-control"
+            allow_agent_auth = true
+            "#,
+        )
+        .expect("write config");
+
+        let json_out = run(CliArgs {
+            config: Some(cfg_path.clone()),
+            socket: Some(missing_sock.clone()),
+            json: true,
+            command: CliCommand::Status { verbose: false },
+        })
+        .expect("status --json should succeed");
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).expect("valid json");
+        let spaces = parsed["automation_spaces"]
+            .as_array()
+            .expect("automation_spaces array");
+        assert_eq!(spaces.len(), 3);
+        assert_eq!(spaces[0]["space"], "automation");
+        assert_eq!(spaces[0]["trust"], "read-only");
+        assert_eq!(spaces[0]["logins"], "off");
+        assert_eq!(spaces[0]["web"], "public");
+        assert_eq!(spaces[1]["space"], "personal");
+        assert_eq!(spaces[1]["logins"], "shared");
+        assert_eq!(spaces[2]["space"], "research");
+        assert_eq!(spaces[2]["logins"], "sandboxed");
+
+        let text_out = run(CliArgs {
+            config: Some(cfg_path),
+            socket: Some(missing_sock),
+            json: false,
+            command: CliCommand::Status { verbose: false },
+        })
+        .expect("status text should succeed");
+        assert!(
+            text_out.contains("automation: access=read-only, logins=off, web=public"),
+            "{text_out}"
+        );
+        assert!(
+            text_out.contains("personal: access=full-control, logins=shared, web=allowed-only"),
+            "{text_out}"
+        );
+        assert!(
+            text_out.contains("research: access=full-control, logins=sandboxed, web=allowed-only"),
+            "{text_out}"
+        );
     }
 
     #[test]

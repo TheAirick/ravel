@@ -573,6 +573,35 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                             .arg(heldResp.value(QStringLiteral("status")).toString()));
                 }
 
+                // Step 6c: RAV-49 — switching Share saved logins -> Off refuses signed-in reads at once.
+                {
+                    config->setSpaceAutomationAllowAuth(autoSpaceId, false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const offReadResp = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("auth"), true },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
+                    });
+                    QJsonObject const statusResp = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("status") },
+                    });
+                    QString const reportedLogins = statusResp.value(QStringLiteral("spaces")).toObject()
+                        .value(autoSpaceId).toObject().value(QStringLiteral("logins")).toString();
+                    bool const step6cOk = !offReadResp.value(QStringLiteral("ok")).toBool(true)
+                        && offReadResp.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && offReadResp.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed")
+                        && reportedLogins == QStringLiteral("off");
+                    reportStep(
+                        QStringLiteral("6c.rav49-share-to-off-refused"),
+                        step6cOk,
+                        QStringLiteral("reason=%1 logins=%2")
+                            .arg(offReadResp.value(QStringLiteral("reason")).toString(), reportedLogins));
+                    config->setSpaceAutomationAllowAuth(autoSpaceId, true);
+                    config->flushPendingWrites();
+                }
+
                 // Step 7: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
                 if (seedTabId >= 0)
                     tabMgr->closeTab(seedTabId);

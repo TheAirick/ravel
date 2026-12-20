@@ -849,6 +849,8 @@ int main(int argc, char* argv[])
         config->setPersistenceEnabled(true);
     } else {
         config->setPersistenceEnabled(sessionPersistenceEnabled);
+        if (sessionPersistenceEnabled)
+            config->migrateAutomationSpaceLoginsOffOnce(Ravel::RavelConfig::defaultMigrationStatePath());
     }
 
     // RAV-98 (S6): run first-launch CLI URLs through ShellHandoff::validateHandoffUrl, matching

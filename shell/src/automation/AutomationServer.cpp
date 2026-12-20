@@ -618,6 +618,17 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         payload.insert(QStringLiteral("automation_enabled"), cfg ? cfg->automationEnabled() : false);
         payload.insert(QStringLiteral("automation_space_enabled"), cfg ? cfg->automationSpaceEnabled() : false);
         payload.insert(QStringLiteral("shell_connected"), true);
+        if (cfg) {
+            QJsonObject spaces;
+            for (QString const& key : cfg->configuredAutomationSpaceKeys()) {
+                QJsonObject entry;
+                entry.insert(QStringLiteral("trust"), cfg->spaceAutomationTrust(key));
+                entry.insert(QStringLiteral("logins"), cfg->spaceEffectiveLoginsMode(key));
+                entry.insert(QStringLiteral("web"), cfg->spaceWebMode(key));
+                spaces.insert(key, entry);
+            }
+            payload.insert(QStringLiteral("spaces"), spaces);
+        }
         writeResponseAndDestroy(client, encodeOkEnvelope(reqId, payload));
         return;
     }

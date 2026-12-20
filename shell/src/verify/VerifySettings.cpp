@@ -1398,24 +1398,40 @@ bool runVerifySettings(VerifyContext& ctx)
                         QMetaObject::invokeMethod(defaultTrustSeg, "activate", Q_ARG(QVariant, QStringLiteral("read-only")));
                         pumpMs(40);
                         // Changing Access MUST NOT silently escalate allow_agent_auth or falsely show "Share saved logins"
-                        // RAV-49 S2: Off wording clearly explains what off means + includes a plain-English InfoTip.
+                        // RAV-49: Off is selectable explicitly, Allowed websites hides unless Share saved logins is picked.
                         QString const offSub = defaultLoginsRow->property("subtitle").toString();
                         QString const loginsTip = defaultLoginsRow->property("infoTip").toString();
                         bool const offCopyOk = offSub.contains(QStringLiteral("never see pages where you're signed in"))
-                            && !loginsTip.isEmpty();
+                            && loginsTip.contains(QStringLiteral("Off:"))
+                            && loginsTip.contains(QStringLiteral("Sandboxed"))
+                            && loginsTip.contains(QStringLiteral("Share saved logins"));
                         bool const noSilentEscalation = !config->spaceAutomationAllowAuth(QStringLiteral("default"))
-                            && defaultLoginsSeg->property("currentValue").toString().isEmpty()
+                            && defaultLoginsSeg->property("currentValue").toString() == QStringLiteral("off")
+                            && !defaultDomainsRow->isVisible()
                             && offCopyOk;
                         QMetaObject::invokeMethod(defaultLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
                         pumpMs(40);
                         bool const explicitShareWorks = config->spaceAutomationAllowAuth(QStringLiteral("default"))
-                            && defaultLoginsSeg->property("currentValue").toString() == QStringLiteral("shared");
+                            && defaultLoginsSeg->property("currentValue").toString() == QStringLiteral("shared")
+                            && defaultDomainsRow->isVisible()
+                            && defaultDomains->isEnabled();
+                        // RAV-49: Switching Share -> Off takes effect at once, hides Allowed websites, and persists across reload.
+                        QMetaObject::invokeMethod(defaultLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("off")));
+                        pumpMs(40);
+                        config->flushPendingWrites();
+                        Ravel::RavelConfig reloadedDefault(false);
+                        reloadedDefault.loadFromPaths(verifySandboxConfigPath, config->themeFilePath(), false);
+                        bool const offAfterShareWorks = !config->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && defaultLoginsSeg->property("currentValue").toString() == QStringLiteral("off")
+                            && !defaultDomainsRow->isVisible()
+                            && reloadedDefault.spaceEffectiveLoginsMode(QStringLiteral("default")) == QStringLiteral("off");
+                        bool const noDupFooterClear = findQuickItem(settingsPage, QStringLiteral("settingsButton_clear_sandbox")) == nullptr;
                         clickReactiveOk = defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
                             && defaultLoginsRow->isVisible()
-                            && defaultDomainsRow->isVisible()
-                            && defaultDomains->isEnabled()
                             && noSilentEscalation
-                            && explicitShareWorks;
+                            && explicitShareWorks
+                            && offAfterShareWorks
+                            && noDupFooterClear;
 
                         // RAV-49: "Let agents browse public websites" toggle writes web = public / allowed-only.
                         if (defaultPublicWebRow && defaultPublicWebToggle) {
@@ -1437,9 +1453,13 @@ bool runVerifySettings(VerifyContext& ctx)
                         }
 
                         QVariantList const lm = defaultLoginsSeg->property("model").toList();
-                        loginsLabelsOk = lm.size() == 2
-                            && lm[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Sandboxed (no logins)")
-                            && lm[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
+                        loginsLabelsOk = lm.size() == 3
+                            && lm[0].toMap().value(QStringLiteral("value")).toString() == QStringLiteral("off")
+                            && lm[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Off")
+                            && lm[1].toMap().value(QStringLiteral("value")).toString() == QStringLiteral("sandboxed")
+                            && lm[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Sandboxed (no logins)")
+                            && lm[2].toMap().value(QStringLiteral("value")).toString() == QStringLiteral("shared")
+                            && lm[2].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
                     }
 
                     // Dedicated Automation Space toggle hides/shows Automation Space cleanly
@@ -1454,14 +1474,40 @@ bool runVerifySettings(VerifyContext& ctx)
                         auto* autoCardOn = findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation"));
                         auto* autoLoginsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_logins_automation"));
                         auto* autoLoginsSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_logins_automation"));
+                        auto* autoDomainsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_domains_automation"));
                         bool const shownOn = config->automationSpaceEnabled() && autoCardOn != nullptr;
                         bool const autoDefaultsOffOk = config->spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
                             && !config->spaceAutomationAllowAuth(QStringLiteral("automation"))
-                            && autoLoginsSeg && autoLoginsSeg->property("currentValue").toString().isEmpty()
+                            && autoLoginsSeg && autoLoginsSeg->property("currentValue").toString() == QStringLiteral("off")
+                            && autoDomainsRow && !autoDomainsRow->isVisible()
                             && autoLoginsRow
                             && autoLoginsRow->property("subtitle").toString().contains(QStringLiteral("never see pages where you're signed in"))
                             && autoLoginsRow->property("infoTip").toString().contains(QStringLiteral("Essentials"));
-                        dedicatedToggleOk = hiddenOff && shownOn && autoDefaultsOffOk;
+                        bool autoCycleOk = false;
+                        if (autoLoginsSeg && autoLoginsRow && autoDomainsRow) {
+                            QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
+                            pumpMs(40);
+                            bool const shareShowsDomains = autoDomainsRow->isVisible()
+                                && config->spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared");
+                            QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("sandboxed")));
+                            pumpMs(40);
+                            bool const sandboxShowsClearAndHidesDomains = !autoDomainsRow->isVisible()
+                                && config->spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed")
+                                && autoLoginsRow->property("captionActionLabel").toString() == QStringLiteral("Clear Sandbox")
+                                && findQuickItem(settingsPage, QStringLiteral("settingsButton_clear_sandbox")) == nullptr;
+                            QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("off")));
+                            pumpMs(40);
+                            config->flushPendingWrites();
+                            Ravel::RavelConfig reloadedAuto(false);
+                            reloadedAuto.loadFromPaths(verifySandboxConfigPath, config->themeFilePath(), false);
+                            bool const offFromSandboxPersists = !autoDomainsRow->isVisible()
+                                && autoLoginsSeg->property("currentValue").toString() == QStringLiteral("off")
+                                && config->spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared")
+                                && !config->spaceAutomationAllowAuth(QStringLiteral("automation"))
+                                && reloadedAuto.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("off");
+                            autoCycleOk = shareShowsDomains && sandboxShowsClearAndHidesDomains && offFromSandboxPersists;
+                        }
+                        dedicatedToggleOk = hiddenOff && shownOn && autoDefaultsOffOk && autoCycleOk;
                     }
 
                     // Leaving automation -> tabs MUST stay on #tabs without snapping back to #appearance!

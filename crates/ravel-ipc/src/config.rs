@@ -2502,6 +2502,22 @@ pub struct EffectiveSpaceAutomation {
     pub has_explicit_policy: bool,
 }
 
+impl EffectiveSpaceAutomation {
+    #[must_use]
+    pub const fn effective_logins_str(&self) -> &'static str {
+        match self.logins {
+            AutomationLogins::Sandboxed => "sandboxed",
+            AutomationLogins::Shared => {
+                if self.configured_allow_agent_auth {
+                    "shared"
+                } else {
+                    "off"
+                }
+            }
+        }
+    }
+}
+
 /// Per-Space login/cookie isolation mode (`[automation.spaces.<id>] logins`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -3902,6 +3918,7 @@ mod tests {
         let auto_eff = parsed.effective_space_automation("automation");
         assert_eq!(auto_eff.logins, AutomationLogins::Sandboxed);
         assert_eq!(auto_eff.logins.as_str(), "sandboxed");
+        assert_eq!(auto_eff.effective_logins_str(), "sandboxed");
         assert!(
             auto_eff.allow_agent_auth,
             "sandboxed Space allows reads without allow_agent_auth when enabled and trust != off"
@@ -3910,7 +3927,26 @@ mod tests {
         let work_eff = parsed.effective_space_automation("work");
         assert_eq!(work_eff.logins, AutomationLogins::Shared);
         assert_eq!(work_eff.logins.as_str(), "shared");
+        assert_eq!(work_eff.effective_logins_str(), "off");
         assert!(!work_eff.allow_agent_auth);
+
+        let shared_cfg = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+
+            [automation.spaces.personal]
+            trust = "full-control"
+            allow_agent_auth = true
+            "#,
+        )
+        .expect("shared config must parse");
+        assert_eq!(
+            shared_cfg
+                .effective_space_automation("personal")
+                .effective_logins_str(),
+            "shared"
+        );
 
         let personal_eff = parsed.effective_space_automation("personal");
         assert_eq!(personal_eff.logins, AutomationLogins::Sandboxed);

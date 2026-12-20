@@ -8863,38 +8863,59 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents();
                         }
 
-                        // Changing Access MUST NOT silently escalate allow_agent_auth from false -> true,
-                        // and legacy/default (shared, allow_agent_auth=false) Spaces must NOT falsely display "Share saved logins"!
+                        // Changing Access MUST NOT silently escalate allow_agent_auth from false -> true:
+                        // Logins starts explicitly at "off" and Allowed websites stays hidden until Share saved logins is picked.
                         check(defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
                                 && loginsRow->isVisible()
-                                && domainsRow->isVisible()
-                                && domChips->isEnabled()
+                                && !domainsRow->isVisible()
                                 && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
-                                && loginsSeg->property("currentValue").toString().isEmpty(),
-                            "RAV-42 UX: clicking 'Read-only' expands Logins & Allowed websites without silently escalating allowAgentAuth");
+                                && loginsSeg->property("currentValue").toString() == QStringLiteral("off")
+                                && findVisual(autoRoot, QStringLiteral("settingsButton_clear_sandbox")) == nullptr,
+                            "RAV-42/RAV-49 UX: clicking 'Read-only' shows Logins='off', hides Allowed websites, and removes duplicate Clear Sandbox footer button");
 
-                        // Explicitly selecting "Share saved logins" grants allowAgentAuth=true; "Sandboxed" clears it!
+                        // 3-way Logins: Off -> Share saved logins -> Off -> Sandboxed -> Off -> Share saved logins.
                         QVariantList const loginsModel = loginsSeg->property("model").toList();
-                        bool const shortLoginsLabelsOk = loginsModel.size() == 2
-                            && loginsModel[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Sandboxed (no logins)")
-                            && loginsModel[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
+                        bool const shortLoginsLabelsOk = loginsModel.size() == 3
+                            && loginsModel[0].toMap().value(QStringLiteral("value")).toString() == QStringLiteral("off")
+                            && loginsModel[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Off")
+                            && loginsModel[1].toMap().value(QStringLiteral("value")).toString() == QStringLiteral("sandboxed")
+                            && loginsModel[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Sandboxed (no logins)")
+                            && loginsModel[2].toMap().value(QStringLiteral("value")).toString() == QStringLiteral("shared")
+                            && loginsModel[2].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
                         QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
                         QCoreApplication::processEvents();
                         bool const explicitSharedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
                             && cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
-                            && loginsSeg->property("currentValue").toString() == QStringLiteral("shared");
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("shared")
+                            && domainsRow->isVisible()
+                            && domChips->isEnabled();
+                        QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("off")));
+                        QCoreApplication::processEvents();
+                        bool const offFromSharedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
+                            && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("off")
+                            && !domainsRow->isVisible();
                         QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("sandboxed")));
                         QCoreApplication::processEvents();
                         bool const sandboxedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("sandboxed")
                             && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
-                            && loginsSeg->property("currentValue").toString() == QStringLiteral("sandboxed");
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("sandboxed")
+                            && !domainsRow->isVisible();
+                        QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("off")));
+                        QCoreApplication::processEvents();
+                        bool const offFromSandboxedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
+                            && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("off")
+                            && !domainsRow->isVisible();
                         QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
                         QCoreApplication::processEvents();
                         bool const sharedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
                             && cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
-                            && loginsSeg->property("currentValue").toString() == QStringLiteral("shared");
-                        check(shortLoginsLabelsOk && explicitSharedSynced && sandboxedSynced && sharedSynced,
-                            "RAV-42 UX: Logins control uses short non-truncating labels and only grants allowAgentAuth on explicit Share saved logins");
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("shared")
+                            && domainsRow->isVisible();
+                        check(shortLoginsLabelsOk && explicitSharedSynced && offFromSharedSynced
+                                && sandboxedSynced && offFromSandboxedSynced && sharedSynced,
+                            "RAV-42/RAV-49 UX: 3-way Logins control supports Off/Sandboxed/Share and only shows Allowed websites on Share");
 
                         // RAV-37 URL auto-trim: paste full URL into live SettingsDomainChips and press Enter -> emits domainAdded("netflix.com") with zero error!
                         {

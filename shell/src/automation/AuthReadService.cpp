@@ -291,7 +291,49 @@ bool AuthReadService::evaluateNavigationTarget(ActiveJob* job, QString const& ta
 
 void AuthReadService::setConfig(RavelConfig* config)
 {
+    if (m_configConn) {
+        QObject::disconnect(m_configConn);
+        m_configConn = {};
+    }
     m_config = config;
+    if (!m_config)
+        return;
+    m_configConn = QObject::connect(m_config, &RavelConfig::configChanged, this, [this]() {
+        RavelConfig* cfg = m_config.data();
+        if (!cfg || m_jobs.empty())
+            return;
+        std::vector<std::pair<ActiveJob*, PolicyDecision>> toAbort;
+        for (auto const& job : m_jobs) {
+            if (!job || job->finished)
+                continue;
+            PolicyDecision dec = AuthReadPolicy::evaluateSpaceReadPolicy(
+                cfg, true, job->spaceId, job->spaceName, job->requestedUrl);
+            if (!dec.allowed) {
+                toAbort.emplace_back(job.get(), dec);
+                continue;
+            }
+            if (job->loginsMode != cfg->spaceEffectiveLoginsMode(job->spaceId, job->spaceName)) {
+                PolicyDecision changed;
+                changed.status = QStringLiteral("denied");
+                changed.reason = QStringLiteral("auth_not_allowed");
+                changed.message = QStringLiteral("Logins setting changed for this Space.");
+                toAbort.emplace_back(job.get(), changed);
+            }
+        }
+        for (auto const& [jobPtr, dec] : toAbort) {
+            if (jobPtr->finished)
+                continue;
+            finishJob(
+                jobPtr,
+                AuthReadPolicy::buildDeniedOrErrorJson(
+                    dec.status,
+                    dec.reason,
+                    dec.message,
+                    jobPtr->spaceName,
+                    jobPtr->requestedUrl,
+                    jobPtr->finalUrl));
+        }
+    });
 }
 
 void AuthReadService::setTabManager(TabManager* tabManager)
@@ -665,7 +707,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     // Sandboxed Space can use it, so a read after every Sandboxed tab was unloaded is still signed in).
     // Ravel strictly enforces per-Space trust, logins, allow_agent_auth, and allowed_domains policies.
     ensureDownloadGuardInstalled();
-    QString const loginsMode = cfg->spaceLoginsMode(spaceId, spaceName);
+    QString const loginsMode = cfg->spaceEffectiveLoginsMode(spaceId, spaceName);
     bool const sandboxed = (loginsMode == QStringLiteral("sandboxed"));
     auto viewOrError = WebView::HeadlessWebView::try_create(
         themeOrError.release_value(),

@@ -1110,7 +1110,7 @@ QString AgentBridgeService::effectiveTabLoginsMode(int tabId, QString const& spa
             return QStringLiteral("sandboxed");
     }
     RavelConfig* cfg = effectiveConfig();
-    return cfg ? cfg->spaceLoginsMode(spaceId, spaceName) : QStringLiteral("shared");
+    return cfg ? cfg->spaceEffectiveLoginsMode(spaceId, spaceName) : QStringLiteral("off");
 }
 
 void AgentBridgeService::syncConsoleCaptureForTab(int tabId)

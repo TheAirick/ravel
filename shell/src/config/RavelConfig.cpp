@@ -18,6 +18,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJSEngine>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -4419,6 +4421,88 @@ QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const& spa
     if (policy.has_value() && policy->logins.has_value() && isValidLoginsMode(*policy->logins))
         return *policy->logins;
     return QStringLiteral("shared");
+}
+
+QString RavelConfig::spaceEffectiveLoginsMode(QString const& spaceKey, QString const& spaceName) const
+{
+    if (spaceLoginsMode(spaceKey, spaceName) == QStringLiteral("sandboxed"))
+        return QStringLiteral("sandboxed");
+    return spaceAutomationAllowAuth(spaceKey, spaceName)
+        ? QStringLiteral("shared")
+        : QStringLiteral("off");
+}
+
+QString RavelConfig::defaultMigrationStatePath()
+{
+    QString stateBase = QString::fromLocal8Bit(qgetenv("XDG_STATE_HOME")).trimmed();
+    if (stateBase.isEmpty())
+        stateBase = QDir(QDir::homePath()).filePath(QStringLiteral(".local/state"));
+    return QDir(stateBase).filePath(QStringLiteral("ravel/migrations.json"));
+}
+
+bool RavelConfig::migrateAutomationSpaceLoginsOffOnce(QString const& migrationStatePath)
+{
+    static QString const kMigrationKey = QStringLiteral("automation_space_logins_off_v1");
+    constexpr qint64 kMaxMigrationStateBytes = 16 * 1024;
+
+    if (migrationStatePath.isEmpty() || !m_persistenceEnabled || !m_lastConfigFileValid)
+        return false;
+    if (QFileInfo(migrationStatePath).isSymLink())
+        return false;
+
+    QJsonObject obj;
+    ReadFileResult const read = readRegularFileUtf8(migrationStatePath, kMaxMigrationStateBytes);
+    if (read.status == ReadFileStatus::Ok) {
+        QJsonParseError err {};
+        QJsonDocument const doc = QJsonDocument::fromJson(read.rawBytes, &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject())
+            return false;
+        obj = doc.object();
+        if (obj.value(kMigrationKey).toBool(false))
+            return false;
+    } else if (read.status != ReadFileStatus::NotFound) {
+        return false;
+    }
+
+    // RAV-49: Only migrate the dedicated "automation" Space from shared logins to off;
+    // leave Personal, Test, and every other Space untouched.
+    auto const it = m_state.automationSpaces.constFind(QStringLiteral("automation"));
+    bool const needsFlip = (it != m_state.automationSpaces.constEnd()
+        && it->allowAgentAuth
+        && it->logins.value_or(QStringLiteral("shared")) != QStringLiteral("sandboxed"));
+    if (needsFlip) {
+        TargetProbeResult const probe = probeWriteTarget();
+        if (probe.status != TargetProbeStatus::WritableExisting
+            && probe.status != TargetProbeStatus::WritableCreate) {
+            return false;
+        }
+        setSpaceAutomationAllowAuth(QStringLiteral("automation"), false);
+        flushPendingWrites();
+        if (!m_pendingEdits.isEmpty() || m_saveState != QStringLiteral("saved"))
+            return false;
+    }
+
+    if (QFileInfo(migrationStatePath).isSymLink())
+        return false;
+    QString const dirPath = QFileInfo(migrationStatePath).absolutePath();
+    if (dirPath.isEmpty() || !QDir().mkpath(dirPath))
+        return false;
+    ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+
+    obj.insert(kMigrationKey, true);
+    QByteArray const jsonBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
+
+    QSaveFile sf(migrationStatePath);
+    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    if (sf.write(jsonBytes) != jsonBytes.size()) {
+        sf.cancelWriting();
+        return false;
+    }
+    if (!sf.commit())
+        return false;
+    ::chmod(QFile::encodeName(migrationStatePath).constData(), 0600);
+    return needsFlip;
 }
 
 QString RavelConfig::spaceWebMode(QString const& spaceKey, QString const& spaceName) const

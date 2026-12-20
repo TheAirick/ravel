@@ -591,6 +591,61 @@ void test_peek_link_routing_search()
     check(ok, "peek-link-routing-search", res.toVariant().toString());
 }
 
+void test_space_logins_search()
+{
+    QJSEngine engine;
+    QJSValue const res = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        const ctx = {
+            boostDomains: [],
+            builtinActions: [],
+            customActions: [],
+            spaces: [
+                { id: "default", name: "Personal" },
+                { id: "automation", name: "Automation" }
+            ],
+            shortcutGroups: []
+        };
+        const byLogins = search("logins", ctx).flat.map(e => e.id);
+        const bySandboxed = search("sandboxed", ctx).flat.map(e => e.id);
+        const bySignedIn = search("signed in", ctx).flat.map(e => e.id);
+        const byShare = search("share saved logins", ctx).flat.map(e => e.id);
+        const entry = expandTemplates(ctx).find(e => e.id === "space_logins_automation");
+        const domEntry = { id: "space_domains_default", page: "automation", card: "Personal", title: "Allowed websites", kind: "chips" };
+        return {
+            foundLogins: byLogins.includes("space_logins_default") && byLogins.includes("space_logins_automation"),
+            foundSandboxed: bySandboxed.includes("space_logins_automation"),
+            foundSignedIn: bySignedIn.includes("space_logins_automation"),
+            foundShare: byShare.includes("space_logins_default"),
+            valOff: valueText(entry, { spaceEffectiveLoginsMode: () => "off" }),
+            valSandboxed: valueText(entry, { spaceEffectiveLoginsMode: () => "sandboxed" }),
+            valShared: valueText(entry, { spaceEffectiveLoginsMode: () => "shared" }),
+            hintAutoOff: hiddenHint(entry, { automationEnabled: false }),
+            hintTrustOff: hiddenHint(entry, { automationEnabled: true, spaceAutomationTrust: () => "off" }),
+            hintDomainsOff: hiddenHint(domEntry, {
+                automationEnabled: true,
+                spaceAutomationTrust: () => "read-only",
+                spaceLoginsMode: () => "shared",
+                spaceAutomationAllowAuth: () => false
+            })
+        };
+    )JS"));
+    if (res.isError()) {
+        check(false, "space-logins-search", res.toString());
+        return;
+    }
+    bool const ok = res.property(QStringLiteral("foundLogins")).toBool()
+        && res.property(QStringLiteral("foundSandboxed")).toBool()
+        && res.property(QStringLiteral("foundSignedIn")).toBool()
+        && res.property(QStringLiteral("foundShare")).toBool()
+        && res.property(QStringLiteral("valOff")).toString() == QStringLiteral("Off")
+        && res.property(QStringLiteral("valSandboxed")).toString() == QStringLiteral("Sandboxed")
+        && res.property(QStringLiteral("valShared")).toString() == QStringLiteral("Share saved logins")
+        && res.property(QStringLiteral("hintAutoOff")).toString() == QStringLiteral("Shown when Allow local scripts & assistants is on")
+        && res.property(QStringLiteral("hintTrustOff")).toString() == QStringLiteral("Shown when Space access is on")
+        && res.property(QStringLiteral("hintDomainsOff")).toString() == QStringLiteral("Shown when Logins is Share saved logins");
+    check(ok, "space-logins-search", res.toVariant().toString());
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -606,6 +661,7 @@ int main(int argc, char** argv)
     test_hidden_child_hints();
     test_every_entry_value_plain();
     test_peek_link_routing_search();
+    test_space_logins_search();
     if (g_failed > 0) {
         std::cerr << "ravel-settings-search-tests: FAILED (" << g_failed << ")\n";
         return 1;

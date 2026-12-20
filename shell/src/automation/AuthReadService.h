@@ -78,6 +78,7 @@ private:
 
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;
+    QMetaObject::Connection m_configConn;
     std::vector<std::unique_ptr<ActiveJob>> m_jobs;
     std::vector<PendingStartupRead> m_pendingStartupReads;
     uint64_t m_startupPolicyListenerId { 0 };

@@ -1244,7 +1244,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_open_tab",
-            "description": "Open a new live https tab in an agent-allowed Space (defaults to Automation). Live tabs open sites in the Space's allowed_domains; in a Space with web = \"public\" AND logins = \"sandboxed\" any public site is allowed (never local/private addresses, checked by name and by what the name resolves to). Live tabs run in the normal browser, so Ravel checks the address you open but does not filter what the page itself loads; to just read a public page, prefer ravel_read. Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Open a new live https tab in an agent-allowed Space (defaults to Automation). Live tabs open sites in the Space's allowed_domains; in a Space with web = \"public\" AND logins = \"sandboxed\" (or logins off in the Automation Space) any public site is allowed (never local/private addresses, checked by name and by what the name resolves to). Live tabs run in the normal browser, so Ravel checks the address you open but does not filter what the page itself loads; to just read a public page, prefer ravel_read. Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1262,7 +1262,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_navigate",
-            "description": "Navigate an existing tab in an agent-allowed Space to an allowlisted https URL (or any public site when the Space has web = \"public\" and logins = \"sandboxed\"; local/private addresses are always refused, by name and by what the name resolves to). Live tabs run in the normal browser, so what the page itself loads is not filtered; to just read a public page, prefer ravel_read. Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Navigate an existing tab in an agent-allowed Space to an allowlisted https URL (or any public site when the Space has web = \"public\" and logins = \"sandboxed\", or logins off in the Automation Space; local/private addresses are always refused, by name and by what the name resolves to). Live tabs run in the normal browser, so what the page itself loads is not filtered; to just read a public page, prefer ravel_read. Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
