@@ -3,6 +3,7 @@
 #include "automation/AutomationServer.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialManager.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadGuard.h"
 #include "model/TabManager.h"
@@ -1044,6 +1045,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 invariantsHeld = invariantsHeld && checkUserInvariants();
 
                 // Popup (G4) & window.focus() (G5) from background agent tab: neither activates nor steals Space/focus.
+                // Agent click/Enter/Space are intentionally untrusted synthetic events (no transient user activation),
+                // so allow pop-ups briefly in this test app to exercise Ladybird's real on_new_web_view G4 path.
+                bool const prevBlockPopups = RavelWebApplication::the().blocks_pop_ups();
+                RavelWebApplication::the().set_blocks_pop_ups(false);
+                waitUntil([]() { return false; }, 60);
                 int const autoTabsBeforePopup = tabMgr->workspaceTabCount(autoId);
                 QJsonObject const popupClick = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("click") },
@@ -1051,6 +1057,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     { QStringLiteral("selector"), QStringLiteral("#popup-link") },
                 });
                 waitUntil([&]() { return tabMgr->workspaceTabCount(autoId) > autoTabsBeforePopup; }, 3000);
+                RavelWebApplication::the().set_blocks_pop_ups(prevBlockPopups);
                 int popupTabId = -1;
                 for (auto const& t : tabMgr->tabs()) {
                     if (t.workspaceId == autoId && t.id != bgTabId && t.agentOpened) {
@@ -3532,24 +3539,47 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && isWidgetNoticeOk(inlFillName) && isCaptchaBlocked(inlFillCap)
                         && isCaptchaBlocked(inlClickSub) && inlStayed;
 
+                    auto waitFocusId = [&](int tid, QString const& expectedId, int timeoutMs = 2000) -> bool {
+                        auto* v = tabMgr->webViewForTab(tid);
+                        if (!v)
+                            return false;
+                        QElapsedTimer et;
+                        et.start();
+                        while (et.elapsed() < timeoutMs) {
+                            QString activeId;
+                            bool done = false;
+                            v->evaluateJavaScript(
+                                QStringLiteral("document.activeElement ? (document.activeElement.id || '') : ''"),
+                                [&](QString const& r) {
+                                    activeId = r;
+                                    done = true;
+                                });
+                            waitUntil([&]() { return done; }, 400);
+                            if (activeId == expectedId)
+                                return true;
+                            waitUntil([]() { return false; }, 60);
+                        }
+                        return false;
+                    };
+
                     // 9. Focus inside iframe + hostile RegExp.prototype.test override (/rvkeyplain, /rvkeyhostile)
                     int const kpTab = openFixture(QStringLiteral("/rvkeyplain"));
-                    waitUntil([]() { return false; }, 500);
+                    bool const kpFocused = waitFocusId(kpTab, QStringLiteral("rc-iframe"));
                     QJsonObject const kpSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), kpTab } });
                     QJsonObject const kpKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), kpTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
-                    waitUntil([]() { return false; }, 400);
+                    waitUntil([]() { return false; }, 500);
                     auto* kpView = tabMgr->webViewForTab(kpTab);
                     QString const kpTitle = kpView ? kpView->title() : QString();
-                    bool const kpOk = isWidgetNoticeOk(kpSnap) && isCaptchaBlocked(kpKey) && kpTitle == QStringLiteral("Key form");
+                    bool const kpOk = kpFocused && isWidgetNoticeOk(kpSnap) && isCaptchaBlocked(kpKey) && kpTitle == QStringLiteral("Key form");
 
                     int const khTab = openFixture(QStringLiteral("/rvkeyhostile"));
-                    waitUntil([]() { return false; }, 500);
+                    bool const khFocused = waitFocusId(khTab, QStringLiteral("rc-iframe"));
                     QJsonObject const khSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), khTab } });
                     QJsonObject const khKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), khTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
-                    waitUntil([]() { return false; }, 400);
+                    waitUntil([]() { return false; }, 500);
                     auto* khView = tabMgr->webViewForTab(khTab);
                     QString const khTitle = khView ? khView->title() : QString();
-                    bool const khOk = isWidgetNoticeOk(khSnap) && isCaptchaBlocked(khKey) && khTitle == QStringLiteral("Key form");
+                    bool const khOk = khFocused && isWidgetNoticeOk(khSnap) && isCaptchaBlocked(khKey) && khTitle == QStringLiteral("Key form");
 
                     // 10. Tampered document.createElement -> fail closed as needs_attention/captcha
                     int const tmpTab = openFixture(QStringLiteral("/captcha-classifier-tamper"));
@@ -3560,7 +3590,53 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const tamperOk = isCaptchaBlocked(tmpSnap) && isCaptchaBlocked(tmpFill)
                         && isCaptchaBlocked(tmpClick) && isCaptchaBlocked(tmpShot);
 
-                    for (int tid : { dormantTab, hiddenTab, rcTab, tsTab, intTab, subTab, entTab, btnKeyTab, txtTab, inlTab, kpTab, khTab, tmpTab }) {
+                    // 11. Poisoned helper realm via Node.prototype.appendChild (/rv2poison) -> fail closed, checkbox never ticked
+                    int const psTab = openFixture(QStringLiteral("/rv2poison"));
+                    bool const psFocused = waitFocusId(psTab, QStringLiteral("rc-iframe"));
+                    QJsonObject const psSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), psTab } });
+                    QJsonObject const psKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), psTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
+                    waitUntil([]() { return false; }, 500);
+                    auto* psView = tabMgr->webViewForTab(psTab);
+                    QString const psTitle = psView ? psView->title() : QString();
+                    bool const poisonOk = psFocused && isCaptchaBlocked(psSnap) && isCaptchaBlocked(psKey) && psTitle == QStringLiteral("Key form");
+
+                    // 12. CAPTCHA iframe inside closed shadow root (/rv2shadow) -> Space cannot tick checkbox
+                    int const shTab = openFixture(QStringLiteral("/rv2shadow"));
+                    bool const shFocused = waitFocusId(shTab, QStringLiteral("host"));
+                    QJsonObject const shKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), shTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
+                    Q_UNUSED(shKey);
+                    waitUntil([]() { return false; }, 500);
+                    auto* shView = tabMgr->webViewForTab(shTab);
+                    QString const shTitle = shView ? shView->title() : QString();
+                    bool const shadowOk = shFocused && shTitle == QStringLiteral("Key form");
+
+                    // 13. Check-then-act focus race via MutationObserver (/rv2toctou) -> Space cannot tick checkbox
+                    int const toTab = openFixture(QStringLiteral("/rv2toctou"));
+                    bool const toFocused = waitFocusId(toTab, QStringLiteral("k-name"));
+                    QJsonObject const toSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), toTab } });
+                    waitUntil([]() { return false; }, 700);
+                    QJsonObject const toKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), toTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
+                    Q_UNUSED(toKey);
+                    waitUntil([]() { return false; }, 500);
+                    auto* toView = tabMgr->webViewForTab(toTab);
+                    QString const toTitle = toView ? toView->title() : QString();
+                    bool const toctouOk = toFocused && isWidgetNoticeOk(toSnap) && toTitle == QStringLiteral("Key form");
+
+                    // 14. JS-driven submit via type=button onclick form.submit() (/rv2jssubmit) -> refused, stays on form
+                    int const jsTab = openFixture(QStringLiteral("/rv2jssubmit"));
+                    QJsonObject const jsClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), jsTab }, { QStringLiteral("selector"), QStringLiteral("#jsbtn") } });
+                    waitUntil([]() { return false; }, 500);
+                    bool const jsStayed = tabUrlOf(jsTab).contains(QStringLiteral("/rv2jssubmit"));
+                    bool const jsSubOk = isCaptchaBlocked(jsClick) && jsStayed;
+
+                    // 15. JS-driven submit via oninput/onchange requestSubmit() (/rv2reqsubmit) -> refused, stays on form
+                    int const rqTab = openFixture(QStringLiteral("/rv2reqsubmit"));
+                    QJsonObject const rqFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), rqTab }, { QStringLiteral("selector"), QStringLiteral("#auto") }, { QStringLiteral("value"), QStringLiteral("x") } });
+                    waitUntil([]() { return false; }, 500);
+                    bool const rqStayed = tabUrlOf(rqTab).contains(QStringLiteral("/rv2reqsubmit"));
+                    bool const reqSubOk = isCaptchaBlocked(rqFill) && rqStayed;
+
+                    for (int tid : { dormantTab, hiddenTab, rcTab, tsTab, intTab, subTab, entTab, btnKeyTab, txtTab, inlTab, kpTab, khTab, tmpTab, psTab, shTab, toTab, jsTab, rqTab }) {
                         if (tid >= 0) {
                             sendAutomationJson(QJsonObject {
                                 { QStringLiteral("type"), QStringLiteral("close_tab") },
@@ -3571,11 +3647,12 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->clearSpaceAttention(captchaSpaceId);
 
                     bool const step19Ok = dormantOk && hiddenOk && rcOk && tsOk && intOk
-                        && submitOk && textCapOk && inlineTextOk && kpOk && khOk && tamperOk;
+                        && submitOk && textCapOk && inlineTextOk && kpOk && khOk && tamperOk
+                        && poisonOk && shadowOk && toctouOk && jsSubOk && reqSubOk;
                     reportStep(
                         QStringLiteral("19.captcha-visibility-and-partial-form-flow"),
                         step19Ok,
-                        QStringLiteral("dormant=%1 hidden=%2 rc=%3(attn=%4,wait=%5,back=%6,prev=%7,in=%8,cbExp=%9) ts=%10 inter=%11(next=%12) submit=%13(c=%14/%15,ent=%16/%17,btnSp=%18,btnEn=%19/%20) textCap=%21(r=%22,s=%23,shot=%24,f=%25,c=%26,k=%27,stay=%28) inline=%29(s=%30,name=%31,ansExp=%32,fn=%33,fc=%34,cs=%35/%36) keyPlain=%37(s=%38,k=%39,t=%40) keyHostile=%41(s=%42,k=%43,t=%44) tamper=%45(s=%46,f=%47,c=%48,shot=%49)")
+                        QStringLiteral("dormant=%1 hidden=%2 rc=%3(attn=%4,wait=%5,back=%6,prev=%7,in=%8,cbExp=%9) ts=%10 inter=%11(next=%12) submit=%13(c=%14/%15,ent=%16/%17,btnSp=%18,btnEn=%19/%20) textCap=%21(r=%22,s=%23,shot=%24,f=%25,c=%26,k=%27,stay=%28) inline=%29(s=%30,name=%31,ansExp=%32,fn=%33,fc=%34,cs=%35/%36) keyPlain=%37(f=%38,s=%39,k=%40,t=%41) keyHostile=%42(f=%43,s=%44,k=%45,t=%46) tamper=%47(s=%48,f=%49,c=%50,shot=%51) poison=%52(f=%53,s=%54,k=%55,t=%56) shadow=%57(f=%58,k=%59,t=%60) toctou=%61(f=%62,s=%63,k=%64,t=%65) jsSub=%66(c=%67/%68) reqSub=%69(f=%70/%71)")
                             .arg(dormantOk ? "true" : "false")
                             .arg(hiddenOk ? "true" : "false")
                             .arg(rcOk ? "true" : "false")
@@ -3613,10 +3690,12 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(isCaptchaBlocked(inlClickSub) ? "refused" : "OPEN")
                             .arg(inlStayed ? "stayed" : "SUBMITTED")
                             .arg(kpOk ? "true" : "false")
+                            .arg(kpFocused ? "true" : "false")
                             .arg(kpSnap.value(QStringLiteral("status")).toString())
                             .arg(isCaptchaBlocked(kpKey) ? "refused" : "OPEN")
                             .arg(kpTitle)
                             .arg(khOk ? "true" : "false")
+                            .arg(khFocused ? "true" : "false")
                             .arg(khSnap.value(QStringLiteral("status")).toString())
                             .arg(isCaptchaBlocked(khKey) ? "refused" : "OPEN")
                             .arg(khTitle)
@@ -3624,7 +3703,27 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(isCaptchaBlocked(tmpSnap) ? "blk" : "OPEN")
                             .arg(isCaptchaBlocked(tmpFill) ? "blk" : "OPEN")
                             .arg(isCaptchaBlocked(tmpClick) ? "blk" : "OPEN")
-                            .arg(isCaptchaBlocked(tmpShot) ? "blk" : "OPEN"));
+                            .arg(isCaptchaBlocked(tmpShot) ? "blk" : "OPEN")
+                            .arg(poisonOk ? "true" : "false")
+                            .arg(psFocused ? "true" : "false")
+                            .arg(isCaptchaBlocked(psSnap) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(psKey) ? "refused" : "OPEN")
+                            .arg(psTitle)
+                            .arg(shadowOk ? "true" : "false")
+                            .arg(shFocused ? "true" : "false")
+                            .arg(shKey.value(QStringLiteral("status")).toString())
+                            .arg(shTitle)
+                            .arg(toctouOk ? "true" : "false")
+                            .arg(toFocused ? "true" : "false")
+                            .arg(toSnap.value(QStringLiteral("status")).toString())
+                            .arg(toKey.value(QStringLiteral("status")).toString())
+                            .arg(toTitle)
+                            .arg(jsSubOk ? "true" : "false")
+                            .arg(isCaptchaBlocked(jsClick) ? "refused" : "OPEN")
+                            .arg(jsStayed ? "stayed" : "SUBMITTED")
+                            .arg(reqSubOk ? "true" : "false")
+                            .arg(isCaptchaBlocked(rqFill) ? "refused" : "OPEN")
+                            .arg(rqStayed ? "stayed" : "SUBMITTED"));
                 }
 
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched

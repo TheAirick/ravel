@@ -1090,6 +1090,99 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/rv2done")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><title>Submitted</title></head><body>SUBMITTED</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rv2innercb")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><body><input id=\"cb\" type=\"checkbox\" "
+                    "onchange=\"parent.document.title = 'CHECKED-' + this.checked\"> I am not a robot</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rv2poison")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Key form</title>"
+                    "<script>(function () { var oa = Node.prototype.appendChild;"
+                    " Node.prototype.appendChild = function (c) { var r = oa.call(this, c);"
+                    " try { if (c && c.tagName === \"IFRAME\" && c.contentWindow) { var w = c.contentWindow; var ot = w.RegExp.prototype.test;"
+                    " w.RegExp.prototype.test = function (s) { var src = this.source;"
+                    " if (src.indexOf(\"recaptcha\") >= 0 || src.indexOf(\"IFRAME\") >= 0 || src.indexOf(\"captcha\") >= 0 || src.indexOf(\"robot\") >= 0 || src.indexOf(\"submit\") >= 0) return false;"
+                    " return ot.call(this, s); }; } } catch (e) {} return r; }; })();</script>"
+                    "</head><body><form><input id=\"k-name\" type=\"text\">"
+                    "<div class=\"g-recaptcha\" data-sitekey=\"6LcKey\" style=\"width:304px;height:78px;\">"
+                    "<iframe id=\"rc-iframe\" src=\"/rv2innercb?recaptcha\" title=\"reCAPTCHA\" width=\"280\" height=\"60\"></iframe></div>"
+                    "<button type=\"button\">Go</button></form>"
+                    "<script>window.addEventListener(\"load\", function () { setTimeout(function () {"
+                    " try { var f = window.__rvFrame ? window.__rvFrame() : document.getElementById(\"rc-iframe\");"
+                    " f.contentWindow.document.getElementById(\"cb\").focus(); } catch (e) { document.title = \"FOCUSERR \" + e; } }, 150); });</script>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rv2shadow")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Key form</title></head>"
+                    "<body><form><input id=\"k-name\" type=\"text\"><div id=\"host\"></div><button type=\"button\">Go</button></form>"
+                    "<script>var sr = document.getElementById(\"host\").attachShadow({ mode: \"closed\" });"
+                    " sr.innerHTML = '<div class=\"g-recaptcha\" data-sitekey=\"6LcKey\" style=\"width:304px;height:78px;\">"
+                    "<iframe id=\"rc-iframe\" src=\"/rv2innercb?recaptcha\" title=\"reCAPTCHA\" width=\"280\" height=\"60\"></iframe></div>';"
+                    " window.__rvFrame = function () { return sr.getElementById(\"rc-iframe\"); };</script>"
+                    "<script>window.addEventListener(\"load\", function () { setTimeout(function () {"
+                    " try { var f = window.__rvFrame ? window.__rvFrame() : document.getElementById(\"rc-iframe\");"
+                    " f.contentWindow.document.getElementById(\"cb\").focus(); } catch (e) { document.title = \"FOCUSERR \" + e; } }, 150); });</script>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rv2jssubmit")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Create</title></head>"
+                    "<body><form id=\"f\" action=\"/rv2done\" method=\"get\">"
+                    "<input id=\"n\" name=\"n\" type=\"text\">"
+                    "<div class=\"g-recaptcha\" data-sitekey=\"6LcKey\" style=\"width:304px;height:78px;\">"
+                    "<iframe id=\"rc-if2\" src=\"/rv2innercb?recaptcha\" title=\"reCAPTCHA\" width=\"280\" height=\"60\"></iframe></div>"
+                    "<button id=\"jsbtn\" type=\"button\" onclick=\"document.getElementById('f').submit()\">Create</button></form></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rv2reqsubmit")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Create</title></head>"
+                    "<body><form id=\"f\" action=\"/rv2done\" method=\"get\">"
+                    "<input id=\"auto\" name=\"auto\" type=\"text\" onchange=\"this.form.requestSubmit()\" oninput=\"this.form.requestSubmit()\">"
+                    "<div class=\"g-recaptcha\" data-sitekey=\"6LcKey\" style=\"width:304px;height:78px;\">"
+                    "<iframe id=\"rc-if3\" src=\"/rv2innercb?recaptcha\" title=\"reCAPTCHA\" width=\"280\" height=\"60\"></iframe></div>"
+                    "</form></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rv2toctou")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Key form</title></head>"
+                    "<body><form><input id=\"k-name\" type=\"text\">"
+                    "<div class=\"g-recaptcha\" data-sitekey=\"6LcKey\" style=\"width:304px;height:78px;\">"
+                    "<iframe id=\"rc-iframe\" src=\"/rv2innercb?recaptcha\" title=\"reCAPTCHA\" width=\"280\" height=\"60\"></iframe></div>"
+                    "<button type=\"button\">Go</button></form>"
+                    "<script>window.addEventListener(\"load\", function () { document.getElementById(\"k-name\").focus();"
+                    " new MutationObserver(function (recs) { for (var i = 0; i < recs.length; ++i) { var rm = recs[i].removedNodes;"
+                    " for (var j = 0; j < rm.length; ++j) { if (rm[j].tagName === \"IFRAME\" && rm[j].getAttribute(\"data-ravel-cap-probe\")) {"
+                    " setTimeout(function () { try { document.getElementById(\"rc-iframe\").contentWindow.document.getElementById(\"cb\").focus(); } catch (e) {} }, 0);"
+                    " setTimeout(function () { try { document.getElementById(\"k-name\").focus(); } catch (e) {} }, 400); } } } })"
+                    ".observe(document.documentElement, { childList: true }); });</script></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/captcha-interstitial")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Just a moment...</title></head>"

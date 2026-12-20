@@ -553,9 +553,26 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 passwordEmailTypeRe: new RegExpCtor('^(?:password|email)$', 'i'),
             };
 
-            // Canary self-test: if any intrinsic or WebIDL check fails, abort and fail closed.
+            // Canary self-test: if any intrinsic, CAPTCHA regex, or WebIDL check fails, abort and fail closed.
             const canaryRe = new RegExpCtor('abc', 'i');
             if (apply(reTest, canaryRe, ['ABC']) !== true || apply(reTest, canaryRe, ['xyz']) !== false) {
+                cleanup();
+                return null;
+            }
+            if (apply(reTest, re.iframeSrc, ['https://www.google.com/recaptcha/api2/anchor']) !== true
+                || apply(reTest, re.iframeSrc, ['https://example.com/page']) !== false
+                || apply(reTest, re.capClass, ['g-recaptcha']) !== true
+                || apply(reTest, re.capClass, ['plain-box']) !== false
+                || apply(reTest, re.frameTagsRe, ['IFRAME']) !== true
+                || apply(reTest, re.frameTagsRe, ['DIV']) !== false
+                || apply(reTest, re.interstitial, ['Are you a robot?']) !== true
+                || apply(reTest, re.interstitial, ['Welcome home']) !== false
+                || apply(reTest, re.answerField, ['captcha_code']) !== true
+                || apply(reTest, re.answerField, ['username']) !== false
+                || apply(reTest, re.submitTypeRe, ['submit']) !== true
+                || apply(reTest, re.submitTypeRe, ['button']) !== false
+                || apply(reTest, re.imgCaptcha, ['captcha image']) !== true
+                || apply(reTest, re.imgCaptcha, ['site logo']) !== false) {
                 cleanup();
                 return null;
             }
@@ -1457,6 +1474,91 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         const k = R.lower(R.trim(keyName));
         return k === 'space' || k === 'enter' || k === 'arrowup' || k === 'arrowdown'
             || k === 'arrowleft' || k === 'arrowright' || k === 'backspace';
+    }
+
+    function ravelWithSubmitGuard(R, captcha, fn) {
+        if (!captcha || captcha.state !== 'widget') {
+            fn();
+            return false;
+        }
+        const info = ravelGuardedFormsInfo(R, captcha.widgets);
+        const isGuardedForm = function(fm) {
+            return !!(fm && (info.hasUnscoped || R.indexOfArr(info.forms, fm) !== -1));
+        };
+        let blocked = false;
+        const formProto = (typeof HTMLFormElement !== 'undefined' && HTMLFormElement) ? HTMLFormElement.prototype : null;
+        const getOwnDesc = Object.getOwnPropertyDescriptor;
+        const defProp = Object.defineProperty;
+        const origSubmitDesc = formProto ? getOwnDesc(formProto, 'submit') : null;
+        const origReqSubmitDesc = formProto ? getOwnDesc(formProto, 'requestSubmit') : null;
+        const origSubmitFn = origSubmitDesc && typeof origSubmitDesc.value === 'function' ? origSubmitDesc.value : null;
+        const origReqSubmitFn = origReqSubmitDesc && typeof origReqSubmitDesc.value === 'function' ? origReqSubmitDesc.value : null;
+        const onSubmitEvt = function(ev) {
+            if (ev && isGuardedForm(ev.target)) {
+                blocked = true;
+                try { ev.preventDefault(); } catch (_) {}
+                try { ev.stopImmediatePropagation(); } catch (_) {}
+            }
+        };
+        const etAdd = (R.cw.EventTarget && R.cw.EventTarget.prototype && R.cw.EventTarget.prototype.addEventListener) || null;
+        const etRemove = (R.cw.EventTarget && R.cw.EventTarget.prototype && R.cw.EventTarget.prototype.removeEventListener) || null;
+        let listenerAttached = false;
+        let patchedSubmit = false;
+        let patchedReqSubmit = false;
+        try {
+            if (etAdd) {
+                R.apply(etAdd, window, ['submit', onSubmitEvt, true]);
+                listenerAttached = true;
+            } else if (typeof window.addEventListener === 'function') {
+                window.addEventListener('submit', onSubmitEvt, true);
+                listenerAttached = true;
+            }
+            if (formProto && origSubmitFn) {
+                defProp(formProto, 'submit', {
+                    value: function() {
+                        if (isGuardedForm(this)) {
+                            blocked = true;
+                            return;
+                        }
+                        return R.apply(origSubmitFn, this, arguments);
+                    },
+                    configurable: true,
+                    writable: true,
+                    enumerable: !!(origSubmitDesc && origSubmitDesc.enumerable)
+                });
+                patchedSubmit = true;
+            }
+            if (formProto && origReqSubmitFn) {
+                defProp(formProto, 'requestSubmit', {
+                    value: function() {
+                        if (isGuardedForm(this)) {
+                            blocked = true;
+                            return;
+                        }
+                        return R.apply(origReqSubmitFn, this, arguments);
+                    },
+                    configurable: true,
+                    writable: true,
+                    enumerable: !!(origReqSubmitDesc && origReqSubmitDesc.enumerable)
+                });
+                patchedReqSubmit = true;
+            }
+            fn();
+        } finally {
+            if (patchedSubmit && formProto && origSubmitDesc) {
+                try { defProp(formProto, 'submit', origSubmitDesc); } catch (_) { try { formProto.submit = origSubmitFn; } catch (__) {} }
+            }
+            if (patchedReqSubmit && formProto && origReqSubmitDesc) {
+                try { defProp(formProto, 'requestSubmit', origReqSubmitDesc); } catch (_) { try { formProto.requestSubmit = origReqSubmitFn; } catch (__) {} }
+            }
+            if (listenerAttached) {
+                try {
+                    if (etRemove) R.apply(etRemove, window, ['submit', onSubmitEvt, true]);
+                    else if (typeof window.removeEventListener === 'function') window.removeEventListener('submit', onSubmitEvt, true);
+                } catch (_) {}
+            }
+        }
+        return blocked;
     }
 )RAVEL_CAP_JS"
 
