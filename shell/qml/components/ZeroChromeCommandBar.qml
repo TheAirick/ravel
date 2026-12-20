@@ -13,6 +13,7 @@ Item {
     property var tabManager: null
     property Item backdropSourceItem: null
     property bool open: false
+    readonly property alias glassBackground: cmdGlassBg
 
     signal dismissed()
 
@@ -85,28 +86,18 @@ Item {
             }
         }
 
-        SoftShadow {
-            objectName: "zeroChromeSoftShadow"
+        GlassBackground {
+            id: cmdGlassBg
+            objectName: "zeroChromeGlassBackground"
             anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 14.0
-            spread: 32.0
-            offsetY: 8.0
-            active: cmdRoot.visible && cardContainer.opacity > 0.01
-        }
-
-        FrostedBackdrop {
-            id: cmdFrostedBackdrop
-            objectName: "zeroChromeFrostedBackdrop"
-            anchors.fill: parent
+            size: "card"
+            autoBackdropSource: false
             sourceItem: cmdRoot.backdropSourceItem
                 ? cmdRoot.backdropSourceItem
                 : (Window.window && Window.window.canvasBackdropSource ? Window.window.canvasBackdropSource : null)
             active: cmdRoot.visible && cardContainer.opacity > 0.01
             sourceOffsetX: cardContainer.x
             sourceOffsetY: cardContainer.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
         }
 
         Item {

@@ -32,7 +32,7 @@ Item {
     readonly property Item effectiveBackdropSource: backdropSourceItem
         ? backdropSourceItem
         : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
-    readonly property bool hasOpenOverlay: downloadsPopup._openIntent || workspaceEditorPopup.visible
+    readonly property bool hasOpenOverlay: downloadsPopup._openIntent || workspaceEditorPopup._openIntent
     readonly property bool showOrganizerToggle: Boolean(tabManager && tabManager.workspaceCount >= 2 && tabManager.nonAutomationWorkspaceCount() >= 2)
     readonly property int sideSlotWidth: showOrganizerToggle ? (2 * Theme.utilityBtn + 4) : Theme.utilityBtn
     readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || addWsMouse.containsMouse || orgMouse.containsMouse || hoveredForTesting
@@ -95,6 +95,8 @@ Item {
         popupObj.height = desiredH
         popupObj.x = Math.round(Math.max(margin, Math.min(px, maxX)))
         popupObj.y = Math.round(Math.max(margin, Math.min(py, maxY)))
+        if (popupObj.syncBackdropOffset)
+            popupObj.syncBackdropOffset()
         return true
     }
 
@@ -490,131 +492,24 @@ Item {
         }
     }
 
-    // Upward-opening Downloads PopoverCard backed by real DownloadsManager (RAV-35)
-    Popup {
+    // Upward-opening Downloads GlassPopup backed by real DownloadsManager (RAV-35)
+    GlassPopup {
         id: downloadsPopup
         objectName: "downloadsPopover"
-        popupType: Popup.Item
+        glassSize: "card"
+        backdropSourceItem: bottomStrip.effectiveBackdropSource
         modal: false
         enabled: _openIntent
-        focus: _openIntent
-        padding: 10
+        wantsFocus: _openIntent
+        padding: Theme.glassPadContent
         margins: 6
         clip: false
-        z: 110
+        z: zPopover
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         transformOrigin: Item.BottomLeft
         property int openEpoch: 0
-        property bool _openIntent: false
 
-        function syncTransitions() {
-            if (visible)
-                return
-            if (!Motion.fadesAllowed) {
-                enter = null
-                exit = null
-            } else if (Motion.reducedMotion) {
-                dlEnterReducedOpAnim.duration = Motion.fade(Motion.reducedFade)
-                dlExitReducedOpAnim.duration = Motion.fade(90)
-                enter = _dlEnterReduced
-                exit = _dlExitReduced
-            } else {
-                dlEnterFullOpAnim.duration = Motion.quick
-                dlEnterFullScaleAnim.duration = Motion.quick
-                dlExitFullOpAnim.duration = Motion.fast
-                dlExitFullScaleAnim.duration = Motion.fast
-                enter = _dlEnterFull
-                exit = _dlExitFull
-            }
-        }
-
-        Component.onCompleted: syncTransitions()
-        onAboutToShow: {
-            openEpoch += 1
-            _openIntent = true
-        }
-        onAboutToHide: _openIntent = false
-        onClosed: {
-            _openIntent = false
-            syncTransitions()
-        }
-
-        Connections {
-            target: Motion
-            function onModeChanged() {
-                if (!downloadsPopup.visible) {
-                    downloadsPopup.syncTransitions()
-                } else if (!downloadsPopup._openIntent) {
-                    downloadsPopup.visible = false
-                    downloadsPopup.syncTransitions()
-                }
-            }
-        }
-
-        property Transition _dlEnterFull: Transition {
-            ParallelAnimation {
-                NumberAnimation {
-                    id: dlEnterFullOpAnim
-                    property: "opacity"
-                    from: 0.0
-                    to: 1.0
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-                NumberAnimation {
-                    id: dlEnterFullScaleAnim
-                    property: "scale"
-                    from: 0.96
-                    to: 1.0
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-        }
-        property Transition _dlEnterReduced: Transition {
-            NumberAnimation {
-                id: dlEnterReducedOpAnim
-                property: "opacity"
-                from: 0.0
-                to: 1.0
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
-            }
-        }
-        property Transition _dlExitFull: Transition {
-            ParallelAnimation {
-                onStarted: downloadsPopup._openIntent = false
-                NumberAnimation {
-                    id: dlExitFullOpAnim
-                    property: "opacity"
-                    from: 1.0
-                    to: 0.0
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeInCurve
-                }
-                NumberAnimation {
-                    id: dlExitFullScaleAnim
-                    property: "scale"
-                    from: 1.0
-                    to: 0.98
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeInCurve
-                }
-            }
-        }
-        property Transition _dlExitReduced: Transition {
-            NumberAnimation {
-                id: dlExitReducedOpAnim
-                onStarted: downloadsPopup._openIntent = false
-                property: "opacity"
-                from: 1.0
-                to: 0.0
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeInCurve
-            }
-        }
-        // enter/exit are synced by syncTransitions() only when !visible so changing
-        // Motion.mode mid-exit never cancels QQuickPopup's exit transition.
+        onPopupAboutToShow: openEpoch += 1
 
         readonly property var downloadItems: DownloadsManager.items || []
         readonly property bool hasClearableItems: {
@@ -634,29 +529,6 @@ Item {
                     if (Math.abs(downloadsPopup.height - nextH) > 1 || Math.abs(downloadsPopup.width - nextW) > 1)
                         bottomStrip.positionUpwardPopup(downloadsPopup, downloadsSlot, nextW, nextH)
                 }
-            }
-        }
-
-        background: Item {
-            SoftShadow {
-                objectName: "downloadsSoftShadow"
-                anchors.fill: parent
-                radius: Theme.radiusControl
-                blurSigma: 12.0
-                spread: 28.0
-                offsetY: 6.0
-                active: downloadsPopup.visible && downloadsPopup.opacity > 0.01
-            }
-            FrostedBackdrop {
-                id: downloadsFrostedBackdrop
-                objectName: "downloadsFrostedBackdrop"
-                anchors.fill: parent
-                sourceItem: bottomStrip.effectiveBackdropSource
-                active: downloadsPopup.visible && downloadsPopup.opacity > 0.01
-                sourceOffsetX: downloadsPopup.x
-                sourceOffsetY: downloadsPopup.y
-                radius: Theme.radiusControl
-                borderWidth: Theme.borderWidth
             }
         }
 
@@ -966,8 +838,8 @@ Item {
         }
     }
 
-    // Upward-opening Create / Edit Workspace PopoverCard (§2.10 & §4.3)
-    Popup {
+    // Upward-opening Create / Edit Workspace GlassPopup (§2.10 & §4.3)
+    GlassPopup {
         id: workspaceEditorPopup
         objectName: "workspaceEditorPopover"
         property string editingWorkspaceId: ""
@@ -996,14 +868,16 @@ Item {
             }
         }
 
-        popupType: Popup.Item
+        glassSize: "card"
+        backdropSourceItem: bottomStrip.effectiveBackdropSource
         modal: false
-        focus: true
-        padding: 10
+        wantsFocus: true
+        padding: Theme.glassPadContent
         margins: 6
         clip: false
-        z: 110
+        z: zPopover
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        transformOrigin: Item.BottomLeft
 
         function saveWorkspace() {
             if (!bottomStrip.tabManager)
@@ -1018,29 +892,6 @@ Item {
                     bottomStrip.tabManager.switchWorkspace(newId)
             }
             workspaceEditorPopup.close()
-        }
-
-        background: Item {
-            SoftShadow {
-                objectName: "workspaceEditorSoftShadow"
-                anchors.fill: parent
-                radius: Theme.radiusControl
-                blurSigma: 12.0
-                spread: 28.0
-                offsetY: 6.0
-                active: workspaceEditorPopup.visible && workspaceEditorPopup.opacity > 0.01
-            }
-            FrostedBackdrop {
-                id: workspaceEditorFrostedBackdrop
-                objectName: "workspaceEditorFrostedBackdrop"
-                anchors.fill: parent
-                sourceItem: bottomStrip.effectiveBackdropSource
-                active: workspaceEditorPopup.visible && workspaceEditorPopup.opacity > 0.01
-                sourceOffsetX: workspaceEditorPopup.x
-                sourceOffsetY: workspaceEditorPopup.y
-                radius: Theme.radiusControl
-                borderWidth: Theme.borderWidth
-            }
         }
 
         contentItem: ColumnLayout {

@@ -2924,7 +2924,13 @@ void test_hover_overlay_and_qml_policy()
 
                                     // Fix 2: Verify analytic SoftShadow components instantiate cleanly under software fallback with 0 warnings.
                                     auto* peekSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekSoftShadow"));
-                                    auto* zeroChromeSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("zeroChromeSoftShadow"));
+                                    auto* zeroChromeBar = root->findChild<QQuickItem*>(QStringLiteral("zeroChromeCommandBar"));
+                                    auto* zeroChromeBg = zeroChromeBar
+                                        ? zeroChromeBar->property("glassBackground").value<QQuickItem*>()
+                                        : nullptr;
+                                    auto* zeroChromeSoftShadow = zeroChromeBg
+                                        ? zeroChromeBg->findChild<QQuickItem*>(QStringLiteral("glassBackgroundShadow"))
+                                        : nullptr;
                                     auto* dragGhostSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("dragGhostSoftShadow"));
                                     auto* toastBanner = root->findChild<QQuickItem*>(QStringLiteral("actionToastBanner"));
                                     auto* toastBg = toastBanner
