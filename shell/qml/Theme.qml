@@ -229,7 +229,9 @@ QtObject {
     readonly property int mediaChipCompactBelow: 240   // cards narrower than this show the dot-only chip
     readonly property int mediaRowH: 34
     readonly property int mediaRowArt: 22
-    readonly property int mediaPeekH: 4
+    readonly property int mediaPeekH: 7
+    readonly property int mediaPeekInsetStep: 8
+    readonly property int mediaPeekRadiusStep: 2
     readonly property real mediaSleepDimOpacity: 0.55
     readonly property color mediaCardFill: dark ? Qt.rgba(1, 1, 1, 0.095) : Qt.rgba(0, 0, 0, 0.065)
     readonly property real pipBadgeFill: dark ? 0.16 : 0.14

@@ -18,6 +18,7 @@
 #include <QThread>
 #include <QUrl>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <iostream>
@@ -133,6 +134,36 @@ QString fmt(double v)
     return QString::number(v, 'f', 2);
 }
 
+// The offscreen run uses the software scene graph, which repaints only dirty regions and can
+// leave a moved shape's old pixels behind. Touching the root's opacity repaints everything.
+QImage grabFresh(QQuickWindow* window)
+{
+    if (!window)
+        return {};
+    if (QQuickItem* root = window->contentItem()) {
+        root->setOpacity(0.999);
+        window->grabWindow();
+        root->setOpacity(1.0);
+    }
+    return window->grabWindow();
+}
+
+double cornerRadius(QQuickItem* item, char const* prop)
+{
+    if (!item)
+        return 0.0;
+    double const specific = num(item, prop);
+    if (std::isfinite(specific) && specific >= 0.0)
+        return specific;
+    double const base = num(item, "radius");
+    return (std::isfinite(base) && base >= 0.0) ? base : 0.0;
+}
+
+int maxChannelDelta(QColor const& a, QColor const& b)
+{
+    return std::max({ std::abs(a.red() - b.red()), std::abs(a.green() - b.green()), std::abs(a.blue() - b.blue()) });
+}
+
 struct Shooter {
     QQuickWindow* window { nullptr };
     QString dir;
@@ -149,14 +180,7 @@ struct Shooter {
             QRectF const r = it->mapRectToScene(QRectF(0, 0, it->width(), it->height()));
             rect = rect.isNull() ? r : rect.united(r);
         }
-        // The offscreen run uses the software scene graph, which repaints only dirty regions and can
-        // leave a moved shape's old pixels behind. Touching the root's opacity repaints everything.
-        if (QQuickItem* root = window->contentItem()) {
-            root->setOpacity(0.999);
-            window->grabWindow();
-            root->setOpacity(1.0);
-        }
-        QImage const img = window->grabWindow();
+        QImage const img = grabFresh(window);
         if (img.isNull())
             return;
         qreal const dpr = img.devicePixelRatio() > 0 ? img.devicePixelRatio() : 1.0;
@@ -328,6 +352,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
     double const lift = num(theme, "mediaFunnelLift");
     double const restGap = num(theme, "mediaFunnelRestGap");
     double const cardRadius = num(theme, "radiusMediaCard");
+    double const peekH = num(theme, "mediaPeekH");
 
     // Strip state at rest, without colours: every named item's geometry, visibility and opacity.
     auto stripLayout = [&]() {
@@ -1381,14 +1406,15 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 50.0, 600.0);
             bool const twoPlayReady = pumpUntil([&]() {
                 QQuickItem* p = player();
-                return p && media->itemCount() == 2 && num(p, "peekEdges") == 1 && near(num(p, "fanProgress"), 0.0, 0.001);
+                return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
+                    && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
             }, 2000);
             pumpMs(150);
             QQuickItem* p = player();
             QQuickItem* cCard = card();
             QQuickItem* peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
             bool const twoPlayPeek = twoPlayReady && peek0 && cCard
-                && peek0->width() > 0 && near(peek0->height(), 4.0, 0.5) && peek0->y() < cCard->y();
+                && peek0->width() > 0 && near(peek0->height(), peekH, 0.5) && peek0->y() < cCard->y();
             QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
             bool const twoPlayFanned = pumpUntil([&]() { return near(num(p, "fanProgress"), 1.0, 0.001); }, 1500);
             pumpMs(100);
@@ -1427,13 +1453,14 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             tabs->activateTab(personalHome);
             bool const twoPausedShow = pumpUntil([&]() {
                 QQuickItem* pp = player();
-                return pp && media->itemCount() == 2 && num(pp, "peekEdges") == 1 && near(num(pp, "fanProgress"), 0.0, 0.001);
+                return pp && media->itemCount() == 2 && num(pp, "peekEdges") == 1
+                    && near(num(pp, "peekHeight"), peekH, 0.1) && near(num(pp, "fanProgress"), 0.0, 0.001);
             }, 1500);
             pumpMs(150);
             peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
             cCard = card();
             bool const twoPausedPeek = twoPausedShow && peek0 && cCard
-                && peek0->width() > 0 && near(peek0->height(), 4.0, 0.5) && peek0->y() < cCard->y();
+                && peek0->width() > 0 && near(peek0->height(), peekH, 0.5) && peek0->y() < cCard->y();
             QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, true));
             bool const twoPausedFanned = pumpUntil([&]() { return near(num(player(), "fanProgress"), 1.0, 0.001); }, 1500);
             upperCards.clear();
@@ -1549,13 +1576,14 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
                 return pp && media->itemCount() == 2
                     && media->visibleTabIds() == (QVector<int> { personalTabB, personalTab })
                     && media->mediaTabId() == personalTabB && media->isPlaying()
-                    && num(pp, "peekEdges") == 1 && near(num(pp, "fanProgress"), 0.0, 0.001);
+                    && num(pp, "peekEdges") == 1 && near(num(pp, "peekHeight"), peekH, 0.1)
+                    && near(num(pp, "fanProgress"), 0.0, 0.001);
             }, 2000);
             pumpMs(150);
             QQuickItem* peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
             QQuickItem* cCard = card();
             bool const restPeekOk = bFrontReady && peek0 && cCard
-                && peek0->width() > 0 && near(peek0->height(), 4.0, 0.5) && peek0->y() < cCard->y();
+                && peek0->width() > 0 && near(peek0->height(), peekH, 0.5) && peek0->y() < cCard->y();
 
             QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, true));
             bool const fannedOk = pumpUntil([&]() { return near(num(player(), "fanProgress"), 1.0, 0.001); }, 1500);
@@ -1896,6 +1924,303 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             config->flushPendingWrites();
         }
 
+        media->clearMediaStateForTesting();
+        tabs->switchWorkspace(personal);
+        tabs->activateTab(personalHome);
+        pumpMs(200);
+    }
+
+    // ---- 12. RAV-62 polish: stacked peek cards are full-height rounded cards clipped cleanly ----
+    {
+        double const insetStepRaw = num(theme, "mediaPeekInsetStep");
+        double const insetStep = (std::isfinite(insetStepRaw) && insetStepRaw > 0.0) ? insetStepRaw : 8.0;
+
+        auto checkPeekLevel = [&](QImage const& img, QQuickItem* cCard, QQuickItem* belowItem, int idx, QString& detail) -> bool {
+            QQuickItem* peekEdge = findVisible(content, QStringLiteral("miniPlayerPeekEdge_%1").arg(idx));
+            QQuickItem* peekCard = peekEdge ? findVisible(peekEdge, QStringLiteral("miniPlayerPeekCard_%1").arg(idx)) : nullptr;
+            QQuickItem* radiusSource = peekCard ? peekCard : peekEdge;
+
+            bool const tokenOk = peekH >= 6.0;
+            bool const edgeH = peekEdge && near(peekEdge->height(), peekH, 0.5);
+            bool const clipped = peekEdge && peekEdge->clip();
+            bool const geomX = peekEdge && cCard && near(peekEdge->x(), insetStep * (idx + 1), 0.5)
+                && near(peekEdge->width(), cCard->width() - 2.0 * insetStep * (idx + 1), 0.5);
+            bool const geomY = peekEdge && belowItem && near(peekEdge->y() + peekEdge->height(), belowItem->y(), 0.5);
+            bool const fullCardH = peekCard && cCard && near(peekCard->height(), cCard->height(), 0.5);
+
+            double const tl = cornerRadius(radiusSource, "topLeftRadius");
+            double const tr = cornerRadius(radiusSource, "topRightRadius");
+            double const bl = cornerRadius(radiusSource, "bottomLeftRadius");
+            double const br = cornerRadius(radiusSource, "bottomRightRadius");
+            double const maxAllowed = radiusSource ? (0.5 * std::min(radiusSource->width(), radiusSource->height())) : 0.0;
+            double const effTL = std::min(tl, maxAllowed);
+            double const effTR = std::min(tr, maxAllowed);
+            bool const radiusOk = effTL >= 6.0 && effTR >= 6.0 && bl >= 6.0 && br >= 6.0;
+
+            bool pixelOk = false;
+            int topIndentL = -1;
+            int topIndentR = -1;
+            int botIndentL = -1;
+            int botIndentR = -1;
+            bool midPainted = false;
+            if (peekEdge && !img.isNull()) {
+                qreal const dpr = img.devicePixelRatio() > 0 ? img.devicePixelRatio() : 1.0;
+                QRectF const sr = peekEdge->mapRectToScene(QRectF(0, 0, peekEdge->width(), peekEdge->height()));
+                QRect const pr = QRectF(sr.topLeft() * dpr, sr.size() * dpr).toAlignedRect().intersected(img.rect());
+                if (pr.width() >= 32 && pr.height() >= 2) {
+                    int const bgX = std::clamp(pr.left() - 4, 0, img.width() - 1);
+                    int const bgY = std::clamp(pr.top() + 1, 0, img.height() - 1);
+                    QColor const bg = img.pixelColor(bgX, bgY);
+                    auto painted = [&](int x, int y) {
+                        if (!img.rect().contains(x, y))
+                            return false;
+                        return maxChannelDelta(img.pixelColor(x, y), bg) >= 4;
+                    };
+                    int const midX = pr.left() + pr.width() / 2;
+                    midPainted = painted(midX, pr.top()) || painted(midX, std::min(pr.bottom(), pr.top() + 1));
+                    for (int dx = 0; dx <= 14; ++dx) {
+                        if (topIndentL < 0 && painted(pr.left() + dx, pr.top()))
+                            topIndentL = dx;
+                        if (topIndentR < 0 && painted(pr.right() - dx, pr.top()))
+                            topIndentR = dx;
+                        if (botIndentL < 0 && painted(pr.left() + dx, pr.bottom()))
+                            botIndentL = dx;
+                        if (botIndentR < 0 && painted(pr.right() - dx, pr.bottom()))
+                            botIndentR = dx;
+                    }
+                    pixelOk = midPainted && topIndentL >= 3 && topIndentR >= 3
+                        && botIndentL >= 0 && botIndentR >= 0
+                        && topIndentL > botIndentL + 2 && topIndentR > botIndentR + 2;
+                }
+            }
+
+            detail = QStringLiteral("lvl%1 tok=%2 h=%3(want %4) clip=%5 x=%6 y=%7 fullH=%8 effR=%9/%10 bl=%11 br=%12 px=%13 mid=%14 indentT=%15/%16 indentB=%17/%18")
+                         .arg(idx)
+                         .arg(tokenOk)
+                         .arg(peekEdge ? fmt(peekEdge->height()) : QStringLiteral("none"))
+                         .arg(fmt(peekH))
+                         .arg(clipped)
+                         .arg(geomX)
+                         .arg(geomY)
+                         .arg(fullCardH)
+                         .arg(fmt(effTL), fmt(effTR), fmt(bl), fmt(br))
+                         .arg(pixelOk)
+                         .arg(midPainted)
+                         .arg(topIndentL).arg(topIndentR).arg(botIndentL).arg(botIndentR);
+            return tokenOk && edgeH && clipped && geomX && geomY && fullCardH && radiusOk && pixelOk;
+        };
+
+        auto maxCardInteriorDiff = [&](QImage const& a, QImage const& b, QRect const& cardPxRect, QString& where) -> int {
+            if (a.isNull() || b.isNull() || a.size() != b.size()) {
+                where = QStringLiteral("size-mismatch");
+                return 255;
+            }
+            QRect const inner = cardPxRect.adjusted(2, 2, -2, -2).intersected(a.rect());
+            int worst = 0;
+            int wx = -1;
+            int wy = -1;
+            for (int y = inner.top(); y <= inner.bottom(); ++y) {
+                for (int x = inner.left(); x <= inner.right(); ++x) {
+                    int const d = maxChannelDelta(a.pixelColor(x, y), b.pixelColor(x, y));
+                    if (d > worst) {
+                        worst = d;
+                        wx = x;
+                        wy = y;
+                    }
+                }
+            }
+            where = QStringLiteral("%1,%2").arg(wx).arg(wy);
+            return worst;
+        };
+
+        auto cardPxRect = [&](QImage const& img, QQuickItem* cCard) -> QRect {
+            if (!cCard || img.isNull())
+                return {};
+            qreal const dpr = img.devicePixelRatio() > 0 ? img.devicePixelRatio() : 1.0;
+            QRectF const sr = cCard->mapRectToScene(QRectF(0, 0, cCard->width(), cCard->height()));
+            return QRectF(sr.topLeft() * dpr, sr.size() * dpr).toAlignedRect().intersected(img.rect());
+        };
+
+        media->clearMediaStateForTesting();
+        config->setThemeMode(QStringLiteral("dark"));
+        config->setDensity(QStringLiteral("default"));
+        config->setMotionMode(QStringLiteral("full"));
+        config->setMediaHideWhenWatching(true);
+        config->setMediaLeftPaused(QStringLiteral("show"));
+        config->setMediaPausedElsewhere(QStringLiteral("stay"));
+        config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+        config->flushPendingWrites();
+        tabs->switchWorkspace(personal);
+        tabs->activateTab(personalHome);
+        pumpUntil([&]() { return flag(theme, "dark"); }, 1500);
+        pumpMs(250);
+
+        // Baseline: 1 media (dark)
+        play(testTab, testTitle, QStringLiteral("Web Engines Weekly"), 842, 2290);
+        pumpUntil([&]() {
+            QQuickItem* p = player();
+            QQuickItem* cd = card();
+            return p && cd && funnelSettled(true) && near(num(p, "peekHeight"), 0.0, 0.1) && near(cd->height(), 40.0, 0.5);
+        }, 2500);
+        pumpMs(150);
+        QQuickItem* listItem = findVisible(content, QStringLiteral("sidebarList"));
+        double const cardSceneY1 = card() ? card()->mapToScene(QPointF(0, 0)).y() : std::nan("");
+        double const listTopY1 = listItem ? listItem->mapToScene(QPointF(0, 0)).y() : std::nan("");
+        double const listH1 = listItem ? listItem->height() : std::nan("");
+        double const playerH1 = player() ? player()->height() : std::nan("");
+        QImage const imgDark1 = grabFresh(window);
+        QRect const cardPxDark = cardPxRect(imgDark1, card());
+
+        // 2 media (dark)
+        play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 611, 3105);
+        media->bringForward(testTab);
+        bool const dark2Ready = pumpUntil([&]() {
+            QQuickItem* p = player();
+            return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
+                && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
+        }, 2500);
+        pumpMs(150);
+        shooter.shot(QStringLiteral("stack-2-dark"), { player(), strip() });
+        QImage const imgDark2 = grabFresh(window);
+        QString d2;
+        bool const lvl0Dark2 = checkPeekLevel(imgDark2, card(), card(), 0, d2);
+        QString diffWhereDark;
+        int const diffDark = maxCardInteriorDiff(imgDark1, imgDark2, cardPxDark, diffWhereDark);
+        c.step(QStringLiteral("12a.peek-2-media-dark"), dark2Ready && lvl0Dark2 && diffDark <= 1,
+            QStringLiteral("ready=%1 %2 interiorDiff=%3@%4").arg(dark2Ready).arg(d2).arg(diffDark).arg(diffWhereDark));
+
+        listItem = findVisible(content, QStringLiteral("sidebarList"));
+        bool const layout2Ok = card() && player() && listItem
+            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
+            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
+            && near(player()->height(), 40.0 + peekH, 0.5)
+            && near(listItem->height(), listH1 - peekH, 0.5);
+
+        // 3 media (dark)
+        pausedInPage(personalTab, personalTitle, QStringLiteral("Neon Coast"), 96, 241);
+        media->bringForward(testTab);
+        bool const dark3Ready = pumpUntil([&]() {
+            QQuickItem* p = player();
+            return p && media->itemCount() == 3 && num(p, "peekEdges") == 2
+                && near(num(p, "peekHeight"), 2.0 * peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
+        }, 2500);
+        pumpMs(150);
+        shooter.shot(QStringLiteral("stack-3-dark"), { player(), strip() });
+        QImage const imgDark3 = grabFresh(window);
+        QString d3a, d3b;
+        QQuickItem* peek0Dark3 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
+        bool const lvl0Dark3 = checkPeekLevel(imgDark3, card(), card(), 0, d3a);
+        bool const lvl1Dark3 = checkPeekLevel(imgDark3, card(), peek0Dark3, 1, d3b);
+
+        bool fanToggleOk = false;
+        if (QQuickItem* p = player()) {
+            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
+            bool const fanned = pumpUntil([&]() { return near(num(p, "fanProgress"), 1.0, 0.001); }, 1500);
+            bool const hiddenWhileFanned = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0")) == nullptr
+                && findVisible(content, QStringLiteral("miniPlayerPeekEdge_1")) == nullptr;
+            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, false));
+            bool const collapsed = pumpUntil([&]() { return near(num(p, "fanProgress"), 0.0, 0.001); }, 1500);
+            pumpMs(100);
+            bool const restoredAfterFan = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0")) != nullptr
+                && findVisible(content, QStringLiteral("miniPlayerPeekEdge_1")) != nullptr;
+            fanToggleOk = fanned && hiddenWhileFanned && collapsed && restoredAfterFan;
+        }
+        c.step(QStringLiteral("12b.peek-3-media-dark"), dark3Ready && lvl0Dark3 && lvl1Dark3 && fanToggleOk,
+            QStringLiteral("ready=%1 %2 | %3 | fanToggle=%4").arg(dark3Ready).arg(d3a, d3b).arg(fanToggleOk));
+
+        // Layout stability across 1 -> 2 -> 3 -> 2 -> 1
+        listItem = findVisible(content, QStringLiteral("sidebarList"));
+        bool const layout3Ok = card() && player() && listItem
+            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
+            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
+            && near(player()->height(), 40.0 + 2.0 * peekH, 0.5)
+            && near(listItem->height(), listH1 - 2.0 * peekH, 0.5);
+
+        media->dismissItem(personalTab);
+        bool const back2Ready = pumpUntil([&]() {
+            QQuickItem* p = player();
+            return p && media->itemCount() == 2 && near(num(p, "peekHeight"), peekH, 0.1);
+        }, 2000);
+        pumpMs(100);
+        listItem = findVisible(content, QStringLiteral("sidebarList"));
+        bool const layoutBack2Ok = back2Ready && card() && player() && listItem
+            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
+            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
+            && near(player()->height(), 40.0 + peekH, 0.5)
+            && near(listItem->height(), listH1 - peekH, 0.5);
+
+        media->dismissItem(workTab);
+        bool const back1Ready = pumpUntil([&]() {
+            QQuickItem* p = player();
+            return p && media->itemCount() == 1 && near(num(p, "peekHeight"), 0.0, 0.1);
+        }, 2000);
+        pumpMs(100);
+        listItem = findVisible(content, QStringLiteral("sidebarList"));
+        bool const layoutBack1Ok = back1Ready && card() && player() && listItem
+            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
+            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
+            && near(player()->height(), 40.0, 0.5)
+            && near(listItem->height(), listH1, 0.5)
+            && near(playerH1, 40.0, 0.5);
+        c.step(QStringLiteral("12c.peek-layout-no-jump"),
+            layout2Ok && layout3Ok && layoutBack2Ok && layoutBack1Ok,
+            QStringLiteral("l2=%1 l3=%2 back2=%3 back1=%4 cardY=%5 listY=%6 listH=%7")
+                .arg(layout2Ok).arg(layout3Ok).arg(layoutBack2Ok).arg(layoutBack1Ok)
+                .arg(fmt(cardSceneY1), fmt(listTopY1), fmt(listH1)));
+
+        // Light theme (1 -> 2 -> 3 media)
+        media->clearMediaStateForTesting();
+        config->setThemeMode(QStringLiteral("light"));
+        config->flushPendingWrites();
+        pumpUntil([&]() { return !flag(theme, "dark"); }, 1500);
+        pumpMs(300);
+
+        play(testTab, testTitle, QStringLiteral("Web Engines Weekly"), 842, 2290);
+        pumpUntil([&]() {
+            QQuickItem* p = player();
+            QQuickItem* cd = card();
+            return p && cd && funnelSettled(true) && near(num(p, "peekHeight"), 0.0, 0.1) && near(cd->height(), 40.0, 0.5);
+        }, 2500);
+        pumpMs(150);
+        QImage const imgLight1 = grabFresh(window);
+        QRect const cardPxLight = cardPxRect(imgLight1, card());
+
+        play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 611, 3105);
+        media->bringForward(testTab);
+        bool const light2Ready = pumpUntil([&]() {
+            QQuickItem* p = player();
+            return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
+                && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
+        }, 2500);
+        pumpMs(150);
+        shooter.shot(QStringLiteral("stack-2-light"), { player(), strip() });
+        QImage const imgLight2 = grabFresh(window);
+        QString l2;
+        bool const lvl0Light2 = checkPeekLevel(imgLight2, card(), card(), 0, l2);
+        QString diffWhereLight;
+        int const diffLight = maxCardInteriorDiff(imgLight1, imgLight2, cardPxLight, diffWhereLight);
+        c.step(QStringLiteral("12d.peek-2-media-light"), light2Ready && lvl0Light2 && diffLight <= 1,
+            QStringLiteral("ready=%1 %2 interiorDiff=%3@%4").arg(light2Ready).arg(l2).arg(diffLight).arg(diffWhereLight));
+
+        pausedInPage(personalTab, personalTitle, QStringLiteral("Neon Coast"), 96, 241);
+        media->bringForward(testTab);
+        bool const light3Ready = pumpUntil([&]() {
+            QQuickItem* p = player();
+            return p && media->itemCount() == 3 && num(p, "peekEdges") == 2
+                && near(num(p, "peekHeight"), 2.0 * peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
+        }, 2500);
+        pumpMs(150);
+        shooter.shot(QStringLiteral("stack-3-light"), { player(), strip() });
+        QImage const imgLight3 = grabFresh(window);
+        QString l3a, l3b;
+        QQuickItem* peek0Light3 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
+        bool const lvl0Light3 = checkPeekLevel(imgLight3, card(), card(), 0, l3a);
+        bool const lvl1Light3 = checkPeekLevel(imgLight3, card(), peek0Light3, 1, l3b);
+        c.step(QStringLiteral("12e.peek-3-media-light"), light3Ready && lvl0Light3 && lvl1Light3,
+            QStringLiteral("ready=%1 %2 | %3").arg(light3Ready).arg(l3a, l3b));
+
+        config->setThemeMode(QStringLiteral("dark"));
+        config->flushPendingWrites();
         media->clearMediaStateForTesting();
         tabs->switchWorkspace(personal);
         tabs->activateTab(personalHome);
