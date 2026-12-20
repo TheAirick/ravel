@@ -27,6 +27,11 @@ Item {
     width: 0
     height: 0
 
+    Component.onCompleted: {
+        if (spring.pressed)
+            spring.sync()
+    }
+
     onPressedChanged: spring.sync()
 
     // RAV-53: a tile dropped into a grid's slot settles: from the drag's lift scale back to 1 on the

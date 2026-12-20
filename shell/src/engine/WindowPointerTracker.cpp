@@ -1,8 +1,12 @@
 #include "WindowPointerTracker.h"
 
+#include <QCoreApplication>
 #include <QEvent>
 #include <QHoverEvent>
+#include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQuickItem>
+#include <QQuickWindow>
 
 namespace Ravel {
 
@@ -13,8 +17,30 @@ WindowPointerTracker::WindowPointerTracker(QObject* parent)
 
 WindowPointerTracker::~WindowPointerTracker()
 {
+    if (m_appFilterInstalled) {
+        if (auto* app = QCoreApplication::instance())
+            app->removeEventFilter(this);
+        m_appFilterInstalled = false;
+    }
     if (m_targetWindow)
         m_targetWindow->removeEventFilter(this);
+}
+
+void WindowPointerTracker::syncAppFilter()
+{
+    bool const want = m_trackKeyRepeat && m_enabled && !m_targetWindow.isNull();
+    if (want == m_appFilterInstalled)
+        return;
+    auto* app = QCoreApplication::instance();
+    if (!app) {
+        m_appFilterInstalled = false;
+        return;
+    }
+    if (want)
+        app->installEventFilter(this);
+    else
+        app->removeEventFilter(this);
+    m_appFilterInstalled = want;
 }
 
 void WindowPointerTracker::setTargetWindow(QWindow* window)
@@ -26,7 +52,9 @@ void WindowPointerTracker::setTargetWindow(QWindow* window)
     m_targetWindow = window;
     if (m_targetWindow)
         m_targetWindow->installEventFilter(this);
+    m_lastKeyAutoRepeat = false;
     setHoveredInternal(false);
+    syncAppFilter();
     emit targetWindowChanged();
 }
 
@@ -35,9 +63,23 @@ void WindowPointerTracker::setEnabled(bool enabled)
     if (m_enabled == enabled)
         return;
     m_enabled = enabled;
-    if (!m_enabled)
+    if (!m_enabled) {
+        m_lastKeyAutoRepeat = false;
         setHoveredInternal(false);
+    }
+    syncAppFilter();
     emit enabledChanged();
+}
+
+void WindowPointerTracker::setTrackKeyRepeat(bool track)
+{
+    if (m_trackKeyRepeat == track)
+        return;
+    m_trackKeyRepeat = track;
+    if (!m_trackKeyRepeat)
+        m_lastKeyAutoRepeat = false;
+    syncAppFilter();
+    emit trackKeyRepeatChanged();
 }
 
 void WindowPointerTracker::updatePosition(qreal x, qreal y)
@@ -61,7 +103,30 @@ void WindowPointerTracker::setHoveredInternal(bool hovered)
 
 bool WindowPointerTracker::eventFilter(QObject* watched, QEvent* event)
 {
-    if (!m_enabled || watched != m_targetWindow || !event)
+    if (!m_enabled || !event || !m_targetWindow)
+        return false;
+
+    if (m_trackKeyRepeat) {
+        QEvent::Type const t = event->type();
+        if (t == QEvent::KeyPress || t == QEvent::ShortcutOverride || t == QEvent::KeyRelease) {
+            bool matchesWindow = (watched == m_targetWindow);
+            if (!matchesWindow) {
+                if (auto const* item = qobject_cast<QQuickItem const*>(watched))
+                    matchesWindow = (item->window() == m_targetWindow);
+            }
+            if (matchesWindow) {
+                auto const* ke = static_cast<QKeyEvent const*>(event);
+                if (t == QEvent::KeyRelease) {
+                    if (!ke->isAutoRepeat())
+                        m_lastKeyAutoRepeat = false;
+                } else {
+                    m_lastKeyAutoRepeat = ke->isAutoRepeat();
+                }
+            }
+        }
+    }
+
+    if (watched != m_targetWindow)
         return false;
 
     switch (event->type()) {

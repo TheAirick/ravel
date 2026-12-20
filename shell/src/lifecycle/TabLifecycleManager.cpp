@@ -1283,6 +1283,7 @@ bool TabLifecycleManager::evaluateAndUnloadUnderPressure(qint64 now, QString con
 
 void TabLifecycleManager::handleMemoryPressure(QString const& level, double avg10)
 {
+    emit memoryPressureTriggered(level, avg10);
     auto* cfg = effectiveConfig();
     if (!m_tabManager || !cfg || !cfg->lifecycleEnabled() || !cfg->lifecyclePsiDiscard())
         return;

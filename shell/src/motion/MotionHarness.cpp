@@ -6209,9 +6209,223 @@ void checkReorderedSpaceSlideDirection(Ctx& ctx)
             .arg(dFirstB, 0, 'f', 3).arg(maxB, 0, 'f', 2).arg(endIdxB));
 }
 
+// RAV-108 R1: a cached SpacePagerPage must keep its collapsed "Pinned (N)" label live when tabs
+// are pinned/unpinned while the page is already cached, so leaving the Space matches the live list.
+void checkCachedPinnedCountLabel(Ctx& ctx)
+{
+    ensureBatch3SpaceFixture(ctx);
+    QString const ws0 = ctx.pagerSpaces.value(0);
+    QString const ws1 = ctx.pagerSpaces.value(1);
+    QQuickItem* strip = ctx.spaceStrip();
+    if (!strip || ws0.isEmpty() || ws1.isEmpty()) {
+        ctx.report(QStringLiteral("pager cached page keeps collapsed Pinned (N) label live"), false,
+            QStringLiteral("spaceStrip or pagerSpaces missing"));
+        return;
+    }
+
+    bool const prevCollapsed = ctx.tabs->pinnedCollapsed();
+    ctx.tabs->setPinnedCollapsed(true);
+    resetBatch3SpaceFixture(ctx, 1); // ws1 active & warmed in cache with 0 pinned tabs
+
+    int const pinA = ctx.tabs->createTabInWorkspace(ws1, QStringLiteral("data:text/html,<title>PinA</title>"), false);
+    int const pinB = ctx.tabs->createTabInWorkspace(ws1, QStringLiteral("data:text/html,<title>PinB</title>"), false);
+    ctx.tabs->setTabPinned(pinA, true);
+    ctx.tabs->setTabPinned(pinB, true);
+    settleFrames(ctx, 8);
+
+    QQuickItem* liveLbl = ctx.sidebarList() ? findInTree(ctx.sidebarList(), QStringLiteral("sectionDividerPinnedLabel")) : nullptr;
+    QString const liveText = liveLbl ? liveLbl->property("text").toString() : QString();
+    int const ws1Idx = pagerSpaceIndex(ctx, ws1);
+
+    ctx.tabs->switchWorkspace(ws0);
+    pump();
+    renderFrame(ctx.window, ctx.driver);
+
+    QQuickItem* leavingPage = findInTree(strip, QStringLiteral("spacePagerAuxPage_%1").arg(ws1Idx));
+    QQuickItem* leavingLbl = leavingPage ? findInTree(leavingPage, QStringLiteral("pagerCollapsedPinnedLabel")) : nullptr;
+    QString const leavingText = leavingLbl ? leavingLbl->property("text").toString() : QString();
+    int const leavingCount = leavingPage ? leavingPage->property("pinnedCountSnapshot").toInt() : -1;
+
+    settleFrames(ctx, 50);
+    ctx.tabs->closeTab(pinA);
+    ctx.tabs->closeTab(pinB);
+    ctx.tabs->setPinnedCollapsed(prevCollapsed);
+    resetBatch3SpaceFixture(ctx, 0);
+
+    bool const ok = liveText == QStringLiteral("Pinned (2)")
+        && leavingText == liveText
+        && leavingCount == 2;
+    ctx.report(QStringLiteral("pager cached page keeps collapsed Pinned (N) label live"), ok,
+        QStringLiteral("live='%1' leaving='%2' snapshotCount=%3").arg(liveText, leavingText).arg(leavingCount));
+}
+
+// RAV-108 / bug 01a28fb4: holding Ctrl+Alt+Right with OS-style 30 Hz key auto-repeat across
+// 6 Spaces throttles repeats to ~120 ms per step, retargets the single critically damped spring
+// monotonically without snap or restart, swaps in the live SidebarList only once when the final
+// slide lands, stops at the Space reached on release, and never drops separate rapid taps.
+void checkRapidSpaceSwitch(Ctx& ctx)
+{
+    ensureBatch3SpaceFixture(ctx);
+    TabManager* tabs = ctx.tabs;
+    QQuickItem* strip = ctx.spaceStrip();
+    QQuickItem* list = ctx.sidebarList();
+    QString const ws0 = ctx.pagerSpaces.value(0);
+    if (!strip || !list || ws0.isEmpty()) {
+        ctx.report(QStringLiteral("pager space-rapid auto-repeat glide is monotonic, throttled, and swaps live list once"), false,
+            QStringLiteral("spaceStrip, sidebarList, or ws0 missing"));
+        return;
+    }
+
+    QStringList extras;
+    QStringList const colors { QStringLiteral("#E0AF68"), QStringLiteral("#F7768E"), QStringLiteral("#9ECE6A"), QStringLiteral("#BB9AF7") };
+    for (int i = 0; i < 4; ++i) {
+        QString const id = tabs->createWorkspace(QStringLiteral("Rapid%1").arg(i + 4), QStringLiteral("R"), QColor(colors[i]));
+        tabs->createTabInWorkspace(id, QStringLiteral("data:text/html,<title>Rapid%1</title>").arg(i + 4), true);
+        extras.append(id);
+    }
+    QString const targetWs = extras.last(); // index 6
+
+    auto sendSpaceKey = [&ctx](QEvent::Type type, bool autoRepeat) {
+        QKeyEvent ev(type, Qt::Key_Right, Qt::ControlModifier | Qt::AltModifier, QString(), autoRepeat);
+        QCoreApplication::sendEvent(ctx.window, &ev);
+    };
+
+    Scenario s;
+    s.name = QStringLiteral("space-rapid");
+    s.recordPagerTrace = true;
+    s.lengthMs = 1600;
+    s.setup = [&ctx, tabs, ws0]() {
+        tabs->switchWorkspace(ws0);
+        settleFrames(ctx, 50);
+    };
+    s.teardown = [&ctx, tabs, ws0]() {
+        tabs->switchWorkspace(ws0);
+        settleFrames(ctx, 50);
+    };
+    auto stillItemPos = [&ctx](QString const& objName, bool yAxis) {
+        return [&ctx, objName, yAxis]() -> double {
+            QQuickItem* it = ctx.item(objName);
+            if (!it)
+                return kNaN;
+            QPointF const p = it->mapToScene(QPointF(0, 0));
+            return yAxis ? p.y() : p.x();
+        };
+    };
+    s.watches = {
+        { QStringLiteral("stripPos"), [&ctx]() {
+             QQuickItem* st = ctx.spaceStrip();
+             return st ? st->property("position").toDouble() : kNaN;
+         } },
+        { QStringLiteral("essentialsX"), stillItemPos(QStringLiteral("essentialsGrid"), false) },
+        { QStringLiteral("essentialsY"), stillItemPos(QStringLiteral("essentialsGrid"), true) },
+        { QStringLiteral("urlPillX"), stillItemPos(QStringLiteral("urlPill"), false) },
+        { QStringLiteral("urlPillY"), stillItemPos(QStringLiteral("urlPill"), true) },
+        { QStringLiteral("bottomStripX"), stillItemPos(QStringLiteral("bottomStrip"), false) },
+        { QStringLiteral("bottomStripY"), stillItemPos(QStringLiteral("bottomStrip"), true) },
+    };
+    s.steps.append({ 200.0, QStringLiteral("rapid-press"), [sendSpaceKey]() { sendSpaceKey(QEvent::KeyPress, false); } });
+    for (int k = 1; k <= 20; ++k) {
+        double const tMs = 200.0 + k * 33.0;
+        s.steps.append({ tMs, QStringLiteral("rapid-rep-%1").arg(k), [sendSpaceKey]() { sendSpaceKey(QEvent::KeyPress, true); } });
+    }
+    s.steps.append({ 890.0, QStringLiteral("rapid-release"), [sendSpaceKey]() { sendSpaceKey(QEvent::KeyRelease, false); } });
+
+    int swapsBefore = 0;
+    int swapsAfter = 0;
+    s.setup = [&ctx, tabs, ws0, list, &swapsBefore]() {
+        tabs->switchWorkspace(ws0);
+        settleFrames(ctx, 50);
+        swapsBefore = list->property("_deferredArrivalSwapCount").toInt();
+    };
+    s.teardown = [&ctx, tabs, ws0, list, &swapsAfter]() {
+        swapsAfter = list->property("_deferredArrivalSwapCount").toInt();
+        tabs->switchWorkspace(ws0);
+        settleFrames(ctx, 50);
+    };
+
+    RunResult const r = runScenario(ctx, s);
+    checkPagerTrace(ctx, s, r, QStringLiteral(" [bounce=subtle]"));
+
+    int const wPos = watchIndex(s, QStringLiteral("stripPos"));
+    int const trigIdx = r.triggerIndex.value(QStringLiteral("rapid-press"), -1);
+    bool monotonic = (trigIdx >= 0 && wPos >= 0);
+    bool noSnap = true;
+    double maxStep = 0.0;
+    double maxBackward = 0.0;
+    double prevPos = 0.0;
+    int flatStallFrames = 0;
+    int maxFlatMidGlide = 0;
+    for (int i = std::max(0, trigIdx); i < r.samples.size(); ++i) {
+        double const pos = r.samples[i].values.value(wPos, kNaN);
+        if (std::isnan(pos)) {
+            monotonic = false;
+            break;
+        }
+        if (i > trigIdx) {
+            double const delta = pos - prevPos;
+            if (delta < -1e-4) {
+                monotonic = false;
+                maxBackward = std::max(maxBackward, -delta);
+            }
+            if (delta > maxStep)
+                maxStep = delta;
+            if (delta > 0.45)
+                noSnap = false;
+            if (pos > 0.05 && pos < 5.95) {
+                if (delta < 1e-4) {
+                    ++flatStallFrames;
+                    maxFlatMidGlide = std::max(maxFlatMidGlide, flatStallFrames);
+                } else {
+                    flatStallFrames = 0;
+                }
+            }
+        }
+        prevPos = pos;
+    }
+
+    QVariantMap const endSnap = r.samples.isEmpty() ? QVariantMap() : r.samples.last().pagerSnap;
+    int const endActiveIdx = endSnap.value(QStringLiteral("activeIndex"), -1).toInt();
+    double const endPos = endSnap.value(QStringLiteral("position"), -1.0).toDouble();
+    bool const endMoving = endSnap.value(QStringLiteral("moving"), true).toBool();
+    int const endPages = endSnap.value(QStringLiteral("pages")).toList().size();
+    int const swapDelta = swapsAfter - swapsBefore;
+    bool const noMidStall = (maxFlatMidGlide <= 2);
+    bool const landedOnTarget = (endActiveIdx == 6 && std::abs(endPos - 6.0) < 0.01 && !endMoving && endPages == 1);
+    ctx.report(QStringLiteral("pager space-rapid auto-repeat glide is monotonic, throttled, and swaps live list once"),
+        monotonic && noSnap && noMidStall && landedOnTarget && swapDelta == 1,
+        QStringLiteral("monotonic=%1 (maxBack=%2) noSnap=%3 (maxStep=%4) noMidStall=%5 (maxFlat=%6) end=(idx=%7 pos=%8 moving=%9 pages=%10) liveSwaps=%11")
+            .arg(monotonic).arg(maxBackward, 0, 'f', 4).arg(noSnap).arg(maxStep, 0, 'f', 3)
+            .arg(noMidStall).arg(maxFlatMidGlide).arg(endActiveIdx).arg(endPos, 0, 'f', 3)
+            .arg(endMoving).arg(endPages).arg(swapDelta));
+
+    // Separate rapid presses (non-auto-repeat, 40 ms apart — well below 120 ms repeat throttle)
+    // must never be dropped.
+    tabs->switchWorkspace(ws0);
+    settleFrames(ctx, 50);
+    for (int tap = 0; tap < 3; ++tap) {
+        sendSpaceKey(QEvent::KeyPress, false);
+        sendSpaceKey(QEvent::KeyRelease, false);
+        settleFrames(ctx, 5); // ~42 ms
+    }
+    settleFrames(ctx, 60);
+    int const tapEndIdx = strip->property("activeIndex").toInt();
+    bool const tapMoving = strip->property("moving").toBool();
+    ctx.report(QStringLiteral("pager space-rapid never drops separate rapid key presses"),
+        tapEndIdx == 3 && !tapMoving,
+        QStringLiteral("3 rapid taps (42 ms apart) -> endIdx=%1 (want 3), moving=%2").arg(tapEndIdx).arg(tapMoving));
+
+    // Clean up extra Spaces and return to ws0.
+    tabs->switchWorkspace(ws0);
+    for (int i = extras.size() - 1; i >= 0; --i)
+        tabs->deleteWorkspace(extras[i]);
+    settleFrames(ctx, 20);
+    (void)targetWs;
+}
+
 // RAV-76 / item 4 budget: 200-tab Space switch keeps p95 <= 2 ms after the first frame;
 // the first (delegate-creation) frame is reported separately and must stay under 8 ms.
-// Measures switching INTO the 200-tab Space, OUT OF the 200-tab Space, and a 5-Space jump.
+// Measures switching INTO the 200-tab Space (warm and uncached/cold), OUT OF the 200-tab Space,
+// and a 5-Space jump.
 void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
 {
     ensureBatch3SpaceFixture(ctx);
@@ -6220,14 +6434,20 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
     TabManager* tabs = ctx.tabs;
     constexpr double kDelegateFrameMaxMs = 8.0;
 
-    auto measureDirection = [&](QString const& label, QString const& startWs, QString const& endWs) {
+    auto measureDirection = [&](QString const& label, QString const& startWs, QString const& endWs, bool releaseCacheBefore = false) {
         Scenario s;
         s.name = label;
         s.lengthMs = 850;
         s.readAfterRender = true;
-        s.setup = [&ctx, tabs, startWs]() {
+        s.setup = [&ctx, tabs, startWs, releaseCacheBefore]() {
             tabs->switchWorkspace(startWs);
             settleFrames(ctx, 50);
+            if (releaseCacheBefore) {
+                if (QQuickItem* st = ctx.spaceStrip()) {
+                    QMetaObject::invokeMethod(st, "releaseCachedPages");
+                    pump();
+                }
+            }
         };
         s.teardown = [&ctx, tabs, ws0]() {
             tabs->switchWorkspace(ws0);
@@ -6299,18 +6519,7 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
             .arg(bFirstCpu.frames).arg(bFirstCpu.p50, 0, 'f', 3).arg(bFirstCpu.max, 0, 'f', 3)
             .arg(kDelegateFrameMaxMs, 0, 'f', 1)
             .arg(bFirstWall.p50, 0, 'f', 3).arg(bFirstWall.max, 0, 'f', 3);
-        if (bFirstCpu.frames > 0 && bFirstCpu.p50 > kDelegateFrameMaxMs) {
-            // RAV-108: SpaceStrip synchronously builds fresh SpacePagerPage instances + TabRow
-            // delegates + forceLayout() during switchWorkspace (40-90 ms). Report loudly as
-            // KNOWN-SLOW with the measured time and bug link until RAV-108 fixes it, then switch
-            // back to a hard FAIL at the unchanged 8.0 ms limit.
-            std::cout << "KNOWN-SLOW " << delegateName.toStdString()
-                      << " (" << delegateDetail.toStdString()
-                      << "; tracked in RAV-108 https://nullbee.com/f/RAV-108)\n"
-                      << std::flush;
-        } else {
-            ctx.report(delegateName, bFirstCpu.frames > 0 && bFirstCpu.p50 <= kDelegateFrameMaxMs, delegateDetail);
-        }
+        ctx.report(delegateName, bFirstCpu.frames > 0 && bFirstCpu.p50 <= kDelegateFrameMaxMs, delegateDetail);
         ctx.report(QStringLiteral("budget %1 after first frame%2").arg(label, tag),
             bSlideCpu.frames > 0 && !slideRunMaxCpu.isEmpty()
                 && bSlideCpu.p95 <= kBudgetP95Ms && slideMedRunMaxCpu <= kBudgetMaxMs,
@@ -6330,9 +6539,10 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
     };
 
     measureDirection(QStringLiteral("space-pick"), ws1, ws0);
+    measureDirection(QStringLiteral("space-pick-cold"), ws1, ws0, /*releaseCacheBefore=*/true);
     measureDirection(QStringLiteral("space-pick-leave-200"), ws0, ws1);
 
-    // 5-Space jump (ws0 -> ws4 across 3 intermediate Spaces).
+    // 5-Space jump (ws0 -> ws4 across 3 intermediate Spaces) and 6-Space rapid auto-repeat hold.
     QString const ws3 = tabs->createWorkspace(QStringLiteral("Jump4"), QStringLiteral("J"), QColor(QStringLiteral("#E0AF68")));
     QString const ws4 = tabs->createWorkspace(QStringLiteral("Jump5"), QStringLiteral("K"), QColor(QStringLiteral("#F7768E")));
     tabs->createTabInWorkspace(ws3, QStringLiteral("data:text/html,<title>Jump4</title>"), true);
@@ -6340,7 +6550,102 @@ void runSpaceSwitchBudget(Ctx& ctx, QString const& tag)
     tabs->switchWorkspace(ws0);
     settleFrames(ctx, 20);
     measureDirection(QStringLiteral("space-jump-5"), ws0, ws4);
+
+    // 6-Space rapid hold with OS-style 30 Hz auto-repeat from 200-tab Space ws0 -> ws6.
+    QString const ws5 = tabs->createWorkspace(QStringLiteral("Jump6"), QStringLiteral("L"), QColor(QStringLiteral("#9ECE6A")));
+    QString const ws6 = tabs->createWorkspace(QStringLiteral("Jump7"), QStringLiteral("M"), QColor(QStringLiteral("#BB9AF7")));
+    tabs->createTabInWorkspace(ws5, QStringLiteral("data:text/html,<title>Jump6</title>"), true);
+    tabs->createTabInWorkspace(ws6, QStringLiteral("data:text/html,<title>Jump7</title>"), true);
+    {
+        auto sendSpaceKey = [&ctx](QEvent::Type type, bool autoRepeat) {
+            QKeyEvent ev(type, Qt::Key_Right, Qt::ControlModifier | Qt::AltModifier, QString(), autoRepeat);
+            QCoreApplication::sendEvent(ctx.window, &ev);
+        };
+        Scenario s;
+        s.name = QStringLiteral("space-rapid");
+        s.lengthMs = 1550;
+        s.readAfterRender = true;
+        s.setup = [&ctx, tabs, ws0]() {
+            tabs->switchWorkspace(ws0);
+            settleFrames(ctx, 50);
+        };
+        s.teardown = [&ctx, tabs, ws0]() {
+            tabs->switchWorkspace(ws0);
+            settleFrames(ctx, 50);
+        };
+        s.steps.append({ 200.0, QStringLiteral("space-rapid"), [sendSpaceKey]() { sendSpaceKey(QEvent::KeyPress, false); } });
+        for (int k = 1; k <= 20; ++k)
+            s.steps.append({ 200.0 + k * 33.0, QStringLiteral("rapid-rep-%1").arg(k), [sendSpaceKey]() { sendSpaceKey(QEvent::KeyPress, true); } });
+        s.steps.append({ 890.0, QStringLiteral("rapid-release"), [sendSpaceKey]() { sendSpaceKey(QEvent::KeyRelease, false); } });
+        s.watches = {
+            { QStringLiteral("stripPos"), [&ctx]() {
+                 QQuickItem* st = ctx.spaceStrip();
+                 return st ? st->property("position").toDouble() : kNaN;
+             } },
+            { QStringLiteral("activeIdx"), [&ctx]() {
+                 QQuickItem* st = ctx.spaceStrip();
+                 return st ? st->property("activeIndex").toDouble() : kNaN;
+             } },
+        };
+
+        collectGarbage(ctx);
+        runScenario(ctx, s); // warm-up
+
+        QVector<double> firstFramesCpu, firstFramesWall, slideFramesCpu, slideFramesWall, slideRunMaxCpu;
+        bool syncSeen = true;
+        for (int run = 0; run < kBudgetRuns; ++run) {
+            collectGarbage(ctx);
+            RunResult const r = runScenario(ctx, s);
+            int const trigIdx = r.triggerIndex.value(QStringLiteral("space-rapid"), -1);
+            double thisRunSlideMaxCpu = -1.0;
+            double prevActiveIdx = 0.0;
+            for (int i = 0; i < r.samples.size(); ++i) {
+                Sample const& smp = r.samples[i];
+                syncSeen = syncSeen && smp.syncSeen;
+                double const curActiveIdx = smp.values.value(1, prevActiveIdx);
+                bool const switchedThisFrame = (trigIdx >= 0 && i == trigIdx)
+                    || (i > trigIdx && trigIdx >= 0 && std::abs(curActiveIdx - prevActiveIdx) > 0.5);
+                prevActiveIdx = curActiveIdx;
+                if (switchedThisFrame) {
+                    firstFramesCpu.append(smp.triggerCpuMs + smp.cpuMs);
+                    firstFramesWall.append(smp.triggerWallMs + smp.wallMs);
+                } else if (smp.animating && (trigIdx < 0 || i > trigIdx)) {
+                    double const frameCpu = smp.cpuMs + smp.triggerCpuMs;
+                    double const frameWall = smp.wallMs + smp.triggerWallMs;
+                    slideFramesCpu.append(frameCpu);
+                    slideFramesWall.append(frameWall);
+                    if (frameCpu > thisRunSlideMaxCpu)
+                        thisRunSlideMaxCpu = frameCpu;
+                }
+            }
+            if (thisRunSlideMaxCpu >= 0.0)
+                slideRunMaxCpu.append(thisRunSlideMaxCpu);
+        }
+        Budget const bFirstCpu = budgetOf(firstFramesCpu, syncSeen);
+        Budget const bFirstWall = budgetOf(firstFramesWall, syncSeen);
+        Budget const bSlideCpu = budgetOf(slideFramesCpu, syncSeen);
+        double const slideMedRunMaxCpu = medianOf(slideRunMaxCpu);
+        Budget const bSlideWall = budgetOf(slideFramesWall, syncSeen);
+        ctx.report(QStringLiteral("budget space-rapid delegate-creation frame%1").arg(tag),
+            bFirstCpu.frames > 0 && bFirstCpu.p50 <= kDelegateFrameMaxMs,
+            QStringLiteral("%1 runs: cpu median %2 ms, max %3 ms (limit median %4 ms); wall median %5 ms, max %6 ms")
+                .arg(bFirstCpu.frames).arg(bFirstCpu.p50, 0, 'f', 3).arg(bFirstCpu.max, 0, 'f', 3)
+                .arg(kDelegateFrameMaxMs, 0, 'f', 1)
+                .arg(bFirstWall.p50, 0, 'f', 3).arg(bFirstWall.max, 0, 'f', 3));
+        ctx.report(QStringLiteral("budget space-rapid after first frame%1").arg(tag),
+            bSlideCpu.frames > 0 && !slideRunMaxCpu.isEmpty()
+                && bSlideCpu.p95 <= kBudgetP95Ms && slideMedRunMaxCpu <= kBudgetMaxMs,
+            QStringLiteral("%1 animating frames x %2 runs: cpu p50 %3 ms, p95 %4 ms, p99 %5 ms, run-max median %6 ms, max %7 ms (limits p95 %8, run-max %9); wall p95 %10 ms, max %11 ms")
+                .arg(bSlideCpu.frames / kBudgetRuns).arg(kBudgetRuns)
+                .arg(bSlideCpu.p50, 0, 'f', 3).arg(bSlideCpu.p95, 0, 'f', 3).arg(bSlideCpu.p99, 0, 'f', 3)
+                .arg(slideMedRunMaxCpu, 0, 'f', 3).arg(bSlideCpu.max, 0, 'f', 3)
+                .arg(kBudgetP95Ms, 0, 'f', 1).arg(kBudgetMaxMs, 0, 'f', 1)
+                .arg(bSlideWall.p95, 0, 'f', 3).arg(bSlideWall.max, 0, 'f', 3));
+    }
+
     tabs->switchWorkspace(ws0);
+    tabs->deleteWorkspace(ws6);
+    tabs->deleteWorkspace(ws5);
     tabs->deleteWorkspace(ws4);
     tabs->deleteWorkspace(ws3);
     settleFrames(ctx, 20);
@@ -6526,9 +6831,11 @@ int verifyMotion(QQuickWindow* window)
         }
         if (only.contains(QStringLiteral("menu-open")) || only.contains(QStringLiteral("batch3")))
             checkMenuAndDownloadsDetails(ctx);
-        if (only.contains(QStringLiteral("space-pick")) || only.contains(QStringLiteral("batch3"))) {
+        if (only.contains(QStringLiteral("space-pick")) || only.contains(QStringLiteral("space-rapid")) || only.contains(QStringLiteral("batch3"))) {
             checkSandboxedSpaceEssentialsStill(ctx);
             checkReorderedSpaceSlideDirection(ctx);
+            checkCachedPinnedCountLabel(ctx);
+            checkRapidSpaceSwitch(ctx);
         }
         if (only.contains(QStringLiteral("batch3-reduced")) || only.contains(QStringLiteral("batch3"))) {
             for (QString const& m : { QStringLiteral("reduced"), QStringLiteral("off") }) {
@@ -6740,6 +7047,8 @@ int verifyMotion(QQuickWindow* window)
     checkMenuAndDownloadsDetails(ctx);
     checkSandboxedSpaceEssentialsStill(ctx);
     checkReorderedSpaceSlideDirection(ctx);
+    checkCachedPinnedCountLabel(ctx);
+    checkRapidSpaceSwitch(ctx);
 
     // 4. The 2 ms GUI-thread CPU budget at fixed 120 Hz steps: default session, then a 200-tab
     // Space. The press springs run on their real ScaleAnimators here. The list scenarios (batch 2

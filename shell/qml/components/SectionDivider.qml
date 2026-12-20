@@ -90,6 +90,7 @@ Item {
             }
 
             Text {
+                objectName: "sectionDividerPinnedLabel"
                 anchors.verticalCenter: parent.verticalCenter
                 text: (dividerRow.pinnedCollapsed && dividerRow.pinnedCount > 0)
                     ? qsTr("Pinned (%1)").arg(dividerRow.pinnedCount)

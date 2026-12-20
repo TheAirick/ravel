@@ -54,7 +54,18 @@ Item {
     property string _lastWsId: ""
     property int _lastWsIndex: 0
     property color _lastWsAccent: Theme.workspaceAccent
-    property var _auxPagesData: []
+    // RAV-108: Bounded LRU cache of pre-built SpacePagerPage instances (max 4: current + neighbours
+    // + recently visited), paused at 0 CPU / 0 GPU FBO when idle and released on window hide or
+    // memory pressure, plus a tiny reusable stand-in pool for uncached jump/cold pages.
+    readonly property int _maxCachedPages: 4
+    property int _cacheUseClock: 0
+    property var _pageCache: []       // [{ wsId, item, lastUsed }]
+    property var _activeAuxItems: []  // items participating in the active transition (for traceSnapshot)
+    property var _standInPool: []     // reusable lightweight stand-in items for uncached jump pages
+    property var _warmQueue: []       // workspaceIds queued for incremental idle warming
+    property bool _usingArrivingProxy: false
+    property var _arrivingProxyItem: null
+    property bool _destroyed: false
 
     // Swipe tint blending exposed to Sidebar -> ChromeHost -> Main -> Theme.
     readonly property bool swipeTintActive: swiping && _swipeNeighbourIndex >= 0 && _swipeNeighbourIndex !== _swipeAnchorIndex
@@ -100,6 +111,16 @@ Item {
     property real _velInitV: 0.0
     property real _velElapsedMs: 0.0
     property int _velDurationMs: 277
+    property bool _retargeting: false
+
+    function _currentSpringVelocity() {
+        if (!velSettleAnim.running)
+            return 0.0
+        var t = _velElapsedMs / 1000.0
+        var d0 = _velStartPos - _velTargetPos
+        var w = _springOmega
+        return (_velInitV - w * (_velInitV + w * d0) * t) * Math.exp(-w * t)
+    }
 
     on_VelElapsedMsChanged: {
         if (!velSettleAnim.running)
@@ -146,7 +167,10 @@ Item {
         return {
             index: idx,
             workspaceId: String(pagerSpaces.data(mi, WorkspacesModel.WorkspaceIdRole) || ""),
-            accent: pagerSpaces.data(mi, WorkspacesModel.AccentRole) || Theme.accent
+            name: String(pagerSpaces.data(mi, WorkspacesModel.NameRole) || ""),
+            icon: String(pagerSpaces.data(mi, WorkspacesModel.IconRole) || ""),
+            accent: pagerSpaces.data(mi, WorkspacesModel.AccentRole) || Theme.accent,
+            tabCount: Number(pagerSpaces.data(mi, WorkspacesModel.TabCountRole) || 0)
         }
     }
 
@@ -169,18 +193,438 @@ Item {
         reducedCrossFading = false
         reducedProgress = 1.0
         _pendingStart = false
-        _auxPagesData = []
+        _clearArrivingProxy(true)
+        _parkActiveAuxPages()
+        _scheduleIdleWarm()
     }
 
     Component.onCompleted: syncInitialWorkspace()
-    onTabManagerChanged: syncInitialWorkspace()
+    onWidthChanged: {
+        if (width > 1 && _pageCache.length === 0 && !moving && !swiping)
+            _scheduleIdleWarm()
+    }
+    onTabManagerChanged: {
+        releaseCachedPages()
+        syncInitialWorkspace()
+    }
+    Component.onDestruction: {
+        _destroyed = true
+        warmTimer.stop()
+        _destroyAllCachedPages()
+    }
+
+    function _canUseArrivingProxy() {
+        return strip.activeListItem !== null
+            && typeof strip.activeListItem.beginDeferredSpaceArrival === "function"
+            && strip.tabManager !== null
+            && RavelConfig.newTabPosition !== "top"
+            && !strip.tabManager.pinnedCollapsed
+            && strip.tabManager.startPageState !== "draft"
+    }
+
+    function _clearArrivingProxy(commitLiveList) {
+        if (commitLiveList && strip.activeListItem && strip.activeListItem.finishDeferredSpaceArrival)
+            strip.activeListItem.finishDeferredSpaceArrival()
+        strip._usingArrivingProxy = false
+        if (strip._arrivingProxyItem) {
+            strip._arrivingProxyItem.isArrivingProxy = false
+            if (strip._arrivingProxyItem.parkIdle)
+                strip._arrivingProxyItem.parkIdle()
+            strip._arrivingProxyItem = null
+        }
+    }
+
+    function _activateArrivingProxy(wsId, pageIdx, activeTabId, accent, spaceName, spaceIcon, tabCount, allowColdStandIn) {
+        var hit = _findCachedEntry(wsId)
+        var pageItem = null
+        var alreadyActive = false
+        if (hit && hit.item) {
+            _cacheUseClock += 1
+            hit.lastUsed = _cacheUseClock
+            pageItem = hit.item
+            alreadyActive = pageItem.cacheActive && pageItem.workspaceId === wsId
+        } else {
+            // If an active stand-in already represents this Space (e.g. reversing mid-slide),
+            // promote it in place instead of creating another stand-in.
+            for (var s = 0; s < _activeAuxItems.length; ++s) {
+                var cand = _activeAuxItems[s]
+                if (cand && cand.isStandIn && cand.cacheActive && cand.workspaceId === wsId) {
+                    pageItem = cand
+                    alreadyActive = true
+                    break
+                }
+            }
+            if (!pageItem) {
+                // An empty or tiny uncached Space (e.g. a freshly created Space) rebuilds its
+                // live SidebarList in < 0.3 ms; let it build live on rest-start switches so its
+                // "+ New Tab" row and newly added items appear right away. Cold Spaces with many
+                // tabs (and any Space passed through mid-rapid-slide) use the clean tinted Space
+                // header stand-in (no fake skeleton rows) and defer live SidebarList swap-in
+                // until the final slide lands so Frame 0 stays <= 8 ms (RAV-108 R3 / N6).
+                if (!allowColdStandIn && (tabCount || 0) <= 2)
+                    return false
+                pageItem = _obtainStandInPage()
+            }
+        }
+        if (!pageItem)
+            return false
+        if (_arrivingProxyItem && _arrivingProxyItem !== pageItem) {
+            var prevProxy = _arrivingProxyItem
+            prevProxy.isArrivingProxy = false
+            // Hand the previous arriving page to _activeAuxItems without parking it so a mid-slide
+            // retarget keeps it seamlessly on screen when it becomes an aux page; _setAuxPages
+            // will park it if it is no longer in the visible span (RAV-108 / 01a28fb4).
+            if (_activeAuxItems.indexOf(prevProxy) < 0)
+                _activeAuxItems.push(prevProxy)
+        }
+        _usingArrivingProxy = true
+        _arrivingProxyItem = pageItem
+        if (strip.activeListItem && !strip.activeListItem.arrivingProxyActive
+                && strip.activeListItem.beginDeferredSpaceArrival) {
+            strip.activeListItem.beginDeferredSpaceArrival()
+        }
+        pageItem.isArrivingProxy = true
+        pageItem.objectName = "spacePagerArrivingProxy"
+        if (alreadyActive) {
+            pageItem.pageIndex = pageIdx
+            if (!pageItem.isStandIn && pageItem.activeTabId !== activeTabId)
+                pageItem.activeTabId = activeTabId
+        } else if (pageItem.isStandIn) {
+            pageItem.prepareStandIn(pageIdx, wsId, spaceName || "", spaceIcon || "", accent)
+        } else {
+            pageItem.prepareForDisplay(pageIdx, activeTabId, 0, true, accent, true)
+        }
+        return true
+    }
+
+    function _trimPageCache() {
+        if (_pageCache.length <= _maxCachedPages)
+            return
+        var activeSet = {}
+        if (_arrivingProxyItem && _arrivingProxyItem.workspaceId)
+            activeSet[_arrivingProxyItem.workspaceId] = true
+        for (var i = 0; i < _activeAuxItems.length; ++i) {
+            var act = _activeAuxItems[i]
+            if (act && act.workspaceId)
+                activeSet[act.workspaceId] = true
+        }
+        while (_pageCache.length > _maxCachedPages) {
+            var victimIdx = -1
+            var oldestUse = 1e18
+            for (var j = 0; j < _pageCache.length; ++j) {
+                var e = _pageCache[j]
+                if (!e || !e.item || activeSet[e.wsId])
+                    continue
+                if (e.lastUsed < oldestUse) {
+                    oldestUse = e.lastUsed
+                    victimIdx = j
+                }
+            }
+            if (victimIdx < 0)
+                break
+            var victim = _pageCache[victimIdx]
+            _pageCache.splice(victimIdx, 1)
+            victim.item.parkIdle()
+            victim.item.destroy()
+        }
+    }
+
+    function _parkActiveAuxPages() {
+        for (var i = 0; i < _activeAuxItems.length; ++i) {
+            var it = _activeAuxItems[i]
+            if (it && it !== _arrivingProxyItem && it.parkIdle)
+                it.parkIdle()
+        }
+        _activeAuxItems = []
+    }
+
+    function _destroyAllCachedPages() {
+        _clearArrivingProxy(false)
+        _parkActiveAuxPages()
+        for (var i = 0; i < _pageCache.length; ++i) {
+            if (_pageCache[i] && _pageCache[i].item)
+                _pageCache[i].item.destroy()
+        }
+        _pageCache = []
+        for (var j = 0; j < _standInPool.length; ++j) {
+            if (_standInPool[j])
+                _standInPool[j].destroy()
+        }
+        _standInPool = []
+        _warmQueue = []
+    }
+
+    // Release idle cached pages (e.g. when window hides or under memory pressure).
+    function releaseCachedPages() {
+        warmTimer.stop()
+        _warmQueue = []
+        var activeSet = {}
+        if (_arrivingProxyItem && _arrivingProxyItem.workspaceId)
+            activeSet[_arrivingProxyItem.workspaceId] = true
+        for (var i = 0; i < _activeAuxItems.length; ++i) {
+            var act = _activeAuxItems[i]
+            if (act && act.workspaceId)
+                activeSet[act.workspaceId] = true
+        }
+        var kept = []
+        for (var j = 0; j < _pageCache.length; ++j) {
+            var entry = _pageCache[j]
+            if (!entry || !entry.item)
+                continue
+            if (activeSet[entry.wsId]) {
+                kept.push(entry)
+            } else {
+                entry.item.parkIdle()
+                entry.item.destroy()
+            }
+        }
+        _pageCache = kept
+        var keptStandIns = []
+        for (var k = 0; k < _standInPool.length; ++k) {
+            var st = _standInPool[k]
+            if (!st)
+                continue
+            if (st.cacheActive || st === _arrivingProxyItem)
+                keptStandIns.push(st)
+            else
+                st.destroy()
+        }
+        _standInPool = keptStandIns
+    }
+
+    function _evictDeletedWorkspaces() {
+        if (!tabManager || _pageCache.length === 0)
+            return
+        var activeItems = _activeAuxItems
+        var kept = []
+        for (var i = 0; i < _pageCache.length; ++i) {
+            var entry = _pageCache[i]
+            if (!entry || !entry.item)
+                continue
+            var inUse = (entry.item === _arrivingProxyItem) || activeItems.indexOf(entry.item) >= 0
+            if (!inUse && spaceIndexForId(entry.wsId) < 0) {
+                entry.item.parkIdle()
+                entry.item.destroy()
+            } else {
+                kept.push(entry)
+            }
+        }
+        _pageCache = kept
+    }
+
+    function _findCachedEntry(wsId) {
+        for (var i = 0; i < _pageCache.length; ++i) {
+            if (_pageCache[i] && _pageCache[i].wsId === wsId && _pageCache[i].item)
+                return _pageCache[i]
+        }
+        return null
+    }
+
+    function _obtainCachedPage(wsId, reservedWsIds) {
+        var existing = _findCachedEntry(wsId)
+        if (existing) {
+            _cacheUseClock += 1
+            existing.lastUsed = _cacheUseClock
+            return existing.item
+        }
+        if (_pageCache.length < _maxCachedPages) {
+            var created = pagerPageComponent.createObject(viewport, {
+                tabManager: strip.tabManager,
+                workspaceId: wsId
+            })
+            if (!created)
+                return null
+            _cacheUseClock += 1
+            _pageCache.push({ wsId: wsId, item: created, lastUsed: _cacheUseClock })
+            return created
+        }
+        // Reuse the least-recently-used non-reserved cached SpacePagerPage (keeps its ListView
+        // and PagerTabRow pool alive instead of destroying & recreating components).
+        var victimIdx = -1
+        var oldestUse = 1e18
+        for (var i = 0; i < _pageCache.length; ++i) {
+            var e = _pageCache[i]
+            if (!e || !e.item)
+                continue
+            if (reservedWsIds && reservedWsIds[e.wsId])
+                continue
+            if (e.lastUsed < oldestUse) {
+                oldestUse = e.lastUsed
+                victimIdx = i
+            }
+        }
+        if (victimIdx < 0) {
+            var extra = pagerPageComponent.createObject(viewport, {
+                tabManager: strip.tabManager,
+                workspaceId: wsId
+            })
+            if (!extra)
+                return null
+            _cacheUseClock += 1
+            _pageCache.push({ wsId: wsId, item: extra, lastUsed: _cacheUseClock })
+            return extra
+        }
+        var victim = _pageCache[victimIdx]
+        victim.item.parkIdle()
+        victim.wsId = wsId
+        victim.item.workspaceId = wsId
+        _cacheUseClock += 1
+        victim.lastUsed = _cacheUseClock
+        return victim.item
+    }
+
+    function _obtainStandInPage() {
+        for (var i = 0; i < _standInPool.length; ++i) {
+            var st = _standInPool[i]
+            if (st && !st.cacheActive)
+                return st
+        }
+        var created = standInPageComponent.createObject(viewport, {})
+        if (created)
+            _standInPool.push(created)
+        return created
+    }
+
+    function _setAuxPages(specs) {
+        warmTimer.stop()
+        if (!specs || specs.length === 0) {
+            _parkActiveAuxPages()
+            return
+        }
+        var reserved = {}
+        if (_arrivingProxyItem && _arrivingProxyItem.workspaceId)
+            reserved[_arrivingProxyItem.workspaceId] = true
+        var wantedWs = {}
+        for (var r = 0; r < specs.length; ++r) {
+            reserved[specs[r].workspaceId] = true
+            wantedWs[specs[r].workspaceId] = true
+        }
+        // Keep already-active aux pages (including a demoted previous arriving proxy) alive in
+        // place during a mid-slide retarget instead of parking and re-syncing them (RAV-108 / 01a28fb4).
+        var reusableByWs = {}
+        for (var p = 0; p < _activeAuxItems.length; ++p) {
+            var oldIt = _activeAuxItems[p]
+            if (!oldIt || oldIt === _arrivingProxyItem)
+                continue
+            if (oldIt.cacheActive && oldIt.workspaceId && wantedWs[oldIt.workspaceId] && !reusableByWs[oldIt.workspaceId]) {
+                reusableByWs[oldIt.workspaceId] = oldIt
+            } else if (oldIt.parkIdle) {
+                oldIt.parkIdle()
+            }
+        }
+        var active = []
+        for (var i = 0; i < specs.length; ++i) {
+            var spec = specs[i]
+            var kept = reusableByWs[spec.workspaceId]
+            if (kept) {
+                kept.pageIndex = spec.pageIndex
+                kept.objectName = "spacePagerAuxPage_" + spec.pageIndex
+                active.push(kept)
+                continue
+            }
+            var pageItem = null
+            if (spec.allowStandIn) {
+                var hit = _findCachedEntry(spec.workspaceId)
+                if (hit) {
+                    _cacheUseClock += 1
+                    hit.lastUsed = _cacheUseClock
+                    pageItem = hit.item
+                } else {
+                    pageItem = _obtainStandInPage()
+                }
+            } else {
+                pageItem = _obtainCachedPage(spec.workspaceId, reserved)
+            }
+            if (!pageItem)
+                continue
+            pageItem.objectName = "spacePagerAuxPage_" + spec.pageIndex
+            if (pageItem.isStandIn) {
+                pageItem.prepareStandIn(spec.pageIndex, spec.workspaceId,
+                    spec.name || "", spec.icon || "", spec.accent)
+            } else {
+                pageItem.prepareForDisplay(spec.pageIndex, spec.activeTabId,
+                    spec.initialContentY, spec.snapshotMode, spec.accent, spec.allowStandIn)
+            }
+            active.push(pageItem)
+        }
+        _activeAuxItems = active
+    }
+
+    function _scheduleIdleWarm() {
+        if (_destroyed || !tabManager || moving || swiping || !visible || width <= 1)
+            return
+        if (Window.window && !Window.window.visible)
+            return
+        var q = []
+        var seen = {}
+        function enqueueIdx(i, onlyIfMissing) {
+            var info = spaceInfoAt(i)
+            if (!info || info.workspaceId.length === 0 || seen[info.workspaceId])
+                return
+            if (onlyIfMissing && _findCachedEntry(info.workspaceId))
+                return
+            seen[info.workspaceId] = true
+            q.push(info.workspaceId)
+        }
+        var curIdx = spaceIndexForId(_lastWsId)
+        if (curIdx >= 0) {
+            enqueueIdx(curIdx, false)
+            enqueueIdx(curIdx - 1, false)
+            enqueueIdx(curIdx + 1, false)
+        }
+        _warmQueue = q
+        if (q.length > 0)
+            warmTimer.restart()
+    }
+
+    function _warmNextIdlePage() {
+        if (_destroyed || !tabManager || moving || swiping || !visible || width <= 1) {
+            _warmQueue = []
+            return
+        }
+        if (Window.window && !Window.window.visible) {
+            _warmQueue = []
+            return
+        }
+        if (!_warmQueue || _warmQueue.length === 0)
+            return
+        var wsId = _warmQueue[0]
+        _warmQueue = _warmQueue.slice(1)
+        var idx = spaceIndexForId(wsId)
+        if (idx >= 0) {
+            var info = spaceInfoAt(idx)
+            if (info && info.workspaceId.length > 0) {
+                var reserved = {}
+                if (_lastWsId.length > 0)
+                    reserved[_lastWsId] = true
+                var pageItem = _obtainCachedPage(info.workspaceId, reserved)
+                if (pageItem && !pageItem.cacheActive) {
+                    var lastTab = tabManager.workspaceLastActiveTabId(info.workspaceId)
+                    if (lastTab < 0 && info.workspaceId === String(tabManager.activeWorkspaceId || ""))
+                        lastTab = tabManager.activeTabId
+                    pageItem.warmIdle(lastTab, info.accent)
+                }
+            }
+        }
+        if (_warmQueue.length > 0)
+            warmTimer.restart()
+    }
+
+    Timer {
+        id: warmTimer
+        interval: 0
+        repeat: false
+        onTriggered: strip._warmNextIdlePage()
+    }
 
     function _stopAllAnims() {
+        var prevRetarget = strip._retargeting
+        strip._retargeting = true
         pendingStartFallbackTimer.stop()
-        pickAnim.stop()
         velSettleAnim.stop()
         reducedFadeAnim.stop()
         _pendingStart = false
+        strip._retargeting = prevRetarget
     }
 
     function _finishTransition() {
@@ -206,17 +650,23 @@ Item {
         strip.swiping = false
         strip.reducedCrossFading = false
         strip.reducedProgress = 1.0
-        // Defer releasing the offscreen viewport layer and destroying auxiliary SpacePagerPages
-        // until after the final animation tick so multi-Space jump teardown never stalls the last
-        // composited frame (RAV-76).
-        if (strip._auxPagesData.length > 0 || strip._layerHold) {
+        // Defer releasing the offscreen viewport layer, swapping back the live SidebarList, and
+        // parking auxiliary pages until after the final animation tick so teardown never stalls
+        // the last composited frame (RAV-76 / RAV-108).
+        if (strip._activeAuxItems.length > 0 || strip._layerHold || strip._usingArrivingProxy) {
             Qt.callLater(function() {
-                if (strip && !strip.moving && !strip.swiping) {
-                    if (strip._auxPagesData.length > 0)
-                        strip._auxPagesData = []
+                if (strip && !strip._destroyed && !strip.moving && !strip.swiping) {
+                    strip._clearArrivingProxy(true)
+                    strip._parkActiveAuxPages()
                     strip._layerHold = false
+                    strip._trimPageCache()
+                    strip._scheduleIdleWarm()
                 }
             })
+        } else {
+            strip._clearArrivingProxy(true)
+            strip._trimPageCache()
+            strip._scheduleIdleWarm()
         }
     }
 
@@ -224,6 +674,7 @@ Item {
         var pages = []
         var lo = Math.min(fromIdx, toIdx)
         var hi = Math.max(fromIdx, toIdx)
+        var isJump = Math.abs(toIdx - fromIdx) >= 2
         for (var i = lo; i <= hi; ++i) {
             if (i === toIdx)
                 continue
@@ -231,13 +682,17 @@ Item {
             if (!info || info.workspaceId.length === 0)
                 continue
             var lastTab = tabManager ? tabManager.workspaceLastActiveTabId(info.workspaceId) : -1
+            var isLeaving = (i === fromIdx)
             pages.push({
                 pageIndex: i,
                 workspaceId: info.workspaceId,
+                name: info.name,
+                icon: info.icon,
                 accent: info.accent,
                 activeTabId: lastTab,
-                initialContentY: (i === fromIdx) ? leavingContentY : 0,
-                snapshotMode: snapshot
+                initialContentY: isLeaving ? leavingContentY : 0,
+                snapshotMode: snapshot,
+                allowStandIn: isJump && !isLeaving
             })
         }
         return pages
@@ -254,13 +709,10 @@ Item {
             strip._finishTransition()
             return
         }
-        pickAnim.from = strip.position
-        pickAnim.to = strip.targetIndex
-        pickAnim.duration = Motion.springPager
-        pickAnim.start()
+        strip._startVelocitySettle(strip.targetIndex, 0.0, true)
     }
 
-    function _startVelocitySettle(targetIdx, velocityPagesPerSec) {
+    function _startVelocitySettle(targetIdx, velocityPagesPerSec, useFixedPagerDuration) {
         _stopAllAnims()
         strip.swiping = false
         strip.targetIndex = targetIdx
@@ -273,21 +725,32 @@ Item {
             strip._finishTransition()
             return
         }
+        var w = strip._springOmega
+        var v0 = velocityPagesPerSec
+        // When retargeting in the direction of travel, cap v0 below w*|d0| so the critically
+        // damped spring stays strictly monotonic with zero overshoot (RAV-108 / 01a28fb4).
+        if (Math.abs(d0) > 1e-4 && (v0 * d0 < 0)) {
+            var maxMonotonicV = Math.abs(w * d0) * 0.95
+            if (Math.abs(v0) > maxMonotonicV)
+                v0 = (v0 > 0 ? 1.0 : -1.0) * maxMonotonicV
+        }
         strip.moving = true
         strip._layerHold = true
         strip._velStartPos = strip.position
         strip._velTargetPos = targetIdx
-        strip._velInitV = velocityPagesPerSec
-        // Settle time: at least Motion.springPager (277 ms); extend slightly if high initial speed
-        // needs extra time to decay below 0.0005 pages (< 0.15 px).
-        var w = strip._springOmega
+        strip._velInitV = v0
+        // Settle time: exact Motion.springPager (277 ms) for rest-start picks/jumps; extend up to
+        // 420 ms when carrying initial swipe/retarget velocity so residual < 0.002 pages (< 0.5 px,
+        // matching rest-start Motion.springPager).
         var durMs = Motion.springPager
-        for (var probeMs = Motion.springPager; probeMs <= 420; probeMs += 10) {
-            var t = probeMs / 1000.0
-            var rem = Math.abs((d0 + (velocityPagesPerSec + w * d0) * t) * Math.exp(-w * t))
-            durMs = probeMs
-            if (rem < 0.0005)
-                break
+        if (!useFixedPagerDuration) {
+            for (var probeMs = Motion.springPager; probeMs <= 420; probeMs += 10) {
+                var t = probeMs / 1000.0
+                var rem = Math.abs((d0 + (v0 + w * d0) * t) * Math.exp(-w * t))
+                durMs = probeMs
+                if (rem < 0.002)
+                    break
+            }
         }
         strip._velDurationMs = durMs
         strip._velElapsedMs = 0.0
@@ -321,7 +784,8 @@ Item {
         _layerHold = !Motion.reducedMotion
         reducedCrossFading = false
         reducedProgress = 1.0
-        _auxPagesData = []
+        _clearArrivingProxy(true)
+        _parkActiveAuxPages()
         return true
     }
 
@@ -365,22 +829,23 @@ Item {
 
         // Ensure the neighbour page on the revealed side is drawn live 1 page away.
         var nbIdx = _swipeNeighbourIndex
-        var hasNb = _auxPagesData.length === 1 && _auxPagesData[0].pageIndex === nbIdx
+        var hasNb = _activeAuxItems.length === 1 && _activeAuxItems[0].pageIndex === nbIdx
         if (nbIdx >= 0 && !hasNb) {
             var info = spaceInfoAt(nbIdx)
             if (info && info.workspaceId.length > 0) {
                 var lastTab = tabManager.workspaceLastActiveTabId(info.workspaceId)
-                _auxPagesData = [{
+                _setAuxPages([{
                     pageIndex: nbIdx,
                     workspaceId: info.workspaceId,
                     accent: info.accent,
                     activeTabId: lastTab,
                     initialContentY: 0,
-                    snapshotMode: false
-                }]
+                    snapshotMode: false,
+                    allowStandIn: false
+                }])
             }
-        } else if (nbIdx < 0 && _auxPagesData.length > 0) {
-            _auxPagesData = []
+        } else if (nbIdx < 0 && _activeAuxItems.length > 0) {
+            _parkActiveAuxPages()
         }
     }
 
@@ -426,23 +891,41 @@ Item {
             tabManager.switchWorkspaceByIndex(nextTarget)
             _swipeCommitting = false
 
-            if (activeListItem && activeListItem.prepareForSpaceArrival)
-                activeListItem.prepareForSpaceArrival()
-
-            _lastWsId = String(tabManager.activeWorkspaceId || "")
+            var committedWsId = String(tabManager.activeWorkspaceId || "")
+            _lastWsId = committedWsId
             _lastWsIndex = nextTarget
             _lastWsAccent = tabManager.activeWorkspaceAccent
             activeIndex = nextTarget
+
+            var swipeProxyOk = false
+            if (_canUseArrivingProxy()) {
+                var swipeTab = tabManager.activeTabId >= 0
+                    ? tabManager.activeTabId
+                    : tabManager.workspaceLastActiveTabId(committedWsId)
+                var toInfo = spaceInfoAt(nextTarget)
+                swipeProxyOk = _activateArrivingProxy(committedWsId, nextTarget, swipeTab, _lastWsAccent,
+                    toInfo ? toInfo.name : "", toInfo ? toInfo.icon : "",
+                    toInfo ? toInfo.tabCount : 0, true)
+            }
+            if (!swipeProxyOk) {
+                _clearArrivingProxy(false)
+                if (activeListItem && activeListItem.commitWorkspaceArrival)
+                    activeListItem.commitWorkspaceArrival()
+                else if (activeListItem && activeListItem.prepareForSpaceArrival)
+                    activeListItem.prepareForSpaceArrival()
+            }
+
             if (fromInfo) {
                 var fromTab = tabManager.workspaceLastActiveTabId(fromInfo.workspaceId)
-                _auxPagesData = [{
+                _setAuxPages([{
                     pageIndex: anchor,
                     workspaceId: fromInfo.workspaceId,
                     accent: fromInfo.accent,
                     activeTabId: fromTab,
                     initialContentY: leavingY,
-                    snapshotMode: true
-                }]
+                    snapshotMode: true,
+                    allowStandIn: false
+                }])
             }
             _startVelocitySettle(nextTarget, vel)
         } else {
@@ -474,12 +957,12 @@ Item {
             strip._lastWsId = nextWsId
             strip._lastWsAccent = strip.tabManager.activeWorkspaceAccent
 
-            if (strip.activeListItem && strip.activeListItem.prepareForSpaceArrival)
-                strip.activeListItem.prepareForSpaceArrival()
-
             // Workspace not in the visible pager (e.g., hidden Automation Space): snap cleanly
             // rather than falling back to a raw index that includes hidden Spaces.
             if (nextIdx < 0) {
+                strip._clearArrivingProxy(false)
+                if (strip.activeListItem && strip.activeListItem.commitWorkspaceArrival)
+                    strip.activeListItem.commitWorkspaceArrival()
                 strip._finishTransition()
                 return
             }
@@ -487,6 +970,9 @@ Item {
 
             // First init, same index, invisible strip, or Motion Off -> instant snap.
             if (prevWsId.length === 0 || prevIdx === nextIdx || !strip.visible || strip.width <= 1 || !Motion.fadesAllowed) {
+                strip._clearArrivingProxy(false)
+                if (strip.activeListItem && strip.activeListItem.commitWorkspaceArrival)
+                    strip.activeListItem.commitWorkspaceArrival()
                 strip.targetIndex = nextIdx
                 strip._finishTransition()
                 return
@@ -495,6 +981,9 @@ Item {
             // Reduced motion: 120 ms cross-fade, no horizontal slide.
             if (Motion.reducedMotion) {
                 strip._stopAllAnims()
+                strip._clearArrivingProxy(false)
+                if (strip.activeListItem && strip.activeListItem.commitWorkspaceArrival)
+                    strip.activeListItem.commitWorkspaceArrival()
                 strip.swiping = false
                 strip.activeIndex = nextIdx
                 strip.targetIndex = nextIdx
@@ -504,24 +993,26 @@ Item {
                 strip.moving = true
                 var prevInfo = strip.spaceInfoAt(prevIdx)
                 if (prevInfo && prevInfo.workspaceId.length > 0) {
-                    strip._auxPagesData = [{
+                    strip._setAuxPages([{
                         pageIndex: nextIdx, // sits at x = 0 during cross-fade
                         workspaceId: prevInfo.workspaceId,
                         accent: prevInfo.accent,
                         activeTabId: strip.tabManager.workspaceLastActiveTabId(prevInfo.workspaceId),
                         initialContentY: leavingY,
-                        snapshotMode: true
-                    }]
+                        snapshotMode: true,
+                        allowStandIn: false
+                    }])
                 } else {
-                    strip._auxPagesData = []
+                    strip._parkActiveAuxPages()
                 }
                 reducedFadeAnim.duration = Motion.fade(Motion.reducedFade)
                 reducedFadeAnim.restart()
                 return
             }
 
-            // Full motion: Arc full-width pager (item 4).
+            // Full motion: Arc full-width pager (item 4 / RAV-108 / 01a28fb4).
             var wasMoving = strip.moving && !strip.reducedCrossFading
+            var curVel = wasMoving ? strip._currentSpringVelocity() : 0.0
             var startPos = wasMoving ? strip.position : prevIdx
             var spanFrom = wasMoving
                 ? (nextIdx > startPos ? Math.floor(startPos) : Math.ceil(startPos))
@@ -533,21 +1024,62 @@ Item {
             strip.activeIndex = nextIdx
             strip.targetIndex = nextIdx
             strip.position = startPos
-            strip._auxPagesData = strip._buildAuxPages(spanFrom, nextIdx, leavingY, true)
             strip.moving = true
             strip._layerHold = true
-            // Wait until the arriving page's delegates are built and its first frame syncs
-            // before starting the slide (Cra's beginSpaceSettle). On a mid-slide interrupt,
-            // resume immediately via Qt.callLater so rapid switches don't freeze a frame.
-            strip._pendingStart = true
-            if (wasMoving || !strip.Window.window || !strip.Window.window.visible)
-                Qt.callLater(strip._beginSlideAfterLayout)
-            else
-                pendingStartFallbackTimer.restart()
+
+            // RAV-108: Slide the arriving Space via its cached SpacePagerPage when warm, or a
+            // clean tinted Space header stand-in when uncached, deferring the live SidebarList
+            // rebuild until the final slide lands so warm, cold, and rapid switches stay <= 8 ms.
+            var usedProxy = false
+            if (strip._canUseArrivingProxy()) {
+                var nextActiveTab = strip.tabManager.workspaceLastActiveTabId(nextWsId)
+                var nextInfo = strip.spaceInfoAt(nextIdx)
+                usedProxy = strip._activateArrivingProxy(nextWsId, nextIdx, nextActiveTab, strip._lastWsAccent,
+                    nextInfo ? nextInfo.name : "", nextInfo ? nextInfo.icon : "",
+                    nextInfo ? nextInfo.tabCount : 0, wasMoving)
+            }
+            if (!usedProxy) {
+                strip._clearArrivingProxy(false)
+                if (strip.activeListItem && strip.activeListItem.commitWorkspaceArrival)
+                    strip.activeListItem.commitWorkspaceArrival()
+                else if (strip.activeListItem && strip.activeListItem.prepareForSpaceArrival)
+                    strip.activeListItem.prepareForSpaceArrival()
+            }
+
+            strip._setAuxPages(strip._buildAuxPages(spanFrom, nextIdx, wasMoving ? 0 : leavingY, true))
+            if (wasMoving) {
+                // Mid-slide retarget: continue the same critically damped spring synchronously
+                // from its current (position, velocity) on exact Motion.springPager duration with
+                // zero pause, snap, or restart.
+                strip._startVelocitySettle(nextIdx, curVel, true)
+            } else {
+                // Rest-start switch: wait for first frame sync before starting the spring
+                // (Cra's beginSpaceSettle).
+                strip._pendingStart = true
+                if (!strip.Window.window || !strip.Window.window.visible)
+                    Qt.callLater(strip._beginSlideAfterLayout)
+                else
+                    pendingStartFallbackTimer.restart()
+            }
+        }
+
+        function onActiveTabChanged() {
+            if (strip._usingArrivingProxy && strip._arrivingProxyItem && !strip._arrivingProxyItem.isStandIn && strip.tabManager) {
+                var tid = strip.tabManager.activeTabId
+                if (tid >= 0 && strip._arrivingProxyItem.activeTabId !== tid) {
+                    strip._arrivingProxyItem.activeTabId = tid
+                    if (strip._arrivingProxyItem.useSnapshot)
+                        strip._arrivingProxyItem._scheduleCapture()
+                }
+            }
         }
 
         function onWorkspacesChanged() {
+            if (strip.moving || strip.swiping)
+                return
             strip._syncActiveIndexToModel()
+            strip._evictDeletedWorkspaces()
+            strip._scheduleIdleWarm()
         }
     }
 
@@ -582,33 +1114,43 @@ Item {
     }
 
     Connections {
+        target: TabLifecycleManager
+        ignoreUnknownSignals: true
+        function onMemoryPressureTriggered() {
+            strip.releaseCachedPages()
+        }
+    }
+
+    Connections {
+        target: strip.activeListItem
+        ignoreUnknownSignals: true
+        function onArrivingProxyActiveChanged() {
+            if (strip._usingArrivingProxy && strip.activeListItem && !strip.activeListItem.arrivingProxyActive)
+                strip._clearArrivingProxy(false)
+        }
+    }
+
+    Connections {
         target: Motion
         function onModeChanged() {
-            if (strip.moving && (Motion.reducedMotion || !Motion.fadesAllowed))
+            if (strip.moving && (Motion.reducedMotion || !Motion.fadesAllowed)) {
+                strip._clearArrivingProxy(true)
                 strip._finishTransition()
+            }
         }
     }
 
     Connections {
         target: strip.Window.window
-        enabled: strip._pendingStart
         function onAfterAnimating() {
             if (strip._pendingStart)
                 Qt.callLater(strip._beginSlideAfterLayout)
         }
-    }
-
-    NumberAnimation {
-        id: pickAnim
-        objectName: "spacePagerPickAnim"
-        target: strip
-        property: "position"
-        duration: Motion.springPager
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: Motion.criticalCurve
-        onStopped: {
-            if (strip.moving && !strip.swiping && !strip._pendingStart && !velSettleAnim.running && !reducedFadeAnim.running)
-                strip._finishTransition()
+        function onVisibleChanged() {
+            if (strip.Window.window && !strip.Window.window.visible)
+                strip.releaseCachedPages()
+            else
+                strip._scheduleIdleWarm()
         }
     }
 
@@ -619,7 +1161,7 @@ Item {
         property: "_velElapsedMs"
         easing.type: Easing.Linear
         onStopped: {
-            if (strip.moving && !strip.swiping && !pickAnim.running && !reducedFadeAnim.running)
+            if (strip.moving && !strip.swiping && !strip._retargeting && !strip._pendingStart && !reducedFadeAnim.running)
                 strip._finishTransition()
         }
     }
@@ -643,17 +1185,20 @@ Item {
     // Introspection for --verify-motion / --record-motion trace checks (item 4 #7).
     function traceSnapshot() {
         var pages = []
+        var activeSrc = (strip._usingArrivingProxy && strip._arrivingProxyItem)
+            ? strip._arrivingProxyItem
+            : activePageSlot
         pages.push({
             index: strip.activeIndex,
             workspaceId: strip._lastWsId,
-            x: activePageSlot.x,
-            opacity: activePageSlot.opacity,
-            visible: activePageSlot.visible,
+            x: activeSrc.x,
+            opacity: activeSrc.opacity,
+            visible: activeSrc.visible,
             isActive: true
         })
-        for (var i = 0; i < auxRepeater.count; ++i) {
-            var it = auxRepeater.itemAt(i)
-            if (!it)
+        for (var i = 0; i < strip._activeAuxItems.length; ++i) {
+            var it = strip._activeAuxItems[i]
+            if (!it || it === strip._arrivingProxyItem)
                 continue
             pages.push({
                 index: it.pageIndex,
@@ -696,6 +1241,184 @@ Item {
         }
     }
 
+    Component {
+        id: pagerPageComponent
+        SpacePagerPage {
+            readonly property bool isStandIn: false
+            property bool isArrivingProxy: false
+            property bool _shownInTransition: false
+            readonly property bool _nearViewport: cacheActive
+                && (strip.reducedCrossFading || Math.abs(pageIndex - strip.position) <= 1.25)
+            on_NearViewportChanged: {
+                if (_nearViewport && !_shownInTransition)
+                    _shownInTransition = true
+            }
+            onCacheActiveChanged: {
+                if (!cacheActive)
+                    _shownInTransition = false
+                else if (_nearViewport)
+                    _shownInTransition = true
+            }
+            z: isArrivingProxy ? 2 : 1
+            width: viewport.width
+            height: viewport.height
+            y: 0
+            x: !cacheActive
+                ? 0
+                : (strip.reducedCrossFading ? 0 : strip.snapPx((pageIndex - strip.position) * strip.pagePitch))
+            opacity: !cacheActive
+                ? 0.0
+                : (isArrivingProxy
+                    ? (strip.moving ? strip.sliverOpacity(x) : 1.0)
+                    : (!strip.moving
+                        ? 0.0
+                        : (strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x))))
+            // Stage distant multi-Space jump destination pages onto the scene graph ~60 px before
+            // they enter the viewport (so Frame 0 syncs at most 2 full pages), then latch visible
+            // until parkIdle() so Qt Quick never destroys and rebuilds subtrees mid-slide.
+            visible: cacheActive && _shownInTransition
+            enabled: false
+        }
+    }
+
+    // Clean empty page with the Space's header, name, icon, and tint (no fake skeleton rows)
+    // for uncached intermediate Spaces crossed during a multi-Space jump (RAV-108 N6).
+    Component {
+        id: standInPageComponent
+        Item {
+            id: standIn
+            readonly property bool isStandIn: true
+            property bool isArrivingProxy: false
+            property int pageIndex: -1
+            property string workspaceId: ""
+            property string spaceName: ""
+            property string spaceIcon: ""
+            property color spaceAccent: Theme.workspaceAccent
+            property bool cacheActive: false
+
+            function prepareStandIn(pIdx, wsId, name, icon, accent) {
+                pageIndex = pIdx
+                workspaceId = wsId
+                spaceName = name
+                spaceIcon = icon
+                spaceAccent = accent
+                cacheActive = true
+            }
+
+            function parkIdle() {
+                cacheActive = false
+                isArrivingProxy = false
+                pageIndex = -1
+                workspaceId = ""
+                spaceName = ""
+                spaceIcon = ""
+                objectName = ""
+            }
+
+            z: isArrivingProxy ? 2 : 1
+            width: viewport.width
+            height: viewport.height
+            y: 0
+            x: !cacheActive
+                ? 0
+                : (strip.reducedCrossFading ? 0 : strip.snapPx((pageIndex - strip.position) * strip.pagePitch))
+            opacity: !cacheActive
+                ? 0.0
+                : (isArrivingProxy
+                    ? (strip.moving ? strip.sliverOpacity(x) : 1.0)
+                    : (!strip.moving
+                        ? 0.0
+                        : (strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x))))
+            visible: cacheActive && (strip.reducedCrossFading || opacity > 0.001)
+            enabled: false
+
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.radiusRow
+                color: Theme.withA(standIn.spaceAccent, Theme.dark ? 0.05 : 0.04)
+            }
+
+            // Lean SpaceTintHeader-matched top bar (no RowLayout overhead) with dot/icon, Space
+            // name, soft accent wash, and bottom divider — zero fake skeleton rows (RAV-108 N6).
+            Item {
+                id: standInHeader
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 40
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.bottomMargin: 1
+                    topLeftRadius: Theme.radiusRow
+                    topRightRadius: Theme.radiusRow
+                    color: Theme.spaceHeaderBaseFill
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.bottomMargin: 1
+                    topLeftRadius: Theme.radiusRow
+                    topRightRadius: Theme.radiusRow
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: Theme.withA(standIn.spaceAccent, Theme.spaceHeaderWashAlpha) }
+                        GradientStop { position: Theme.spaceHeaderWashFadeStop * 0.40; color: Theme.withA(standIn.spaceAccent, Theme.spaceHeaderWashAlpha * 0.62) }
+                        GradientStop { position: Theme.spaceHeaderWashFadeStop * 0.75; color: Theme.withA(standIn.spaceAccent, Theme.spaceHeaderWashAlpha * 0.22) }
+                        GradientStop { position: Theme.spaceHeaderWashFadeStop; color: Theme.withA(standIn.spaceAccent, 0.0) }
+                        GradientStop { position: 1.0; color: Theme.withA(standIn.spaceAccent, 0.0) }
+                    }
+                }
+
+                Rectangle {
+                    visible: standIn.spaceIcon.length === 0
+                    x: Theme.settingsRowPadX
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: standIn.spaceAccent
+                }
+
+                Text {
+                    visible: standIn.spaceIcon.length > 0
+                    x: Theme.settingsRowPadX
+                    width: 18
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: Text.AlignHCenter
+                    text: standIn.spaceIcon
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 14
+                    font.hintingPreference: Font.PreferNoHinting
+                }
+
+                Text {
+                    x: Theme.settingsRowPadX + (standIn.spaceIcon.length > 0 ? 26 : 18)
+                    width: Math.max(0, parent.width - x - Theme.settingsRowPadX)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: standIn.spaceName
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    font.weight: Theme.fontWeightSemiBold
+                    font.hintingPreference: Font.PreferNoHinting
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: Theme.settingsRowDivider
+                }
+            }
+        }
+    }
+
     // Fixed viewport at the content column. Never moves.
     // At rest: clip = false and layer = false so ActiveRowPill's glow stays unclipped.
     // While moving: clip = true and layer is enabled. On GPU it runs shaders/spaceviewport.frag
@@ -712,39 +1435,11 @@ Item {
         layer.smooth: true
         layer.effect: strip.useSoftwareScrims ? null : spaceViewportShaderEffect
 
-        // Auxiliary pages (leaving snapshot, intermediate jump snapshots, or live swipe neighbour).
-        Repeater {
-            id: auxRepeater
-            model: strip._auxPagesData
-
-            delegate: SpacePagerPage {
-                id: auxPage
-                required property var modelData
-                objectName: "spacePagerAuxPage_" + modelData.pageIndex
-                tabManager: strip.tabManager
-                workspaceId: modelData.workspaceId
-                pageIndex: modelData.pageIndex
-                activeTabId: modelData.activeTabId
-                spaceAccent: modelData.accent
-                initialContentY: modelData.initialContentY
-                snapshotMode: modelData.snapshotMode
-                width: viewport.width
-                height: viewport.height
-                y: 0
-                x: strip.reducedCrossFading ? 0 : strip.snapPx((pageIndex - strip.position) * strip.pagePitch)
-                opacity: !strip.moving ? 0.0 : (strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x))
-                // Keep visible=true while aux pages exist so Qt Quick never destroys and rebuilds
-                // entire SpacePagerPage scene-graph subtrees mid-slide when opacity crosses 0;
-                // opacity=0 already culls rendering and Qt.callLater clears _auxPagesData at rest.
-                visible: true
-                enabled: false
-            }
-        }
-
-        // Live arriving / resting SidebarList page.
+        // Live arriving / resting SidebarList page (z: 2 sits above cached aux pages at z: 1).
         Item {
             id: activePageSlot
             objectName: "spacePagerActivePage"
+            z: 2
             width: viewport.width
             height: viewport.height
             y: 0
@@ -754,9 +1449,9 @@ Item {
             opacity: strip.reducedCrossFading
                 ? strip.reducedProgress
                 : (strip.moving ? strip.sliverOpacity(x) : 1.0)
-            // Keep visible=true so the arriving SidebarList polishes & creates its delegates on the
-            // very first frame before the slide starts (opacity=0 already hides slivers completely).
-            visible: true
+            // Keep visible=true when live so the arriving SidebarList polishes & creates its
+            // delegates on the first frame; hidden while the cached arriving proxy slides in.
+            visible: !strip._usingArrivingProxy
         }
     }
 

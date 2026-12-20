@@ -1481,6 +1481,7 @@ Item {
                     objectName: "sidebarList"
                     anchors.fill: parent
                     tabManager: sidebar.tabManager
+                    deferWorkspaceChanges: true
                     newTabPosition: sidebar.newTabPosition
                     travelGhost: travelGhost
                     draggingTabId: (dragState.active && dragState.sourceListKey === "main" && dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit) ? dragState.tabId : -1

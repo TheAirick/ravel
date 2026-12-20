@@ -392,6 +392,7 @@ public:
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();
+    bool isStructureChangeActiveTabOnly() const { return m_structureChangeActiveTabOnly; }
 
     // Session-jar boundary helpers (RAV-47 §2.1)
     enum class SessionJar { Shared, Sandbox };
@@ -1288,6 +1289,7 @@ private:
     QTimer m_quitTimer;
     int m_closeTimeoutMs { kDefaultCloseTimeoutMs };
     CloseHooksForTesting m_closeHooksForTesting;
+    bool m_structureChangeActiveTabOnly { false };
 };
 
 }

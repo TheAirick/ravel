@@ -315,6 +315,7 @@ signals:
     void backendChanged();
     void psiAvailableChanged();
     void tabDiscardCompleted(int tabId);
+    void memoryPressureTriggered(QString const& level, double avg10);
 
 private:
     // A tab the bulk "Sleep … now" actions (folder, kind, every hidden tab) may put to sleep: loaded,

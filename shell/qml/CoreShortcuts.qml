@@ -229,14 +229,41 @@ Item {
         onActivated: shortcutsRoot.tabManager.focusPreviousSplitPane()
     }
 
+    // Passive observer to distinguish OS key auto-repeat from separate key presses so held
+    // Ctrl+Alt+Left/Right throttles to ~120 ms per step while separate taps never drop (RAV-108 / 01a28fb4).
+    WindowPointerTracker {
+        id: keyRepeatTracker
+        targetWindow: shortcutsRoot.targetRoot
+        trackKeyRepeat: true
+        enabled: true
+    }
+
+    // Runs on Qt Quick's animation driver (120 ms real time on desktop, 120 ms virtual time in --verify-motion).
+    PauseAnimation {
+        id: spaceRepeatThrottle
+        duration: 120
+    }
+
+    function _stepWorkspace(delta) {
+        if (!shortcutsRoot.tabManager)
+            return
+        if (keyRepeatTracker.isLastKeyAutoRepeat() && spaceRepeatThrottle.running)
+            return
+        spaceRepeatThrottle.restart()
+        if (delta > 0)
+            shortcutsRoot.tabManager.nextWorkspace()
+        else
+            shortcutsRoot.tabManager.previousWorkspace()
+    }
+
     // Workspace / Space switching shortcuts (§4.3)
     Shortcut {
         sequence: RavelConfig.workspacePrevKey
-        onActivated: shortcutsRoot.tabManager.previousWorkspace()
+        onActivated: shortcutsRoot._stepWorkspace(-1)
     }
     Shortcut {
         sequence: RavelConfig.workspaceNextKey
-        onActivated: shortcutsRoot.tabManager.nextWorkspace()
+        onActivated: shortcutsRoot._stepWorkspace(1)
     }
     Shortcut { sequence: "Alt+1"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(0) }
     Shortcut { sequence: "Alt+2"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(1) }

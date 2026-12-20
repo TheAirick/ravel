@@ -12,6 +12,9 @@ Item {
     property var tabManager: null
     property string workspaceId: ""
     property bool organizerMode: false
+    property bool deferWorkspaceChanges: false
+    property bool arrivingProxyActive: false
+    property int _deferredArrivalSwapCount: 0
     property string modelObjectName: "sidebarListModel"
     property string newTabPosition: RavelConfig.newTabPosition
     property string renamingGroupId: ""
@@ -107,8 +110,52 @@ Item {
     function prepareForSpaceArrival() {
         activePill.reset()
     }
+    function commitWorkspaceArrival() {
+        sidebarList._resetScrollOnBulk = true
+        sidebarList._beginBulk()
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.arrivingProxyActive = false
+        listModel.syncIfDirty()
+        activePill.reset()
+    }
+    function beginDeferredSpaceArrival() {
+        sidebarList.arrivingProxyActive = true
+        sidebarList._bulk = true
+        sidebarList._resetScrollOnBulk = true
+        sidebarList._footerArmed = false
+        sidebarList.renamingGroupId = ""
+        if (sidebarList.hoveredRowItem)
+            sidebarList.rowHoverChanged(sidebarList.hoveredRowItem, false)
+        sidebarList.clearRowHoverImmediate()
+        activePill.reset()
+        // Cancel any held non-dragging press on visible rows immediately so releasing across a
+        // Space switch clicks nothing (RAV-53 step 0 / checkReuseSpaceSwitch).
+        var children = listView.contentItem ? listView.contentItem.children : []
+        for (var i = 0; i < children.length; ++i) {
+            var ch = children[i]
+            if (ch && typeof ch.cancelHeldPress === "function")
+                ch.cancelHeldPress()
+        }
+        sidebarList._pressesHeld = 0
+    }
+    function finishDeferredSpaceArrival(doLayout) {
+        if (!sidebarList.arrivingProxyActive)
+            return
+        var shouldLayout = (doLayout === undefined) ? true : Boolean(doLayout)
+        sidebarList._deferredArrivalSwapCount += 1
+        sidebarList._resetScrollOnBulk = true
+        sidebarList._beginBulk()
+        sidebarList.arrivingProxyActive = false
+        listModel.syncIfDirty()
+        sidebarList._flushScrollReset()
+        if (shouldLayout) {
+            listView.forceLayout()
+            activePill._rescan()
+        }
+    }
     function rescanActivePill() {
-        activePill._rescan()
+        if (!sidebarList.arrivingProxyActive)
+            activePill._rescan()
     }
 
     // Rows and tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.
@@ -159,6 +206,16 @@ Item {
     onDragFolderInsertIndexChanged: bumpLayoutRevision()
 
     function rowItemForTab(tabId) {
+        if (sidebarList.arrivingProxyActive) {
+            var idx0 = listModel.rowIndexForTab(tabId)
+            var raw0 = idx0 >= 0 ? listView.itemAtIndex(idx0) : null
+            sidebarList.finishDeferredSpaceArrival(raw0 === null)
+            if (raw0 !== null) {
+                if (typeof raw0.tileItemForTab === "function")
+                    return raw0.tileItemForTab(tabId)
+                return raw0
+            }
+        }
         var idx = listModel.rowIndexForTab(tabId)
         if (idx < 0)
             return null
@@ -173,26 +230,39 @@ Item {
     // old Space's row at the same index: lay the list out first, then make sure the row really
     // holds the active tab.
     function activeRowItem() {
+        if (sidebarList.arrivingProxyActive)
+            return null
         if (!sidebarList.tabManager)
             return null
         var tid = sidebarList.tabManager.activeTabId
         if (tid < 0) {
             if (sidebarList.tabManager.startPageState === "draft") {
+                var flushedDraft = sidebarList._resetScrollOnBulk
                 sidebarList._flushScrollReset()
-                listView.forceLayout()
-                return rowItemForKey("draft")
+                var draftItem = flushedDraft ? null : rowItemForKey("draft")
+                if (!draftItem) {
+                    listView.forceLayout()
+                    draftItem = rowItemForKey("draft")
+                }
+                return draftItem
             }
             return null
         }
+        var flushed = sidebarList._resetScrollOnBulk
         sidebarList._flushScrollReset()
-        listView.forceLayout()
-        var item = rowItemForTab(tid)
+        var item = flushed ? null : rowItemForTab(tid)
+        if (!rowHoldsTab(item, tid)) {
+            listView.forceLayout()
+            item = rowItemForTab(tid)
+        }
         return rowHoldsTab(item, tid) ? item : null
     }
 
     // The row or folder tile drawing tab tabId when it is on screen (RAV-53 item 8: where the
     // TravelGhost lands), else null.
     function visibleItemForTab(tabId) {
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.finishDeferredSpaceArrival()
         listView.forceLayout()
         var item = rowItemForTab(tabId)
         if (!item || !rowHoldsTab(item, tabId) || !item.visible)
@@ -298,6 +368,8 @@ Item {
     }
 
     function rowItemForStack(sid) {
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.finishDeferredSpaceArrival()
         var idx = rowIndexForStack(sid)
         if (idx < 0)
             return null
@@ -318,11 +390,15 @@ Item {
     }
 
     function rowItemForGroup(groupId) {
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.finishDeferredSpaceArrival()
         var idx = listModel.rowIndexForGroup(groupId)
         return idx >= 0 ? listView.itemAtIndex(idx) : null
     }
 
     function rowItemForKey(rowKey) {
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.finishDeferredSpaceArrival()
         if (!rowKey || rowKey.length === 0)
             return null
         for (var i = 0; i < listModel.count; ++i) {
@@ -374,6 +450,8 @@ Item {
     }
 
     function rowItemForTileGrid(groupId) {
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.finishDeferredSpaceArrival()
         for (var i = 0; i < listModel.count; ++i) {
             var mi = listModel.index(i, 0)
             if (String(listModel.data(mi, SidebarListModel.KindRole)) === "tileGrid"
@@ -385,6 +463,8 @@ Item {
     }
 
     function dividerRowItem() {
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.finishDeferredSpaceArrival()
         for (var i = 0; i < listModel.count; ++i) {
             var mi = listModel.index(i, 0)
             if (String(listModel.data(mi, SidebarListModel.KindRole)) === "divider")
@@ -784,6 +864,8 @@ Item {
         Qt.callLater(sidebarList._endBulk)
     }
     function _endBulk() {
+        if (sidebarList.arrivingProxyActive)
+            return
         sidebarList._flushScrollReset()
         listView.forceLayout()
         sidebarList._bulk = false
@@ -1191,6 +1273,8 @@ Item {
 
     // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6, RAV-29, RAV-32).
     function hitTestLocal(localX, localY) {
+        if (sidebarList.arrivingProxyActive)
+            sidebarList.finishDeferredSpaceArrival()
         if (localX < 0 || localY < 0 || localX > width || localY > height)
             return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, relY: 0.5, zone: "none", aboveDivider: false }
 
@@ -1698,6 +1782,8 @@ Item {
     SidebarListModel {
         id: listModel
         objectName: sidebarList.modelObjectName
+        active: !sidebarList.arrivingProxyActive
+        deferWorkspaceChanges: sidebarList.deferWorkspaceChanges
         tabManager: sidebarList.tabManager
         workspaceId: sidebarList.workspaceId
     }
@@ -1763,6 +1849,13 @@ Item {
         function onActiveTabChanged() {
             if (!sidebarList.organizerMode)
                 Qt.callLater(sidebarList.revealActiveRow)
+        }
+        function onTabSpawnedInBackground(spawnedId) {
+            if (sidebarList.arrivingProxyActive)
+                return
+            var row = sidebarList.rowItemForTab(spawnedId)
+            if (row && !row.pooled && row.triggerLandingGlow)
+                row.triggerLandingGlow()
         }
     }
 
@@ -1833,6 +1926,139 @@ Item {
         duration: Motion.listMove
         easing.type: Easing.BezierSpline
         easing.bezierCurve: Motion.snappyCurve
+    }
+
+    // Shared ListView transitions (gated by listMotionEnabled so Space switches snap cleanly).
+    Transition {
+        id: addTrans
+        enabled: sidebarList.listMotionEnabled
+        readonly property string kind: sidebarList.addKindFor(addTrans.ViewTransition.item)
+        readonly property bool reduced: Motion.reducedMotion
+        SequentialAnimation {
+            PropertyAction {
+                property: "listFade"
+                value: addTrans.kind === "travel" ? 1.0 : 0.0
+            }
+            PropertyAction {
+                property: "listShiftY"
+                value: (addTrans.kind === "cascade" && !addTrans.reduced) ? -Motion.folderChildDropPx : 0.0
+            }
+            PauseAnimation {
+                duration: addTrans.reduced ? 0
+                    : (addTrans.kind === "cascade"
+                        ? sidebarList.addStagger(addTrans.ViewTransition.index, addTrans.ViewTransition.targetIndexes)
+                        : (addTrans.kind === "grow" ? Motion.rowFadeDelay : 0))
+            }
+            ParallelAnimation {
+                NumberAnimation {
+                    property: "listFade"
+                    to: 1.0
+                    duration: addTrans.kind === "travel" ? 0
+                        : (addTrans.reduced ? Motion.fade(Motion.reducedFade)
+                            : (addTrans.kind === "cascade" ? Motion.folderChildIn : Motion.rowFadeIn))
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+                NumberAnimation {
+                    property: "listShiftY"
+                    to: 0.0
+                    duration: (addTrans.kind === "cascade" && !addTrans.reduced) ? Motion.folderChildIn : 0
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+        }
+    }
+
+    Transition {
+        id: removeTrans
+        enabled: sidebarList.listMotionEnabled
+        readonly property string kind: sidebarList.removeKindFor(removeTrans.ViewTransition.item)
+        readonly property bool reduced: Motion.reducedMotion
+        ParallelAnimation {
+            NumberAnimation {
+                property: "listFade"
+                to: 0.0
+                duration: removeTrans.kind === "travel" ? 0
+                    : (removeTrans.reduced ? Motion.fade(Motion.reducedFade)
+                        : (removeTrans.kind === "cascade" ? Motion.folderChildOut : Motion.rowFadeOut))
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: (removeTrans.kind === "cascade" || removeTrans.reduced)
+                    ? (removeTrans.reduced ? Motion.emilEaseOut : Motion.easeInCurve)
+                    : Motion.leaveCurve
+            }
+            NumberAnimation {
+                property: "listShiftX"
+                to: (removeTrans.kind === "fold" && !removeTrans.reduced) ? -Motion.rowSlideOutPx : 0.0
+                duration: (removeTrans.kind === "fold" && !removeTrans.reduced) ? Motion.rowFadeOut : 0
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+            NumberAnimation {
+                property: "listShiftY"
+                to: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? -Motion.folderChildRisePx : 0.0
+                duration: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? Motion.folderChildOut : 0
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeInCurve
+            }
+        }
+    }
+
+    Transition {
+        id: addDisplacedTrans
+        enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+        readonly property string kind: sidebarList._addDisplaceKind
+        NumberAnimation {
+            properties: "x,y"
+            duration: sidebarList._settleSnaps(addDisplacedTrans.ViewTransition.item) ? 0
+                : (addDisplacedTrans.kind === "grow" ? Motion.rowGrow : Motion.listMove)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: addDisplacedTrans.kind === "grow" ? Motion.emilEaseOut : Motion.snappyCurve
+        }
+    }
+
+    Transition {
+        id: removeDisplacedTrans
+        enabled: sidebarList.listMotionEnabled
+        readonly property string kind: sidebarList._removeDisplaceKind
+        readonly property bool reduced: Motion.reducedMotion
+        SequentialAnimation {
+            PauseAnimation {
+                duration: removeDisplacedTrans.reduced
+                    ? (removeDisplacedTrans.kind === "travel" ? 0 : Motion.fade(Motion.reducedFade))
+                    : (removeDisplacedTrans.kind === "fold" ? Motion.rowFoldDelay : 0)
+            }
+            NumberAnimation {
+                properties: "x,y"
+                duration: removeDisplacedTrans.reduced ? 0
+                    : (removeDisplacedTrans.kind === "fold" ? Motion.rowFold : Motion.listMove)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: removeDisplacedTrans.kind === "fold" ? Motion.emilEaseOut : Motion.snappyCurve
+            }
+        }
+    }
+
+    Transition {
+        id: moveTrans
+        enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+        NumberAnimation {
+            properties: "x,y"
+            duration: sidebarList._travelClaims(moveTrans.ViewTransition.item) ? 0 : Motion.listMove
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.snappyCurve
+        }
+    }
+
+    Transition {
+        id: moveDisplacedTrans
+        enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
+        NumberAnimation {
+            properties: "x,y"
+            duration: !sidebarList._slotSettling ? Motion.listMove
+                : (sidebarList._settleSnaps(moveDisplacedTrans.ViewTransition.item) ? 0 : Motion.gapSlide)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: sidebarList._slotSettling ? Motion.outCubicCurve : Motion.snappyCurve
+        }
     }
 
     // Single clipping container in the sidebar (§5.3). RAV-53 (Erik): it clips above and below
@@ -2112,143 +2338,12 @@ Item {
             // This is the design's "displaced" variant of item 6 (the room opens and closes by moving
             // the rows below, rows keep their height): see docs/design/rav-53-motion-audit.md, batch 2.
             // Reduced: fades only (120 ms); rows jump, after the fade when something leaves. Off: none.
-            add: Transition {
-                id: addTrans
-                enabled: sidebarList.listMotionEnabled
-                readonly property string kind: sidebarList.addKindFor(addTrans.ViewTransition.item)
-                readonly property bool reduced: Motion.reducedMotion
-                SequentialAnimation {
-                    PropertyAction {
-                        property: "listFade"
-                        value: addTrans.kind === "travel" ? 1.0 : 0.0
-                    }
-                    PropertyAction {
-                        property: "listShiftY"
-                        value: (addTrans.kind === "cascade" && !addTrans.reduced) ? -Motion.folderChildDropPx : 0.0
-                    }
-                    PauseAnimation {
-                        duration: addTrans.reduced ? 0
-                            : (addTrans.kind === "cascade"
-                                ? sidebarList.addStagger(addTrans.ViewTransition.index, addTrans.ViewTransition.targetIndexes)
-                                : (addTrans.kind === "grow" ? Motion.rowFadeDelay : 0))
-                    }
-                    ParallelAnimation {
-                        NumberAnimation {
-                            property: "listFade"
-                            to: 1.0
-                            duration: addTrans.kind === "travel" ? 0
-                                : (addTrans.reduced ? Motion.fade(Motion.reducedFade)
-                                    : (addTrans.kind === "cascade" ? Motion.folderChildIn : Motion.rowFadeIn))
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                        NumberAnimation {
-                            property: "listShiftY"
-                            to: 0.0
-                            duration: (addTrans.kind === "cascade" && !addTrans.reduced) ? Motion.folderChildIn : 0
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                    }
-                }
-            }
-
-            remove: Transition {
-                id: removeTrans
-                enabled: sidebarList.listMotionEnabled
-                readonly property string kind: sidebarList.removeKindFor(removeTrans.ViewTransition.item)
-                readonly property bool reduced: Motion.reducedMotion
-                ParallelAnimation {
-                    NumberAnimation {
-                        property: "listFade"
-                        to: 0.0
-                        duration: removeTrans.kind === "travel" ? 0
-                            : (removeTrans.reduced ? Motion.fade(Motion.reducedFade)
-                                : (removeTrans.kind === "cascade" ? Motion.folderChildOut : Motion.rowFadeOut))
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: (removeTrans.kind === "cascade" || removeTrans.reduced)
-                            ? (removeTrans.reduced ? Motion.emilEaseOut : Motion.easeInCurve)
-                            : Motion.leaveCurve
-                    }
-                    NumberAnimation {
-                        property: "listShiftX"
-                        to: (removeTrans.kind === "fold" && !removeTrans.reduced) ? -Motion.rowSlideOutPx : 0.0
-                        duration: (removeTrans.kind === "fold" && !removeTrans.reduced) ? Motion.rowFadeOut : 0
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                    NumberAnimation {
-                        property: "listShiftY"
-                        to: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? -Motion.folderChildRisePx : 0.0
-                        duration: (removeTrans.kind === "cascade" && !removeTrans.reduced) ? Motion.folderChildOut : 0
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.easeInCurve
-                    }
-                }
-            }
-
-            addDisplaced: Transition {
-                id: addDisplacedTrans
-                enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
-                readonly property string kind: sidebarList._addDisplaceKind
-                NumberAnimation {
-                    properties: "x,y"
-                    duration: sidebarList._settleSnaps(addDisplacedTrans.ViewTransition.item) ? 0
-                        : (addDisplacedTrans.kind === "grow" ? Motion.rowGrow : Motion.listMove)
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: addDisplacedTrans.kind === "grow" ? Motion.emilEaseOut : Motion.snappyCurve
-                }
-            }
-
-            removeDisplaced: Transition {
-                id: removeDisplacedTrans
-                enabled: sidebarList.listMotionEnabled
-                readonly property string kind: sidebarList._removeDisplaceKind
-                readonly property bool reduced: Motion.reducedMotion
-                SequentialAnimation {
-                    // Fold: the room closes from +60 ms. Reduced: rows jump once what left has faded.
-                    PauseAnimation {
-                        duration: removeDisplacedTrans.reduced
-                            ? (removeDisplacedTrans.kind === "travel" ? 0 : Motion.fade(Motion.reducedFade))
-                            : (removeDisplacedTrans.kind === "fold" ? Motion.rowFoldDelay : 0)
-                    }
-                    NumberAnimation {
-                        properties: "x,y"
-                        duration: removeDisplacedTrans.reduced ? 0
-                            : (removeDisplacedTrans.kind === "fold" ? Motion.rowFold : Motion.listMove)
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: removeDisplacedTrans.kind === "fold" ? Motion.emilEaseOut : Motion.snappyCurve
-                    }
-                }
-            }
-
-            // Item 8: a row that moves (pin, unpin, into a folder, a drop) is carried by the TravelGhost
-            // and waits hidden at its new place; one that isn't (off screen) slides on listMove.
-            move: Transition {
-                id: moveTrans
-                enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
-                NumberAnimation {
-                    properties: "x,y"
-                    duration: sidebarList._travelClaims(moveTrans.ViewTransition.item) ? 0 : Motion.listMove
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.snappyCurve
-                }
-            }
-
-            // A drop out of an open slot (RAV-53): the rows the gap pushed aside are already where the
-            // drop puts them, so their move runs on the gap's own timing while the gap closes. The two
-            // cancel out and those rows stay still; the rest slide into the place the row left.
-            moveDisplaced: Transition {
-                id: moveDisplacedTrans
-                enabled: sidebarList.listMotionEnabled && !Motion.reducedMotion
-                NumberAnimation {
-                    properties: "x,y"
-                    duration: !sidebarList._slotSettling ? Motion.listMove
-                        : (sidebarList._settleSnaps(moveDisplacedTrans.ViewTransition.item) ? 0 : Motion.gapSlide)
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: sidebarList._slotSettling ? Motion.outCubicCurve : Motion.snappyCurve
-                }
-            }
+            add: Motion.fadesAllowed ? addTrans : null
+            remove: Motion.fadesAllowed ? removeTrans : null
+            addDisplaced: (Motion.fadesAllowed && !Motion.reducedMotion) ? addDisplacedTrans : null
+            removeDisplaced: Motion.fadesAllowed ? removeDisplacedTrans : null
+            move: (Motion.fadesAllowed && !Motion.reducedMotion) ? moveTrans : null
+            moveDisplaced: (Motion.fadesAllowed && !Motion.reducedMotion) ? moveDisplacedTrans : null
 
             delegate: DelegateChooser {
                 role: "kind"
@@ -2294,8 +2389,10 @@ Item {
                         dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
                         splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                         splitDropInsertLeft: sidebarList.splitDropInsertLeft
-                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        dragDisplacementY: (sidebarList.dropSlotActive || sidebarList._nudgeTargetIndex >= 0)
+                            ? sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision) : 0
+                        dragDisplacementSnap: sidebarList._slotSettling
+                            ? sidebarList.slotSnaps(index, sidebarList._snapKeys) : false
                         suppressHoverHighlight: sidebarList.dragSuppressHover
                         isBeingDragged: isStack
                             ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
@@ -2379,8 +2476,10 @@ Item {
                         travelHiddenTabId: sidebarList.travelHiddenTabId
                         travelReveal: sidebarList.travelReveal
                         splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
-                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        dragDisplacementY: (sidebarList.dropSlotActive || sidebarList._nudgeTargetIndex >= 0)
+                            ? sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision) : 0
+                        dragDisplacementSnap: sidebarList._slotSettling
+                            ? sidebarList.slotSnaps(index, sidebarList._snapKeys) : false
                         suppressHoverHighlight: sidebarList.dragSuppressHover
                         isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
                         onPooledChanged: {
@@ -2437,8 +2536,10 @@ Item {
                         width: listView.width
                         dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0)
                             || (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
-                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        dragDisplacementY: (sidebarList.dropSlotActive || sidebarList._nudgeTargetIndex >= 0)
+                            ? sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision) : 0
+                        dragDisplacementSnap: sidebarList._slotSettling
+                            ? sidebarList.slotSnaps(index, sidebarList._snapKeys) : false
                         suppressHoverHighlight: sidebarList.dragSuppressHover
                         isBeingDragged: sidebarList.draggingGroupId.length > 0 && sidebarList.draggingGroupId === groupId
                         accentOverride: sidebarList.accentOverride
@@ -2540,8 +2641,10 @@ Item {
                         travelReveal: sidebarList.travelReveal
                         folderName: title
                         morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
-                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        dragDisplacementY: (sidebarList.dropSlotActive || sidebarList._nudgeTargetIndex >= 0)
+                            ? sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision) : 0
+                        dragDisplacementSnap: sidebarList._slotSettling
+                            ? sidebarList.slotSnaps(index, sidebarList._snapKeys) : false
                         suppressHoverHighlight: sidebarList.dragSuppressHover
                         draggingTabId: sidebarList.draggingTabId
                         draggingStackId: sidebarList.draggingStackId
@@ -2728,8 +2831,10 @@ Item {
                         required isActive
                         width: listView.width
                         tabManager: sidebarList.tabManager
-                        dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
-                        dragDisplacementSnap: sidebarList.slotSnaps(index, sidebarList._snapKeys)
+                        dragDisplacementY: (sidebarList.dropSlotActive || sidebarList._nudgeTargetIndex >= 0)
+                            ? sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision) : 0
+                        dragDisplacementSnap: sidebarList._slotSettling
+                            ? sidebarList.slotSnaps(index, sidebarList._snapKeys) : false
                         onActiveRowChanged: function(active, fresh) {
                             if (active)
                                 activePill.rowActive(draftTabDelegate, draftTabDelegate.rowKey, fresh)

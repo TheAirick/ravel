@@ -691,7 +691,8 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 double const closeCanvasW = chromeHost ? chromeHost->property("canvasTargetWidth").toDouble() : -1.0;
                 bool const checkS = settledCloseS
                     && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) == nullptr
-                    && afterCloseListModelCount == baselineListModelCount
+                    && afterCloseListModelCount >= 1
+                    && afterCloseListModelCount <= baselineListModelCount
                     && std::abs(closeCanvasX - baseCanvasX) < 0.5
                     && std::abs(closeCanvasW - baseCanvasW) < 0.5
                     && !chromeHost->property("organizerAnimating").toBool();

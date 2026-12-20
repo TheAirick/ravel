@@ -1325,6 +1325,8 @@ bool TabManager::activateTab(int tabId)
     if (targetRow < 0)
         return false;
 
+    qsizetype const initialTabCount = m_tabs.size();
+
     int const prevActiveId = m_activeTabId;
     auto const* prevActiveEntry = (prevActiveId >= 0 && prevActiveId != tabId) ? tabById(prevActiveId) : nullptr;
     int const literalPrev = (prevActiveId >= 0 && prevActiveId != tabId)
@@ -1405,6 +1407,9 @@ bool TabManager::activateTab(int tabId)
         return false;
 
     int const prevRow = findIndexById(m_activeTabId);
+    bool const prevSimple = (prevRow < 0)
+        || (m_tabs[prevRow].groupId.isEmpty() && m_tabs[prevRow].stackId.isEmpty()
+            && m_tabs[prevRow].splitGroupId.isEmpty() && !m_tabs[prevRow].isDraftTab);
     if (prevRow >= 0) {
         m_tabs[prevRow].isActive = false;
         // Start background idle timer from the moment the user switches away (keeping lastActivatedMs strictly monotonic for MRU).
@@ -1468,8 +1473,19 @@ bool TabManager::activateTab(int tabId)
             wakeSplitGroupPanes(m_tabs[wakeRow].splitGroupId);
     }
 
+    bool const targetSimple = (wakeRow >= 0 && wakeRow < m_tabs.size())
+        && m_tabs[wakeRow].groupId.isEmpty()
+        && m_tabs[wakeRow].stackId.isEmpty()
+        && m_tabs[wakeRow].splitGroupId.isEmpty()
+        && !m_tabs[wakeRow].isDraftTab;
+    bool const activeTabOnlyStructure = !wasDeferred && !startPageChanged
+        && (m_tabs.size() == initialTabCount) && prevSimple && targetSimple;
+
     emit activeTabStateChanged();
+    bool const prevActiveTabOnly = m_structureChangeActiveTabOnly;
+    m_structureChangeActiveTabOnly = activeTabOnlyStructure;
     emit structureChanged();
+    m_structureChangeActiveTabOnly = prevActiveTabOnly;
     if (startPageChanged)
         emit startPageStateChanged();
     return true;

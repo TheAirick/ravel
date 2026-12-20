@@ -296,6 +296,7 @@ foreach(_comp
     NewTabRow.qml
     OnboardingWizard.qml
     PageProblemCard.qml
+    PagerTabRow.qml
     PaletteResultRow.qml
     PeekWindow.qml
     PermissionPromptBar.qml
@@ -801,6 +802,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SiteControlRow.qml
         qml/components/SoftShadow.qml
         qml/components/PageProblemCard.qml
+        qml/components/PagerTabRow.qml
         qml/components/SpaceMoveConfirmCard.qml
         qml/components/SpaceOrganizerColumn.qml
         qml/components/SpacePagerPage.qml

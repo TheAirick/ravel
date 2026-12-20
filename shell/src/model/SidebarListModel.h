@@ -81,6 +81,8 @@ class SidebarListModel : public QAbstractListModel {
     Q_PROPERTY(QString workspaceId READ workspaceId WRITE setWorkspaceId NOTIFY workspaceIdChanged)
     Q_PROPERTY(QString effectiveWorkspaceId READ effectiveWorkspaceId NOTIFY workspaceIdChanged)
     Q_PROPERTY(bool workspaceMissing READ workspaceMissing NOTIFY workspaceIdChanged)
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(bool deferWorkspaceChanges READ deferWorkspaceChanges WRITE setDeferWorkspaceChanges NOTIFY deferWorkspaceChangesChanged)
     Q_PROPERTY(int tileLineCount READ tileLineCount NOTIFY tileLayoutChanged)
     Q_PROPERTY(int tileGridCount READ tileGridCount NOTIFY tileLayoutChanged)
 
@@ -151,6 +153,12 @@ public:
     QString effectiveWorkspaceId() const;
     bool workspaceMissing() const { return m_workspaceMissing; }
 
+    bool active() const { return m_active; }
+    void setActive(bool active);
+    bool deferWorkspaceChanges() const { return m_deferWorkspaceChanges; }
+    void setDeferWorkspaceChanges(bool defer);
+    Q_INVOKABLE void syncIfDirty();
+
     int tileLineCount() const { return m_tileLineCount; }
     int tileGridCount() const { return m_tileGridCount; }
 
@@ -169,10 +177,13 @@ signals:
     void countChanged();
     void scopeChanged();
     void workspaceIdChanged();
+    void activeChanged();
+    void deferWorkspaceChangesChanged();
     void tileLayoutChanged();
 
 private:
     QVector<SidebarRow> buildRows() const;
+    void markDirtyOrRebuild();
     void rebuildRows();
     void applyDiff(QVector<SidebarRow> const& nextRows, bool forceFullReplace = false);
     void updateTileLayoutMetrics();
@@ -193,6 +204,9 @@ private:
     QString m_workspaceId;
     QString m_lastBuiltWorkspaceId;
     bool m_workspaceMissing { false };
+    bool m_active { true };
+    bool m_deferWorkspaceChanges { false };
+    bool m_dirty { false };
     int m_tileLineCount { 0 };
     int m_tileGridCount { 0 };
     QVector<SidebarRow> m_rows;
