@@ -4702,6 +4702,91 @@ void RavelWebViewItem::copySelection()
     });
 }
 
+void RavelWebViewItem::setSelectedTextOverrideForTesting(QString const& text)
+{
+    m_selectedTextOverrideForTesting = text;
+}
+
+void RavelWebViewItem::clearSelectedTextOverrideForTesting()
+{
+    m_selectedTextOverrideForTesting.reset();
+}
+
+void RavelWebViewItem::requestSelectedText(QJSValue callback)
+{
+    if (!callback.isCallable())
+        return;
+    auto jsCb = std::make_shared<QJSValue>(std::move(callback));
+    QPointer<RavelWebViewItem> self(this);
+    requestSelectedText(
+        [self, jsCb](QString const& text) {
+            QJSValue fn = std::move(*jsCb);
+            *jsCb = QJSValue();
+            if (!self || !fn.isCallable())
+                return;
+            if (auto* engine = qjsEngine(self)) {
+                QJSValue arg = engine->toScriptValue(text);
+                fn.call(QJSValueList { arg });
+            }
+        },
+        200);
+}
+
+void RavelWebViewItem::requestSelectedText(std::function<void(QString)> callback, int timeoutMs)
+{
+    if (!callback)
+        return;
+    if (m_selectedTextOverrideForTesting.has_value()) {
+        callback(*m_selectedTextOverrideForTesting);
+        return;
+    }
+    if (!m_pageView || m_crashed || m_deferredLoad || !hasLivePage()) {
+        callback(QString());
+        return;
+    }
+
+    auto completed = std::make_shared<bool>(false);
+    auto cb = std::make_shared<std::function<void(QString)>>(std::move(callback));
+    int const clampedTimeout = std::clamp(timeoutMs, 50, 1000);
+
+    auto* timeoutTimer = new QTimer(this);
+    timeoutTimer->setSingleShot(true);
+    QPointer<QTimer> safeTimer(timeoutTimer);
+
+    auto settle = [completed, cb, safeTimer](QString const& text) {
+        if (*completed)
+            return;
+        *completed = true;
+        if (safeTimer) {
+            safeTimer->stop();
+            safeTimer->deleteLater();
+        }
+        auto fn = std::move(*cb);
+        *cb = nullptr;
+        if (fn)
+            fn(text);
+    };
+
+    connect(timeoutTimer, &QTimer::timeout, this, [settle]() {
+        settle(QString());
+    });
+    timeoutTimer->start(clampedTimeout);
+
+    QPointer<RavelWebViewItem> self(this);
+    quint64 const navGen = m_navigationGeneration;
+    auto promise = m_pageView->selected_text();
+    promise->when_resolved([self, navGen, settle](ByteString const& text) {
+        if (!self || self->m_navigationGeneration != navGen) {
+            settle(QString());
+            return;
+        }
+        settle(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())));
+    });
+    promise->when_rejected([settle](AK::Error const&) {
+        settle(QString());
+    });
+}
+
 void RavelWebViewItem::cutSelection()
 {
     if (!m_pageView)
