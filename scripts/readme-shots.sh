@@ -108,8 +108,14 @@ compose() {
     rm -rf "$out/composed"
     mkdir -p "$out/composed"
     # GPU renderer offscreen (the effects need it); Ravel's own capture above stays CPU-only.
-    env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=rhi QSG_RHI_BACKEND=opengl QT_SCALE_FACTOR=1 \
+    # The offscreen platform gets its OpenGL context through an X display, so give it a private,
+    # invisible one (Xvfb): nothing ever reaches the desktop's own display.
+    local xvfb
+    xvfb="$(nix build --no-link --print-out-paths --inputs-from "$ROOT_DIR" nixpkgs#xvfb-run)"
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY \
+        QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=rhi QSG_RHI_BACKEND=opengl QT_SCALE_FACTOR=1 \
         QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
+        "$xvfb/bin/xvfb-run" -a -s "-screen 0 640x480x24 -nolisten tcp" \
         qml "$ROOT_DIR/scripts/readme-shots/compose.qml" -- "$out/raw" "$out/composed" "$ROOT_DIR"
 }
 
@@ -128,8 +134,8 @@ def png_size(path):
 notes = {
     "banner": "Header image for the top of the README and the GitHub social preview (2:1).",
     "banner-flat": "Header alternative: the window shown flat instead of angled.",
-    "hero-dark": "Hero: the whole window on hyprland.org with Essentials, a stacked tile, Pinned tabs, a folder and Today tabs.",
-    "hero-alt-dark": "Hero alternative on ladybird.org.",
+    "hero-dark": "The whole window on hyprland.org (the header uses this one).",
+    "hero-alt-dark": "Main README shot: the whole window on ladybird.org, the engine Ravel runs on.",
     "start-dark": "Start page (new tab).",
     "palette-dark": "Command palette over the Hyprland page.",
     "split-dark": "Split View: Wikipedia beside Ravel's GitHub page.",
@@ -138,9 +144,9 @@ notes = {
     "player-detail-dark": "Close-up of the player card and the Space dots.",
     "settings-dark": "Settings, Appearance page: theme, accent, app icons, glass.",
     "reader-dark": "Reader Mode on a Wikipedia article.",
-    "organizer-dark": "Space organizer: two Spaces side by side.",
+    "organizer-dark": "Space organizer: two Spaces side by side (not in the README).",
     "hero-light": "Hero in the light theme.",
-    "hero-alt-light": "Hero alternative in the light theme.",
+    "hero-alt-light": "Main shot in the light theme (collapsed under the dark one).",
     "palette-light": "Command palette in the light theme.",
     "settings-light": "Settings, Appearance page in the light theme.",
 }
@@ -176,20 +182,23 @@ print(f"readme-shots: contact sheet with {len(files)} images")
 PY
 }
 
-# The approved set (RAV-139). Each line: composed name, published name. WebP keeps them small.
+# The set Erik approved for the README (RAV-139). Each line: composed name, published name.
+# WebP keeps them small; the PNG is GitHub's social preview.
 PUBLISH_SET=(
     "banner.png banner.webp"
     "banner.png social-preview.png"
-    "hero-dark.png hero.webp"
-    "start-dark.png start-page.webp"
+    "hero-alt-dark.png hero.webp"
+    "hero-alt-light.png hero-light.webp"
     "palette-dark.png command-palette.webp"
+    "palette-light.png command-palette-light.webp"
+    "start-dark.png start-page.webp"
     "split-dark.png split-view.webp"
     "mini-dark.png mini-ravel.webp"
-    "player-detail-dark.png media-player.webp"
-    "settings-dark.png settings-appearance.webp"
     "reader-dark.png reader-mode.webp"
-    "organizer-dark.png space-organizer.webp"
-    "hero-light.png hero-light.webp"
+    "player-dark.png sidebar-player.webp"
+    "player-detail-dark.png sidebar-player-closeup.webp"
+    "settings-dark.png settings-appearance.webp"
+    "settings-light.png settings-appearance-light.webp"
 )
 
 publish_set() {

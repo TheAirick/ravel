@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/screenshots/banner.webp" alt="Ravel, Composed for Linux: the Ravel app icon and name beside a Ravel window showing the Hyprland website" width="100%" />
+<img src="docs/screenshots/banner.webp" alt="Ravel, Composed for Linux: the Ravel icon and name next to a Ravel window" width="100%" />
 
 # Ravel
 
@@ -23,7 +23,13 @@
 
 <br />
 
-<img src="docs/screenshots/hero.webp" alt="Ravel in dark mode: a see-through sidebar with favourite sites, a folder of Linux pages and today's tabs, next to the Hyprland website" width="100%" />
+<img src="docs/screenshots/hero.webp" alt="Ravel in dark mode showing the Ladybird website, with a see-through sidebar holding favourite sites, a Linux folder and today's tabs" width="100%" />
+
+<details>
+<summary>Light mode</summary>
+<br />
+<img src="docs/screenshots/hero-light.webp" alt="The same Ravel window in light mode" width="100%" />
+</details>
 
 </div>
 
@@ -42,50 +48,65 @@ Ravel is a standalone, distro-agnostic open-source web browser built for Linux d
 
 ## Visual Tour
 
-### Start Page
-A new tab opens on a calm start page with your favourite sites and a search box, right where you were.
-
-<img src="docs/screenshots/start-page.webp" alt="Ravel start page with a search box and favourite site tiles, the sidebar on the left" width="100%" />
-
-### Command Palette (`Ctrl+K`)
-One box for open tabs, history and commands: type a few letters and press Enter.
-
-<img src="docs/screenshots/command-palette.webp" alt="Ravel command palette over the Hyprland website, listing matching tabs and history for the word lady" width="100%" />
-
-### Split View
-Two pages side by side in one window, with a divider you can drag.
-
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/command-palette.webp" alt="Ravel command palette listing matching tabs and history for the word lady" width="100%" />
+<p><b>Command palette</b> (<code>Ctrl+K</code>). One box for open tabs, history and commands.</p>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/start-page.webp" alt="Ravel start page with a search box and favourite site tiles" width="100%" />
+<p><b>Start page.</b> A new tab opens on a calm page with a search box and your favourite sites.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 <img src="docs/screenshots/split-view.webp" alt="Ravel Split View with a Wikipedia article on the left and a GitHub page on the right" width="100%" />
+<p><b>Split View.</b> Two pages side by side in one window.</p>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/mini-ravel.webp" alt="A small Mini Ravel window with a Wikipedia article floating in front of the main window" width="100%" />
+<p><b>Mini Ravel.</b> Links from other apps open in a small floating window. Keep it as a tab, or close it.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/reader-mode.webp" alt="Ravel Reader Mode showing a Wikipedia article as clean, book-style text" width="100%" />
+<p><b>Reader Mode</b> (<code>Ctrl+Alt+R</code>). Just the article, in easy-to-read type.</p>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/settings-appearance.webp" alt="Ravel Settings open on Appearance, with theme, accent colour, app icon and glass choices" width="100%" />
+<p><b>Settings.</b> Change the theme, accent colour, glass and app icon, and see it right away.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/sidebar-player.webp" alt="Ravel window with a small media player at the bottom of the sidebar" width="100%" />
+<p><b>Sidebar player.</b> Whatever is playing gets a small player at the bottom of the sidebar.</p>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/sidebar-player-closeup.webp" alt="Close-up of the sidebar player playing Big Buck Bunny, pointing to the Space it plays in" width="100%" />
+<p><b>Up close.</b> Pause or skip without hunting for the tab. The player points to the Space where it plays.</p>
+</td>
+</tr>
+</table>
 
-### Mini Ravel
-Links from other apps open in a small floating window; keep it as a tab with one click, or close it.
-
-<img src="docs/screenshots/mini-ravel.webp" alt="A small floating Mini Ravel window showing a Wikipedia article in front of the main Ravel window on the NixOS website" width="100%" />
-
-### Sidebar Player
-Whatever is playing gets a small player at the bottom of the sidebar, so you can pause or skip without finding the tab.
-
-<img src="docs/screenshots/media-player.webp" alt="Close-up of the Ravel sidebar with a small media player card playing Big Buck Bunny" width="100%" />
-
-### Native Reader Mode (`Ctrl+Alt+R`)
-Distraction-free book typography rendered natively in Qt Quick without reloading or mutating the underlying page, complete with instant Dark / Light / Sepia / Match themes, font and measure controls, and an active book badge in the URL pill.
-
-<img src="docs/screenshots/reader-mode.webp" alt="Ravel Reader Mode showing a Wikipedia article as clean book-style text with a reading toolbar" width="100%" />
-
-### Side-by-Side Space Organizer (`Ctrl+Shift+O`)
-Open a second Space right beside your active sidebar to drag tabs and folders between Workspaces, complete with Shared ↔ Sandboxed session-boundary confirmation and one-click Undo.
-
-<img src="docs/screenshots/space-organizer.webp" alt="Ravel Space Organizer showing two Spaces side by side so tabs can be dragged between them" width="100%" />
-
-### Native In-Tab Settings & Live App Icon Picker
-Fast, keyboard-friendly `ravel://settings` backed directly by `~/.config/ravel/config.toml` — switch themes, accents, glass opacity, Zero-Chrome layout, and app icons live with zero restarts.
-
-<img src="docs/screenshots/settings-appearance.webp" alt="Ravel Settings open on Appearance, with theme, accent colour, glass and app icon choices" width="100%" />
-
-### Light Mode
-Every part of Ravel has a light look too, and it can follow your desktop.
-
-<img src="docs/screenshots/hero-light.webp" alt="Ravel in light mode with the same sidebar and the Hyprland website" width="100%" />
+<details>
+<summary>Light mode</summary>
+<br />
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/command-palette-light.webp" alt="Ravel command palette in light mode" width="100%" />
+<p><b>Command palette</b> in light mode.</p>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/settings-appearance-light.webp" alt="Ravel Settings, Appearance page in light mode" width="100%" />
+<p><b>Settings</b> in light mode.</p>
+</td>
+</tr>
+</table>
+</details>
 
 ---
 
