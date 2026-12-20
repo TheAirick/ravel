@@ -780,8 +780,6 @@ private:
         ListenerLoadStart,
     };
     bool maybeInterceptUncommittedNavigationForPeek(PeekInterceptSource source);
-    bool maybeInterceptInTabCrossSiteRedirectForPeek(QString const& targetUrl, bool preCommit);
-    void clearPendingSameSiteClickForPeek();
     void clearPeekLoadStartSwallow();
     u64 m_navigationListenerId { 0 };
     bool m_blockingAboutWebUi { false };
@@ -789,9 +787,6 @@ private:
     bool m_swallowViewLoadStartAfterPeekIntercept { false };
     bool m_swallowListenerLoadStartAfterPeekIntercept { false };
     quint64 m_peekInterceptSwallowGen { 0 };
-    QString m_pendingSameSiteClickNavId;
-    QString m_pendingSameSiteClickSourceUrl;
-    QElapsedTimer m_pendingSameSiteClickTimer;
     bool m_crashed { false };
     bool m_crashedForMemory { false };
     QString m_crashedUrl;

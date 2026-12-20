@@ -22,6 +22,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <algorithm>
 #include <cerrno>
@@ -1010,6 +1011,121 @@ bool RavelConfig::isCrossSiteWebNavigation(QString const& sourceUrl, QString con
     if (sourceSite.isEmpty() || targetSite.isEmpty())
         return false;
     return sourceSite != targetSite;
+}
+
+QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QString const& targetUrl)
+{
+    if (registrableDomainForUrl(sourceUrl).isEmpty() || registrableDomainForUrl(targetUrl).isEmpty())
+        return {};
+    if (isCrossSiteWebNavigation(sourceUrl, targetUrl))
+        return {};
+
+    QUrl const url(targetUrl.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative() || !url.hasQuery())
+        return {};
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+
+    QString const host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    QStringList const segments = url.path().toLower().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+
+    auto isDeniedSegment = [](QString const& seg) -> bool {
+        static QStringList const kDeniedPrefixes = {
+            QStringLiteral("login"),
+            QStringLiteral("signin"),
+            QStringLiteral("sign-in"),
+            QStringLiteral("sign_in"),
+            QStringLiteral("logout"),
+            QStringLiteral("signout"),
+            QStringLiteral("sign-out"),
+            QStringLiteral("sign_out"),
+            QStringLiteral("oauth"),
+            QStringLiteral("auth"),
+            QStringLiteral("authorize"),
+            QStringLiteral("sso"),
+            QStringLiteral("saml"),
+            QStringLiteral("oidc"),
+            QStringLiteral("idp"),
+            QStringLiteral("consent"),
+            QStringLiteral("search"),
+            QStringLiteral("find"),
+            QStringLiteral("account"),
+            QStringLiteral("callback"),
+            QStringLiteral("session"),
+            QStringLiteral("servicelogin"),
+        };
+        for (QString const& denied : kDeniedPrefixes) {
+            if (seg == denied || seg.startsWith(denied + QLatin1Char('-')) || seg.startsWith(denied + QLatin1Char('_')))
+                return true;
+        }
+        return false;
+    };
+    for (QString const& seg : segments) {
+        if (isDeniedSegment(seg))
+            return {};
+    }
+
+    bool const isWrapperHost = host.startsWith(QStringLiteral("l."))
+        || host.startsWith(QStringLiteral("lm."))
+        || host.startsWith(QStringLiteral("out."))
+        || host.startsWith(QStringLiteral("away."))
+        || host.startsWith(QStringLiteral("redirect."))
+        || host.startsWith(QStringLiteral("redir."))
+        || host.contains(QStringLiteral(".safelinks."));
+
+    auto isWrapperSegment = [](QString const& seg) -> bool {
+        static QStringList const kWrapperSegments = {
+            QStringLiteral("url"),
+            QStringLiteral("redirect"),
+            QStringLiteral("redir"),
+            QStringLiteral("out"),
+            QStringLiteral("away"),
+            QStringLiteral("exit"),
+            QStringLiteral("leave"),
+            QStringLiteral("jump"),
+            QStringLiteral("bounce"),
+            QStringLiteral("deref"),
+            QStringLiteral("l"),
+            QStringLiteral("l.php"),
+            QStringLiteral("link"),
+            QStringLiteral("go"),
+            QStringLiteral("safelink"),
+        };
+        if (kWrapperSegments.contains(seg))
+            return true;
+        return seg.startsWith(QStringLiteral("url-redirect"))
+            || seg.startsWith(QStringLiteral("url_redirect"))
+            || seg.startsWith(QStringLiteral("link-redirect"))
+            || seg.startsWith(QStringLiteral("link_redirect"));
+    };
+    bool isWrapperPath = false;
+    if (!segments.isEmpty())
+        isWrapperPath = isWrapperSegment(segments.last()) || isWrapperSegment(segments.first());
+    if (!isWrapperHost && !isWrapperPath)
+        return {};
+
+    QUrlQuery const query(url);
+    auto const items = query.queryItems(QUrl::FullyEncoded);
+    for (auto const& item : items) {
+        QString const key = item.first.trimmed().toLower();
+        if (key != QStringLiteral("q") && key != QStringLiteral("url") && key != QStringLiteral("u"))
+            continue;
+        QString const decoded = QUrl::fromPercentEncoding(item.second.toUtf8()).trimmed();
+        if (decoded.isEmpty())
+            continue;
+        QUrl const candidate(decoded, QUrl::StrictMode);
+        if (!candidate.isValid() || candidate.isRelative())
+            continue;
+        QString const candScheme = candidate.scheme().toLower();
+        if (candScheme != QStringLiteral("http") && candScheme != QStringLiteral("https"))
+            continue;
+        if (registrableDomainForUrl(decoded).isEmpty())
+            continue;
+        if (isCrossSiteWebNavigation(sourceUrl, decoded))
+            return decoded;
+    }
+    return {};
 }
 
 QString RavelConfig::normalizeVimHintChars(QString const& raw, bool* ok)

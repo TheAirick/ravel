@@ -1131,7 +1131,11 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& t
     QString const sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
         ? sourceTab->webView->url()
         : sourceTab->url;
-    if (!RavelConfig::isCrossSiteWebNavigation(sourceUrl, targetUrl))
+    QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(sourceUrl, targetUrl);
+    QString const effectiveUrl = unwrapped.isEmpty() ? targetUrl : unwrapped;
+    if (isInternalUrl(effectiveUrl) || is_blocked_about_webui_url(effectiveUrl, /*hasCertificateWarning=*/false))
+        return false;
+    if (!RavelConfig::isCrossSiteWebNavigation(sourceUrl, effectiveUrl))
         return false;
     bool const isPinnedOrEssential = sourceTab->isEssential || sourceTab->isPinned;
     if (cfg->effectiveCrossSiteLinkBehavior(sourceUrl, isPinnedOrEssential) != QStringLiteral("peek"))
@@ -1146,10 +1150,10 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& t
     QPointer<TabManager> self(this);
     QMetaObject::invokeMethod(
         this,
-        [self, targetUrl, spaceId, isPrivate]() {
+        [self, effectiveUrl, spaceId, isPrivate]() {
             if (!self)
                 return;
-            self->requestOpenInPeekForSpace(targetUrl, false, spaceId, isPrivate);
+            self->requestOpenInPeekForSpace(effectiveUrl, false, spaceId, isPrivate);
         },
         Qt::QueuedConnection);
     return true;
@@ -1298,11 +1302,12 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
 
     // RAV-120: Essential links belong to the shared login session and must never open in a
     // Sandboxed Space. If no non-sandboxed Space exists, fall back to a non-private Mini Ravel
-    // when a concrete URL is available rather than dropping it or crossing into the sandbox.
+    // only for a foreground user click (never for background middle-clicks or agent-driven tabs).
     if (sourceIsEssential && (workspaceId.isEmpty() || isWorkspaceSandboxed(workspaceId))) {
         QString const trimmed = url.trimmed();
         auto const* cfg = effectiveConfig();
-        if (!trimmed.isEmpty()
+        if (activate && !backgroundAgentSpawn && !isTabAgentDriven(sourceTabId)
+            && !trimmed.isEmpty()
             && !is_blocked_about_webui_url(trimmed, /*hasCertificateWarning=*/false)
             && cfg && cfg->peekEnabled()) {
             requestOpenInPeekForSpace(trimmed, false, QString(), false);

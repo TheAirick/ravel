@@ -937,14 +937,9 @@ struct StagingNewTabView {
     OwnPtr<RavelPageView> view;
     u64 navigationListenerId { 0 };
     QPointer<QTimer> fallbackTimer;
-    QPointer<QTimer> sameSiteGraceTimer;
     QString sourceUrl;
-    QString lastSameSiteUrl;
     bool isPrivate { false };
     bool routeAllNavigationsToPeek { false };
-    bool sawEligibleSameSiteNav { false };
-    bool extendedFallbackTimer { false };
-    bool sawFormOrPost { false };
     bool decided { false };
     std::function<void(QString const& targetUrl)> onRouteToPeek;
     std::function<void()> onPromoteToTab;
@@ -964,11 +959,6 @@ void clearStagingEntryCallbacks(StagingNewTabView& entry)
         entry.fallbackTimer->stop();
         entry.fallbackTimer->deleteLater();
         entry.fallbackTimer.clear();
-    }
-    if (entry.sameSiteGraceTimer) {
-        entry.sameSiteGraceTimer->stop();
-        entry.sameSiteGraceTimer->deleteLater();
-        entry.sameSiteGraceTimer.clear();
     }
     if (entry.view) {
         if (entry.navigationListenerId != 0) {
@@ -1048,82 +1038,6 @@ void scheduleRouteStagingView(quint64 id, QString const& targetUrl)
     });
 }
 
-QString latestUncommittedNavigationUrl(WebView::CanonicalNavigation const& nav)
-{
-    QString latest;
-    nav.state.visit(
-        [&](WebView::CanonicalNavigation::Populating const& s) {
-            if (auto resp = s.loader->response_url(); resp.has_value())
-                latest = qstring_from_ak_string(resp->serialize());
-        },
-        [&](WebView::CanonicalNavigation::Finalizing const& s) {
-            if (s.loader) {
-                if (auto resp = s.loader->response_url(); resp.has_value())
-                    latest = qstring_from_ak_string(resp->serialize());
-            }
-        },
-        [](auto const&) {});
-    if (!latest.isEmpty())
-        return latest;
-    return qstring_from_ak_string(nav.url.serialize());
-}
-
-void finishStagingSameSiteFallback(quint64 id)
-{
-    auto& map = stagingNewTabViews();
-    auto it = map.find(id);
-    if (it == map.end() || !it->second || it->second->decided)
-        return;
-    auto& entry = *it->second;
-    entry.decided = true;
-    if (entry.fallbackTimer)
-        entry.fallbackTimer->stop();
-    if (entry.sameSiteGraceTimer)
-        entry.sameSiteGraceTimer->stop();
-
-    if (entry.routeAllNavigationsToPeek && !entry.sawFormOrPost) {
-        QString targetUrl = entry.lastSameSiteUrl;
-        if (targetUrl.isEmpty() && entry.view && entry.view->has_traversable()) {
-            QString const cur = qstring_from_ak_string(entry.view->url().serialize());
-            if (!RavelConfig::registrableDomainForUrl(cur).isEmpty())
-                targetUrl = cur;
-        }
-        if (!targetUrl.isEmpty()) {
-            if (entry.view)
-                entry.view->stop_loading();
-            scheduleRouteStagingView(id, targetUrl);
-            return;
-        }
-    }
-    schedulePromoteStagingView(id);
-}
-
-bool tryRouteStagingUrlIfCrossSite(
-    quint64 id,
-    StagingNewTabView& entry,
-    QString const& candidateUrl,
-    Optional<Utf16String> cancelNavId = {})
-{
-    if (entry.decided || entry.sawFormOrPost || !entry.view)
-        return false;
-    if (RavelConfig::registrableDomainForUrl(candidateUrl).isEmpty())
-        return false;
-    if (!RavelConfig::isCrossSiteWebNavigation(entry.sourceUrl, candidateUrl))
-        return false;
-
-    entry.decided = true;
-    if (entry.fallbackTimer)
-        entry.fallbackTimer->stop();
-    if (entry.sameSiteGraceTimer)
-        entry.sameSiteGraceTimer->stop();
-    if (cancelNavId.has_value() && entry.view->has_traversable())
-        entry.view->traversable().did_cancel_navigation(*cancelNavId);
-    else
-        entry.view->stop_loading();
-    scheduleRouteStagingView(id, candidateUrl);
-    return true;
-}
-
 void decideStagingNewTabView(quint64 id)
 {
     auto& map = stagingNewTabViews();
@@ -1133,63 +1047,35 @@ void decideStagingNewTabView(quint64 id)
     auto& entry = *it->second;
     if (!entry.view || !entry.view->has_traversable())
         return;
-
-    auto nav = entry.view->traversable().uncommitted_navigation();
     auto inspected = inspectUncommittedNavigation(entry.view->traversable());
-    if (!inspected.has_value()) {
-        if (nav && (entry.sawEligibleSameSiteNav || entry.routeAllNavigationsToPeek)) {
-            QString const latest = latestUncommittedNavigationUrl(*nav);
-            (void)tryRouteStagingUrlIfCrossSite(id, entry, latest, nav->navigation_id);
-        }
+    if (!inspected.has_value())
         return;
-    }
 
-    QString effectiveUrl = inspected->targetUrl;
-    if (nav) {
-        QString const latest = latestUncommittedNavigationUrl(*nav);
-        if (!RavelConfig::registrableDomainForUrl(latest).isEmpty())
-            effectiveUrl = latest;
-    }
-
-    if (inspected->isFormSubmission || inspected->hasDocumentResource) {
-        entry.sawFormOrPost = true;
-        entry.decided = true;
-        if (entry.fallbackTimer)
-            entry.fallbackTimer->stop();
-        if (entry.sameSiteGraceTimer)
-            entry.sameSiteGraceTimer->stop();
-        schedulePromoteStagingView(id);
-        return;
-    }
-
-    bool const eligible = inspected->userActivation || entry.sawEligibleSameSiteNav || entry.routeAllNavigationsToPeek;
-    if (!eligible) {
-        entry.decided = true;
-        if (entry.fallbackTimer)
-            entry.fallbackTimer->stop();
-        if (entry.sameSiteGraceTimer)
-            entry.sameSiteGraceTimer->stop();
-        schedulePromoteStagingView(id);
-        return;
-    }
-
+    // Decide on the wrapper hop itself so link wrappers (e.g. google.com/url?q=...) never load
+    // the destination twice, and ordinary same-site links (e.g. sign-in/SSO 302s) promote cleanly.
+    QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(entry.sourceUrl, inspected->targetUrl);
+    QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
     if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty())
         return;
 
-    if (tryRouteStagingUrlIfCrossSite(id, entry, effectiveUrl, inspected->navigationId))
-        return;
+    entry.decided = true;
+    if (entry.fallbackTimer)
+        entry.fallbackTimer->stop();
 
-    // Same-site navigation (e.g. a redirect wrapper like google.com/url?q=..., or a genuinely
-    // same-site new-window link): keep staging while it resolves so 302/meta/JS redirects to a
-    // different site still route to Mini Ravel, and same-site links from an Essential in a
-    // Sandboxed Space route to Mini Ravel once settled.
-    entry.sawEligibleSameSiteNav = true;
-    entry.lastSameSiteUrl = effectiveUrl;
-    if (entry.sameSiteGraceTimer)
-        entry.sameSiteGraceTimer->stop();
-    if (entry.fallbackTimer && !entry.extendedFallbackTimer) {
-        entry.extendedFallbackTimer = true;
-        entry.fallbackTimer->start(2000);
+    if (inspected->isFormSubmission || inspected->hasDocumentResource) {
+        schedulePromoteStagingView(id);
+        return;
+    }
+
+    bool const isCrossSite = RavelConfig::isCrossSiteWebNavigation(entry.sourceUrl, effectiveUrl);
+    bool const shouldRoute = (inspected->userActivation || entry.routeAllNavigationsToPeek)
+        && (isCrossSite || entry.routeAllNavigationsToPeek);
+
+    if (shouldRoute) {
+        entry.view->traversable().did_cancel_navigation(inspected->navigationId);
+        scheduleRouteStagingView(id, effectiveUrl);
+    } else {
+        schedulePromoteStagingView(id);
     }
 }
 
@@ -1364,17 +1250,15 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
         auto* timer = new QTimer(app);
         timer->setSingleShot(true);
         QObject::connect(timer, &QTimer::timeout, app, [id]() {
-            finishStagingSameSiteFallback(id);
+            auto& map = stagingNewTabViews();
+            auto it = map.find(id);
+            if (it == map.end() || !it->second || it->second->decided)
+                return;
+            it->second->decided = true;
+            schedulePromoteStagingView(id);
         });
         entry->fallbackTimer = timer;
         timer->start(500);
-
-        auto* graceTimer = new QTimer(app);
-        graceTimer->setSingleShot(true);
-        QObject::connect(graceTimer, &QTimer::timeout, app, [id]() {
-            finishStagingSameSiteFallback(id);
-        });
-        entry->sameSiteGraceTimer = graceTimer;
     }
 
     RavelPageView* rawView = entry->view.ptr();
@@ -1386,51 +1270,6 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     rawView->on_loading_state_change = [id](bool loading) {
         if (loading)
             decideStagingNewTabView(id);
-    };
-    rawView->on_web_content_process_change_for_cross_site_navigation = [id]() {
-        decideStagingNewTabView(id);
-    };
-    rawView->on_url_change = [id](URL::URL const& nextUrl) {
-        auto& map = stagingNewTabViews();
-        auto it = map.find(id);
-        if (it == map.end() || !it->second || it->second->decided)
-            return;
-        auto& e = *it->second;
-        if (!e.sawEligibleSameSiteNav && !e.routeAllNavigationsToPeek)
-            return;
-        QString const s = qstring_from_ak_string(nextUrl.serialize());
-        if (tryRouteStagingUrlIfCrossSite(id, e, s))
-            return;
-        if (!RavelConfig::registrableDomainForUrl(s).isEmpty())
-            e.lastSameSiteUrl = s;
-    };
-    rawView->on_top_level_navigation_commit = [id]() {
-        auto& map = stagingNewTabViews();
-        auto it = map.find(id);
-        if (it == map.end() || !it->second || it->second->decided)
-            return;
-        auto& e = *it->second;
-        if ((!e.sawEligibleSameSiteNav && !e.routeAllNavigationsToPeek) || !e.view || !e.view->has_traversable())
-            return;
-        QString const s = qstring_from_ak_string(e.view->url().serialize());
-        if (tryRouteStagingUrlIfCrossSite(id, e, s))
-            return;
-        if (!RavelConfig::registrableDomainForUrl(s).isEmpty())
-            e.lastSameSiteUrl = s;
-    };
-    rawView->on_load_finish = [id](URL::URL const& loadedUrl) {
-        auto& map = stagingNewTabViews();
-        auto it = map.find(id);
-        if (it == map.end() || !it->second || it->second->decided)
-            return;
-        auto& e = *it->second;
-        QString const s = qstring_from_ak_string(loadedUrl.serialize());
-        if ((e.sawEligibleSameSiteNav || e.routeAllNavigationsToPeek) && tryRouteStagingUrlIfCrossSite(id, e, s))
-            return;
-        if (!RavelConfig::registrableDomainForUrl(s).isEmpty())
-            e.lastSameSiteUrl = s;
-        if ((e.sawEligibleSameSiteNav || e.routeAllNavigationsToPeek) && e.sameSiteGraceTimer)
-            e.sameSiteGraceTimer->start(150);
     };
     rawView->on_close = [id]() {
         auto& map = stagingNewTabViews();
@@ -1483,76 +1322,11 @@ bool RavelWebViewItem::recentAutomationInput() const
     return m_lastAutomationKeyTimer.isValid() && m_lastAutomationKeyTimer.elapsed() <= 2000;
 }
 
-void RavelWebViewItem::clearPendingSameSiteClickForPeek()
-{
-    m_pendingSameSiteClickNavId.clear();
-    m_pendingSameSiteClickSourceUrl.clear();
-    m_pendingSameSiteClickTimer.invalidate();
-}
-
 void RavelWebViewItem::clearPeekLoadStartSwallow()
 {
     m_swallowViewLoadStartAfterPeekIntercept = false;
     m_swallowListenerLoadStartAfterPeekIntercept = false;
     ++m_peekInterceptSwallowGen;
-}
-
-bool RavelWebViewItem::maybeInterceptInTabCrossSiteRedirectForPeek(QString const& targetUrl, bool preCommit)
-{
-    if (!m_pageView || !m_pageView->has_traversable() || m_tabId < 0
-        || !s_crossSiteLinkInterceptCallback || m_interceptingNavigationForPeek
-        || recentAutomationInput() || m_pendingSameSiteClickSourceUrl.isEmpty()
-        || !m_pendingSameSiteClickTimer.isValid() || m_pendingSameSiteClickTimer.elapsed() > 3000) {
-        return false;
-    }
-    if (RavelConfig::registrableDomainForUrl(targetUrl).isEmpty()
-        || !RavelConfig::isCrossSiteWebNavigation(m_pendingSameSiteClickSourceUrl, targetUrl)) {
-        return false;
-    }
-    if (!s_crossSiteLinkInterceptCallback(m_tabId, targetUrl))
-        return false;
-
-    QString const sourceUrlToRestore = m_pendingSameSiteClickSourceUrl;
-    QString const navId = m_pendingSameSiteClickNavId;
-    clearPendingSameSiteClickForPeek();
-
-    struct Guard {
-        bool& flag;
-        explicit Guard(bool& f)
-            : flag(f)
-        {
-            flag = true;
-        }
-        ~Guard() { flag = false; }
-    } guard(m_interceptingNavigationForPeek);
-
-    if (preCommit) {
-        auto nav = m_pageView->traversable().uncommitted_navigation();
-        if (nav && !nav->is_finalizing()
-            && (navId.isEmpty() || qstring_from_ak_string(nav->navigation_id.to_utf8()) == navId)) {
-            m_pageView->traversable().did_cancel_navigation(nav->navigation_id);
-            if (m_isLoading) {
-                m_isLoading = false;
-                emit isLoadingChanged();
-            }
-            return true;
-        }
-    }
-
-    m_pageView->stop_loading();
-    QPointer<RavelWebViewItem> safeThis(this);
-    QTimer::singleShot(0, this, [safeThis, sourceUrlToRestore]() {
-        if (!safeThis || !safeThis->m_pageView || !safeThis->m_pageView->has_traversable())
-            return;
-        if (safeThis->m_pageView->can_navigate_back()) {
-            safeThis->m_pageView->traverse_the_history_by_delta(-1);
-        } else if (!sourceUrlToRestore.isEmpty()) {
-            QByteArray const utf8 = sourceUrlToRestore.toUtf8();
-            if (auto parsed = URL::Parser::basic_parse(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size()))); parsed.has_value())
-                safeThis->m_pageView->load_from_browser_ui(*parsed, Web::Bindings::NavigationHistoryBehavior::Replace);
-        }
-    });
-    return true;
 }
 
 bool RavelWebViewItem::maybeInterceptUncommittedNavigationForPeek(PeekInterceptSource source)
@@ -1570,27 +1344,17 @@ bool RavelWebViewItem::maybeInterceptUncommittedNavigationForPeek(PeekInterceptS
     if (recentClickHadCtrlOrMiddleModifier())
         return false;
 
-    QString effectiveUrl = inspected->targetUrl;
-    if (auto nav = m_pageView->traversable().uncommitted_navigation()) {
-        QString const latest = latestUncommittedNavigationUrl(*nav);
-        if (!RavelConfig::registrableDomainForUrl(latest).isEmpty())
-            effectiveUrl = latest;
-    }
-
+    // Decide on the wrapper hop itself so link wrappers (e.g. google.com/url?q=...) open the
+    // destination once without fetching the wrapper or reloading the source tab, while plain
+    // same-site links (e.g. sign-in/SSO 302s) stay in the tab.
+    QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(m_url, inspected->targetUrl);
+    QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
     if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty())
         return false;
 
-    if (!s_crossSiteLinkInterceptCallback(m_tabId, effectiveUrl)) {
-        if (!RavelConfig::registrableDomainForUrl(m_url).isEmpty()
-            && !RavelConfig::isCrossSiteWebNavigation(m_url, effectiveUrl)) {
-            m_pendingSameSiteClickNavId = qstring_from_ak_string(inspected->navigationId.to_utf8());
-            m_pendingSameSiteClickSourceUrl = m_url;
-            m_pendingSameSiteClickTimer.start();
-        }
+    if (!s_crossSiteLinkInterceptCallback(m_tabId, effectiveUrl))
         return false;
-    }
 
-    clearPendingSameSiteClickForPeek();
     auto const navigationId = inspected->navigationId;
     struct Guard {
         bool& flag;
@@ -1748,7 +1512,6 @@ void RavelWebViewItem::recreatePageView()
 
 void RavelWebViewItem::unloadPageView()
 {
-    clearPendingSameSiteClickForPeek();
     clearPeekLoadStartSwallow();
     cancelPendingJsEvaluations();
     cancelPendingScreenshots();
@@ -2990,8 +2753,6 @@ void RavelWebViewItem::ensurePageView()
         auto const serialized = qstring_from_ak_string(new_url.serialize());
         if (blockIfDisallowedAboutWebUi(serialized))
             return;
-        if (maybeInterceptInTabCrossSiteRedirectForPeek(serialized, /*preCommit=*/false))
-            return;
         if (m_url != serialized) {
             QString const prevUrl = m_url;
             QString const prevOrigin = normalizedOriginKey(m_url);
@@ -3087,7 +2848,6 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
         if (m_interceptingNavigationForPeek)
             return;
-        clearPendingSameSiteClickForPeek();
         setStartupNavigationHeld(false);
         if (!m_hangHeardSinceRendererStart && m_hangPingsOutstanding >= 4) {
             // A slow first load finally committed a document: probe it once now.
@@ -3372,14 +3132,6 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_process_change_for_cross_site_navigation = [safeThis]() {
         if (!safeThis)
             return;
-        if (safeThis->m_pageView && safeThis->m_pageView->has_traversable()
-            && !safeThis->m_pendingSameSiteClickSourceUrl.isEmpty()) {
-            if (auto nav = safeThis->m_pageView->traversable().uncommitted_navigation()) {
-                QString const latest = latestUncommittedNavigationUrl(*nav);
-                if (safeThis->maybeInterceptInTabCrossSiteRedirectForPeek(latest, /*preCommit=*/true))
-                    return;
-            }
-        }
         safeThis->resetHangProbe();
         safeThis->m_consoleEntries.clear();
         safeThis->m_lastConsoleOrigin.clear();
@@ -3777,13 +3529,11 @@ void RavelWebViewItem::setInitialUrl(QString const& url)
 
 void RavelWebViewItem::loadUrl(QString const& url)
 {
-    clearPendingSameSiteClickForPeek();
     loadUrlInternal(url, /*fromAgent=*/false);
 }
 
 void RavelWebViewItem::loadUrlFromAgent(QString const& url)
 {
-    clearPendingSameSiteClickForPeek();
     loadUrlInternal(url, /*fromAgent=*/true);
 }
 

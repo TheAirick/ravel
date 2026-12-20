@@ -24,6 +24,7 @@
 #include <QStringLiteral>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVariant>
 
 #include <arpa/inet.h>
@@ -118,6 +119,16 @@ public:
 
     uint16_t port() const { return m_port; }
 
+    int ssoSourceHits() const { return m_ssoSourceHits.load(std::memory_order_acquire); }
+    int onceDestHits() const { return m_onceDestHits.load(std::memory_order_acquire); }
+    int onceSourceHits() const { return m_onceSourceHits.load(std::memory_order_acquire); }
+    void resetHitCounters()
+    {
+        m_ssoSourceHits.store(0, std::memory_order_release);
+        m_onceDestHits.store(0, std::memory_order_release);
+        m_onceSourceHits.store(0, std::memory_order_release);
+    }
+
 private:
     static void sendResponse(int clientFd, QByteArray const& body, QByteArray const& extraHeaders = {})
     {
@@ -151,6 +162,19 @@ private:
         QByteArray const portStr = QByteArray::number(m_port);
         QByteArray const hostIp = QByteArrayLiteral("http://127.0.0.1:") + portStr;
         QByteArray const hostLocal = QByteArrayLiteral("http://localhost:") + portStr;
+        QByteArray const encodedReadCookie = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/read-cookie"));
+        auto queryTargetOrDefault = [&](QByteArray const& fallback) -> QByteArray {
+            if (qIdx < 0)
+                return fallback;
+            QUrlQuery const q(QString::fromUtf8(fullPath.mid(qIdx + 1)));
+            QString const rawVal = q.queryItemValue(QStringLiteral("q"), QUrl::FullyEncoded);
+            if (rawVal.isEmpty())
+                return fallback;
+            QByteArray const decoded = QUrl::fromPercentEncoding(rawVal.toUtf8()).toUtf8();
+            if (decoded.startsWith("http://") || decoded.startsWith("https://"))
+                return decoded;
+            return fallback;
+        };
 
         if (path == "/cross") {
             sendResponse(clientFd,
@@ -267,37 +291,39 @@ private:
                 "});"
                 "</script></body></html>");
         } else if (path == "/url-redirect-302") {
+            QByteArray const target = queryTargetOrDefault(hostLocal + "/read-cookie");
             QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
                                                            "Location: ")
-                + hostLocal
-                + QByteArrayLiteral("/read-cookie\r\n"
+                + target
+                + QByteArrayLiteral("\r\n"
                                     "Cache-Control: no-store\r\n"
                                     "Content-Length: 0\r\n"
                                     "Connection: close\r\n\r\n");
             (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
         } else if (path == "/url-redirect-meta") {
+            QByteArray const target = queryTargetOrDefault(hostLocal + "/read-cookie");
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Redirecting...</title>"
-                "<meta http-equiv=\"refresh\" content=\"0;url=" + hostLocal + "/read-cookie\">"
-                "</head><body><script>window.location.replace(\"" + hostLocal + "/read-cookie\");</script></body></html>");
+                "<meta http-equiv=\"refresh\" content=\"0;url=" + target + "\">"
+                "</head><body><script>window.location.replace(\"" + target + "\");</script></body></html>");
         } else if (path == "/gmail-blank-redirect") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Blank Redirect</title>"
                 "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
                 "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=https%3A%2F%2Fexternal.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Redirect</a></body></html>");
+                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Redirect</a></body></html>");
         } else if (path == "/gmail-blank-meta-redirect") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Meta Redirect</title>"
                 "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
                 "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=https%3A%2F%2Fexternal.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Meta Redirect</a></body></html>");
+                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encodedReadCookie + "\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Meta Redirect</a></body></html>");
         } else if (path == "/gmail-intab-redirect") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail In-Tab Redirect</title>"
                 "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
                 "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=https%3A%2F%2Fexternal.test\">Open Gmail In-Tab Redirect</a></body></html>");
+                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\">Open Gmail In-Tab Redirect</a></body></html>");
         } else if (path == "/gmail-window-open-noopener") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Noopener</title>"
@@ -305,7 +331,7 @@ private:
                 "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#2563eb;color:#fff;font:600 24px sans-serif}</style>"
                 "</head><body><button id=\"openBtn\">Open Noopener Redirect</button><script>"
                 "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.open(\"" + hostIp + "/url-redirect-302?q=https%3A%2F%2Fexternal.test\", \"_blank\", \"noopener\");"
+                "  window.open(\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\", \"_blank\", \"noopener\");"
                 "});"
                 "</script></body></html>");
         } else if (path == "/gmail-window-open-noopener-direct") {
@@ -326,9 +352,72 @@ private:
                 "</head><body><button id=\"openBtn\">Open Blank Then Nav</button><script>"
                 "document.getElementById('openBtn').addEventListener('click', function(){"
                 "  var w = window.open(\"\", \"rav120gmailblank\");"
-                "  setTimeout(function(){ if (w) w.location.href = \"" + hostIp + "/url-redirect-302\"; }, 30);"
+                "  setTimeout(function(){ if (w) w.location.href = \"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\"; }, 30);"
                 "});"
                 "</script></body></html>");
+        } else if (path == "/sso-source") {
+            m_ssoSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>SSO Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/sso-start\">Sign In</a></body></html>");
+        } else if (path == "/sso-source-blank") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>SSO Source Blank</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/sso-start\" target=\"_blank\" rel=\"noopener noreferrer\">Sign In Blank</a></body></html>");
+        } else if (path == "/sso-start") {
+            QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
+                                                           "Location: ")
+                + hostLocal
+                + QByteArrayLiteral("/idp?return=back\r\n"
+                                    "Cache-Control: no-store\r\n"
+                                    "Content-Length: 0\r\n"
+                                    "Connection: close\r\n\r\n");
+            (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+        } else if (path == "/idp") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>IdP Sign In</title></head>"
+                "<body><h1>Identity Provider</h1></body></html>");
+        } else if (path == "/once-dest") {
+            int const hit = m_onceDestHits.fetch_add(1, std::memory_order_acq_rel) + 1;
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>ONCE:" + QByteArray::number(hit) + "</title></head>"
+                "<body><h1>One-time destination hit " + QByteArray::number(hit) + "</h1></body></html>");
+        } else if (path == "/once-source-blank-302") {
+            m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=blank302"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once Blank 302</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\" target=\"_blank\" rel=\"noopener noreferrer\">Once Blank 302</a></body></html>");
+        } else if (path == "/once-source-blank-meta") {
+            m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=blankmeta"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once Blank Meta</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\" target=\"_blank\" rel=\"noopener noreferrer\">Once Blank Meta</a></body></html>");
+        } else if (path == "/once-source-intab-302") {
+            m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=intab302"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once InTab 302</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\">Once InTab 302</a></body></html>");
+        } else if (path == "/once-source-intab-meta") {
+            m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=intabmeta"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once InTab Meta</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\">Once InTab Meta</a></body></html>");
         } else {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Idle</title></head><body>OK</body></html>");
@@ -367,6 +456,9 @@ private:
     int m_listenFd6 { -1 };
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
+    mutable std::atomic<int> m_ssoSourceHits { 0 };
+    mutable std::atomic<int> m_onceDestHits { 0 };
+    mutable std::atomic<int> m_onceSourceHits { 0 };
     std::thread m_thread;
 };
 
@@ -1963,6 +2055,129 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QStringLiteral("32.pinned-tab-redirect-and-noopener-normal-and-sandboxed"),
                 QStringLiteral("normRedir(%1) normNoop(%2) sbRedir(%3) sbNoop(%4) sbSame(%5) sbOff(%6)")
                     .arg(dNormRedir, dNormNoop, dSbRedir, dSbNoop, dSbSame, dSbOff));
+        }
+
+        // 33. RAV-120 review MUST-FIX 1: A same-site link that 302-redirects to another site
+        // (such as a Sign in / SSO button) must stay in the tab (or normal tab for target=_blank
+        // in a normal Space) with no Mini Ravel and no reload of the source page.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            auto runSsoInTabCheck = [&](int targetTab, QString& detailOut) -> bool {
+                dismissPeek();
+                server.resetHitCounters();
+                auto* v = loadAndReady(targetTab, ipBase + QStringLiteral("/sso-source"));
+                if (!v) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const srcHitsBefore = server.ssoSourceHits();
+                clickViewport(v);
+                bool const landed = waitUntil([&]() {
+                    return v->url().startsWith(localBase + QStringLiteral("/idp")) && !v->isLoading();
+                }, 6000);
+                pumpMs(250);
+                int const srcReloads = server.ssoSourceHits() - srcHitsBefore;
+                bool const ok = landed && !peekActive() && srcReloads == 0;
+                detailOut = QStringLiteral("landed=%1 peek=%2 reloads=%3 url=%4")
+                    .arg(landed).arg(peekActive()).arg(srcReloads).arg(v->url());
+                dismissPeek();
+                return ok;
+            };
+
+            auto runSsoBlankCheck = [&](int targetTab, QString& detailOut) -> bool {
+                dismissPeek();
+                auto* v = loadAndReady(targetTab, ipBase + QStringLiteral("/sso-source-blank"));
+                if (!v) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(v);
+                int newId = -1;
+                bool const landed = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/idp")) && !nv->isLoading();
+                }, 6000);
+                pumpMs(250);
+                bool const ok = landed && !peekActive() && newId >= 0;
+                detailOut = QStringLiteral("landed=%1 peek=%2 newId=%3")
+                    .arg(landed).arg(peekActive()).arg(newId);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+                dismissPeek();
+                return ok;
+            };
+
+            QString dPinInTab, dEssInTab, dPinBlank, dEssBlank;
+            bool const okPinInTab = runSsoInTabCheck(pinTab, dPinInTab);
+            bool const okEssInTab = runSsoInTabCheck(essTab, dEssInTab);
+            bool const okPinBlank = runSsoBlankCheck(pinTab, dPinBlank);
+            bool const okEssBlank = runSsoBlankCheck(essTab, dEssBlank);
+
+            check(okPinInTab && okEssInTab && okPinBlank && okEssBlank,
+                QStringLiteral("33.same-site-signin-302-stays-in-tab"),
+                QStringLiteral("pinInTab(%1) essInTab(%2) pinBlank(%3) essBlank(%4)")
+                    .arg(dPinInTab, dEssInTab, dPinBlank, dEssBlank));
+        }
+
+        // 34. RAV-120 review MUST-FIX 2: Wrapped links (302 and meta-refresh, target=_blank and
+        // in-tab) must load the destination exactly once and never reload the source page.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            auto runOnceCheck = [&](QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
+                dismissPeek();
+                server.resetHitCounters();
+                auto* ev = loadAndReady(essTab, ipBase + route);
+                if (!ev) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const srcHitsBefore = server.onceSourceHits();
+                int const rowsBefore = tabMgr->rowCount();
+                clickViewport(ev);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv
+                        && pv->url().startsWith(localBase + QStringLiteral("/once-dest?case=") + expectedCase)
+                        && pv->title().startsWith(QStringLiteral("ONCE:"))
+                        && !pv->isLoading();
+                }, 6000);
+                pumpMs(300);
+                int const destHits = server.onceDestHits();
+                int const srcReloads = server.onceSourceHits() - srcHitsBefore;
+                bool const srcUnchanged = ev->url() == ipBase + route;
+                bool const noExtraTabs = tabMgr->rowCount() == rowsBefore;
+                bool const ok = opened && destHits == 1 && srcReloads == 0 && srcUnchanged && noExtraTabs;
+                detailOut = QStringLiteral("opened=%1 hits=%2 reloads=%3 srcUrl=%4 rows=%5/%6")
+                    .arg(opened).arg(destHits).arg(srcReloads).arg(ev->url())
+                    .arg(tabMgr->rowCount()).arg(rowsBefore);
+                dismissPeek();
+                return ok;
+            };
+
+            QString dBlank302, dBlankMeta, dInTab302, dInTabMeta;
+            bool const okBlank302 = runOnceCheck(QStringLiteral("/once-source-blank-302"), QStringLiteral("blank302"), dBlank302);
+            bool const okBlankMeta = runOnceCheck(QStringLiteral("/once-source-blank-meta"), QStringLiteral("blankmeta"), dBlankMeta);
+            bool const okInTab302 = runOnceCheck(QStringLiteral("/once-source-intab-302"), QStringLiteral("intab302"), dInTab302);
+            bool const okInTabMeta = runOnceCheck(QStringLiteral("/once-source-intab-meta"), QStringLiteral("intabmeta"), dInTabMeta);
+
+            check(okBlank302 && okBlankMeta && okInTab302 && okInTabMeta,
+                QStringLiteral("34.wrapped-links-load-destination-once-no-source-reload"),
+                QStringLiteral("blank302(%1) blankMeta(%2) inTab302(%3) inTabMeta(%4)")
+                    .arg(dBlank302, dBlankMeta, dInTab302, dInTabMeta));
         }
 
         server.stop();

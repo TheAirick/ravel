@@ -4029,6 +4029,35 @@ void test_rav120_workspace_id_for_tab()
             && mgr.activeWorkspaceId() == defaultWs
             && mgr.activeTabId() == essFgSpawn,
         "RAV-120: foreground openUrlFromSource from Essential in Sandboxed Space opens and focuses tab in shared Space");
+
+    // RAV-120 review SHOULD-FIX 3: When no ordinary (non-sandboxed) Space exists at all,
+    // openUrlFromSource from an Essential falls back to non-private Mini Ravel ONLY for a
+    // foreground user click — never for background middle-clicks or agent-driven Essentials.
+    cfg.setSpaceLoginsMode(defaultWs, QStringLiteral("sandboxed"));
+    cfg.setSpaceLoginsMode(workWs, QStringLiteral("sandboxed"));
+    mgr.switchWorkspace(sbWs);
+    mgr.activateTab(essTab);
+    int const peekBeforeBg = peekHits;
+    int const rowsBeforeAllSb = mgr.rowCount();
+    int const bgRefused = mgr.openUrlFromSource(QStringLiteral("https://example.com/no-shared-bg"), false, essTab, false);
+    check(bgRefused == -1 && peekHits == peekBeforeBg && mgr.rowCount() == rowsBeforeAllSb,
+        "RAV-120: all-sandboxed Essential background spawn never pops Mini Ravel or creates sandboxed tab");
+
+    mgr.setTabAgentActive(essTab, true);
+    int const agentRefused = mgr.openUrlFromSource(QStringLiteral("https://example.com/no-shared-agent"), true, essTab, false);
+    mgr.setTabAgentActive(essTab, false);
+    check(agentRefused == -1 && peekHits == peekBeforeBg && mgr.rowCount() == rowsBeforeAllSb,
+        "RAV-120: all-sandboxed agent-active Essential spawn never pops Mini Ravel or creates sandboxed tab");
+
+    int const fgFallback = mgr.openUrlFromSource(QStringLiteral("https://example.com/no-shared-fg"), true, essTab, false);
+    check(fgFallback == -1
+            && peekHits == peekBeforeBg + 1
+            && peekUrl == QStringLiteral("https://example.com/no-shared-fg")
+            && !peekPrivate
+            && mgr.rowCount() == rowsBeforeAllSb,
+        "RAV-120: all-sandboxed foreground user Essential click falls back to non-private Mini Ravel");
+    cfg.setSpaceLoginsMode(defaultWs, QStringLiteral("shared"));
+    cfg.setSpaceLoginsMode(workWs, QStringLiteral("shared"));
 }
 
 void test_rav113_cross_site_link_routing()
@@ -4055,6 +4084,53 @@ void test_rav113_cross_site_link_routing()
               QStringLiteral("http://127.0.0.1:8080/a"),
               QStringLiteral("http://localhost:8080/b")),
         "RAV-113: 127.0.0.1 and localhost are cross-site");
+
+    // RAV-120 review MUST-FIX 1 & 2: redirect wrapper unwrapping
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://mail.google.com/mail/u/0/#inbox/abc"),
+              QStringLiteral("https://www.google.com/url?sa=D&q=https%3A%2F%2Fexample.com%2Freset%3Ftok%3Da%2Bb&usg=xyz"))
+            == QStringLiteral("https://example.com/reset?tok=a+b"),
+        "RAV-120: unwraps Gmail google.com/url?q= preserving query params and plus signs");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://www.youtube.com/watch?v=1"),
+              QStringLiteral("https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.org%2Fpage"))
+            == QStringLiteral("https://example.org/page"),
+        "RAV-120: unwraps YouTube /redirect?q= wrapper");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://www.facebook.com/feed"),
+              QStringLiteral("https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org%2Fpost"))
+            == QStringLiteral("https://example.org/post"),
+        "RAV-120: unwraps Facebook l.facebook.com/l.php?u= wrapper");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://outlook.com/mail"),
+              QStringLiteral("https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.org%2Fdoc"))
+            == QStringLiteral("https://example.org/doc"),
+        "RAV-120: unwraps Outlook SafeLinks ?url= wrapper");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://www.google.com/"),
+              QStringLiteral("https://www.google.com/search?q=https%3A%2F%2Fexample.com%2F"))
+            .isEmpty(),
+        "RAV-120: never unwraps /search?q= queries");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://app.example.com/"),
+              QStringLiteral("https://app.example.com/sso-start"))
+            .isEmpty(),
+        "RAV-120: never unwraps same-site sign-in/SSO endpoints without wrapper target");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://app.example.com/"),
+              QStringLiteral("https://app.example.com/login?url=https%3A%2F%2Fidp.other.com%2Fauth"))
+            .isEmpty(),
+        "RAV-120: never unwraps /login?url= auth flows");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://mail.google.com/"),
+              QStringLiteral("https://www.google.com/url?q=https%3A%2F%2Fdocs.google.com%2Fdoc1"))
+            .isEmpty(),
+        "RAV-120: never unwraps same-site destination inside wrapper");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://mail.google.com/"),
+              QStringLiteral("https://www.google.com/url?q=javascript%3Aalert(1)"))
+            .isEmpty(),
+        "RAV-120: never unwraps non-http(s) scheme inside wrapper");
     check(!RavelConfig::isCrossSiteWebNavigation(
               QStringLiteral("http://127.0.0.1:8080/a"),
               QStringLiteral("http://127.0.0.1:9090/b")),
