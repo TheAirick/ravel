@@ -3,6 +3,7 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -924,7 +925,7 @@ Item {
                 pumpMs(60);
             }
 
-            // Optional batch-3 live-glass before/after screenshots over pure white and black pages.
+            // Optional batch-4 live-glass before/after screenshots over pure white and black pages.
             QString const batch2ShotDir = qEnvironmentVariable("RAVEL_GLASS_SHOT_DIR");
             if (!batch2ShotDir.isEmpty()) {
                 QDir().mkpath(batch2ShotDir);
@@ -944,7 +945,7 @@ Item {
                           << " glassAvailable=" << config->glassAvailable() << '\n' << std::flush;
 
                 auto* historyStore = HistoryStore::instance();
-                auto* onboardMgr = OnboardingManager::instance();
+                auto* downloadsMgr = DownloadsManager::instance();
                 historyStore->setHistoryPathForTesting(verifyConfigSandboxDir->filePath(QStringLiteral("glass-shot-history.json")));
                 historyStore->setPersistenceEnabled(false);
                 historyStore->clearForTesting();
@@ -953,11 +954,6 @@ Item {
                 historyStore->recordVisit(QStringLiteral("https://ladybird.org/"), QStringLiteral("Ladybird Browser"), QString(), QString(), histNow - 600000);
                 historyStore->recordVisit(QStringLiteral("https://github.com/TheAirick/ravel"), QStringLiteral("TheAirick/ravel"), QString(), QString(), histNow - 1800000);
                 historyStore->recordVisit(QStringLiteral("https://nixos.org/manual/"), QStringLiteral("NixOS Manual"), QString(), QString(), histNow - 3600000);
-
-                onboardMgr->setPathsForTesting(
-                    verifyConfigSandboxDir->filePath(QStringLiteral("glass-shot-onboarding.json")),
-                    verifySandboxConfigPath,
-                    verifyConfigSandboxDir->filePath(QStringLiteral("glass-shot-session.json")));
 
                 auto* chromeHost = findItemByName(rootWindow->contentItem(), QStringLiteral("chromeHost"));
                 if (chromeHost)
@@ -968,6 +964,9 @@ Item {
                     QMetaObject::invokeMethod(tray, "dismissChromeError");
 
                 int const shotTabId = tabMgr->createTab(shotUrl, true, -1, true);
+                int const extraTabId = tabMgr->createTab(QStringLiteral("https://ladybird.org/"), false, -1, true);
+                Q_UNUSED(extraTabId);
+                tabMgr->activateTab(shotTabId);
                 pumpUntil([&]() { return tabMgr->activeTabId() == shotTabId && tabMgr->activeWebView() != nullptr; }, 2000);
                 pumpMs(300);
 
@@ -985,12 +984,19 @@ Item {
                     pumpMs(140);
                 };
 
-                auto* sidebar = findItemByName(rootWindow->contentItem(), QStringLiteral("sidebar"));
-                auto* urlPill = findItemByName(rootWindow->contentItem(), QStringLiteral("urlPill"));
-                auto* siteControlsPopover = rootWindow->findChild<QObject*>(QStringLiteral("siteControlsPopover"));
-                auto* historyPopover = rootWindow->findChild<QObject*>(QStringLiteral("historyPopover"));
-                auto* findBar = rootWindow->findChild<QQuickItem*>(QStringLiteral("findBar"));
-                auto* onboardingWizard = rootWindow->findChild<QObject*>(QStringLiteral("onboardingWizard"));
+                auto* sidebarList = findItemByName(rootWindow->contentItem(), QStringLiteral("sidebarList"));
+                auto* topUtilityRow = findItemByName(rootWindow->contentItem(), QStringLiteral("topUtilityRow"));
+                auto* bottomStrip = findItemByName(rootWindow->contentItem(), QStringLiteral("bottomStrip"));
+                auto* webCanvasFrame = findItemByName(rootWindow->contentItem(), QStringLiteral("webCanvasFrame"));
+                auto* zeroChromeBar = findItemByName(rootWindow->contentItem(), QStringLiteral("zeroChromeCommandBar"));
+                auto* zeroChromeCard = findItemByName(rootWindow->contentItem(), QStringLiteral("zeroChromeCommandCard"));
+                auto* tabHoverPopover = rootWindow->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
+                auto* tabContextMenu = sidebarList ? sidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu")) : nullptr;
+                auto* appMenuPopover = rootWindow->findChild<QObject*>(QStringLiteral("appMenuPopover"));
+                auto* commandPalette = rootWindow->findChild<QObject*>(QStringLiteral("commandPalette"));
+                auto* commandPaletteCard = rootWindow->findChild<QQuickItem*>(QStringLiteral("commandPaletteCard"));
+                auto* downloadsPopover = rootWindow->findChild<QObject*>(QStringLiteral("downloadsPopover"));
+                auto* workspaceEditorPopover = rootWindow->findChild<QObject*>(QStringLiteral("workspaceEditorPopover"));
                 auto* activeView = tabMgr->activeWebView();
 
                 auto loadShotBackdrop = [&](QString const& path) {
@@ -998,99 +1004,239 @@ Item {
                         return;
                     QString const url = QStringLiteral("http://127.0.0.1:%1%2").arg(shotServer.port()).arg(path);
                     tabMgr->navigateActive(url);
+                    pumpMs(180);
                     pumpUntil([&]() {
                         activeView = tabMgr->activeWebView();
                         return activeView && !activeView->isLoading() && activeView->hasFrame()
                             && activeView->url().contains(path);
                     }, 8000);
-                    pumpMs(320);
+                    pumpMs(420);
                 };
 
+                auto logBlurStatus = [&](QString const& tag, char const* label, QObject* surface) {
+                    QObject* bg = surface ? surface->property("glassBackground").value<QObject*>() : nullptr;
+                    QObject* frost = bg ? findItemByName(bg, QStringLiteral("glassBackgroundFrosted")) : nullptr;
+                    if (!frost && surface)
+                        frost = findItemByName(surface, QStringLiteral("FrostedBackdrop"), false);
+                    std::cout << "ravel-shell: verify-glass [shots] " << tag.toStdString()
+                              << ' ' << label
+                              << " gpuBlurEnabled=" << (frost && frost->property("gpuBlurEnabled").toBool() ? 1 : 0)
+                              << " usesLiveBlur=" << (bg && bg->property("usesLiveBlur").toBool() ? 1 : 0)
+                              << '\n' << std::flush;
+                };
+
+                // Run all sidebar-resident scenes before toggling chromeMode("none"), because
+                // switching to Zero-Chrome tears down and recreates sidebarLoader.item.
                 for (auto const& backdrop : { std::pair { "white", "/glass-white" }, std::pair { "black", "/glass-black" } }) {
                     QString const tag = QString::fromLatin1(backdrop.first);
                     loadShotBackdrop(QString::fromLatin1(backdrop.second));
                     activeView = tabMgr->activeWebView();
 
-                    // Reference pop-out: SiteControlPopover
-                    if (siteControlsPopover) {
-                        QQuickItem* scAnchor = urlPill ? urlPill : sidebar;
-                        QMetaObject::invokeMethod(siteControlsPopover, "openNear",
-                            Q_ARG(QQuickItem*, scAnchor), Q_ARG(bool, false));
+                    // Probe live blur status on the reference pop-out.
+                    if (tabHoverPopover && sidebarList) {
+                        QVariant rowVar;
+                        QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, shotTabId));
+                        if (auto* rowItem = qobject_cast<QQuickItem*>(rowVar.value<QObject*>())) {
+                            QMetaObject::invokeMethod(tabHoverPopover, "openForRow", Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(rowItem))));
+                            pumpUntil([&]() {
+                                return tabHoverPopover->property("visible").toBool()
+                                    && tabHoverPopover->property("opacity").toDouble() > 0.9;
+                            }, 1500);
+                            logBlurStatus(tag, "tab-hover-ref", tabHoverPopover);
+                            QMetaObject::invokeMethod(tabHoverPopover, "dismiss", Q_ARG(bool, true));
+                            pumpMs(160);
+                        }
+                    }
+
+                    // 1. Right-click menu with submenu open over the web page
+                    if (sidebarList && tabContextMenu && webCanvasFrame) {
+                        QMetaObject::invokeMethod(sidebarList, "openTabContextMenu",
+                            Q_ARG(QVariant, shotTabId),
+                            Q_ARG(QVariant, false),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, 80.0),
+                            Q_ARG(QVariant, 80.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(webCanvasFrame))));
                         pumpUntil([&]() {
-                            return siteControlsPopover->property("visible").toBool()
-                                && siteControlsPopover->property("opacity").toDouble() > 0.9;
+                            return tabContextMenu->property("visible").toBool()
+                                && tabContextMenu->property("opacity").toDouble() > 0.9;
                         }, 1500);
-                        auto* scBg = siteControlsPopover->property("glassBackground").value<QQuickItem*>();
-                        auto* scFrost = scBg ? findItemByName(scBg, QStringLiteral("glassBackgroundFrosted")) : nullptr;
-                        std::cout << "ravel-shell: verify-glass [shots] " << tag.toStdString()
-                                  << " site-controls gpuBlurEnabled="
-                                  << (scFrost && scFrost->property("gpuBlurEnabled").toBool() ? 1 : 0)
-                                  << " usesLiveBlur="
-                                  << (scBg && scBg->property("usesLiveBlur").toBool() ? 1 : 0)
-                                  << '\n' << std::flush;
-                        shootPair(QStringLiteral("b3-site-controls-") + tag);
-                        QMetaObject::invokeMethod(siteControlsPopover, "close");
+                        QVariant subRowVar;
+                        QMetaObject::invokeMethod(tabContextMenu, "findRowById",
+                            Q_RETURN_ARG(QVariant, subRowVar), Q_ARG(QVariant, QStringLiteral("move-space")));
+                        if (QObject* subRow = subRowVar.value<QObject*>()) {
+                            QQuickItem* anchorRow = subRow->property("anchorRow").value<QQuickItem*>();
+                            if (anchorRow) {
+                                QMetaObject::invokeMethod(tabContextMenu, "openSubmenuForRow",
+                                    Q_ARG(QVariant, subRow->property("modelData")),
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(anchorRow))));
+                            }
+                        }
+                        QObject* subPopup = tabContextMenu->property("submenuPopupItem").value<QObject*>();
+                        pumpUntil([&]() {
+                            return subPopup && subPopup->property("visible").toBool()
+                                && subPopup->property("opacity").toDouble() > 0.9;
+                        }, 1500);
+                        pumpMs(120);
+                        shootPair(QStringLiteral("b4-context-submenu-") + tag);
+                        QMetaObject::invokeMethod(tabContextMenu, "closeInternally");
+                        pumpMs(120);
+                    }
+
+                    // 2. ... app menu
+                    if (topUtilityRow && appMenuPopover) {
+                        QMetaObject::invokeMethod(topUtilityRow, "openAppMenu");
+                        pumpUntil([&]() {
+                            return appMenuPopover->property("visible").toBool()
+                                && appMenuPopover->property("opacity").toDouble() > 0.9;
+                        }, 1500);
+                        pumpMs(80);
+                        shootPair(QStringLiteral("b4-app-menu-") + tag);
+                        QMetaObject::invokeMethod(topUtilityRow, "closeAppMenu");
                         pumpMs(180);
                     }
 
-                    // HistoryPopover (re-seed deterministic entries so ephemeral shot port never appears)
-                    if (historyPopover) {
-                        historyStore->clearForTesting();
-                        historyStore->recordVisit(QStringLiteral("https://ravelbrowser.com/docs"), QStringLiteral("Ravel Documentation"), QString(), QString(), histNow - 120000);
-                        historyStore->recordVisit(QStringLiteral("https://ladybird.org/"), QStringLiteral("Ladybird Browser"), QString(), QString(), histNow - 600000);
-                        historyStore->recordVisit(QStringLiteral("https://github.com/TheAirick/ravel"), QStringLiteral("TheAirick/ravel"), QString(), QString(), histNow - 1800000);
-                        historyStore->recordVisit(QStringLiteral("https://nixos.org/manual/"), QStringLiteral("NixOS Manual"), QString(), QString(), histNow - 3600000);
-                        QMetaObject::invokeMethod(rootWindow, "openHistoryPopover");
+                    // 3. Command palette side by side with sidebar tab pop-out
+                    if (commandPalette && tabHoverPopover && sidebarList) {
+                        QMetaObject::invokeMethod(rootWindow, "openCommandPalette");
                         pumpUntil([&]() {
-                            return historyPopover->property("visible").toBool()
-                                && historyPopover->property("opacity").toDouble() > 0.9;
+                            return commandPalette->property("visible").toBool()
+                                && (!commandPaletteCard || commandPaletteCard->property("openOpacity").toDouble() > 0.9);
                         }, 1500);
-                        shootPair(QStringLiteral("b3-history-") + tag);
-                        QMetaObject::invokeMethod(rootWindow, "closeHistoryPopover");
-                        pumpUntil([&]() { return !historyPopover->property("visible").toBool(); }, 1000);
-                        pumpMs(80);
+                        QVariant rowVar;
+                        QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, shotTabId));
+                        if (auto* rowItem = qobject_cast<QQuickItem*>(rowVar.value<QObject*>())) {
+                            // Bypass externalOverlayOpen suppression for this side-by-side comparison shot only
+                            // (the sidebar is recreated below when Zero-Chrome toggles).
+                            tabHoverPopover->setProperty("suppressed", false);
+                            QMetaObject::invokeMethod(tabHoverPopover, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(rowItem))));
+                            pumpUntil([&]() {
+                                return tabHoverPopover->property("visible").toBool()
+                                    && tabHoverPopover->property("opacity").toDouble() > 0.9;
+                            }, 1500);
+                            double const sideX = tabHoverPopover->property("x").toDouble()
+                                + tabHoverPopover->property("width").toDouble() + 18.0;
+                            double const palW = commandPalette->property("width").toDouble();
+                            double const clampedPalX = std::min(sideX, rootWindow->width() - palW - 16.0);
+                            commandPalette->setProperty("x", std::round(clampedPalX));
+                            commandPalette->setProperty("y", 140.0);
+                            pumpMs(140);
+                        }
+                        shootPair(QStringLiteral("b4-palette-vs-popout-") + tag);
+                        QMetaObject::invokeMethod(tabHoverPopover, "dismiss", Q_ARG(bool, true));
+                        QMetaObject::invokeMethod(commandPalette, "closePalette");
+                        pumpMs(200);
                     }
 
-                    // FindBar
-                    if (findBar && activeView) {
-                        QMetaObject::invokeMethod(rootWindow, "openFindBar");
-                        QMetaObject::invokeMethod(findBar, "setQueryText", Q_ARG(QVariant, QStringLiteral("glass")));
+                    // 5. BottomStrip downloads pop-up
+                    if (bottomStrip && downloadsPopover) {
+                        downloadsMgr->clearForTesting();
+                        downloadsMgr->upsertDownloadForTesting(
+                            QStringLiteral("shot-dl-1"),
+                            QStringLiteral("ravel-design-notes.pdf"),
+                            QStringLiteral("https://ravelbrowser.com/ravel-design-notes.pdf"),
+                            verifyConfigSandboxDir->filePath(QStringLiteral("ravel-design-notes.pdf")),
+                            1450000, 1450000, QStringLiteral("completed"));
+                        downloadsMgr->upsertDownloadForTesting(
+                            QStringLiteral("shot-dl-2"),
+                            QStringLiteral("ladybird-nightly.tar.zst"),
+                            QStringLiteral("https://ravelbrowser.com/ladybird-nightly.tar.zst"),
+                            verifyConfigSandboxDir->filePath(QStringLiteral("ladybird-nightly.tar.zst")),
+                            38200000, 62000000, QStringLiteral("downloading"));
+                        pumpMs(80);
+                        QMetaObject::invokeMethod(bottomStrip, "openDownloadsPopover");
                         pumpUntil([&]() {
-                            return findBar->property("open").toBool() && findBar->opacity() > 0.9
-                                && activeView->findMatchCount() >= 1;
-                        }, 3000);
-                        shootPair(QStringLiteral("b3-findbar-") + tag);
-                        QMetaObject::invokeMethod(rootWindow, "closeFindBar");
+                            return downloadsPopover->property("visible").toBool()
+                                && downloadsPopover->property("opacity").toDouble() > 0.9;
+                        }, 1500);
+                        pumpMs(100);
+                        shootPair(QStringLiteral("b4-downloads-") + tag);
+                        QMetaObject::invokeMethod(downloadsPopover, "close");
+                        downloadsMgr->clearForTesting();
                         pumpMs(180);
                     }
 
-                    // OnboardingWizard
-                    if (onboardingWizard) {
-                        onboardMgr->openWizard();
+                    // 6. BottomStrip Edit Space pop-up
+                    if (bottomStrip && workspaceEditorPopover) {
+                        QVariant dotVar;
+                        QString const wsId = createdWorkSpaceId.isEmpty() ? QStringLiteral("default") : createdWorkSpaceId;
+                        QMetaObject::invokeMethod(bottomStrip, "spaceDotItemFor",
+                            Q_RETURN_ARG(QVariant, dotVar), Q_ARG(QVariant, wsId));
+                        QObject* dotAnchor = dotVar.value<QObject*>();
+                        QMetaObject::invokeMethod(bottomStrip, "openEditWorkspacePopover",
+                            Q_ARG(QVariant, wsId),
+                            Q_ARG(QVariant, QStringLiteral("Work")),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, QStringLiteral("#9ECE6A")),
+                            Q_ARG(QVariant, QVariant::fromValue(dotAnchor)));
                         pumpUntil([&]() {
-                            return onboardingWizard->property("visible").toBool()
-                                && onboardingWizard->property("opacity").toDouble() > 0.9;
+                            return workspaceEditorPopover->property("visible").toBool()
+                                && workspaceEditorPopover->property("opacity").toDouble() > 0.9;
                         }, 1500);
-                        shootPair(QStringLiteral("b3-onboarding-") + tag);
-                        onboardMgr->skipWizard();
-                        pumpUntil([&]() { return !onboardingWizard->property("visible").toBool(); }, 1000);
-                        pumpMs(80);
+                        pumpMs(100);
+                        shootPair(QStringLiteral("b4-edit-space-") + tag);
+                        QMetaObject::invokeMethod(workspaceEditorPopover, "close");
+                        pumpMs(180);
                     }
                 }
 
-                // Ensure all captured popups/bars are closed before the resting-state audit runs.
-                if (siteControlsPopover && siteControlsPopover->property("visible").toBool())
-                    QMetaObject::invokeMethod(siteControlsPopover, "close");
-                if (historyPopover && historyPopover->property("visible").toBool())
-                    QMetaObject::invokeMethod(rootWindow, "closeHistoryPopover");
-                if (findBar && findBar->property("open").toBool())
-                    QMetaObject::invokeMethod(rootWindow, "closeFindBar");
-                if (onboardingWizard && onboardingWizard->property("visible").toBool())
-                    onboardMgr->skipWizard();
+                // Close sidebar popovers before toggling Zero-Chrome.
+                if (tabContextMenu && tabContextMenu->property("visible").toBool())
+                    QMetaObject::invokeMethod(tabContextMenu, "closeInternally");
+                if (topUtilityRow)
+                    QMetaObject::invokeMethod(topUtilityRow, "closeAppMenu");
+                if (tabHoverPopover)
+                    QMetaObject::invokeMethod(tabHoverPopover, "dismiss", Q_ARG(bool, true));
+                if (commandPalette && commandPalette->property("visible").toBool())
+                    QMetaObject::invokeMethod(commandPalette, "closePalette");
+                if (downloadsPopover && downloadsPopover->property("visible").toBool())
+                    QMetaObject::invokeMethod(downloadsPopover, "close");
+                if (workspaceEditorPopover && workspaceEditorPopover->property("visible").toBool())
+                    QMetaObject::invokeMethod(workspaceEditorPopover, "close");
+                downloadsMgr->clearForTesting();
+
+                // 4. Zero-Chrome command bar (run last because chromeMode("none") recreates sidebarLoader.item).
+                if (zeroChromeBar) {
+                    config->setChromeMode(QStringLiteral("none"));
+                    config->flushPendingWrites();
+                    pumpUntil([&]() { return config->chromeMode() == QStringLiteral("none"); }, 1000);
+                    pumpMs(260);
+                    for (auto const& backdrop : { std::pair { "white", "/glass-white" }, std::pair { "black", "/glass-black" } }) {
+                        QString const tag = QString::fromLatin1(backdrop.first);
+                        bool const wantWhite = (tag == QLatin1String("white"));
+                        loadShotBackdrop(QString::fromLatin1(backdrop.second));
+                        pumpUntil([&]() {
+                            QImage const probe = rootWindow->grabWindow();
+                            if (probe.isNull() || probe.width() <= 200 || probe.height() <= 200)
+                                return false;
+                            int const lum = probe.pixelColor(probe.width() - 80, probe.height() - 80).lightness();
+                            return wantWhite ? (lum > 200) : (lum < 55);
+                        }, 5000);
+                        pumpMs(160);
+                        QMetaObject::invokeMethod(zeroChromeBar, "openBar");
+                        pumpUntil([&]() {
+                            return zeroChromeBar->property("open").toBool()
+                                && (!zeroChromeCard || zeroChromeCard->opacity() > 0.9);
+                        }, 1500);
+                        pumpMs(120);
+                        shootPair(QStringLiteral("b4-zero-chrome-") + tag);
+                        QMetaObject::invokeMethod(zeroChromeBar, "closeBar");
+                        pumpMs(180);
+                    }
+                    std::cout << "ravel-shell: verify-glass [shots] zero-chrome done\n" << std::flush;
+                    config->setChromeMode(QStringLiteral("sidebar"));
+                    config->flushPendingWrites();
+                    pumpUntil([&]() {
+                        auto* sb = findItemByName(rootWindow->contentItem(), QStringLiteral("sidebar"));
+                        return config->chromeMode() == QStringLiteral("sidebar") && sb && sb->isVisible();
+                    }, 2000);
+                    pumpMs(260);
+                }
 
                 config->refreshPlatformCapabilities();
                 historyStore->clearForTesting();
-                onboardMgr->clearTestingOverrides();
+                tabMgr->closeTab(extraTabId);
                 tabMgr->closeTab(shotTabId);
                 tabMgr->activateTab(probeTabId);
                 if (chromeHost)
