@@ -119,6 +119,13 @@ Item {
     height: Theme.glassRowHTwoLine
     opacity: rowFade
     transform: Translate { y: rowItem.rowShiftY }
+    Accessible.role: Accessible.ListItem
+    Accessible.name: rowItem.itemTitle
+    Accessible.description: rowItem.selectedMeaningsText.length > 0
+        ? (rowItem.itemSubtitle.length > 0
+            ? (rowItem.itemSubtitle + " \u00B7 " + rowItem.selectedMeaningsText)
+            : rowItem.selectedMeaningsText)
+        : rowItem.itemSubtitle
 
     Rectangle {
         anchors.fill: parent
@@ -316,10 +323,17 @@ Item {
                     readonly property string tooltipText: rowItem.stateTooltipText
                     readonly property bool toolTipAlignRight: true
                     readonly property bool slotHovered: rowItem.slotHoverEnabled && stateHover.hovered && tooltipText.length > 0
+                    onSlotHoveredChanged: if (slotHovered) rowItem.hoverMoved(rowItem.index)
+
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: stateSlot.tooltipText
+                    Accessible.ignored: stateSlot.tooltipText.length === 0
 
                     HoverHandler {
                         id: stateHover
                         enabled: stateSlot.tooltipText.length > 0
+                        onHoveredChanged: if (hovered) rowItem.hoverMoved(rowItem.index)
+                        onPointChanged: if (hovered) rowItem.hoverMoved(rowItem.index)
                     }
 
                     ToolTip.visible: stateSlot.slotHovered && rowItem.visible
@@ -355,10 +369,17 @@ Item {
                     readonly property string tooltipText: rowItem.spaceTooltipText
                     readonly property bool toolTipAlignRight: true
                     readonly property bool slotHovered: rowItem.slotHoverEnabled && spaceHover.hovered && tooltipText.length > 0
+                    onSlotHoveredChanged: if (slotHovered) rowItem.hoverMoved(rowItem.index)
+
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: spaceSlot.tooltipText
+                    Accessible.ignored: spaceSlot.tooltipText.length === 0
 
                     HoverHandler {
                         id: spaceHover
                         enabled: spaceSlot.tooltipText.length > 0
+                        onHoveredChanged: if (hovered) rowItem.hoverMoved(rowItem.index)
+                        onPointChanged: if (hovered) rowItem.hoverMoved(rowItem.index)
                     }
 
                     ToolTip.visible: spaceSlot.slotHovered && rowItem.visible

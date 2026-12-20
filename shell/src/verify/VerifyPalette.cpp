@@ -9,6 +9,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QByteArray>
 #include <QColor>
@@ -1416,6 +1417,43 @@ bool runVerifyPalette(VerifyContext& ctx)
                             && std::abs(a.alpha() - b.alpha()) <= 8;
                     };
 
+                    auto checkSlotA11y = [&](QQuickItem* slot, QString const& wantName, QString const& tag) {
+                        if (!slot) {
+                            fails << QStringLiteral("a11yMissingSlot-%1").arg(tag);
+                            return;
+                        }
+                        QObject* attached = nullptr;
+                        for (QObject* ch : slot->children()) {
+                            if (ch && QString::fromLatin1(ch->metaObject()->className()).contains(QLatin1String("AccessibleAttached"))) {
+                                attached = ch;
+                                break;
+                            }
+                        }
+                        if (!attached) {
+                            fails << QStringLiteral("a11yNoAttached-%1").arg(tag);
+                            return;
+                        }
+                        QString const gotName = attached->property("name").toString();
+                        int const gotRole = attached->property("role").toInt();
+                        bool const gotIgnored = attached->property("ignored").toBool();
+                        if (wantName.isEmpty()) {
+                            if (!gotIgnored || !gotName.isEmpty())
+                                fails << QStringLiteral("a11yShouldIgnore-%1(ign=%2,name='%3')").arg(tag).arg(gotIgnored).arg(gotName);
+                            return;
+                        }
+                        if (gotIgnored || gotName != wantName || gotRole != static_cast<int>(QAccessible::Graphic)) {
+                            fails << QStringLiteral("a11ySlot-%1(ign=%2,role=%3,got='%4',want='%5')")
+                                .arg(tag).arg(gotIgnored).arg(gotRole).arg(gotName, wantName);
+                        }
+                        if (auto* iface = QAccessible::queryAccessibleInterface(slot)) {
+                            QString const ifName = iface->text(QAccessible::Name);
+                            if (ifName != wantName || iface->role() != QAccessible::Graphic) {
+                                fails << QStringLiteral("a11yIface-%1(role=%2,got='%3',want='%4')")
+                                    .arg(tag).arg(static_cast<int>(iface->role())).arg(ifName, wantName);
+                            }
+                        }
+                    };
+
                     // Seed deterministic fixtures across default Space and Work (#9ECE6A).
                     auto const* defWs = tabMgr->workspaceById(QStringLiteral("default"));
                     QString const defWsName = defWs ? defWs->name : QStringLiteral("Personal");
@@ -1569,6 +1607,9 @@ bool runVerifyPalette(VerifyContext& ctx)
                         if (spSlot->property("tooltipText").toString() != wantSpTip)
                             fails << QStringLiteral("spTip-%1='%2'!='%3'").arg(exp.label, spSlot->property("tooltipText").toString(), wantSpTip);
 
+                        checkSlotA11y(stSlot, exp.expectTip, QStringLiteral("state-%1").arg(exp.label));
+                        checkSlotA11y(spSlot, wantSpTip, QStringLiteral("space-%1").arg(exp.label));
+
                         bool const isRowSel = row->property("isSelected").toBool();
                         if (!isRowSel) {
                             if (exp.expectAsleep) {
@@ -1650,6 +1691,67 @@ bool runVerifyPalette(VerifyContext& ctx)
                         hoverSlotAndCheckTip(idWork, QStringLiteral("paletteSpaceSlot"), QStringLiteral("In Work"), QStringLiteral("work-dot"));
                         movePtr(QPointF(4.0, 4.0));
                         pumpFor(40);
+
+                        // Nit (a): Pointer resting inside row 3's Space slot on open keeps sel=0; a 3 px wiggle inside the slot selects row 3 and shows its tooltip.
+                        int const wiggleTargetIdx = 3;
+                        QMetaObject::invokeMethod(palList, "positionViewAtBeginning");
+                        QMetaObject::invokeMethod(palList, "forceLayout");
+                        pumpFor(40);
+                        QQuickItem* wRow = nullptr;
+                        QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, wRow), Q_ARG(int, wiggleTargetIdx));
+                        QQuickItem* wSlot = findVisualIn(wRow, QStringLiteral("paletteSpaceSlot"));
+                        if (wRow && wSlot) {
+                            QString const wWantTip = wSlot->property("tooltipText").toString();
+                            QPointF const wPt = wSlot->mapToScene(QPointF(wSlot->width() / 2.0, wSlot->height() / 2.0));
+                            QMetaObject::invokeMethod(paletteObj, "closePalette");
+                            waitFor([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                            pumpFor(80);
+                            movePtr(wPt);
+                            pumpFor(40);
+                            QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                            waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
+                            pumpFor(180);
+                            QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("rav136")));
+                            pumpFor(240);
+                            if (paletteObj->property("selectedIndex").toInt() != 0)
+                                fails << QStringLiteral("slotWiggle-rest-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
+                            QQuickItem* liveRow = nullptr;
+                            QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, liveRow), Q_ARG(int, wiggleTargetIdx));
+                            QQuickItem* liveSlot = findVisualIn(liveRow, QStringLiteral("paletteSpaceSlot"));
+                            if (!liveSlot) {
+                                fails << QStringLiteral("slotWiggle-rest-missing-liveSlot");
+                            } else if (liveSlot->property("slotHovered").toBool()) {
+                                fails << QStringLiteral("slotWiggle-rest-slotHovered=1");
+                            }
+                            movePtr(wPt + QPointF(3.0, 0.0));
+                            bool const wShown = waitFor([&]() { return sharedTip->property("visible").toBool(); }, 900);
+                            pumpFor(40);
+                            auto* wTipContent = qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>());
+                            auto* wTipLabel = wTipContent ? findVisualIn(wTipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                            QString const wGotTip = wTipLabel ? wTipLabel->property("text").toString() : QString();
+                            bool const liveHovered = liveSlot ? liveSlot->property("slotHovered").toBool() : false;
+                            if (paletteObj->property("selectedIndex").toInt() != wiggleTargetIdx || !liveHovered || !wShown || wGotTip != wWantTip) {
+                                QPointF const livePt = liveSlot ? liveSlot->mapToScene(QPointF(liveSlot->width() / 2.0, liveSlot->height() / 2.0)) : QPointF(-1, -1);
+                                fails << QStringLiteral("slotWiggle-after(sel=%1!=%2,armed=%3,hasOrigin=%4,origin=%5,%6,wPt=%7,%8,livePt=%9,%10,slotHovered=%11,tipShown=%12,gotTip='%13',wantTip='%14')")
+                                    .arg(paletteObj->property("selectedIndex").toInt())
+                                    .arg(wiggleTargetIdx)
+                                    .arg(paletteObj->property("_hoverArmed").toBool())
+                                    .arg(paletteObj->property("_hasHoverOrigin").toBool())
+                                    .arg(paletteObj->property("_hoverOriginX").toDouble(), 0, 'f', 1)
+                                    .arg(paletteObj->property("_hoverOriginY").toDouble(), 0, 'f', 1)
+                                    .arg(wPt.x(), 0, 'f', 1)
+                                    .arg(wPt.y(), 0, 'f', 1)
+                                    .arg(livePt.x(), 0, 'f', 1)
+                                    .arg(livePt.y(), 0, 'f', 1)
+                                    .arg(liveHovered)
+                                    .arg(wShown)
+                                    .arg(wGotTip, wWantTip);
+                            }
+                            movePtr(QPointF(4.0, 4.0));
+                            pumpFor(40);
+                        } else {
+                            fails << QStringLiteral("slotWiggle-missing-row3");
+                        }
                     } else {
                         fails << QStringLiteral("missing-shared-tooltip");
                     }
@@ -1670,6 +1772,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                             fails << QStringLiteral("histScope-dot-hidden");
                         if (hRow->property("selectedMeaningsText").toString() != QStringLiteral("In %1").arg(defWsName))
                             fails << QStringLiteral("histScope-meaning='%1'").arg(hRow->property("selectedMeaningsText").toString());
+                        checkSlotA11y(findVisualIn(hRow, QStringLiteral("paletteStateSlot")), QString(), QStringLiteral("state-histScope"));
+                        checkSlotA11y(findVisualIn(hRow, QStringLiteral("paletteSpaceSlot")), QStringLiteral("In %1").arg(defWsName), QStringLiteral("space-histScope"));
                     } else {
                         fails << QStringLiteral("histScope-missing-row");
                     }
@@ -1688,6 +1792,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                             fails << QStringLiteral("archScope-icon-visible");
                         if (!spDot || !spDot->isVisible())
                             fails << QStringLiteral("archScope-dot-hidden");
+                        checkSlotA11y(findVisualIn(aRow, QStringLiteral("paletteStateSlot")), QString(), QStringLiteral("state-archScope"));
+                        checkSlotA11y(findVisualIn(aRow, QStringLiteral("paletteSpaceSlot")), QStringLiteral("In Work"), QStringLiteral("space-archScope"));
                     } else {
                         fails << QStringLiteral("archScope-missing-row");
                     }

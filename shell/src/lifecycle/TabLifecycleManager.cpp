@@ -1943,12 +1943,12 @@ QString uiStateOf(TabEntry const& tab)
 QString glyphForState(QString const& state)
 {
     if (state == QLatin1String("dozing"))
-        return QStringLiteral("moon");
+        return QStringLiteral("asleep");
     if (state == QLatin1String("frozen"))
-        return QStringLiteral("snowflake");
+        return QStringLiteral("frozen");
     if (state == QLatin1String("unloaded"))
-        return QStringLiteral("power");
-    return QStringLiteral("sun");
+        return QStringLiteral("unload");
+    return QStringLiteral("awake");
 }
 
 QString unloadAfterString(ResolvedSleep const& r)

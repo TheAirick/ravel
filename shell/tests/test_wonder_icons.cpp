@@ -426,10 +426,24 @@ int main(int argc, char** argv)
             QStringLiteral("TabHoverPopover.qml routes pinned/unpinned/essential through IconSet"));
         static QRegularExpression const rawIconPropRe(
             QStringLiteral("\\b(?:name|iconName)\\s*:\\s*[^\n]*\"(?:pin|pin-off|star|archive|history)\""));
-        check(!rawIconPropRe.match(paletteRowQml).hasMatch(),
-            QStringLiteral("PaletteResultRow.qml has no raw pin/star/archive/history icon literals"));
-        check(!rawIconPropRe.match(hoverCardQml).hasMatch(),
-            QStringLiteral("TabHoverPopover.qml has no raw pin/star/archive/history icon literals"));
+        QDirIterator compIt(shellDir + QStringLiteral("/qml/components"), { QStringLiteral("*.qml") }, QDir::Files);
+        int scannedComponents = 0;
+        while (compIt.hasNext()) {
+            QString const filePath = compIt.next();
+            QString const fileName = QFileInfo(filePath).fileName();
+            if (fileName == QLatin1String("WonderIcon.qml"))
+                continue;
+            QFile f(filePath);
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            ++scannedComponents;
+            QString const content = QString::fromUtf8(f.readAll());
+            auto const m = rawIconPropRe.match(content);
+            check(!m.hasMatch(),
+                QStringLiteral("%1 has no raw pin/star/archive/history icon literals (matched: %2)")
+                    .arg(fileName, m.captured(0)));
+        }
+        check(scannedComponents > 0, QStringLiteral("Scanned QML components for raw icon literals"));
     }
 
     if (failures > 0) {
