@@ -725,6 +725,8 @@ bool DownloadGuard::isAgentTab(int tabId) const
             Q_RETURN_ARG(bool, result), Q_ARG(int, tabId));
         return result;
     };
+    if (ask("isTabEssential"))
+        return false;
     if (ask("isTabAgentTakenOver"))
         return false;
     return ask("isTabAgentActive") || ask("isTabAgentOpened");

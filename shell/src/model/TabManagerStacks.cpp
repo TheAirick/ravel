@@ -103,6 +103,10 @@ void TabManager::setTabEssential(int tabId, bool essential)
 
     QString const activeSplitBefore = activeSplitGroupId();
     bool affectedActiveSplit = false;
+    bool wasAgentActive = false;
+    bool wasAgentPaused = false;
+    bool wasAgentOpened = false;
+    bool wasAgentLive = false;
 
     if (essential) {
         if (!m_tabs.at(row).splitGroupId.isEmpty()) {
@@ -111,6 +115,15 @@ void TabManager::setTabEssential(int tabId, bool essential)
         }
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        wasAgentActive = m_tabs.at(row).agentActive;
+        wasAgentPaused = m_tabs.at(row).agentPaused;
+        wasAgentOpened = m_tabs.at(row).agentOpened;
+        wasAgentLive = m_tabs.at(row).agentLive;
+        m_tabs[row].agentActive = false;
+        m_tabs[row].agentPaused = false;
+        m_tabs[row].agentOpened = false;
+        m_tabs[row].agentLive = false;
+        m_tabs[row].agentBusy = false;
         m_tabs[row].isEssential = true;
         m_tabs[row].isPinned = false;
         m_tabs[row].groupId.clear();
@@ -131,7 +144,20 @@ void TabManager::setTabEssential(int tabId, bool essential)
         m_tabs[row].workspaceId = m_currentWorkspaceId;
     }
 
-    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
+    QList<int> changedRoles { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole };
+    if (wasAgentActive)
+        changedRoles.append(AgentActiveRole);
+    if (wasAgentPaused)
+        changedRoles.append(AgentPausedRole);
+    if (wasAgentOpened)
+        changedRoles.append(AgentOpenedRole);
+    if (wasAgentLive)
+        changedRoles.append(AgentLiveRole);
+    emitRowDataChanged(row, changedRoles);
+    if (wasAgentActive)
+        emit tabAgentActiveChanged(tabId, false);
+    if (wasAgentPaused)
+        emit tabAgentPausedChanged(tabId, false);
     if (crossedJar)
         emit sessionBoundaryUnloaded(tabId, beforeJar == SessionJar::Sandbox);
     if (affectedActiveSplit || activeSplitGroupId() != activeSplitBefore)
