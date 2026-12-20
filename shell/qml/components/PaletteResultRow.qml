@@ -28,7 +28,7 @@ Item {
     readonly property string itemRightHint: String(modelData && modelData.rightHint || "")
     readonly property var itemBadges: (modelData && modelData.badges) ? modelData.badges : []
 
-    height: 44
+    height: Theme.glassRowHTwoLine
     opacity: rowFade
     transform: Translate { y: rowItem.rowShiftY }
 
@@ -36,9 +36,9 @@ Item {
         anchors.fill: parent
         anchors.topMargin: 1
         anchors.bottomMargin: 1
-        radius: 7
+        radius: Theme.glassRowRadiusPanel
         color: rowItem.externalHighlight
-            ? ((!rowItem.isSelected && rowMouse.containsMouse) ? Theme.fillRowHover : "transparent")
+            ? "transparent"
             : (rowItem.isSelected
                 ? Theme.fillStrong
                 : (rowMouse.containsMouse ? Theme.fillRowHover : "transparent"))

@@ -36,6 +36,7 @@ Popup {
     property int _resultMapRev: 0
 
     readonly property bool isOpen: activeOpen
+    readonly property alias glassBackground: paletteGlassBg
     readonly property var _scopeOrder: ["all", "tab", "space", "action", "history", "archive"]
     readonly property var _scopeLabels: ({
         all: "",
@@ -202,6 +203,7 @@ Popup {
     function _prepareOpenVisualState() {
         palettePopup._highlightGlideArmed = false
         palettePopup._openingCascade = true
+        selectionHighlight.resetGlide()
         paletteCard.scopeDipScaleVal = 1.0
         paletteCard.openOpacity = Motion.fadesAllowed ? 0.0 : 1.0
         paletteCard.openScale = Motion.reducedMotion ? 1.0 : 0.98
@@ -459,6 +461,7 @@ Popup {
         palettePopup.activeOpen = false
         palettePopup._openingCascade = false
         palettePopup.activeScope = "all"
+        selectionHighlight.resetGlide()
         if (shouldCancel && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
             palettePopup.tabManager.cancelDraft()
     }
@@ -620,35 +623,15 @@ Popup {
             }
         }
 
-        SoftShadow {
-            objectName: "commandPaletteSoftShadow"
+        GlassBackground {
+            id: paletteGlassBg
+            objectName: "commandPaletteGlassBackground"
             anchors.fill: parent
-            radius: Theme.radiusControl + 2
-            blurSigma: 18.0
-            spread: 40.0
-            offsetY: 12.0
-            active: palettePopup.visible && paletteCard.opacity > 0.01
-        }
-
-        FrostedBackdrop {
-            objectName: "commandPaletteFrostedBackdrop"
-            anchors.fill: parent
+            size: "panel"
             sourceItem: palettePopup.backdropSourceItem
-                ? palettePopup.backdropSourceItem
-                : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
             active: palettePopup.visible && paletteCard.opacity > 0.01
             sourceOffsetX: palettePopup.x
             sourceOffsetY: palettePopup.y + paletteCard.y
-            radius: Theme.radiusControl + 2
-            borderWidth: Theme.borderWidth
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusControl + 2
-            color: Qt.rgba(Theme.popover.r, Theme.popover.g, Theme.popover.b, Theme.dark ? 0.84 : 0.90)
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
         }
 
         Column {
@@ -895,14 +878,14 @@ Popup {
             Rectangle {
                 width: parent.width
                 height: 1
-                color: Theme.stroke
+                color: Theme.glassDivider
             }
 
             // ---- Results List (max 8 visible rows) ----
             Item {
                 width: parent.width
                 height: palettePopup.results.length > 0
-                    ? (Math.min(palettePopup.results.length, 8) * 44 + 12)
+                    ? (Math.min(palettePopup.results.length, 8) * Theme.glassRowHTwoLine + 2 * Theme.glassPadPanel)
                     : 56
 
                 Text {
@@ -922,7 +905,7 @@ Popup {
                     objectName: "commandPaletteList"
                     visible: palettePopup.results.length > 0
                     anchors.fill: parent
-                    anchors.margins: 6
+                    anchors.margins: Theme.glassPadPanel
                     clip: true
                     spacing: 0
                     cacheBuffer: 0
@@ -930,30 +913,22 @@ Popup {
                     highlightFollowsCurrentItem: false
                     model: resultsModel
 
-                    // RAV-76 / item 7: single gliding selection highlight (120 ms snappyCurve).
-                    Rectangle {
+                    // Shared critically-damped GlassHighlight pill (RAV-86 §3.4 & RAV-76).
+                    GlassHighlight {
                         id: selectionHighlight
                         objectName: "commandPaletteHighlight"
                         parent: resultsList.contentItem
-                        z: -1
-                        visible: palettePopup.selectedIndex >= 0 && palettePopup.results.length > 0
-                        x: 0
-                        width: resultsList.width
-                        height: 42
-                        y: Math.max(0, palettePopup.selectedIndex) * 44 + 1
-                        radius: 7
-                        color: Theme.fillStrong
-                        border.width: 1
-                        border.color: Theme.stroke
-
-                        Behavior on y {
-                            enabled: !Motion.reducedMotion && palettePopup.activeOpen && palettePopup._highlightGlideArmed
-                            NumberAnimation {
-                                duration: Motion.selectionGlide
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.snappyCurve
-                            }
-                        }
+                        size: "panel"
+                        targetIndex: (palettePopup.selectedIndex >= 0 && palettePopup.results.length > 0)
+                            ? palettePopup.selectedIndex
+                            : -1
+                        rowHeight: Theme.glassRowHTwoLine
+                        targetWidth: resultsList.width
+                        highlighted: palettePopup.activeOpen
+                            && palettePopup.selectedIndex >= 0
+                            && palettePopup.results.length > 0
+                        current: false
+                        glideEnabled: palettePopup.activeOpen && palettePopup._highlightGlideArmed
                     }
 
                     // RAV-51 search rules while typing: newly added rows fade 90 ms; kept rows stay

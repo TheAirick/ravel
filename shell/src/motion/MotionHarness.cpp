@@ -2004,12 +2004,13 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
                  return h ? h->y() : kNaN;
              } },
         };
-        s.curves = [&ctx, snappy]() {
-            double const ms = ctx.motionNumber("selectionGlide");
+        s.curves = [&ctx]() {
+            double const glideMs = ctx.motionNumber("glassHighlightGlide");
+            double const resp = ctx.motionNumber("glassHighlightSpringResponse");
             return QList<CurveSpec> {
-                curveOf(QStringLiteral("highlightY"), QStringLiteral("down1"), ms, snappy(ms)),
-                curveOf(QStringLiteral("highlightY"), QStringLiteral("down2"), ms, snappy(ms)),
-                curveOf(QStringLiteral("highlightY"), QStringLiteral("up1"), ms, snappy(ms)),
+                curveOf(QStringLiteral("highlightY"), QStringLiteral("down1"), glideMs, springShape(resp, 1.0, glideMs)),
+                curveOf(QStringLiteral("highlightY"), QStringLiteral("down2"), glideMs, springShape(resp, 1.0, glideMs)),
+                curveOf(QStringLiteral("highlightY"), QStringLiteral("up1"), glideMs, springShape(resp, 1.0, glideMs)),
             };
         };
     } else if (name == QStringLiteral("palette-scope")) {
