@@ -9,12 +9,14 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -26,6 +28,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
+#include <QSet>
 #include <QString>
 #include <QTemporaryDir>
 #include <QStringList>
@@ -167,6 +170,9 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     "<p>Composed for Linux with declarative right-click actions.</p>"
                     "<p><a id=\"hero-link\" href=\"/context-linked\">Open Linked Guide</a></p>"
                     "<img id=\"hero-img\" width=\"64\" height=\"64\" src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\">"
+                    "<p id=\"wiki-para\">Linux was created by <a id=\"linus-link\" href=\"/context-linked\">Linus Torvalds</a> in 1991.</p>"
+                    "<p><a id=\"url-link\" href=\"/context-linked\">example.com/linux</a></p>"
+                    "<p id=\"img-link-para\">Photo: <a id=\"img-link\" href=\"/context-linked\"><img id=\"linked-img\" style=\"display:inline-block;vertical-align:middle\" width=\"48\" height=\"48\" src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\"><span>Penguin Portrait</span></a></p>"
                     "</article></body></html>")
                                                 .arg(rawTitle)
                                                 .toUtf8();
@@ -652,7 +658,513 @@ bool runVerifyContextActions(VerifyContext& ctx)
                                  peekPrivateOk ? "true" : "false"));
                 }
 
-                // Step 7: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
+                // Step 7 (RAV-123): Real right-clicks on selected text inside a link, selected web address
+                // inside a link, plain link without selection, image inside a link with selected text, and
+                // Sandboxed Space privacy on real selected-link right-click.
+                {
+                    QString const prevEngine = config->searchEngine();
+                    QString const prevCustomUrl = config->searchCustomUrl();
+                    bool const prevPeekEnabled = config->peekEnabled();
+                    config->setSearchEngine(QStringLiteral("kagi"));
+                    config->setPeekEnabled(true);
+                    tabMgr->switchWorkspace(QStringLiteral("default"));
+                    tabMgr->activateTab(srcTab);
+                    waitUntil([&]() { return tabMgr->activeWebView() == webView && tabMgr->activeTabId() == srcTab; }, 3000);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    auto evalJsSync = [&](Ravel::RavelWebViewItem* view, QString const& js, int timeoutMs = 4000) -> QString {
+                        if (!view)
+                            return {};
+                        bool done = false;
+                        QString out;
+                        view->evaluateJavaScript(js, [&](QString const& res) {
+                            out = res;
+                            done = true;
+                        });
+                        waitUntil([&]() { return done; }, timeoutMs);
+                        return out;
+                    };
+
+                    auto selectElementAndCenter = [&](Ravel::RavelWebViewItem* view,
+                                                      QString const& selectId,
+                                                      QString const& clickId,
+                                                      qreal& outCx,
+                                                      qreal& outCy,
+                                                      QString& outSelected) -> bool {
+                        QString const js = QStringLiteral(
+                            "(() => {"
+                            "  var sel = window.getSelection();"
+                            "  sel.removeAllRanges();"
+                            "  var selectId = '%1';"
+                            "  if (selectId.length > 0) {"
+                            "    var se = document.getElementById(selectId);"
+                            "    if (!se) return '';"
+                            "    var r = document.createRange();"
+                            "    r.selectNodeContents(se);"
+                            "    sel.addRange(r);"
+                            "  }"
+                            "  var ce = document.getElementById('%2');"
+                            "  if (!ce) return '';"
+                            "  if (ce.scrollIntoView) ce.scrollIntoView({ block: 'center', inline: 'center' });"
+                            "  var rect = ce.getBoundingClientRect();"
+                            "  if (rect.width < 2 || rect.height < 2) return '';"
+                            "  var cx = rect.left + rect.width * 0.5;"
+                            "  var cy = rect.top + rect.height * 0.5;"
+                            "  return Math.round(cx) + ',' + Math.round(cy) + '|' + sel.toString();"
+                            "})()")
+                                               .arg(selectId, clickId);
+                        QString res;
+                        bool const ok = waitUntil([&]() {
+                            res = evalJsSync(view, js, 1500);
+                            return res.contains(QLatin1Char('|')) && res.contains(QLatin1Char(','));
+                        }, 4000);
+                        if (!ok)
+                            return false;
+                        qsizetype const pipe = res.indexOf(QLatin1Char('|'));
+                        QStringList const xy = res.left(pipe).split(QLatin1Char(','));
+                        if (xy.size() != 2)
+                            return false;
+                        bool okX = false;
+                        bool okY = false;
+                        outCx = xy.at(0).toDouble(&okX);
+                        outCy = xy.at(1).toDouble(&okY);
+                        outSelected = res.mid(pipe + 1);
+                        return okX && okY;
+                    };
+
+                    auto verifyMenuStructure = [](QVariantList const& menuItems) -> bool {
+                        QSet<QString> seenIds;
+                        QSet<QString> seenLabels;
+                        for (int i = 0; i < menuItems.size(); ++i) {
+                            QVariantMap const m = menuItems.at(i).toMap();
+                            if (m.value(QStringLiteral("separator")).toBool()) {
+                                if (i == 0 || i == menuItems.size() - 1
+                                    || menuItems.at(i - 1).toMap().value(QStringLiteral("separator")).toBool()) {
+                                    return false;
+                                }
+                                continue;
+                            }
+                            QString const id = m.value(QStringLiteral("id")).toString();
+                            QString const label = m.value(QStringLiteral("label")).toString();
+                            if (!id.isEmpty()) {
+                                if (seenIds.contains(id))
+                                    return false;
+                                seenIds.insert(id);
+                            }
+                            if (!label.isEmpty()) {
+                                if (seenLabels.contains(label))
+                                    return false;
+                                seenLabels.insert(label);
+                            }
+                        }
+                        return !menuItems.isEmpty();
+                    };
+
+                    auto nonSepIds = [](QVariantList const& menuItems) -> QStringList {
+                        QStringList ids;
+                        for (QVariant const& v : menuItems) {
+                            QVariantMap const m = v.toMap();
+                            if (!m.value(QStringLiteral("separator")).toBool())
+                                ids.append(m.value(QStringLiteral("id")).toString());
+                        }
+                        return ids;
+                    };
+
+                    auto itemLabelById = [](QVariantList const& menuItems, QString const& targetId) -> QString {
+                        for (QVariant const& v : menuItems) {
+                            QVariantMap const m = v.toMap();
+                            if (m.value(QStringLiteral("id")).toString() == targetId)
+                                return m.value(QStringLiteral("label")).toString();
+                        }
+                        return {};
+                    };
+
+                    auto attachAndRightClick = [&](Ravel::RavelWebViewItem* view,
+                                                   qreal cx,
+                                                   qreal cy,
+                                                   QVariantMap& outCtx,
+                                                   QVariantList& outItems) -> bool {
+                        if (!view)
+                            return false;
+                        QObject guard;
+                        int seq = 0;
+                        QVariantMap lastCtx;
+                        QObject::connect(view, &Ravel::RavelWebViewItem::contextMenuRequested, &guard,
+                            [&](QVariantMap const& c) {
+                                lastCtx = c;
+                                ++seq;
+                            });
+                        QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                        waitUntil([&]() { return !webContextMenu->property("visible").toBool(); }, 1000);
+                        int const before = seq;
+                        view->sendSyntheticClickForTesting(cx, cy, Qt::RightButton);
+                        bool const got = waitUntil([&]() {
+                            return seq > before && webContextMenu->property("visible").toBool();
+                        }, 3000);
+                        if (!got)
+                            return false;
+                        outCtx = lastCtx;
+                        outItems = webContextMenu->property("menuItems").toList();
+                        return true;
+                    };
+
+                    // 7a. Selected text inside a link ("Linus Torvalds").
+                    qreal cx = 0.0;
+                    qreal cy = 0.0;
+                    QString domSel;
+                    QVariantMap ctx7a;
+                    QVariantList items7a;
+                    bool const rc7a = selectElementAndCenter(webView, QStringLiteral("linus-link"), QStringLiteral("linus-link"), cx, cy, domSel)
+                        && domSel == QStringLiteral("Linus Torvalds")
+                        && attachAndRightClick(webView, cx, cy, ctx7a, items7a);
+                    QStringList const ids7a = nonSepIds(items7a);
+                    bool const menu7aOk = rc7a
+                        && verifyMenuStructure(items7a)
+                        && ctx7a.value(QStringLiteral("kind")).toString() == QStringLiteral("link")
+                        && ctx7a.value(QStringLiteral("linkUrl")).toString() == linkedUrl
+                        && ctx7a.value(QStringLiteral("hasSelection")).toBool()
+                        && ctx7a.value(QStringLiteral("selectedText")).toString() == QStringLiteral("Linus Torvalds")
+                        && items7a.size() >= 6
+                        && items7a.at(0).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:search-selection")
+                        && items7a.at(0).toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Search Kagi for \u201CLinus Torvalds\u201D")
+                        && items7a.at(1).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:search-selection-peek")
+                        && items7a.at(1).toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Search in Mini Ravel")
+                        && items7a.at(2).toMap().value(QStringLiteral("separator")).toBool()
+                        && items7a.at(3).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-link-new-tab")
+                        && items7a.at(4).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-link-peek")
+                        && items7a.at(5).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:copy-link")
+                        && ids7a.contains(QStringLiteral("web:copy-selection"))
+                        && itemLabelById(items7a, QStringLiteral("web:copy-selection")) == QStringLiteral("Copy")
+                        && !ids7a.contains(QStringLiteral("web:back"))
+                        && !ids7a.contains(QStringLiteral("web:forward"))
+                        && !ids7a.contains(QStringLiteral("web:reload"))
+                        && !ids7a.contains(QStringLiteral("web:open-fallback"));
+
+                    bool copy7aOk = false;
+                    if (menu7aOk) {
+                        if (auto* cb = QGuiApplication::clipboard()) {
+                            cb->clear(QClipboard::Clipboard);
+                            QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:copy-selection")));
+                            bool const copiedTextOk = waitUntil([&]() {
+                                return cb->text(QClipboard::Clipboard) == QStringLiteral("Linus Torvalds");
+                            }, 2000);
+                            QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:copy-link")));
+                            bool const copiedLinkOk = waitUntil([&]() {
+                                return cb->text(QClipboard::Clipboard) == linkedUrl;
+                            }, 2000);
+                            copy7aOk = copiedTextOk && copiedLinkOk;
+                        }
+                    }
+
+                    // 7b. Selected web address inside a link ("example.com/linux").
+                    QVariantMap ctx7b;
+                    QVariantList items7b;
+                    bool const rc7b = selectElementAndCenter(webView, QStringLiteral("url-link"), QStringLiteral("url-link"), cx, cy, domSel)
+                        && domSel == QStringLiteral("example.com/linux")
+                        && attachAndRightClick(webView, cx, cy, ctx7b, items7b);
+                    QStringList const ids7b = nonSepIds(items7b);
+                    bool const menu7bOk = rc7b
+                        && verifyMenuStructure(items7b)
+                        && ctx7b.value(QStringLiteral("kind")).toString() == QStringLiteral("link")
+                        && ctx7b.value(QStringLiteral("hasSelection")).toBool()
+                        && ctx7b.value(QStringLiteral("selectedText")).toString() == QStringLiteral("example.com/linux")
+                        && items7b.size() >= 7
+                        && items7b.at(0).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:search-selection")
+                        && items7b.at(1).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:search-selection-peek")
+                        && items7b.at(2).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-selection-url")
+                        && items7b.at(2).toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Open \u201Cexample.com/linux\u201D")
+                        && items7b.at(3).toMap().value(QStringLiteral("separator")).toBool()
+                        && items7b.at(4).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-link-new-tab")
+                        && items7b.at(5).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-link-peek")
+                        && items7b.at(6).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:copy-link")
+                        && !ids7b.contains(QStringLiteral("web:back"))
+                        && !ids7b.contains(QStringLiteral("web:forward"))
+                        && !ids7b.contains(QStringLiteral("web:reload"))
+                        && !ids7b.contains(QStringLiteral("web:open-fallback"));
+
+                    // 7c. Plain link right-click with NO selection (unchanged) + no stale leak from prior selection.
+                    QVariantMap ctx7c;
+                    QVariantList items7c;
+                    bool const rc7c = selectElementAndCenter(webView, QString(), QStringLiteral("linus-link"), cx, cy, domSel)
+                        && domSel.isEmpty()
+                        && attachAndRightClick(webView, cx, cy, ctx7c, items7c);
+                    QStringList const ids7c = nonSepIds(items7c);
+                    bool const plainLinkOk = rc7c
+                        && verifyMenuStructure(items7c)
+                        && ctx7c.value(QStringLiteral("kind")).toString() == QStringLiteral("link")
+                        && ctx7c.value(QStringLiteral("linkUrl")).toString() == linkedUrl
+                        && !ctx7c.value(QStringLiteral("hasSelection")).toBool()
+                        && ctx7c.value(QStringLiteral("selectedText")).toString().isEmpty()
+                        && ids7c.size() >= 7
+                        && ids7c.at(0) == QStringLiteral("web:open-link-new-tab")
+                        && ids7c.at(1) == QStringLiteral("web:open-link-peek")
+                        && ids7c.at(2) == QStringLiteral("web:copy-link")
+                        && ids7c.contains(QStringLiteral("web:back"))
+                        && ids7c.contains(QStringLiteral("web:forward"))
+                        && ids7c.contains(QStringLiteral("web:reload"))
+                        && ids7c.contains(QStringLiteral("web:open-fallback"))
+                        && !ids7c.contains(QStringLiteral("web:search-selection"))
+                        && !ids7c.contains(QStringLiteral("web:search-selection-peek"))
+                        && !ids7c.contains(QStringLiteral("web:open-selection-url"))
+                        && !ids7c.contains(QStringLiteral("web:copy-selection"));
+
+                    // First select + right-click #linus-link to populate m_lastContextSelectedText, then
+                    // left-click plain heading text to naturally clear the selection, then right-click
+                    // #hero-link (without touching selection in JS) to confirm zero stale selection leaks.
+                    QVariantMap ctx7cPrime;
+                    QVariantList items7cPrime;
+                    bool const rc7cPrime = selectElementAndCenter(webView, QStringLiteral("linus-link"), QStringLiteral("linus-link"), cx, cy, domSel)
+                        && domSel == QStringLiteral("Linus Torvalds")
+                        && attachAndRightClick(webView, cx, cy, ctx7cPrime, items7cPrime)
+                        && ctx7cPrime.value(QStringLiteral("hasSelection")).toBool();
+                    QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                    waitUntil([&]() { return !webContextMenu->property("visible").toBool(); }, 1000);
+                    bool selectionCleared = false;
+                    if (rc7cPrime) {
+                        webView->sendSyntheticClickForTesting(40.0, 40.0, Qt::LeftButton);
+                        selectionCleared = waitUntil([&]() {
+                            return evalJsSync(webView, QStringLiteral("window.getSelection().toString()"), 1000).isEmpty();
+                        }, 2000);
+                    }
+                    QString heroCoords;
+                    qreal heroCx = 0.0;
+                    qreal heroCy = 0.0;
+                    bool heroRectOk = false;
+                    if (selectionCleared) {
+                        heroRectOk = waitUntil([&]() {
+                            heroCoords = evalJsSync(
+                                webView,
+                                QStringLiteral(
+                                    "(() => {"
+                                    "  var ce = document.getElementById('hero-link');"
+                                    "  if (!ce) return '';"
+                                    "  if (ce.scrollIntoView) ce.scrollIntoView({ block: 'center', inline: 'center' });"
+                                    "  var rect = ce.getBoundingClientRect();"
+                                    "  if (rect.width < 2 || rect.height < 2) return '';"
+                                    "  return Math.round(rect.left + rect.width * 0.5) + ',' + Math.round(rect.top + rect.height * 0.5);"
+                                    "})()"),
+                                1500);
+                            return heroCoords.contains(QLatin1Char(','));
+                        }, 4000);
+                        if (heroRectOk) {
+                            QStringList const xy = heroCoords.split(QLatin1Char(','));
+                            bool okX = false;
+                            bool okY = false;
+                            heroCx = xy.value(0).toDouble(&okX);
+                            heroCy = xy.value(1).toDouble(&okY);
+                            heroRectOk = (xy.size() == 2 && okX && okY);
+                        }
+                    }
+                    QVariantMap ctx7cStale;
+                    QVariantList items7cStale;
+                    bool const rc7cStale = heroRectOk
+                        && attachAndRightClick(webView, heroCx, heroCy, ctx7cStale, items7cStale);
+                    QStringList const ids7cStale = nonSepIds(items7cStale);
+                    bool const noStaleOk = rc7cStale
+                        && verifyMenuStructure(items7cStale)
+                        && ctx7cStale.value(QStringLiteral("kind")).toString() == QStringLiteral("link")
+                        && !ctx7cStale.value(QStringLiteral("hasSelection")).toBool()
+                        && ctx7cStale.value(QStringLiteral("selectedText")).toString().isEmpty()
+                        && !ids7cStale.contains(QStringLiteral("web:search-selection"))
+                        && !ids7cStale.contains(QStringLiteral("web:search-selection-peek"))
+                        && !ids7cStale.contains(QStringLiteral("web:open-selection-url"));
+
+                    // 7d. Image inside a link WITH selected text.
+                    QVariantMap ctx7d;
+                    QVariantList items7d;
+                    bool const rc7d = selectElementAndCenter(webView, QStringLiteral("img-link"), QStringLiteral("linked-img"), cx, cy, domSel)
+                        && domSel.contains(QStringLiteral("Penguin Portrait"))
+                        && attachAndRightClick(webView, cx, cy, ctx7d, items7d);
+                    QStringList const ids7d = nonSepIds(items7d);
+                    int const idxSearch = ids7d.indexOf(QStringLiteral("web:search-selection"));
+                    int const idxSearchPeek = ids7d.indexOf(QStringLiteral("web:search-selection-peek"));
+                    int const idxOpenLink = ids7d.indexOf(QStringLiteral("web:open-link-new-tab"));
+                    int const idxPeekLink = ids7d.indexOf(QStringLiteral("web:open-link-peek"));
+                    int const idxCopyLink = ids7d.indexOf(QStringLiteral("web:copy-link"));
+                    int const idxCopyImgAddr = ids7d.indexOf(QStringLiteral("web:copy-image-address"));
+                    int const idxCopySel = ids7d.indexOf(QStringLiteral("web:copy-selection"));
+                    bool hasSepBetweenSelAndLink = false;
+                    bool hasSepBetweenLinkAndImg = false;
+                    {
+                        int posCopyLink = -1;
+                        int posOpenLink = -1;
+                        int posSearchPeek = -1;
+                        int posCopyImgAddr = -1;
+                        for (int i = 0; i < items7d.size(); ++i) {
+                            QString const id = items7d.at(i).toMap().value(QStringLiteral("id")).toString();
+                            if (id == QStringLiteral("web:search-selection-peek"))
+                                posSearchPeek = i;
+                            else if (id == QStringLiteral("web:open-link-new-tab"))
+                                posOpenLink = i;
+                            else if (id == QStringLiteral("web:copy-link"))
+                                posCopyLink = i;
+                            else if (id == QStringLiteral("web:copy-image-address"))
+                                posCopyImgAddr = i;
+                        }
+                        if (posSearchPeek >= 0 && posOpenLink > posSearchPeek) {
+                            for (int i = posSearchPeek + 1; i < posOpenLink; ++i) {
+                                if (items7d.at(i).toMap().value(QStringLiteral("separator")).toBool())
+                                    hasSepBetweenSelAndLink = true;
+                            }
+                        }
+                        if (posCopyLink >= 0 && posCopyImgAddr > posCopyLink) {
+                            for (int i = posCopyLink + 1; i < posCopyImgAddr; ++i) {
+                                if (items7d.at(i).toMap().value(QStringLiteral("separator")).toBool())
+                                    hasSepBetweenLinkAndImg = true;
+                            }
+                        }
+                    }
+                    bool const imgLinkOk = rc7d
+                        && verifyMenuStructure(items7d)
+                        && ctx7d.value(QStringLiteral("kind")).toString() == QStringLiteral("image")
+                        && ctx7d.value(QStringLiteral("linkUrl")).toString() == linkedUrl
+                        && !ctx7d.value(QStringLiteral("imageUrl")).toString().isEmpty()
+                        && ctx7d.value(QStringLiteral("hasSelection")).toBool()
+                        && ctx7d.value(QStringLiteral("selectedText")).toString().contains(QStringLiteral("Penguin Portrait"))
+                        && idxSearch == 0
+                        && idxSearchPeek == 1
+                        && hasSepBetweenSelAndLink
+                        && idxOpenLink > idxSearchPeek
+                        && idxPeekLink == idxOpenLink + 1
+                        && idxCopyLink == idxPeekLink + 1
+                        && hasSepBetweenLinkAndImg
+                        && idxCopyImgAddr > idxCopyLink
+                        && idxCopySel > idxCopyImgAddr
+                        && !ids7d.contains(QStringLiteral("web:back"))
+                        && !ids7d.contains(QStringLiteral("web:forward"))
+                        && !ids7d.contains(QStringLiteral("web:reload"))
+                        && !ids7d.contains(QStringLiteral("web:open-fallback"));
+
+                    // 7e. Sandboxed Space privacy on real selected-link right-click.
+                    config->setSearchEngine(QStringLiteral("custom"));
+                    config->setSearchCustomUrl(QStringLiteral("http://127.0.0.1:%1/context-actions?q=%s").arg(verifyPeekHttpServer.port()));
+                    QString const sbWs = tabMgr->createWorkspace(QStringLiteral("RAV123 Link Sandbox"));
+                    config->setSpaceLoginsMode(sbWs, QStringLiteral("sandboxed"));
+                    tabMgr->switchWorkspace(sbWs);
+                    int const sbSrc = tabMgr->createTab(pageUrl, true, -1, true);
+                    waitUntil([&]() { return tabMgr->activeTabId() == sbSrc && tabMgr->activeWebView() != nullptr; }, 3000);
+                    auto* sbView = tabMgr->activeWebView();
+                    bool sbLoaded = false;
+                    QObject sbLoadGuard;
+                    if (sbView) {
+                        QObject::connect(sbView, &Ravel::RavelWebViewItem::loadFinished, &sbLoadGuard, [&](QString const& u) {
+                            if (u.contains(QStringLiteral("/context-actions")))
+                                sbLoaded = true;
+                        });
+                        waitUntil([&]() { return sbLoaded && sbView->title().contains(QStringLiteral("Ravel Guide")); }, 8000);
+                    }
+
+                    QVariantMap sbCtx1;
+                    QVariantList sbItems1;
+                    bool const sbRc1 = sbLoaded
+                        && selectElementAndCenter(sbView, QStringLiteral("linus-link"), QStringLiteral("linus-link"), cx, cy, domSel)
+                        && domSel == QStringLiteral("Linus Torvalds")
+                        && attachAndRightClick(sbView, cx, cy, sbCtx1, sbItems1)
+                        && sbCtx1.value(QStringLiteral("hasSelection")).toBool()
+                        && nonSepIds(sbItems1).contains(QStringLiteral("web:search-selection"));
+                    bool sbTabPrivateOk = false;
+                    if (sbRc1) {
+                        QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                            Q_ARG(QVariant, QStringLiteral("web:search-selection")));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                        int const searchTabId = tabMgr->activeTabId();
+                        auto const* searchTab = tabMgr->tabById(searchTabId);
+                        sbTabPrivateOk = searchTab != nullptr
+                            && searchTabId != sbSrc
+                            && searchTab->workspaceId == sbWs
+                            && tabMgr->isTabSandboxedSession(*searchTab)
+                            && searchTab->url.contains(QStringLiteral("q=Linus%20Torvalds"));
+                    }
+
+                    tabMgr->activateTab(sbSrc);
+                    waitUntil([&]() { return tabMgr->activeTabId() == sbSrc && tabMgr->activeWebView() == sbView; }, 3000);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QVariantMap sbCtx2;
+                    QVariantList sbItems2;
+                    bool const sbRc2 = sbLoaded
+                        && selectElementAndCenter(sbView, QStringLiteral("linus-link"), QStringLiteral("linus-link"), cx, cy, domSel)
+                        && domSel == QStringLiteral("Linus Torvalds")
+                        && attachAndRightClick(sbView, cx, cy, sbCtx2, sbItems2)
+                        && sbCtx2.value(QStringLiteral("hasSelection")).toBool()
+                        && nonSepIds(sbItems2).contains(QStringLiteral("web:search-selection-peek"));
+                    auto* peekWinObj = rootObj->findChild<QObject*>(QStringLiteral("peekWindow"));
+                    bool sbPeekOpened = false;
+                    bool sbPeekUrlOk = false;
+                    bool sbPeekPrivOk = false;
+                    bool sbPeekPrivateOk = false;
+                    QString sbPeekUrl;
+                    auto peekViewNow = [&]() -> Ravel::RavelWebViewItem* {
+                        return peekWinObj ? peekWinObj->property("activeWebView").value<Ravel::RavelWebViewItem*>() : nullptr;
+                    };
+                    if (sbRc2) {
+                        QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                            Q_ARG(QVariant, QStringLiteral("web:search-selection-peek")));
+                        QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                        sbPeekOpened = peekWinObj != nullptr
+                            && waitUntil([&]() {
+                                return peekWinObj->property("visible").toBool()
+                                    && peekWinObj->property("peekPrivateSession").toBool()
+                                    && peekWinObj->property("sourceWorkspaceId").toString() == sbWs;
+                            }, 3000);
+                        sbPeekUrlOk = sbPeekOpened
+                            && waitUntil([&]() {
+                                auto* pv = peekViewNow();
+                                if (pv)
+                                    sbPeekUrl = pv->url();
+                                return pv != nullptr && pv->privateSession() && pv->url().contains(QStringLiteral("q=Linus%20Torvalds"));
+                            }, 5000);
+                        auto* pv = peekViewNow();
+                        sbPeekPrivOk = pv != nullptr && pv->isPageViewPrivate();
+                        sbPeekPrivateOk = sbPeekOpened && sbPeekUrlOk && sbPeekPrivOk;
+                    }
+                    if (peekWinObj) {
+                        QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                        waitUntil([&]() {
+                            return !peekWinObj->property("visible").toBool()
+                                && !peekWinObj->property("peekActive").toBool();
+                        }, 2000);
+                    }
+                    QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    config->setSpaceLoginsMode(sbWs, QStringLiteral("shared"));
+                    tabMgr->switchWorkspace(QStringLiteral("default"));
+                    config->setSearchEngine(prevEngine);
+                    config->setSearchCustomUrl(prevCustomUrl);
+                    config->setPeekEnabled(prevPeekEnabled);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    bool const step7SelLinkOk = menu7aOk && copy7aOk && menu7bOk && plainLinkOk && noStaleOk && imgLinkOk && sbTabPrivateOk && sbPeekPrivateOk;
+                    reportStep(
+                        QStringLiteral("7.selected-link-and-image-context-menu"),
+                        step7SelLinkOk,
+                        QStringLiteral("linkSel=%1(kind=%2,has=%3,txt='%4') copy=%5 urlLink=%6 plain=%7 noStale=%8(clr=%9,has=%10) imgLink=%11(kind=%12,has=%13,link=%14) sbTab=%15 sbPeek=%16(rc=%17,open=%18,urlOk=%19,priv=%20,url='%21')")
+                            .arg(menu7aOk ? "true" : "false",
+                                 ctx7a.value(QStringLiteral("kind")).toString(),
+                                 ctx7a.value(QStringLiteral("hasSelection")).toBool() ? "true" : "false",
+                                 ctx7a.value(QStringLiteral("selectedText")).toString(),
+                                 copy7aOk ? "true" : "false",
+                                 menu7bOk ? "true" : "false",
+                                 plainLinkOk ? "true" : "false",
+                                 noStaleOk ? "true" : "false",
+                                 selectionCleared ? "true" : "false",
+                                 ctx7cStale.value(QStringLiteral("hasSelection")).toBool() ? "true" : "false",
+                                 imgLinkOk ? "true" : "false",
+                                 ctx7d.value(QStringLiteral("kind")).toString(),
+                                 ctx7d.value(QStringLiteral("hasSelection")).toBool() ? "true" : "false",
+                                 ctx7d.value(QStringLiteral("linkUrl")).toString().isEmpty() ? "empty" : "set",
+                                 sbTabPrivateOk ? "true" : "false",
+                                 sbPeekPrivateOk ? "true" : "false",
+                                 sbRc2 ? "true" : "false",
+                                 sbPeekOpened ? "true" : "false",
+                                 sbPeekUrlOk ? "true" : "false",
+                                 sbPeekPrivOk ? "true" : "false",
+                                 sbPeekUrl));
+                }
+
+                // Step 8: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
                 QMetaObject::invokeMethod(webContextMenu, "closeInternally");
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 actionsMgr->clearTestingOverrides();
@@ -665,10 +1177,10 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
                         && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
                 }
-                bool const step7Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                bool const step8Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
-                    QStringLiteral("7.warnings-and-isolation"),
-                    step7Ok,
+                    QStringLiteral("8.warnings-and-isolation"),
+                    step8Ok,
                     QStringLiteral("qmlWarnings=%1 configUntouched=%2 runtimeUntouched=%3")
                         .arg(QString::number(qmlWarnings.size()),
                              cfgUntouched ? QStringLiteral("true") : QStringLiteral("false"),
@@ -678,7 +1190,7 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-context-actions FAILED (" << ctxFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-context-actions OK (7/7 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-context-actions OK (8/8 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });
