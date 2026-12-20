@@ -124,6 +124,8 @@ Window {
             }
             return
         }
+        if (commandPalette.activeOpen)
+            commandPalette.openedPeekThisRun = true
         peekWindow.openPeekForSpace(url || "", Boolean(focusUrl), spaceId, wantPrivate)
     }
 
@@ -1647,7 +1649,9 @@ Window {
             return Qt.rect(webCanvas.x + r.x, webCanvas.y + r.y, r.width, r.height)
         }
         onClosed: {
-            if (!peekWindow.visible && tabManager.activeTabId >= 0)
+            var skipFocus = commandPalette.openedPeekThisRun
+            commandPalette.openedPeekThisRun = false
+            if (!skipFocus && tabManager.activeTabId >= 0)
                 tabManager.focusActiveWebView()
         }
     }
