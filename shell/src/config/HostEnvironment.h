@@ -353,7 +353,7 @@ inline bool openUrlThroughPortal(QUrl const& url, int timeoutMs = 3000)
 // couldn't open it). Never Qt's launcher.
 inline bool openUrl(QUrl const& url)
 {
-    if (!changed() && originalFileLimit() == 0 && !originalCoreLimit().changed)
+    if (!changed() && originalFileLimit() == 0 && !originalCoreLimit().changed && originalStderrFdSlot() < 0)
         return openUrlUnchanged(url);
     QString const target = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
     QString const xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));

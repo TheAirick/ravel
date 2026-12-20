@@ -7,30 +7,51 @@ namespace Ravel::CrashDiagnostics {
 
 // RAV-144: Lightweight in-memory stderr tee for renderer crash diagnostics.
 // Forwards every byte written to fd 2 straight through to the original stderr
-// while keeping a bounded ring buffer of crash/abort/panic lines (never JS
-// console logs, never written to disk) so "Copy details" on the crash card
-// includes the exact engine VERIFY / Rust panic / backtrace when one occurred.
+// (including draining the pipe in an async-signal-safe handler if the shell
+// itself aborts/crashes), while keeping a bounded, per-process, expiring ring
+// buffer of crash/abort/panic lines (never JS console logs, never LibWebView
+// cross-tab "Last page loaded" banners, never written to disk).
 void installStderrCapture();
 
 // Records build metadata once from main() so CrashDiagnostics stays decoupled
 // from BuildInfo in test targets that link RavelWebViewItem standalone.
-void setBuildInfo(QString const& ravelVersionLine, QString const& engineDate, QString const& engineRev);
+void setBuildInfo(
+    QString const& ravelVersionLine,
+    QString const& ravelBuildRev,
+    QString const& engineDate,
+    QString const& engineRev);
 
 // Monotonic millisecond clock used to correlate crashes with recent stderr lines.
 qint64 nowMonotonicMs();
 
-// Strips userinfo, query parameters, and fragments from a URL before placing it
-// into copied crash details so tokens or session parameters are never copied.
+// Reduces a URL to its origin (scheme://host[:port]) so paths, conversation IDs,
+// queries, fragments, userinfo, and local file paths are never copied.
 QString sanitizeUrlForReport(QString const& rawUrl);
 
-// Feeds one stderr line into the in-memory diagnostic ring buffer.
+// Feeds one stderr line into the in-memory diagnostic store.
 // Exposed for deterministic unit testing; installStderrCapture() calls this from
 // its reader thread.
 void recordStderrLine(QString const& rawLine, qint64 monotonicMs = -1);
 
-// Returns recent crash-diagnostic lines near `crashTimestampMs` that match
-// `rendererPid` (or carry no process PID), excluding lines explicitly tagged
-// with a different renderer PID.
+// Associates a crashed view with `rendererPid` and claims any recent untagged
+// engine abort/VERIFY lines from around `crashTimestampMs` into that PID's bucket
+// so they cannot bleed into another tab's crash copy.
+void noteCrashedView(qint64 rendererPid, qint64 crashTimestampMs, bool sandboxedSession);
+
+// Releases a crashed view's reference to `rendererPid`. When the last view for
+// that PID recovers or closes, its per-PID lines are purged immediately. For
+// Sandboxed/private views, any untagged lines in its crash window are also purged.
+void releaseCrashedView(qint64 rendererPid, qint64 crashTimestampMs, bool sandboxedSession);
+
+// Purges any lines tagged with `rendererPid` (e.g., when a Sandboxed tab closes
+// even if it did not crash).
+void purgeProcess(qint64 rendererPid);
+
+// Expires stored entries older than the retention window (30 s).
+void expireOldEntries(qint64 nowMs = -1);
+
+// Returns recent crash-diagnostic lines for `rendererPid` near `crashTimestampMs`.
+// Pass `rendererPid == 0` to inspect currently unclaimed untagged lines (tests).
 QStringList recentCrashLinesForPid(qint64 rendererPid, qint64 crashTimestampMs, int windowMs = 15000);
 
 // Formats a plain-text, ready-to-paste diagnostic block for the crash card's
@@ -42,7 +63,7 @@ QString formatCrashDetails(
     qint64 crashTimestampMs,
     bool sandboxedSession = false);
 
-// Clears the in-memory ring buffer (tests only).
+// Clears all in-memory diagnostic state (tests only).
 void resetForTesting();
 
 } // namespace Ravel::CrashDiagnostics

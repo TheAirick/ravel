@@ -3140,8 +3140,17 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason reason) {
         if (!safeThis)
             return;
+        safeThis->releaseCrashDiagnostics();
         safeThis->m_lastCrashedPid = safeThis->m_webContentPid;
         safeThis->m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
+        if (safeThis->m_lastCrashedPid > 0) {
+            CrashDiagnostics::noteCrashedView(
+                safeThis->m_lastCrashedPid,
+                safeThis->m_lastCrashTimestampMs,
+                safeThis->m_privateSession);
+            safeThis->m_crashDiagnosticsRegistered = true;
+            safeThis->m_crashDiagnosticsRegisteredPrivate = safeThis->m_privateSession;
+        }
         switch (reason) {
         case WebView::ViewImplementation::WebContentCrashReason::ProcessCrash:
             safeThis->m_lastCrashReason = QStringLiteral("ProcessCrash");
@@ -3723,6 +3732,11 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
     if (active) {
         if (m_lastCrashTimestampMs < 0)
             m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
+        if (!m_crashDiagnosticsRegistered && m_lastCrashedPid > 0) {
+            CrashDiagnostics::noteCrashedView(m_lastCrashedPid, m_lastCrashTimestampMs, m_privateSession);
+            m_crashDiagnosticsRegistered = true;
+            m_crashDiagnosticsRegisteredPrivate = m_privateSession;
+        }
         if (m_lastCrashReason.isEmpty())
             m_lastCrashReason = nextForMemory ? QStringLiteral("ExceededMemoryLimit") : QStringLiteral("ProcessCrash");
         QString const reportUrl = !nextUrl.isEmpty() ? nextUrl : m_url;
@@ -3736,7 +3750,7 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
                   << (nextForMemory ? "ended for its memory use" : "crashed")
                   << "; showing the crash card\n";
         // Refresh shortly after crash so any stderr lines still flushing from the dying
-        // renderer or hub are included in crashDetails even before the user clicks Copy.
+        // renderer are included in crashDetails even before the user clicks Copy.
         quint64 const serial = ++m_crashDetailsSerial;
         QPointer<RavelWebViewItem> safeThis(this);
         QTimer::singleShot(150, this, [safeThis, serial]() {
@@ -3745,6 +3759,7 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
         });
     } else {
         ++m_crashDetailsSerial;
+        releaseCrashDiagnostics();
         m_crashDetails.clear();
         m_lastCrashReason.clear();
         m_lastCrashedPid = 0;
@@ -3752,6 +3767,20 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
     }
     emit crashStateChanged();
     syncHangProbeTimer();
+}
+
+void RavelWebViewItem::releaseCrashDiagnostics()
+{
+    if (m_crashDiagnosticsRegistered) {
+        CrashDiagnostics::releaseCrashedView(
+            m_lastCrashedPid,
+            m_lastCrashTimestampMs,
+            m_crashDiagnosticsRegisteredPrivate || m_privateSession);
+        m_crashDiagnosticsRegistered = false;
+        m_crashDiagnosticsRegisteredPrivate = false;
+    } else if (m_privateSession && m_lastCrashedPid > 0) {
+        CrashDiagnostics::releaseCrashedView(m_lastCrashedPid, m_lastCrashTimestampMs, true);
+    }
 }
 
 void RavelWebViewItem::refreshCrashDetails()
@@ -3768,6 +3797,13 @@ void RavelWebViewItem::refreshCrashDetails()
         m_lastCrashedPid,
         m_lastCrashTimestampMs >= 0 ? m_lastCrashTimestampMs : CrashDiagnostics::nowMonotonicMs(),
         m_privateSession);
+    // Keep already-captured engine lines on the live crash card even if the global
+    // 30 s retention window has since expired while the card stayed open.
+    bool const hadCapturedLines = !m_crashDetails.isEmpty()
+        && !m_crashDetails.contains(QStringLiteral("Engine output: (none captured)"));
+    bool const updatedEmpty = updated.contains(QStringLiteral("Engine output: (none captured)"));
+    if (hadCapturedLines && updatedEmpty)
+        return;
     if (updated != m_crashDetails) {
         m_crashDetails = updated;
         emit crashStateChanged();
@@ -3817,6 +3853,9 @@ void RavelWebViewItem::clearCrashAndHangState()
 {
     m_reloadWhenCrashStateShows = false;
     ++m_crashDetailsSerial;
+    releaseCrashDiagnostics();
+    if (m_privateSession && m_webContentPid > 1)
+        CrashDiagnostics::purgeProcess(m_webContentPid);
     resetHangProbe();
     if (m_crashed || m_crashedForMemory || !m_crashedUrl.isEmpty() || !m_crashDetails.isEmpty()) {
         m_crashed = false;

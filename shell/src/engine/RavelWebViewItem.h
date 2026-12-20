@@ -769,6 +769,7 @@ private:
     QTimer m_jsEvalTimeoutTimer;
     void syncCrashStateFromPageView(bool active);
     void refreshCrashDetails();
+    void releaseCrashDiagnostics();
     void clearCrashAndHangState();
     void scheduleCrashRecoveryRepresent();
     bool shouldProbeForHang() const;
@@ -800,6 +801,8 @@ private:
     qint64 m_lastCrashedPid { 0 };
     qint64 m_lastCrashTimestampMs { -1 };
     quint64 m_crashDetailsSerial { 0 };
+    bool m_crashDiagnosticsRegistered { false };
+    bool m_crashDiagnosticsRegisteredPrivate { false };
     bool m_unresponsive { false };
     bool m_reloadWhenCrashStateShows { false };
     quint64 m_reloadKillSerial = 0;

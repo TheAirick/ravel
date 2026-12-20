@@ -9,40 +9,58 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <deque>
 #include <fcntl.h>
 #include <mutex>
+#include <poll.h>
 #include <string>
+#include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace Ravel::CrashDiagnostics {
 
 namespace {
 
-constexpr size_t kMaxStoredLines = 64;
+constexpr size_t kMaxTrackedPids = 16;
+constexpr size_t kMaxLinesPerBucket = 32;
 constexpr size_t kMaxLineBytes = 1024;
 constexpr int kMaxOutputLines = 24;
+// Retention covers the 15 s lookback window + 5 s grace window with margin,
+// then expires automatically (on record, read, and idle poll).
+constexpr qint64 kRetentionMs = 30000;
+constexpr qint64 kClaimLookbackMs = 5000;
+constexpr qint64 kClaimLookaheadMs = 1500;
+constexpr qint64 kPurgeWindowMs = 5000;
 
 struct StoredLine {
     qint64 timestampMs { 0 };
-    qint64 pid { 0 };
     QString text;
+};
+
+struct PidBucket {
+    std::deque<StoredLine> lines;
+    qint64 lastActivityMs { 0 };
+    int activeCrashedViews { 0 };
 };
 
 struct State {
     std::mutex mutex;
-    std::deque<StoredLine> lines;
+    std::unordered_map<qint64, PidBucket> perPid;
+    std::deque<StoredLine> untagged;
     int continuationRemaining { 0 };
     qint64 continuationPid { 0 };
     qint64 continuationLastMs { 0 };
     QString ravelVersionLine;
+    QString ravelBuildRev;
     QString engineDate;
     QString engineRev;
 };
 
-// Intentionally immortal so a detached stderr-reader thread can never race with
-// static destruction at process exit.
+// Intentionally immortal so the detached stderr-reader thread can never race
+// with static destruction at process exit.
 State& state()
 {
     static State* s = new State();
@@ -50,8 +68,21 @@ State& state()
 }
 
 std::atomic<bool> g_installed { false };
+std::atomic<int> g_pipeReadFd { -1 };
+std::atomic<int> g_origStderrFd { -1 };
+std::atomic<int> g_readerInFlight { 0 };
+std::atomic<long> g_readerTid { 0 };
 
-void writeAll(int fd, char const* data, size_t len)
+long currentTid() noexcept
+{
+#ifdef SYS_gettid
+    return static_cast<long>(::syscall(SYS_gettid));
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+void writeAll(int fd, char const* data, size_t len) noexcept
 {
     size_t offset = 0;
     while (offset < len) {
@@ -66,6 +97,55 @@ void writeAll(int fd, char const* data, size_t len)
     }
 }
 
+// Async-signal-safe drain for fatal signals on ravel-shell itself (SIGABRT, SIGSEGV,
+// SIGILL, SIGBUS, SIGFPE). Ensures qFatal / std::terminate / glibc assert / VERIFY
+// written to fd 2 right before abort() reach the original stderr before the kernel
+// terminates the process.
+void fatalSignalDrainHandler(int sig) noexcept
+{
+    int const rfd = g_pipeReadFd.load(std::memory_order_relaxed);
+    int const outFd = g_origStderrFd.load(std::memory_order_relaxed);
+    if (rfd >= 0 && outFd >= 0) {
+        // If the reader thread just pulled bytes out of the pipe and is in the middle
+        // of writing them to outFd, give it a brief chance to finish (unless this
+        // signal fired on the reader thread itself).
+        if (currentTid() != g_readerTid.load(std::memory_order_relaxed)) {
+            for (int waitIter = 0; waitIter < 20 && g_readerInFlight.load(std::memory_order_acquire) != 0; ++waitIter)
+                (void)::poll(nullptr, 0, 1);
+        }
+        char buf[1024];
+        for (int iter = 0; iter < 64; ++iter) {
+            ssize_t const n = ::read(rfd, buf, sizeof(buf));
+            if (n > 0) {
+                writeAll(outFd, buf, static_cast<size_t>(n));
+                continue;
+            }
+            if (n < 0 && errno == EINTR)
+                continue;
+            break; // EAGAIN / EWOULDBLOCK / EOF
+        }
+    }
+    ::raise(sig);
+}
+
+void installFatalSignalDrainHandlers()
+{
+    static constexpr int kFatalSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGBUS, SIGFPE };
+    for (int sig : kFatalSignals) {
+        struct sigaction prev {};
+        if (::sigaction(sig, nullptr, &prev) != 0)
+            continue;
+        // Respect ignored or already-installed custom handlers.
+        if (prev.sa_handler != SIG_DFL)
+            continue;
+        struct sigaction sa {};
+        sa.sa_handler = fatalSignalDrainHandler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESETHAND | SA_NODEFER;
+        (void)::sigaction(sig, &sa, nullptr);
+    }
+}
+
 QString stripAnsi(QString const& s)
 {
     static QRegularExpression const re(QStringLiteral("\x1b\\[[0-9;?]*[A-Za-z]"));
@@ -77,7 +157,9 @@ QString stripAnsi(QString const& s)
 
 QString sanitizeUrlsInLine(QString const& line)
 {
-    static QRegularExpression const urlRe(QStringLiteral("https?://[^\\s\\)\\]\\\"'<>]+"));
+    static QRegularExpression const urlRe(
+        QStringLiteral("\\b(?:https?|wss?|ftp|file|data|blob):[^\\s\\)\\]\\\"'<>]+"),
+        QRegularExpression::CaseInsensitiveOption);
     QString out;
     out.reserve(line.size());
     qsizetype lastEnd = 0;
@@ -101,6 +183,16 @@ bool isJsConsoleLine(QString const& line)
         || line.contains(QStringLiteral("(js debug)"));
 }
 
+// LibWebView UI-side banners ("WebContent process crashed! Last page loaded: <url>" /
+// "WebContent process ended for its memory use! Last page loaded: <url>") are untagged
+// and carry other tabs' URLs (including Sandboxed tabs). Never store them.
+bool isCrossTabPageBanner(QString const& line)
+{
+    return line.contains(QStringLiteral("WebContent process crashed"))
+        || line.contains(QStringLiteral("WebContent process ended for its memory use"))
+        || line.contains(QStringLiteral("Last page loaded:"));
+}
+
 bool isNonCrashSubsystemLine(QString const& line)
 {
     if (line.startsWith(QStringLiteral("ravel-shell:"))
@@ -111,11 +203,7 @@ bool isNonCrashSubsystemLine(QString const& line)
     }
     static QRegularExpression const helperLogRe(
         QStringLiteral("^\\d+\\.\\d+\\s+ladybird-(gpu|net|audio|media|video|image|camera|webrtc|probe|hub)\\(\\d+\\):"));
-    if (helperLogRe.match(line).hasMatch()) {
-        // Keep ladybird-hub's explicit WebContent crash banner.
-        return !line.contains(QStringLiteral("WebContent process crashed"));
-    }
-    return false;
+    return helperLogRe.match(line).hasMatch();
 }
 
 qint64 extractRendererPid(QString const& line)
@@ -139,20 +227,50 @@ qint64 extractRendererPid(QString const& line)
 // or 0 if it is not a crash trigger line.
 int crashTriggerContinuation(QString const& line)
 {
+    // AK / Ladybird C++ assertions & MUST() failures + Rust panics
     if (line.contains(QStringLiteral("VERIFICATION FAILED:"))
         || line.contains(QStringLiteral("ASSERTION FAILED:"))
+        || line.contains(QStringLiteral("UNEXPECTED ERROR:"))
         || line.contains(QStringLiteral("panicked at "))) {
         return 20;
     }
-    if (line.contains(QStringLiteral("stack backtrace:")))
+    // Rust runtime / stack overflow / backtrace
+    if (line.contains(QStringLiteral("stack backtrace:"), Qt::CaseInsensitive))
         return 24;
-    if (line.contains(QStringLiteral("WebContent process crashed")))
-        return 2;
-    if (line.contains(QStringLiteral("Runtime error:"))
+    if (line.contains(QStringLiteral("fatal runtime error:"), Qt::CaseInsensitive)
+        || line.contains(QStringLiteral("has overflowed its stack"), Qt::CaseInsensitive)) {
+        return 16;
+    }
+    // glibc assertion failure: `prog: file.c:123: func: Assertion `x' failed.`
+    static QRegularExpression const glibcAssertRe(
+        QStringLiteral("\\bAssertion\\s+[`'\"].*['\"]\\s+failed\\."));
+    if (glibcAssertRe.match(line).hasMatch())
+        return 16;
+    // C++ uncaught exception / terminate / pure virtual
+    if (line.contains(QStringLiteral("terminate called"), Qt::CaseInsensitive)
+        || line.contains(QStringLiteral("pure virtual method called"), Qt::CaseInsensitive)) {
+        return 16;
+    }
+    // Skia / general fatal errors (case-insensitive to catch Skia's lowercase "fatal error:")
+    if (line.contains(QStringLiteral("fatal error:"), Qt::CaseInsensitive)
         || line.contains(QStringLiteral("FATAL:"))
-        || line.contains(QStringLiteral("Fatal error:"))
         || line.contains(QStringLiteral("CRASH:"))
-        || line.contains(QStringLiteral("Segmentation fault"))
+        || line.contains(QStringLiteral("Runtime error:"))) {
+        return 16;
+    }
+    // Allocator / heap / stack protector aborts (glibc & mimalloc)
+    if (line.contains(QStringLiteral("free(): "))
+        || line.contains(QStringLiteral("malloc(): "))
+        || line.contains(QStringLiteral("realloc(): "))
+        || line.contains(QStringLiteral("munmap_chunk(): "))
+        || line.contains(QStringLiteral("double free or corruption"), Qt::CaseInsensitive)
+        || line.contains(QStringLiteral("corrupted size vs. prev_size"), Qt::CaseInsensitive)
+        || line.contains(QStringLiteral("stack smashing detected"), Qt::CaseInsensitive)
+        || line.contains(QStringLiteral("mimalloc: error:"), Qt::CaseInsensitive)) {
+        return 12;
+    }
+    // Explicit signal / crash banners
+    if (line.contains(QStringLiteral("Segmentation fault"))
         || line.contains(QStringLiteral("Illegal instruction"))
         || line.contains(QStringLiteral("Bus error"))
         || line.contains(QStringLiteral("Floating point exception"))
@@ -167,6 +285,81 @@ int crashTriggerContinuation(QString const& line)
     return 0;
 }
 
+void expireLocked(State& st, qint64 nowMs)
+{
+    auto isExpired = [nowMs](StoredLine const& entry) {
+        return (nowMs - entry.timestampMs) > kRetentionMs;
+    };
+
+    while (!st.untagged.empty() && isExpired(st.untagged.front()))
+        st.untagged.pop_front();
+
+    for (auto it = st.perPid.begin(); it != st.perPid.end();) {
+        auto& bucket = it->second;
+        while (!bucket.lines.empty() && isExpired(bucket.lines.front()))
+            bucket.lines.pop_front();
+        if (bucket.lines.empty() && bucket.activeCrashedViews <= 0)
+            it = st.perPid.erase(it);
+        else
+            ++it;
+    }
+}
+
+void evictOldestPidLocked(State& st)
+{
+    while (st.perPid.size() > kMaxTrackedPids) {
+        auto victim = st.perPid.end();
+        for (auto it = st.perPid.begin(); it != st.perPid.end(); ++it) {
+            if (victim == st.perPid.end() || it->second.lastActivityMs < victim->second.lastActivityMs)
+                victim = it;
+        }
+        if (victim == st.perPid.end())
+            break;
+        st.perPid.erase(victim);
+    }
+}
+
+void appendToBucket(PidBucket& bucket, StoredLine&& entry)
+{
+    if (bucket.lines.size() >= kMaxLinesPerBucket)
+        bucket.lines.pop_front();
+    bucket.lastActivityMs = std::max(bucket.lastActivityMs, entry.timestampMs);
+    bucket.lines.push_back(std::move(entry));
+}
+
+// Moves any untagged lines near `crashTimestampMs` into `perPid[rendererPid]` so
+// they belong exclusively to this crashing renderer and cannot bleed into other tabs.
+void claimUntaggedLocked(State& st, qint64 rendererPid, qint64 crashTimestampMs)
+{
+    if (rendererPid <= 0 || st.untagged.empty())
+        return;
+
+    auto& bucket = st.perPid[rendererPid];
+    bucket.lastActivityMs = std::max(bucket.lastActivityMs, crashTimestampMs);
+
+    std::deque<StoredLine> remaining;
+    for (auto& entry : st.untagged) {
+        qint64 const delta = crashTimestampMs - entry.timestampMs;
+        if (delta <= kClaimLookbackMs && delta >= -kClaimLookaheadMs)
+            appendToBucket(bucket, std::move(entry));
+        else
+            remaining.push_back(std::move(entry));
+    }
+    st.untagged.swap(remaining);
+    evictOldestPidLocked(st);
+}
+
+bool hasAnyStoredLinesLocked(State const& st)
+{
+    if (!st.untagged.empty())
+        return true;
+    for (auto const& kv : st.perPid) {
+        if (!kv.second.lines.empty())
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 qint64 nowMonotonicMs()
@@ -176,11 +369,16 @@ qint64 nowMonotonicMs()
         .count();
 }
 
-void setBuildInfo(QString const& ravelVersionLine, QString const& engineDate, QString const& engineRev)
+void setBuildInfo(
+    QString const& ravelVersionLine,
+    QString const& ravelBuildRev,
+    QString const& engineDate,
+    QString const& engineRev)
 {
     auto& st = state();
     std::lock_guard<std::mutex> lock(st.mutex);
     st.ravelVersionLine = ravelVersionLine.trimmed();
+    st.ravelBuildRev = ravelBuildRev.trimmed();
     st.engineDate = engineDate.trimmed();
     st.engineRev = engineRev.trimmed();
 }
@@ -190,24 +388,45 @@ QString sanitizeUrlForReport(QString const& rawUrl)
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
         return {};
+
     QUrl const parsed(trimmed);
-    if (!parsed.isValid() || parsed.scheme().isEmpty()) {
-        // Strip query/fragment best-effort for non-standard strings.
-        qsizetype const cut = trimmed.indexOf(QRegularExpression(QStringLiteral("[?#]")));
-        return cut >= 0 ? trimmed.left(cut) : trimmed;
+    if (parsed.isValid() && !parsed.scheme().isEmpty()) {
+        QString const scheme = parsed.scheme().toLower();
+        if (scheme == QStringLiteral("file"))
+            return QStringLiteral("file:");
+        if (scheme == QStringLiteral("data"))
+            return QStringLiteral("data:");
+        if (scheme == QStringLiteral("blob"))
+            return QStringLiteral("blob:");
+        if (scheme == QStringLiteral("about")) {
+            // Strip any query/fragment from about: pages (e.g. about:blank).
+            QString const name = parsed.path().section(QLatin1Char('/'), 0, 0);
+            return name.isEmpty() ? QStringLiteral("about:") : (QStringLiteral("about:") + name);
+        }
+        if (!parsed.host().isEmpty()) {
+            QUrl origin;
+            origin.setScheme(scheme);
+            origin.setHost(parsed.host());
+            if (parsed.port() >= 0)
+                origin.setPort(parsed.port());
+            return origin.toString(QUrl::FullyEncoded);
+        }
+        return scheme + QLatin1Char(':');
     }
-    QString const scheme = parsed.scheme().toLower();
-    if (scheme == QStringLiteral("data"))
-        return QStringLiteral("data:...");
-    if (scheme == QStringLiteral("blob"))
-        return QStringLiteral("blob:...");
-    if (scheme == QStringLiteral("about"))
-        return QStringLiteral("about:") + parsed.path();
-    QUrl clean = parsed;
-    clean.setUserInfo(QString());
-    clean.setQuery(QString());
-    clean.setFragment(QString());
-    return clean.toString(QUrl::FullyEncoded);
+
+    // Fallback for malformed URL strings: extract scheme://host[:port] only, never paths or queries.
+    static QRegularExpression const originFallbackRe(
+        QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@\\s]+@)?(\\[[0-9A-Fa-f:]+\\]|[^/?#\\s:]+)(:\\d+)?"));
+    if (auto const m = originFallbackRe.match(trimmed); m.hasMatch()) {
+        QString const scheme = m.captured(1).toLower();
+        if (scheme == QStringLiteral("file"))
+            return QStringLiteral("file:");
+        return scheme + QStringLiteral("://") + m.captured(2) + m.captured(3);
+    }
+    static QRegularExpression const schemeOnlyRe(QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):"));
+    if (auto const m = schemeOnlyRe.match(trimmed); m.hasMatch())
+        return m.captured(1).toLower() + QLatin1Char(':');
+    return {};
 }
 
 void recordStderrLine(QString const& rawLine, qint64 monotonicMs)
@@ -220,8 +439,9 @@ void recordStderrLine(QString const& rawLine, qint64 monotonicMs)
     qint64 const now = monotonicMs >= 0 ? monotonicMs : nowMonotonicMs();
     auto& st = state();
     std::lock_guard<std::mutex> lock(st.mutex);
+    expireLocked(st, now);
 
-    if (isJsConsoleLine(cleaned)) {
+    if (isJsConsoleLine(cleaned) || isCrossTabPageBanner(cleaned)) {
         st.continuationRemaining = 0;
         return;
     }
@@ -255,9 +475,79 @@ void recordStderrLine(QString const& rawLine, qint64 monotonicMs)
         return;
 
     QString const sanitized = sanitizeUrlsInLine(cleaned.left(static_cast<qsizetype>(kMaxLineBytes)));
-    if (st.lines.size() >= kMaxStoredLines)
-        st.lines.pop_front();
-    st.lines.push_back(StoredLine { now, taggedPid, sanitized });
+    if (taggedPid > 0) {
+        auto& bucket = st.perPid[taggedPid];
+        appendToBucket(bucket, StoredLine { now, sanitized });
+        evictOldestPidLocked(st);
+    } else {
+        if (st.untagged.size() >= kMaxLinesPerBucket)
+            st.untagged.pop_front();
+        st.untagged.push_back(StoredLine { now, sanitized });
+    }
+}
+
+void noteCrashedView(qint64 rendererPid, qint64 crashTimestampMs, bool /*sandboxedSession*/)
+{
+    if (rendererPid <= 0)
+        return;
+    qint64 const now = crashTimestampMs >= 0 ? crashTimestampMs : nowMonotonicMs();
+    auto& st = state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    expireLocked(st, now);
+    auto& bucket = st.perPid[rendererPid];
+    ++bucket.activeCrashedViews;
+    bucket.lastActivityMs = std::max(bucket.lastActivityMs, now);
+    claimUntaggedLocked(st, rendererPid, now);
+}
+
+void releaseCrashedView(qint64 rendererPid, qint64 crashTimestampMs, bool sandboxedSession)
+{
+    qint64 const now = crashTimestampMs >= 0 ? crashTimestampMs : nowMonotonicMs();
+    auto& st = state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    expireLocked(st, now);
+
+    bool eraseBucket = false;
+    if (rendererPid > 0) {
+        if (auto it = st.perPid.find(rendererPid); it != st.perPid.end()) {
+            if (it->second.activeCrashedViews > 0)
+                --it->second.activeCrashedViews;
+            if (it->second.activeCrashedViews <= 0) {
+                st.perPid.erase(it);
+                eraseBucket = true;
+            }
+        }
+    }
+
+    // Purge any still-untagged lines in the crash window when a Sandboxed view
+    // releases, or when the last crashed view for this renderer closes/recovers.
+    if ((sandboxedSession || eraseBucket) && crashTimestampMs >= 0) {
+        std::deque<StoredLine> remaining;
+        for (auto& entry : st.untagged) {
+            qint64 const delta = now - entry.timestampMs;
+            if (delta <= kPurgeWindowMs && delta >= -kPurgeWindowMs)
+                continue;
+            remaining.push_back(std::move(entry));
+        }
+        st.untagged.swap(remaining);
+    }
+}
+
+void purgeProcess(qint64 rendererPid)
+{
+    if (rendererPid <= 0)
+        return;
+    auto& st = state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.perPid.erase(rendererPid);
+}
+
+void expireOldEntries(qint64 nowMs)
+{
+    qint64 const ref = nowMs >= 0 ? nowMs : nowMonotonicMs();
+    auto& st = state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    expireLocked(st, ref);
 }
 
 QStringList recentCrashLinesForPid(qint64 rendererPid, qint64 crashTimestampMs, int windowMs)
@@ -265,17 +555,28 @@ QStringList recentCrashLinesForPid(qint64 rendererPid, qint64 crashTimestampMs, 
     qint64 const refMs = crashTimestampMs >= 0 ? crashTimestampMs : nowMonotonicMs();
     auto& st = state();
     std::lock_guard<std::mutex> lock(st.mutex);
+    expireLocked(st, refMs);
 
     QStringList matched;
-    for (auto const& entry : st.lines) {
-        qint64 const delta = refMs - entry.timestampMs;
-        // Include lines from up to `windowMs` before the crash through a short grace window after
-        // (stderr lines from the dying renderer/hub can finish arriving right after IPC disconnect).
-        if (delta > windowMs || delta < -5000)
-            continue;
-        if (rendererPid > 0 && entry.pid > 0 && entry.pid != rendererPid)
-            continue;
-        matched.append(entry.text);
+    if (rendererPid > 0) {
+        // Claim any newly flushed untagged lines for this crashing renderer so
+        // they cannot bleed to another tab crashing later.
+        claimUntaggedLocked(st, rendererPid, refMs);
+        if (auto it = st.perPid.find(rendererPid); it != st.perPid.end()) {
+            for (auto const& entry : it->second.lines) {
+                qint64 const delta = refMs - entry.timestampMs;
+                if (delta > windowMs || delta < -5000)
+                    continue;
+                matched.append(entry.text);
+            }
+        }
+    } else {
+        for (auto const& entry : st.untagged) {
+            qint64 const delta = refMs - entry.timestampMs;
+            if (delta > windowMs || delta < -5000)
+                continue;
+            matched.append(entry.text);
+        }
     }
 
     if (matched.size() > kMaxOutputLines)
@@ -291,18 +592,24 @@ QString formatCrashDetails(
     bool sandboxedSession)
 {
     QString ravelLine;
+    QString ravelRev;
     QString engineDate;
     QString engineRev;
     {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mutex);
         ravelLine = st.ravelVersionLine;
+        ravelRev = st.ravelBuildRev;
         engineDate = st.engineDate;
         engineRev = st.engineRev;
     }
 
+    QString ravelText = ravelLine.isEmpty() ? QStringLiteral("unknown") : ravelLine;
+    if (!ravelRev.isEmpty() && !ravelText.contains(ravelRev))
+        ravelText += QStringLiteral(" (rev %1)").arg(ravelRev);
+
     QStringList out;
-    out.append(QStringLiteral("Ravel: %1").arg(ravelLine.isEmpty() ? QStringLiteral("unknown") : ravelLine));
+    out.append(QStringLiteral("Ravel: %1").arg(ravelText));
 
     QString engineText = QStringLiteral("Ladybird");
     if (!engineDate.isEmpty())
@@ -340,10 +647,16 @@ void installStderrCapture()
         return;
 
     int pipeFds[2] = { -1, -1 };
-    if (::pipe2(pipeFds, O_CLOEXEC) != 0) {
+    if (::pipe2(pipeFds, O_CLOEXEC | O_NONBLOCK) != 0) {
         g_installed.store(false);
         return;
     }
+
+    // Write end (fd 2) must stay blocking so normal stderr writers never fail with EAGAIN,
+    // while read end stays O_NONBLOCK so the fatal signal drain handler can never block.
+    int const wFlags = ::fcntl(pipeFds[1], F_GETFL, 0);
+    if (wFlags >= 0)
+        (void)::fcntl(pipeFds[1], F_SETFL, wFlags & ~O_NONBLOCK);
 
     int const origStderr = ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
     if (origStderr < 0) {
@@ -362,40 +675,81 @@ void installStderrCapture()
         return;
     }
     ::close(pipeFds[1]);
+
+    g_pipeReadFd.store(pipeFds[0], std::memory_order_release);
+    g_origStderrFd.store(origStderr, std::memory_order_release);
     HostEnvironment::rememberOriginalStderrFd(origStderr);
+    installFatalSignalDrainHandlers();
 
     int const readFd = pipeFds[0];
     std::thread([readFd, origStderr]() {
+        g_readerTid.store(currentTid(), std::memory_order_release);
         char buf[4096];
         std::string pending;
         pending.reserve(512);
         for (;;) {
-            ssize_t const n = ::read(readFd, buf, sizeof(buf));
-            if (n < 0) {
+            // Zero wakeups when idle & buffer is empty; periodic 5 s expiry sweep while
+            // any diagnostic lines are retained so entries expire even with silent stderr.
+            int pollTimeoutMs = -1;
+            {
+                auto& st = state();
+                std::lock_guard<std::mutex> lock(st.mutex);
+                if (hasAnyStoredLinesLocked(st))
+                    pollTimeoutMs = 5000;
+            }
+            struct pollfd pfd {};
+            pfd.fd = readFd;
+            pfd.events = POLLIN;
+            int const prc = ::poll(&pfd, 1, pollTimeoutMs);
+            if (prc < 0) {
                 if (errno == EINTR)
                     continue;
                 break;
             }
-            if (n == 0)
-                break;
-
-            writeAll(origStderr, buf, static_cast<size_t>(n));
-
-            for (ssize_t i = 0; i < n; ++i) {
-                char const ch = buf[i];
-                if (ch == '\n') {
-                    if (!pending.empty()) {
-                        recordStderrLine(QString::fromUtf8(pending.data(), static_cast<qsizetype>(pending.size())));
-                        pending.clear();
-                    }
-                } else {
-                    if (pending.size() < kMaxLineBytes)
-                        pending.push_back(ch);
-                }
+            if (prc == 0) {
+                expireOldEntries();
+                continue;
             }
+
+            bool eof = false;
+            for (;;) {
+                g_readerInFlight.store(1, std::memory_order_release);
+                ssize_t const n = ::read(readFd, buf, sizeof(buf));
+                if (n > 0) {
+                    writeAll(origStderr, buf, static_cast<size_t>(n));
+                    g_readerInFlight.store(0, std::memory_order_release);
+                    for (ssize_t i = 0; i < n; ++i) {
+                        char const ch = buf[i];
+                        if (ch == '\n') {
+                            if (!pending.empty()) {
+                                recordStderrLine(QString::fromUtf8(pending.data(), static_cast<qsizetype>(pending.size())));
+                                pending.clear();
+                            }
+                        } else if (pending.size() < kMaxLineBytes) {
+                            pending.push_back(ch);
+                        }
+                    }
+                    continue;
+                }
+                g_readerInFlight.store(0, std::memory_order_release);
+                if (n == 0) {
+                    eof = true;
+                    break;
+                }
+                if (errno == EINTR)
+                    continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
+                    break;
+                eof = true;
+                break;
+            }
+            if (eof)
+                break;
         }
         if (!pending.empty())
             recordStderrLine(QString::fromUtf8(pending.data(), static_cast<qsizetype>(pending.size())));
+        g_pipeReadFd.store(-1, std::memory_order_release);
+        g_origStderrFd.store(-1, std::memory_order_release);
         ::close(readFd);
         ::close(origStderr);
     }).detach();
@@ -405,7 +759,8 @@ void resetForTesting()
 {
     auto& st = state();
     std::lock_guard<std::mutex> lock(st.mutex);
-    st.lines.clear();
+    st.perPid.clear();
+    st.untagged.clear();
     st.continuationRemaining = 0;
     st.continuationPid = 0;
     st.continuationLastMs = 0;

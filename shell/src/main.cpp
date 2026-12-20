@@ -302,6 +302,7 @@ int main(int argc, char* argv[])
     Ravel::BuildInfo::initFromEnvironment();
     Ravel::CrashDiagnostics::setBuildInfo(
         Ravel::BuildInfo::versionLine(),
+        Ravel::BuildInfo::buildRev(),
         Ravel::BuildInfo::engineDate(),
         Ravel::BuildInfo::engineRev());
     QString const launchWrapperBinary = Ravel::UpdateWatcher::validatedLaunchWrapperPath(

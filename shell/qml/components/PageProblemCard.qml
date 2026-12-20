@@ -186,10 +186,13 @@ Item {
                         anchors.centerIn: parent
                         spacing: 5
 
-                        WonderIcon {
-                            name: problemRoot.copiedFeedback ? "check" : "copy"
+                        AnimatedCopyIcon {
+                            copied: problemRoot.copiedFeedback
                             opticalSize: 13
                             color: Theme.textSecondary
+                            copiedColor: Theme.workspaceAccent
+                            hovered: copyDetailsMouse.containsMouse
+                            pressed: copyDetailsMouse.pressed
                             anchors.verticalCenter: parent.verticalCenter
                         }
 
