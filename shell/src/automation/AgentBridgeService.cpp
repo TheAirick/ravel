@@ -2838,22 +2838,45 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         return;
     }
 
-    // RAV-42 §1.5 & RAV-146: Enforce per-Space (8) and total (12) agent-opened tab caps without
-    // silent eviction. Left-for-you tabs do NOT count against these caps (separate 20-tab cap).
-    int spaceAgentCount = 0;
-    int totalAgentCount = 0;
+    // RAV-42 §1.5 & RAV-146: Awake agent-opened tabs are capped at 8 per Space and 12 total;
+    // asleep tabs do not count against those awake caps, under a hard ceiling of 40 per Space.
+    // Left-for-you tabs stay outside both (separate 20-tab cap).
+    int spaceTotalAgentCount = 0;
+    int spaceAwakeAgentCount = 0;
+    int totalAwakeAgentCount = 0;
     for (TabEntry const& t : m_tabManager->tabs()) {
         if (!t.agentOpened || t.leftForUser)
             continue;
-        ++totalAgentCount;
-        if (t.workspaceId == spaceId)
-            ++spaceAgentCount;
+        bool const awake = m_tabManager->isTabAwake(t.id);
+        if (awake)
+            ++totalAwakeAgentCount;
+        if (t.workspaceId == spaceId) {
+            ++spaceTotalAgentCount;
+            if (awake)
+                ++spaceAwakeAgentCount;
+        }
     }
-    if (spaceAgentCount >= kMaxAgentTabsPerSpace || totalAgentCount >= kMaxAgentTabsTotal) {
+    if (spaceTotalAgentCount >= kMaxAgentTabsHardPerSpace) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("agent_tab_limit"),
-            QStringLiteral("Close a tab in this Space first."),
+            QStringLiteral("I have 40 pages open in this Space already. Close one first."),
+            spaceName));
+        return;
+    }
+    if (spaceAwakeAgentCount >= kMaxAgentTabsPerSpace) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("agent_tab_limit"),
+            QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first."),
+            spaceName));
+        return;
+    }
+    if (totalAwakeAgentCount >= kMaxAgentTabsTotal) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("agent_tab_limit"),
+            QStringLiteral("I have 12 pages open and awake already. Close one or let one go to sleep first."),
             spaceName));
         return;
     }

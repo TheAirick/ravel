@@ -44,6 +44,7 @@ public:
     static constexpr int kDefaultSnapshotElements = 200;
     static constexpr int kMaxScreenshotPngBytes = 2 * 1024 * 1024;
     static constexpr int kMaxAgentTabsPerSpace = 8;
+    static constexpr int kMaxAgentTabsHardPerSpace = 40;
     static constexpr int kMaxAgentTabsTotal = 12;
     static constexpr int kMaxAgentLiveViews = 4;
     static constexpr int kMaxLeftForUserTabs = 20;

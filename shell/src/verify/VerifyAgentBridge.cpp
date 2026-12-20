@@ -1039,7 +1039,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 });
                 bool const ninthCapHit = capFillOk
                     && !ninthOpen.value(QStringLiteral("ok")).toBool(true)
-                    && ninthOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit");
+                    && ninthOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit")
+                    && ninthOpen.value(QStringLiteral("message")).toString()
+                        == QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first.");
                 for (int tid : capTabs) {
                     sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("close_tab") },
@@ -4129,6 +4131,138 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(leaveUserAuto.value(QStringLiteral("reason")).toString())
                             .arg(leavePersonal.value(QStringLiteral("reason")).toString())
                             .arg(openPersonalLeave.value(QStringLiteral("reason")).toString()));
+                }
+
+                // Check 19 (RAV-146 add-on): Only awake non-left agent tabs count toward the 8/12 caps;
+                // hard ceiling of 40 non-left agent tabs per Space; left-for-you tabs stay outside both.
+                {
+                    tabMgr->switchWorkspace(personalId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QVector<int> clean19;
+                    for (auto const& t : tabMgr->tabs()) {
+                        if (t.agentOpened || t.leftForUser)
+                            clean19.append(t.id);
+                    }
+                    for (int tid : clean19)
+                        tabMgr->closeTab(tid);
+
+                    QString const expectedAwakeMsg = QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first.");
+                    QString const expectedHardMsg = QStringLiteral("I have 40 pages open in this Space already. Close one first.");
+
+                    QVector<int> agent19Ids;
+                    bool eightAwakeOk = true;
+                    for (int i = 0; i < 8; ++i) {
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("url"), baseUrl + QStringLiteral("/cap19-awake-%1").arg(i) },
+                        });
+                        if (!r.value(QStringLiteral("ok")).toBool(false))
+                            eightAwakeOk = false;
+                        else
+                            agent19Ids.append(r.value(QStringLiteral("tab_id")).toInt(-1));
+                    }
+
+                    QJsonObject const ninthRefused = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap19-ninth-refused") },
+                    });
+                    bool const ninthMsgOk = !ninthRefused.value(QStringLiteral("ok")).toBool(true)
+                        && ninthRefused.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit")
+                        && ninthRefused.value(QStringLiteral("message")).toString() == expectedAwakeMsg;
+
+                    // Sleep one awake tab: awake count drops to 7, so opening another succeeds.
+                    QJsonObject const sleepFirst = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                        { QStringLiteral("tab_id"), agent19Ids.isEmpty() ? -1 : agent19Ids.first() },
+                    });
+                    QJsonObject const ninthAfterSleep = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap19-after-sleep") },
+                    });
+                    int const ninthAfterSleepId = ninthAfterSleep.value(QStringLiteral("tab_id")).toInt(-1);
+                    if (ninthAfterSleepId > 0)
+                        agent19Ids.append(ninthAfterSleepId);
+                    bool const sleepFreesSlotOk = sleepFirst.value(QStringLiteral("ok")).toBool(false)
+                        && !agent19Ids.isEmpty()
+                        && !tabMgr->isTabAwake(agent19Ids.first())
+                        && ninthAfterSleep.value(QStringLiteral("ok")).toBool(false)
+                        && ninthAfterSleepId > 0;
+
+                    // Unload all 9 so RAM stays low, then leave 1 left-for-you tab (stays outside 40 cap).
+                    bool allAsleepOk = true;
+                    for (int tid : agent19Ids) {
+                        if (tabMgr->isTabAwake(tid))
+                            tabMgr->unloadTab(tid);
+                        if (tabMgr->isTabAwake(tid))
+                            allAsleepOk = false;
+                    }
+                    int const leftKeep19 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap19-left-keep") },
+                        { QStringLiteral("leave_for_user"), true },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+
+                    // Fill from 9 up to 40 non-left agent tabs, unloading each immediately.
+                    bool fillTo40Ok = (leftKeep19 > 0);
+                    while (agent19Ids.size() < 40 && fillTo40Ok) {
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("url"), baseUrl + QStringLiteral("/cap19-fill-%1").arg(agent19Ids.size()) },
+                        });
+                        int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
+                        if (!r.value(QStringLiteral("ok")).toBool(false) || tid <= 0) {
+                            fillTo40Ok = false;
+                            break;
+                        }
+                        agent19Ids.append(tid);
+                        tabMgr->unloadTab(tid);
+                        if (tabMgr->isTabAwake(tid))
+                            allAsleepOk = false;
+                    }
+
+                    // 41st non-left agent tab is denied by the 40 hard ceiling even when all 40 are asleep.
+                    QJsonObject const fortyFirst = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap19-41-denied") },
+                    });
+                    bool const hardCeilingOk = !fortyFirst.value(QStringLiteral("ok")).toBool(true)
+                        && fortyFirst.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit")
+                        && fortyFirst.value(QStringLiteral("message")).toString() == expectedHardMsg;
+
+                    // Left-for-you tabs stay outside the 40 ceiling too.
+                    QJsonObject const leftAt40 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap19-left-at-40") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    int const leftAt40Id = leftAt40.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const leftOutsideHardOk = leftAt40.value(QStringLiteral("ok")).toBool(false) && leftAt40Id > 0;
+
+                    for (int tid : agent19Ids)
+                        tabMgr->closeTab(tid);
+                    if (leftAt40Id > 0)
+                        tabMgr->closeTab(leftAt40Id);
+
+                    tabMgr->switchWorkspace(autoId);
+                    bool const markerReady19 = waitUntil([&]() {
+                        auto* m = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(leftKeep19)) : nullptr;
+                        return m && m->isVisible();
+                    }, 2000);
+
+                    bool const step19Ok = eightAwakeOk && ninthMsgOk && sleepFreesSlotOk
+                        && allAsleepOk && fillTo40Ok && hardCeilingOk && leftOutsideHardOk && markerReady19;
+                    reportStep(
+                        QStringLiteral("19.rav146-asleep-agent-tab-caps"),
+                        step19Ok,
+                        QStringLiteral("eight=%1 msg=%2 sleepFrees=%3 asleep=%4 fill40=%5 hard40=%6 leftOutside=%7 marker=%8")
+                            .arg(eightAwakeOk ? "true" : "false")
+                            .arg(ninthMsgOk ? "true" : "false")
+                            .arg(sleepFreesSlotOk ? "true" : "false")
+                            .arg(allAsleepOk ? "true" : "false")
+                            .arg(fillTo40Ok ? "true" : "false")
+                            .arg(hardCeilingOk ? "true" : "false")
+                            .arg(leftOutsideHardOk ? "true" : "false")
+                            .arg(markerReady19 ? "true" : "false"));
                 }
 
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
