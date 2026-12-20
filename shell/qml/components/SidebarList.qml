@@ -1524,7 +1524,7 @@ Item {
                 if (isInternalRow)
                     items.push({ id: "open-in-mini-ravel", label: qsTr("Open in Mini Ravel") })
                 else
-                    items.push({ id: "open-in-peek", label: qsTr("Open in Peek Window") })
+                    items.push({ id: "open-in-peek", label: qsTr("Open in Mini Ravel") })
             }
             if (!isInternalRow) {
                 var rowHost = FallbackLauncher.hostForUrl(rowUrl)

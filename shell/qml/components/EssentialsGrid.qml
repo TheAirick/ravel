@@ -191,9 +191,23 @@ Item {
         }
     }
 
+    function urlForEssentialTab(tid) {
+        if (tid < 0)
+            return ""
+        for (var i = 0; i < essentialsModel.count; ++i) {
+            var mi = essentialsModel.index(i, 0)
+            if (Boolean(essentialsModel.data(mi, EssentialsModel.IsStackRole)))
+                continue
+            if (Number(essentialsModel.data(mi, EssentialsModel.TabIdRole)) === tid)
+                return String(essentialsModel.data(mi, EssentialsModel.UrlRole) || "")
+        }
+        return ""
+    }
+
     function openTileContextMenu(slotTabId, slotStackId, slotIsStack, localX, localY, anchorTile) {
         gridRoot.tileInteracted(slotIsStack && slotStackId ? "stack" : "tab", slotIsStack ? slotStackId : "")
         var items = []
+        var rowUrl = slotIsStack ? "" : gridRoot.urlForEssentialTab(slotTabId)
         if (slotIsStack) {
             items.push({ id: "open-stack", label: qsTr("Show stacked tabs") })
             items.push({ id: "rename-stack", label: qsTr("Rename stack…"), shortcut: "F2" })
@@ -204,6 +218,11 @@ Item {
             items.push({ separator: true })
             items.push({ id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true })
         } else {
+            var isInternalRow = rowUrl.toLowerCase().indexOf("ravel://") === 0
+            if (RavelConfig.peekEnabled && slotTabId >= 0 && !isInternalRow) {
+                items.push({ id: "open-in-peek", label: qsTr("Open in Mini Ravel") })
+                items.push({ separator: true })
+            }
             items.push({ id: "remove-essential", label: qsTr("Remove from Essentials") })
             if (gridRoot.tabManager && slotTabId >= 0) {
                 var dests = gridRoot.tabManager.moveDestinationsFor("tab", String(slotTabId))
@@ -240,6 +259,7 @@ Item {
         tileContextMenu.targetTabId = slotTabId
         tileContextMenu.targetStackId = slotStackId
         tileContextMenu.targetIsStack = slotIsStack
+        tileContextMenu.targetUrl = rowUrl
         tileContextMenu.targetAnchorTile = anchorTile
         tileContextMenu.menuItems = items
         tileContextMenu.openAt(anchorTile, localX, localY)
@@ -429,6 +449,7 @@ Item {
         property int targetTabId: -1
         property string targetStackId: ""
         property bool targetIsStack: false
+        property string targetUrl: ""
         property Item targetAnchorTile: null
 
         onMenuItemTriggered: function(actionId) {
@@ -448,6 +469,9 @@ Item {
                 if (gridRoot.openStackId === targetStackId)
                     gridRoot.closeStackPopoverRequested()
                 gridRoot.tabManager.requestCloseStack(targetStackId)
+            } else if (actionId === "open-in-peek" && targetTabId >= 0) {
+                var openUrl = targetUrl.length > 0 ? targetUrl : gridRoot.urlForEssentialTab(targetTabId)
+                gridRoot.tabManager.openInPeekFromSource(openUrl, openUrl.length === 0, targetTabId)
             } else if (actionId === "remove-essential" && targetTabId >= 0) {
                 gridRoot.tabManager.setTabEssential(targetTabId, false)
             } else if (actionId.indexOf("move-space:") === 0 && targetTabId >= 0) {

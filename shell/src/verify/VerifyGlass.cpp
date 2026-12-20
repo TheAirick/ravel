@@ -1356,7 +1356,7 @@ Item {
                 { 21, "Start page add shortcut",    "startPageAddShortcutPopup",            false, "card",  false, false, 0,     false },
                 { 22, "Permission prompt bar",      "pasteConfirmBar",                      false, "card",  false, false, 0,     false },
                 { 23, "Auto-PiP menu",              "miniPlayerAutoPipPopup",               false, "card",  false, false, 0,     false },
-                { 24, "Peek Space picker",          "peekSpacePickerPopover",               false, "card",  false, false, 0,     true  },
+                { 24, "Mini Ravel Space picker",    "peekSpacePickerPopover",               false, "card",  false, false, rowH,  true  },
                 { 25, "Link hover URL pill",        "hoverPreviewPill",                     false, "tip",   true,  false, 0,     false },
                 { 26, "Agent control pill",         "agentControlPill_",                    true,  "tip",   true,  false, 0,     false },
                 { 27, "Vim hint mode pill",         "vimHintStatusPill",                    false, "tip",   true,  false, 0,     false },
@@ -1420,6 +1420,36 @@ Item {
                 std::cout << "  #11b Space editor [workspaceEditorPopover] "
                           << (wsRep.compliant ? "COMPLIANT" : "PENDING") << " — "
                           << wsRep.detail.toStdString() << '\n';
+            }
+
+            if (auto* peekMenu = findByName(peekObjects, QStringLiteral("peekWebContextMenu"), false)) {
+                SurfaceSpec const pmSpec { 24, "Mini Ravel context menu", "peekWebContextMenu", false, "card", false, false, rowH, true };
+                SurfaceReport const pmRep = inspectSurface(peekMenu, pmSpec, theme);
+                if (pmRep.compliant && pmRep.glassBg)
+                    compliantGlassBgs.append({ QStringLiteral("peekWebContextMenu"), pmRep.glassBg });
+                std::cout << "  #24b Mini Ravel context menu [peekWebContextMenu] "
+                          << (pmRep.compliant ? "COMPLIANT" : "PENDING") << " — "
+                          << pmRep.detail.toStdString() << '\n';
+            }
+
+            if (auto* peekSub = findByName(peekObjects, QStringLiteral("peekWebContextMenu_submenu"), false)) {
+                SurfaceSpec const psSpec { 24, "Mini Ravel context submenu", "peekWebContextMenu_submenu", false, "card", false, false, rowH, true };
+                SurfaceReport const psRep = inspectSurface(peekSub, psSpec, theme);
+                if (psRep.compliant && psRep.glassBg)
+                    compliantGlassBgs.append({ QStringLiteral("peekWebContextMenu_submenu"), psRep.glassBg });
+                std::cout << "  #24c Mini Ravel context submenu [peekWebContextMenu_submenu] "
+                          << (psRep.compliant ? "COMPLIANT" : "PENDING") << " — "
+                          << psRep.detail.toStdString() << '\n';
+            }
+
+            if (auto* peekSel = findByName(peekObjects, QStringLiteral("peekSelectPopup"), false)) {
+                SurfaceSpec const pSelSpec { 24, "Mini Ravel <select> list", "peekSelectPopup", false, "card", false, false, rowH, true };
+                SurfaceReport const pSelRep = inspectSurface(peekSel, pSelSpec, theme);
+                if (pSelRep.compliant && pSelRep.glassBg)
+                    compliantGlassBgs.append({ QStringLiteral("peekSelectPopup"), pSelRep.glassBg });
+                std::cout << "  #24d Mini Ravel <select> list [peekSelectPopup] "
+                          << (pSelRep.compliant ? "COMPLIANT" : "PENDING") << " — "
+                          << pSelRep.detail.toStdString() << '\n';
             }
 
             std::cout << "ravel-shell: verify-glass [audit-summary] compliant=" << compliantCount
@@ -1505,6 +1535,244 @@ Item {
                 tipProbe = nullptr;
             }
             pumpMs(20);
+        }
+
+        // 6b. Hard gate: Mini Ravel secondary-window glass, backdrop source, parity & Escape (RAV-86)
+        {
+            auto* peekWin = qobject_cast<QQuickWindow*>(peekWinObj);
+            auto* peekFrame = peekWinObj ? findItemByName(peekWinObj, QStringLiteral("peekWindowFrame")) : nullptr;
+            auto* peekBackdrop = peekWinObj ? peekWinObj->property("popoverBackdropSource").value<QObject*>() : nullptr;
+            auto* mainMenuObj = rootWindow->findChild<QObject*>(QStringLiteral("webContextMenu"));
+            int const rowH = theme->property("glassRowH").toInt();
+
+            auto isAncestorOfPopup = [](QObject* maybeAnc, QObject* popupObj) -> bool {
+                auto* ancItem = qobject_cast<QQuickItem*>(maybeAnc);
+                if (!ancItem || !popupObj)
+                    return false;
+                for (char const* prop : { "contentItem", "background" }) {
+                    auto* cur = popupObj->property(prop).value<QQuickItem*>();
+                    while (cur) {
+                        if (cur == ancItem)
+                            return true;
+                        cur = cur->parentItem();
+                    }
+                }
+                return false;
+            };
+            auto hasHighlightInSubtree = [](QObject* surface) -> bool {
+                QList<QObject*> sub;
+                QSet<QObject*> visited;
+                collectSubtree(surface, sub, visited, true, /*stopAtNestedPopup=*/true);
+                for (QObject* o : sub) {
+                    if (o->property("isGlassHighlight").toBool())
+                        return true;
+                }
+                return false;
+            };
+
+            QStringList issues;
+            bool backdropOk = (peekWin != nullptr && peekFrame != nullptr && peekBackdrop != nullptr && peekBackdrop == peekFrame);
+            if (!backdropOk) {
+                issues << QStringLiteral("popoverBackdropSource=%1 (want peekWindowFrame)")
+                    .arg(peekBackdrop ? peekBackdrop->objectName() : QStringLiteral("null"));
+            }
+
+            if (peekWinObj) {
+                QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                    Q_ARG(QVariant, QStringLiteral("about:blank")),
+                    Q_ARG(QVariant, false));
+                pumpUntil([&]() { return peekWinObj->property("visible").toBool(); }, 1500);
+                pumpMs(80);
+            }
+
+            // Space picker dropdown
+            QObject* pickerObj = peekWinObj ? peekWinObj->findChild<QObject*>(QStringLiteral("peekSpacePickerPopover")) : nullptr;
+            if (peekWinObj) {
+                peekWinObj->setProperty("spacePickerOpen", true);
+                pumpUntil([&]() {
+                    if (!pickerObj)
+                        return false;
+                    if (!pickerObj->property("visible").toBool())
+                        return false;
+                    QVariant const openVar = pickerObj->property("isOpen");
+                    return !openVar.isValid() || openVar.toBool();
+                }, 1500);
+                pumpMs(100);
+            }
+
+            SurfaceSpec const pickerSpec { 24, "Mini Ravel Space picker", "peekSpacePickerPopover", false, "card", false, false, rowH, true };
+            SurfaceReport const pickerRep = inspectSurface(pickerObj, pickerSpec, theme);
+            bool const pickerHasHl = pickerObj && hasHighlightInSubtree(pickerObj);
+            QObject* pickerBg = pickerRep.glassBg;
+            QObject* pickerSrc = pickerBg ? pickerBg->property("resolvedSourceItem").value<QObject*>() : nullptr;
+            bool const pickerNoRecursion = pickerObj && !isAncestorOfPopup(peekBackdrop, pickerObj);
+            bool pickerRowHOk = false;
+            double pickerRowH = -1.0;
+            if (pickerObj) {
+                QList<QObject*> psub;
+                QSet<QObject*> pvis;
+                collectSubtree(pickerObj, psub, pvis, true, /*stopAtNestedPopup=*/true);
+                for (QObject* o : psub) {
+                    if (o->objectName().startsWith(QLatin1String("menuRow_peek-space:"))) {
+                        pickerRowH = o->property("height").toDouble();
+                        pickerRowHOk = near(pickerRowH, static_cast<double>(rowH), 0.5);
+                        break;
+                    }
+                }
+            }
+            if (!pickerRep.compliant)
+                issues << QStringLiteral("spacePicker:%1").arg(pickerRep.detail);
+            if (!pickerHasHl)
+                issues << QStringLiteral("spacePicker:no-GlassHighlight");
+            if (!peekBackdrop || pickerSrc != peekBackdrop)
+                issues << QStringLiteral("spacePicker:resolvedSourceItem=%1").arg(pickerSrc ? pickerSrc->objectName() : QStringLiteral("null"));
+            if (!pickerNoRecursion)
+                issues << QStringLiteral("spacePicker:backdrop-recursion");
+            if (!pickerRowHOk)
+                issues << QStringLiteral("spacePicker:rowH=%1(want %2)").arg(pickerRowH).arg(rowH);
+
+            // Light/dark glass parity against main window's webContextMenu
+            SurfaceSpec const mainMenuSpec { 4, "PopoverCard menus", "webContextMenu", false, "card", false, false, rowH, false };
+            SurfaceReport const mainMenuRep = inspectSurface(mainMenuObj, mainMenuSpec, theme);
+            bool parityOk = (pickerBg != nullptr && mainMenuRep.glassBg != nullptr);
+            if (parityOk) {
+                for (char const* modeName : { "dark", "light" }) {
+                    config->setThemeMode(QString::fromLatin1(modeName));
+                    pumpMs(60);
+                    QObject* mb = mainMenuRep.glassBg;
+                    bool const modeMatch = colorNear(readObjColor(pickerBg, "tintColor"), readObjColor(mb, "tintColor"))
+                        && colorNear(readObjColor(pickerBg, "rimColor"), readObjColor(mb, "rimColor"))
+                        && near(pickerBg->property("guardAlpha").toDouble(), mb->property("guardAlpha").toDouble(), 0.01)
+                        && near(pickerBg->property("radius").toDouble(), mb->property("radius").toDouble(), 0.5)
+                        && pickerBg->property("effectiveShadowTier").toString() == mb->property("effectiveShadowTier").toString();
+                    if (!modeMatch) {
+                        parityOk = false;
+                        issues << QStringLiteral("parity(%1):mismatch").arg(QString::fromLatin1(modeName));
+                    }
+                }
+                config->setThemeMode(QStringLiteral("dark"));
+                pumpMs(60);
+            } else {
+                issues << QStringLiteral("parity:missing-glassBg");
+            }
+
+            // Escape closes Space picker without dismissing Mini Ravel
+            bool escOk = false;
+            if (peekWinObj && pickerObj) {
+                QMetaObject::invokeMethod(peekWinObj, "handleEscapeAction");
+                escOk = pumpUntil([&]() {
+                    return !pickerObj->property("visible").toBool()
+                        && !peekWinObj->property("spacePickerOpen").toBool()
+                        && peekWinObj->property("visible").toBool();
+                }, 1000);
+            }
+            if (!escOk)
+                issues << QStringLiteral("spacePicker:escape-behavior");
+
+            // Mini Ravel right-click menu & submenu
+            QObject* peekMenuObj = peekWinObj ? peekWinObj->findChild<QObject*>(QStringLiteral("peekWebContextMenu")) : nullptr;
+            QObject* peekSubObj = peekWinObj ? peekWinObj->findChild<QObject*>(QStringLiteral("peekWebContextMenu_submenu")) : nullptr;
+            if (peekWinObj && peekFrame && peekMenuObj) {
+                QVariantMap dummyCtx;
+                dummyCtx.insert(QStringLiteral("x"), 60.0);
+                dummyCtx.insert(QStringLiteral("y"), 60.0);
+                dummyCtx.insert(QStringLiteral("pageUrl"), QStringLiteral("https://example.com/"));
+                dummyCtx.insert(QStringLiteral("linkUrl"), QStringLiteral("https://example.com/next"));
+                dummyCtx.insert(QStringLiteral("scopes"), QStringList { QStringLiteral("link"), QStringLiteral("page") });
+                dummyCtx.insert(QStringLiteral("canGoBack"), false);
+                dummyCtx.insert(QStringLiteral("canGoForward"), false);
+                QMetaObject::invokeMethod(peekWinObj, "openPeekContextMenu",
+                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(peekFrame))),
+                    Q_ARG(QVariant, dummyCtx));
+                pumpUntil([&]() { return peekMenuObj->property("visible").toBool(); }, 1000);
+                pumpMs(60);
+            }
+            SurfaceSpec const pmSpec { 24, "Mini Ravel context menu", "peekWebContextMenu", false, "card", false, false, rowH, true };
+            SurfaceReport const pmRep = inspectSurface(peekMenuObj, pmSpec, theme);
+            bool const pmHasHl = peekMenuObj && hasHighlightInSubtree(peekMenuObj);
+            QObject* pmSrc = pmRep.glassBg ? pmRep.glassBg->property("resolvedSourceItem").value<QObject*>() : nullptr;
+            bool const pmNoRec = peekMenuObj && !isAncestorOfPopup(peekBackdrop, peekMenuObj);
+            if (!pmRep.compliant)
+                issues << QStringLiteral("contextMenu:%1").arg(pmRep.detail);
+            if (!pmHasHl)
+                issues << QStringLiteral("contextMenu:no-GlassHighlight");
+            if (!peekBackdrop || pmSrc != peekBackdrop)
+                issues << QStringLiteral("contextMenu:resolvedSourceItem=%1").arg(pmSrc ? pmSrc->objectName() : QStringLiteral("null"));
+            if (!pmNoRec)
+                issues << QStringLiteral("contextMenu:backdrop-recursion");
+
+            SurfaceSpec const psSpec { 24, "Mini Ravel context submenu", "peekWebContextMenu_submenu", false, "card", false, false, rowH, true };
+            SurfaceReport const psRep = inspectSurface(peekSubObj, psSpec, theme);
+            QObject* psSrc = psRep.glassBg ? psRep.glassBg->property("resolvedSourceItem").value<QObject*>() : nullptr;
+            if (!psRep.compliant)
+                issues << QStringLiteral("contextSubmenu:%1").arg(psRep.detail);
+            if (!peekBackdrop || psSrc != peekBackdrop)
+                issues << QStringLiteral("contextSubmenu:resolvedSourceItem=%1").arg(psSrc ? psSrc->objectName() : QStringLiteral("null"));
+
+            if (peekMenuObj) {
+                QMetaObject::invokeMethod(peekMenuObj, "closeInternally");
+                pumpMs(30);
+            }
+
+            // Mini Ravel <select> list popup
+            QObject* peekSelObj = peekWinObj ? peekWinObj->findChild<QObject*>(QStringLiteral("peekSelectPopup")) : nullptr;
+            if (peekWinObj && peekFrame && peekSelObj) {
+                QVariantList selItems;
+                selItems.append(QVariantMap {
+                    { QStringLiteral("type"), QStringLiteral("option") },
+                    { QStringLiteral("id"), 0 },
+                    { QStringLiteral("label"), QStringLiteral("One") },
+                    { QStringLiteral("selected"), true },
+                });
+                selItems.append(QVariantMap {
+                    { QStringLiteral("type"), QStringLiteral("option") },
+                    { QStringLiteral("id"), 1 },
+                    { QStringLiteral("label"), QStringLiteral("Two") },
+                    { QStringLiteral("selected"), false },
+                });
+                QVariantMap selReq;
+                selReq.insert(QStringLiteral("requestId"), QStringLiteral("verify-glass-select"));
+                selReq.insert(QStringLiteral("kind"), QStringLiteral("select"));
+                selReq.insert(QStringLiteral("x"), 40.0);
+                selReq.insert(QStringLiteral("y"), 60.0);
+                selReq.insert(QStringLiteral("width"), 160.0);
+                selReq.insert(QStringLiteral("height"), 28.0);
+                selReq.insert(QStringLiteral("items"), selItems);
+                QMetaObject::invokeMethod(peekSelObj, "openFor",
+                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(peekFrame))),
+                    Q_ARG(QVariant, selReq));
+                pumpUntil([&]() { return peekSelObj->property("visible").toBool(); }, 1000);
+                pumpMs(60);
+            }
+            SurfaceSpec const selSpec { 24, "Mini Ravel <select> list", "peekSelectPopup", false, "card", false, false, rowH, true };
+            SurfaceReport const selRep = inspectSurface(peekSelObj, selSpec, theme);
+            QObject* selSrc = selRep.glassBg ? selRep.glassBg->property("resolvedSourceItem").value<QObject*>() : nullptr;
+            bool const selNoRec = peekSelObj && !isAncestorOfPopup(peekBackdrop, peekSelObj);
+            if (!selRep.compliant)
+                issues << QStringLiteral("selectPopup:%1").arg(selRep.detail);
+            if (!peekBackdrop || selSrc != peekBackdrop)
+                issues << QStringLiteral("selectPopup:resolvedSourceItem=%1").arg(selSrc ? selSrc->objectName() : QStringLiteral("null"));
+            if (!selNoRec)
+                issues << QStringLiteral("selectPopup:backdrop-recursion");
+
+            if (peekSelObj) {
+                QMetaObject::invokeMethod(peekSelObj, "closeQuietly");
+                pumpMs(30);
+            }
+
+            bool dismissedOk = false;
+            if (peekWinObj) {
+                QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                dismissedOk = pumpUntil([&]() { return !peekWinObj->property("visible").toBool(); }, 1500);
+            }
+            if (!dismissedOk)
+                issues << QStringLiteral("dismiss-failed");
+
+            bool const miniGlassOk = issues.isEmpty();
+            reportStep(QStringLiteral("mini-ravel-glass"), miniGlassOk,
+                miniGlassOk
+                    ? QStringLiteral("backdrop=peekWindowFrame spacePicker+menu+submenu+select compliant, dark/light parity=ok, esc=ok, no-recursion=ok")
+                    : issues.join(QStringLiteral("; ")));
         }
 
         // 7. Warn-only source lint

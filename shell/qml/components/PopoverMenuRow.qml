@@ -383,7 +383,9 @@ Item {
                 : (row.isDestructive ? Theme.danger : Theme.textPrimary)
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody - 1
-            font.weight: (row.inSubmenu && row.isChecked && !row.checkGroup) ? Theme.fontWeightSemiBold : Theme.fontWeightMedium
+            font.weight: ((row.inSubmenu && row.isChecked && !row.checkGroup) || (row.isChecked && Boolean(row.modelData.boldChecked)))
+                ? Theme.fontWeightSemiBold
+                : Theme.fontWeightMedium
             font.hintingPreference: Font.PreferNoHinting
             elide: Text.ElideRight
         }
@@ -421,7 +423,7 @@ Item {
                     anchors.centerIn: parent
                     name: "check"
                     opticalSize: 16
-                    color: Theme.workspaceAccent
+                    color: (row.isAction && row.modelData.checkColor) ? row.modelData.checkColor : Theme.workspaceAccent
                     scale: visible ? 1.0 : 0.8
 
                     Behavior on scale {

@@ -1450,6 +1450,127 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 dismissPeek();
             }
 
+            // 29. RAV-120 / RAV-86: Essentials right-click menu includes "Open in Mini Ravel"
+            // (hidden when peekEnabled=false), opens a normal non-sandboxed Mini Ravel even from
+            // a Sandboxed Space, and the tab right-click menu uses "Open in Mini Ravel" (not Peek).
+            {
+                tabMgr->switchWorkspace(sbWs);
+                pumpMs(120);
+                auto* essGrid = rootObj->findChild<QQuickItem*>(QStringLiteral("essentialsGrid"));
+                auto* essMenu = rootObj->findChild<QObject*>(QStringLiteral("essentialTileContextMenu"));
+                auto findMenuLabel = [](QObject* menuObj, QString const& itemId) -> QString {
+                    if (!menuObj)
+                        return QString();
+                    for (QVariant const& entry : menuObj->property("menuItems").toList()) {
+                        QVariantMap const m = entry.toMap();
+                        if (m.value(QStringLiteral("id")).toString() == itemId)
+                            return m.value(QStringLiteral("label")).toString();
+                    }
+                    return QString();
+                };
+
+                bool essLoaded29 = false;
+                QString essLabelOn;
+                QString essLabelOff;
+                bool essPeekOpened29 = false;
+                bool essPeekPriv29 = true;
+                QString essSrc29;
+                QString essAct29;
+                QString essPageTitle29;
+                QString essWinTitle29;
+                if (essGrid && essMenu) {
+                    if (loadAndReady(essTab, localBase + QStringLiteral("/read-cookie"))) {
+                        essLoaded29 = true;
+                        pumpMs(80);
+                        QMetaObject::invokeMethod(essGrid, "openTileContextMenu",
+                            Q_ARG(QVariant, essTab),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, false),
+                            Q_ARG(QVariant, 16.0),
+                            Q_ARG(QVariant, 16.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(essGrid))));
+                        pumpMs(40);
+                        essLabelOn = findMenuLabel(essMenu, QStringLiteral("open-in-peek"));
+                        QMetaObject::invokeMethod(essMenu, "closeInternally");
+
+                        config->setPeekEnabled(false);
+                        pumpMs(30);
+                        QMetaObject::invokeMethod(essGrid, "openTileContextMenu",
+                            Q_ARG(QVariant, essTab),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, false),
+                            Q_ARG(QVariant, 16.0),
+                            Q_ARG(QVariant, 16.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(essGrid))));
+                        pumpMs(40);
+                        essLabelOff = findMenuLabel(essMenu, QStringLiteral("open-in-peek"));
+                        QMetaObject::invokeMethod(essMenu, "closeInternally");
+
+                        config->setPeekEnabled(true);
+                        pumpMs(30);
+                        QMetaObject::invokeMethod(essGrid, "openTileContextMenu",
+                            Q_ARG(QVariant, essTab),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, false),
+                            Q_ARG(QVariant, 16.0),
+                            Q_ARG(QVariant, 16.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(essGrid))));
+                        pumpMs(40);
+                        QMetaObject::invokeMethod(essMenu, "menuItemTriggered",
+                            Q_ARG(QString, QStringLiteral("open-in-peek")));
+                        QMetaObject::invokeMethod(essMenu, "closeInternally");
+
+                        essPeekOpened29 = waitUntil([&]() {
+                            auto* pv = peekWebView();
+                            return peekActive()
+                                && pv
+                                && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                                && pv->title().startsWith(QStringLiteral("READ:"));
+                        }, 6000);
+                        auto* pv = peekWebView();
+                        essPeekPriv29 = pv && pv->isPageViewPrivate();
+                        essSrc29 = peekWin->property("sourceWorkspaceId").toString();
+                        essAct29 = peekWin->property("activeSpaceId").toString();
+                        essPageTitle29 = pv ? pv->title() : QString();
+                        essWinTitle29 = peekWin->property("title").toString();
+                    }
+                }
+
+                QString tabMenuLabel;
+                if (sidebarList && tabCtxMenu) {
+                    QMetaObject::invokeMethod(sidebarList, "openTabContextMenu",
+                        Q_ARG(QVariant, sbCookieTab),
+                        Q_ARG(QVariant, false),
+                        Q_ARG(QVariant, QString()),
+                        Q_ARG(QVariant, 20.0),
+                        Q_ARG(QVariant, 20.0),
+                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                    pumpMs(40);
+                    tabMenuLabel = findMenuLabel(tabCtxMenu, QStringLiteral("open-in-peek"));
+                    QMetaObject::invokeMethod(tabCtxMenu, "closeInternally");
+                }
+
+                bool const step29Ok = essLoaded29
+                    && essLabelOn == QStringLiteral("Open in Mini Ravel")
+                    && essLabelOff.isEmpty()
+                    && essPeekOpened29
+                    && !essPeekPriv29
+                    && essSrc29 == QStringLiteral("default")
+                    && essAct29 == QStringLiteral("default")
+                    && essPageTitle29.contains(QStringLiteral("rav113=normal_secret"))
+                    && !essPageTitle29.contains(QStringLiteral("rav120=sandbox_only"))
+                    && essWinTitle29.contains(QStringLiteral("Mini Ravel"))
+                    && !essWinTitle29.contains(QStringLiteral("Peek"), Qt::CaseInsensitive)
+                    && tabMenuLabel == QStringLiteral("Open in Mini Ravel");
+                check(step29Ok,
+                    QStringLiteral("29.essential-menu-open-in-mini-ravel-and-naming"),
+                    QStringLiteral("loaded=%1 essOn='%2' essOff='%3' opened=%4 priv=%5 src=%6 act=%7 page='%8' winTitle='%9' tabLabel='%10'")
+                        .arg(essLoaded29).arg(essLabelOn, essLabelOff)
+                        .arg(essPeekOpened29).arg(essPeekPriv29)
+                        .arg(essSrc29, essAct29, essPageTitle29, essWinTitle29, tabMenuLabel));
+                dismissPeek();
+            }
+
             tabMgr->closeTab(sbCookieTab);
             QObject::disconnect(promoteConn2);
         }
