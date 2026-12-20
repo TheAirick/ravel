@@ -1079,6 +1079,93 @@ bool runVerifySettings(VerifyContext& ctx)
                                       << " mode=" << peekMode.toStdString() << '\n';
                     }
 
+                    // RAV-86 round 5: Escape on the Space menu with pointer resting on the chevron
+                    // must NOT swallow the next click on the chevron, while clicking the chevron
+                    // directly while open still toggles it closed cleanly.
+                    {
+                        QString tempWsId;
+                        if (tabMgr->workspaceCount() < 2) {
+                            tempWsId = tabMgr->createWorkspace(
+                                QStringLiteral("VerifySpace"), QStringLiteral("V"), QColor(QStringLiteral("#34D399")));
+                            pumpMs(60);
+                        }
+                        auto* pickerBtn = findQuickItem(peekWin->contentItem(), QStringLiteral("peekSpacePickerButton"));
+                        auto* pickerPopover = peekWin->findChild<QObject*>(QStringLiteral("peekSpacePickerPopover"));
+                        bool opened1 = false;
+                        bool closedByEsc = false;
+                        bool reopenedOnNextClick = false;
+                        bool closedByChevronClick = false;
+                        bool stayedClosed = false;
+                        if (pickerBtn && pickerBtn->isVisible() && pickerPopover) {
+                            QPointF const chevronCenter = pickerBtn->mapToScene(
+                                QPointF(pickerBtn->width() * 0.5, pickerBtn->height() * 0.5));
+                            auto moveToChevron = [&](QPointF const& fromPt) {
+                                QPointF const gp = peekWin->mapToGlobal(chevronCenter);
+                                QHoverEvent hv(QEvent::HoverMove, chevronCenter, gp, fromPt, Qt::NoModifier);
+                                QCoreApplication::sendEvent(peekWin, &hv);
+                                QMouseEvent mv(QEvent::MouseMove, chevronCenter, gp, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(peekWin, &mv);
+                                pumpMs(25);
+                            };
+                            auto clickChevron = [&]() {
+                                QPointF const gp = peekWin->mapToGlobal(chevronCenter);
+                                QMouseEvent press(QEvent::MouseButtonPress, chevronCenter, gp, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QMouseEvent release(QEvent::MouseButtonRelease, chevronCenter, gp, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(peekWin, &press);
+                                QCoreApplication::sendEvent(peekWin, &release);
+                            };
+
+                            moveToChevron(QPointF(0, 0));
+                            clickChevron();
+                            opened1 = pumpUntil([&]() {
+                                return pickerPopover->property("visible").toBool()
+                                    && pickerPopover->property("isOpen").toBool();
+                            }, 800);
+                            pumpMs(40);
+
+                            // Keep pointer resting on the chevron, then dismiss with Escape.
+                            moveToChevron(chevronCenter);
+                            peekWin->requestActivate();
+                            QKeyEvent escPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                            QKeyEvent escRelease(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                            QCoreApplication::sendEvent(peekWin, &escPress);
+                            QCoreApplication::sendEvent(peekWin, &escRelease);
+                            closedByEsc = pumpUntil([&]() {
+                                return !pickerPopover->property("visible").toBool()
+                                    && !peekWin->property("spacePickerOpen").toBool()
+                                    && peekWin->isVisible();
+                            }, 800);
+                            pumpMs(30);
+
+                            // One click on the chevron must immediately reopen the menu.
+                            clickChevron();
+                            reopenedOnNextClick = pumpUntil([&]() {
+                                return pickerPopover->property("visible").toBool()
+                                    && pickerPopover->property("isOpen").toBool();
+                            }, 600);
+                            pumpMs(40);
+
+                            // Clicking the chevron while open must close it without bouncing back open.
+                            clickChevron();
+                            closedByChevronClick = pumpUntil([&]() {
+                                return !pickerPopover->property("visible").toBool()
+                                    && !peekWin->property("spacePickerOpen").toBool();
+                            }, 800);
+                            pumpMs(100);
+                            stayedClosed = !pickerPopover->property("visible").toBool()
+                                && !peekWin->property("spacePickerOpen").toBool();
+                        }
+                        if (!tempWsId.isEmpty()) {
+                            tabMgr->deleteWorkspace(tempWsId);
+                            pumpMs(40);
+                        }
+                        reportStep(QStringLiteral("6b.mini-ravel-space-menu-escape-reopen"),
+                            opened1 && closedByEsc && reopenedOnNextClick && closedByChevronClick && stayedClosed,
+                            QStringLiteral("opened1=%1 escClosed=%2 reopened=%3 chevronClosed=%4 stayedClosed=%5")
+                                .arg(opened1).arg(closedByEsc).arg(reopenedOnNextClick)
+                                .arg(closedByChevronClick).arg(stayedClosed));
+                    }
+
                     QVariant promotedIdVar;
                     QMetaObject::invokeMethod(
                         peekWin,
@@ -3971,17 +4058,6 @@ bool runVerifySettings(VerifyContext& ctx)
                                 if (kPeekWordRe.match(m.captured(1)).hasMatch())
                                     step24Fail << QStringLiteral("%1 qsTr(\"%2\")").arg(QFileInfo(path).fileName(), m.captured(1));
                             }
-                            if (path.endsWith(QLatin1String("/PeekWindow.qml"))) {
-                                QStringList const lines = text.split(QLatin1Char('\n'));
-                                for (int i = 0; i < lines.size(); ++i) {
-                                    if (lines[i].trimmed().startsWith(QLatin1String("title:"))) {
-                                        for (int j = i; j < std::min<int>(i + 4, lines.size()); ++j) {
-                                            if (lines[j].contains(QStringLiteral("Peek")) && !lines[j].trimmed().startsWith(QLatin1String("//")))
-                                                step24Fail << QStringLiteral("PeekWindow title line %1: %2").arg(j + 1).arg(lines[j].trimmed());
-                                        }
-                                    }
-                                }
-                            }
                         } else if (path.endsWith(QLatin1String("/SettingsShortcutCatalog.js"))
                             || path.endsWith(QLatin1String("/SettingsIndex.js"))) {
                             auto matches = kJsFieldRe.globalMatch(text);
@@ -3994,6 +4070,17 @@ bool runVerifySettings(VerifyContext& ctx)
                     }
                     if (scannedFiles == 0)
                         step24Fail << QStringLiteral("scanned 0 QML/JS resource files");
+
+                    // Live Mini Ravel window title check (replaces brittle PeekWindow.qml line scan).
+                    if (auto* peekWinObj24 = rootObj->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
+                        QString const idleTitle = peekWinObj24->title();
+                        if (!peekWinObj24->isVisible() && idleTitle != QStringLiteral("Mini Ravel"))
+                            step24Fail << QStringLiteral("peekWindow idle title '%1' (want 'Mini Ravel')").arg(idleTitle);
+                        if (idleTitle.contains(QStringLiteral("Peek"), Qt::CaseInsensitive))
+                            step24Fail << QStringLiteral("peekWindow title contains Peek: '%1'").arg(idleTitle);
+                    } else {
+                        step24Fail << QStringLiteral("peekWindow not found for title check");
+                    }
 
                     // Settings search still finds Mini Ravel.
                     tabMgr->openSettings(QStringLiteral("general"));
@@ -4048,7 +4135,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (24/24 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (25/25 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

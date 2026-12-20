@@ -218,8 +218,9 @@ Item {
             items.push({ separator: true })
             items.push({ id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true })
         } else {
-            var isInternalRow = rowUrl.toLowerCase().indexOf("ravel://") === 0
-            if (RavelConfig.peekEnabled && slotTabId >= 0 && !isInternalRow) {
+            var trimmedUrl = rowUrl.trim()
+            var isInternalRow = trimmedUrl.toLowerCase().indexOf("ravel://") === 0
+            if (RavelConfig.peekEnabled && slotTabId >= 0 && trimmedUrl.length > 0 && !isInternalRow) {
                 items.push({ id: "open-in-peek", label: qsTr("Open in Mini Ravel") })
                 items.push({ separator: true })
             }

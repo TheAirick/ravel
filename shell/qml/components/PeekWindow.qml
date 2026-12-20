@@ -187,7 +187,7 @@ Window {
                 peekWin.openSpacePicker()
         } else {
             if (spacePickerPopover._openIntent)
-                spacePickerPopover.close()
+                spacePickerPopover.closeFromHost(false)
         }
     }
 
@@ -227,7 +227,7 @@ Window {
         if (immediate)
             spacePickerPopover.closeInternally()
         else if (spacePickerPopover._openIntent)
-            spacePickerPopover.close()
+            spacePickerPopover.closeFromHost(false)
         peekWin.spacePickerOpen = false
     }
 
@@ -2007,7 +2007,11 @@ Window {
         cardMaxWidth: 280
         onPopupAboutToShow: peekWin.spacePickerOpen = true
         onAboutToHide: {
-            peekWin._spacePickerClosedOnTogglePress = pickerBtnMouse.containsMouse
+            var dismissedOutside = !spacePickerPopover.closedByEscape
+                && !spacePickerPopover.closedByAction
+                && !spacePickerPopover.closedInternally
+                && !spacePickerPopover._closedByHost
+            peekWin._spacePickerClosedOnTogglePress = dismissedOutside && pickerBtnMouse.containsMouse
             peekWin.spacePickerOpen = false
         }
         onClosed: peekWin.spacePickerOpen = false
