@@ -2,10 +2,10 @@ use crate::{send_request_raw, unwrap_response, CliError};
 use ravel_ipc::{
     check_public_web_url, resolve_automation_socket_path, resolve_socket_path,
     validate_auth_http_url, validate_url, AgentResponse, AuthReadResponse, ClickRequest,
-    CloseTabRequest, Command, ConsoleRequest, FillRequest, KeyRequest, LiveTabsRequest,
-    NavigateRequest, OpenTabRequest, OpenVisibleRequest, RavelConfig, ReadFormat, ReadRequest,
-    RequestEnvelope, ResponsePayload, ScreenshotRequest, SleepTabRequest, SnapshotRequest,
-    TypeRequest, UntrustedContent, WaitRequest, MAX_FRAME_BYTES,
+    CloseTabRequest, Command, ConsoleRequest, FillRequest, KeyRequest, LeaveForUserRequest,
+    LiveTabsRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest, RavelConfig, ReadFormat,
+    ReadRequest, RequestEnvelope, ResponsePayload, ScreenshotRequest, SleepTabRequest,
+    SnapshotRequest, TypeRequest, UntrustedContent, WaitRequest, MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
@@ -878,7 +878,31 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                         None,
                     ))
                 })?;
-            Ok(Command::OpenTab(OpenTabRequest { url: norm, space }))
+            Ok(Command::OpenTab(OpenTabRequest {
+                url: norm,
+                space,
+                leave_for_user: args
+                    .get("leave_for_user")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                agent_name: opt_str(args, "agent_name"),
+            }))
+        }
+        "ravel_leave_for_user" | "leave_for_user" => {
+            let space = opt_str(args, "space");
+            let tab_id = opt_str(args, "tab_id").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_leave_for_user requires a 'tab_id'",
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            Ok(Command::LeaveForUser(LeaveForUserRequest {
+                tab_id,
+                space,
+                agent_name: opt_str(args, "agent_name"),
+            }))
         }
         "ravel_navigate" => {
             let space = opt_str(args, "space");
@@ -1273,7 +1297,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_open_tab",
-            "description": "Open a new live tab in an agent-allowed Space (defaults to Automation). In the Automation Space, Read-only access is enough to open, read, navigate, wait on, and close your own tabs; clicking and typing still require Full access. When \"Let agents browse public websites\" is on and Logins is Sandboxed (or Off in the Automation Space), any public http:// or https:// website opens with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Allowed websites only gates signed-in tabs (Share saved logins). Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Open a new live tab in an agent-allowed Space (defaults to Automation). In the Automation Space, Read-only access is enough to open, read, navigate, wait on, leave, and close your own tabs; clicking and typing still require Full access. When \"Let agents browse public websites\" is on and Logins is Sandboxed (or Off in the Automation Space), any public http:// or https:// website opens with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Allowed websites only gates signed-in tabs (Share saved logins). Pass leave_for_user: true to keep this tab for the person to look at later: it stays, asleep, until they open or close it. Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1284,9 +1308,42 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "url": { "type": "string" },
-                    "space": { "type": "string" }
+                    "space": { "type": "string" },
+                    "leave_for_user": {
+                        "type": "boolean",
+                        "description": "Keep this tab for the person to look at later. It stays, asleep, until they open or close it."
+                    },
+                    "agent_name": {
+                        "type": "string",
+                        "description": "Optional name to show when the person hovers the left-for-you marker."
+                    }
                 },
                 "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "ravel_leave_for_user",
+            "description": "Keep this tab for the person to look at later. It stays, asleep, until they open or close it.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": {
+                        "type": "string",
+                        "description": "The ID of your tab in the Automation Space to keep for the person."
+                    },
+                    "agent_name": {
+                        "type": "string",
+                        "description": "Optional name to show when the person hovers the left-for-you marker."
+                    },
+                    "space": { "type": "string" }
+                },
+                "required": ["tab_id"]
             }
         }),
         json!({
@@ -1403,6 +1460,7 @@ mod tests {
             "ravel_open_visible",
             "ravel_sleep_tab",
             "ravel_open_tab",
+            "ravel_leave_for_user",
             "ravel_navigate",
             "ravel_close_tab",
             "ravel_console",
@@ -1448,6 +1506,72 @@ mod tests {
             assert_eq!(inner["status"], "denied");
             assert_eq!(inner["reason"], "automation_disabled");
         }
+    }
+
+    #[test]
+    fn mcp_leave_for_user_and_open_tab_leave_option_build_commands_and_respect_kill_switch() {
+        let cmd_leave = build_mcp_command(
+            "ravel_leave_for_user",
+            &json!({ "tab_id": "7", "agent_name": "Rune" }),
+        )
+        .expect("build ravel_leave_for_user");
+        assert_eq!(
+            cmd_leave,
+            Command::LeaveForUser(LeaveForUserRequest {
+                tab_id: "7".to_owned(),
+                space: None,
+                agent_name: Some("Rune".to_owned()),
+            })
+        );
+
+        let cmd_alias = build_mcp_command("leave_for_user", &json!({ "tab_id": 9 }))
+            .expect("build leave_for_user alias");
+        assert_eq!(
+            cmd_alias,
+            Command::LeaveForUser(LeaveForUserRequest {
+                tab_id: "9".to_owned(),
+                space: None,
+                agent_name: None,
+            })
+        );
+
+        let cmd_open_leave = build_mcp_command(
+            "ravel_open_tab",
+            &json!({
+                "url": "https://example.com/research",
+                "leave_for_user": true,
+                "agent_name": "Rune"
+            }),
+        )
+        .expect("build ravel_open_tab with leave_for_user");
+        assert_eq!(
+            cmd_open_leave,
+            Command::OpenTab(OpenTabRequest {
+                url: "https://example.com/research".to_owned(),
+                space: None,
+                leave_for_user: true,
+                agent_name: Some("Rune".to_owned()),
+            })
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = false\n").expect("write cfg");
+        let fake_sock = dir.path().join("never_touched.sock");
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"ravel_leave_for_user","arguments":{"tab_id":"7"}}}"#,
+            "\n",
+        );
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, Some(&fake_sock)).expect("serve_mcp");
+        let line: Value = serde_json::from_slice(&output).expect("json");
+        assert_eq!(line["result"]["isError"], true);
+        let txt = line["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text content");
+        let inner: Value = serde_json::from_str(txt).expect("inner json");
+        assert_eq!(inner["reason"], "automation_disabled");
     }
 
     #[test]
@@ -1502,7 +1626,7 @@ mod tests {
     #[test]
     fn mcp_tools_list_includes_annotations_on_every_tool() {
         let tools = mcp_tool_definitions();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 16);
         for tool in &tools {
             let name = tool["name"].as_str().expect("name");
             let ann = tool

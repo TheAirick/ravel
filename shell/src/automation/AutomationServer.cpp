@@ -694,7 +694,8 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
             || l == QStringLiteral("wait")
             || l == QStringLiteral("split")
             || l == QStringLiteral("switch_space")
-            || l == QStringLiteral("sleep_tab");
+            || l == QStringLiteral("sleep_tab")
+            || l == QStringLiteral("leave_for_user");
     };
 
     if (cmdType.compare(QStringLiteral("eval"), Qt::CaseInsensitive) == 0) {

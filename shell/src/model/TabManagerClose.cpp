@@ -1005,9 +1005,12 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     {
         TabEntry const& closing = m_tabs.at(row);
         QString const trimmedUrl = closing.url.trimmed();
-        // RAV-42 §1.2 & RAV-67: Agent-opened and untouched draft tabs skip m_closedTabs so
-        // Ctrl+Shift+T never resurrects them.
-        if (!closing.agentOpened
+        // RAV-42 §1.2 & RAV-67 & RAV-146: Keep closed agent tabs in Recently closed unless the tab
+        // ran in a logged-out private session inside a shared Space (no sandboxed Space to reopen
+        // into, and private tabs must not leak into non-private history/lists).
+        bool const closingSandboxed = isTabSandboxedSession(closing);
+        bool const skipPrivateAgentClose = closing.agentOpened && closingSandboxed && !isWorkspaceSandboxed(closing.workspaceId);
+        if (!skipPrivateAgentClose
             && !closing.isDraftTab
             && closing.internalPage.isEmpty()
             && !trimmedUrl.isEmpty()
@@ -1041,6 +1044,7 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
                 }
                 rec.isPinned = closing.isPinned;
                 rec.isEssential = closing.isEssential;
+                rec.sandboxed = closingSandboxed;
                 rec.index = row;
                 rec.closedAtMs = QDateTime::currentMSecsSinceEpoch();
                 closedRecord = std::move(rec);
@@ -1202,8 +1206,10 @@ int TabManager::reopenLastClosedTab()
     int matchIdx = -1;
     for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0; --i) {
         ClosedTabRecord const& candidate = m_closedTabs.at(i);
-        if (candidate.workspaceId == m_currentWorkspaceId
-            || (!activeSandboxed && (candidate.isEssential || workspaceById(candidate.workspaceId) == nullptr))) {
+        bool const sameSpace = (candidate.workspaceId == m_currentWorkspaceId);
+        if ((sameSpace && (!candidate.sandboxed || activeSandboxed))
+            || (!activeSandboxed && !candidate.sandboxed
+                && (candidate.isEssential || workspaceById(candidate.workspaceId) == nullptr))) {
             matchIdx = i;
             break;
         }
@@ -1356,6 +1362,8 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
     out.reserve(std::min<int>(maxRows, static_cast<int>(m_closedTabs.size())));
     for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0 && out.size() < maxRows; --i) {
         ClosedTabRecord const& rec = m_closedTabs.at(i);
+        if (rec.sandboxed)
+            continue;
         if (rec.workspaceId != wsId && !(rec.isEssential || workspaceById(rec.workspaceId) == nullptr))
             continue;
         QVariantMap row;

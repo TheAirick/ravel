@@ -35,6 +35,8 @@ struct SidebarRow {
     bool agentActive { false };
     bool agentPaused { false };
     bool agentTakenOver { false };
+    bool leftForUser { false };
+    QString leftByAgent;
     bool isAudible { false };
     bool isMuted { false };
     bool isInPip { false };
@@ -122,6 +124,8 @@ public:
         AgentActiveRole,
         AgentPausedRole,
         AgentTakenOverRole,
+        LeftForUserRole,
+        LeftByAgentRole,
         ViewModeRole,
         TileCountRole,
         CanUnloadRole,

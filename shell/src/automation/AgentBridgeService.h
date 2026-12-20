@@ -46,6 +46,7 @@ public:
     static constexpr int kMaxAgentTabsPerSpace = 8;
     static constexpr int kMaxAgentTabsTotal = 12;
     static constexpr int kMaxAgentLiveViews = 4;
+    static constexpr int kMaxLeftForUserTabs = 20;
     static constexpr int kAutoWakeTimeoutMs = 10000;
     static constexpr int kHiddenScreenshotWaitMs = 1500;
     // RAV-49 live-tab DNS: a command waiting on a lookup answers this long before the client
@@ -171,6 +172,9 @@ private:
     void handleSplit(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSwitchSpace(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSleepTab(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleLeaveForUser(QJsonObject const& cmdObj, CompletionCallback callback);
+    int countLeftForUserTabs() const;
+    bool sleepTabNow(int tabId);
 
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;

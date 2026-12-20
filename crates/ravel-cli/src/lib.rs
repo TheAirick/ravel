@@ -12,12 +12,13 @@ use ravel_ipc::{
     supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
     AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust, AutomationWeb,
     ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, ErrorCode, FillRequest,
-    FrameError, KeyRequest, LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest,
-    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
-    PaletteListRequest, PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest,
-    RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest,
-    SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode,
-    TypeRequest, UntrustedContent, UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME,
+    FrameError, KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenRequest,
+    OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem,
+    PaletteItemKind, PaletteListRequest, PathError, ProtocolVersionError, RavelConfig, ReadFormat,
+    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest,
+    SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UrlValidationError, WaitRequest,
+    AUTOMATION_SOCKET_FILE_NAME,
     MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
@@ -159,6 +160,14 @@ pub enum CliCommand {
         /// Target Space name or ID (defaults to Automation).
         #[arg(long, value_name = "SPACE")]
         space: Option<String>,
+
+        /// Keep this tab for the person to look at later. It stays, asleep, until they open or close it.
+        #[arg(long = "leave-for-user", alias = "leave")]
+        leave_for_user: bool,
+
+        /// Optional agent name to show when hovering the left-for-you marker.
+        #[arg(long = "by", alias = "agent-name", value_name = "NAME")]
+        agent_name: Option<String>,
     },
 
     /// Navigate an existing live tab to an allowlisted URL in the background.
@@ -348,6 +357,17 @@ pub enum CliCommand {
         /// Optional Space name or ID.
         #[arg(long, value_name = "SPACE")]
         space: Option<String>,
+    },
+
+    /// Keep one of your tabs in the Automation Space for the person to look at later. It stays, asleep, until they open or close it.
+    #[command(name = "leave", visible_alias = "leave-for-user")]
+    Leave {
+        /// Tab ID to keep for the person.
+        tab_id: String,
+
+        /// Optional agent name to show when hovering the left-for-you marker.
+        #[arg(long = "by", alias = "agent-name", value_name = "NAME")]
+        agent_name: Option<String>,
     },
 
     /// Run an opt-in stdio JSON-RPC 2.0 MCP server backed by Ravel's local automation policy gates.
@@ -815,7 +835,12 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 interactive_only: *interactive_only,
             })
         }
-        CliCommand::OpenTab { url, space } => {
+        CliCommand::OpenTab {
+            url,
+            space,
+            leave_for_user,
+            agent_name,
+        } => {
             let (norm, _) = validate_auth_http_url(url)
                 .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
                 .map_err(|reason| UrlValidationError {
@@ -825,8 +850,15 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             Command::OpenTab(OpenTabRequest {
                 url: norm,
                 space: space.clone(),
+                leave_for_user: *leave_for_user,
+                agent_name: agent_name.clone(),
             })
         }
+        CliCommand::Leave { tab_id, agent_name } => Command::LeaveForUser(LeaveForUserRequest {
+            tab_id: tab_id.clone(),
+            space: None,
+            agent_name: agent_name.clone(),
+        }),
         CliCommand::Navigate { tab, url, space } => {
             let (norm, _) = validate_auth_http_url(url)
                 .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
@@ -1155,7 +1187,8 @@ pub(crate) fn run_with_socket_overrides(
         | CliCommand::Console { .. }
         | CliCommand::Split { .. }
         | CliCommand::SwitchSpace { .. }
-        | CliCommand::SleepTab { .. } => true,
+        | CliCommand::SleepTab { .. }
+        | CliCommand::Leave { .. } => true,
         CliCommand::Snapshot {
             space, url, tab, ..
         } => {
@@ -2769,7 +2802,12 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
                     } else {
                         " "
                     };
-                    format!("{active} {tid}  ({space})  {title} — {url}")
+                    let left_tag = if t["left_for_user"].as_bool().unwrap_or(false) {
+                        " [left]"
+                    } else {
+                        ""
+                    };
+                    format!("{active} {tid}{left_tag}  ({space})  {title} — {url}")
                 })
                 .collect();
             lines.join("\n")
@@ -2823,6 +2861,14 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
             resp.width.unwrap_or(0),
             resp.height.unwrap_or(0),
             b64.len()
+        )
+    } else if resp.left_for_user == Some(true) {
+        let space = sanitize_terminal_single_line(resp.space.as_deref().unwrap_or("Automation"));
+        let state =
+            sanitize_terminal_single_line(resp.lifecycle_state.as_deref().unwrap_or("asleep"));
+        format!(
+            "left tab {} for the user ({space}, {state})",
+            resp.tab_id.unwrap_or(-1)
         )
     } else if let Some(ref state) = resp.lifecycle_state {
         format!("tab {} -> {state}", resp.tab_id.unwrap_or(-1))
@@ -3750,7 +3796,58 @@ mod tests {
             Command::OpenTab(OpenTabRequest {
                 url: "https://github.com/ravel".to_owned(),
                 space: Some("Automation".to_owned()),
+                leave_for_user: false,
+                agent_name: None,
             })
+        );
+
+        let open_leave_args = CliArgs::try_parse_from([
+            "ravel",
+            "open-tab",
+            "https://github.com/ravel/docs",
+            "--leave-for-user",
+            "--by",
+            "Rune",
+        ])
+        .expect("parse open-tab --leave-for-user");
+        let open_leave_env =
+            build_request_envelope(&open_leave_args.command).expect("build open-tab leave env");
+        assert_eq!(
+            open_leave_env.command,
+            Command::OpenTab(OpenTabRequest {
+                url: "https://github.com/ravel/docs".to_owned(),
+                space: None,
+                leave_for_user: true,
+                agent_name: Some("Rune".to_owned()),
+            })
+        );
+
+        let leave_args =
+            CliArgs::try_parse_from(["ravel", "leave", "42", "--by", "Rune"]).expect("parse leave");
+        let leave_env = build_request_envelope(&leave_args.command).expect("build leave env");
+        assert_eq!(
+            leave_env.command,
+            Command::LeaveForUser(LeaveForUserRequest {
+                tab_id: "42".to_owned(),
+                space: None,
+                agent_name: Some("Rune".to_owned()),
+            })
+        );
+        let leave_fmt = format_agent_response(&AgentResponse {
+            ok: true,
+            status: "ok".to_owned(),
+            tab_id: Some(42),
+            space: Some("Automation".to_owned()),
+            left_for_user: Some(true),
+            left_by: Some("Rune".to_owned()),
+            lifecycle_state: Some("discarded".to_owned()),
+            is_loaded: Some(false),
+            ..AgentResponse::default()
+        })
+        .expect("format leave response");
+        assert_eq!(
+            leave_fmt,
+            "left tab 42 for the user (Automation, discarded)"
         );
 
         let nav_args = CliArgs::try_parse_from([

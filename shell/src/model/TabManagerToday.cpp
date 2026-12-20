@@ -83,7 +83,7 @@ void TabManager::computeArchiveWarning(
 
 bool TabManager::isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const
 {
-    if (tab.id == m_activeTabId || tab.isAudible || tab.isInPip || tab.agentActive || tab.agentBusy)
+    if (tab.id == m_activeTabId || tab.isAudible || tab.isInPip || tab.agentActive || tab.agentBusy || tab.leftForUser)
         return true;
     if (m_pendingTabCloses.contains(tab.id))
         return true;

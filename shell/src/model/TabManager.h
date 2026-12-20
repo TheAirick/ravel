@@ -170,6 +170,10 @@ struct TabEntry {
     bool agentOpened { false };
     bool agentLive { false };
     bool agentBusy { false };
+    // RAV-146: Agent tab marked "left for you" stays saved and asleep in the Automation Space
+    // until the user selects, moves, or closes it.
+    bool leftForUser { false };
+    QString leftByAgent;
     // Strictly in-memory Stage-2 discard snapshot (NEVER written to session.json or disk).
     std::optional<DiscardSnapshot> discardSnapshot;
     bool isAudible { false };
@@ -333,6 +337,8 @@ public:
         AgentPausedRole,
         AgentOpenedRole,
         AgentLiveRole,
+        LeftForUserRole,
+        LeftByAgentRole,
         WorkspaceSandboxedRole,
         PaneIndexRole,
         ReaderStateRole,
@@ -433,7 +439,14 @@ public:
         bool activate = true);
     Q_INVOKABLE int createAgentTab(
         QString const& workspaceId,
-        QString const& url = QString());
+        QString const& url = QString(),
+        bool leftForUser = false,
+        QString const& leftByAgent = QString());
+    Q_INVOKABLE bool leaveTabForUser(int tabId, QString const& agentName = QString());
+    Q_INVOKABLE bool isTabLeftForUser(int tabId) const;
+    Q_INVOKABLE QString tabLeftByAgent(int tabId) const;
+    int leftForUserTabCount() const;
+    static QString sanitizeAgentName(QString const& raw);
     Q_INVOKABLE bool copyTextToClipboard(QString const& text) const;
     Q_INVOKABLE void requestOpenInPeek(QString const& url = QString(), bool focusUrl = false);
     Q_INVOKABLE void requestOpenInPeekForSpace(
@@ -923,6 +936,7 @@ signals:
     void tabAgentActiveChanged(int tabId, bool active);
     void tabAgentPausedChanged(int tabId, bool paused);
     void tabAgentTakenOver(int tabId);
+    void tabLeftForUserChanged(int tabId, bool leftForUser);
     void spaceAttentionChanged(QString const& workspaceId);
     void tabSpawnedInBackground(int tabId);
     void tabsImported(QString batchId, int count);
@@ -960,6 +974,9 @@ private:
         bool isEssential { false };
         bool isDraftTab { false };
         bool agentOpened { false };
+        bool leftForUser { false };
+        QString leftByAgent;
+        bool startUnloaded { false };
         bool isMuted { false };
         QString groupId;
         QString workspaceId { QStringLiteral("default") };
@@ -1170,6 +1187,7 @@ private:
     void syncAutomationSpaceState(bool createdOnEnableTransition);
     void scheduleSessionSave();
     void notifyBeforeTabWake(int tabId);
+    bool claimLeftForUserTabIfNeeded(int tabId);
     bool isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const;
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
@@ -1201,6 +1219,7 @@ private:
         int stackMemberIndex { -1 };
         bool isPinned { false };
         bool isEssential { false };
+        bool sandboxed { false };
         int index { -1 };
         qint64 closedAtMs { 0 };
     };

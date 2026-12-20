@@ -1694,7 +1694,9 @@ mod tests {
     #[test]
     fn rav42_open_tab_navigate_and_close_tab_routing_and_local_denial() {
         use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
-        use ravel_ipc::{AgentResponse, ErrorCode, NavigateRequest, OpenTabRequest};
+        use ravel_ipc::{
+            AgentResponse, ErrorCode, LeaveForUserRequest, NavigateRequest, OpenTabRequest,
+        };
         use std::os::unix::net::UnixListener;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1768,6 +1770,22 @@ allowed_domains = ["github.com"]
                                     tab_id: Some(21),
                                     space: Some("Automation".to_owned()),
                                     url: Some(ot.url.clone()),
+                                    left_for_user: ot.leave_for_user.then_some(true),
+                                    left_by: ot.agent_name.clone(),
+                                    ..AgentResponse::default()
+                                })),
+                            ),
+                            Command::LeaveForUser(ref lf) => ResponseEnvelope::ok(
+                                req.id,
+                                ResponsePayload::Agent(Box::new(AgentResponse {
+                                    ok: true,
+                                    status: "ok".to_owned(),
+                                    tab_id: lf.tab_id.parse::<i64>().ok(),
+                                    space: Some("Automation".to_owned()),
+                                    left_for_user: Some(true),
+                                    left_by: lf.agent_name.clone(),
+                                    lifecycle_state: Some("discarded".to_owned()),
+                                    is_loaded: Some(false),
                                     ..AgentResponse::default()
                                 })),
                             ),
@@ -1806,6 +1824,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "https://github.com/ravel".to_owned(),
                     space: Some("readonly_space".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
         );
@@ -1827,6 +1847,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "https://evil.example/phish".to_owned(),
                     space: Some("automation".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
         );
@@ -1921,6 +1943,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "https://github.com/ravel".to_owned(),
                     space: None,
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
         );
@@ -1934,6 +1958,53 @@ allowed_domains = ["github.com"]
             other => panic!("expected forwarded open_tab ok, got {other:?}"),
         }
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // 6. Allowed open_tab(leave_for_user: true) and leave_for_user forward to live socket!
+        let leave_open = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                7,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://github.com/ravel".to_owned(),
+                    space: Some("automation".to_owned()),
+                    leave_for_user: true,
+                    agent_name: Some("Rune".to_owned()),
+                }),
+            ),
+        );
+        match leave_open.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.left_for_user, Some(true));
+                assert_eq!(ar.left_by.as_deref(), Some("Rune"));
+            }
+            other => panic!("expected forwarded open_tab leave ok, got {other:?}"),
+        }
+        let leave_req = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                8,
+                Command::LeaveForUser(LeaveForUserRequest {
+                    tab_id: "21".to_owned(),
+                    space: Some("automation".to_owned()),
+                    agent_name: Some("Rune".to_owned()),
+                }),
+            ),
+        );
+        match leave_req.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.tab_id, Some(21));
+                assert_eq!(ar.left_for_user, Some(true));
+                assert_eq!(ar.left_by.as_deref(), Some("Rune"));
+            }
+            other => panic!("expected forwarded leave_for_user ok, got {other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
 
         sd.trigger();
         handle.join().expect("join daemon");

@@ -129,6 +129,7 @@ pub enum Command {
     Split(SplitRequest),
     SwitchSpace(SwitchSpaceRequest),
     SleepTab(SleepTabRequest),
+    LeaveForUser(LeaveForUserRequest),
     ListTabs,
     CloseTab(CloseTabRequest),
     PaletteList(PaletteListRequest),
@@ -160,6 +161,10 @@ pub struct OpenTabRequest {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub leave_for_user: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
 }
 
 /// Parameters for navigating an existing live tab (`ravel navigate --tab <ID> <URL>`).
@@ -343,6 +348,16 @@ pub struct SleepTabRequest {
     pub tab_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+}
+
+/// Parameters for keeping one of the agent's own tabs in the Automation Space for the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaveForUserRequest {
+    pub tab_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
 }
 
 /// Parameters for closing a tracked tab (legacy `tab_N` in `raveld` or numeric live shell tab ID).
@@ -684,6 +699,10 @@ pub struct AgentResponse {
     pub lifecycle_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_loaded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_for_user: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_over: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1308,6 +1327,25 @@ mod tests {
                 Command::OpenTab(OpenTabRequest {
                     url: "https://github.com/ravel".to_owned(),
                     space: Some("Automation".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
+                }),
+            ),
+            RequestEnvelope::new(
+                28,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://github.com/ravel/docs".to_owned(),
+                    space: Some("Automation".to_owned()),
+                    leave_for_user: true,
+                    agent_name: Some("Rune".to_owned()),
+                }),
+            ),
+            RequestEnvelope::new(
+                29,
+                Command::LeaveForUser(LeaveForUserRequest {
+                    tab_id: "4".to_owned(),
+                    space: Some("Automation".to_owned()),
+                    agent_name: Some("Rune".to_owned()),
                 }),
             ),
             RequestEnvelope::new(

@@ -839,13 +839,38 @@ QVariantMap TabManager::applyWorkspaceMove(
         }
     }
 
+    QVector<int> clearedLeftTabIds;
+    bool clearedAnyLeft = false;
     for (int tid : unit.tabIds) {
         int const r = findIndexById(tid);
         if (r < 0)
             continue;
+        bool const wasLeft = m_tabs[r].leftForUser;
+        bool const wasAgentOpened = m_tabs[r].agentOpened;
         m_tabs[r].workspaceId = dest;
         m_tabs[r].isEssential = false;
         m_tabs[r].isPinned = targetPinned;
+        if (wasLeft || (wasAgentOpened && !isAutomationWorkspace(dest))) {
+            m_tabs[r].leftForUser = false;
+            m_tabs[r].leftByAgent.clear();
+            m_tabs[r].agentOpened = false;
+            m_tabs[r].agentActive = false;
+            m_tabs[r].agentPaused = false;
+            m_tabs[r].agentLive = false;
+            m_tabs[r].agentBusy = false;
+            if (wasAgentOpened && m_tabs[r].isMuted) {
+                m_tabs[r].isMuted = false;
+                if (m_tabs[r].webView)
+                    m_tabs[r].webView->setMuted(false);
+            }
+            bool const nowSandboxed = isTabSandboxedSession(m_tabs[r]);
+            if (m_tabs[r].webView && m_tabs[r].webView->privateSession() != nowSandboxed)
+                m_tabs[r].webView->setPrivateSession(nowSandboxed);
+            if (wasLeft) {
+                clearedLeftTabIds.append(tid);
+                clearedAnyLeft = true;
+            }
+        }
         if (unit.isGroupMove) {
             if (!unitGroupSet.contains(m_tabs[r].groupId))
                 m_tabs[r].groupId = unit.leadGroupId;
@@ -1075,6 +1100,10 @@ QVariantMap TabManager::applyWorkspaceMove(
         WorkspaceIdRole,
         WorkspaceProfileKeyRole,
         WorkspaceSandboxedRole,
+        LeftForUserRole,
+        LeftByAgentRole,
+        AgentOpenedRole,
+        IsMutedRole,
     };
     if (crossing) {
         changedRoles.append({
@@ -1105,6 +1134,10 @@ QVariantMap TabManager::applyWorkspaceMove(
             leadTitle = lead->title;
     }
 
+    for (int tid : clearedLeftTabIds)
+        emit tabLeftForUserChanged(tid, false);
+    if (clearedAnyLeft)
+        scheduleSessionSave();
     emit workspaceMoveUndoChanged();
     emit workspacesChanged();
     emit structureChanged();
@@ -1928,7 +1961,7 @@ bool TabManager::switchWorkspace(QString const& id)
         // while still never waking any sleeping tab.
         qint64 bestStamp = 0;
         for (auto const& t : m_tabs) {
-            if (t.isEssential || t.isDraftTab || t.workspaceId != id)
+            if (t.isEssential || t.isDraftTab || t.leftForUser || t.workspaceId != id)
                 continue;
             if (!isTabAwake(t) || isTabInCollapsedFolder(t) || otherWindowTabs.contains(t.id))
                 continue;
