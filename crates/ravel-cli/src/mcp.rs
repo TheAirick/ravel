@@ -1121,7 +1121,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_click",
-            "description": "Click an element by @eN ref or CSS selector in a full-control Space tab. Clicking a visible CAPTCHA challenge (or on a full-page challenge interstitial) is refused with ok: false, status: \"needs_attention\", reason: \"captcha\". Ordinary clicks on a page with a visible CAPTCHA widget return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
+            "description": "Click an element by @eN ref or CSS selector in a full-control Space tab. Clicking a visible CAPTCHA challenge, clicking a form's Submit control while a visible CAPTCHA is shown, or acting on a full-page challenge interstitial is refused with ok: false, status: \"needs_attention\", reason: \"captcha\". Ordinary non-submit clicks on a page with a visible CAPTCHA widget return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": true,
@@ -1180,7 +1180,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_key",
-            "description": "Send an allow-listed key press (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space) in a full-control Space tab.",
+            "description": "Send an allow-listed key press (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space) in a full-control Space tab. Activation and navigation keys into embedded frames are refused. While a visible CAPTCHA is shown, pressing Enter to submit the form or activation keys (Enter, Space) on submit controls are refused with ok: false, status: \"needs_attention\", reason: \"captcha\"; other keys in ordinary fields return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": true,

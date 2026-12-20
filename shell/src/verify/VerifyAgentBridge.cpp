@@ -3342,6 +3342,291 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(ovWebOffOk ? "true" : "false"));
                 }
 
+                // Check 19 (RAV-11): CAPTCHA visibility, partial form flow, text/image CAPTCHA, submit guards, iframe key guard, and fail-closed.
+                {
+                    QString const captchaSpaceId = tabMgr->createWorkspace(QStringLiteral("CaptchaTestSpace"));
+                    config->setSpaceAutomationTrust(captchaSpaceId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(captchaSpaceId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(captchaSpaceId, true);
+                    config->addSpaceAutomationDomain(captchaSpaceId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+
+                    auto openFixture = [&](QString const& path) -> int {
+                        int const tid = tabMgr->createAgentTab(captchaSpaceId, baseUrl + path);
+                        waitTabReady(tid, path);
+                        waitUntil([]() { return false; }, 120);
+                        return tid;
+                    };
+                    auto isCleanOk = [](QJsonObject const& r) {
+                        return r.value(QStringLiteral("ok")).toBool(false)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                            && r.value(QStringLiteral("reason")).toString().isEmpty();
+                    };
+                    auto isWidgetNoticeOk = [](QJsonObject const& r) {
+                        return r.value(QStringLiteral("ok")).toBool(false)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha")
+                            && !r.value(QStringLiteral("message")).toString().isEmpty();
+                    };
+                    auto isCaptchaBlocked = [](QJsonObject const& r) {
+                        return !r.value(QStringLiteral("ok")).toBool(true)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha");
+                    };
+                    auto hasValidPng = [](QJsonObject const& r) {
+                        QByteArray const png = QByteArray::fromBase64(r.value(QStringLiteral("png_base64")).toString().toLatin1());
+                        return png.size() > 32 && png.startsWith(QByteArrayLiteral("\x89PNG\r\n\x1a\n"));
+                    };
+                    auto tabUrlOf = [&](int tid) {
+                        auto* v = tabMgr->webViewForTab(tid);
+                        return v ? v->url() : QString();
+                    };
+
+                    if (tabMgr->activeWorkspaceId() == captchaSpaceId)
+                        tabMgr->switchWorkspace(roSpaceId);
+                    tabMgr->clearSpaceAttention(captchaSpaceId);
+
+                    // 1. Dormant invisible reCAPTCHA + badge + trigger button -> NO block, NO notice
+                    int const dormantTab = openFixture(QStringLiteral("/captcha-dormant-invisible"));
+                    QJsonObject const dRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), dormantTab } });
+                    QJsonObject const dSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), dormantTab } });
+                    QJsonObject const dShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), dormantTab } });
+                    QJsonObject const dFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), dormantTab }, { QStringLiteral("selector"), QStringLiteral("#sub-name") }, { QStringLiteral("value"), QStringLiteral("ravel") } });
+                    QJsonObject const dType = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("type") }, { QStringLiteral("tab_id"), dormantTab }, { QStringLiteral("text"), QStringLiteral("browser") } });
+                    QJsonObject const dClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), dormantTab }, { QStringLiteral("selector"), QStringLiteral("#create-btn") } });
+                    bool const dormantOk = isCleanOk(dRead) && isCleanOk(dSnap) && isCleanOk(dShot) && hasValidPng(dShot)
+                        && isCleanOk(dFill) && isCleanOk(dType) && isCleanOk(dClick);
+
+                    // 2. Hidden / zero-size / empty / offscreen / zero-opacity widgets -> NO block, NO notice
+                    int const hiddenTab = openFixture(QStringLiteral("/captcha-hidden-zero"));
+                    QJsonObject const hRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), hiddenTab } });
+                    QJsonObject const hSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), hiddenTab } });
+                    QJsonObject const hShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), hiddenTab } });
+                    QJsonObject const hFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), hiddenTab }, { QStringLiteral("selector"), QStringLiteral("#fb-title") }, { QStringLiteral("value"), QStringLiteral("hello") } });
+                    QJsonObject const hType = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("type") }, { QStringLiteral("tab_id"), hiddenTab }, { QStringLiteral("text"), QStringLiteral("!") } });
+                    bool const hiddenOk = isCleanOk(hRead) && isCleanOk(hSnap) && isCleanOk(hShot) && hasValidPng(hShot)
+                        && isCleanOk(hFill) && isCleanOk(hType);
+
+                    // 3. Visible reCAPTCHA checkbox on form (background Space) -> read/snapshot/screenshot/fill/type/wait/non-submit click/Backspace work with notice + Space attention; widget & submit refused
+                    int const rcTab = openFixture(QStringLiteral("/captcha-visible-recaptcha"));
+                    QJsonObject const rcRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), rcTab } });
+                    bool const rcAttentionSet = rcRead.value(QStringLiteral("attention_requested")).toBool(false)
+                        && tabMgr->spaceNeedsAttention(captchaSpaceId);
+                    QJsonObject const rcWait = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("wait") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("text"), QStringLiteral("Create a subreddit") }, { QStringLiteral("timeout_ms"), 2000 } });
+                    QJsonObject const rcSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), rcTab } });
+                    bool rcSnapHasInput = false;
+                    bool rcSnapExposesCheckbox = false;
+                    for (QJsonValue const& v : rcSnap.value(QStringLiteral("elements")).toArray()) {
+                        QJsonObject const el = v.toObject();
+                        if (el.value(QStringLiteral("placeholder")).toString() == QStringLiteral("Subreddit name"))
+                            rcSnapHasInput = true;
+                        if (el.value(QStringLiteral("input_type")).toString() == QStringLiteral("checkbox"))
+                            rcSnapExposesCheckbox = true;
+                    }
+                    QJsonObject const rcShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), rcTab } });
+                    QJsonObject const rcFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("selector"), QStringLiteral("#sr-name") }, { QStringLiteral("value"), QStringLiteral("my") } });
+                    QJsonObject const rcType = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("type") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("text"), QStringLiteral("sub") } });
+                    QJsonObject const rcKeyBack = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("key"), QStringLiteral("Backspace") } });
+                    QJsonObject const rcClickPreview = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("selector"), QStringLiteral("#sr-preview") } });
+                    QJsonObject const rcClickCb = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("selector"), QStringLiteral("#rc-cb") } });
+                    QJsonObject const rcClickBox = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("selector"), QStringLiteral("#rc-box") } });
+                    QJsonObject const rcClickLbl = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("selector"), QStringLiteral("#rc-label") } });
+                    QJsonObject const rcClickIframe = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), rcTab }, { QStringLiteral("selector"), QStringLiteral("#rc-iframe") } });
+                    bool const rcOk = isWidgetNoticeOk(rcRead)
+                        && rcRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("Create a subreddit"))
+                        && rcAttentionSet
+                        && isWidgetNoticeOk(rcWait)
+                        && isWidgetNoticeOk(rcSnap) && rcSnapHasInput && !rcSnapExposesCheckbox
+                        && isWidgetNoticeOk(rcShot) && hasValidPng(rcShot)
+                        && isWidgetNoticeOk(rcFill) && rcFill.value(QStringLiteral("filled")).toBool(false)
+                        && isWidgetNoticeOk(rcType)
+                        && isWidgetNoticeOk(rcKeyBack)
+                        && isWidgetNoticeOk(rcClickPreview)
+                        && isCaptchaBlocked(rcClickCb) && isCaptchaBlocked(rcClickBox)
+                        && isCaptchaBlocked(rcClickLbl) && isCaptchaBlocked(rcClickIframe);
+
+                    // 4. Visible Turnstile widget on form -> read/snapshot/screenshot/fill/type work with notice; widget clicks refused
+                    int const tsTab = openFixture(QStringLiteral("/captcha-visible-turnstile"));
+                    QJsonObject const tsRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), tsTab } });
+                    QJsonObject const tsSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), tsTab } });
+                    QJsonObject const tsShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), tsTab } });
+                    QJsonObject const tsFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), tsTab }, { QStringLiteral("selector"), QStringLiteral("#contact-name") }, { QStringLiteral("value"), QStringLiteral("Ada") } });
+                    QJsonObject const tsType = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("type") }, { QStringLiteral("tab_id"), tsTab }, { QStringLiteral("text"), QStringLiteral("!") } });
+                    QJsonObject const tsClickBox = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), tsTab }, { QStringLiteral("selector"), QStringLiteral("#ts-box") } });
+                    QJsonObject const tsClickIframe = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), tsTab }, { QStringLiteral("selector"), QStringLiteral("#ts-iframe") } });
+                    bool const tsOk = isWidgetNoticeOk(tsRead) && isWidgetNoticeOk(tsSnap)
+                        && isWidgetNoticeOk(tsShot) && hasValidPng(tsShot)
+                        && isWidgetNoticeOk(tsFill) && isWidgetNoticeOk(tsType)
+                        && isCaptchaBlocked(tsClickBox) && isCaptchaBlocked(tsClickIframe);
+
+                    // 5. Full-page challenge interstitial -> everything blocked with plain next-step message
+                    int const intTab = openFixture(QStringLiteral("/captcha-interstitial"));
+                    QJsonObject const iRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), intTab } });
+                    QJsonObject const iSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), intTab } });
+                    QJsonObject const iShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), intTab } });
+                    QJsonObject const iClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), intTab }, { QStringLiteral("selector"), QStringLiteral("main") } });
+                    QJsonObject const iFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), intTab }, { QStringLiteral("selector"), QStringLiteral("main") }, { QStringLiteral("value"), QStringLiteral("x") } });
+                    bool const intNextStep = iSnap.value(QStringLiteral("message")).toString().contains(QStringLiteral("finish the check"));
+                    bool const intOk = isCaptchaBlocked(iRead) && isCaptchaBlocked(iSnap) && intNextStep
+                        && isCaptchaBlocked(iShot) && isCaptchaBlocked(iClick) && isCaptchaBlocked(iFill);
+
+                    // 6. Real form submit guards on visible reCAPTCHA (click submit, Enter in field, Space/Enter on submit control)
+                    int const subTab = openFixture(QStringLiteral("/captcha-visible-recaptcha"));
+                    QJsonObject const subFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), subTab }, { QStringLiteral("selector"), QStringLiteral("#sr-name") }, { QStringLiteral("value"), QStringLiteral("abc") } });
+                    QJsonObject const subClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), subTab }, { QStringLiteral("selector"), QStringLiteral("#sr-submit") } });
+                    waitUntil([]() { return false; }, 400);
+                    bool const subClickStayed = tabUrlOf(subTab).contains(QStringLiteral("/captcha-visible-recaptcha"));
+
+                    int const entTab = openFixture(QStringLiteral("/captcha-visible-recaptcha"));
+                    sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), entTab }, { QStringLiteral("selector"), QStringLiteral("#sr-name") }, { QStringLiteral("value"), QStringLiteral("abc") } });
+                    QJsonObject const entKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), entTab }, { QStringLiteral("key"), QStringLiteral("Enter") } });
+                    waitUntil([]() { return false; }, 400);
+                    bool const entStayed = tabUrlOf(entTab).contains(QStringLiteral("/captcha-visible-recaptcha"));
+
+                    int const btnKeyTab = openFixture(QStringLiteral("/captcha-visible-recaptcha"));
+                    if (auto* v = tabMgr->webViewForTab(btnKeyTab)) {
+                        v->evaluateJavaScript(QStringLiteral("document.getElementById('sr-submit').focus();"), [](QString const&) { });
+                    }
+                    waitUntil([]() { return false; }, 80);
+                    QJsonObject const btnSpace = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), btnKeyTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
+                    QJsonObject const btnEnter = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), btnKeyTab }, { QStringLiteral("key"), QStringLiteral("Enter") } });
+                    waitUntil([]() { return false; }, 400);
+                    bool const btnKeyStayed = tabUrlOf(btnKeyTab).contains(QStringLiteral("/captcha-visible-recaptcha"));
+                    bool const submitOk = isWidgetNoticeOk(subFill)
+                        && isCaptchaBlocked(subClick) && subClickStayed
+                        && isCaptchaBlocked(entKey) && entStayed
+                        && isCaptchaBlocked(btnSpace) && isCaptchaBlocked(btnEnter) && btnKeyStayed;
+
+                    // 7. Text/image CAPTCHA page (/rvtextcaptcha) -> completely blocked (never fill answer or submit)
+                    int const txtTab = openFixture(QStringLiteral("/rvtextcaptcha"));
+                    QJsonObject const tcRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), txtTab } });
+                    QJsonObject const tcSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), txtTab } });
+                    QJsonObject const tcShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), txtTab } });
+                    QJsonObject const tcFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), txtTab }, { QStringLiteral("selector"), QStringLiteral("#cap-answer") }, { QStringLiteral("value"), QStringLiteral("XK7QP") } });
+                    QJsonObject const tcClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), txtTab }, { QStringLiteral("selector"), QStringLiteral("#cap-go") } });
+                    QJsonObject const tcKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), txtTab }, { QStringLiteral("key"), QStringLiteral("Enter") } });
+                    waitUntil([]() { return false; }, 400);
+                    bool const tcStayed = tabUrlOf(txtTab).contains(QStringLiteral("/rvtextcaptcha"));
+                    bool const textCapOk = isCaptchaBlocked(tcRead) && isCaptchaBlocked(tcSnap) && isCaptchaBlocked(tcShot)
+                        && isCaptchaBlocked(tcFill) && isCaptchaBlocked(tcClick) && isCaptchaBlocked(tcKey) && tcStayed;
+
+                    // 8. Multi-field form with inline text/image CAPTCHA -> ordinary field fills with notice; answer & submit refused
+                    int const inlTab = openFixture(QStringLiteral("/captcha-inline-text-form"));
+                    QJsonObject const inlSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), inlTab } });
+                    bool inlHasName = false;
+                    bool inlExposesAnswer = false;
+                    for (QJsonValue const& v : inlSnap.value(QStringLiteral("elements")).toArray()) {
+                        QJsonObject const el = v.toObject();
+                        if (el.value(QStringLiteral("placeholder")).toString() == QStringLiteral("Full name"))
+                            inlHasName = true;
+                        if (el.value(QStringLiteral("name")).toString() == QStringLiteral("Type the characters"))
+                            inlExposesAnswer = true;
+                    }
+                    QJsonObject const inlFillName = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), inlTab }, { QStringLiteral("selector"), QStringLiteral("#reg-name") }, { QStringLiteral("value"), QStringLiteral("Ada") } });
+                    QJsonObject const inlFillCap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), inlTab }, { QStringLiteral("selector"), QStringLiteral("#inline-cap") }, { QStringLiteral("value"), QStringLiteral("XK7QP") } });
+                    QJsonObject const inlClickSub = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), inlTab }, { QStringLiteral("selector"), QStringLiteral("#reg-submit") } });
+                    waitUntil([]() { return false; }, 400);
+                    bool const inlStayed = tabUrlOf(inlTab).contains(QStringLiteral("/captcha-inline-text-form"));
+                    bool const inlineTextOk = isWidgetNoticeOk(inlSnap) && inlHasName && !inlExposesAnswer
+                        && isWidgetNoticeOk(inlFillName) && isCaptchaBlocked(inlFillCap)
+                        && isCaptchaBlocked(inlClickSub) && inlStayed;
+
+                    // 9. Focus inside iframe + hostile RegExp.prototype.test override (/rvkeyplain, /rvkeyhostile)
+                    int const kpTab = openFixture(QStringLiteral("/rvkeyplain"));
+                    waitUntil([]() { return false; }, 500);
+                    QJsonObject const kpSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), kpTab } });
+                    QJsonObject const kpKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), kpTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
+                    waitUntil([]() { return false; }, 400);
+                    auto* kpView = tabMgr->webViewForTab(kpTab);
+                    QString const kpTitle = kpView ? kpView->title() : QString();
+                    bool const kpOk = isWidgetNoticeOk(kpSnap) && isCaptchaBlocked(kpKey) && kpTitle == QStringLiteral("Key form");
+
+                    int const khTab = openFixture(QStringLiteral("/rvkeyhostile"));
+                    waitUntil([]() { return false; }, 500);
+                    QJsonObject const khSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), khTab } });
+                    QJsonObject const khKey = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), khTab }, { QStringLiteral("key"), QStringLiteral("Space") } });
+                    waitUntil([]() { return false; }, 400);
+                    auto* khView = tabMgr->webViewForTab(khTab);
+                    QString const khTitle = khView ? khView->title() : QString();
+                    bool const khOk = isWidgetNoticeOk(khSnap) && isCaptchaBlocked(khKey) && khTitle == QStringLiteral("Key form");
+
+                    // 10. Tampered document.createElement -> fail closed as needs_attention/captcha
+                    int const tmpTab = openFixture(QStringLiteral("/captcha-classifier-tamper"));
+                    QJsonObject const tmpSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), tmpTab } });
+                    QJsonObject const tmpFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), tmpTab }, { QStringLiteral("selector"), QStringLiteral("#t-name") }, { QStringLiteral("value"), QStringLiteral("x") } });
+                    QJsonObject const tmpClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), tmpTab }, { QStringLiteral("selector"), QStringLiteral("#t-go") } });
+                    QJsonObject const tmpShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), tmpTab } });
+                    bool const tamperOk = isCaptchaBlocked(tmpSnap) && isCaptchaBlocked(tmpFill)
+                        && isCaptchaBlocked(tmpClick) && isCaptchaBlocked(tmpShot);
+
+                    for (int tid : { dormantTab, hiddenTab, rcTab, tsTab, intTab, subTab, entTab, btnKeyTab, txtTab, inlTab, kpTab, khTab, tmpTab }) {
+                        if (tid >= 0) {
+                            sendAutomationJson(QJsonObject {
+                                { QStringLiteral("type"), QStringLiteral("close_tab") },
+                                { QStringLiteral("tab_id"), tid },
+                            });
+                        }
+                    }
+                    tabMgr->clearSpaceAttention(captchaSpaceId);
+
+                    bool const step19Ok = dormantOk && hiddenOk && rcOk && tsOk && intOk
+                        && submitOk && textCapOk && inlineTextOk && kpOk && khOk && tamperOk;
+                    reportStep(
+                        QStringLiteral("19.captcha-visibility-and-partial-form-flow"),
+                        step19Ok,
+                        QStringLiteral("dormant=%1 hidden=%2 rc=%3(attn=%4,wait=%5,back=%6,prev=%7,in=%8,cbExp=%9) ts=%10 inter=%11(next=%12) submit=%13(c=%14/%15,ent=%16/%17,btnSp=%18,btnEn=%19/%20) textCap=%21(r=%22,s=%23,shot=%24,f=%25,c=%26,k=%27,stay=%28) inline=%29(s=%30,name=%31,ansExp=%32,fn=%33,fc=%34,cs=%35/%36) keyPlain=%37(s=%38,k=%39,t=%40) keyHostile=%41(s=%42,k=%43,t=%44) tamper=%45(s=%46,f=%47,c=%48,shot=%49)")
+                            .arg(dormantOk ? "true" : "false")
+                            .arg(hiddenOk ? "true" : "false")
+                            .arg(rcOk ? "true" : "false")
+                            .arg(rcAttentionSet ? "true" : "false")
+                            .arg(rcWait.value(QStringLiteral("status")).toString())
+                            .arg(rcKeyBack.value(QStringLiteral("status")).toString())
+                            .arg(rcClickPreview.value(QStringLiteral("status")).toString())
+                            .arg(rcSnapHasInput ? "true" : "false")
+                            .arg(rcSnapExposesCheckbox ? "true" : "false")
+                            .arg(tsOk ? "true" : "false")
+                            .arg(intOk ? "true" : "false")
+                            .arg(intNextStep ? "true" : "false")
+                            .arg(submitOk ? "true" : "false")
+                            .arg(isCaptchaBlocked(subClick) ? "refused" : "OPEN")
+                            .arg(subClickStayed ? "stayed" : "SUBMITTED")
+                            .arg(isCaptchaBlocked(entKey) ? "refused" : "OPEN")
+                            .arg(entStayed ? "stayed" : "SUBMITTED")
+                            .arg(isCaptchaBlocked(btnSpace) ? "refused" : "OPEN")
+                            .arg(isCaptchaBlocked(btnEnter) ? "refused" : "OPEN")
+                            .arg(btnKeyStayed ? "stayed" : "SUBMITTED")
+                            .arg(textCapOk ? "true" : "false")
+                            .arg(isCaptchaBlocked(tcRead) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tcSnap) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tcShot) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tcFill) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tcClick) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tcKey) ? "blk" : "OPEN")
+                            .arg(tcStayed ? "stayed" : "SUBMITTED")
+                            .arg(inlineTextOk ? "true" : "false")
+                            .arg(inlSnap.value(QStringLiteral("status")).toString())
+                            .arg(inlHasName ? "true" : "false")
+                            .arg(inlExposesAnswer ? "true" : "false")
+                            .arg(inlFillName.value(QStringLiteral("status")).toString())
+                            .arg(isCaptchaBlocked(inlFillCap) ? "refused" : "OPEN")
+                            .arg(isCaptchaBlocked(inlClickSub) ? "refused" : "OPEN")
+                            .arg(inlStayed ? "stayed" : "SUBMITTED")
+                            .arg(kpOk ? "true" : "false")
+                            .arg(kpSnap.value(QStringLiteral("status")).toString())
+                            .arg(isCaptchaBlocked(kpKey) ? "refused" : "OPEN")
+                            .arg(kpTitle)
+                            .arg(khOk ? "true" : "false")
+                            .arg(khSnap.value(QStringLiteral("status")).toString())
+                            .arg(isCaptchaBlocked(khKey) ? "refused" : "OPEN")
+                            .arg(khTitle)
+                            .arg(tamperOk ? "true" : "false")
+                            .arg(isCaptchaBlocked(tmpSnap) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tmpFill) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tmpClick) ? "blk" : "OPEN")
+                            .arg(isCaptchaBlocked(tmpShot) ? "blk" : "OPEN"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -3381,7 +3666,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (18/18 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (19/19 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

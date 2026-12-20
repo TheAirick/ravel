@@ -1296,7 +1296,7 @@ QJsonObject AuthReadPolicy::buildNeedsAttentionJson(
     QString finalMsg = message;
     if (finalMsg.isEmpty()) {
         if (reason == QStringLiteral("captcha"))
-            finalMsg = QStringLiteral("This page shows a CAPTCHA challenge that needs the user.");
+            finalMsg = QStringLiteral("This page shows a CAPTCHA challenge. Ask the person to finish the check in the tab, then try again.");
         else if (reason == QStringLiteral("login_required"))
             finalMsg = QStringLiteral("This page needs the user to sign in.");
     }

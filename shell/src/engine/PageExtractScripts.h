@@ -340,99 +340,526 @@ namespace Ravel {
 inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBILITY_HELPER_JS ""sv;
 #endif
 
-// Shared, side-effect-free, hostile-JS-safe CAPTCHA visibility & target classifier (RAV-11).
-// Never mutates __hiddenFiltered and never calls window.String() or String.prototype.toLowerCase().
+// Shared, side-effect-free, hostile-JS-safe CAPTCHA visibility, text/image challenge,
+// submit-guard, embedded-frame-key, and target classifier (RAV-11).
+// Executes inside a fresh temporary about:blank iframe realm with a canary self-test,
+// never relies on page-mutable prototypes, and fails CLOSED to interstitial on any error.
 #define RAVEL_CAPTCHA_DETECT_HELPER_JS R"RAVEL_CAP_JS(
-    const __RAVEL_CAP_IFRAME_SRC_RE = /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkoselabs|funcaptcha/i;
-    const __RAVEL_CAP_IFRAME_TITLE_RE = /recaptcha|hcaptcha|turnstile|cloudflare.*challenge/i;
-    const __RAVEL_CAP_INVISIBLE_SRC_RE = /[?&#]size=invisible(?:[&#]|$)/i;
-    const __RAVEL_CAP_CLASS_RE = /(?:^|\s)(?:g-recaptcha|h-captcha|cf-turnstile)(?:\s|$)/i;
-    const __RAVEL_CAP_ID_RE = /recaptcha|hcaptcha|turnstile/i;
-    const __RAVEL_CAP_BADGE_CLASS_RE = /(?:^|\s)grecaptcha-badge(?:\s|$)/i;
-    const __RAVEL_CAP_RESP_FIELD_RE = /g-recaptcha-response|h-captcha-response|cf-turnstile-response/i;
-    const __RAVEL_CAP_INTERSTITIAL_RE = /just a moment\.\.\.|verify you are human|checking your browser before accessing|attention required!\s*\|\s*cloudflare|are you a robot|complete the security check|please stand by, while we are checking your browser/i;
-    const __RAVEL_CAP_SITEKEY_TEXT_RE = /not a robot|verify you are human|captcha|turnstile|cloudflare/i;
+    const __RAVEL_CAP_FAIL_CLOSED_JSON = '{"ok":false,"blocked":"captcha","captcha_state":"interstitial","failed_closed":true}';
     const __RAVEL_CAP_ORDINARY_FIELD_SEL = 'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]),textarea,select,[contenteditable="true"]';
-    const __RAVEL_CAP_SKIP_TAGS = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|META|LINK)$/;
-    const __RAVEL_CAP_INVISIBLE_TAGS = /^(?:BUTTON|INPUT|A|FORM|BODY|HTML|MAIN|SECTION|ARTICLE|SCRIPT|STYLE|NOSCRIPT|LINK|META)$/;
     const __RAVEL_CAP_WIDGET_CLASS_SEL = '.g-recaptcha,.h-captcha,.cf-turnstile';
     const __RAVEL_CAP_CANDIDATE_SEL = '.g-recaptcha,.h-captcha,.cf-turnstile,[id*="recaptcha" i],[id*="hcaptcha" i],[id*="turnstile" i],[data-sitekey]';
 
-    function ravelCapStr(v) {
-        return '' + (v || '');
+    function ravelAcquireCleanRealm() {
+        let frame = null;
+        let cleanup = function() {};
+        try {
+            const root = document.documentElement || document.body;
+            if (!root || typeof document.createElement !== 'function' || typeof root.appendChild !== 'function')
+                return null;
+            frame = document.createElement('iframe');
+            if (!frame || typeof frame.setAttribute !== 'function')
+                return null;
+            frame.setAttribute('data-ravel-cap-probe', '1');
+            frame.setAttribute('aria-hidden', 'true');
+            frame.setAttribute('tabindex', '-1');
+            frame.setAttribute('style', 'display:none!important;width:0!important;height:0!important;border:0!important;position:fixed!important;visibility:hidden!important;');
+            root.appendChild(frame);
+
+            let nodeParentElFallback = null;
+            let nodeRemoveChildFallback = null;
+            cleanup = function() {
+                try {
+                    const p = nodeParentElFallback ? applyFallback(nodeParentElFallback, frame, []) : frame.parentNode;
+                    if (p) {
+                        if (nodeRemoveChildFallback) applyFallback(nodeRemoveChildFallback, p, [frame]);
+                        else if (typeof p.removeChild === 'function') p.removeChild(frame);
+                    }
+                } catch (_) {
+                    try {
+                        if (frame && frame.parentNode && typeof frame.parentNode.removeChild === 'function')
+                            frame.parentNode.removeChild(frame);
+                    } catch (__) {}
+                }
+            };
+
+            const cw = frame.contentWindow;
+            if (!cw || cw === window || !cw.Reflect || typeof cw.Reflect.apply !== 'function') {
+                cleanup();
+                return null;
+            }
+            const apply = cw.Reflect.apply;
+            function applyFallback(fn, self, args) {
+                return apply(fn, self, args);
+            }
+            const RegExpCtor = cw.RegExp;
+            const StringCtor = cw.String;
+            const reTest = cw.RegExp.prototype.test;
+            const reExec = cw.RegExp.prototype.exec;
+            const strLower = cw.String.prototype.toLowerCase;
+            const strTrim = cw.String.prototype.trim;
+            const strReplace = cw.String.prototype.replace;
+            const strMatch = cw.String.prototype.match;
+            const strSlice = cw.String.prototype.slice;
+            const strIndexOf = cw.String.prototype.indexOf;
+            const arrPush = cw.Array.prototype.push;
+            const arrIndexOf = cw.Array.prototype.indexOf;
+            const isNaNFn = cw.Number.isNaN;
+            const parseFloatFn = cw.parseFloat;
+            const mathMax = cw.Math.max;
+            const mathMin = cw.Math.min;
+            const mathAbs = cw.Math.abs;
+            const jsonStringify = cw.JSON.stringify;
+            const getOwnDesc = cw.Object.getOwnPropertyDescriptor;
+            const getStyle = cw.getComputedStyle;
+
+            function getGetter(protos, prop) {
+                for (let i = 0; i < protos.length; ++i) {
+                    const p = protos[i];
+                    if (!p) continue;
+                    try {
+                        const d = apply(getOwnDesc, cw.Object, [p, prop]);
+                        if (d && typeof d.get === 'function')
+                            return d.get;
+                    } catch (_) {}
+                }
+                return null;
+            }
+
+            const docProto = cw.Document && cw.Document.prototype;
+            const htmlDocProto = cw.HTMLDocument && cw.HTMLDocument.prototype;
+            const elProto = cw.Element && cw.Element.prototype;
+            const htmlElProto = cw.HTMLElement && cw.HTMLElement.prototype;
+            const nodeProto = cw.Node && cw.Node.prototype;
+            const nodeListProto = cw.NodeList && cw.NodeList.prototype;
+            const cssProto = cw.CSSStyleDeclaration && cw.CSSStyleDeclaration.prototype;
+            const winProto = cw.Window && cw.Window.prototype;
+
+            const docQsa = docProto && docProto.querySelectorAll;
+            const docQs = docProto && docProto.querySelector;
+            const docGetById = docProto && docProto.getElementById;
+            const docElFromPoint = docProto && docProto.elementFromPoint;
+            const docBody = getGetter([docProto, htmlDocProto], 'body');
+            const docEl = getGetter([docProto, htmlDocProto], 'documentElement');
+            const docTitle = getGetter([docProto, htmlDocProto], 'title');
+            const docActiveEl = getGetter([docProto, htmlDocProto], 'activeElement');
+
+            const elGetAttr = elProto && elProto.getAttribute;
+            const elHasAttr = elProto && elProto.hasAttribute;
+            const elGetRect = elProto && elProto.getBoundingClientRect;
+            const elQsa = elProto && elProto.querySelectorAll;
+            const elClosest = elProto && elProto.closest;
+            const elMatches = elProto && elProto.matches;
+            const elTagName = getGetter([elProto], 'tagName');
+            const elShadowRoot = getGetter([elProto], 'shadowRoot');
+            const elId = getGetter([elProto], 'id');
+            const elScrollW = getGetter([elProto], 'scrollWidth');
+            const elScrollH = getGetter([elProto], 'scrollHeight');
+
+            const nodeContains = nodeProto && nodeProto.contains;
+            const nodeRemoveChild = nodeProto && nodeProto.removeChild;
+            const nodeType = getGetter([nodeProto], 'nodeType');
+            const nodeParentEl = getGetter([nodeProto], 'parentElement');
+            const nodeChildNodes = getGetter([nodeProto], 'childNodes');
+            const nodeValue = getGetter([nodeProto], 'nodeValue');
+            const nodeIsConnected = getGetter([nodeProto], 'isConnected');
+            nodeParentElFallback = nodeParentEl;
+            nodeRemoveChildFallback = nodeRemoveChild;
+
+            const listLen = getGetter([nodeListProto], 'length');
+            const listItem = nodeListProto && nodeListProto.item;
+
+            const htmlHidden = getGetter([htmlElProto], 'hidden');
+            const htmlInert = getGetter([htmlElProto], 'inert');
+            const htmlContentEditable = getGetter([htmlElProto], 'isContentEditable');
+
+            const cssGetProp = cssProto && cssProto.getPropertyValue;
+
+            const inpForm = getGetter([cw.HTMLInputElement && cw.HTMLInputElement.prototype], 'form');
+            const inpType = getGetter([cw.HTMLInputElement && cw.HTMLInputElement.prototype], 'type');
+            const btnForm = getGetter([cw.HTMLButtonElement && cw.HTMLButtonElement.prototype], 'form');
+            const btnType = getGetter([cw.HTMLButtonElement && cw.HTMLButtonElement.prototype], 'type');
+            const selForm = getGetter([cw.HTMLSelectElement && cw.HTMLSelectElement.prototype], 'form');
+            const taForm = getGetter([cw.HTMLTextAreaElement && cw.HTMLTextAreaElement.prototype], 'form');
+
+            const winInnerW = getGetter([cw, winProto], 'innerWidth');
+            const winInnerH = getGetter([cw, winProto], 'innerHeight');
+            const winScrollX = getGetter([cw, winProto], 'scrollX');
+            const winScrollY = getGetter([cw, winProto], 'scrollY');
+
+            if (typeof RegExpCtor !== 'function' || typeof StringCtor !== 'function'
+                || typeof reTest !== 'function' || typeof reExec !== 'function'
+                || typeof strLower !== 'function' || typeof strTrim !== 'function'
+                || typeof strReplace !== 'function' || typeof strMatch !== 'function'
+                || typeof strSlice !== 'function' || typeof strIndexOf !== 'function'
+                || typeof arrPush !== 'function' || typeof arrIndexOf !== 'function'
+                || typeof jsonStringify !== 'function' || typeof getStyle !== 'function'
+                || typeof docQsa !== 'function' || typeof docGetById !== 'function'
+                || typeof docBody !== 'function' || typeof docEl !== 'function'
+                || typeof docTitle !== 'function' || typeof docActiveEl !== 'function'
+                || typeof elGetAttr !== 'function' || typeof elHasAttr !== 'function'
+                || typeof elGetRect !== 'function' || typeof elQsa !== 'function'
+                || typeof elClosest !== 'function' || typeof elTagName !== 'function'
+                || typeof nodeContains !== 'function' || typeof nodeRemoveChild !== 'function'
+                || typeof nodeType !== 'function' || typeof nodeParentEl !== 'function'
+                || typeof nodeChildNodes !== 'function' || typeof nodeValue !== 'function'
+                || typeof cssGetProp !== 'function') {
+                cleanup();
+                return null;
+            }
+
+            const re = {
+                iframeSrc: new RegExpCtor('recaptcha|hcaptcha|challenges\\.cloudflare\\.com|turnstile|arkoselabs|funcaptcha', 'i'),
+                iframeTitle: new RegExpCtor('recaptcha|hcaptcha|turnstile|cloudflare.*challenge', 'i'),
+                invisibleSrc: new RegExpCtor('[?&#]size=invisible(?:[&#]|$)', 'i'),
+                capClass: new RegExpCtor('(?:^|\\s)(?:g-recaptcha|h-captcha|cf-turnstile)(?:\\s|$)', 'i'),
+                capId: new RegExpCtor('recaptcha|hcaptcha|turnstile', 'i'),
+                badgeClass: new RegExpCtor('(?:^|\\s)grecaptcha-badge(?:\\s|$)', 'i'),
+                respField: new RegExpCtor('g-recaptcha-response|h-captcha-response|cf-turnstile-response', 'i'),
+                imgCaptcha: new RegExpCtor('\\bcaptcha\\b|securimage|botdetect|kcaptcha|text[-_]?challenge|verification[-_]?code[-_]?img', 'i'),
+                answerField: new RegExpCtor('(?:^|[\\s_\\-.])(?:captcha|recaptcha|hcaptcha|turnstile|botcheck|human[-_\\s]?check|antispam|anti[-_\\s]?spam|securimage)(?:$|[\\s_\\-.0-9])|captcha[-_\\s]?(?:code|answer|input|text|field|value|word|response)|type\\s+(?:the\\s+)?(?:characters|letters|code|word|text)|enter\\s+(?:the\\s+)?(?:characters|letters|code|word|text)(?:\\s*(?:you\\s+see|shown|below|above|from\\s+the\\s+image))?|characters\\s+(?:you\\s+see|shown|below|above)|security\\s+code\\s+shown|verification\\s+code\\s+shown|solve\\s+(?:the\\s+)?(?:captcha|puzzle|challenge)', 'i'),
+                textEntryPrompt: new RegExpCtor('enter\\s+(?:the\\s+)?characters|type\\s+(?:the\\s+)?characters|characters\\s+(?:you\\s+see|shown|below|above)|robot\\s+check|enter\\s+(?:the\\s+)?(?:captcha|security\\s+code|verification\\s+code)', 'i'),
+                interstitial: new RegExpCtor('just a moment\\.\\.\\.|verify you are human|checking your browser before accessing|attention required!\\s*\\|\\s*cloudflare|are you a robot|robot\\s+check|human\\s+verification|complete the security check|please stand by, while we are checking your browser|enter\\s+the\\s+characters\\s+you\\s+see|type\\s+the\\s+characters\\s+you\\s+see', 'i'),
+                sitekeyText: new RegExpCtor('not a robot|verify you are human|captcha|turnstile|cloudflare', 'i'),
+                skipTags: new RegExpCtor('^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|META|LINK)$', 'i'),
+                invisibleTags: new RegExpCtor('^(?:BUTTON|INPUT|A|FORM|BODY|HTML|MAIN|SECTION|ARTICLE|SCRIPT|STYLE|NOSCRIPT|LINK|META)$', 'i'),
+                noneRe: new RegExpCtor('^none$', 'i'),
+                hiddenVisRe: new RegExpCtor('^(?:hidden|collapse)$', 'i'),
+                invisibleSizeRe: new RegExpCtor('^invisible$', 'i'),
+                fixedRe: new RegExpCtor('^fixed$', 'i'),
+                clipOvRe: new RegExpCtor('^(?:hidden|clip)$', 'i'),
+                clipRectRe: new RegExpCtor('^rect\\(\\s*0(?:px)?\\s+0(?:px)?\\s+0(?:px)?\\s+0(?:px)?\\s*\\)$', 'i'),
+                clipPathRe: new RegExpCtor('inset\\((?:50|100)%|circle\\(0', 'i'),
+                matrixRe: new RegExpCtor('^matrix\\(\\s*([^,]+),\\s*([^,]+),\\s*([^,]+),\\s*([^,]+),', 'i'),
+                filterOpRe: new RegExpCtor('opacity\\(\\s*([^)]+)\\s*\\)', 'gi'),
+                wsRe: new RegExpCtor('\\s+', 'g'),
+                wsSplitRe: new RegExpCtor('\\s+'),
+                commaRe: new RegExpCtor(',', 'g'),
+                scriptSkipRe: new RegExpCtor('^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|SVG)$', 'i'),
+                iframeTagRe: new RegExpCtor('^IFRAME$', 'i'),
+                imgCanvasTagRe: new RegExpCtor('^(?:IMG|CANVAS)$', 'i'),
+                inputTagRe: new RegExpCtor('^INPUT$', 'i'),
+                textareaTagRe: new RegExpCtor('^TEXTAREA$', 'i'),
+                buttonTagRe: new RegExpCtor('^BUTTON$', 'i'),
+                selectTagRe: new RegExpCtor('^SELECT$', 'i'),
+                labelTagRe: new RegExpCtor('^LABEL$', 'i'),
+                formTagRe: new RegExpCtor('^FORM$', 'i'),
+                frameTagsRe: new RegExpCtor('^(?:IFRAME|FRAME|OBJECT|EMBED)$', 'i'),
+                textInputTypeRe: new RegExpCtor('^(?:|text|search|number|tel)$', 'i'),
+                nonEditableTypeRe: new RegExpCtor('^(?:hidden|submit|button|reset|image|checkbox|radio)$', 'i'),
+                submitInputTypeRe: new RegExpCtor('^(?:submit|image)$', 'i'),
+                submitTypeRe: new RegExpCtor('^submit$', 'i'),
+                trueAttrRe: new RegExpCtor('^true$', 'i'),
+                passwordEmailTypeRe: new RegExpCtor('^(?:password|email)$', 'i'),
+            };
+
+            // Canary self-test: if any intrinsic or WebIDL check fails, abort and fail closed.
+            const canaryRe = new RegExpCtor('abc', 'i');
+            if (apply(reTest, canaryRe, ['ABC']) !== true || apply(reTest, canaryRe, ['xyz']) !== false) {
+                cleanup();
+                return null;
+            }
+            if (apply(elGetAttr, frame, ['data-ravel-cap-probe']) !== '1') {
+                cleanup();
+                return null;
+            }
+            const canaryStyle = apply(getStyle, window, [frame]);
+            if (!canaryStyle || apply(reTest, re.noneRe, [apply(cssGetProp, canaryStyle, ['display'])]) !== true) {
+                cleanup();
+                return null;
+            }
+            let brandThrew = false;
+            try {
+                apply(elGetAttr, {}, ['x']);
+            } catch (_) {
+                brandThrew = true;
+            }
+            if (!brandThrew) {
+                cleanup();
+                return null;
+            }
+            if (apply(jsonStringify, cw.JSON, [{ a: 1 }]) !== '{"a":1}') {
+                cleanup();
+                return null;
+            }
+            apply(docActiveEl, document, []);
+
+            function str(v) {
+                if (typeof v === 'string') return v;
+                if (v === null || v === undefined) return '';
+                return apply(StringCtor, undefined, [v]);
+            }
+            function test(rx, s) {
+                return apply(reTest, rx, [str(s)]) === true;
+            }
+            function exec(rx, s) {
+                return apply(reExec, rx, [str(s)]);
+            }
+            function lower(s) {
+                return apply(strLower, str(s), []);
+            }
+            function trim(s) {
+                return apply(strTrim, str(s), []);
+            }
+            function replace(s, rx, rep) {
+                return apply(strReplace, str(s), [rx, rep]);
+            }
+            function match(s, rx) {
+                return apply(strMatch, str(s), [rx]);
+            }
+            function slice(s, a, b) {
+                return b === undefined ? apply(strSlice, str(s), [a]) : apply(strSlice, str(s), [a, b]);
+            }
+            function indexOfStr(s, sub) {
+                return apply(strIndexOf, str(s), [sub]);
+            }
+            function push(arr, val) {
+                return apply(arrPush, arr, [val]);
+            }
+            function indexOfArr(arr, val) {
+                return apply(arrIndexOf, arr, [val]);
+            }
+            function nodeTypeOf(n) {
+                if (!n) return 0;
+                try { return apply(nodeType, n, []); } catch (_) { return 0; }
+            }
+            function tag(el) {
+                if (!el || nodeTypeOf(el) !== 1) return '';
+                try { return str(apply(elTagName, el, [])); } catch (_) { return ''; }
+            }
+            function attr(el, name) {
+                if (!el || nodeTypeOf(el) !== 1) return '';
+                try { return str(apply(elGetAttr, el, [name])); } catch (_) { return ''; }
+            }
+            function hasAttr(el, name) {
+                if (!el || nodeTypeOf(el) !== 1) return false;
+                try { return apply(elHasAttr, el, [name]) === true; } catch (_) { return false; }
+            }
+            function parentEl(n) {
+                if (!n) return null;
+                try { return apply(nodeParentEl, n, []); } catch (_) { return null; }
+            }
+            function childNodesOf(n) {
+                if (!n) return [];
+                try { return apply(nodeChildNodes, n, []) || []; } catch (_) { return []; }
+            }
+            function listLength(list) {
+                if (!list) return 0;
+                if (listLen) {
+                    try { return apply(listLen, list, []) || 0; } catch (_) {}
+                }
+                return list.length || 0;
+            }
+            function listAt(list, idx) {
+                if (!list) return null;
+                if (listItem) {
+                    try { return apply(listItem, list, [idx]); } catch (_) {}
+                }
+                return list[idx] || null;
+            }
+            function css(st, prop) {
+                if (!st) return '';
+                try { return str(apply(cssGetProp, st, [prop])); } catch (_) { return ''; }
+            }
+            function isConnected(n) {
+                if (!n) return false;
+                if (!nodeIsConnected) return true;
+                try { return apply(nodeIsConnected, n, []) !== false; } catch (_) { return false; }
+            }
+            function isHiddenProp(el) {
+                if (!htmlHidden) return false;
+                try { return apply(htmlHidden, el, []) === true; } catch (_) { return false; }
+            }
+            function isInertProp(el) {
+                if (!htmlInert) return false;
+                try { return apply(htmlInert, el, []) === true; } catch (_) { return false; }
+            }
+            function isContentEditable(el) {
+                if (!htmlContentEditable) return false;
+                try { return apply(htmlContentEditable, el, []) === true; } catch (_) { return false; }
+            }
+            function winNum(getter, fallback) {
+                if (getter) {
+                    try {
+                        const v = apply(getter, window, []);
+                        if (typeof v === 'number' && !isNaNFn(v)) return v;
+                    } catch (_) {}
+                }
+                const fv = window[fallback];
+                return (typeof fv === 'number' && !isNaNFn(fv)) ? fv : 0;
+            }
+            function elNum(getter, el) {
+                if (!getter || !el) return 0;
+                try {
+                    const v = apply(getter, el, []);
+                    return (typeof v === 'number' && !isNaNFn(v)) ? v : 0;
+                } catch (_) {
+                    return 0;
+                }
+            }
+            function stringify(v) {
+                return apply(jsonStringify, cw.JSON, [v]);
+            }
+
+            return {
+                helperFrame: frame,
+                cleanup,
+                apply,
+                cw,
+                re,
+                str,
+                test,
+                exec,
+                lower,
+                trim,
+                replace,
+                match,
+                slice,
+                indexOfStr,
+                push,
+                indexOfArr,
+                isNaN: isNaNFn,
+                parseFloat: parseFloatFn,
+                max: mathMax,
+                min: mathMin,
+                abs: mathAbs,
+                jsonStringify: stringify,
+                getStyle,
+                docQsa,
+                docQs,
+                docGetById,
+                docElFromPoint,
+                docBody,
+                docEl,
+                docTitle,
+                docActiveEl,
+                elGetAttr,
+                elHasAttr,
+                elGetRect,
+                elQsa,
+                elClosest,
+                elMatches,
+                elTagName,
+                elShadowRoot,
+                elId,
+                elScrollW,
+                elScrollH,
+                nodeContains,
+                nodeRemoveChild,
+                nodeTypeOf,
+                nodeValue,
+                inpForm,
+                inpType,
+                btnForm,
+                btnType,
+                selForm,
+                taForm,
+                winInnerW,
+                winInnerH,
+                winScrollX,
+                winScrollY,
+                tag,
+                attr,
+                hasAttr,
+                parentEl,
+                childNodesOf,
+                listLength,
+                listAt,
+                css,
+                isConnected,
+                isHiddenProp,
+                isInertProp,
+                isContentEditable,
+                winNum,
+                elNum,
+            };
+        } catch (_) {
+            cleanup();
+            return null;
+        }
     }
 
-    function ravelCapAttr(el, name) {
-        if (!el || typeof el.getAttribute !== 'function') return '';
-        return ravelCapStr(el.getAttribute(name));
+    function ravelWithCaptchaContext(fn, failClosedJson) {
+        const fc = (typeof failClosedJson === 'string' && failClosedJson) ? failClosedJson : __RAVEL_CAP_FAIL_CLOSED_JSON;
+        const R = ravelAcquireCleanRealm();
+        if (!R) return fc;
+        try {
+            const captcha = ravelDetectCaptchaState(R);
+            if (!captcha || (captcha.state !== 'none' && captcha.state !== 'widget' && captcha.state !== 'interstitial'))
+                return fc;
+            return fn(R, captcha);
+        } catch (_) {
+            return fc;
+        } finally {
+            R.cleanup();
+        }
     }
 
-    function ravelCapTag(el) {
-        return el ? ravelCapStr(el.tagName) : '';
-    }
-
-    function ravelCapFilterOpacity(st) {
+    function ravelCapFilterOpacity(R, st) {
         if (!st) return 1.0;
-        const filt = ravelCapStr(st.filter || (st.getPropertyValue ? st.getPropertyValue('filter') : ''));
-        if (!filt || /^none$/i.test(filt)) return 1.0;
-        const matches = filt.match(/opacity\(\s*([^)]+)\s*\)/gi);
+        const filt = R.css(st, 'filter');
+        if (!filt || R.test(R.re.noneRe, filt)) return 1.0;
+        const matches = R.match(filt, R.re.filterOpRe);
         if (!matches) return 1.0;
         let prod = 1.0;
         for (let i = 0; i < matches.length; ++i) {
-            const inner = matches[i].slice(8, -1).trim();
-            let v = parseFloat(inner);
-            if (!Number.isNaN(v)) {
-                if (inner.indexOf('%') !== -1) v /= 100;
+            const inner = R.trim(R.slice(matches[i], 8, -1));
+            let v = R.parseFloat(inner);
+            if (!R.isNaN(v)) {
+                if (R.indexOfStr(inner, '%') !== -1) v /= 100;
                 prod *= v;
             }
         }
         return prod;
     }
 
-    function ravelCapIsClipped(el, st) {
-        if (!el || !st || el === document.body || el === document.documentElement) return false;
-        const clipNorm = ravelCapStr(st.clip).replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
-        if (/^rect\(\s*0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+0(?:px)?\s*\)$/i.test(clipNorm)) return true;
-        const clipPathRaw = ravelCapStr(st.clipPath || (st.getPropertyValue ? st.getPropertyValue('clip-path') : '')).replace(/\s+/g, '');
-        if (/inset\((?:50|100)%|circle\(0/i.test(clipPathRaw)) return true;
+    function ravelCapIsClipped(R, el, st) {
+        const body = R.apply(R.docBody, document, []);
+        const docEl = R.apply(R.docEl, document, []);
+        if (!el || !st || el === body || el === docEl) return false;
+        const clipNorm = R.trim(R.replace(R.replace(R.css(st, 'clip'), R.re.commaRe, ' '), R.re.wsRe, ' '));
+        if (R.test(R.re.clipRectRe, clipNorm)) return true;
+        const clipPathRaw = R.replace(R.css(st, 'clip-path'), R.re.wsRe, '');
+        if (R.test(R.re.clipPathRe, clipPathRaw)) return true;
         return false;
     }
 
-    function ravelCapHasZeroTransform(el, st) {
-        if (!el || !st || el === document.body || el === document.documentElement) return false;
-        const tr = ravelCapStr(st.transform).trim();
-        if (!tr || /^none$/i.test(tr)) return false;
-        if (typeof el.getBoundingClientRect === 'function') {
-            const cr = el.getBoundingClientRect();
-            if (cr && (cr.width <= 0.5 || cr.height <= 0.5)) return true;
-        }
-        const m2 = /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),/i.exec(tr);
+    function ravelCapHasZeroTransform(R, el, st) {
+        const body = R.apply(R.docBody, document, []);
+        const docEl = R.apply(R.docEl, document, []);
+        if (!el || !st || el === body || el === docEl) return false;
+        const tr = R.trim(R.css(st, 'transform'));
+        if (!tr || R.test(R.re.noneRe, tr)) return false;
+        const cr = R.apply(R.elGetRect, el, []);
+        if (cr && (cr.width <= 0.5 || cr.height <= 0.5)) return true;
+        const m2 = R.exec(R.re.matrixRe, tr);
         if (m2) {
-            const a = parseFloat(m2[1]);
-            const b = parseFloat(m2[2]);
-            const c = parseFloat(m2[3]);
-            const d = parseFloat(m2[4]);
-            if (!Number.isNaN(a) && !Number.isNaN(b) && !Number.isNaN(c) && !Number.isNaN(d)) {
-                if (Math.abs(a * d - b * c) <= 1e-6) return true;
+            const a = R.parseFloat(m2[1]);
+            const b = R.parseFloat(m2[2]);
+            const c = R.parseFloat(m2[3]);
+            const d = R.parseFloat(m2[4]);
+            if (!R.isNaN(a) && !R.isNaN(b) && !R.isNaN(c) && !R.isNaN(d)) {
+                if (R.abs(a * d - b * c) <= 1e-6) return true;
             }
         }
         return false;
     }
 
-    function ravelCaptchaElVisible(el, minSize) {
+    function ravelCaptchaElVisible(R, el, minSize) {
         const minPx = (typeof minSize === 'number') ? minSize : 16;
-        if (!el || el.nodeType !== 1 || el.isConnected === false) return false;
-        const tag = ravelCapTag(el);
-        if (__RAVEL_CAP_SKIP_TAGS.test(tag)) return false;
-        if (typeof el.getBoundingClientRect !== 'function') return false;
+        if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1 || !R.isConnected(el)) return false;
+        const tag = R.tag(el);
+        if (R.test(R.re.skipTags, tag)) return false;
         let rect;
         try {
-            rect = el.getBoundingClientRect();
+            rect = R.apply(R.elGetRect, el, []);
         } catch (_) {
             return false;
         }
         if (!rect || rect.width < minPx || rect.height < minPx) return false;
 
+        const body = R.apply(R.docBody, document, []);
+        const docEl = R.apply(R.docEl, document, []);
         let visLeft = rect.left;
         let visTop = rect.top;
         let visRight = rect.right;
@@ -440,264 +867,408 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         let isFixed = false;
         let opacityProduct = 1.0;
         let cur = el;
-        while (cur && cur.nodeType === 1) {
-            if (cur.hidden || (cur.hasAttribute && cur.hasAttribute('hidden'))) return false;
-            if (cur.inert || (cur.hasAttribute && cur.hasAttribute('inert'))) return false;
-            if (ravelCapAttr(cur, 'aria-hidden') === 'true') return false;
-            if (typeof getComputedStyle === 'function') {
-                try {
-                    const st = getComputedStyle(cur);
-                    if (st) {
-                        const disp = ravelCapStr(st.display);
-                        const vis = ravelCapStr(st.visibility);
-                        if (/^none$/i.test(disp) || /^(?:hidden|collapse)$/i.test(vis)) return false;
-                        const cv = ravelCapStr(st.contentVisibility || (st.getPropertyValue ? st.getPropertyValue('content-visibility') : ''));
-                        if (/^hidden$/i.test(cv)) return false;
-                        const op = parseFloat(st.opacity);
-                        if (!Number.isNaN(op)) {
-                            opacityProduct *= op;
-                            if (opacityProduct <= 0.05) return false;
-                        }
-                        opacityProduct *= ravelCapFilterOpacity(st);
+        while (cur && R.nodeTypeOf(cur) === 1) {
+            if (R.isHiddenProp(cur) || R.hasAttr(cur, 'hidden')) return false;
+            if (R.isInertProp(cur) || R.hasAttr(cur, 'inert')) return false;
+            if (R.test(R.re.trueAttrRe, R.attr(cur, 'aria-hidden'))) return false;
+            try {
+                const st = R.apply(R.getStyle, window, [cur]);
+                if (st) {
+                    const disp = R.css(st, 'display');
+                    const vis = R.css(st, 'visibility');
+                    if (R.test(R.re.noneRe, disp) || R.test(R.re.hiddenVisRe, vis)) return false;
+                    const cv = R.css(st, 'content-visibility');
+                    if (R.test(R.re.hiddenVisRe, cv)) return false;
+                    const op = R.parseFloat(R.css(st, 'opacity'));
+                    if (!R.isNaN(op)) {
+                        opacityProduct *= op;
                         if (opacityProduct <= 0.05) return false;
-                        if (ravelCapIsClipped(cur, st) || ravelCapHasZeroTransform(cur, st)) return false;
-                        if (/^fixed$/i.test(ravelCapStr(st.position))) isFixed = true;
-                        if (cur !== el && cur !== document.body && cur !== document.documentElement) {
-                            const ov = ravelCapStr(st.overflow);
-                            const ovX = ravelCapStr(st.overflowX);
-                            const ovY = ravelCapStr(st.overflowY);
-                            const clipsX = /^(?:hidden|clip)$/i.test(ov) || /^(?:hidden|clip)$/i.test(ovX);
-                            const clipsY = /^(?:hidden|clip)$/i.test(ov) || /^(?:hidden|clip)$/i.test(ovY);
-                            if (clipsX || clipsY) {
-                                const cr = cur.getBoundingClientRect();
-                                if (cr) {
-                                    if (clipsX) {
-                                        if (cr.left > visLeft) visLeft = cr.left;
-                                        if (cr.right < visRight) visRight = cr.right;
-                                    }
-                                    if (clipsY) {
-                                        if (cr.top > visTop) visTop = cr.top;
-                                        if (cr.bottom < visBottom) visBottom = cr.bottom;
-                                    }
-                                    if ((visRight - visLeft) < minPx || (visBottom - visTop) < minPx) return false;
+                    }
+                    opacityProduct *= ravelCapFilterOpacity(R, st);
+                    if (opacityProduct <= 0.05) return false;
+                    if (ravelCapIsClipped(R, cur, st) || ravelCapHasZeroTransform(R, cur, st)) return false;
+                    if (R.test(R.re.fixedRe, R.css(st, 'position'))) isFixed = true;
+                    if (cur !== el && cur !== body && cur !== docEl) {
+                        const ov = R.css(st, 'overflow');
+                        const ovX = R.css(st, 'overflow-x');
+                        const ovY = R.css(st, 'overflow-y');
+                        const clipsX = R.test(R.re.clipOvRe, ov) || R.test(R.re.clipOvRe, ovX);
+                        const clipsY = R.test(R.re.clipOvRe, ov) || R.test(R.re.clipOvRe, ovY);
+                        if (clipsX || clipsY) {
+                            const cr = R.apply(R.elGetRect, cur, []);
+                            if (cr) {
+                                if (clipsX) {
+                                    if (cr.left > visLeft) visLeft = cr.left;
+                                    if (cr.right < visRight) visRight = cr.right;
                                 }
+                                if (clipsY) {
+                                    if (cr.top > visTop) visTop = cr.top;
+                                    if (cr.bottom < visBottom) visBottom = cr.bottom;
+                                }
+                                if ((visRight - visLeft) < minPx || (visBottom - visTop) < minPx) return false;
                             }
                         }
                     }
-                } catch (_) {}
-            }
-            if (cur === document.body) break;
-            cur = cur.parentElement;
+                }
+            } catch (_) {}
+            if (cur === body) break;
+            cur = R.parentEl(cur);
         }
 
-        const vw = window.innerWidth || 0;
-        const vh = window.innerHeight || 0;
+        const vw = R.winNum(R.winInnerW, 'innerWidth');
+        const vh = R.winNum(R.winInnerH, 'innerHeight');
         if (isFixed && vw > 0 && vh > 0) {
-            const fl = Math.max(visLeft, 0);
-            const ft = Math.max(visTop, 0);
-            const fr = Math.min(visRight, vw);
-            const fb = Math.min(visBottom, vh);
+            const fl = R.max(visLeft, 0);
+            const ft = R.max(visTop, 0);
+            const fr = R.min(visRight, vw);
+            const fb = R.min(visBottom, vh);
             if ((fr - fl) < minPx || (fb - ft) < minPx) return false;
             return true;
         }
 
-        const sx = window.scrollX || window.pageXOffset || 0;
-        const sy = window.scrollY || window.pageYOffset || 0;
+        const sx = R.winNum(R.winScrollX, 'scrollX') || R.winNum(null, 'pageXOffset');
+        const sy = R.winNum(R.winScrollY, 'scrollY') || R.winNum(null, 'pageYOffset');
         const dl = visLeft + sx;
         const dr = visRight + sx;
         const dt = visTop + sy;
         const db = visBottom + sy;
         if (dr <= 0 || db <= 0) return false;
-        const de = document.documentElement;
-        const bd = document.body;
-        const maxW = Math.max(de ? de.scrollWidth : 0, bd ? bd.scrollWidth : 0, vw);
-        const maxH = Math.max(de ? de.scrollHeight : 0, bd ? bd.scrollHeight : 0, vh);
+        const maxW = R.max(R.elNum(R.elScrollW, docEl), R.elNum(R.elScrollW, body), vw);
+        const maxH = R.max(R.elNum(R.elScrollH, docEl), R.elNum(R.elScrollH, body), vh);
         if (maxW > 0 && dl >= maxW) return false;
         if (maxH > 0 && dt >= maxH) return false;
-        if (vw > 0 && dl >= Math.max(vw * 3, 4000)) return false;
+        if (vw > 0 && dl >= R.max(vw * 3, 4000)) return false;
         return true;
     }
 
-    function ravelIsInsideAny(el, roots) {
+    function ravelIsInsideAny(R, el, roots) {
         if (!el || !roots || !roots.length) return false;
         for (let i = 0; i < roots.length; ++i) {
             const root = roots[i];
-            if (root && (root === el || (typeof root.contains === 'function' && root.contains(el))))
+            if (root && (root === el || R.apply(R.nodeContains, root, [el]) === true))
                 return true;
         }
         return false;
     }
 
-    function ravelCaptchaVisibleText(root, maxLen, skipRoots) {
-        if (!root) return '';
+    function ravelCaptchaVisibleText(R, root, maxLen, skipRoots) {
+        if (!root || root === R.helperFrame) return '';
         const limit = (typeof maxLen === 'number' && maxLen > 0) ? maxLen : 4096;
+        const body = R.apply(R.docBody, document, []);
+        const docEl = R.apply(R.docEl, document, []);
         let out = '';
         function nodeHiddenSelf(el) {
-            if (!el || el.nodeType !== 1) return false;
-            if (el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))) return true;
-            if (el.inert || (el.hasAttribute && el.hasAttribute('inert'))) return true;
-            if (ravelCapAttr(el, 'aria-hidden') === 'true') return true;
-            if (typeof getComputedStyle === 'function') {
-                try {
-                    const st = getComputedStyle(el);
-                    if (st) {
-                        if (/^none$/i.test(ravelCapStr(st.display)) || /^(?:hidden|collapse)$/i.test(ravelCapStr(st.visibility)))
-                            return true;
-                        const op = parseFloat(st.opacity);
-                        if (!Number.isNaN(op) && op <= 0.05) return true;
-                    }
-                } catch (_) {}
-            }
+            if (!el || R.nodeTypeOf(el) !== 1) return false;
+            if (el === R.helperFrame) return true;
+            if (R.isHiddenProp(el) || R.hasAttr(el, 'hidden')) return true;
+            if (R.isInertProp(el) || R.hasAttr(el, 'inert')) return true;
+            if (R.test(R.re.trueAttrRe, R.attr(el, 'aria-hidden'))) return true;
+            try {
+                const st = R.apply(R.getStyle, window, [el]);
+                if (st) {
+                    if (R.test(R.re.noneRe, R.css(st, 'display')) || R.test(R.re.hiddenVisRe, R.css(st, 'visibility')))
+                        return true;
+                    const op = R.parseFloat(R.css(st, 'opacity'));
+                    if (!R.isNaN(op) && op <= 0.05) return true;
+                }
+            } catch (_) {}
             return false;
         }
         function walk(node) {
-            if (!node || out.length >= limit) return;
-            if (node.nodeType === 3) {
-                const t = ravelCapStr(node.nodeValue).replace(/\s+/g, ' ').trim();
+            if (!node || out.length >= limit || node === R.helperFrame) return;
+            const nt = R.nodeTypeOf(node);
+            if (nt === 3) {
+                const t = R.trim(R.replace(R.apply(R.nodeValue, node, []), R.re.wsRe, ' '));
                 if (t) {
                     if (out.length > 0) out += ' ';
                     out += t;
                 }
                 return;
             }
-            if (node.nodeType !== 1) return;
-            if (skipRoots && skipRoots.length && ravelIsInsideAny(node, skipRoots)) return;
-            const tag = ravelCapTag(node);
-            if (/^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|SVG)$/i.test(tag)) return;
-            if (node !== document.body && node !== document.documentElement && nodeHiddenSelf(node)) return;
-            const children = node.childNodes || [];
-            for (let i = 0; i < children.length; ++i) {
-                walk(children[i]);
+            if (nt !== 1) return;
+            if (skipRoots && skipRoots.length && ravelIsInsideAny(R, node, skipRoots)) return;
+            if (R.test(R.re.scriptSkipRe, R.tag(node))) return;
+            if (node !== body && node !== docEl && nodeHiddenSelf(node)) return;
+            const children = R.childNodesOf(node);
+            const len = R.listLength(children);
+            for (let i = 0; i < len; ++i) {
+                walk(R.listAt(children, i));
                 if (out.length >= limit) return;
             }
         }
         walk(root);
-        return out.length > limit ? out.slice(0, limit) : out;
+        return out.length > limit ? R.slice(out, 0, limit) : out;
     }
 
-    function ravelIsInvisibleChallengeEl(el) {
-        if (!el || el.nodeType !== 1) return false;
-        const tag = ravelCapTag(el);
-        if (__RAVEL_CAP_INVISIBLE_TAGS.test(tag)) return true;
-        if (/^IFRAME$/i.test(tag)) {
-            const src = ravelCapAttr(el, 'src');
-            if (__RAVEL_CAP_INVISIBLE_SRC_RE.test(src)) return true;
+    function ravelIsInvisibleChallengeEl(R, el) {
+        if (!el || R.nodeTypeOf(el) !== 1) return false;
+        const tag = R.tag(el);
+        if (R.test(R.re.invisibleTags, tag)) return true;
+        if (R.test(R.re.iframeTagRe, tag)) {
+            if (R.test(R.re.invisibleSrc, R.attr(el, 'src'))) return true;
         }
+        const body = R.apply(R.docBody, document, []);
         let cur = el;
         let depth = 0;
-        while (cur && cur.nodeType === 1 && depth < 6) {
-            const ds = ravelCapAttr(cur, 'data-size');
-            if (/^invisible$/i.test(ds)) return true;
-            const cls = ravelCapAttr(cur, 'class');
-            if (__RAVEL_CAP_BADGE_CLASS_RE.test(cls)) return true;
-            if (cur === document.body) break;
-            cur = cur.parentElement;
+        while (cur && R.nodeTypeOf(cur) === 1 && depth < 6) {
+            if (R.test(R.re.invisibleSizeRe, R.attr(cur, 'data-size'))) return true;
+            if (R.test(R.re.badgeClass, R.attr(cur, 'class'))) return true;
+            if (cur === body) break;
+            cur = R.parentEl(cur);
             ++depth;
         }
         return false;
     }
 
-    function ravelIsCaptchaIframe(el) {
-        if (!el || el.nodeType !== 1 || !/^IFRAME$/i.test(ravelCapTag(el))) return false;
-        const src = ravelCapAttr(el, 'src');
-        const title = ravelCapAttr(el, 'title');
-        return __RAVEL_CAP_IFRAME_SRC_RE.test(src) || __RAVEL_CAP_IFRAME_TITLE_RE.test(title);
+    function ravelIsCaptchaIframe(R, el) {
+        if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1 || !R.test(R.re.iframeTagRe, R.tag(el))) return false;
+        return R.test(R.re.iframeSrc, R.attr(el, 'src')) || R.test(R.re.iframeTitle, R.attr(el, 'title'));
     }
 
-    function ravelIsCaptchaResponseField(el) {
-        if (!el || el.nodeType !== 1) return false;
-        const name = ravelCapAttr(el, 'name');
-        const id = ravelCapAttr(el, 'id');
-        return __RAVEL_CAP_RESP_FIELD_RE.test(name) || __RAVEL_CAP_RESP_FIELD_RE.test(id);
+    function ravelIsCaptchaResponseField(R, el) {
+        if (!el || R.nodeTypeOf(el) !== 1) return false;
+        return R.test(R.re.respField, R.attr(el, 'name')) || R.test(R.re.respField, R.attr(el, 'id'));
     }
 
-    function ravelContainsOrdinaryFormField(el) {
-        if (!el || typeof el.querySelectorAll !== 'function') return false;
-        let fields;
-        try {
-            fields = el.querySelectorAll(__RAVEL_CAP_ORDINARY_FIELD_SEL);
-        } catch (_) {
-            return false;
+    function ravelIsCaptchaImage(R, el) {
+        if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1) return false;
+        if (!R.test(R.re.imgCanvasTagRe, R.tag(el))) return false;
+        if (!ravelCaptchaElVisible(R, el, 16)) return false;
+        const meta = R.attr(el, 'alt') + ' ' + R.attr(el, 'src') + ' ' + R.attr(el, 'id')
+            + ' ' + R.attr(el, 'class') + ' ' + R.attr(el, 'aria-label');
+        return R.test(R.re.imgCaptcha, meta);
+    }
+
+    function ravelElementId(R, el) {
+        if (!el || R.nodeTypeOf(el) !== 1) return '';
+        if (R.elId) {
+            try { return R.str(R.apply(R.elId, el, [])); } catch (_) {}
         }
-        for (let i = 0; i < fields.length; ++i) {
-            const f = fields[i];
-            if (ravelIsCaptchaResponseField(f)) continue;
-            if (ravelCaptchaElVisible(f, 8)) return true;
+        return R.attr(el, 'id');
+    }
+
+    function ravelFieldLabelText(R, el) {
+        if (!el || R.nodeTypeOf(el) !== 1) return '';
+        let out = '';
+        const elId = ravelElementId(R, el);
+        if (elId) {
+            const lbls = R.apply(R.docQsa, document, ['label[for]']);
+            const n = R.listLength(lbls);
+            for (let i = 0; i < n; ++i) {
+                const lbl = R.listAt(lbls, i);
+                if (lbl && R.attr(lbl, 'for') === elId) {
+                    const t = ravelCaptchaVisibleText(R, lbl, 256);
+                    if (t) out += ' ' + t;
+                }
+            }
+        }
+        try {
+            const wrap = R.apply(R.elClosest, el, ['label']);
+            if (wrap) {
+                const t = ravelCaptchaVisibleText(R, wrap, 256);
+                if (t) out += ' ' + t;
+            }
+        } catch (_) {}
+        const labelledBy = R.trim(R.attr(el, 'aria-labelledby'));
+        if (labelledBy) {
+            const ids = R.apply(R.cw.String.prototype.split, labelledBy, [R.re.wsSplitRe]);
+            for (let i = 0; i < ids.length; ++i) {
+                if (!ids[i]) continue;
+                const refEl = R.apply(R.docGetById, document, [ids[i]]);
+                if (refEl) {
+                    const t = ravelCaptchaVisibleText(R, refEl, 256);
+                    if (t) out += ' ' + t;
+                }
+            }
+        }
+        return out;
+    }
+
+    function ravelInputType(R, el) {
+        if (!el || R.nodeTypeOf(el) !== 1) return '';
+        if (R.test(R.re.inputTagRe, R.tag(el)) && R.inpType) {
+            try { return R.lower(R.apply(R.inpType, el, [])); } catch (_) {}
+        }
+        if (R.test(R.re.buttonTagRe, R.tag(el)) && R.btnType) {
+            try { return R.lower(R.apply(R.btnType, el, [])); } catch (_) {}
+        }
+        return R.lower(R.attr(el, 'type'));
+    }
+
+    function ravelIsCaptchaAnswerFieldDirect(R, el) {
+        if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1) return false;
+        const tag = R.tag(el);
+        const isInp = R.test(R.re.inputTagRe, tag);
+        const isTa = R.test(R.re.textareaTagRe, tag);
+        if (!isInp && !isTa) return false;
+        if (isInp && !R.test(R.re.textInputTypeRe, ravelInputType(R, el))) return false;
+        if (!ravelCaptchaElVisible(R, el, 8)) return false;
+        const meta = R.attr(el, 'name') + ' ' + ravelElementId(R, el) + ' ' + R.attr(el, 'class')
+            + ' ' + R.attr(el, 'placeholder') + ' ' + R.attr(el, 'aria-label')
+            + ' ' + ravelFieldLabelText(R, el);
+        return R.test(R.re.answerField, meta);
+    }
+
+    function ravelContainsOrdinaryFormField(R, el) {
+        if (!el) return false;
+        const fields = R.apply(R.elQsa, el, [__RAVEL_CAP_ORDINARY_FIELD_SEL]);
+        const n = R.listLength(fields);
+        for (let i = 0; i < n; ++i) {
+            const f = R.listAt(fields, i);
+            if (!f || ravelIsCaptchaResponseField(R, f) || ravelIsCaptchaAnswerFieldDirect(R, f)) continue;
+            if (ravelCaptchaElVisible(R, f, 8)) return true;
         }
         return false;
     }
 
-    function ravelContainerHasRenderedContent(el) {
-        if (!el || el.nodeType !== 1) return false;
-        if (/^IFRAME$/i.test(ravelCapTag(el)) || el.shadowRoot) return true;
-        if (typeof el.querySelectorAll === 'function') {
-            try {
-                const iframes = el.querySelectorAll('iframe');
-                for (let i = 0; i < iframes.length; ++i) {
-                    const f = iframes[i];
-                    if (!ravelIsInvisibleChallengeEl(f) && ravelCaptchaElVisible(f, 16))
-                        return true;
-                }
-                const controls = el.querySelectorAll('input:not([type="hidden"]),button,label,canvas,svg,img,[role="checkbox"],[role="button"]');
-                for (let i = 0; i < controls.length; ++i) {
-                    const d = controls[i];
-                    if (ravelIsCaptchaResponseField(d)) continue;
-                    if (ravelCaptchaElVisible(d, 10)) return true;
-                }
-            } catch (_) {}
+    function ravelContainerHasRenderedContent(R, el) {
+        if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1) return false;
+        if (R.test(R.re.iframeTagRe, R.tag(el))) return true;
+        if (R.elShadowRoot) {
+            try { if (R.apply(R.elShadowRoot, el, [])) return true; } catch (_) {}
         }
-        return ravelCaptchaVisibleText(el, 256).length > 0;
+        const iframes = R.apply(R.elQsa, el, ['iframe']);
+        const inLen = R.listLength(iframes);
+        for (let i = 0; i < inLen; ++i) {
+            const f = R.listAt(iframes, i);
+            if (f && f !== R.helperFrame && !ravelIsInvisibleChallengeEl(R, f) && ravelCaptchaElVisible(R, f, 16))
+                return true;
+        }
+        const controls = R.apply(R.elQsa, el, ['input:not([type="hidden"]),button,label,canvas,svg,img,[role="checkbox"],[role="button"]']);
+        const cLen = R.listLength(controls);
+        for (let i = 0; i < cLen; ++i) {
+            const d = R.listAt(controls, i);
+            if (!d || ravelIsCaptchaResponseField(R, d)) continue;
+            if (ravelCaptchaElVisible(R, d, 10)) return true;
+        }
+        return ravelCaptchaVisibleText(R, el, 256).length > 0;
     }
 
-    function ravelFindVisibleCaptchaWidgets() {
+    function ravelFindVisibleCaptchaWidgets(R) {
         const raw = [];
-        try {
-            const iframes = document.querySelectorAll('iframe');
-            for (let i = 0; i < iframes.length; ++i) {
-                const f = iframes[i];
-                if (!ravelIsCaptchaIframe(f)) continue;
-                if (ravelIsInvisibleChallengeEl(f)) continue;
-                if (!ravelCaptchaElVisible(f, 16)) continue;
-                raw.push(f);
-                if (typeof f.closest === 'function') {
-                    const wrap = f.closest(__RAVEL_CAP_WIDGET_CLASS_SEL);
-                    if (wrap && !ravelIsInvisibleChallengeEl(wrap) && !ravelContainsOrdinaryFormField(wrap) && ravelCaptchaElVisible(wrap, 16)) {
-                        raw.push(wrap);
-                    }
-                }
+        const iframes = R.apply(R.docQsa, document, ['iframe']);
+        const ifLen = R.listLength(iframes);
+        for (let i = 0; i < ifLen; ++i) {
+            const f = R.listAt(iframes, i);
+            if (!f || f === R.helperFrame) continue;
+            if (!ravelIsCaptchaIframe(R, f)) continue;
+            if (ravelIsInvisibleChallengeEl(R, f)) continue;
+            if (!ravelCaptchaElVisible(R, f, 16)) continue;
+            R.push(raw, f);
+            const wrap = R.apply(R.elClosest, f, [__RAVEL_CAP_WIDGET_CLASS_SEL]);
+            if (wrap && !ravelIsInvisibleChallengeEl(R, wrap) && !ravelContainsOrdinaryFormField(R, wrap) && ravelCaptchaElVisible(R, wrap, 16)) {
+                R.push(raw, wrap);
             }
-        } catch (_) {}
+        }
 
-        try {
-            const cands = document.querySelectorAll(__RAVEL_CAP_CANDIDATE_SEL);
-            for (let i = 0; i < cands.length; ++i) {
-                const el = cands[i];
-                if (ravelIsInvisibleChallengeEl(el)) continue;
-                if (ravelContainsOrdinaryFormField(el)) continue;
-                const cls = ravelCapAttr(el, 'class');
-                const id = ravelCapAttr(el, 'id');
-                const hasCapClassOrId = __RAVEL_CAP_CLASS_RE.test(cls) || __RAVEL_CAP_ID_RE.test(id);
-                if (!hasCapClassOrId) {
-                    let okSitekey = !!el.shadowRoot;
-                    if (!okSitekey && typeof el.querySelectorAll === 'function') {
-                        const subIframes = el.querySelectorAll('iframe');
-                        for (let j = 0; j < subIframes.length; ++j) {
-                            if (ravelIsCaptchaIframe(subIframes[j]) && !ravelIsInvisibleChallengeEl(subIframes[j]) && ravelCaptchaElVisible(subIframes[j], 16)) {
-                                okSitekey = true;
-                                break;
-                            }
+        const cands = R.apply(R.docQsa, document, [__RAVEL_CAP_CANDIDATE_SEL]);
+        const cLen = R.listLength(cands);
+        for (let i = 0; i < cLen; ++i) {
+            const el = R.listAt(cands, i);
+            if (!el || el === R.helperFrame) continue;
+            if (ravelIsInvisibleChallengeEl(R, el)) continue;
+            if (ravelContainsOrdinaryFormField(R, el)) continue;
+            const hasCapClassOrId = R.test(R.re.capClass, R.attr(el, 'class')) || R.test(R.re.capId, ravelElementId(R, el));
+            if (!hasCapClassOrId) {
+                let okSitekey = false;
+                if (R.elShadowRoot) {
+                    try { okSitekey = !!R.apply(R.elShadowRoot, el, []); } catch (_) {}
+                }
+                if (!okSitekey) {
+                    const subIframes = R.apply(R.elQsa, el, ['iframe']);
+                    const sLen = R.listLength(subIframes);
+                    for (let j = 0; j < sLen; ++j) {
+                        const sf = R.listAt(subIframes, j);
+                        if (sf && sf !== R.helperFrame && ravelIsCaptchaIframe(R, sf) && !ravelIsInvisibleChallengeEl(R, sf) && ravelCaptchaElVisible(R, sf, 16)) {
+                            okSitekey = true;
+                            break;
                         }
                     }
-                    if (!okSitekey && __RAVEL_CAP_SITEKEY_TEXT_RE.test(ravelCaptchaVisibleText(el, 256))) {
-                        okSitekey = true;
-                    }
-                    if (!okSitekey) continue;
                 }
-                if (!ravelCaptchaElVisible(el, 16)) continue;
-                if (!ravelContainerHasRenderedContent(el)) continue;
-                raw.push(el);
+                if (!okSitekey && R.test(R.re.sitekeyText, ravelCaptchaVisibleText(R, el, 256))) {
+                    okSitekey = true;
+                }
+                if (!okSitekey) continue;
             }
-        } catch (_) {}
+            if (!ravelCaptchaElVisible(R, el, 16)) continue;
+            if (!ravelContainerHasRenderedContent(R, el)) continue;
+            R.push(raw, el);
+        }
+
+        const hasIframeOrContainer = raw.length > 0;
+
+        // Text / image CAPTCHA images and canvases.
+        const capImages = [];
+        const imgs = R.apply(R.docQsa, document, ['img,canvas']);
+        const imgLen = R.listLength(imgs);
+        for (let i = 0; i < imgLen; ++i) {
+            const im = R.listAt(imgs, i);
+            if (im && ravelIsCaptchaImage(R, im)) {
+                R.push(capImages, im);
+                R.push(raw, im);
+            }
+        }
+
+        // Direct text/image CAPTCHA answer inputs (+ their dedicated label[for]).
+        const directAnswers = [];
+        const inputs = R.apply(R.docQsa, document, ['input,textarea']);
+        const inpLen = R.listLength(inputs);
+        for (let i = 0; i < inpLen; ++i) {
+            const inp = R.listAt(inputs, i);
+            if (inp && ravelIsCaptchaAnswerFieldDirect(R, inp)) {
+                R.push(directAnswers, inp);
+                R.push(raw, inp);
+                const id = ravelElementId(R, inp);
+                if (id) {
+                    const lbls = R.apply(R.docQsa, document, ['label[for]']);
+                    const ln = R.listLength(lbls);
+                    for (let j = 0; j < ln; ++j) {
+                        const lbl = R.listAt(lbls, j);
+                        if (lbl && R.attr(lbl, 'for') === id && !ravelContainsOrdinaryFormField(R, lbl) && ravelCaptchaElVisible(R, lbl, 1)) {
+                            R.push(raw, lbl);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Context-assisted sole-input rule for text/image CAPTCHA walls whose input lacks a clear attribute.
+        // Only runs when no iframe/container CAPTCHA widget exists on the page so ordinary single-input forms
+        // alongside reCAPTCHA/Turnstile are never misclassified.
+        if (!hasIframeOrContainer) {
+            const body = R.apply(R.docBody, document, []);
+            const titleText = R.str(R.apply(R.docTitle, document, []));
+            const bodyText = ravelCaptchaVisibleText(R, body, 4096, raw);
+            const hasPrompt = capImages.length > 0
+                || R.test(R.re.textEntryPrompt, titleText)
+                || R.test(R.re.textEntryPrompt, bodyText);
+            if (hasPrompt) {
+                const forms = R.apply(R.docQsa, document, ['form']);
+                const fn = R.listLength(forms);
+                for (let i = 0; i < fn; ++i) {
+                    const fm = R.listAt(forms, i);
+                    if (!fm) continue;
+                    const fFields = R.apply(R.elQsa, fm, [__RAVEL_CAP_ORDINARY_FIELD_SEL]);
+                    const fLen = R.listLength(fFields);
+                    const visFields = [];
+                    let onlyTextLike = true;
+                    for (let j = 0; j < fLen; ++j) {
+                        const f = R.listAt(fFields, j);
+                        if (!f || ravelIsCaptchaResponseField(R, f)) continue;
+                        if (!ravelCaptchaElVisible(R, f, 8)) continue;
+                        R.push(visFields, f);
+                        const ft = R.tag(f);
+                        if (!R.test(R.re.inputTagRe, ft) || !R.test(R.re.textInputTypeRe, ravelInputType(R, f))
+                            || R.test(R.re.passwordEmailTypeRe, ravelInputType(R, f))) {
+                            onlyTextLike = false;
+                        }
+                    }
+                    if (onlyTextLike && visFields.length === 1 && R.indexOfArr(raw, visFields[0]) === -1) {
+                        R.push(raw, visFields[0]);
+                    }
+                }
+            }
+        }
 
         const roots = [];
         for (let i = 0; i < raw.length; ++i) {
@@ -706,85 +1277,186 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             for (let j = 0; j < raw.length; ++j) {
                 if (i === j) continue;
                 const other = raw[j];
-                if (other !== cand && typeof other.contains === 'function' && other.contains(cand)) {
+                if (other !== cand && R.apply(R.nodeContains, other, [cand]) === true) {
                     covered = true;
                     break;
                 }
             }
-            if (!covered && roots.indexOf(cand) === -1) roots.push(cand);
+            if (!covered && R.indexOfArr(roots, cand) === -1) R.push(roots, cand);
         }
         return roots;
     }
 
-    function ravelHasOrdinaryForm(widgets) {
-        let challengeForm = null;
-        try { challengeForm = document.getElementById('challenge-form'); } catch (_) {}
-        let fields;
-        try {
-            fields = document.querySelectorAll(__RAVEL_CAP_ORDINARY_FIELD_SEL);
-        } catch (_) {
-            return false;
+    function ravelFindOrdinaryFields(R, widgets) {
+        const challengeForm = R.apply(R.docGetById, document, ['challenge-form']);
+        const fields = R.apply(R.docQsa, document, [__RAVEL_CAP_ORDINARY_FIELD_SEL]);
+        const n = R.listLength(fields);
+        const out = [];
+        for (let i = 0; i < n; ++i) {
+            const f = R.listAt(fields, i);
+            if (!f || f === R.helperFrame) continue;
+            if (ravelIsCaptchaResponseField(R, f)) continue;
+            if (ravelIsCaptchaAnswerFieldDirect(R, f)) continue;
+            if (ravelIsInsideAny(R, f, widgets)) continue;
+            if (challengeForm && (f === challengeForm || R.apply(R.nodeContains, challengeForm, [f]) === true)) continue;
+            if (ravelCaptchaElVisible(R, f, 8)) R.push(out, f);
         }
-        for (let i = 0; i < fields.length; ++i) {
-            const f = fields[i];
-            if (ravelIsCaptchaResponseField(f)) continue;
-            if (ravelIsInsideAny(f, widgets)) continue;
-            if (challengeForm && (f === challengeForm || (typeof challengeForm.contains === 'function' && challengeForm.contains(f)))) continue;
-            if (ravelCaptchaElVisible(f, 8)) return true;
-        }
-        return false;
+        return out;
     }
 
-    function ravelDetectCaptchaState() {
-        try {
-            const widgets = ravelFindVisibleCaptchaWidgets();
-            const hasForm = ravelHasOrdinaryForm(widgets);
+    function ravelDetectCaptchaState(R) {
+        const widgets = ravelFindVisibleCaptchaWidgets(R);
+        const ordinaryFields = ravelFindOrdinaryFields(R, widgets);
+        const hasForm = ordinaryFields.length > 0;
 
-            const interstitialIds = ['cf-challenge-running', 'challenge-running', 'challenge-form'];
-            for (let i = 0; i < interstitialIds.length; ++i) {
-                const el = document.getElementById(interstitialIds[i]);
-                if (el && (ravelCaptchaElVisible(el, 1) || ravelCaptchaVisibleText(el, 256).length > 0)) {
-                    if (!hasForm) return { state: 'interstitial', widgets };
-                }
+        const interstitialIds = ['cf-challenge-running', 'challenge-running', 'challenge-form'];
+        for (let i = 0; i < interstitialIds.length; ++i) {
+            const el = R.apply(R.docGetById, document, [interstitialIds[i]]);
+            if (el && (ravelCaptchaElVisible(R, el, 1) || ravelCaptchaVisibleText(R, el, 256).length > 0)) {
+                if (!hasForm) return { state: 'interstitial', widgets };
             }
+        }
 
-            const titleText = ravelCapStr(document.title);
-            const bodyText = ravelCaptchaVisibleText(document.body, 4096);
-            if (!hasForm && ((__RAVEL_CAP_INTERSTITIAL_RE.test(titleText) && bodyText.length < 1500)
-                || (__RAVEL_CAP_INTERSTITIAL_RE.test(bodyText) && bodyText.length < 1200))) {
+        const titleText = R.str(R.apply(R.docTitle, document, []));
+        const body = R.apply(R.docBody, document, []);
+        const nonWidgetBodyText = ravelCaptchaVisibleText(R, body, 4096, widgets);
+        if (!hasForm && ((R.test(R.re.interstitial, titleText) && nonWidgetBodyText.length < 1500)
+            || (R.test(R.re.interstitial, nonWidgetBodyText) && nonWidgetBodyText.length < 1200))) {
+            return { state: 'interstitial', widgets };
+        }
+
+        if (widgets.length > 0) {
+            if (!hasForm && nonWidgetBodyText.length < 500) {
                 return { state: 'interstitial', widgets };
             }
+            return { state: 'widget', widgets };
+        }
+        return { state: 'none', widgets: [] };
+    }
 
-            if (widgets.length > 0) {
-                if (!hasForm && ravelCaptchaVisibleText(document.body, 4096, widgets).length < 500) {
-                    return { state: 'interstitial', widgets };
-                }
-                return { state: 'widget', widgets };
+    function ravelIsCaptchaTarget(R, el, widgets) {
+        if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1) return false;
+        if (ravelIsInsideAny(R, el, widgets)) return true;
+        if (ravelIsCaptchaIframe(R, el) && !ravelIsInvisibleChallengeEl(R, el)) return true;
+        if (ravelIsCaptchaResponseField(R, el)) return true;
+        if (ravelIsCaptchaAnswerFieldDirect(R, el)) return true;
+        if (ravelIsCaptchaImage(R, el)) return true;
+        if (R.test(R.re.labelTagRe, R.tag(el))) {
+            const forId = R.trim(R.attr(el, 'for'));
+            if (forId) {
+                const targetEl = R.apply(R.docGetById, document, [forId]);
+                if (targetEl && (ravelIsInsideAny(R, targetEl, widgets) || ravelIsCaptchaAnswerFieldDirect(R, targetEl)))
+                    return true;
             }
-            return { state: 'none', widgets: [] };
+        }
+        if (R.test(R.re.capClass, R.attr(el, 'class')) && !ravelIsInvisibleChallengeEl(R, el)) return true;
+        return false;
+    }
+
+    function ravelElementForm(R, el) {
+        if (!el || R.nodeTypeOf(el) !== 1) return null;
+        const t = R.tag(el);
+        try {
+            if (R.test(R.re.inputTagRe, t) && R.inpForm) {
+                const f = R.apply(R.inpForm, el, []);
+                if (f) return f;
+            } else if (R.test(R.re.buttonTagRe, t) && R.btnForm) {
+                const f = R.apply(R.btnForm, el, []);
+                if (f) return f;
+            } else if (R.test(R.re.selectTagRe, t) && R.selForm) {
+                const f = R.apply(R.selForm, el, []);
+                if (f) return f;
+            } else if (R.test(R.re.textareaTagRe, t) && R.taForm) {
+                const f = R.apply(R.taForm, el, []);
+                if (f) return f;
+            }
+        } catch (_) {}
+        const formId = R.trim(R.attr(el, 'form'));
+        if (formId) {
+            const byId = R.apply(R.docGetById, document, [formId]);
+            if (byId && R.test(R.re.formTagRe, R.tag(byId))) return byId;
+        }
+        try {
+            return R.apply(R.elClosest, el, ['form']);
         } catch (_) {
-            return { state: 'none', widgets: [] };
+            return null;
         }
     }
 
-    function ravelIsCaptchaTarget(el, widgets) {
-        if (!el || el.nodeType !== 1) return false;
-        if (ravelIsInsideAny(el, widgets)) return true;
-        if (ravelIsCaptchaIframe(el) && !ravelIsInvisibleChallengeEl(el)) return true;
-        if (ravelIsCaptchaResponseField(el)) return true;
-        const tag = ravelCapTag(el);
-        if (/^LABEL$/i.test(tag)) {
-            const forId = ravelCapAttr(el, 'for').trim();
-            if (forId) {
-                try {
-                    const targetEl = document.getElementById(forId);
-                    if (targetEl && ravelIsInsideAny(targetEl, widgets)) return true;
-                } catch (_) {}
+    function ravelGuardedFormsInfo(R, widgets) {
+        const forms = [];
+        let hasUnscoped = false;
+        for (let i = 0; i < widgets.length; ++i) {
+            const f = ravelElementForm(R, widgets[i]);
+            if (!f) {
+                hasUnscoped = true;
+            } else if (R.indexOfArr(forms, f) === -1) {
+                R.push(forms, f);
             }
         }
-        const cls = ravelCapAttr(el, 'class');
-        if (__RAVEL_CAP_CLASS_RE.test(cls) && !ravelIsInvisibleChallengeEl(el)) return true;
+        return { forms, hasUnscoped };
+    }
+
+    function ravelIsSubmitControl(R, el) {
+        const body = R.apply(R.docBody, document, []);
+        const docEl = R.apply(R.docEl, document, []);
+        let cur = el;
+        let depth = 0;
+        while (cur && R.nodeTypeOf(cur) === 1 && depth < 8) {
+            if (cur === body || cur === docEl) break;
+            const t = R.tag(cur);
+            if (R.test(R.re.formTagRe, t)) break;
+            if (R.test(R.re.buttonTagRe, t)) {
+                const bt = ravelInputType(R, cur);
+                if (!bt || R.test(R.re.submitTypeRe, bt)) return cur;
+                return null;
+            }
+            if (R.test(R.re.inputTagRe, t)) {
+                if (R.test(R.re.submitInputTypeRe, ravelInputType(R, cur))) return cur;
+                return null;
+            }
+            cur = R.parentEl(cur);
+            ++depth;
+        }
+        return null;
+    }
+
+    function ravelIsBlockedSubmitClick(R, el, captcha) {
+        if (!captcha || captcha.state !== 'widget' || !el) return false;
+        const ctrl = ravelIsSubmitControl(R, el);
+        if (!ctrl) return false;
+        const info = ravelGuardedFormsInfo(R, captcha.widgets);
+        if (info.hasUnscoped) return true;
+        const f = ravelElementForm(R, ctrl);
+        return !!(f && R.indexOfArr(info.forms, f) !== -1);
+    }
+
+    function ravelIsBlockedSubmitKey(R, activeEl, keyName, captcha) {
+        if (!captcha || captcha.state !== 'widget' || !activeEl) return false;
+        const k = R.lower(R.trim(keyName));
+        const rawSpace = R.str(keyName) === ' ';
+        if ((k === 'enter' || k === 'space' || rawSpace) && ravelIsBlockedSubmitClick(R, activeEl, captcha))
+            return true;
+        if (k === 'enter') {
+            if (R.test(R.re.textareaTagRe, R.tag(activeEl)) || R.isContentEditable(activeEl))
+                return false;
+            const f = ravelElementForm(R, activeEl);
+            if (!f) return false;
+            const info = ravelGuardedFormsInfo(R, captcha.widgets);
+            return info.hasUnscoped || R.indexOfArr(info.forms, f) !== -1;
+        }
         return false;
+    }
+
+    function ravelIsEmbeddedFrameEl(R, el) {
+        return !!(el && R.nodeTypeOf(el) === 1 && R.test(R.re.frameTagsRe, R.tag(el)));
+    }
+
+    function ravelIsFrameBlockedKey(R, keyName) {
+        if (R.str(keyName) === ' ') return true;
+        const k = R.lower(R.trim(keyName));
+        return k === 'space' || k === 'enter' || k === 'arrowup' || k === 'arrowdown'
+            || k === 'arrowleft' || k === 'arrowright' || k === 'backspace';
     }
 )RAVEL_CAP_JS"
 

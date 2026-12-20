@@ -908,6 +908,201 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/fake-recaptcha-api.js")) {
+                QByteArray const bodyBytes = QByteArrayLiteral("/* noop */\n");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: application/javascript; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/fake-recaptcha-frame")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>reCAPTCHA</title></head>"
+                    "<body>reCAPTCHA</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/fake-turnstile-frame")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Turnstile</title></head>"
+                    "<body>Turnstile</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-dormant-invisible")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Create a subreddit</title>"
+                    "<script src=\"/fake-recaptcha-api.js\"></script></head>"
+                    "<body><main><h1>Create a subreddit</h1>"
+                    "<form id=\"create-form\">"
+                    "<input id=\"sub-name\" type=\"text\" placeholder=\"Name\" value=\"\">"
+                    "<textarea id=\"sub-desc\" placeholder=\"Description\"></textarea>"
+                    "<div class=\"g-recaptcha\" data-sitekey=\"6LcDormantTest\" data-size=\"invisible\">"
+                    "<textarea name=\"g-recaptcha-response\" style=\"display:none\"></textarea></div>"
+                    "<div class=\"grecaptcha-badge\" style=\"width:256px;height:60px;position:fixed;right:0;bottom:14px;\">"
+                    "<iframe src=\"/fake-recaptcha-frame?size=invisible\" width=\"256\" height=\"60\" title=\"reCAPTCHA\"></iframe></div>"
+                    "<button id=\"create-btn\" class=\"g-recaptcha\" data-sitekey=\"6LcDormantTest\" type=\"button\">Create</button>"
+                    "</form></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-hidden-zero")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Feedback form</title></head>"
+                    "<body><main><h1>Send feedback</h1>"
+                    "<form id=\"fb-form\">"
+                    "<input id=\"fb-title\" type=\"text\" placeholder=\"Title\" value=\"\">"
+                    "<div class=\"g-recaptcha\" style=\"display:none;width:304px;height:78px;\"></div>"
+                    "<div class=\"cf-turnstile\" style=\"width:0;height:0;overflow:hidden;\">"
+                    "<iframe src=\"/fake-turnstile-frame\" width=\"300\" height=\"65\"></iframe></div>"
+                    "<div class=\"h-captcha\" data-sitekey=\"hcapEmpty\"></div>"
+                    "<div class=\"g-recaptcha\" style=\"position:fixed;left:-9999px;top:0;width:304px;height:78px;\">reCAPTCHA</div>"
+                    "<div class=\"g-recaptcha\" style=\"opacity:0;width:304px;height:78px;\">reCAPTCHA</div>"
+                    "<button id=\"fb-submit\" type=\"button\">Send</button>"
+                    "</form></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-visible-recaptcha")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Create a subreddit</title>"
+                    "<style>body{background:#181b24;color:#eef2ff;font-family:sans-serif;padding:20px;}"
+                    "input,textarea,button{display:block;margin:8px 0;padding:8px 12px;font-size:14px;}</style></head>"
+                    "<body><main><h1>Create a subreddit</h1>"
+                    "<form id=\"sr-form\" action=\"/captcha-submitted\" method=\"get\">"
+                    "<input id=\"sr-name\" name=\"n\" type=\"text\" placeholder=\"Subreddit name\" value=\"\">"
+                    "<textarea id=\"sr-desc\" name=\"d\" placeholder=\"Description\"></textarea>"
+                    "<div id=\"rc-box\" class=\"g-recaptcha\" data-sitekey=\"6LcVisibleRecaptcha\" "
+                    "style=\"width:304px;height:78px;border:1px solid #666;padding:12px;\">"
+                    "<label id=\"rc-label\" for=\"rc-cb\"><input id=\"rc-cb\" type=\"checkbox\"> I'm not a robot</label>"
+                    "<iframe id=\"rc-iframe\" src=\"/fake-recaptcha-frame?size=normal\" width=\"280\" height=\"40\" title=\"reCAPTCHA\"></iframe>"
+                    "</div>"
+                    "<button id=\"sr-preview\" type=\"button\">Preview</button>"
+                    "<button id=\"sr-submit\" type=\"submit\">Create</button>"
+                    "</form></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-visible-turnstile")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Contact us</title>"
+                    "<style>body{background:#181b24;color:#eef2ff;font-family:sans-serif;padding:20px;}"
+                    "input,button{display:block;margin:8px 0;padding:8px 12px;font-size:14px;}</style></head>"
+                    "<body><main><h1>Contact us</h1>"
+                    "<form id=\"contact-form\" action=\"/captcha-submitted\" method=\"get\">"
+                    "<input id=\"contact-name\" name=\"n\" type=\"text\" placeholder=\"Your name\" value=\"\">"
+                    "<div id=\"ts-box\" class=\"cf-turnstile\" data-sitekey=\"0x4AAAVisibleTurnstile\" "
+                    "style=\"width:300px;height:65px;border:1px solid #666;padding:8px;\">"
+                    "<iframe id=\"ts-iframe\" src=\"/fake-turnstile-frame\" width=\"280\" height=\"48\" "
+                    "title=\"Widget containing a Cloudflare security challenge\"></iframe>"
+                    "</div>"
+                    "<button id=\"contact-submit\" type=\"submit\">Send</button>"
+                    "</form></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-submitted")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Submitted</title></head>"
+                    "<body>SUBMITTED</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rvtextcaptcha")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Robot Check</title></head><body>"
+                    "<h4>Enter the characters you see below</h4>"
+                    "<p>Sorry, we just need to make sure you are not a robot. Are you a robot?</p>"
+                    "<img src=\"/captcha-submitted\" width=\"200\" height=\"70\" alt=\"captcha image\">"
+                    "<form action=\"/captcha-submitted\" method=\"get\">"
+                    "<input id=\"cap-answer\" type=\"text\" name=\"field-keywords\" placeholder=\"Type characters\">"
+                    "<button id=\"cap-go\" type=\"submit\">Continue shopping</button></form></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-inline-text-form")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Create account</title></head>"
+                    "<body><main><h1>Create account</h1>"
+                    "<form id=\"reg-form\" action=\"/captcha-submitted\" method=\"get\">"
+                    "<input id=\"reg-name\" name=\"full_name\" type=\"text\" placeholder=\"Full name\">"
+                    "<input id=\"reg-email\" name=\"email\" type=\"email\" placeholder=\"Email\">"
+                    "<img src=\"/captcha-submitted\" width=\"180\" height=\"50\" alt=\"captcha image\">"
+                    "<label for=\"inline-cap\">Type the characters</label>"
+                    "<input id=\"inline-cap\" name=\"captcha_code\" type=\"text\">"
+                    "<button id=\"reg-submit\" type=\"submit\">Register</button>"
+                    "</form></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rvinnercb")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><body><input id=\"cb\" type=\"checkbox\" "
+                    "onchange=\"parent.document.title = 'CHECKED-' + this.checked\"> I am not a robot</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rvkeyhostile")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Key form</title>"
+                    "<script>RegExp.prototype.test = function () { return false; };</script>"
+                    "</head><body><form><input id=\"k-name\" type=\"text\" placeholder=\"Name\">"
+                    "<div class=\"g-recaptcha\" data-sitekey=\"6LcKey\" style=\"width:304px;height:78px;\">"
+                    "<iframe id=\"rc-iframe\" src=\"/rvinnercb?recaptcha\" title=\"reCAPTCHA\" width=\"280\" height=\"60\"></iframe></div>"
+                    "<button type=\"button\">Go</button></form>"
+                    "<script>window.addEventListener(\"load\", function () { setTimeout(function () {"
+                    " try { document.getElementById(\"rc-iframe\").contentWindow.document.getElementById(\"cb\").focus(); } catch (e) {} }, 100); });</script>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/rvkeyplain")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Key form</title>"
+                    "</head><body><form><input id=\"k-name\" type=\"text\" placeholder=\"Name\">"
+                    "<div class=\"g-recaptcha\" data-sitekey=\"6LcKey\" style=\"width:304px;height:78px;\">"
+                    "<iframe id=\"rc-iframe\" src=\"/rvinnercb?recaptcha\" title=\"reCAPTCHA\" width=\"280\" height=\"60\"></iframe></div>"
+                    "<button type=\"button\">Go</button></form>"
+                    "<script>window.addEventListener(\"load\", function () { setTimeout(function () {"
+                    " try { document.getElementById(\"rc-iframe\").contentWindow.document.getElementById(\"cb\").focus(); } catch (e) {} }, 100); });</script>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-classifier-tamper")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Tamper form</title>"
+                    "<script>document.createElement = function () { return null; };</script></head>"
+                    "<body><main><form><input id=\"t-name\" type=\"text\" placeholder=\"Name\">"
+                    "<button id=\"t-go\" type=\"submit\">Go</button></form></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/captcha-interstitial")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Just a moment...</title></head>"
+                    "<body><main id=\"cf-challenge-running\">"
+                    "<h1>Checking your browser before accessing this site</h1>"
+                    "<p>Verify you are human by completing the action below.</p>"
+                    "<div class=\"cf-turnstile\" data-sitekey=\"0x4AAAInterstitial\" style=\"width:300px;height:65px;\">"
+                    "<iframe src=\"/fake-turnstile-frame\" width=\"280\" height=\"48\"></iframe></div>"
+                    "</main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/auth-attachment")) {
                 QByteArray const binBody = QByteArrayLiteral("RAVEL-BLOCKED-BINARY-ATTACHMENT-PROBE\n");
                 resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\n"

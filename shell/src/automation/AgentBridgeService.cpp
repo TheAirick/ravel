@@ -91,7 +91,7 @@ QJsonObject buildBlockedCaptchaJson(
 
 QString const& captchaInterstitialMessage()
 {
-    static QString const kMsg = QStringLiteral("This page shows a full-page CAPTCHA challenge that needs the user.");
+    static QString const kMsg = QStringLiteral("This page shows a full-page CAPTCHA challenge. Ask the person to finish the check in the tab, then try again.");
     return kMsg;
 }
 
@@ -99,6 +99,17 @@ QString const& captchaTargetMessage()
 {
     static QString const kMsg = QStringLiteral("Refused to interact with the CAPTCHA challenge. Ask the user to complete it.");
     return kMsg;
+}
+
+QString const& captchaSubmitMessage()
+{
+    static QString const kMsg = QStringLiteral("Refused to submit the form while a CAPTCHA is shown. Ask the person to complete the CAPTCHA and submit.");
+    return kMsg;
+}
+
+bool isValidNonBlockingCaptchaState(QString const& captchaState)
+{
+    return captchaState == QStringLiteral("none") || captchaState == QStringLiteral("widget");
 }
 
 bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId)
@@ -325,14 +336,14 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     const EXPECTED_HOST = %3;
     %4
 
-    const href = '' + (location.href || '');
-    const title = ravelStripInvisible(document.title || '', false).slice(0, 300);
     if (!hostMatchesExpected(EXPECTED_HOST)) {
-        return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
+        return '{"ok":false,"blocked":"domain_mismatch"}';
     }
-    const captcha = ravelDetectCaptchaState();
+    return ravelWithCaptchaContext((R, captcha) => {
+    const href = R.str(location.href);
+    const title = ravelStripInvisible(R.apply(R.docTitle, document, []), false).slice(0, 300);
     if (captcha.state === 'interstitial') {
-        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
     function clean(str, maxLen) {
@@ -475,8 +486,9 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     let refCounter = 1;
 
     for (const el of nodes) {
+        if (el === R.helperFrame) continue;
         if (!isVisible(el)) continue;
-        if (ravelIsCaptchaTarget(el, captcha.widgets)) continue;
+        if (ravelIsCaptchaTarget(R, el, captcha.widgets)) continue;
         const tag = (el.tagName || '').toLowerCase();
         if (tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed') continue;
         if (elements.length >= MAX_ELEMENTS) {
@@ -540,7 +552,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
 
     ravelCountHiddenTextElements(document.body || document.documentElement);
 
-    return JSON.stringify({
+    return R.jsonStringify({
         ok: true,
         href,
         title,
@@ -548,6 +560,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         truncated,
         hidden_text_filtered: __hiddenFiltered,
         captcha_state: captcha.state
+    });
     });
 })()
 )RAVEL_JS")
@@ -564,14 +577,14 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
     const EXPECTED_HOST = %3;
     %4
 
-    const href = '' + (location.href || '');
-    const title = ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim();
     if (!hostMatchesExpected(EXPECTED_HOST)) {
-        return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
+        return '{"ok":false,"blocked":"domain_mismatch"}';
     }
-    const captcha = ravelDetectCaptchaState();
+    return ravelWithCaptchaContext((R, captcha) => {
+    const href = R.str(location.href);
+    const title = R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' '));
     if (captcha.state === 'interstitial') {
-        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
     let el = null;
@@ -579,33 +592,36 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         const refs = window.__ravelAgentRefs;
         if (refs && typeof refs.get === 'function')
             el = refs.get(REF_ID) || null;
-        if (el && !el.isConnected)
+        if (el && !R.isConnected(el))
             el = null;
     }
     if (!el && SELECTOR) {
         try {
-            el = document.querySelector(SELECTOR);
+            el = R.apply(R.docQs, document, [SELECTOR]);
         } catch (err) {
-            return JSON.stringify({ ok: false, error: 'invalid_selector', message: '' + (err || 'Invalid selector'), href, title });
+            return R.jsonStringify({ ok: false, error: 'invalid_selector', message: '' + (err || 'Invalid selector'), href, title });
         }
     }
     if (!el) {
-        return JSON.stringify({ ok: false, error: 'element_not_found', message: 'Target element was not found.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_found', message: 'Target element was not found.', href, title });
     }
 
-    if (ravelIsCaptchaTarget(el, captcha.widgets)) {
-        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+    if (ravelIsCaptchaTarget(R, el, captcha.widgets)) {
+        return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+    }
+    if (ravelIsBlockedSubmitClick(R, el, captcha)) {
+        return R.jsonStringify({ ok: false, blocked: 'captcha_submit', captcha_state: captcha.state, href, title });
     }
 
-    const tag = (el.tagName || '').toLowerCase();
-    if (tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed') {
-        return JSON.stringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Refusing to click embedded frame element.', href, title });
+    const tag = R.lower(R.tag(el));
+    if (ravelIsEmbeddedFrameEl(R, el)) {
+        return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Refusing to click embedded frame element.', href, title });
     }
 
     try {
-        const st = getComputedStyle(el);
-        if (el.hidden || (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0))) {
-            return JSON.stringify({ ok: false, error: 'element_not_visible', message: 'Target element is hidden.', href, title });
+        const st = R.apply(R.getStyle, window, [el]);
+        if (R.isHiddenProp(el) || (st && (R.test(R.re.noneRe, R.css(st, 'display')) || R.test(R.re.hiddenVisRe, R.css(st, 'visibility')) || R.parseFloat(R.css(st, 'opacity') || '1') <= 0))) {
+            return R.jsonStringify({ ok: false, error: 'element_not_visible', message: 'Target element is hidden.', href, title });
         }
     } catch (_) {}
 
@@ -613,22 +629,24 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
     }
 
-    const rect = el.getBoundingClientRect();
+    const rect = R.apply(R.elGetRect, el, []);
     if (!rect || rect.width <= 0 || rect.height <= 0) {
-        return JSON.stringify({ ok: false, error: 'element_not_visible', message: 'Target element has zero layout size.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_visible', message: 'Target element has zero layout size.', href, title });
     }
 
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
-    if (typeof document.elementFromPoint === 'function') {
-        const topHit = document.elementFromPoint(cx, cy);
+    if (R.docElFromPoint) {
+        const topHit = R.apply(R.docElFromPoint, document, [cx, cy]);
         if (topHit) {
-            if (ravelIsCaptchaTarget(topHit, captcha.widgets)) {
-                return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+            if (ravelIsCaptchaTarget(R, topHit, captcha.widgets)) {
+                return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
             }
-            const hitTag = (topHit.tagName || '').toLowerCase();
-            if (hitTag === 'iframe' || hitTag === 'frame') {
-                return JSON.stringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Target element is obscured by an iframe.', href, title });
+            if (ravelIsBlockedSubmitClick(R, topHit, captcha)) {
+                return R.jsonStringify({ ok: false, blocked: 'captcha_submit', captcha_state: captcha.state, href, title });
+            }
+            if (ravelIsEmbeddedFrameEl(R, topHit)) {
+                return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Target element is obscured by an iframe.', href, title });
             }
         }
     }
@@ -640,14 +658,14 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         if (typeof el.click === 'function') el.click();
         else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
     } catch (err) {
-        return JSON.stringify({ ok: false, error: 'click_failed', message: '' + (err || 'Click failed'), href, title });
+        return R.jsonStringify({ ok: false, error: 'click_failed', message: '' + (err || 'Click failed'), href, title });
     }
 
     const sensitive = isSensitiveInput(el);
     const result = {
         ok: true,
-        href: '' + (location.href || ''),
-        title: ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim(),
+        href: R.str(location.href),
+        title: R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' ')),
         tag,
         captcha_state: captcha.state
     };
@@ -656,7 +674,8 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         if (label)
             result.name = label;
     }
-    return JSON.stringify(result);
+    return R.jsonStringify(result);
+    });
 })()
 )RAVEL_JS")
         .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
@@ -672,14 +691,14 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
     const EXPECTED_HOST = %4;
     %5
 
-    const href = '' + (location.href || '');
-    const title = ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim();
     if (!hostMatchesExpected(EXPECTED_HOST)) {
-        return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
+        return '{"ok":false,"blocked":"domain_mismatch"}';
     }
-    const captcha = ravelDetectCaptchaState();
+    return ravelWithCaptchaContext((R, captcha) => {
+    const href = R.str(location.href);
+    const title = R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' '));
     if (captcha.state === 'interstitial') {
-        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
     let el = null;
@@ -687,39 +706,39 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
         const refs = window.__ravelAgentRefs;
         if (refs && typeof refs.get === 'function')
             el = refs.get(REF_ID) || null;
-        if (el && !el.isConnected)
+        if (el && !R.isConnected(el))
             el = null;
     }
     if (!el && SELECTOR) {
         try {
-            el = document.querySelector(SELECTOR);
+            el = R.apply(R.docQs, document, [SELECTOR]);
         } catch (err) {
-            return JSON.stringify({ ok: false, error: 'invalid_selector', message: '' + (err || 'Invalid selector'), href, title });
+            return R.jsonStringify({ ok: false, error: 'invalid_selector', message: '' + (err || 'Invalid selector'), href, title });
         }
     }
     if (!el) {
-        return JSON.stringify({ ok: false, error: 'element_not_found', message: 'Target input was not found.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_found', message: 'Target input was not found.', href, title });
     }
 
-    if (ravelIsCaptchaTarget(el, captcha.widgets)) {
-        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+    if (ravelIsCaptchaTarget(R, el, captcha.widgets)) {
+        return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
     }
 
-    const tag = (el.tagName || '').toLowerCase();
-    if (tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed') {
-        return JSON.stringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Refusing to fill embedded frame element.', href, title });
+    const tag = R.lower(R.tag(el));
+    if (ravelIsEmbeddedFrameEl(R, el)) {
+        return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Refusing to fill embedded frame element.', href, title });
     }
     if (isSensitiveInput(el)) {
-        return JSON.stringify({ ok: false, blocked: 'sensitive_field_blocked', message: 'Refusing to fill sensitive credential or payment field.', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'sensitive_field_blocked', message: 'Refusing to fill sensitive credential or payment field.', href, title });
     }
     if (el.disabled || el.readOnly) {
-        return JSON.stringify({ ok: false, error: 'element_not_editable', message: 'Target field is disabled or read-only.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_editable', message: 'Target field is disabled or read-only.', href, title });
     }
 
     try {
-        const st = getComputedStyle(el);
-        if (el.hidden || (st && (st.display === 'none' || st.visibility === 'hidden'))) {
-            return JSON.stringify({ ok: false, error: 'element_not_visible', message: 'Target field is hidden.', href, title });
+        const st = R.apply(R.getStyle, window, [el]);
+        if (R.isHiddenProp(el) || (st && (R.test(R.re.noneRe, R.css(st, 'display')) || R.test(R.re.hiddenVisRe, R.css(st, 'visibility'))))) {
+            return R.jsonStringify({ ok: false, error: 'element_not_visible', message: 'Target field is hidden.', href, title });
         }
     } catch (_) {}
 
@@ -747,20 +766,21 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
         else el.value = VALUE;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
-    } else if (el.isContentEditable) {
+    } else if (R.isContentEditable(el) || el.isContentEditable) {
         el.textContent = VALUE;
         el.dispatchEvent(new Event('input', { bubbles: true }));
     } else {
-        return JSON.stringify({ ok: false, error: 'element_not_editable', message: 'Target element is not an editable field.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_editable', message: 'Target element is not an editable field.', href, title });
     }
 
-    return JSON.stringify({
+    return R.jsonStringify({
         ok: true,
-        href: '' + (location.href || ''),
-        title: ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim(),
+        href: R.str(location.href),
+        title: R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' ')),
         tag,
         filled: true,
         captcha_state: captcha.state
+    });
     });
 })()
 )RAVEL_JS")
@@ -775,30 +795,35 @@ QString buildTypeScript(QString const& text, QString const& expectedHost)
     const EXPECTED_HOST = %2;
     %3
 
-    const href = '' + (location.href || '');
-    const title = ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim();
     if (!hostMatchesExpected(EXPECTED_HOST)) {
-        return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
+        return '{"ok":false,"blocked":"domain_mismatch"}';
     }
-    const captcha = ravelDetectCaptchaState();
+    return ravelWithCaptchaContext((R, captcha) => {
+    const href = R.str(location.href);
+    const title = R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' '));
     if (captcha.state === 'interstitial') {
-        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
-    const el = document.activeElement;
-    if (!el || el === document.body || el === document.documentElement) {
-        return JSON.stringify({ ok: false, error: 'no_focused_element', message: 'No editable element is currently focused.', href, title });
+    const el = R.apply(R.docActiveEl, document, []);
+    const body = R.apply(R.docBody, document, []);
+    const docEl = R.apply(R.docEl, document, []);
+    if (!el || el === body || el === docEl) {
+        return R.jsonStringify({ ok: false, error: 'no_focused_element', message: 'No editable element is currently focused.', href, title });
     }
-    if (ravelIsCaptchaTarget(el, captcha.widgets)) {
-        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+    if (ravelIsCaptchaTarget(R, el, captcha.widgets)) {
+        return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+    }
+    if (ravelIsEmbeddedFrameEl(R, el)) {
+        return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Refusing to type into embedded frame element.', href, title });
     }
     if (isSensitiveInput(el)) {
-        return JSON.stringify({ ok: false, blocked: 'sensitive_field_blocked', message: 'Refusing to type into sensitive credential or payment field.', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'sensitive_field_blocked', message: 'Refusing to type into sensitive credential or payment field.', href, title });
     }
-    const tag = (el.tagName || '').toLowerCase();
+    const tag = R.lower(R.tag(el));
     if (tag === 'input' || tag === 'textarea') {
         if (el.disabled || el.readOnly) {
-            return JSON.stringify({ ok: false, error: 'element_not_editable', message: 'Focused field is disabled or read-only.', href, title });
+            return R.jsonStringify({ ok: false, error: 'element_not_editable', message: 'Focused field is disabled or read-only.', href, title });
         }
         const cur = '' + (el.value || '');
         const start = typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
@@ -813,19 +838,20 @@ QString buildTypeScript(QString const& text, QString const& expectedHost)
                 el.setSelectionRange(start + TEXT.length, start + TEXT.length);
         } catch (_) {}
         el.dispatchEvent(new Event('input', { bubbles: true }));
-    } else if (el.isContentEditable) {
+    } else if (R.isContentEditable(el) || el.isContentEditable) {
         el.textContent = ('' + (el.textContent || '')) + TEXT;
         el.dispatchEvent(new Event('input', { bubbles: true }));
     } else {
-        return JSON.stringify({ ok: false, error: 'element_not_editable', message: 'Focused element is not editable.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_editable', message: 'Focused element is not editable.', href, title });
     }
 
-    return JSON.stringify({
+    return R.jsonStringify({
         ok: true,
-        href: '' + (location.href || ''),
-        title: ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim(),
+        href: R.str(location.href),
+        title: R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' ')),
         typed_length: TEXT.length,
         captcha_state: captcha.state
+    });
     });
 })()
 )RAVEL_JS")
@@ -839,22 +865,23 @@ QString buildCaptchaProbeScript(QString const& expectedHost)
     const EXPECTED_HOST = %1;
     %2
 
-    const href = '' + (location.href || '');
-    const title = ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim();
     if (!hostMatchesExpected(EXPECTED_HOST)) {
-        return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
+        return '{"ok":false,"blocked":"domain_mismatch"}';
     }
-    const captcha = ravelDetectCaptchaState();
+    return ravelWithCaptchaContext((R, captcha) => {
+    const href = R.str(location.href);
+    const title = R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' '));
     if (captcha.state === 'interstitial') {
-        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
-    return JSON.stringify({ ok: true, captcha_state: captcha.state, href, title });
+    return R.jsonStringify({ ok: true, captcha_state: captcha.state, href, title });
+    });
 })()
 )RAVEL_JS")
         .arg(jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
 }
 
-QString buildGuardProbeScript(QString const& expectedHost, QString const& selector, QString const& text, bool checkActiveCaptcha = false)
+QString buildGuardProbeScript(QString const& expectedHost, QString const& selector, QString const& text, bool checkActiveCaptcha = false, QString const& keyName = QString())
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
@@ -862,37 +889,60 @@ QString buildGuardProbeScript(QString const& expectedHost, QString const& select
     const SELECTOR = %2;
     const NEED_TEXT = %3;
     const CHECK_ACTIVE_CAPTCHA = %5;
+    const KEY_NAME = %6;
     %4
 
-    const href = '' + (location.href || '');
-    const title = ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim();
     if (!hostMatchesExpected(EXPECTED_HOST)) {
-        return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
+        return '{"ok":false,"blocked":"domain_mismatch"}';
     }
-    const captcha = ravelDetectCaptchaState();
+    return ravelWithCaptchaContext((R, captcha) => {
+    const href = R.str(location.href);
+    const title = R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' '));
     if (captcha.state === 'interstitial') {
-        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+        return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
-    if (CHECK_ACTIVE_CAPTCHA && document.activeElement && ravelIsCaptchaTarget(document.activeElement, captcha.widgets)) {
-        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+    if (CHECK_ACTIVE_CAPTCHA) {
+        const activeEl = R.apply(R.docActiveEl, document, []);
+        if (activeEl && ravelIsCaptchaTarget(R, activeEl, captcha.widgets)) {
+            return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+        }
+        if (activeEl && ravelIsEmbeddedFrameEl(R, activeEl) && ravelIsFrameBlockedKey(R, KEY_NAME)) {
+            if (captcha.state === 'widget') {
+                return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+            }
+            return R.jsonStringify({
+                ok: false,
+                blocked: 'cross_origin_iframe',
+                message: 'Refusing to send keys into an embedded frame.',
+                captcha_state: captcha.state,
+                href,
+                title
+            });
+        }
+        if (activeEl && ravelIsBlockedSubmitKey(R, activeEl, KEY_NAME, captcha)) {
+            return R.jsonStringify({ ok: false, blocked: 'captcha_submit', captcha_state: captcha.state, href, title });
+        }
     }
     let matched = true;
     if (SELECTOR) {
         try {
-            matched = Boolean(document.querySelector(SELECTOR));
+            matched = Boolean(R.apply(R.docQs, document, [SELECTOR]));
         } catch (_) {
-            return JSON.stringify({ ok: false, error: 'invalid_selector', href, title });
+            return R.jsonStringify({ ok: false, error: 'invalid_selector', href, title });
         }
     }
     if (matched && NEED_TEXT) {
-        const bodyText = '' + ((document.body && (document.body.innerText || document.body.textContent)) || '');
-        matched = bodyText.indexOf(NEED_TEXT) !== -1;
+        const body = R.apply(R.docBody, document, []);
+        const bodyText = '' + ((body && (body.innerText || body.textContent)) || '');
+        matched = R.indexOfStr(bodyText, NEED_TEXT) !== -1;
     }
-    return JSON.stringify({ ok: true, matched, href, title, captcha_state: captcha.state });
+    return R.jsonStringify({ ok: true, matched, href, title, captcha_state: captcha.state });
+    });
 })()
 )RAVEL_JS")
         .arg(jsQuote(expectedHost), jsQuote(selector), jsQuote(text), sharedCaptchaAndHostCheckJs(),
-            checkActiveCaptcha ? QStringLiteral("true") : QStringLiteral("false"));
+            checkActiveCaptcha ? QStringLiteral("true") : QStringLiteral("false"),
+            jsQuote(keyName));
 }
 
 }
@@ -3019,21 +3069,29 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                         return;
                     }
                     if (rawJson.isEmpty()) {
-                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                            QStringLiteral("error"),
-                            QStringLiteral("load_failed"),
-                            QStringLiteral("Failed to extract rendered DOM from live tab."),
-                            target.spaceName));
+                        bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                        safeThis->finishOpById(
+                            opId,
+                            buildBlockedCaptchaJson(
+                                target.spaceName,
+                                target.tabUrl,
+                                target.tabUrl,
+                                captchaInterstitialMessage(),
+                                attn));
                         return;
                     }
                     QJsonParseError pe {};
                     QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
                     if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                            QStringLiteral("error"),
-                            QStringLiteral("load_failed"),
-                            QStringLiteral("Malformed extraction payload from live tab."),
-                            target.spaceName));
+                        bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                        safeThis->finishOpById(
+                            opId,
+                            buildBlockedCaptchaJson(
+                                target.spaceName,
+                                target.tabUrl,
+                                target.tabUrl,
+                                captchaInterstitialMessage(),
+                                attn));
                         return;
                     }
 
@@ -3082,7 +3140,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     int const hiddenFiltered = std::max(0, obj.value(QStringLiteral("hidden_text_filtered")).toInt(0));
                     QString const captchaState = obj.value(QStringLiteral("captcha_state")).toString();
 
-                    if (captchaState == QStringLiteral("interstitial")) {
+                    if (!isValidNonBlockingCaptchaState(captchaState)) {
                         bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                         safeThis->finishOpById(
                             opId,
@@ -3177,21 +3235,17 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 return;
             }
             if (rawJson.isEmpty()) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("snapshot_failed"),
-                    QStringLiteral("Failed to capture DOM snapshot from tab."),
-                    target.spaceName));
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
             if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("snapshot_failed"),
-                    QStringLiteral("Malformed snapshot payload from tab."),
-                    target.spaceName));
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -3223,7 +3277,10 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
                 return;
             }
-            if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("captcha")) {
+            QString const snapCaptchaState = obj.value(QStringLiteral("captcha_state")).toString();
+            if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("captcha")
+                || !obj.value(QStringLiteral("ok")).toBool(false)
+                || !isValidNonBlockingCaptchaState(snapCaptchaState)) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                     target.spaceName, target.tabUrl, recheck.normalizedUrl, captchaInterstitialMessage(), attn));
@@ -3419,7 +3476,15 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             QString captchaState;
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                if (cb) {
+                    cb(buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, viewCheckUrl, captchaInterstitialMessage(), attn));
+                }
+                return;
+            }
+            {
                 QJsonObject const obj = doc.object();
                 QString const blocked = obj.value(QStringLiteral("blocked")).toString();
                 if (blocked == QStringLiteral("domain_mismatch")) {
@@ -3432,7 +3497,10 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                     }
                     return;
                 }
-                if (blocked == QStringLiteral("captcha")) {
+                captchaState = obj.value(QStringLiteral("captcha_state")).toString();
+                if (blocked == QStringLiteral("captcha")
+                    || !obj.value(QStringLiteral("ok")).toBool(false)
+                    || !isValidNonBlockingCaptchaState(captchaState)) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     if (cb) {
                         cb(buildBlockedCaptchaJson(
@@ -3440,7 +3508,6 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                     }
                     return;
                 }
-                captchaState = obj.value(QStringLiteral("captcha_state")).toString();
             }
 
             CompletionCallback finalCb = [safeThis, target, captchaState, cb = std::move(cb)](QJsonObject res) {
@@ -3706,12 +3773,10 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("click_failed"),
-                    QStringLiteral("Failed to execute click on tab."),
-                    target.spaceName));
+            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -3726,6 +3791,12 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                     target.spaceName, target.tabUrl, target.tabUrl, captchaTargetMessage(), attn));
+                return;
+            }
+            if (blocked == QStringLiteral("captcha_submit")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaSubmitMessage(), attn));
                 return;
             }
             if (blocked == QStringLiteral("domain_mismatch")) {
@@ -3750,6 +3821,13 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
                     obj.value(QStringLiteral("error")).toString(QStringLiteral("click_failed")),
                     obj.value(QStringLiteral("message")).toString(),
                     target.spaceName));
+                return;
+            }
+            QString const clickCaptchaState = obj.value(QStringLiteral("captcha_state")).toString();
+            if (!isValidNonBlockingCaptchaState(clickCaptchaState)) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
 
@@ -3854,12 +3932,10 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("fill_failed"),
-                    QStringLiteral("Failed to fill field on tab."),
-                    target.spaceName));
+            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -3898,6 +3974,13 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
                     obj.value(QStringLiteral("error")).toString(QStringLiteral("fill_failed")),
                     obj.value(QStringLiteral("message")).toString(),
                     target.spaceName));
+                return;
+            }
+            QString const fillCaptchaState = obj.value(QStringLiteral("captcha_state")).toString();
+            if (!isValidNonBlockingCaptchaState(fillCaptchaState)) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
 
@@ -3984,12 +4067,10 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("type_failed"),
-                    QStringLiteral("Failed to type text into tab."),
-                    target.spaceName));
+            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -4014,7 +4095,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
                     target.spaceName));
                 return;
             }
-            if (blocked == QStringLiteral("sensitive_field_blocked")) {
+            if (blocked == QStringLiteral("cross_origin_iframe") || blocked == QStringLiteral("sensitive_field_blocked")) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                     QStringLiteral("denied"),
                     blocked,
@@ -4028,6 +4109,13 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
                     obj.value(QStringLiteral("error")).toString(QStringLiteral("type_failed")),
                     obj.value(QStringLiteral("message")).toString(),
                     target.spaceName));
+                return;
+            }
+            QString const typeCaptchaState = obj.value(QStringLiteral("captcha_state")).toString();
+            if (!isValidNonBlockingCaptchaState(typeCaptchaState)) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                 return;
             }
 
@@ -4092,7 +4180,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
 
         QPointer<RavelWebViewItem> safeView(view);
         view->evaluateJavaScript(
-            buildGuardProbeScript(target.expectedHost, QString(), QString(), /*checkActiveCaptcha=*/true),
+            buildGuardProbeScript(target.expectedHost, QString(), QString(), /*checkActiveCaptcha=*/true, keyName),
             [safeThis, safeView, opId, target, keyName, navGenBefore](QString const& rawJson) {
                 if (!safeThis || !safeThis->findOpById(opId))
                     return;
@@ -4108,7 +4196,15 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                     safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
                     return;
                 }
-                QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
+                QJsonParseError pe {};
+                QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+                if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    return;
+                }
+                QJsonObject const obj = doc.object();
                 QString const blocked = obj.value(QStringLiteral("blocked")).toString();
                 if (blocked == QStringLiteral("captcha")) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
@@ -4122,12 +4218,33 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                         target.spaceName, target.tabUrl, target.tabUrl, captchaTargetMessage(), attn));
                     return;
                 }
+                if (blocked == QStringLiteral("captcha_submit")) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaSubmitMessage(), attn));
+                    return;
+                }
                 if (blocked == QStringLiteral("domain_mismatch")) {
                     safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                         QStringLiteral("denied"),
                         QStringLiteral("domain_not_allowed"),
                         QStringLiteral("Tab navigated outside this Space's allowed websites before key press."),
                         target.spaceName));
+                    return;
+                }
+                if (blocked == QStringLiteral("cross_origin_iframe")) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"),
+                        QStringLiteral("cross_origin_iframe"),
+                        obj.value(QStringLiteral("message")).toString(QStringLiteral("Refusing to send keys into an embedded frame.")),
+                        target.spaceName));
+                    return;
+                }
+                QString const keyCaptchaState = obj.value(QStringLiteral("captcha_state")).toString();
+                if (!obj.value(QStringLiteral("ok")).toBool(false) || !isValidNonBlockingCaptchaState(keyCaptchaState)) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                     return;
                 }
                 if (!safeView->dispatchAutomationKey(keyName)) {
@@ -4472,7 +4589,15 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     return;
                 }
 
-                QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
+                QJsonParseError pe {};
+                QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+                if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    return;
+                }
+                QJsonObject const obj = doc.object();
                 QString const blocked = obj.value(QStringLiteral("blocked")).toString();
                 if (blocked == QStringLiteral("captcha")) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
@@ -4488,6 +4613,13 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 if (obj.value(QStringLiteral("error")).toString() == QStringLiteral("invalid_selector")) {
                     safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                         QStringLiteral("error"), QStringLiteral("invalid_selector"), QStringLiteral("Invalid CSS selector."), target.spaceName));
+                    return;
+                }
+                QString const waitCaptchaState = obj.value(QStringLiteral("captcha_state")).toString();
+                if (obj.value(QStringLiteral("ok")).toBool(false) && !isValidNonBlockingCaptchaState(waitCaptchaState)) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                     return;
                 }
                 if (obj.value(QStringLiteral("ok")).toBool(false) && obj.value(QStringLiteral("matched")).toBool(false)) {

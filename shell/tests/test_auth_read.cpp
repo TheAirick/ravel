@@ -1839,8 +1839,9 @@ void testRav11VisibleCaptchaNoticeAndDomainHint()
     QJsonObject const defCap = AuthReadPolicy::buildNeedsAttentionJson(
         QStringLiteral("captcha"), QStringLiteral("Personal"), QStringLiteral("https://example.com"), QStringLiteral("https://example.com"), false);
     expect(!defCap.value(QStringLiteral("ok")).toBool(true)
-            && defCap.value(QStringLiteral("message")).toString().contains(QStringLiteral("CAPTCHA")),
-        QStringLiteral("buildNeedsAttentionJson supplies plain-English default message for captcha"));
+            && defCap.value(QStringLiteral("message")).toString().contains(QStringLiteral("CAPTCHA"))
+            && defCap.value(QStringLiteral("message")).toString().contains(QStringLiteral("finish the check")),
+        QStringLiteral("buildNeedsAttentionJson supplies plain-English next-step message for captcha"));
 
     QJsonObject const defLogin = AuthReadPolicy::buildNeedsAttentionJson(
         QStringLiteral("login_required"), QStringLiteral("Personal"), QStringLiteral("https://example.com"), QStringLiteral("https://example.com"), false);
