@@ -520,7 +520,7 @@ bool runVerifyContextActions(VerifyContext& ctx)
                         && !selIds.contains(QStringLiteral("web:reload"))
                         && !selIds.contains(QStringLiteral("web:open-fallback"));
 
-                    // Long selection truncated with ellipsis; web-address selection adds Open item.
+                    // Long selection truncated at a nearby space with ellipsis; web-address selection adds Open item.
                     selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("Three Fingers Lookout trailhead in the North Cascades"));
                     QVariant longSelVar;
                     QMetaObject::invokeMethod(webCanvas, "buildWebContextMenuItems",
@@ -528,8 +528,33 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     QString const longFirstLabel = longSelVar.toList().isEmpty()
                         ? QString()
                         : longSelVar.toList().first().toMap().value(QStringLiteral("label")).toString();
-                    bool const truncatedOk = longFirstLabel.startsWith(QStringLiteral("Search Kagi for \u201C"))
-                        && longFirstLabel.endsWith(QStringLiteral("\u2026\u201D"));
+                    bool const truncatedOk = longFirstLabel == QStringLiteral("Search Kagi for \u201CThree Fingers Lookout\u2026\u201D");
+
+                    auto hasOpenSelectionItem = [&](QString const& text, QString* outLabel = nullptr) {
+                        QVariantMap c = selCtx;
+                        c.insert(QStringLiteral("selectedText"), text);
+                        QVariant built;
+                        QMetaObject::invokeMethod(webCanvas, "buildWebContextMenuItems",
+                            Q_RETURN_ARG(QVariant, built), Q_ARG(QVariant, c));
+                        for (QVariant const& v : built.toList()) {
+                            QVariantMap const m = v.toMap();
+                            if (m.value(QStringLiteral("id")).toString() == QStringLiteral("web:open-selection-url")) {
+                                if (outLabel)
+                                    *outLabel = m.value(QStringLiteral("label")).toString();
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+
+                    QString wwwMuseumLabel;
+                    bool const rejectedNoOpen = !hasOpenSelectionItem(QStringLiteral("README.md"))
+                        && !hasOpenSelectionItem(QStringLiteral("node.js"))
+                        && !hasOpenSelectionItem(QStringLiteral("file.tar.gz"))
+                        && !hasOpenSelectionItem(QStringLiteral("https://example.com/") + QString(3000, QLatin1Char('a')))
+                        && !hasOpenSelectionItem(QStringLiteral("exam\x07ple.com"))
+                        && hasOpenSelectionItem(QStringLiteral("www.example.museum"), &wwwMuseumLabel)
+                        && wwwMuseumLabel == QStringLiteral("Open \u201Cexample.museum\u201D");
 
                     selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("example.com"));
                     QVariant urlSelVar;
@@ -548,7 +573,9 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     }
                     bool const urlItemOk = urlSelIds.size() >= 3
                         && urlSelIds.at(2) == QStringLiteral("web:open-selection-url")
-                        && openUrlLabel == QStringLiteral("Open \u201Cexample.com\u201D");
+                        && openUrlLabel == QStringLiteral("Open \u201Cexample.com\u201D")
+                        && !urlSelIds.contains(QStringLiteral("web:open-fallback"))
+                        && rejectedNoOpen;
 
                     bool const noSendBeforeClick = (verifyPeekHttpServer.requestCount() == reqsBeforeOpen);
 

@@ -1900,14 +1900,23 @@ void testSelectionSearchAndWebAddressHelpers()
     expect(RavelConfig::normalizeSearchQuery(zwjFamily) == zwjFamily,
         QStringLiteral("RAV-123: normalizeSearchQuery preserves ZWJ emoji sequences"));
 
-    // shortenForLabel: exact length unchanged, long text truncated with ellipsis and no trailing space.
+    // shortenForLabel: exact length unchanged, long text cuts at a nearby word boundary with ellipsis.
     expect(RavelConfig::shortenForLabel(QStringLiteral("Three Fingers Lookout"), 24)
             == QStringLiteral("Three Fingers Lookout"),
         QStringLiteral("RAV-123: shortenForLabel leaves short text unchanged"));
     QString const shortened = RavelConfig::shortenForLabel(
         QStringLiteral("Three Fingers Lookout trailhead north cascades"), 24);
-    expect(shortened.endsWith(QChar(0x2026)) && shortened.size() <= 24 && !shortened.contains(QStringLiteral(" \u2026")),
-        QStringLiteral("RAV-123: shortenForLabel appends ellipsis without trailing space: '%1'").arg(shortened));
+    expect(shortened == QStringLiteral("Three Fingers Lookout\u2026"),
+        QStringLiteral("RAV-123: shortenForLabel cuts at last nearby space: '%1'").arg(shortened));
+    expect(RavelConfig::shortenForLabel(QStringLiteral("Three Fingers Lookout trailhead"), 22)
+            == QStringLiteral("Three Fingers Lookout\u2026"),
+        QStringLiteral("RAV-123: shortenForLabel preserves exact word boundary before ellipsis"));
+    expect(RavelConfig::shortenForLabel(QStringLiteral("hi supercalifragilisticexpialidocious"), 24)
+            == QStringLiteral("hi supercalifragilistic\u2026"),
+        QStringLiteral("RAV-123: shortenForLabel falls back to mid-word cut when space is too far back"));
+    QString const spaceless = RavelConfig::shortenForLabel(QStringLiteral("https://example.com/abcdefghijklmnop"), 24);
+    expect(spaceless.endsWith(QChar(0x2026)) && spaceless.size() == 24,
+        QStringLiteral("RAV-123: shortenForLabel trims spaceless URLs at limit: '%1'").arg(spaceless));
 
     // searchActionLabelFor: all built-in engines, valid custom host, invalid custom fallback, truncation.
     expect(RavelConfig::searchActionLabelFor(QStringLiteral("kagi"), QString(), QStringLiteral("Three Fingers Lookout"), 24)
@@ -1976,6 +1985,38 @@ void testSelectionSearchAndWebAddressHelpers()
     expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("https://evil.com\\@bank.com/"))
             .isEmpty(),
         QStringLiteral("RAV-123: backslash userinfo spoofing rejected"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("www.example.museum"))
+            == QStringLiteral("https://www.example.museum"),
+        QStringLiteral("RAV-123: schemeless www. domain accepted even with uncommon TLD"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("https://docs.example.md"))
+            == QStringLiteral("https://docs.example.md"),
+        QStringLiteral("RAV-123: explicit https URL accepted even with .md TLD"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("nixos.org"))
+            == QStringLiteral("https://nixos.org"),
+        QStringLiteral("RAV-123: common TLD .org accepted without scheme"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("crates.io"))
+            == QStringLiteral("https://crates.io"),
+        QStringLiteral("RAV-123: common TLD .io accepted without scheme"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("web.dev"))
+            == QStringLiteral("https://web.dev"),
+        QStringLiteral("RAV-123: common TLD .dev accepted without scheme"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("bbc.co.uk"))
+            == QStringLiteral("https://bbc.co.uk"),
+        QStringLiteral("RAV-123: common TLD .uk accepted without scheme"));
+
+    QString const url2048 = QStringLiteral("https://example.com/") + QString(2028, QLatin1Char('a'));
+    QString const url2050 = QStringLiteral("https://example.com/") + QString(2030, QLatin1Char('a'));
+    QString const url3000 = QStringLiteral("https://example.com/") + QString(3000, QLatin1Char('a'));
+    QString const schemelessTooLong = QStringLiteral("example.com/") + QString(2033, QLatin1Char('a'));
+    QString const exact2048Out = RavelConfig::extractNavigableWebUrl(url2048);
+    expect(exact2048Out == url2048
+            && RavelConfig::extractNavigableWebUrl(exact2048Out) == exact2048Out
+            && !RavelConfig::formatOpenAddressLabel(exact2048Out, 28).isEmpty(),
+        QStringLiteral("RAV-123: exact 2048-char URL accepted and idempotent"));
+    expect(RavelConfig::extractNavigableWebUrl(url2050).isEmpty()
+            && RavelConfig::extractNavigableWebUrl(url3000).isEmpty()
+            && RavelConfig::extractNavigableWebUrl(schemelessTooLong).isEmpty(),
+        QStringLiteral("RAV-123: over-long or scheme-prepended >2048 URLs rejected instead of truncated"));
 
     for (QString const& rejected : {
              QStringLiteral(""),
@@ -1991,6 +2032,20 @@ void testSelectionSearchAndWebAddressHelpers()
              QStringLiteral("mailto:user@example.com"),
              QStringLiteral("std::vector"),
              QStringLiteral("foo:bar"),
+             QStringLiteral("README.md"),
+             QStringLiteral("node.js"),
+             QStringLiteral("file.tar.gz"),
+             QStringLiteral("main.rs"),
+             QStringLiteral("changelog.py"),
+             QStringLiteral("cloud-test.sh"),
+             QStringLiteral("config.toml"),
+             QStringLiteral("foo.cc"),
+             QStringLiteral("libfoo.so"),
+             QStringLiteral("archive.zip"),
+             QStringLiteral("installer.run"),
+             QStringLiteral("www.md"),
+             QStringLiteral("www.js"),
+             QStringLiteral("exam\x07ple.com"),
          }) {
         expect(RavelConfig::extractNavigableWebUrl(rejected).isEmpty(),
             QStringLiteral("RAV-123: extractNavigableWebUrl rejects '%1'").arg(rejected));

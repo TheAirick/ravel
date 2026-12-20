@@ -3686,6 +3686,46 @@ QString take_unicode_code_points(QString const& text, int maxCodePoints)
     return text.left(endIdx);
 }
 
+bool is_common_schemeless_web_tld(QString const& tld)
+{
+    static QSet<QString> const kCommonWebTlds = {
+        QStringLiteral("com"), QStringLiteral("org"), QStringLiteral("net"), QStringLiteral("edu"),
+        QStringLiteral("gov"), QStringLiteral("mil"), QStringLiteral("int"), QStringLiteral("info"),
+        QStringLiteral("biz"), QStringLiteral("io"), QStringLiteral("dev"), QStringLiteral("app"),
+        QStringLiteral("ai"), QStringLiteral("co"), QStringLiteral("me"), QStringLiteral("tv"),
+        QStringLiteral("gg"), QStringLiteral("xyz"), QStringLiteral("site"), QStringLiteral("online"),
+        QStringLiteral("tech"), QStringLiteral("cloud"), QStringLiteral("page"), QStringLiteral("news"),
+        QStringLiteral("blog"), QStringLiteral("shop"), QStringLiteral("store"), QStringLiteral("wiki"),
+        QStringLiteral("live"), QStringLiteral("social"), QStringLiteral("fm"), QStringLiteral("ly"),
+        QStringLiteral("to"), QStringLiteral("pub"), QStringLiteral("fyi"), QStringLiteral("wtf"),
+        QStringLiteral("design"), QStringLiteral("media"), QStringLiteral("studio"), QStringLiteral("world"),
+        QStringLiteral("club"), QStringLiteral("space"), QStringLiteral("network"), QStringLiteral("digital"),
+        QStringLiteral("software"), QStringLiteral("guide"), QStringLiteral("tools"), QStringLiteral("codes"),
+        QStringLiteral("games"),
+        QStringLiteral("uk"), QStringLiteral("ca"), QStringLiteral("de"), QStringLiteral("fr"),
+        QStringLiteral("jp"), QStringLiteral("au"), QStringLiteral("nz"), QStringLiteral("nl"),
+        QStringLiteral("se"), QStringLiteral("no"), QStringLiteral("fi"), QStringLiteral("dk"),
+        QStringLiteral("ch"), QStringLiteral("at"), QStringLiteral("be"), QStringLiteral("es"),
+        QStringLiteral("it"), QStringLiteral("pt"), QStringLiteral("ie"), QStringLiteral("eu"),
+        QStringLiteral("us"), QStringLiteral("mx"), QStringLiteral("kr"), QStringLiteral("sg"),
+        QStringLiteral("hk"), QStringLiteral("tw"), QStringLiteral("cz"), QStringLiteral("gr"),
+        QStringLiteral("il"), QStringLiteral("za"), QStringLiteral("is"), QStringLiteral("ua"),
+        QStringLiteral("ro"), QStringLiteral("hu"), QStringLiteral("sk"), QStringLiteral("si"),
+        QStringLiteral("ee"), QStringLiteral("lv"), QStringLiteral("lt"),
+    };
+    return kCommonWebTlds.contains(tld);
+}
+
+bool is_schemeless_web_domain(QString const& host)
+{
+    if (!is_valid_domain_host(host))
+        return false;
+    QStringList const labels = host.split(QLatin1Char('.'));
+    if (labels.size() >= 3 && labels.first() == QStringLiteral("www"))
+        return true;
+    return is_common_schemeless_web_tld(labels.last());
+}
+
 }
 
 QString RavelConfig::normalizeSearchQuery(QString const& rawText, int maxChars)
@@ -3751,7 +3791,18 @@ QString RavelConfig::shortenForLabel(QString const& rawText, int maxChars)
         return {};
     if (count_unicode_code_points(normalized) <= maxChars)
         return normalized;
-    QString prefix = take_unicode_code_points(normalized, std::max(1, maxChars - 1));
+    int const limit = std::max(1, maxChars - 1);
+    QString prefix = take_unicode_code_points(normalized, limit);
+    bool const endsAtWordBoundary = prefix.endsWith(QLatin1Char(' '))
+        || (prefix.size() < normalized.size() && normalized.at(prefix.size()) == QLatin1Char(' '));
+    if (!endsAtWordBoundary) {
+        qsizetype const lastSpace = prefix.lastIndexOf(QLatin1Char(' '));
+        if (lastSpace > 0) {
+            QString const atSpace = prefix.left(lastSpace);
+            if (count_unicode_code_points(atSpace) >= std::max(1, limit / 2))
+                prefix = atSpace;
+        }
+    }
     while (prefix.endsWith(QLatin1Char(' ')))
         prefix.chop(1);
     if (prefix.isEmpty())
@@ -3804,9 +3855,15 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
             return {};
     }
 
-    QString const clean = normalizeSearchQuery(trimmed, 2048);
-    if (clean.isEmpty() || clean.contains(QLatin1Char(' ')))
+    constexpr int kMaxNavigableUrlCodePoints = 2048;
+    QString const clean = normalizeSearchQuery(trimmed, kMaxNavigableUrlCodePoints + 1);
+    if (clean.isEmpty() || clean.contains(QLatin1Char(' '))
+        || count_unicode_code_points(clean) > kMaxNavigableUrlCodePoints) {
         return {};
+    }
+    auto finalizeUrl = [](QString const& candidate) -> QString {
+        return count_unicode_code_points(candidate) <= kMaxNavigableUrlCodePoints ? candidate : QString();
+    };
 
     QString const lower = clean.toLower();
     bool const hasHttpScheme = lower.startsWith(QStringLiteral("http://"))
@@ -3858,7 +3915,7 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
             || is_ipv4_host(host)
             || is_valid_ipv6_host(host)
             || is_valid_domain_host(host);
-        return validHost ? normalized : QString();
+        return validHost ? finalizeUrl(normalized) : QString();
     }
 
     if (clean.contains(QStringLiteral("://")))
@@ -3886,7 +3943,7 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
             if (validAfter && is_valid_ipv6_host(ipv6Host)) {
                 bool const isLoopback = (ipv6Host == QStringLiteral("::1")
                     || ipv6Host == QStringLiteral("0:0:0:0:0:0:0:1"));
-                return (isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + clean;
+                return finalizeUrl((isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + clean);
             }
         }
         return {};
@@ -3906,14 +3963,14 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
     if (host == QStringLiteral("localhost")) {
         if (colonIdx < 0 && authEnd >= clean.size())
             return {};
-        return QStringLiteral("http://") + clean;
+        return finalizeUrl(QStringLiteral("http://") + clean);
     }
     if (is_ipv4_host(host)) {
         bool const isLoopback = (host == QStringLiteral("127.0.0.1"));
-        return (isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + clean;
+        return finalizeUrl((isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + clean);
     }
-    if (is_valid_domain_host(host))
-        return QStringLiteral("https://") + clean;
+    if (is_schemeless_web_domain(host))
+        return finalizeUrl(QStringLiteral("https://") + clean);
     return {};
 }
 

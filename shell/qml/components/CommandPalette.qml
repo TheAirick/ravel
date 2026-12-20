@@ -32,6 +32,7 @@ Popup {
     property bool _highlightGlideArmed: false
     property bool _userEditedSinceOpen: false
     property bool _applyingPrefill: false
+    property bool openedPeekThisRun: false
     property var _resultMap: ({})
     property int _resultMapRev: 0
 
@@ -216,6 +217,7 @@ Popup {
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeScope = "all"
         palettePopup._userEditedSinceOpen = false
+        palettePopup.openedPeekThisRun = false
         palettePopup._applyingPrefill = true
         palettePopup.query = ""
         searchInput.text = ""
@@ -275,6 +277,7 @@ Popup {
         palettePopup.mode = "address"
         palettePopup.cancelDraftOnClose = true
         palettePopup.activeScope = "all"
+        palettePopup.openedPeekThisRun = false
         palettePopup.query = ""
         searchInput.text = ""
         palettePopup.selectedIndex = 0
@@ -386,15 +389,16 @@ Popup {
             var isPrivate = Boolean(tm.isActiveContextSandboxed
                 ? tm.isActiveContextSandboxed()
                 : (wsId.length > 0 && tm.isWorkspaceSandboxed(wsId)))
-            palettePopup.closePalette()
             var wantNewTab = Boolean(openInNewTab)
             if (wantNewTab) {
+                palettePopup.closePalette()
                 if (activeTabId >= 0)
                     tm.openUrlFromSource(searchUrl, true, activeTabId, true)
                 else
                     tm.createTabInWorkspace(wsId, searchUrl, true)
             } else {
                 tm.requestOpenInPeekForSpace(searchUrl, false, wsId, isPrivate)
+                palettePopup.closePalette()
             }
             var searchRes = {
                 ok: true,

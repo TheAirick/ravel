@@ -31,6 +31,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QString>
 #include <QStringList>
 #include <QStringLiteral>
@@ -591,6 +592,141 @@ bool runVerifyPalette(VerifyContext& ctx)
                                  ctrlEnterOk ? "true" : "false"));
                 }
 
+                // ---- Step 5b (RAV-123 follow-up): Palette close restores page focus while Mini Ravel is already open,
+                //      but skips restoring main-page focus when this palette run itself opened Mini Ravel ----
+                {
+                    auto waitUntil = [](auto&& pred, int timeoutMs) {
+                        QElapsedTimer t;
+                        t.start();
+                        while (t.elapsed() < timeoutMs) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            if (pred())
+                                return true;
+                            QThread::msleep(10);
+                        }
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        return pred();
+                    };
+
+                    QString const prevEngine = config->searchEngine();
+                    QString const prevCustomUrl = config->searchCustomUrl();
+                    bool const prevPeekEnabled = config->peekEnabled();
+                    auto& httpServer = *ctx.verifyPeekHttpServer;
+                    bool const serverReady = httpServer.port() > 0 || httpServer.start();
+                    QString const fixtureUrl = QStringLiteral("http://127.0.0.1:%1/context-actions").arg(httpServer.port());
+
+                    config->setSearchEngine(QStringLiteral("custom"));
+                    config->setSearchCustomUrl(QStringLiteral("http://127.0.0.1:%1/context-actions?q=%s").arg(httpServer.port()));
+                    config->setPeekEnabled(true);
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(QStringLiteral("default"));
+
+                    auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+                    auto* peekWinObj = rootObj->findChild<QObject*>(QStringLiteral("peekWindow"));
+                    auto* palInput = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+
+                    // Case A1: Mini Ravel already visible -> palette tab switch restores focus to active web view.
+                    QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                        Q_ARG(QVariant, fixtureUrl), Q_ARG(QVariant, false));
+                    bool const peekReady = serverReady && peekWinObj != nullptr
+                        && waitUntil([&]() { return peekWinObj->property("visible").toBool(); }, 3000);
+                    if (quickWin)
+                        quickWin->requestActivate();
+                    tabMgr->activateTab(tabGamma);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    bool const palFocusedA1 = palInput != nullptr
+                        && waitUntil([&]() {
+                            auto* gv = tabMgr->activeWebView();
+                            return palInput->hasActiveFocus() && (!gv || !gv->hasActiveFocus());
+                        }, 1500);
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("alpha")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QMetaObject::invokeMethod(paletteObj, "executeSelected");
+                    bool const palClosedA1 = waitUntil([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    auto* alphaView = tabMgr->webViewForTab(tabAlpha);
+                    bool const caseA1Ok = peekReady && palFocusedA1 && palClosedA1
+                        && peekWinObj->property("visible").toBool()
+                        && tabMgr->activeTabId() == tabAlpha
+                        && alphaView != nullptr
+                        && alphaView->hasActiveFocus()
+                        && quickWin != nullptr
+                        && quickWin->activeFocusItem() == alphaView;
+
+                    // Case A2: Mini Ravel already visible -> Escape closing palette restores focus to active web view.
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    bool const palFocusedA2 = palInput != nullptr
+                        && waitUntil([&]() { return palInput->hasActiveFocus(); }, 1500);
+                    QMetaObject::invokeMethod(rootObj, "handleEscapeAction");
+                    bool const palClosedA2 = waitUntil([&]() { return !paletteObj->property("visible").toBool(); }, 1500);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    bool const caseA2Ok = peekWinObj != nullptr && peekWinObj->property("visible").toBool()
+                        && palFocusedA2 && palClosedA2
+                        && alphaView != nullptr
+                        && alphaView->hasActiveFocus()
+                        && quickWin != nullptr
+                        && quickWin->activeFocusItem() == alphaView;
+
+                    // Case B: This palette run opens Mini Ravel -> onClosed must not steal focus back to alphaView.
+                    if (peekWinObj)
+                        QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                    bool const peekDismissed = peekWinObj == nullptr
+                        || waitUntil([&]() { return !peekWinObj->property("visible").toBool(); }, 1500);
+                    if (quickWin)
+                        quickWin->requestActivate();
+                    tabMgr->focusActiveWebView();
+                    bool const pageFocusedB = waitUntil([&]() { return alphaView != nullptr && alphaView->hasActiveFocus(); }, 1500);
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    bool const palFocusedB = palInput != nullptr
+                        && waitUntil([&]() { return palInput->hasActiveFocus(); }, 1500);
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("qqqq-focus-peek")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QMetaObject::invokeMethod(paletteObj, "executeSelected");
+                    bool const peekOpenedB = peekWinObj != nullptr
+                        && waitUntil([&]() {
+                            return peekWinObj->property("visible").toBool()
+                                && !paletteObj->property("visible").toBool();
+                        }, 3000);
+                    QThread::msleep(120);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const afIsAlphaB = quickWin != nullptr && quickWin->activeFocusItem() == alphaView;
+                    bool const caseBOk = peekDismissed && pageFocusedB && palFocusedB && peekOpenedB
+                        && peekWinObj->property("visible").toBool()
+                        && alphaView != nullptr
+                        && !alphaView->hasActiveFocus()
+                        && quickWin != nullptr
+                        && !afIsAlphaB;
+
+                    if (peekWinObj)
+                        QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                    config->setSearchEngine(prevEngine);
+                    config->setSearchCustomUrl(prevCustomUrl);
+                    config->setPeekEnabled(prevPeekEnabled);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    reportStep(
+                        QStringLiteral("5b.palette-close-focus-with-peek"),
+                        caseA1Ok && caseA2Ok && caseBOk,
+                        QStringLiteral("tabSwitchFocus=%1 escFocus=%2 openPeekNoSteal=%3 (peekReady=%4 palA1=%5 closedA1=%6 alphaFocusA1=%7 palA2=%8 closedA2=%9 alphaFocusA2=%10 peekDisp=%11 pageB=%12 palB=%13 peekB=%14 afIsAlpha=%15)")
+                            .arg(caseA1Ok ? "true" : "false",
+                                 caseA2Ok ? "true" : "false",
+                                 caseBOk ? "true" : "false",
+                                 peekReady ? "true" : "false",
+                                 palFocusedA1 ? "true" : "false",
+                                 palClosedA1 ? "true" : "false",
+                                 (alphaView && alphaView->hasActiveFocus()) ? "true" : "false",
+                                 palFocusedA2 ? "true" : "false",
+                                 palClosedA2 ? "true" : "false",
+                                 caseA2Ok ? "true" : "false",
+                                 peekDismissed ? "true" : "false",
+                                 pageFocusedB ? "true" : "false",
+                                 palFocusedB ? "true" : "false",
+                                 peekOpenedB ? "true" : "false",
+                                 afIsAlphaB ? "true" : "false"));
+                }
+
                 // ---- Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----
                 {
                     provider->clearTestingOverrides();
@@ -618,7 +754,7 @@ bool runVerifyPalette(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-palette FAILED (" << palFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-palette OK (7/7 checks passed, median="
+                    std::cout << "ravel-shell: verify-palette OK (8/8 checks passed, median="
                               << QString::number(medianMs, 'f', 3).toStdString()
                               << "ms, max="
                               << QString::number(maxMs, 'f', 3).toStdString()

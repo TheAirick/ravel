@@ -137,7 +137,8 @@ Item {
         var cleanSelection = RavelConfig.normalizeSearchQuery(selectedText)
         var hasSelection = Boolean(ctx.hasSelection)
         var hasSearchableSelection = (ctx.hasSelection === undefined ? selectedText.length > 0 : hasSelection) && cleanSelection.length > 0
-        var selectionWebUrl = hasSearchableSelection ? RavelConfig.extractNavigableWebUrl(cleanSelection) : ""
+        var selectionWebUrl = hasSearchableSelection ? RavelConfig.extractNavigableWebUrl(selectedText) : ""
+        var openAddressLabel = selectionWebUrl.length > 0 ? RavelConfig.formatOpenAddressLabel(selectionWebUrl, 28) : ""
         var isEditable = Boolean(ctx.isEditable)
         var imageCanBeCopied = Boolean(ctx.imageCanBeCopied)
         var isVideo = Boolean(ctx.isVideo)
@@ -157,10 +158,10 @@ Item {
                     label: qsTr("Search in Mini Ravel")
                 })
             }
-            if (selectionWebUrl.length > 0) {
+            if (openAddressLabel.length > 0) {
                 items.push({
                     id: "web:open-selection-url",
-                    label: RavelConfig.formatOpenAddressLabel(selectionWebUrl, 28)
+                    label: openAddressLabel
                 })
             }
             pushSep()
