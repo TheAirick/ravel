@@ -266,6 +266,69 @@ private:
                 "  setTimeout(function(){ w.location.href = \"" + hostIp + "/cross\"; }, 50);"
                 "});"
                 "</script></body></html>");
+        } else if (path == "/url-redirect-302") {
+            QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
+                                                           "Location: ")
+                + hostLocal
+                + QByteArrayLiteral("/read-cookie\r\n"
+                                    "Cache-Control: no-store\r\n"
+                                    "Content-Length: 0\r\n"
+                                    "Connection: close\r\n\r\n");
+            (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+        } else if (path == "/url-redirect-meta") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Redirecting...</title>"
+                "<meta http-equiv=\"refresh\" content=\"0;url=" + hostLocal + "/read-cookie\">"
+                "</head><body><script>window.location.replace(\"" + hostLocal + "/read-cookie\");</script></body></html>");
+        } else if (path == "/gmail-blank-redirect") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Blank Redirect</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=https%3A%2F%2Fexternal.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Redirect</a></body></html>");
+        } else if (path == "/gmail-blank-meta-redirect") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Meta Redirect</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=https%3A%2F%2Fexternal.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Meta Redirect</a></body></html>");
+        } else if (path == "/gmail-intab-redirect") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail In-Tab Redirect</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=https%3A%2F%2Fexternal.test\">Open Gmail In-Tab Redirect</a></body></html>");
+        } else if (path == "/gmail-window-open-noopener") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Noopener</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#2563eb;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Noopener Redirect</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.open(\"" + hostIp + "/url-redirect-302?q=https%3A%2F%2Fexternal.test\", \"_blank\", \"noopener\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/gmail-window-open-noopener-direct") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Noopener Direct</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#1d4ed8;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Noopener Direct</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.open(\"" + hostLocal + "/read-cookie\", \"_blank\", \"noopener\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/gmail-window-open-blank-then-nav") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Blank Then Nav</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0e7490;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Blank Then Nav</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  var w = window.open(\"\", \"rav120gmailblank\");"
+                "  setTimeout(function(){ if (w) w.location.href = \"" + hostIp + "/url-redirect-302\"; }, 30);"
+                "});"
+                "</script></body></html>");
         } else {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Idle</title></head><body>OK</body></html>");
@@ -1452,6 +1515,454 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
             tabMgr->closeTab(sbCookieTab);
             QObject::disconnect(promoteConn2);
+        }
+
+        // 29. RAV-120 (Symptom 1 + Symptom 2 in Sandboxed Space): Gmail-like Essential links
+        // (target=_blank via 302 and meta/JS redirects, window.open noopener, ordinary in-tab
+        // 302 redirect, same-site target=_blank, and blank-then-navigate opener popup) while a
+        // Sandboxed Space with an active tab is current must open with shared logins (never
+        // sandboxed, never dropped, never jumping to the Sandboxed Space's unrelated tab).
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+
+            auto runEssentialMiniRavelInSandboxed = [&](QString const& route,
+                                                        QString const& expectedUrlPrefix,
+                                                        bool expectCookie,
+                                                        QString& detailOut) -> bool {
+                dismissPeek();
+                tabMgr->switchWorkspace(sbWs);
+                tabMgr->activateTab(sbTab);
+                pumpMs(100);
+                auto* ev = loadAndReady(essTab, ipBase + route);
+                if (!ev) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const rowsBefore = tabMgr->rowCount();
+                bool jumpedToSbTab = false;
+                auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                    if (tabMgr->activeTabId() == sbTab)
+                        jumpedToSbTab = true;
+                });
+                clickViewport(ev);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    if (!peekActive() || !pv || !pv->url().startsWith(expectedUrlPrefix))
+                        return false;
+                    return expectCookie ? pv->title().startsWith(QStringLiteral("READ:")) : !pv->isLoading();
+                }, 6000);
+                pumpMs(250);
+                QObject::disconnect(activeConn);
+                auto* pv = peekWebView();
+                bool const isPriv = pv && pv->isPageViewPrivate();
+                QString const srcSpace = peekWin->property("sourceWorkspaceId").toString();
+                QString const actSpace = peekWin->property("activeSpaceId").toString();
+                QString const title = pv ? pv->title() : QString();
+                bool const cookieOk = !expectCookie
+                    || (title.contains(QStringLiteral("rav113=normal_secret"))
+                        && !title.contains(QStringLiteral("rav120=sandbox_only")));
+                bool const stayedOnEss = tabMgr->activeTabId() == essTab && !jumpedToSbTab
+                    && ev->url() == ipBase + route;
+                bool const noExtraTabs = tabMgr->rowCount() == rowsBefore;
+                detailOut = QStringLiteral("opened=%1 priv=%2 src=%3 act=%4 title=%5 active=%6 ess=%7 jumped=%8 rows=%9/%10 url=%11")
+                    .arg(opened).arg(isPriv).arg(srcSpace, actSpace, title)
+                    .arg(tabMgr->activeTabId()).arg(essTab).arg(jumpedToSbTab)
+                    .arg(tabMgr->rowCount()).arg(rowsBefore).arg(ev->url());
+                dismissPeek();
+                return opened && !isPriv && srcSpace == QStringLiteral("default")
+                    && actSpace == QStringLiteral("default") && cookieOk && stayedOnEss && noExtraTabs;
+            };
+
+            QString d302, dMeta, dNoopRedir, dNoopDirect, dInTab, dSameBlank;
+            bool const ok302 = runEssentialMiniRavelInSandboxed(
+                QStringLiteral("/gmail-blank-redirect"), localBase + QStringLiteral("/read-cookie"), true, d302);
+            bool const okMeta = runEssentialMiniRavelInSandboxed(
+                QStringLiteral("/gmail-blank-meta-redirect"), localBase + QStringLiteral("/read-cookie"), true, dMeta);
+            bool const okNoopRedir = runEssentialMiniRavelInSandboxed(
+                QStringLiteral("/gmail-window-open-noopener"), localBase + QStringLiteral("/read-cookie"), true, dNoopRedir);
+            bool const okNoopDirect = runEssentialMiniRavelInSandboxed(
+                QStringLiteral("/gmail-window-open-noopener-direct"), localBase + QStringLiteral("/read-cookie"), true, dNoopDirect);
+            bool const okInTab = runEssentialMiniRavelInSandboxed(
+                QStringLiteral("/gmail-intab-redirect"), localBase + QStringLiteral("/read-cookie"), true, dInTab);
+            bool const okSameBlank = runEssentialMiniRavelInSandboxed(
+                QStringLiteral("/same-blank"), ipBase + QStringLiteral("/same-dest"), false, dSameBlank);
+
+            // Opener-linked blank-then-navigate popup from Essential while in Sandboxed Space:
+            // opens with shared logins (either in Mini Ravel or in default shared Space), never
+            // drops the page and never jumps back to sbTab.
+            bool okBlankThenNav = false;
+            QString dBlankThenNav;
+            {
+                dismissPeek();
+                tabMgr->switchWorkspace(sbWs);
+                tabMgr->activateTab(sbTab);
+                pumpMs(100);
+                if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/gmail-window-open-blank-then-nav"))) {
+                    QSet<int> const idsBefore = currentTabIds();
+                    bool jumpedToSbTab = false;
+                    auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                        if (tabMgr->activeTabId() == sbTab)
+                            jumpedToSbTab = true;
+                    });
+                    clickViewport(ev);
+                    int popTabId = -1;
+                    bool const landed = waitUntil([&]() {
+                        if (peekActive()) {
+                            auto* pv = peekWebView();
+                            if (pv && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                                && pv->title().startsWith(QStringLiteral("READ:"))) {
+                                return true;
+                            }
+                        }
+                        popTabId = findNewTabId(idsBefore);
+                        auto* nv = popTabId >= 0 ? tabMgr->webViewForTab(popTabId) : nullptr;
+                        return nv && nv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                            && nv->title().startsWith(QStringLiteral("READ:"));
+                    }, 6000);
+                    pumpMs(250);
+                    QObject::disconnect(activeConn);
+                    if (peekActive()) {
+                        auto* pv = peekWebView();
+                        bool const isPriv = pv && pv->isPageViewPrivate();
+                        QString const title = pv ? pv->title() : QString();
+                        okBlankThenNav = landed && !isPriv && !jumpedToSbTab
+                            && title.contains(QStringLiteral("rav113=normal_secret"))
+                            && !title.contains(QStringLiteral("rav120=sandbox_only"))
+                            && tabMgr->activeTabId() == essTab;
+                        dBlankThenNav = QStringLiteral("via=peek landed=%1 priv=%2 jumped=%3 title=%4 active=%5")
+                            .arg(landed).arg(isPriv).arg(jumpedToSbTab).arg(title).arg(tabMgr->activeTabId());
+                        dismissPeek();
+                    } else {
+                        auto const* popTab = popTabId >= 0 ? tabMgr->tabById(popTabId) : nullptr;
+                        auto* nv = popTabId >= 0 ? tabMgr->webViewForTab(popTabId) : nullptr;
+                        bool const isPriv = nv && (nv->privateSession() || nv->isPageViewPrivate());
+                        QString const ws = popTab ? popTab->workspaceId : QString();
+                        QString const title = nv ? nv->title() : QString();
+                        okBlankThenNav = landed && popTab != nullptr && !isPriv && !jumpedToSbTab
+                            && ws == QStringLiteral("default")
+                            && tabMgr->activeWorkspaceId() == QStringLiteral("default")
+                            && tabMgr->activeTabId() == popTabId
+                            && title.contains(QStringLiteral("rav113=normal_secret"))
+                            && !title.contains(QStringLiteral("rav120=sandbox_only"));
+                        dBlankThenNav = QStringLiteral("via=tab landed=%1 priv=%2 jumped=%3 ws=%4 actWs=%5 active=%6 pop=%7 title=%8")
+                            .arg(landed).arg(isPriv).arg(jumpedToSbTab).arg(ws, tabMgr->activeWorkspaceId())
+                            .arg(tabMgr->activeTabId()).arg(popTabId).arg(title);
+                        if (popTabId >= 0)
+                            tabMgr->closeTab(popTabId);
+                    }
+                } else {
+                    dBlankThenNav = QStringLiteral("not-ready");
+                }
+            }
+
+            check(ok302 && okMeta && okNoopRedir && okNoopDirect && okInTab && okSameBlank && okBlankThenNav,
+                QStringLiteral("29.essential-gmail-redirect-and-noopener-in-sandboxed-space"),
+                QStringLiteral("302(%1) meta(%2) noopRedir(%3) noopDir(%4) inTab(%5) sameBlank(%6) blankNav(%7)")
+                    .arg(d302, dMeta, dNoopRedir, dNoopDirect, dInTab, dSameBlank, dBlankThenNav));
+        }
+
+        // 30. RAV-120 (Symptom 2 in Personal / non-sandboxed Space): Gmail-like redirect links
+        // and window.open noopener from an Essential open in Mini Ravel, while same-site
+        // target=_blank opens a normal tab in the current Space.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(120);
+
+            auto runEssentialMiniRavelInNormal = [&](QString const& route, QString& detailOut) -> bool {
+                dismissPeek();
+                auto* ev = loadAndReady(essTab, ipBase + route);
+                if (!ev) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const rowsBefore = tabMgr->rowCount();
+                clickViewport(ev);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv
+                        && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                        && pv->title().startsWith(QStringLiteral("READ:"));
+                }, 6000);
+                pumpMs(250);
+                auto* pv = peekWebView();
+                bool const isPriv = pv && pv->isPageViewPrivate();
+                QString const title = pv ? pv->title() : QString();
+                bool const ok = opened && !isPriv
+                    && title.contains(QStringLiteral("rav113=normal_secret"))
+                    && !title.contains(QStringLiteral("rav120=sandbox_only"))
+                    && tabMgr->activeTabId() == essTab
+                    && tabMgr->rowCount() == rowsBefore;
+                detailOut = QStringLiteral("opened=%1 priv=%2 title=%3 active=%4 rows=%5/%6")
+                    .arg(opened).arg(isPriv).arg(title).arg(tabMgr->activeTabId())
+                    .arg(tabMgr->rowCount()).arg(rowsBefore);
+                dismissPeek();
+                return ok;
+            };
+
+            QString d302, dMeta, dNoopRedir, dNoopDirect, dSameNormal;
+            bool const ok302 = runEssentialMiniRavelInNormal(QStringLiteral("/gmail-blank-redirect"), d302);
+            bool const okMeta = runEssentialMiniRavelInNormal(QStringLiteral("/gmail-blank-meta-redirect"), dMeta);
+            bool const okNoopRedir = runEssentialMiniRavelInNormal(QStringLiteral("/gmail-window-open-noopener"), dNoopRedir);
+            bool const okNoopDirect = runEssentialMiniRavelInNormal(QStringLiteral("/gmail-window-open-noopener-direct"), dNoopDirect);
+
+            bool okSameNormal = false;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/same-blank"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(ev);
+                int newId = -1;
+                bool const promoted = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
+                }, 6000);
+                pumpMs(200);
+                auto const* nt = newId >= 0 ? tabMgr->tabById(newId) : nullptr;
+                okSameNormal = promoted && !peekActive() && nt != nullptr
+                    && nt->workspaceId == QStringLiteral("default")
+                    && tabMgr->activeTabId() == newId;
+                dSameNormal = QStringLiteral("promoted=%1 peek=%2 ws=%3 active=%4 newId=%5")
+                    .arg(promoted).arg(peekActive()).arg(nt ? nt->workspaceId : QString())
+                    .arg(tabMgr->activeTabId()).arg(newId);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dSameNormal = QStringLiteral("not-ready");
+            }
+
+            check(ok302 && okMeta && okNoopRedir && okNoopDirect && okSameNormal,
+                QStringLiteral("30.essential-gmail-redirect-and-noopener-in-normal-space"),
+                QStringLiteral("302(%1) meta(%2) noopRedir(%3) noopDir(%4) sameNorm(%5)")
+                    .arg(d302, dMeta, dNoopRedir, dNoopDirect, dSameNormal));
+        }
+
+        // 31. RAV-120: With setting off (peekPinnedLinks = "normal"), an Essential target=_blank
+        // link while in a Sandboxed Space opens a normal tab in the shared Space (never sandboxed,
+        // never jumping to sbTab). With setting on, middle-click opens a background tab in the
+        // shared Space without leaving the Essential or jumping to sbTab.
+        {
+            dismissPeek();
+            tabMgr->switchWorkspace(sbWs);
+            tabMgr->activateTab(sbTab);
+            pumpMs(100);
+            config->setPeekPinnedLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+
+            bool okSettingOff = false;
+            QString dSettingOff;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/gmail-blank-redirect"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                bool jumpedToSbTab = false;
+                auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                    if (tabMgr->activeTabId() == sbTab)
+                        jumpedToSbTab = true;
+                });
+                clickViewport(ev);
+                int newId = -1;
+                bool const opened = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                        && nv->title().startsWith(QStringLiteral("READ:"));
+                }, 6000);
+                pumpMs(250);
+                QObject::disconnect(activeConn);
+                auto const* nt = newId >= 0 ? tabMgr->tabById(newId) : nullptr;
+                auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                bool const isPriv = nv && (nv->privateSession() || nv->isPageViewPrivate());
+                QString const title = nv ? nv->title() : QString();
+                okSettingOff = opened && !peekActive() && !jumpedToSbTab && nt != nullptr && !isPriv
+                    && nt->workspaceId == QStringLiteral("default")
+                    && tabMgr->activeWorkspaceId() == QStringLiteral("default")
+                    && tabMgr->activeTabId() == newId
+                    && title.contains(QStringLiteral("rav113=normal_secret"))
+                    && !title.contains(QStringLiteral("rav120=sandbox_only"));
+                dSettingOff = QStringLiteral("opened=%1 peek=%2 jumped=%3 priv=%4 ws=%5 actWs=%6 active=%7 newId=%8 title=%9")
+                    .arg(opened).arg(peekActive()).arg(jumpedToSbTab).arg(isPriv)
+                    .arg(nt ? nt->workspaceId : QString(), tabMgr->activeWorkspaceId())
+                    .arg(tabMgr->activeTabId()).arg(newId).arg(title);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dSettingOff = QStringLiteral("not-ready");
+            }
+
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(sbWs);
+            tabMgr->activateTab(sbTab);
+            pumpMs(100);
+
+            bool okMiddleClick = false;
+            QString dMiddleClick;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/cross-cookie"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                bool jumpedToSbTab = false;
+                auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                    if (tabMgr->activeTabId() == sbTab)
+                        jumpedToSbTab = true;
+                });
+                clickViewport(ev, Qt::MiddleButton, Qt::NoModifier);
+                int newId = -1;
+                bool const spawned = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                        && nv->title().startsWith(QStringLiteral("READ:"));
+                }, 6000);
+                pumpMs(200);
+                QObject::disconnect(activeConn);
+                auto const* nt = newId >= 0 ? tabMgr->tabById(newId) : nullptr;
+                auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                bool const isPriv = nv && (nv->privateSession() || nv->isPageViewPrivate());
+                QString const title = nv ? nv->title() : QString();
+                okMiddleClick = spawned && !peekActive() && !jumpedToSbTab && nt != nullptr && !isPriv
+                    && nt->workspaceId == QStringLiteral("default")
+                    && tabMgr->activeWorkspaceId() == sbWs
+                    && tabMgr->activeTabId() == essTab
+                    && title.contains(QStringLiteral("rav113=normal_secret"))
+                    && !title.contains(QStringLiteral("rav120=sandbox_only"));
+                dMiddleClick = QStringLiteral("spawned=%1 peek=%2 jumped=%3 priv=%4 ws=%5 actWs=%6 active=%7 ess=%8 title=%9")
+                    .arg(spawned).arg(peekActive()).arg(jumpedToSbTab).arg(isPriv)
+                    .arg(nt ? nt->workspaceId : QString(), tabMgr->activeWorkspaceId())
+                    .arg(tabMgr->activeTabId()).arg(essTab).arg(title);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dMiddleClick = QStringLiteral("not-ready");
+            }
+
+            check(okSettingOff && okMiddleClick,
+                QStringLiteral("31.essential-setting-off-and-middle-click-in-sandboxed-space"),
+                QStringLiteral("settingOff(%1) middleClick(%2)").arg(dSettingOff, dMiddleClick));
+        }
+
+        // 32. RAV-120: Pinned tabs in both normal and Sandboxed Spaces route cross-site redirect
+        // wrappers and window.open noopener into Mini Ravel while keeping each Space's session
+        // isolation (Sandboxed Pinned tab stays signed out; same-site target=_blank opens in its
+        // own Space; setting off opens a normal tab in its own Space).
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+
+            // (a) Normal Space pinned tab.
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+            auto runPinnedPeekCheck = [&](int targetPinTab, QString const& expectedWs, bool expectPriv,
+                                          QString const& route, QString& detailOut) -> bool {
+                dismissPeek();
+                auto* pvSrc = loadAndReady(targetPinTab, ipBase + route);
+                if (!pvSrc) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const rowsBefore = tabMgr->rowCount();
+                clickViewport(pvSrc);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv
+                        && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                        && pv->title().startsWith(QStringLiteral("READ:"));
+                }, 6000);
+                pumpMs(200);
+                auto* pv = peekWebView();
+                bool const isPriv = pv && pv->isPageViewPrivate();
+                QString const srcSpace = peekWin->property("sourceWorkspaceId").toString();
+                QString const title = pv ? pv->title() : QString();
+                bool const cookieOk = expectPriv
+                    ? (!title.contains(QStringLiteral("rav113=normal_secret")))
+                    : (title.contains(QStringLiteral("rav113=normal_secret"))
+                       && !title.contains(QStringLiteral("rav120=sandbox_only")));
+                bool const ok = opened && isPriv == expectPriv && srcSpace == expectedWs
+                    && cookieOk && tabMgr->rowCount() == rowsBefore;
+                detailOut = QStringLiteral("opened=%1 priv=%2/%3 src=%4/%5 title=%6 rows=%7/%8")
+                    .arg(opened).arg(isPriv).arg(expectPriv).arg(srcSpace, expectedWs).arg(title)
+                    .arg(tabMgr->rowCount()).arg(rowsBefore);
+                dismissPeek();
+                return ok;
+            };
+
+            QString dNormRedir, dNormNoop, dSbRedir, dSbNoop, dSbSame, dSbOff;
+            bool const okNormRedir = runPinnedPeekCheck(pinTab, QStringLiteral("default"), false, QStringLiteral("/gmail-blank-redirect"), dNormRedir);
+            bool const okNormNoop = runPinnedPeekCheck(pinTab, QStringLiteral("default"), false, QStringLiteral("/gmail-window-open-noopener"), dNormNoop);
+
+            // (b) Sandboxed Space pinned tab.
+            tabMgr->switchWorkspace(sbWs);
+            pumpMs(100);
+            int const sbPinTab = tabMgr->createTabInWorkspace(sbWs, ipBase + QStringLiteral("/gmail-blank-redirect"), true);
+            tabMgr->setTabPinned(sbPinTab, true);
+            pumpMs(100);
+            bool const okSbRedir = runPinnedPeekCheck(sbPinTab, sbWs, true, QStringLiteral("/gmail-blank-redirect"), dSbRedir);
+            bool const okSbNoop = runPinnedPeekCheck(sbPinTab, sbWs, true, QStringLiteral("/gmail-window-open-noopener"), dSbNoop);
+
+            // Same-site target=_blank from Sandboxed pinned tab stays in Sandboxed Space (normal tab, private).
+            bool okSbSame = false;
+            if (auto* pvSrc = loadAndReady(sbPinTab, ipBase + QStringLiteral("/same-blank"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(pvSrc);
+                int newId = -1;
+                bool const opened = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
+                }, 6000);
+                pumpMs(200);
+                auto const* nt = newId >= 0 ? tabMgr->tabById(newId) : nullptr;
+                auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                bool const isPriv = nv && nv->privateSession() && nv->isPageViewPrivate();
+                okSbSame = opened && !peekActive() && nt != nullptr && nt->workspaceId == sbWs && isPriv;
+                dSbSame = QStringLiteral("opened=%1 peek=%2 ws=%3 priv=%4")
+                    .arg(opened).arg(peekActive()).arg(nt ? nt->workspaceId : QString()).arg(isPriv);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dSbSame = QStringLiteral("not-ready");
+            }
+
+            // Setting off on Sandboxed pinned tab opens normal sandboxed tab (no shared cookie).
+            config->setPeekPinnedLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            bool okSbOff = false;
+            if (auto* pvSrc = loadAndReady(sbPinTab, ipBase + QStringLiteral("/gmail-blank-redirect"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(pvSrc);
+                int newId = -1;
+                bool const opened = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                        && nv->title().startsWith(QStringLiteral("READ:"));
+                }, 6000);
+                pumpMs(200);
+                auto const* nt = newId >= 0 ? tabMgr->tabById(newId) : nullptr;
+                auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                bool const isPriv = nv && nv->privateSession() && nv->isPageViewPrivate();
+                QString const title = nv ? nv->title() : QString();
+                okSbOff = opened && !peekActive() && nt != nullptr && nt->workspaceId == sbWs && isPriv
+                    && !title.contains(QStringLiteral("rav113=normal_secret"));
+                dSbOff = QStringLiteral("opened=%1 peek=%2 ws=%3 priv=%4 title=%5")
+                    .arg(opened).arg(peekActive()).arg(nt ? nt->workspaceId : QString()).arg(isPriv).arg(title);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dSbOff = QStringLiteral("not-ready");
+            }
+            tabMgr->closeTab(sbPinTab);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->flushPendingWrites();
+
+            check(okNormRedir && okNormNoop && okSbRedir && okSbNoop && okSbSame && okSbOff,
+                QStringLiteral("32.pinned-tab-redirect-and-noopener-normal-and-sandboxed"),
+                QStringLiteral("normRedir(%1) normNoop(%2) sbRedir(%3) sbNoop(%4) sbSame(%5) sbOff(%6)")
+                    .arg(dNormRedir, dNormNoop, dSbRedir, dSbNoop, dSbSame, dSbOff));
         }
 
         server.stop();

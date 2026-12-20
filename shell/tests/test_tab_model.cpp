@@ -4002,6 +4002,33 @@ void test_rav120_workspace_id_for_tab()
     mgr.openInPeekFromSource(QString(), false, sbTab);
     check(peekHits == 3,
         "RAV-120/RAV-123: openInPeekFromSource rejects empty URL when focusUrl=false");
+
+    // openUrlFromSource from an Essential while a Sandboxed Space is active must place the new tab
+    // in the shared default Space (never the Sandboxed Space):
+    // - background spawn (middle/Ctrl-click) stays on Essential in the Sandboxed Space without jumping to sbTab
+    // - foreground spawn switches to the shared default Space and activates the new tab
+    mgr.switchWorkspace(sbWs);
+    mgr.activateTab(sbTab);
+    mgr.activateTab(essTab);
+    int const essBgSpawn = mgr.openUrlFromSource(QStringLiteral("https://example.com/ess-bg"), false, essTab, false);
+    auto const* essBgTab = mgr.tabById(essBgSpawn);
+    check(essBgSpawn >= 0
+            && essBgTab != nullptr
+            && essBgTab->workspaceId == defaultWs
+            && !mgr.isTabInSandboxedSpace(essBgSpawn)
+            && mgr.activeWorkspaceId() == sbWs
+            && mgr.activeTabId() == essTab,
+        "RAV-120: background openUrlFromSource from Essential in Sandboxed Space lands in shared Space without leaving Essential");
+
+    int const essFgSpawn = mgr.openUrlFromSource(QStringLiteral("https://example.com/ess-fg"), true, essTab, false);
+    auto const* essFgTab = mgr.tabById(essFgSpawn);
+    check(essFgSpawn >= 0
+            && essFgTab != nullptr
+            && essFgTab->workspaceId == defaultWs
+            && !mgr.isTabInSandboxedSpace(essFgSpawn)
+            && mgr.activeWorkspaceId() == defaultWs
+            && mgr.activeTabId() == essFgSpawn,
+        "RAV-120: foreground openUrlFromSource from Essential in Sandboxed Space opens and focuses tab in shared Space");
 }
 
 void test_rav113_cross_site_link_routing()

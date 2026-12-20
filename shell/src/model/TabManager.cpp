@@ -1184,7 +1184,7 @@ int TabManager::computeSpawnInsertIndex(
     }
 
     TabEntry const& source = m_tabs.at(sourceIdx);
-    outWorkspaceId = source.isEssential ? m_currentWorkspaceId : source.workspaceId;
+    outWorkspaceId = source.isEssential ? defaultSharedWorkspaceId() : source.workspaceId;
 
     // RAV-6: When inherit_folder is enabled and the source tab lives inside a folder/Tab Group
     // (whether a Pinned folder like "Media" OR an unpinned Today folder), open the new tab
@@ -1274,8 +1274,10 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     // agent-driven/agent-opened tab must NEVER activate, steal focus, switch Space, or
     // launch an external fallback browser.
     bool backgroundAgentSpawn = false;
+    bool sourceIsEssential = false;
     if (sourceTabId > 0) {
         if (auto const* src = tabById(sourceTabId)) {
+            sourceIsEssential = src->isEssential;
             backgroundAgentSpawn = (!src->isEssential && src->workspaceId != m_currentWorkspaceId)
                 || src->agentOpened
                 || src->agentActive;
@@ -1294,13 +1296,29 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     QString workspaceId;
     int const insertIdx = computeSpawnInsertIndex(sourceTabId, groupId, isPinned, workspaceId);
 
+    // RAV-120: Essential links belong to the shared login session and must never open in a
+    // Sandboxed Space. If no non-sandboxed Space exists, fall back to a non-private Mini Ravel
+    // when a concrete URL is available rather than dropping it or crossing into the sandbox.
+    if (sourceIsEssential && (workspaceId.isEmpty() || isWorkspaceSandboxed(workspaceId))) {
+        QString const trimmed = url.trimmed();
+        auto const* cfg = effectiveConfig();
+        if (!trimmed.isEmpty()
+            && !is_blocked_about_webui_url(trimmed, /*hasCertificateWarning=*/false)
+            && cfg && cfg->peekEnabled()) {
+            requestOpenInPeekForSpace(trimmed, false, QString(), false);
+        }
+        return -1;
+    }
+
     int spawnedFrom = -1;
     if (sourceTabId > 0 && tabById(sourceTabId) != nullptr)
         spawnedFrom = sourceTabId;
 
+    bool const needsWorkspaceSwitch = !workspaceId.isEmpty() && workspaceId != m_currentWorkspaceId;
+
     CreateTabOptions opts;
     opts.url = url;
-    opts.activate = activate;
+    opts.activate = activate && !needsWorkspaceSwitch;
     opts.insertIndex = insertIdx;
     opts.skipStartPage = skipStartPage;
     opts.isPinned = isPinned;
@@ -1312,6 +1330,11 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     opts.agentOpened = backgroundAgentSpawn;
     opts.isMuted = backgroundAgentSpawn;
     int const newTabId = createTabInternal(opts);
+    if (newTabId >= 0 && needsWorkspaceSwitch && activate) {
+        if (auto* targetWs = mutableWorkspaceById(workspaceId))
+            targetWs->lastActiveTabId = newTabId;
+        switchWorkspace(workspaceId);
+    }
     return newTabId;
 }
 
