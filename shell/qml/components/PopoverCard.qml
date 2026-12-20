@@ -4,21 +4,16 @@ import QtQuick.Layouts
 import Ravel.Shell
 
 // Shared in-window frosted-glass popup card (§2.11) with hover/click flyout submenu support.
-// Uses Popup.Item so menus and popovers stay inside the Wayland surface with zero xdg_popup drift.
-Popup {
+// Uses Popup.Item (via GlassPopup) so menus and popovers stay inside the Wayland surface with zero xdg_popup drift.
+GlassPopup {
     id: card
 
     property var menuItems: []
     property int cardMinWidth: 210
     property int cardMaxWidth: 340
-    property Item backdropSourceItem: null
-    property Item _resolvedBackdropSource: null
-    property Item hostPopupItem: null
     property bool closedByAction: false
     property bool closedByEscape: false
     property bool closedInternally: false
-    property real _backdropOffsetX: 0
-    property real _backdropOffsetY: 0
     property string activeSubmenuId: ""
     property var _pendingSubmenuData: null
     property Item _pendingSubmenuRow: null
@@ -28,9 +23,7 @@ Popup {
     property Item _overlayParent: null
     property bool _hasAnchor: false
     property bool _anchorIsButton: false
-    // RAV-76: anchor point in card-local coordinates (governs transformOrigin) and shared
-    // critically-damped GlassHighlight state with keyboard/mouse handoff.
-    property point anchorOriginLocal: Qt.point(0, 0)
+    // RAV-76: shared critically-damped GlassHighlight state with keyboard/mouse handoff.
     property Item _hoveredRowItem: null
     property Item _submenuOpenRowItem: null
     property Item _submenuHoveredRowItem: null
@@ -68,9 +61,6 @@ Popup {
     property string pendingCheckId: ""
     property string pendingChipId: ""
 
-    property bool _openIntent: false
-    property bool _cancellingExit: false
-    readonly property bool isOpen: _openIntent
     readonly property bool hasOpenSubmenu: submenuPopup._openIntent
     readonly property var submenuPopupItem: submenuPopup
     readonly property bool pointerHovered: cardHover.hovered || submenuHover.hovered
@@ -78,18 +68,21 @@ Popup {
     signal menuItemTriggered(string actionId)
     signal swatchSelected(color swatchColor)
 
-    popupType: Popup.Item
+    glassSize: "card"
+    // Preserve RAV-76's menu grow-in/close timing (200/120 ms, scale 0.88, criticalCurve).
+    useGlassTransitions: false
+    includeToolTipHost: true
     modal: false
     enabled: _openIntent
-    focus: _openIntent
-    padding: 4
+    wantsFocus: _openIntent
+    padding: Theme.glassPad
     margins: 6
     clip: false
     closePolicy: submenuPopup.visible
         ? Popup.CloseOnEscape
         : (hostPopupItem ? (Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent) : (Popup.CloseOnEscape | Popup.CloseOnPressOutside))
 
-    z: 100
+    z: zMenu
 
     Component.onDestruction: {
         submenuOpenTimer.stop()
@@ -128,10 +121,7 @@ Popup {
         }
     }
 
-    onAboutToShow: {
-        if (_cancellingExit)
-            return
-        _openIntent = true
+    onPopupAboutToShow: {
         closedByAction = false
         closedByEscape = false
         closedInternally = false
@@ -413,14 +403,14 @@ Popup {
 
     function rowHeightFor(m) {
         if (!m)
-            return 28
+            return Theme.glassRowH
         if (m.separator)
             return 9
         if (m.header || m.caption)
             return 22
         if (m.swatches || m.chips)
             return 30
-        return 28
+        return Theme.glassRowH
     }
 
     function estimatedItemsWidth(items) {
@@ -574,8 +564,6 @@ Popup {
 
         var clampedX = Math.round(Math.max(margin, Math.min(posX, maxX)))
         var clampedY = Math.round(Math.max(margin, Math.min(posY, maxY)))
-        card._backdropOffsetX = clampedX
-        card._backdropOffsetY = clampedY
 
         if (card.hostPopupItem) {
             var hostOrigin = card.hostPopupItem.mapToItem(overlayParent, 0, 0)
@@ -588,6 +576,7 @@ Popup {
 
         card.width = Math.round(cardW)
         card.height = Math.round(cardH)
+        card.syncBackdropOffset()
 
         // RAV-76: PopoverCard.transformOrigin always follows the click/anchor corner, including
         // when the menu flips left or upward to stay inside the window.
@@ -609,22 +598,7 @@ Popup {
 
     function closeInternally() {
         closedInternally = true
-        _openIntent = false
-        var prevExit = card.exit
-        card.exit = null
-        close()
-        if (visible) {
-            var prevEnter = card.enter
-            _cancellingExit = true
-            card.enter = null
-            open()
-            close()
-            _cancellingExit = false
-            card.enter = prevEnter
-        }
-        card.exit = prevExit
-        card.opacity = 1.0
-        card.scale = 1.0
+        closeImmediately()
     }
 
     function openAt(anchorItem, localX, localY) {
@@ -651,10 +625,7 @@ Popup {
         card.closedByEscape = false
         card.closedInternally = false
 
-        var anchorWin = anchorItem.Window ? anchorItem.Window.window : null
-        card._resolvedBackdropSource = card.backdropSourceItem
-            ? card.backdropSourceItem
-            : (anchorWin && anchorWin.popoverBackdropSource ? anchorWin.popoverBackdropSource : null)
+        card.resolveBackdropFrom(anchorItem)
 
         var overlayParent = Overlay.overlay
         if (!overlayParent) {
@@ -751,6 +722,7 @@ Popup {
         submenuPopup.height = Math.round(subH)
         submenuPopup.x = clampedWinX - card.x
         submenuPopup.y = clampedWinY - card.y
+        submenuPopup.syncBackdropOffset()
         if (!submenuPopup.visible)
             submenuPopup.syncSubmenuTransitions()
         submenuPopup.open()
@@ -995,34 +967,6 @@ Popup {
         }
     }
 
-    background: Item {
-        RavelToolTipHost {}
-        SoftShadow {
-            objectName: "popoverSoftShadow"
-            anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 12.0
-            spread: 28.0
-            offsetY: 6.0
-            active: card.visible && card.opacity > 0.01
-        }
-        FrostedBackdrop {
-            id: cardFrostedBackdrop
-            objectName: "popoverFrostedBackdrop"
-            anchors.fill: parent
-            sourceItem: card.backdropSourceItem
-                ? card.backdropSourceItem
-                : (card._resolvedBackdropSource
-                    ? card._resolvedBackdropSource
-                    : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
-            active: card.visible && card.opacity > 0.01
-            sourceOffsetX: card.hostPopupItem ? card._backdropOffsetX : card.x
-            sourceOffsetY: card.hostPopupItem ? card._backdropOffsetY : card.y
-            radius: Theme.radiusControl
-            borderWidth: Theme.borderWidth
-        }
-    }
-
     contentItem: Flickable {
         id: menuScroll
         objectName: "popoverMenuScroll"
@@ -1121,7 +1065,6 @@ Popup {
             objectName: "popoverMenuHighlight"
             targetItem: card._effectiveHighlightRow
             size: "card"
-            cornerRadius: Theme.radiusRow - 2
             targetWidth: menuColumn.width
             highlighted: card._effectiveHighlightRow !== null
             current: false
@@ -1150,28 +1093,30 @@ Popup {
         }
     }
 
-    // Flyout submenu popup matching parent PopoverCard's creamy frosted glass & clamping
-    Popup {
+    // Flyout submenu popup inheriting parent PopoverCard's shared frosted glass & clamping
+    GlassPopup {
         id: submenuPopup
         objectName: card.objectName.length > 0 ? (card.objectName + "_submenu") : "popoverSubmenu"
 
         property var submenuItems: []
         property bool closedBySelection: false
-        property bool _openIntent: false
         property real slideFromX: -Motion.menuSubmenuSlidePx
         property real slideOffsetX: 0.0
 
-        popupType: Popup.Item
+        glassSize: "card"
+        useGlassTransitions: false
+        includeToolTipHost: false
+        backdropSourceItem: card.effectiveBackdropSource
+        glassTranslateX: slideOffsetX
         modal: false
-        focus: false
-        padding: 4
+        wantsFocus: false
+        padding: Theme.glassPad
         margins: 6
         clip: false
-        z: 105
+        z: zSubmenu
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
-        onAboutToShow: {
-            _openIntent = true
+        onPopupAboutToShow: {
             card._submenuHoveredRowItem = null
             card._submenuKeyboardRowIndex = -1
             submenuHighlight.resetGlide()
@@ -1309,34 +1254,6 @@ Popup {
             }
         }
 
-        background: Item {
-            transform: Translate { x: submenuPopup.slideOffsetX }
-            SoftShadow {
-                objectName: "submenuSoftShadow"
-                anchors.fill: parent
-                radius: Theme.radiusControl
-                blurSigma: 11.0
-                spread: 26.0
-                offsetY: 5.0
-                active: submenuPopup.visible && submenuPopup.opacity > 0.01
-            }
-            FrostedBackdrop {
-                id: submenuFrostedBackdrop
-                objectName: "submenuFrostedBackdrop"
-                anchors.fill: parent
-                sourceItem: card.backdropSourceItem
-                    ? card.backdropSourceItem
-                    : (card._resolvedBackdropSource
-                        ? card._resolvedBackdropSource
-                        : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
-                active: submenuPopup.visible && submenuPopup.opacity > 0.01
-                sourceOffsetX: card.x + submenuPopup.x
-                sourceOffsetY: card.y + submenuPopup.y
-                radius: Theme.radiusControl
-                borderWidth: Theme.borderWidth
-            }
-        }
-
         contentItem: Item {
             implicitWidth: submenuColumn.implicitWidth
             implicitHeight: submenuColumn.implicitHeight
@@ -1359,7 +1276,6 @@ Popup {
                 objectName: "popoverSubmenuHighlight"
                 targetItem: card._effectiveSubmenuHighlightRow
                 size: "card"
-                cornerRadius: Theme.radiusRow - 2
                 targetWidth: submenuColumn.width
                 highlighted: card._effectiveSubmenuHighlightRow !== null
                 current: false
