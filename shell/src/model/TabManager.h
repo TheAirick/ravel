@@ -393,6 +393,7 @@ public:
     Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
     Q_INVOKABLE bool isActiveContextSandboxed() const;
+    Q_INVOKABLE QString workspaceIdForTab(int tabId) const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();

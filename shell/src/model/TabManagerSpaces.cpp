@@ -191,6 +191,13 @@ bool TabManager::isTabInSandboxedSpace(int tabId) const
     return isTabSandboxedSession(*tab);
 }
 
+QString TabManager::workspaceIdForTab(int tabId) const
+{
+    if (auto const* tab = tabById(tabId))
+        return tab->isEssential ? m_currentWorkspaceId : tab->workspaceId;
+    return m_currentWorkspaceId;
+}
+
 bool TabManager::hasAnySandboxedSpace() const
 {
     bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();

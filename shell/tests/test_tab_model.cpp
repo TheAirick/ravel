@@ -3911,6 +3911,34 @@ void test_peek_promote_to_workspace_and_signal()
         "RAV-31: TabManager::requestOpenInPeek emits openInPeekRequested with URL and focus flag");
 }
 
+void test_rav120_workspace_id_for_tab()
+{
+    Ravel::RavelConfig cfg(false);
+    Ravel::TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const defaultWs = mgr.activeWorkspaceId();
+    QString const workWs = mgr.createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#7AA2F7")));
+    QString const sbWs = mgr.createWorkspace(QStringLiteral("Sandbox"), QString(), QColor(QStringLiteral("#F7768E")));
+    cfg.setSpaceLoginsMode(sbWs, QStringLiteral("sandboxed"));
+
+    int const essTab = mgr.createTabInWorkspace(defaultWs, QStringLiteral("https://example.com/essential"), true);
+    mgr.setTabEssential(essTab, true);
+    int const workTab = mgr.createTabInWorkspace(workWs, QStringLiteral("https://example.com/work"), false);
+    int const sbTab = mgr.createTabInWorkspace(sbWs, QStringLiteral("https://example.com/sandbox"), false);
+
+    // Switch to Work so default and Sandbox are inactive.
+    mgr.switchWorkspace(workWs);
+    check(mgr.workspaceIdForTab(workTab) == workWs,
+        "RAV-120: workspaceIdForTab returns tab Space for active non-default tab");
+    check(mgr.workspaceIdForTab(sbTab) == sbWs && mgr.isTabInSandboxedSpace(sbTab),
+        "RAV-120: workspaceIdForTab returns Sandboxed Space even while another Space is active");
+    check(mgr.workspaceIdForTab(essTab) == workWs,
+        "RAV-120: workspaceIdForTab resolves Essential tab to active Space");
+    check(mgr.workspaceIdForTab(-1) == workWs,
+        "RAV-120: workspaceIdForTab falls back to active Space for invalid tab ID");
+}
+
 void test_rav113_cross_site_link_routing()
 {
     using Ravel::RavelConfig;
@@ -12572,6 +12600,7 @@ int main(int argc, char* argv[])
     test_tab_unloading_and_session_persistence();
     test_split_sleeping_pane_collapse_and_site_prefs();
     test_peek_promote_to_workspace_and_signal();
+    test_rav120_workspace_id_for_tab();
     test_rav113_cross_site_link_routing();
     test_rav6_config_hot_reload_theme_bridge_and_fallback();
     test_rav33_internal_settings_tab_plumbing();

@@ -354,8 +354,12 @@ Item {
             return
         }
         if (actionId === "web:open-link-peek") {
-            if (canvasFrame.tabManager && isHttpUrl(linkUrl))
-                canvasFrame.tabManager.requestOpenInPeek(linkUrl, false)
+            if (canvasFrame.tabManager && isHttpUrl(linkUrl)) {
+                var peekSpaceId = canvasFrame.tabManager.workspaceIdForTab(tabId)
+                var peekIsPrivate = Boolean((view && view.isPageViewPrivate && view.isPageViewPrivate())
+                    || canvasFrame.tabManager.isTabInSandboxedSpace(tabId))
+                canvasFrame.tabManager.requestOpenInPeekForSpace(linkUrl, false, peekSpaceId, peekIsPrivate)
+            }
             return
         }
         if (actionId === "web:copy-link") {

@@ -216,7 +216,7 @@ public:
     bool agentFrameDirty() const { return m_agentFrameDirty; }
     bool privateSession() const { return m_privateSession; }
     void setPrivateSession(bool isPrivate);
-    bool isPageViewPrivate() const;
+    Q_INVOKABLE bool isPageViewPrivate() const;
     Q_INVOKABLE void recreatePageView();
     qint64 webContentPid() const { return m_webContentPid; }
     bool hasLivePageView() const { return m_pageView != nullptr; }

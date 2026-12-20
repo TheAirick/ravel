@@ -2992,7 +2992,11 @@ Item {
             } else if (actionId === "open-in-mini-ravel") {
                 sidebarList.moveSettingsToPeekRequested(targetTabId)
             } else if (actionId === "open-in-peek") {
-                sidebarList.tabManager.requestOpenInPeek(targetUrl, targetUrl.length === 0)
+                var peekSpaceId = sidebarList.tabManager.workspaceIdForTab(targetTabId)
+                var peekView = sidebarList.tabManager.webViewForTab(targetTabId)
+                var peekIsPrivate = Boolean((peekView && peekView.isPageViewPrivate && peekView.isPageViewPrivate())
+                    || sidebarList.tabManager.isTabInSandboxedSpace(targetTabId))
+                sidebarList.tabManager.requestOpenInPeekForSpace(targetUrl, targetUrl.length === 0, peekSpaceId, peekIsPrivate)
             } else if (actionId === "open-in-fallback") {
                 FallbackLauncher.openInFallback(targetUrl)
             } else if (actionId === "toggle-fallback-domain") {
