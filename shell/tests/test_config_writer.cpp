@@ -1465,6 +1465,40 @@ void testAutomationSpaceEnabledConfig()
         QStringLiteral("resetCategory(automation) restores enabled=false and automation_space_enabled=true"));
 }
 
+void testAutomationSpaceDefaultsSignedInOff()
+{
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for automation defaults test"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+    cfg.configureAutomationSpaceDefaults(QStringLiteral("automation"));
+    cfg.flushPendingWrites();
+
+    expect(cfg.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only"),
+        QStringLiteral("RAV-127: configureAutomationSpaceDefaults sets trust=read-only"));
+    expect(!cfg.spaceAutomationAllowAuth(QStringLiteral("automation")),
+        QStringLiteral("RAV-127: configureAutomationSpaceDefaults sets allow_agent_auth=false"));
+
+    QFile f(cfgPath);
+    expect(f.open(QIODevice::ReadOnly | QIODevice::Text), QStringLiteral("RAV-127: config.toml readable"));
+    QString const toml = QString::fromUtf8(f.readAll());
+    expect(toml.contains(QStringLiteral("trust = \"read-only\"")),
+        QStringLiteral("RAV-127: config.toml writes trust = \"read-only\""));
+    expect(toml.contains(QStringLiteral("allow_agent_auth = false")),
+        QStringLiteral("RAV-127: config.toml writes allow_agent_auth = false"));
+
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.lastConfigValid()
+            && reloaded.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
+            && !reloaded.spaceAutomationAllowAuth(QStringLiteral("automation")),
+        QStringLiteral("RAV-127: reloaded config preserves trust=read-only and allow_agent_auth=false"));
+}
+
 
 void testUseDefaultKeepsMigratedLegacyMeaning()
 {
@@ -2086,6 +2120,7 @@ int main(int argc, char** argv)
     testReaderConfig();
     testAppearanceStrictness();
     testAutomationSpaceEnabledConfig();
+    testAutomationSpaceDefaultsSignedInOff();
     testMotionConfig();
     testScrollingConfig();
     testPrivacyConfig();

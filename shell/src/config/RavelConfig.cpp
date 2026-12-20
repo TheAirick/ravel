@@ -4670,8 +4670,8 @@ void RavelConfig::setSpaceAutomationAllowedDomains(QString const& spaceKey, QStr
 
 void RavelConfig::configureAutomationSpaceDefaults(QString const& spaceKey)
 {
+    setSpaceAutomationAllowAuth(spaceKey, false);
     setSpaceAutomationTrust(spaceKey, QStringLiteral("read-only"));
-    setSpaceAutomationAllowAuth(spaceKey, true);
 }
 
 bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)

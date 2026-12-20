@@ -1675,8 +1675,9 @@ QString TabManager::ensureAutomationSpace()
     ws.profileKey = ws.id;
 
     // Configure Automation defaults BEFORE emitting workspacesChanged() so newly-created
-    // SettingsAutomation Space cards immediately render Read-only + allow_agent_auth = true.
-    if (auto* cfg = effectiveConfig())
+    // SettingsAutomation Space cards immediately render Read-only + allow_agent_auth = false
+    // without overwriting an existing user's saved policy.
+    if (auto* cfg = effectiveConfig(); cfg && !cfg->rawSpaceAutomationPolicy(ws.id).has_value())
         cfg->configureAutomationSpaceDefaults(ws.id);
 
     m_workspaces.append(ws);

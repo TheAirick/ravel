@@ -8985,9 +8985,9 @@ void test_hover_overlay_and_qml_policy()
                         check(hiddenWhenOff
                                 && autoCard != nullptr
                                 && autoCard->property("currentTrust").toString() == QStringLiteral("read-only")
-                                && autoCard->property("currentAllowAuth").toBool()
+                                && !autoCard->property("currentAllowAuth").toBool()
                                 && autoIcon.isEmpty(),
-                            "RAV-42 UX: toggling Dedicated Automation Space OFF hides it and ON creates/restores read-only + allowAuth=true card with empty Space icon");
+                            "RAV-42/RAV-127 UX: toggling Dedicated Automation Space OFF hides it and ON creates/restores read-only + allowAuth=false card with empty Space icon");
 
                         // Turning master automation OFF collapses Per-Space list cleanly
                         cfg->setAutomationEnabled(false);

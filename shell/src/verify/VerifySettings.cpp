@@ -1451,9 +1451,17 @@ bool runVerifySettings(VerifyContext& ctx)
                             && findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation")) == nullptr;
                         QMetaObject::invokeMethod(autoSpaceToggle, "activate", Q_ARG(QVariant, true));
                         pumpMs(40);
-                        bool const shownOn = config->automationSpaceEnabled()
-                            && findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation")) != nullptr;
-                        dedicatedToggleOk = hiddenOff && shownOn;
+                        auto* autoCardOn = findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation"));
+                        auto* autoLoginsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_logins_automation"));
+                        auto* autoLoginsSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_logins_automation"));
+                        bool const shownOn = config->automationSpaceEnabled() && autoCardOn != nullptr;
+                        bool const autoDefaultsOffOk = config->spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
+                            && !config->spaceAutomationAllowAuth(QStringLiteral("automation"))
+                            && autoLoginsSeg && autoLoginsSeg->property("currentValue").toString().isEmpty()
+                            && autoLoginsRow
+                            && autoLoginsRow->property("subtitle").toString().contains(QStringLiteral("never see pages where you're signed in"))
+                            && autoLoginsRow->property("infoTip").toString().contains(QStringLiteral("Essentials"));
+                        dedicatedToggleOk = hiddenOff && shownOn && autoDefaultsOffOk;
                     }
 
                     // Leaving automation -> tabs MUST stay on #tabs without snapping back to #appearance!

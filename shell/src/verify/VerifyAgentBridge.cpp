@@ -2529,6 +2529,311 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(flippedBackToPrivate ? "true" : "false"));
                 }
 
+                // Check 17 (RAV-127): Essentials are hard-denied for every agent command (read or
+                // full control), omitted from tabs lists (loaded or unloaded), never have console
+                // capture enabled, and cancel in-flight ops on promotion — whatever a Space allows.
+                {
+                    QString const inboxUrl = baseUrl + QStringLiteral("/signed-in-inbox");
+                    auto isEssentialDenied = [](QJsonObject const& r) -> bool {
+                        if (r.value(QStringLiteral("ok")).toBool(true))
+                            return false;
+                        if (r.value(QStringLiteral("status")).toString() != QStringLiteral("denied"))
+                            return false;
+                        if (r.value(QStringLiteral("reason")).toString() != QStringLiteral("essential_tab"))
+                            return false;
+                        if (r.value(QStringLiteral("message")).toString() != QStringLiteral("Essentials can't be used by agents."))
+                            return false;
+                        for (QString const& key : {
+                                 QStringLiteral("space"),
+                                 QStringLiteral("url"),
+                                 QStringLiteral("png_base64"),
+                                 QStringLiteral("text"),
+                                 QStringLiteral("markdown"),
+                                 QStringLiteral("entries"),
+                                 QStringLiteral("elements"),
+                                 QStringLiteral("downloads_blocked"),
+                             }) {
+                            if (r.contains(key))
+                                return false;
+                        }
+                        QByteArray const raw = QJsonDocument(r).toJson(QJsonDocument::Compact);
+                        return !raw.contains("Inbox of erik")
+                            && !raw.contains("ravel42=shared")
+                            && !raw.contains("INBOX_SECRET_LOG")
+                            && !raw.contains("Personal")
+                            && !raw.contains("Automation");
+                    };
+                    auto listContainsTab = [](QJsonObject const& tabsResp, int tabId) -> bool {
+                        for (QJsonValue const& v : tabsResp.value(QStringLiteral("tabs")).toArray()) {
+                            if (v.toObject().value(QStringLiteral("tab_id")).toInt(-1) == tabId)
+                                return true;
+                        }
+                        return false;
+                    };
+                    auto noInboxLeak = [](QJsonObject const& r) -> bool {
+                        QByteArray const raw = QJsonDocument(r).toJson(QJsonDocument::Compact);
+                        return !raw.contains("Inbox of erik")
+                            && !raw.contains("ravel42=shared")
+                            && !raw.contains("INBOX_SECRET_LOG");
+                    };
+
+                    // Move personalTabId off /signed-in-inbox so only the test Essentials hold that title.
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->activateTab(personalTabId);
+                    tabMgr->navigateActive(personalUrl);
+                    bool const personalBack = waitTabReady(personalTabId, QStringLiteral("/personal"));
+
+                    // Seed shared jar cookie (already set in Check 16, ensure present) and build fixtures:
+                    // - Essential A (filed under Personal, loaded at /signed-in-inbox)
+                    // - Essential B (filed under Automation, loaded at /signed-in-inbox)
+                    // - Essential C (filed under Automation, unloaded)
+                    // - Normal Automation tab (at /agent-split)
+                    int const essPersonalId = tabMgr->createTabInWorkspace(personalId, inboxUrl, true);
+                    bool const essPersonalLoaded = waitTabReady(essPersonalId, QStringLiteral("/signed-in-inbox"));
+                    waitUntil([&]() {
+                        auto* v = tabMgr->webViewForTab(essPersonalId);
+                        return v && (!v->captureDisplayedFrameImage().isNull() || v->hasFrame());
+                    }, 3000);
+                    tabMgr->setTabEssential(essPersonalId, true);
+
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    tabMgr->switchWorkspace(autoId);
+                    int const essAutoId = tabMgr->createTabInWorkspace(autoId, inboxUrl, true);
+                    bool const essAutoLoaded = waitTabReady(essAutoId, QStringLiteral("/signed-in-inbox"));
+                    waitUntil([&]() {
+                        auto* v = tabMgr->webViewForTab(essAutoId);
+                        return v && (!v->captureDisplayedFrameImage().isNull() || v->hasFrame());
+                    }, 3000);
+                    waitUntil([]() { return false; }, 60);
+                    tabMgr->setTabEssential(essAutoId, true);
+
+                    int const essAutoUnloadedId = tabMgr->createTabInWorkspace(autoId, inboxUrl, false);
+                    waitTabReady(essAutoUnloadedId, QStringLiteral("/signed-in-inbox"));
+                    tabMgr->setTabEssential(essAutoUnloadedId, true);
+                    tabMgr->unloadTab(essAutoUnloadedId);
+                    auto const* essUnloadedEntry = tabMgr->tabById(essAutoUnloadedId);
+                    bool const essAutoReallyUnloaded = essUnloadedEntry && !essUnloadedEntry->isLoaded;
+
+                    int const autoNormalTabId = tabMgr->createTabInWorkspace(autoId, splitUrl, false);
+                    bool const autoNormalLoaded = waitTabReady(autoNormalTabId, QStringLiteral("/agent-split"));
+
+                    // 17a — K2 L2: Automation read-only + signed-in ON + 127.0.0.1 allowed;
+                    // Personal trust=off; Automation showing, Essential B selected.
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(autoId);
+                    tabMgr->activateTab(essAutoId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const k2Read = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), essAutoId } });
+                    QJsonObject const k2Snap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), essAutoId } });
+                    QJsonObject const k2Shot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), essAutoId } });
+                    QJsonObject const k2Con = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("console") }, { QStringLiteral("tab_id"), essAutoId } });
+                    QJsonObject const k2Wait = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("wait") }, { QStringLiteral("tab_id"), essAutoId }, { QStringLiteral("selector"), QStringLiteral("#c") }, { QStringLiteral("timeout_ms"), 500 } });
+                    QJsonObject const k2Click = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), essAutoId }, { QStringLiteral("selector"), QStringLiteral("#c") } });
+                    QJsonObject const k2Close = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("close_tab") }, { QStringLiteral("tab_id"), essAutoId } });
+                    QJsonObject const k2Split = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("split") }, { QStringLiteral("tab_id"), essAutoId }, { QStringLiteral("url"), splitUrl } });
+                    QJsonObject const k2Sleep = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("sleep_tab") }, { QStringLiteral("tab_id"), essAutoId } });
+                    QJsonObject const k2Nav = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("navigate") }, { QStringLiteral("tab_id"), essAutoId }, { QStringLiteral("url"), splitUrl } });
+
+                    QJsonObject const k2EssPersonalNoSpace = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), essPersonalId } });
+                    QJsonObject const k2EssPersonalAutoSpace = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), essPersonalId }, { QStringLiteral("space"), QStringLiteral("automation") } });
+                    QJsonObject const k2UnloadedRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), essAutoUnloadedId } });
+                    bool const unloadedStayedUnloaded = tabMgr->tabById(essAutoUnloadedId) && !tabMgr->tabById(essAutoUnloadedId)->isLoaded;
+                    bool const k2ExplicitOk = isEssentialDenied(k2Read) && isEssentialDenied(k2Snap) && isEssentialDenied(k2Shot)
+                        && isEssentialDenied(k2Con) && isEssentialDenied(k2Wait) && isEssentialDenied(k2Click)
+                        && isEssentialDenied(k2Close) && isEssentialDenied(k2Split) && isEssentialDenied(k2Sleep)
+                        && isEssentialDenied(k2Nav) && isEssentialDenied(k2EssPersonalNoSpace)
+                        && isEssentialDenied(k2EssPersonalAutoSpace) && isEssentialDenied(k2UnloadedRead)
+                        && unloadedStayedUnloaded && tabMgr->tabById(essAutoId) && tabMgr->tabById(essAutoId)->isLoaded;
+
+                    QJsonObject const k2TabsAll = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") } });
+                    QJsonObject const k2TabsAuto = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") }, { QStringLiteral("space"), QStringLiteral("automation") } });
+                    bool const k2TabsOk = k2TabsAll.value(QStringLiteral("ok")).toBool(false)
+                        && listContainsTab(k2TabsAll, autoNormalTabId)
+                        && !listContainsTab(k2TabsAll, essPersonalId)
+                        && !listContainsTab(k2TabsAll, essAutoId)
+                        && !listContainsTab(k2TabsAll, essAutoUnloadedId)
+                        && noInboxLeak(k2TabsAll)
+                        && k2TabsAuto.value(QStringLiteral("ok")).toBool(false)
+                        && listContainsTab(k2TabsAuto, autoNormalTabId)
+                        && !listContainsTab(k2TabsAuto, essPersonalId)
+                        && !listContainsTab(k2TabsAuto, essAutoId)
+                        && !listContainsTab(k2TabsAuto, essAutoUnloadedId)
+                        && noInboxLeak(k2TabsAuto);
+
+                    // Default resolution skips Essential B and picks autoNormalTabId.
+                    QJsonObject const k2DefRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("auth"), true } });
+                    QJsonObject const k2DefReadAuto = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("auth"), true }, { QStringLiteral("space"), QStringLiteral("automation") } });
+                    QJsonObject const k2DefSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") } });
+                    QJsonObject const k2DefSnapAuto = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("space"), QStringLiteral("automation") } });
+                    bool const k2FallbackToNormalOk = k2DefRead.value(QStringLiteral("ok")).toBool(false)
+                        && k2DefRead.value(QStringLiteral("tab_id")).toInt(-1) == autoNormalTabId
+                        && noInboxLeak(k2DefRead)
+                        && k2DefReadAuto.value(QStringLiteral("ok")).toBool(false)
+                        && k2DefReadAuto.value(QStringLiteral("tab_id")).toInt(-1) == autoNormalTabId
+                        && noInboxLeak(k2DefReadAuto)
+                        && k2DefSnap.value(QStringLiteral("ok")).toBool(false)
+                        && k2DefSnap.value(QStringLiteral("tab_id")).toInt(-1) == autoNormalTabId
+                        && k2DefSnapAuto.value(QStringLiteral("ok")).toBool(false)
+                        && k2DefSnapAuto.value(QStringLiteral("tab_id")).toInt(-1) == autoNormalTabId;
+
+                    // Close normal tab so only Essentials remain in Automation -> default resolution refuses with essential_tab.
+                    tabMgr->closeTab(autoNormalTabId);
+                    tabMgr->activateTab(essAutoId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const k2OnlyRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("auth"), true } });
+                    QJsonObject const k2OnlyReadAuto = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("auth"), true }, { QStringLiteral("space"), QStringLiteral("automation") } });
+                    QJsonObject const k2OnlySnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") } });
+                    QJsonObject const k2OnlySnapAuto = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("space"), QStringLiteral("automation") } });
+                    QJsonObject const k2OnlyShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") } });
+                    QJsonObject const k2OnlyCon = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("console") } });
+                    QJsonObject const k2OnlyWait = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("wait") }, { QStringLiteral("space"), QStringLiteral("automation") }, { QStringLiteral("ms"), 50 } });
+
+                    // L1: Essential A (filed under Personal) selected while Automation is showing and empty.
+                    tabMgr->activateTab(essPersonalId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const l1Read = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("auth"), true } });
+                    QJsonObject const l1ReadAuto = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("auth"), true }, { QStringLiteral("space"), QStringLiteral("automation") } });
+
+                    // Full-control implicit split with only Essentials in Automation -> essential_tab.
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const onlyEssSplit = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("split") }, { QStringLiteral("space"), QStringLiteral("automation") }, { QStringLiteral("url"), splitUrl } });
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    bool const k2OnlyEssOk = isEssentialDenied(k2OnlyRead) && isEssentialDenied(k2OnlyReadAuto)
+                        && isEssentialDenied(k2OnlySnap) && isEssentialDenied(k2OnlySnapAuto)
+                        && isEssentialDenied(k2OnlyShot) && isEssentialDenied(k2OnlyCon)
+                        && isEssentialDenied(k2OnlyWait) && isEssentialDenied(l1Read)
+                        && isEssentialDenied(l1ReadAuto) && isEssentialDenied(onlyEssSplit);
+
+                    // 17b — K4 L3: read-only Personal Space with signed-in ON + 127.0.0.1 allowed;
+                    // Personal showing, Essential A selected.
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("read-only"));
+                    config->setSpaceLoginsMode(personalId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(personalId, true);
+                    config->addSpaceAutomationDomain(personalId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->activateTab(essPersonalId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const k4Read = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("tab_id"), essPersonalId } });
+                    QJsonObject const k4Snap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), essPersonalId } });
+                    QJsonObject const k4Shot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), essPersonalId } });
+                    QJsonObject const k4Con = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("console") }, { QStringLiteral("tab_id"), essPersonalId } });
+                    QJsonObject const k4Wait = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("wait") }, { QStringLiteral("tab_id"), essPersonalId }, { QStringLiteral("selector"), QStringLiteral("#c") }, { QStringLiteral("timeout_ms"), 500 } });
+                    QJsonObject const k4Close = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("close_tab") }, { QStringLiteral("tab_id"), essPersonalId } });
+                    QJsonObject const k4Split = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("split") }, { QStringLiteral("tab_id"), essPersonalId }, { QStringLiteral("url"), splitUrl } });
+                    QJsonObject const k4TabsAll = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") } });
+                    QJsonObject const k4TabsPersonal = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") }, { QStringLiteral("space"), QStringLiteral("default") } });
+                    QJsonObject const k4DefRead = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("read") }, { QStringLiteral("auth"), true } });
+
+                    auto* essPView = tabMgr->webViewForTab(essPersonalId);
+                    auto* essAView = tabMgr->webViewForTab(essAutoId);
+                    if (essPView)
+                        essPView->runJavaScript(QStringLiteral("console.log('ESS_CON_PROBE_127')"));
+                    if (essAView)
+                        essAView->runJavaScript(QStringLiteral("console.log('ESS_CON_PROBE_127')"));
+                    waitUntil([]() { return false; }, 100);
+                    bool const consoleDisabledOnEssentials = essPView && essPView->consoleMessages().isEmpty()
+                        && essAView && essAView->consoleMessages().isEmpty();
+
+                    bool const k4Ok = isEssentialDenied(k4Read) && isEssentialDenied(k4Snap) && isEssentialDenied(k4Shot)
+                        && isEssentialDenied(k4Con) && isEssentialDenied(k4Wait) && isEssentialDenied(k4Close)
+                        && isEssentialDenied(k4Split)
+                        && k4TabsAll.value(QStringLiteral("ok")).toBool(false)
+                        && !listContainsTab(k4TabsAll, essPersonalId)
+                        && !listContainsTab(k4TabsAll, essAutoId)
+                        && !listContainsTab(k4TabsAll, essAutoUnloadedId)
+                        && noInboxLeak(k4TabsAll)
+                        && k4TabsPersonal.value(QStringLiteral("ok")).toBool(false)
+                        && !listContainsTab(k4TabsPersonal, essPersonalId)
+                        && !listContainsTab(k4TabsPersonal, essAutoId)
+                        && !listContainsTab(k4TabsPersonal, essAutoUnloadedId)
+                        && noInboxLeak(k4TabsPersonal)
+                        && k4DefRead.value(QStringLiteral("ok")).toBool(false)
+                        && k4DefRead.value(QStringLiteral("tab_id")).toInt(-1) == personalTabId
+                        && noInboxLeak(k4DefRead)
+                        && consoleDisabledOnEssentials;
+
+                    // 17c — Mid-flight promotion to Essential cancels in-flight wait with essential_tab,
+                    // clears console messages, and clears agent flags.
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    int const promoTab = tabMgr->createTabInWorkspace(autoId, inboxUrl, false);
+                    bool const promoLoaded = waitTabReady(promoTab, QStringLiteral("/signed-in-inbox"));
+                    tabMgr->setTabAgentOpened(promoTab, true);
+                    QJsonObject promoWaitRes;
+                    bool promoWaitDone = false;
+                    agentBridgeService.handleCommand(
+                        QStringLiteral("wait"),
+                        QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("wait") },
+                            { QStringLiteral("tab_id"), promoTab },
+                            { QStringLiteral("selector"), QStringLiteral("#never-appears-127") },
+                            { QStringLiteral("timeout_ms"), 5000 },
+                        },
+                        [&](QJsonObject const& r) {
+                            promoWaitRes = r;
+                            promoWaitDone = true;
+                        });
+                    waitUntil([]() { return false; }, 60);
+                    tabMgr->setTabEssential(promoTab, true);
+                    waitUntil([&]() { return promoWaitDone; }, 1500);
+                    auto* promoView = tabMgr->webViewForTab(promoTab);
+                    auto const* promoAfter = tabMgr->tabById(promoTab);
+                    bool const promoOk = promoLoaded && promoWaitDone
+                        && isEssentialDenied(promoWaitRes)
+                        && promoView && promoView->consoleMessages().isEmpty()
+                        && promoAfter && !promoAfter->agentActive && !promoAfter->agentOpened && !promoAfter->agentBusy;
+
+                    for (int tid : { promoTab, essAutoId, essAutoUnloadedId, essPersonalId }) {
+                        tabMgr->setTabEssential(tid, false);
+                        tabMgr->closeTab(tid);
+                    }
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->flushPendingWrites();
+
+                    bool const step17Ok = personalBack && essPersonalLoaded && essAutoLoaded && essAutoReallyUnloaded
+                        && autoNormalLoaded && k2ExplicitOk && k2TabsOk && k2FallbackToNormalOk
+                        && k2OnlyEssOk && k4Ok && promoOk;
+                    reportStep(
+                        QStringLiteral("17.rav127-essentials-hard-deny"),
+                        step17Ok,
+                        QStringLiteral("fixtures=%1/%2/%3/%4/%5 k2Explicit=%6 k2Tabs=%7 k2Fallback=%8 k2Only=%9 k4=%10 console=%11 promo=%12")
+                            .arg(personalBack ? "true" : "false")
+                            .arg(essPersonalLoaded ? "true" : "false")
+                            .arg(essAutoLoaded ? "true" : "false")
+                            .arg(essAutoReallyUnloaded ? "true" : "false")
+                            .arg(autoNormalLoaded ? "true" : "false")
+                            .arg(k2ExplicitOk ? "true" : "false")
+                            .arg(k2TabsOk ? "true" : "false")
+                            .arg(k2FallbackToNormalOk ? "true" : "false")
+                            .arg(k2OnlyEssOk ? "true" : "false")
+                            .arg(k4Ok ? "true" : "false")
+                            .arg(consoleDisabledOnEssentials ? "true" : "false")
+                            .arg(promoOk ? "true" : "false"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -2568,7 +2873,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (16/16 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (17/17 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

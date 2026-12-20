@@ -364,7 +364,7 @@ Column {
                             : (spaceCard.isAutomation
                                 ? qsTr("Off: agents can browse the web, but never see pages where you're signed in.")
                                 : qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")))
-                    infoTip: qsTr("When off, agents cannot read, screenshot, or interact with tabs that have your logins. In the Automation Space, tabs agents open run signed out so they can still browse the web. Sandboxed keeps every tab in this Space signed out; Share saved logins allows your logins only on Allowed websites.")
+                    infoTip: qsTr("When off, agents cannot read, screenshot, or interact with tabs that have your logins. In the Automation Space, tabs agents open run signed out so they can still browse the web. Sandboxed keeps every tab in this Space signed out; Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
                     captionActionLabel: (spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
                         ? (automationRoot.confirmClearSandbox
                             ? qsTr("Click again to clear sandbox & reload tabs")
