@@ -611,15 +611,36 @@ Item {
         hostPopupItem: hostPopup.contentItem
         x: 20; y: 12; width: 120; height: 60
     }
+    TextInput {
+        id: outsideInput
+        objectName: "probeOutsideInput"
+        width: 80
+        height: 20
+    }
+
     GlassPopup {
         id: cancelPop
         objectName: "probeCancelPopup"
         wantsFocus: true
         property int showHits: 0
         property int openHits: 0
+        property int focusDuringCancelHits: 0
+        property int activeFocusDuringCancelHits: 0
         onPopupAboutToShow: showHits += 1
         onPopupOpened: openHits += 1
+        onFocusChanged: if (_cancellingExit && focus) focusDuringCancelHits += 1
+        onActiveFocusChanged: if (_cancellingExit && activeFocus) activeFocusDuringCancelHits += 1
+        onVisibleChanged: if (_cancellingExit && (focus || activeFocus || cancelChildInput.activeFocus)) activeFocusDuringCancelHits += 1
         width: 140; height: 80
+        contentItem: Item {
+            focus: cancelPop.focus
+            TextInput {
+                id: cancelChildInput
+                objectName: "probeCancelInput"
+                focus: true
+                onActiveFocusChanged: if (cancelPop._cancellingExit && activeFocus) cancelPop.activeFocusDuringCancelHits += 1
+            }
+        }
     }
 
     function setHlRow(idx) {
@@ -715,17 +736,50 @@ Item {
 
                 bool cancelGuardOk = false;
                 if (cancelPop) {
+                    auto* outsideInput = probeItem->findChild<QQuickItem*>(QStringLiteral("probeOutsideInput"));
+                    rootWindow->requestActivate();
+                    pumpMs(20);
                     QMetaObject::invokeMethod(cancelPop, "open");
                     pumpUntil([&]() {
                         return cancelPop->property("visible").toBool()
                             && cancelPop->property("openHits").toInt() == 1;
                     }, 1000);
                     QMetaObject::invokeMethod(cancelPop, "close");
+                    if (outsideInput)
+                        outsideInput->forceActiveFocus();
+                    pumpMs(10);
+                    bool const outsideHadFocusBefore = outsideInput && outsideInput->hasActiveFocus();
                     QMetaObject::invokeMethod(cancelPop, "closeImmediately");
+                    bool const outsideKeptFocus = outsideInput && outsideInput->hasActiveFocus();
                     cancelGuardOk = !cancelPop->property("visible").toBool()
                         && cancelPop->property("showHits").toInt() == 1
                         && cancelPop->property("openHits").toInt() == 1
-                        && cancelPop->property("focus").toBool();
+                        && cancelPop->property("focusDuringCancelHits").toInt() == 0
+                        && cancelPop->property("activeFocusDuringCancelHits").toInt() == 0
+                        && cancelPop->property("focus").toBool()
+                        && outsideHadFocusBefore
+                        && outsideKeptFocus;
+                }
+
+                // Batch 3 nit: FullscreenToast keeps contrast guard off per §3.7.
+                auto* fsToast = rootWindow->findChild<QObject*>(QStringLiteral("fullscreenExitToast"));
+                auto* fsBackdrop = fsToast ? findItemByName(fsToast, QStringLiteral("fullscreenToastBackdrop")) : nullptr;
+                bool const fsGuardOffOk = fsBackdrop
+                    && near(fsBackdrop->property("guardAlpha").toDouble(),
+                        readObjColor(fsBackdrop, "tintColor").alphaF(), 0.005);
+
+                // Batch 3 nit: HistoryPopover focuses its search field when opened.
+                bool historyFocusOk = false;
+                auto* histPop = rootWindow->findChild<QObject*>(QStringLiteral("historyPopover"));
+                if (histPop) {
+                    QMetaObject::invokeMethod(rootWindow, "openHistoryPopover");
+                    historyFocusOk = pumpUntil([&]() {
+                        auto* hi = findItemByName(histPop, QStringLiteral("historySearchInput"));
+                        return histPop->property("visible").toBool() && hi && hi->hasActiveFocus();
+                    }, 1000);
+                    QMetaObject::invokeMethod(rootWindow, "closeHistoryPopover");
+                    pumpUntil([&]() { return !histPop->property("visible").toBool(); }, 1000);
+                    pumpMs(40);
                 }
 
                 // Reduced & Off mode checks on GlassPopup
@@ -746,11 +800,11 @@ Item {
                 pumpMs(40);
 
                 bool const ok = bgCardOk && bgPanelOk && bgTipFrostedOk && bgSolidOk
-                    && bgMediaOk && hlOk && popupOk && cancelGuardOk && reducedOk && offOk;
+                    && bgMediaOk && hlOk && popupOk && cancelGuardOk && fsGuardOffOk && historyFocusOk && reducedOk && offOk;
                 reportStep(QStringLiteral("components"), ok,
-                    QStringLiteral("card=%1 tintGate=%2 panel=%3 tipFrosted=%4 solid=%5 media=%6 highlight=%7 popup=%8 cancelGuard=%9 reduced=%10 off=%11")
+                    QStringLiteral("card=%1 tintGate=%2 panel=%3 tipFrosted=%4 solid=%5 media=%6 highlight=%7 popup=%8 cancelGuard=%9 fsGuardOff=%10 historyFocus=%11 reduced=%12 off=%13")
                         .arg(bgCardOk).arg(spaceTintInactiveOk).arg(bgPanelOk).arg(bgTipFrostedOk).arg(bgSolidOk)
-                        .arg(bgMediaOk).arg(hlOk).arg(popupOk).arg(cancelGuardOk).arg(reducedOk).arg(offOk));
+                        .arg(bgMediaOk).arg(hlOk).arg(popupOk).arg(cancelGuardOk).arg(fsGuardOffOk).arg(historyFocusOk).arg(reducedOk).arg(offOk));
             }
         }
 

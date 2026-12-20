@@ -97,6 +97,8 @@ Item {
             radius: toastRoot.height / 2
             tintColor: Qt.rgba(0.08, 0.09, 0.12, 0.78)
             opaqueFallbackColor: Qt.rgba(0.08, 0.09, 0.12, 0.92)
+            // Keep contrast guard off on the always-dark media pill over fullscreen video (§3.7).
+            guardAlpha: tintColor.a
             workspaceTint: "transparent"
             borderColor: Qt.rgba(1.0, 1.0, 1.0, 0.16)
             borderWidth: Theme.borderWidth
