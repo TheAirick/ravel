@@ -26,6 +26,7 @@
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/SleepUiVerify.h"
 #include "media/MediaSpacesVerify.h"
+#include "verify/ReadmeShots.h"
 #include "lifecycle/SmartResumeVerify.h"
 #include "engine/DownloadFloodVerify.h"
 #include "engine/BeforeUnloadVerify.h"
@@ -514,6 +515,10 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyContentBlockerOption(
         QStringLiteral("verify-content-blocker"),
         QStringLiteral("Verify RAV-71 built-in offline ad, tracker, and cookie-banner blocking, Site Controls per-site switch and reload, Settings Privacy UI, zero startup network updates, private session parity, and restart/headless persistence."));
+    const QCommandLineOption readmeShotsOption(
+        QStringLiteral("readme-shots"),
+        QStringLiteral("RAV-139: stage a demo profile in a throwaway sandbox, load real public pages and save raw window grabs plus manifest.json to <dir> for the README images (run it through scripts/readme-shots.sh)."),
+        QStringLiteral("dir"));
     const QCommandLineOption verifyBeforeUnloadOption(
         QStringLiteral("verify-before-unload"),
         QStringLiteral("Verify RAV-73 beforeunload prompts (Leave/Stay), pagehide beacon delivery, sleep/unload bypass, Automation Space prompt focus, hung-page close timeout, and multi-tab quit preflight/drain. Screenshots to $RAVEL_BEFORE_UNLOAD_SHOT_DIR."));
@@ -616,6 +621,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyDownloadFloodOption);
     parser.addOption(verifyContentBlockerOption);
     parser.addOption(verifyBeforeUnloadOption);
+    parser.addOption(readmeShotsOption);
     parser.addOption(verifyMotionOption);
     parser.addOption(recordMotionOption);
     parser.addOption(recordMotionOutOption);
@@ -736,6 +742,8 @@ int main(int argc, char* argv[])
     const bool verifyDownloadFlood = parser.isSet(verifyDownloadFloodOption);
     const bool verifyContentBlocker = parser.isSet(verifyContentBlockerOption);
     const bool verifyBeforeUnload = parser.isSet(verifyBeforeUnloadOption);
+    const bool readmeShots = parser.isSet(readmeShotsOption);
+    const QString readmeShotsDir = parser.value(readmeShotsOption).trimmed();
     const bool verifyMotion = parser.isSet(verifyMotionOption);
     const bool recordMotion = parser.isSet(recordMotionOption);
     const QString recordMotionScenario = parser.value(recordMotionOption).trimmed();
@@ -758,7 +766,7 @@ int main(int argc, char* argv[])
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
         || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload
-        || motionHarness;
+        || readmeShots || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -802,7 +810,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || readmeShots || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -844,7 +852,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1021,7 +1029,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifySessionCookies && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifySessionCookies && !readmeShots && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -2069,6 +2077,10 @@ int main(int argc, char* argv[])
                 QTimer::singleShot(0, &app, [&]() {
                     Ravel::runBeforeUnloadVerify(engine, beforeUnloadServer, qmlWarnings);
                 });
+                return true;
+            } },
+            { readmeShots, true, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() { Ravel::runReadmeShots(engine, readmeShotsDir); });
                 return true;
             } },
             // RAV-53 §5.2 / §5.3: --record-motion and --verify-motion.
